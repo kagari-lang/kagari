@@ -186,6 +186,8 @@ pub(crate) struct TraceSignatureReuse {
 
 #[derive(Serialize)]
 pub(crate) struct TraceSourceCache {
+    /// Physical inputs in the projection, including documents skipped by incremental preparation.
+    pub(crate) projected_documents: usize,
     pub(crate) hits: usize,
     pub(crate) misses: usize,
     pub(crate) evictions: usize,

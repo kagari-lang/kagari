@@ -15,6 +15,8 @@
   (method_parameters "(" @start ")" @end)
   (arguments "(" @start ")" @end)
   (array_expression "[" @start "]" @end)
+  (index_expression "[" @start "]" @end)
+  (parenthesized_expression "(" @start ")" @end)
   (tuple_expression "(" @start ")" @end)
   (tuple_type "(" @start ")" @end)
   (tuple_pattern "(" @start ")" @end)

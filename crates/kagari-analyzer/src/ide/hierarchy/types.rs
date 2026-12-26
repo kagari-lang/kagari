@@ -14,7 +14,7 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     db::ProjectView,
 };
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::ty::{NominalTy, Ty};
 use std::collections::BTreeMap;
 
 pub(super) fn relations(
@@ -73,11 +73,10 @@ impl Neighbors<'_> {
             }
             return Ok(());
         }
-        for implementation in catalog.implementations() {
-            self.cancel.check()?;
+        for implementation in catalog.declared_receiver_implementations(id, self.cancel) {
+            let implementation = implementation?;
             let trait_id = &implementation.trait_type.declaration;
-            if receiver(implementation) == Some(id)
-                && self.authored(implementation)
+            if self.authored(implementation)
                 && let Some(contract) = catalog.trait_(trait_id)
                 && usable_trait(catalog, contract, self.cancel)?
             {
@@ -130,15 +129,8 @@ impl Neighbors<'_> {
 }
 
 fn receiver(implementation: &ImplementationSignature) -> Option<&DefinitionId> {
-    match implementation.for_type.kind() {
-        TyKind::Host(ty)
-        | TyKind::Struct(ty)
-        | TyKind::ValueStruct(ty)
-        | TyKind::Enum(ty)
-        | TyKind::NativeObject(ty) => Some(&ty.declaration),
-
-        _ => None,
-    }
+    let (id, kind) = implementation.for_type.nominal_identity()?;
+    (kind != DefinitionKind::Trait).then_some(id)
 }
 
 /// Use the same bounded inheritance walk that checks semantic trait expansion.

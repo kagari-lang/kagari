@@ -1,5 +1,6 @@
 //! Cursor roles from the retained physical parse, including incomplete input.
 
+use crate::ide::cursor::{first_at_or_after, previous_token};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identifier::Keyword,
@@ -7,7 +8,7 @@ use kagari_base::{
 };
 use kagari_syntax::{
     ast::{
-        borrow::Ast,
+        borrow::{Ast, AstNode},
         item::ImplBlock,
         misc::Path,
         module::ModuleSyntax,
@@ -20,6 +21,7 @@ use kagari_syntax::{
 use kagari_types::names::NameNamespace;
 
 mod attribute;
+mod grammar;
 
 use self::attribute::argument_context;
 
@@ -30,18 +32,20 @@ pub(super) struct CompletionSite<'a> {
     pub(super) kind: SiteKind<'a>,
     pub(super) prefix: &'a str,
     pub(super) replacement: Span,
-    pub(super) following_paren: bool,
+    pub(super) following: Option<TokenKind>,
+    /// Last non-trivia token before the replacement, even in a recovered gap.
+    pub(super) previous: Option<LexicalToken<'a>>,
     /// Physical syntax from the outer module through the innermost node at the site.
     pub(super) enclosing: Vec<NodeRef<'a>>,
 }
 
 pub(super) enum SiteKind<'a> {
     Names(NameRole),
+    ModuleFile,
     Member(usize),
     Path {
         segments: Vec<&'a str>,
-        namespace: Option<NameNamespace>,
-        import: bool,
+        role: NameRole,
         owner: Option<PathOwner<'a>>,
     },
     StructField(NodeRef<'a>),
@@ -59,14 +63,90 @@ pub(super) enum PathOwner<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NameRole {
-    Module,
+    Keywords(&'static [&'static str]),
+    Import,
     Statement,
+    AfterIf,
     Expression,
+    Condition,
+    Interpolation,
+    Pattern,
     Type,
     Bound,
 }
 
+const MODULE: NameRole = NameRole::Keywords(&[
+    "async", "const", "enum", "fn", "host", "impl", "mod", "native", "pub", "static", "struct",
+    "trait", "type", "use", "value",
+]);
+
+impl NameRole {
+    pub(super) fn is_value(self) -> bool {
+        matches!(
+            self,
+            Self::Statement
+                | Self::AfterIf
+                | Self::Expression
+                | Self::Condition
+                | Self::Interpolation
+        )
+    }
+
+    pub(super) fn import_namespace(self) -> Option<NameNamespace> {
+        match self {
+            Self::Type | Self::Bound => Some(NameNamespace::Type),
+            Self::Statement | Self::AfterIf | Self::Expression | Self::Condition => {
+                Some(NameNamespace::Value)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Uses of the edited name that constrain adding invocation syntax.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ValueUse {
+    Operand,
+    Callee,
+    Place,
+    Qualifier,
+}
+
 impl<'a> CompletionSite<'a> {
+    pub(super) fn value_use(&self) -> ValueUse {
+        match self.following {
+            Some(TokenKind::LParen) => return ValueUse::Callee,
+            Some(TokenKind::ColonColon) => return ValueUse::Qualifier,
+            _ => {}
+        }
+        // A callee or assignment target can be parenthesized. Stop at the
+        // first other expression so an argument or index stays an operand.
+        let mut nodes = self.enclosing.iter().rev().copied();
+        let Some(leaf @ (NodeRef::PathExpr(_) | NodeRef::FieldExpr(_))) =
+            nodes.find(|node| node.expression().is_some())
+        else {
+            return ValueUse::Operand;
+        };
+        let mut span = leaf.body_span();
+        for parent in nodes {
+            match parent {
+                NodeRef::ParenExpr(_) => span = parent.body_span(),
+                NodeRef::AssignStmt(stmt)
+                    if stmt.target().is_some_and(|it| it.body_span() == span) =>
+                {
+                    return ValueUse::Place;
+                }
+                NodeRef::CallExpr(call)
+                    if call.callee().is_some_and(|it| it.body_span() == span) =>
+                {
+                    return ValueUse::Callee;
+                }
+                _ => break,
+            }
+        }
+        ValueUse::Operand
+    }
+
     pub(super) fn at(
         syntax: &'a ModuleSyntax,
         offset: usize,
@@ -83,15 +163,33 @@ impl<'a> CompletionSite<'a> {
             .checked_sub(1)
             .and_then(|index| body.tokens().nth(index));
         if let Some(literal) = left.filter(|token| blocks_completion(*token, offset)) {
-            if literal.lexical_kind() == TokenKind::String && literal.text().starts_with('"') {
+            if literal.text().starts_with('"')
+                && !literal.text().contains(['\r', '\n'])
+                && (literal.lexical_kind() == TokenKind::String
+                    || literal.lexical_kind() == TokenKind::Unknown
+                        && literal.text()[1..]
+                            .bytes()
+                            .all(|b| b == b'_' || b.is_ascii_alphanumeric()))
+            {
                 let replacement = literal.span();
-                let enclosing = enclosing_nodes(body, replacement, cancel)?;
-                if let Some(segments) = argument_context(&enclosing, offset, true) {
+                let (enclosing, _) = enclosing_nodes(body, replacement, None, cancel)?;
+                let segments = if let Some(path) = argument_context(&enclosing, offset, true) {
+                    Some(path)
+                } else {
+                    attribute::first_argument(
+                        body,
+                        previous_token(body, split - 1, cancel)?,
+                        true,
+                        cancel,
+                    )?
+                };
+                if let Some(segments) = segments {
                     return Ok(Some(Self {
                         kind: SiteKind::Attribute { segments },
                         prefix: &text[replacement.start + 1..offset],
                         replacement,
-                        following_paren: false,
+                        following: None,
+                        previous: None,
                         enclosing,
                     }));
                 }
@@ -115,37 +213,39 @@ impl<'a> CompletionSite<'a> {
             }
             _ => None,
         };
-        // The parser leaves a dangling :: outside ordinary Path nodes. Inspect
-        // the typed name immediately before it, even when the leaf is missing.
+        // A trailing :: can belong to the path or to a separate suffix.
+        // In both cases the written qualifier identifies the lookup scope.
         let focus = qualifier
             .filter(|token| is_path_name(*token) || token.lexical_kind() == TokenKind::Gt)
             .map(LexicalToken::span)
-            .or_else(|| {
-                previous
-                    .filter(|(_, token)| {
-                        word.is_none() && anchors_missing_role(token.lexical_kind())
-                    })
-                    .map(|(_, token)| token.span())
-            })
+            .or_else(|| word.is_some().then_some(replacement))
+            .or_else(|| previous.map(|(_, token)| token.span()))
             .unwrap_or(replacement);
-        let enclosing = enclosing_nodes(body, focus, cancel)?;
-        let Some(kind) = classify(
+        // A typed prefix can already belong to another recovered node. Walk
+        // both sides together, keeping the original word for semantic queries.
+        let left_focus = previous
+            .map(|(_, token)| token.span())
+            .filter(|span| *span != focus && qualifier.is_none());
+        let (mut enclosing, left) = enclosing_nodes(body, focus, left_focus, cancel)?;
+        let before = if left.is_empty() { &enclosing } else { &left };
+        let cursor = Cursor {
             body,
-            &enclosing,
             previous,
             qualifier,
             replacement,
             offset,
-            cancel,
-        )?
-        else {
+        };
+        let Some(kind) = classify(&cursor, &enclosing, before, cancel)? else {
             return Ok(None);
         };
-        let mut following_paren = false;
+        if word.is_none() {
+            grammar::leave_completed(&mut enclosing, &kind, replacement.start);
+        }
+        let mut following = None;
         for token in body.tokens().skip(after) {
             cancel.check()?;
             if !token.lexical_kind().is_trivia() {
-                following_paren = token.lexical_kind() == TokenKind::LParen;
+                following = Some(token.lexical_kind());
                 break;
             }
         }
@@ -153,48 +253,83 @@ impl<'a> CompletionSite<'a> {
             kind,
             prefix: &text[replacement.start..offset],
             replacement,
-            following_paren,
+            following,
+            previous: previous.map(|(_, token)| token),
             enclosing,
         }))
     }
 }
 
+struct Cursor<'a> {
+    body: NodeRef<'a>,
+    previous: Option<(usize, LexicalToken<'a>)>,
+    qualifier: Option<LexicalToken<'a>>,
+    replacement: Span,
+    offset: usize,
+}
+
 fn enclosing_nodes<'a>(
     body: NodeRef<'a>,
     focus: Span,
+    left_focus: Option<Span>,
     cancel: &CancellationToken,
-) -> Result<Vec<NodeRef<'a>>, Cancelled> {
+) -> Result<(Vec<NodeRef<'a>>, Vec<NodeRef<'a>>), Cancelled> {
     let mut enclosing = Vec::new();
+    let mut left = Vec::new();
     body.visit(&mut |node| {
         if cancel.check().is_err() {
             return false;
         }
         let span = node.body_span();
-        let contains = enclosing.is_empty()
-            || span.start <= focus.start && focus.start < span.end && focus.end <= span.end;
-        if contains {
+        let contains = |target: Span| {
+            span.start <= target.start && target.start < span.end && target.end <= span.end
+        };
+        let here = enclosing.is_empty() || contains(focus);
+        let prior = left_focus.is_some_and(|focus| left.is_empty() || contains(focus));
+        if here {
             enclosing.push(node);
         }
-        contains
+        if prior {
+            left.push(node);
+        }
+        here || prior
     });
     cancel.check()?;
-    Ok(enclosing)
+    Ok((enclosing, left))
 }
 
 fn classify<'a>(
-    body: NodeRef<'a>,
+    cursor: &Cursor<'a>,
     enclosing: &[NodeRef<'a>],
-    previous: Option<(usize, LexicalToken<'a>)>,
-    qualifier: Option<LexicalToken<'a>>,
-    replacement: Span,
-    offset: usize,
+    before: &[NodeRef<'a>],
     cancel: &CancellationToken,
 ) -> Result<Option<SiteKind<'a>>, Cancelled> {
+    let Cursor {
+        body,
+        previous,
+        qualifier,
+        replacement,
+        offset,
+    } = *cursor;
     let mut nodes = enclosing.iter().rev().copied();
-    if let Some(attribute) = nodes.clone().find_map(|node| match node {
-        NodeRef::Attribute(attribute) => Some(attribute),
-        _ => None,
+    if previous.is_some_and(|(_, token)| {
+        token.lexical_kind() == TokenKind::FormatOpen && token.span().end == replacement.start
     }) {
+        return Ok(Some(SiteKind::Names(NameRole::Interpolation)));
+    }
+    if enclosing
+        .iter()
+        .any(|node| matches!(node, NodeRef::InterpolatedString(_)))
+        && !previous.is_some_and(|(_, token)| token.lexical_kind() == TokenKind::FormatEnd)
+    {
+        return Ok(None);
+    }
+    if !previous.is_some_and(|(_, token)| token.lexical_kind() == TokenKind::RBracket)
+        && let Some(attribute) = nodes.clone().find_map(|node| match node {
+            NodeRef::Attribute(attribute) => Some(attribute),
+            _ => None,
+        })
+    {
         if (replacement.start != replacement.end
             || previous.is_some_and(|(_, token)| {
                 matches!(token.lexical_kind(), TokenKind::LParen | TokenKind::Comma)
@@ -220,38 +355,53 @@ fn classify<'a>(
         );
     }
     // A malformed attribute can lose its typed node when item lookahead fails.
-    // Only the literal #[ + path head recovers an attribute in that case.
-    if !enclosing
-        .iter()
-        .any(|node| matches!(node, NodeRef::BlockExpr(_)))
-        && let Some(segments) = attribute_head(body, previous, cancel)?
+    if let Some(segments) = attribute_head(body, previous, cancel)?
+        .or(attribute::first_argument(body, previous, false, cancel)?)
     {
         return Ok(Some(SiteKind::Attribute { segments }));
     }
-    let role = name_role(enclosing, previous.map(|(_, token)| token.lexical_kind()));
-    let import = !previous.is_some_and(|(_, token)| token.lexical_kind() == TokenKind::Semi)
-        && nodes
-            .clone()
-            .any(|node| matches!(node, NodeRef::UseDecl(_)));
+    let import = before
+        .iter()
+        .any(|node| matches!(node, NodeRef::UseDecl(_)));
     if let Some((_, separator)) = previous {
         match separator.lexical_kind() {
+            TokenKind::ModKw => {
+                let Some(NodeRef::ModuleDef(item)) = before.last() else {
+                    return Ok(None);
+                };
+                let own_name = item
+                    .name()
+                    .is_some_and(|name| name.body_span() == replacement);
+                return Ok((item.body().is_none()
+                    && (replacement.start == replacement.end || own_name))
+                    .then_some(SiteKind::ModuleFile));
+            }
             TokenKind::Dot if !import => return Ok(Some(SiteKind::Member(separator.span().end))),
             TokenKind::ColonColon => {
                 let Some(qualifier) = qualifier else {
                     return Ok(None);
                 };
-                let mut namespace = match role {
-                    NameRole::Type | NameRole::Bound => NameNamespace::Type,
-                    _ => NameNamespace::Value,
-                };
+                let mut role = enclosing
+                    .iter()
+                    .rev()
+                    .find_map(|node| match node {
+                        NodeRef::Type(_) | NodeRef::QualifiedType(_) => Some(NameRole::Type),
+                        NodeRef::TraitRef(_) | NodeRef::TraitBoundList(_) => Some(NameRole::Bound),
+                        NodeRef::Pattern(_) => Some(NameRole::Pattern),
+                        NodeRef::UseDecl(_) => Some(NameRole::Import),
+                        _ => None,
+                    })
+                    .unwrap_or(NameRole::Expression);
                 let mut segments = use_group_prefix(enclosing);
                 let mut owner = None;
                 if qualifier.lexical_kind() == TokenKind::Gt {
-                    let Some((path, actual_namespace, actual_owner)) = applied_qualifier(enclosing)
+                    let Some((path, actual_role, actual_owner)) = applied_qualifier(enclosing)
                     else {
                         return Ok(None);
                     };
-                    namespace = actual_namespace;
+                    if role != NameRole::Pattern {
+                        role = actual_role;
+                    }
                     owner = Some(actual_owner);
                     segments.extend(path.segments().map(|part| part.source_text()));
                 } else if let Some(path) = nodes.find_map(|node| match node {
@@ -271,68 +421,94 @@ fn classify<'a>(
                 }
                 return Ok(Some(SiteKind::Path {
                     segments,
-                    namespace: (!import).then_some(namespace),
-                    import,
+                    role,
                     owner,
                 }));
             }
             _ => {}
         }
     }
-    if import {
-        if previous.is_some_and(|(_, token)| token.lexical_kind() == TokenKind::AsKw) {
-            return Ok(None);
+    if import && let Some((_, token)) = previous {
+        match token.lexical_kind() {
+            TokenKind::UseKw | TokenKind::LBrace | TokenKind::Comma => {
+                return Ok(Some(SiteKind::Path {
+                    segments: use_group_prefix(before),
+                    role: NameRole::Import,
+                    owner: None,
+                }));
+            }
+            TokenKind::AsKw => return Ok(None),
+            _ if before.iter().any(|node| matches!(node, NodeRef::Path(_))) => {
+                return Ok(Some(SiteKind::Names(NameRole::Keywords(&["as"]))));
+            }
+            _ => {}
         }
-        return Ok(Some(SiteKind::Path {
-            segments: use_group_prefix(enclosing),
-            namespace: None,
-            import: true,
-            owner: None,
-        }));
     }
     if let Some(owner) = struct_field(enclosing, offset) {
         return Ok(Some(SiteKind::StructField(owner)));
     }
-    if let Some(implementation) = impl_member(enclosing, offset) {
-        return Ok(Some(SiteKind::ImplMember(implementation)));
+    grammar::after(cursor, before, cancel)
+}
+
+/// Only an actual loop body admits a jump. The condition or iterable can
+/// also be a block, or the parser can recover without a body altogether.
+pub(super) fn enclosing_loop<'a>(nodes: &[NodeRef<'a>]) -> Option<NodeRef<'a>> {
+    for (index, &node) in nodes.iter().enumerate().rev() {
+        let body = match node {
+            NodeRef::LoopExpr(expr) => expr.body(),
+            NodeRef::ForExpr(expr) => expr.body(),
+            NodeRef::WhileExpr(expr) => expr.body(),
+            NodeRef::FnDef(_)
+            | NodeRef::MethodDef(_)
+            | NodeRef::ClosureExpr(_)
+            | NodeRef::AsyncBlockExpr(_)
+            | NodeRef::StaticDef(_)
+            | NodeRef::ConstDef(_) => return None,
+            _ => continue,
+        };
+        if let (Some(body), Some(NodeRef::BlockExpr(child))) = (body, nodes.get(index + 1))
+            && child.body_span() == body.body_span()
+        {
+            return Some(node);
+        }
     }
-    Ok(Some(SiteKind::Names(role)))
+    None
 }
 
 fn applied_qualifier<'a>(
     enclosing: &[NodeRef<'a>],
-) -> Option<(Ast<'a, Path>, NameNamespace, PathOwner<'a>)> {
+) -> Option<(Ast<'a, Path>, NameRole, PathOwner<'a>)> {
     for (index, &node) in enclosing.iter().enumerate().rev() {
         match node {
             NodeRef::QualifiedType(qualified) => {
                 let parent = index.checked_sub(1).and_then(|index| enclosing.get(index));
-                let namespace = if matches!(parent, Some(NodeRef::PathExpr(_))) {
-                    NameNamespace::Value
+                let role = if matches!(parent, Some(NodeRef::PathExpr(_))) {
+                    NameRole::Expression
                 } else {
-                    NameNamespace::Type
+                    NameRole::Type
                 };
                 return Some((
                     qualified.trait_ref()?.path()?,
-                    namespace,
+                    role,
                     PathOwner::Qualified(qualified),
                 ));
             }
             NodeRef::PathExpr(expression) if let Some(arguments) = expression.generic_args() => {
                 let path = expression.path()?;
                 let range = Span::new(path.body_span().start, arguments.body_span().end);
-                return Some((path, NameNamespace::Value, PathOwner::Applied(range)));
+                return Some((path, NameRole::Expression, PathOwner::Applied(range)));
             }
             NodeRef::Type(ty) => match ty.view() {
                 TypeView::Applied(applied) => {
                     let path = applied.path()?;
                     let range =
                         Span::new(path.body_span().start, applied.arguments().body_span().end);
-                    return Some((path, NameNamespace::Type, PathOwner::Applied(range)));
+                    return Some((path, NameRole::Type, PathOwner::Applied(range)));
                 }
                 TypeView::Qualified(qualified) => {
                     return Some((
                         qualified.trait_ref()?.path()?,
-                        NameNamespace::Type,
+                        NameRole::Type,
                         PathOwner::Qualified(qualified),
                     ));
                 }
@@ -342,61 +518,6 @@ fn applied_qualifier<'a>(
         }
     }
     None
-}
-
-fn name_role(enclosing: &[NodeRef<'_>], previous: Option<TokenKind>) -> NameRole {
-    let mut role = NameRole::Module;
-    for &node in enclosing {
-        role = match node {
-            NodeRef::ModuleBody(_) => NameRole::Module,
-            NodeRef::BlockExpr(_) => NameRole::Statement,
-            NodeRef::TraitRef(_) | NodeRef::TraitBoundList(_) => NameRole::Bound,
-            NodeRef::Type(_) | NodeRef::QualifiedType(_) | NodeRef::GenericArgList(_)
-                if role != NameRole::Bound || matches!(node, NodeRef::GenericArgList(_)) =>
-            {
-                NameRole::Type
-            }
-            NodeRef::GenericParam(_) | NodeRef::WherePredicate(_) | NodeRef::TraitDef(_)
-                if matches!(previous, Some(TokenKind::Colon | TokenKind::Plus)) =>
-            {
-                NameRole::Bound
-            }
-            NodeRef::BindingStmt(_)
-            | NodeRef::Param(_)
-            | NodeRef::ClosureParam(_)
-            | NodeRef::ConstDef(_)
-            | NodeRef::StaticDef(_)
-            | NodeRef::Field(_)
-                if previous == Some(TokenKind::Colon) =>
-            {
-                NameRole::Type
-            }
-            NodeRef::FnDef(_) | NodeRef::MethodDef(_) if previous == Some(TokenKind::Arrow) => {
-                NameRole::Type
-            }
-            NodeRef::ImplBlock(_)
-                if matches!(previous, Some(TokenKind::ImplKw | TokenKind::ForKw)) =>
-            {
-                NameRole::Type
-            }
-            NodeRef::TypeAlias(_) if previous == Some(TokenKind::Eq) => NameRole::Type,
-            NodeRef::CastExpr(_) if previous == Some(TokenKind::AsKw) => NameRole::Type,
-            NodeRef::BindingStmt(_) | NodeRef::ConstDef(_) | NodeRef::StaticDef(_)
-                if previous == Some(TokenKind::Eq) =>
-            {
-                NameRole::Expression
-            }
-            NodeRef::AssignStmt(_)
-            | NodeRef::MatchArm(_)
-            | NodeRef::FieldInit(_)
-            | NodeRef::PatternField(_)
-            | NodeRef::Pattern(_) => NameRole::Expression,
-            NodeRef::PathExpr(_) if role == NameRole::Statement => NameRole::Statement,
-            _ if node.expression().is_some() => NameRole::Expression,
-            _ => role,
-        };
-    }
-    role
 }
 
 fn use_group_prefix<'a>(enclosing: &[NodeRef<'a>]) -> Vec<&'a str> {
@@ -427,22 +548,6 @@ fn struct_field<'a>(enclosing: &[NodeRef<'a>], offset: usize) -> Option<NodeRef<
             }
             NodeRef::Pattern(pattern) if pattern.is_struct() && inside_braces(node, offset) => {
                 return Some(node);
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn impl_member<'a>(enclosing: &[NodeRef<'a>], offset: usize) -> Option<Ast<'a, ImplBlock>> {
-    for &node in enclosing.iter().rev() {
-        match node {
-            NodeRef::MethodDef(_) | NodeRef::AssociatedType(_) | NodeRef::ConstDef(_) => {
-                return None;
-            }
-            NodeRef::ImplBlock(implementation) => {
-                return (implementation.trait_ref().is_some() && inside_braces(node, offset))
-                    .then_some(implementation);
             }
             _ => {}
         }
@@ -507,66 +612,12 @@ fn attribute_head<'a>(
     Ok(None)
 }
 
-fn first_at_or_after(body: NodeRef<'_>, offset: usize) -> usize {
-    let (mut start, mut end) = (0, body.tokens().len());
-    // nth is direct indexing into the retained lexical range.
-    while start < end {
-        let mid = start + (end - start) / 2;
-        let token = body
-            .tokens()
-            .nth(mid)
-            .expect("midpoint within retained tokens");
-        if token.span().start < offset {
-            start = mid + 1;
-        } else {
-            end = mid;
-        }
-    }
-    start
-}
-
-fn previous_token<'a>(
-    body: NodeRef<'a>,
-    before: usize,
-    cancel: &CancellationToken,
-) -> Result<Option<(usize, LexicalToken<'a>)>, Cancelled> {
-    for index in (0..before).rev() {
-        cancel.check()?;
-        let token = body
-            .tokens()
-            .nth(index)
-            .expect("index within retained tokens");
-        if !token.lexical_kind().is_trivia() {
-            return Ok(Some((index, token)));
-        }
-    }
-    Ok(None)
-}
-
-fn anchors_missing_role(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Dot
-            | TokenKind::DotDot
-            | TokenKind::Colon
-            | TokenKind::Arrow
-            | TokenKind::FatArrow
-            | TokenKind::Eq
-            | TokenKind::Plus
-            | TokenKind::Comma
-            | TokenKind::Semi
-            | TokenKind::LBrace
-            | TokenKind::LParen
-            | TokenKind::LBracket
-            | TokenKind::Lt
-            | TokenKind::UseKw
-            | TokenKind::WhereKw
-            | TokenKind::AsKw
-            | TokenKind::ImplKw
-            | TokenKind::ForKw
-            | TokenKind::ReturnKw
-            | TokenKind::FormatOpen
-    )
+/// Module and associated constants share the restricted initializer language.
+/// A recovered block there does not introduce a runtime statement slot.
+pub(super) fn in_constant(enclosing: &[NodeRef<'_>]) -> bool {
+    enclosing
+        .iter()
+        .any(|node| matches!(node, NodeRef::ConstDef(_)))
 }
 
 fn is_path_name(token: LexicalToken<'_>) -> bool {
@@ -595,8 +646,14 @@ fn blocks_completion(token: LexicalToken<'_>, offset: usize) -> bool {
         | TokenKind::Char
         | TokenKind::ByteChar
         | TokenKind::Number
-        | TokenKind::Float
-        | TokenKind::FormatText => offset < token.span().end,
+        | TokenKind::Float => offset < token.span().end,
+        TokenKind::FormatStart | TokenKind::FormatText | TokenKind::FormatClose => {
+            offset <= token.span().end
+        }
+        TokenKind::Unknown => {
+            offset < token.span().end
+                || offset == token.span().end && token.text().contains(['"', '\''])
+        }
         _ => false,
     }
 }

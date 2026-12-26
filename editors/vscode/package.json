@@ -28,6 +28,9 @@
     "package": "node ../scripts/package-vscode.mjs"
   },
   "contributes": {
+    "semanticTokenModifiers": [
+      { "id": "mutable", "description": "A Kagari binding or field declared with var." }
+    ],
     "iconThemes": [
       { "id": "kagari", "label": "Kagari", "path": "./kagari-icon-theme.json" }
     ],
@@ -71,12 +74,16 @@
           "description": "Publish Kagari lint diagnostics for open files."
         },
         "kagari.completion.callableSnippets": {
-          "type": "string", "enum": ["addParentheses", "none"], "default": "addParentheses", "scope": "window",
-          "description": "Add parentheses and argument tab stops to function and method completions in call positions."
+          "type": "string", "enum": ["addParentheses", "fillArguments", "none"], "default": "addParentheses", "scope": "window",
+          "description": "Choose a single argument tab stop, one tab stop per parameter, or name-only insertion for calls."
         },
         "kagari.format.maxWidth": {
           "type": ["integer", "null"], "minimum": 20, "maximum": 1000, "default": null, "scope": "window",
           "description": "Override the Kagari formatter's target line width. Leave unset to use the project's width."
+        },
+        "kagari.inlayHints.parameterNames": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Label call arguments when the parameter name adds information."
         },
         "kagari.inlayHints.bindingTypes": {
           "type": "boolean", "default": true, "scope": "window",

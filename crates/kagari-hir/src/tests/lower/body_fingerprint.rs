@@ -5,6 +5,7 @@ use crate::{
         expr::ExprKind,
         ids::{BodyOwner, ExprId, FunctionId},
         item::Module,
+        pattern::PatternKind,
         stmt::StmtKind,
     },
     lower::lower_module,
@@ -135,7 +136,7 @@ fn body_content_hash_retains_rejected_projection_binding_names() {
 }
 
 #[test]
-fn body_content_hash_retains_missing_expressions() {
+fn body_content_hash_retains_missing_expressions_and_patterns() {
     let source = include_str!("../../../tests/fixtures/lower/receiver_recovery.kgr");
     let recovered = lower_module(&SourceFile::new("recovered.kgr", source));
     let repaired = lower_module(&SourceFile::new(
@@ -152,4 +153,24 @@ fn body_content_hash_retains_missing_expressions() {
     };
     assert!(matches!(module.expr(initializer).kind, ExprKind::Missing));
     assert_ne!(hash(module, "missing"), hash(&repaired.module, "missing"));
+
+    let damaged = source.replace("val x = ;", "val P { n: } = value;");
+    let anchor = damaged.find("} = value").unwrap();
+    let gap = lower_module(&SourceFile::new("gap.kgr", damaged.clone()));
+    let wildcard = lower_module(&SourceFile::new(
+        "wildcard.kgr",
+        damaged.replace("n: }", "n: _ }"),
+    ));
+    let (id, _) = gap
+        .module
+        .nodes
+        .patterns()
+        .find(|(_, p)| matches!(p.kind, PatternKind::Missing))
+        .expect("missing field pattern");
+    let span = gap.module.pattern_span(id);
+    assert_eq!((span.start, span.end), (anchor, anchor));
+    assert_ne!(
+        hash(&gap.module, "missing"),
+        hash(&wildcard.module, "missing")
+    );
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ide::highlight::OccurrenceKind;
 
 use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
@@ -21,16 +22,16 @@ fn put(sources: &mut SourceDatabase, file: &str, module: ModuleIdentity, text: &
 
 fn project(
     physical: &SourceSnapshot,
-    app_dependency: Option<&str>,
+    client: Option<&str>,
     library: &str,
     cancel: &CancellationToken,
 ) -> Arc<ProjectView> {
     let mut packages = BTreeMap::from([(library.into(), PackageScope::default())]);
-    if let Some(dependency) = app_dependency {
+    if let Some(client) = client {
         packages.insert(
-            "app".into(),
+            client.into(),
             PackageScope {
-                dependency_aliases: [("lib".into(), dependency.into())].into(),
+                dependency_aliases: [("lib".into(), library.into())].into(),
                 ..Default::default()
             },
         );
@@ -39,6 +40,9 @@ fn project(
     let source = physical
         .project_modules(
             |file| {
+                if file.module_identity().package() == "app" {
+                    return client.map(ModuleIdentity::root);
+                }
                 packages
                     .scopes()
                     .contains_key(file.module_identity().package())
@@ -91,6 +95,52 @@ fn trait_method_implementations_point_to_derive_requests_and_written_methods() {
 }
 
 #[test]
+fn receiver_implementations_follow_the_nominal_across_aliases_and_inline_modules() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/refactor/impls.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), SOURCE);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let at = |name| {
+        queries
+            .implementations(file, SOURCE.find(name).unwrap(), &cancel)
+            .unwrap()
+    };
+    let site = |text: &str| {
+        let start = SOURCE.find(text).unwrap();
+        physical_span(
+            physical.file(file).unwrap(),
+            Span::new(start, start + text.len()),
+        )
+    };
+    let expected = [
+        site("Debug"),
+        site(
+            &SOURCE
+                [SOURCE.find("impl<T> State").unwrap()..SOURCE.find("\n\n    pub type").unwrap()],
+        ),
+        site("impl Light {}"),
+        site("impl api::State<i32> {\n    const LEVEL: i32 = 7;\n}"),
+        site("impl Named for Light {}"),
+    ];
+    assert_eq!(at("State<T>"), expected);
+    assert_eq!(at("Flag ="), expected);
+    assert_eq!(at("Light)"), expected);
+    assert_eq!(at("Id<Light>"), expected);
+    assert!(at("Id<T>").is_empty());
+    assert_eq!(at("State {}"), [site("impl State {}")]);
+    assert!(
+        views[0]
+            .modules()
+            .all(|module| module.checked_analysis().is_none()),
+        "selecting a typed receiver in a header must not force full module analysis"
+    );
+}
+
+#[test]
 fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
@@ -116,7 +166,7 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     let app = put(&mut sources, "app.kgr", ModuleIdentity::root("app"), APP);
     let physical = sources.snapshot();
     let lib_view = project(&physical, None, "lib", &cancel);
-    let app_view = project(&physical, Some("lib"), "lib", &cancel);
+    let app_view = project(&physical, Some("app"), "lib", &cancel);
     let owners = [lib_view.clone()];
     let consumers = [lib_view, app_view];
     let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
@@ -142,7 +192,10 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
     );
 
     let selected = hot.select(math, offset, &cancel).unwrap().unwrap();
-    let candidates = hot.candidates(&selected.name, &cancel).unwrap().unwrap();
+    let candidates = hot
+        .candidates(&selected.scope, &selected.name, &cancel)
+        .unwrap()
+        .unwrap();
     let mut analyzed = BTreeSet::new();
     hot.visit(
         &consumers[1],
@@ -150,7 +203,7 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
         &selected.scope,
         Some(&candidates),
         &cancel,
-        |module, doc, _| {
+        |module, doc, _, _| {
             analyzed.insert((doc.id(), module.identity().clone()));
             Ok(())
         },
@@ -219,10 +272,384 @@ fn scope_and_alias_candidates_match_the_cold_scan_and_include_consumers() {
 }
 
 #[test]
-fn shared_use_with_different_provider_targets_cannot_be_renamed() {
+fn rename_cannot_cross_a_capture_barrier_or_an_incomplete_match_guard() {
+    let cancel = CancellationToken::default();
+    for input in [
+        "fn helper() {} fn f(taken:i32) { fn g() { helper();",
+        "fn helper()->bool { true } fn f(x:i32) { match x { taken if helper()",
+    ] {
+        let mut sources = SourceDatabase::default();
+        let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), input);
+        let physical = sources.snapshot();
+        let views = [project(&physical, None, "lib", &cancel)];
+        let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+        let rename = |name| {
+            queries
+                .rename(
+                    file,
+                    input.find("helper").unwrap(),
+                    Some(name),
+                    |_| true,
+                    &cancel,
+                )
+                .unwrap()
+        };
+        let control = rename("available").unwrap();
+        assert_eq!(control.changes.len(), 2, "{input}");
+        assert!(rename("taken").is_none(), "{input}");
+    }
+}
+
+#[test]
+fn missing_names_never_redirect_renames_to_a_qualifier_or_a_later_field() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/recovered-names.kgr");
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
-    let caller = "fn run() -> i32 { lib::sum() }";
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    for (key, name, sites) in [
+        (
+            "Side + b",
+            "Side",
+            &["Side: i32", "Side);", "Side + b", "Side + c"][..],
+        ),
+        (
+            "Shelf {\n        Left",
+            "Shelf",
+            &["Shelf {\n        Left", "Shelf::, 1"],
+        ),
+        ("middle: b", "middle", &["middle: i32", "middle: b"]),
+        ("last: c", "last", &["last: i32", "last: c"]),
+    ] {
+        let offset = INPUT.find(key).unwrap();
+        let plan = queries
+            .rename(file, offset, Some("updated"), |_| true, &cancel)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing rename at {key}"));
+        let expected = sites
+            .iter()
+            .map(|site| {
+                let start = INPUT.find(site).unwrap();
+                physical_span(
+                    physical.file(file).unwrap(),
+                    Span::new(start, start + name.len()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(plan.changes, expected, "{key}");
+    }
+}
+
+#[test]
+fn alternative_patterns_share_one_identity_and_protect_shorthand_fields() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/alternatives.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let snapshot = views[0].queries();
+    let hits = INPUT
+        .match_indices("hit")
+        .map(|(offset, name)| {
+            physical_span(
+                physical.file(file).unwrap(),
+                Span::new(offset, offset + name.len()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(hits.len(), 5);
+    let second = hits[1].range.start;
+    assert_eq!(
+        snapshot
+            .definition_at(file, second, &cancel)
+            .unwrap()
+            .unwrap()
+            .origin,
+        hits[0]
+    );
+    assert_eq!(
+        queries.references(file, second, false, &cancel).unwrap(),
+        hits[3..]
+    );
+    let highlights = snapshot
+        .document_highlights(file, second, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(highlights.len(), hits.len());
+    for (index, item) in highlights.iter().enumerate() {
+        assert_eq!(item.span, hits[index].range);
+        assert_eq!(
+            item.kind,
+            if index < 3 {
+                OccurrenceKind::Text
+            } else {
+                OccurrenceKind::Read
+            }
+        );
+    }
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, name, |_| true, &cancel)
+            .unwrap()
+    };
+    let plan = rename(hits[4].range.start, Some("points")).unwrap();
+    assert_eq!(plan.changes, hits);
+    // An unused binding has no use in the guard or arm to expose this collision.
+    let held = INPUT.find("held").unwrap();
+    assert!(rename(held, Some("hit")).is_none());
+    assert_eq!(rename(held, Some("_held")).unwrap().changes.len(), 3);
+    for pattern in ["score, _", "score: i32)"] {
+        let offset = INPUT.find(pattern).unwrap();
+        assert!(rename(offset, None).is_none());
+        assert!(rename(offset, Some("points")).is_none());
+    }
+}
+
+#[test]
+fn rename_respects_type_parameters_at_bare_type_sites() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-types.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, replacement| {
+        queries
+            .rename(file, offset, Some(replacement), |_| true, &cancel)
+            .unwrap()
+    };
+    let user = INPUT.find("User").unwrap();
+    let outer = INPUT.find("impl<T>").unwrap() + "impl<".len();
+    let method = INPUT.find("U>").unwrap();
+    let param = INPUT.find("V:").unwrap();
+    assert!(rename(user, "T").is_none());
+    assert!(rename(user, "i32").is_none());
+    assert!(rename(outer, "U").is_none());
+    assert!(rename(method, "T").is_none());
+    assert!(rename(param, "W").is_none());
+    assert!(rename(param, "i32").is_none());
+    assert!(rename(INPUT.find("Bound").unwrap(), "V").is_none());
+
+    // keep's T cannot capture a qualified name or a type in a named local function.
+    let sites = INPUT
+        .match_indices("Stable")
+        .map(|(offset, _)| offset)
+        .collect::<Vec<_>>();
+    let plan = rename(sites[0], "T").unwrap();
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|site| site.range.start)
+            .collect::<Vec<_>>(),
+        sites
+    );
+    assert_eq!(rename(method, "V").unwrap().changes.len(), 2);
+}
+
+#[test]
+fn rename_follows_trait_paths_and_module_constants_in_range_patterns() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-paths.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, name, |_| true, &cancel)
+            .unwrap()
+    };
+    let positions = |word: &str| {
+        INPUT
+            .match_indices(word)
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let check = |word: &str, expected: &[usize]| {
+        let plan = rename(*expected.last().unwrap(), Some("updated")).unwrap();
+        let ranges = plan
+            .changes
+            .iter()
+            .map(|site| site.range)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ranges,
+            expected
+                .iter()
+                .map(|&at| Span::new(at, at + word.len()))
+                .collect::<Vec<_>>(),
+            "{word}"
+        );
+    };
+    for name in ["policy", "Bounds", "START"] {
+        check(name, &positions(name));
+    }
+    // The parameter shadows ordinary reads of LOW, but not range endpoints.
+    let [constant, import, param, read, lower] = positions("LOW")[..] else {
+        panic!("expected five LOW sites");
+    };
+    check("LOW", &[constant, import, lower]);
+    check("LOW", &[param, read]);
+
+    for offset in positions("Item").into_iter().chain(positions("BOTTOM")) {
+        assert!(rename(offset, None).is_none());
+        assert!(rename(offset, Some("updated")).is_none());
+    }
+}
+
+#[test]
+fn generic_receivers_follow_checked_members_even_after_projection_normalization() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-types.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, replacement| {
+        queries
+            .rename(file, offset, Some(replacement), |_| true, &cancel)
+            .unwrap()
+    };
+    let positions = INPUT
+        .match_indices('P')
+        .map(|(start, _)| start)
+        .collect::<Vec<_>>();
+    assert_eq!(positions.len(), 5);
+    for &prefix in &positions[2..] {
+        let definition = views[0]
+            .queries()
+            .definition_at(file, prefix, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(definition.origin.range.start, positions[0]);
+    }
+    let edits = rename(positions[3], "R").unwrap().changes;
+    assert_eq!(
+        edits
+            .iter()
+            .map(|site| site.range.start)
+            .collect::<Vec<_>>(),
+        positions
+    );
+    // Owner::LIMIT would move from a concrete constant to the trait contract.
+    assert!(rename(INPUT.find("Owner").unwrap(), "P").is_none());
+
+    // A real module shadows the parameter for this ordinary type lookup.
+    let real = INPUT.find("Real>").unwrap();
+    let changes = rename(real, "R").unwrap().changes;
+    assert_eq!(
+        changes
+            .iter()
+            .map(|site| site.range.start)
+            .collect::<Vec<_>>(),
+        [real, INPUT.find("Real,").unwrap()]
+    );
+}
+
+#[test]
+fn rename_checks_changed_imports_and_globs_without_analyzing_untouched_bodies() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/rename-imports.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let glob = put(
+        &mut sources,
+        "glob.kgr",
+        ModuleIdentity::new("lib", ["glob"]).unwrap(),
+        include_str!("../../../tests/fixtures/lsp/refactor/glob.kgr"),
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let rename = |old: &str, replacement| {
+        queries
+            .rename(
+                file,
+                INPUT.find(old).unwrap(),
+                Some(replacement),
+                |_| true,
+                &cancel,
+            )
+            .unwrap()
+    };
+    // The named import would silently take over the untouched second().
+    assert!(rename("first", "second").is_none());
+    // A strong declaration hides exposed in the facade. The new name
+    // reaches a consumer with neither spelling in its source.
+    assert!(rename("exposed", "occupied").is_none());
+    // The untouched type import would also start binding a value named second.
+    assert!(rename("exposed", "Reserved").is_none());
+    assert!(views[0].module(glob).unwrap().checked_analysis().is_none());
+    // An associated function's module alias can itself be re-exported.
+    assert!(rename("forwarded", "available").is_none());
+    let plan = rename("protected", "available").unwrap();
+    let edited: Vec<_> = plan.changes.iter().map(|site| site.range.start).collect();
+    assert_eq!(
+        edited,
+        [
+            INPUT.find("protected").unwrap(),
+            INPUT.rfind("protected").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn variant_patterns_follow_import_routes_without_capturing_new_bindings() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/variant-alias.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, Some(name), |_| true, &cancel)
+            .unwrap()
+    };
+    for (name, replacement) in [("ready", "active"), ("Message", "Packet"), ("Up", "On")] {
+        let sites = INPUT
+            .match_indices(name)
+            .map(|(start, _)| {
+                physical_span(
+                    physical.file(file).unwrap(),
+                    Span::new(start, start + name.len()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let selected = sites.last().unwrap().range.start;
+        let changes = rename(selected, replacement).unwrap().changes;
+        assert_eq!(changes, sites, "{name}");
+    }
+    // If the import captures 'other', a previously unconditional arm
+    // will only match Flag::Up. The changed program still type checks.
+    assert!(rename(INPUT.find("ready").unwrap(), "other").is_none());
+    // A strong function hides the old variant behind a re-export, but
+    // the new name could pass through both globs into an untouched arm.
+    assert!(rename(INPUT.find("Down,").unwrap(), "visible").is_none());
+    let tuple = INPUT.find("A(Flag)").unwrap();
+    assert!(rename(tuple, "wrap").is_none());
+    assert!(rename(tuple, "LIMIT").is_none());
+    let constant = INPUT.find("LIMIT").unwrap();
+    assert!(rename(constant, "A").is_none());
+    assert_eq!(rename(constant, "MAX").unwrap().changes.len(), 2);
+    assert!(rename(INPUT.find("OTHER: i32 =").unwrap(), "VALUE").is_none());
+}
+
+#[test]
+fn shared_rename_requires_the_same_provider_and_checks_each_private_alias_scope() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let caller = include_str!("../../../tests/fixtures/lsp/refactor/shared-alias.kgr");
     let physical_id = put(
         &mut sources,
         "client.kgr",
@@ -242,8 +669,33 @@ fn shared_use_with_different_provider_targets_cannot_be_renamed() {
         MATH,
     );
     let physical = sources.snapshot();
-    let one = project(&physical, Some("lib-one"), "lib-one", &cancel);
-    let two = project(&physical, Some("lib-two"), "lib-two", &cancel);
+    let one = project(&physical, Some("app"), "lib-one", &cancel);
+    let two = project(&physical, Some("second"), "lib-two", &cancel);
+    let shared = [
+        one.clone(),
+        project(&physical, Some("second"), "lib-one", &cancel),
+    ];
+    let agreed = WorkspaceQueries::new(&shared, &shared, &physical, None);
+    let local = caller.find("Local =").unwrap();
+    let implementation = caller.find("impl Local {}").unwrap();
+    assert_eq!(
+        agreed.implementations(physical_id, local, &cancel).unwrap(),
+        [physical_span(
+            physical.file(physical_id).unwrap(),
+            Span::new(implementation, implementation + "impl Local {}".len()),
+        )],
+    );
+    let usage = caller.find("total()").unwrap();
+    let plan = agreed
+        .rename(physical_id, usage, Some("add"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    let sites = plan
+        .changes
+        .iter()
+        .map(|edit| edit.range.start)
+        .collect::<Vec<_>>();
+    assert_eq!(sites, [caller.find("total;").unwrap(), usage]);
     let offset = caller.find("sum()").unwrap();
     assert_ne!(
         one.queries()
@@ -259,6 +711,18 @@ fn shared_use_with_different_provider_targets_cannot_be_renamed() {
     );
     let owners = [one, two];
     let queries = WorkspaceQueries::new(&owners, &owners, &physical, None);
+    assert!(
+        queries
+            .implementations(physical_id, local, &cancel)
+            .unwrap()
+            .is_empty(),
+    );
+    assert!(
+        queries
+            .rename(physical_id, usage, Some("add"), |_| true, &cancel)
+            .unwrap()
+            .is_none()
+    );
     assert!(
         queries
             .rename(physical_id, offset, None, |_| true, &cancel)

@@ -5,7 +5,8 @@ pub(super) mod semantic_tokens;
 use crate::{
     coordinator::ContextOutcome,
     handlers::{
-        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, decode, formatting,
+        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, SemanticRequest, decode,
+        formatting, inlay_hints,
         lifecycle::{self, ClientFeatures, Lifecycle},
         refactoring::{self, WorkspaceInputs},
     },
@@ -15,7 +16,9 @@ use crate::{
     state::{ContextKey, ContextVersion},
     transport::{TraceEvent, TraceSignatureReuse},
 };
-use kagari_analyzer::workspace::{ProjectionError, discovery::DeclarationScan};
+use kagari_analyzer::workspace::{
+    ProjectionError, discovery::DeclarationScan, module_files::ModuleFiles,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{
@@ -26,8 +29,8 @@ use lsp_server::{ErrorCode, Request, RequestId, Response};
 use lsp_types::{
     InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
     request::{
-        CodeLensRefresh, Initialize, InlayHintRefreshRequest, Request as RequestMethod, Shutdown,
-        WillRenameFiles, WorkspaceSymbolRequest,
+        CodeLensRefresh, Initialize, InlayHintRefreshRequest, InlayHintResolveRequest,
+        Request as RequestMethod, Shutdown, WillRenameFiles, WorkspaceSymbolRequest,
     },
 };
 use serde_json::Value;
@@ -83,6 +86,14 @@ struct WaitingDocument {
     waited: bool,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct DocumentStamp {
+    file: FileId,
+    revision: Revision,
+    open: Option<(u64, i32)>,
+    contexts: BTreeMap<ContextKey, ContextVersion>,
+}
+
 struct CompletionInput {
     file: FileId,
     revision: Revision,
@@ -99,6 +110,7 @@ struct FormatInput {
 struct DocumentInputs {
     views: Vec<Arc<ProjectView>>,
     owner_versions: Vec<ContextVersion>,
+    module_files: Option<ModuleFiles>,
     workspace: Option<WorkspaceInputs>,
 }
 
@@ -198,7 +210,7 @@ impl MainLoop<'_> {
             self.lifecycle = Lifecycle::AwaitingInitialized;
             self.respond(Response::new_ok(
                 id.clone(),
-                lifecycle::capabilities(self.tokens.capability()),
+                lifecycle::capabilities(self.client, self.tokens.capability()),
             ));
             return Ok(());
         }
@@ -228,6 +240,15 @@ impl MainLoop<'_> {
                 self.cancel_request(pending);
             }
             self.respond(Response::new_ok(id.clone(), ()));
+            return Ok(());
+        }
+        if method == InlayHintResolveRequest::METHOD && self.client.inlay_edit {
+            let hint = inlay_hints::resolve(decode(params).map_err(invalid)?, |uri| {
+                let file = self.text.file(&self.world.sources, uri).ok()??;
+                self.hint_stamp(&file)
+            })
+            .map_err(invalid)?;
+            self.respond(Response::new_ok(id.clone(), hint));
             return Ok(());
         }
         if method == REFRESH_DECLARATIONS {
@@ -382,6 +403,7 @@ impl MainLoop<'_> {
                             .values()
                             .map(|(_, view)| view.clone())
                             .collect(),
+                        false,
                     );
                     let lexical = self.world.lexical_index.clone();
                     self.submit_workspace(id, true, move |cancel| {
@@ -556,7 +578,24 @@ impl MainLoop<'_> {
             document.waited = true;
             Admission::Wait
         } else {
-            inputs.workspace = needs_workspace.then(|| self.workspace_inputs(consumers));
+            if matches!(
+                document.request,
+                DocumentRequest::Semantic(SemanticRequest::Completion, _)
+            ) && !library::reserved(document.file.name())
+                && owners
+                    .iter()
+                    .all(|key| matches!(key, ContextKey::Package(..)))
+            {
+                let graphs = owners.iter().filter_map(ContextKey::root).map(|root| {
+                    self.roots.entries[&root]
+                        .graph
+                        .as_deref()
+                        .expect("admitted package")
+                });
+                inputs.module_files = Some(ModuleFiles::new(self.text.open_paths(), graphs));
+            }
+            inputs.workspace = needs_workspace
+                .then(|| self.workspace_inputs(consumers, document.request.is_code_action()));
             Admission::Document(inputs)
         }
     }
@@ -569,7 +608,11 @@ impl MainLoop<'_> {
         }
     }
 
-    fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
+    fn workspace_inputs(
+        &self,
+        views: Vec<Arc<ProjectView>>,
+        capture_versions: bool,
+    ) -> WorkspaceInputs {
         // A quick fix commonly touches only the open file. Check editability on
         // the worker for actual targets instead of walking all files on main.
         let graphs = self
@@ -578,12 +621,16 @@ impl MainLoop<'_> {
             .values()
             .filter_map(|root| root.graph.clone())
             .collect();
-        let versions = self
-            .text
-            .open
-            .iter()
-            .map(|(&id, document)| (id, document.version))
-            .collect();
+        // Only code actions replay edits against client document versions.
+        let versions = if capture_versions {
+            self.text
+                .open
+                .iter()
+                .map(|(&id, document)| (id, document.version))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         WorkspaceInputs {
             views,
             physical: self.world.sources.clone(),
@@ -641,6 +688,46 @@ impl MainLoop<'_> {
         Ok(ready)
     }
 
+    fn document_stamp(&self, file: &SourceFile) -> DocumentStamp {
+        DocumentStamp {
+            file: file.id(),
+            revision: file.revision(),
+            open: self
+                .text
+                .open
+                .get(&file.id())
+                .map(|open| (open.epoch, open.version)),
+            contexts: self
+                .context_keys(file)
+                .into_iter()
+                .filter_map(|key| Some((key.clone(), self.live_version(&key)?)))
+                .collect(),
+        }
+    }
+
+    fn hint_stamp(&self, file: &SourceFile) -> Option<u64> {
+        if !self.client.inlay_edit
+            || !self.config.inlay_hints.binding_types
+            || !refactoring::editable(
+                file,
+                self.roots
+                    .entries
+                    .values()
+                    .filter_map(|root| root.graph.as_deref()),
+            )
+            || self
+                .roots
+                .relevant(file.name())
+                .into_iter()
+                .any(|root| !self.roots.committed(Some(root)))
+        {
+            return None;
+        }
+        let stamp = self.document_stamp(file);
+        stamp.open?;
+        Some(inlay_hints::stamp(&stamp))
+    }
+
     fn dispatch(
         &mut self,
         id: RequestId,
@@ -652,12 +739,17 @@ impl MainLoop<'_> {
         let DocumentInputs {
             views,
             owner_versions,
+            module_files,
             workspace,
         } = inputs;
         if let DocumentRequest::SemanticTokens(tokens) = request {
             self.dispatch_semantic_tokens(id, *tokens, file, views, cache);
             return;
         }
+        let hint_stamp = match request {
+            DocumentRequest::InlayHints(_) => self.hint_stamp(&file),
+            _ => None,
+        };
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
         let root_check = matches!(request, DocumentRequest::CheckRoot(_));
@@ -718,10 +810,12 @@ impl MainLoop<'_> {
                 open_files: &open_files,
                 views: &views,
                 owner_versions: &owner_versions,
+                module_files: module_files.as_ref(),
                 lexical: lexical.as_deref(),
                 client,
                 workspace: workspace.as_ref(),
                 inlay_hints,
+                hint_stamp,
                 code_lens,
                 completion,
                 format: format.as_ref(),

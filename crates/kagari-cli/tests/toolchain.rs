@@ -17,6 +17,7 @@ use kagari_stdlib::{io, portable};
 use std::{fs, path::Path};
 
 mod contracts;
+mod create;
 mod libraries;
 mod managed;
 mod support;
@@ -223,6 +224,8 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let output = project.run(&["run", "single/output.kgr", "--progress", "always"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!project.0.join("target").exists());
+    assert!(!project.0.join("single/target").exists());
     assert_eq!(
         output.stdout,
         "hello 😀 from std::io\ndone -42 true '\\n' \"🦀\\n\"".as_bytes()
@@ -521,12 +524,11 @@ fn help_is_discoverable_and_does_not_require_a_target() {
     for heading in ["Core:", "Code Quality:", "Inspection:"] {
         assert!(top.contains(heading), "{top}");
     }
-    assert!(top.contains("explain"), "{top}");
-    assert!(top.contains("compile"), "{top}");
-    assert!(top.contains("clean"), "{top}");
     for command in [
-        "run", "build", "compile", "clean", "check", "fmt", "lint", "explain", "inspect",
+        "new", "init", "run", "build", "compile", "clean", "check", "fmt", "lint", "explain",
+        "inspect",
     ] {
+        assert!(top.contains(command), "{top}");
         let command_help = help(&["help", command]);
         assert_eq!(help(&[command, "--help"]), command_help);
         assert_eq!(help(&[command, "-h"]), command_help);
@@ -535,6 +537,12 @@ fn help_is_discoverable_and_does_not_require_a_target() {
             "{command_help}"
         );
         match command {
+            "new" | "init" => {
+                assert!(
+                    command_help.contains("--name") && command_help.contains("--lib"),
+                    "{command_help}"
+                );
+            }
             "build" => {
                 for phrase in [
                     "--app",
@@ -1051,7 +1059,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
 
     let run = project.run(&["run", "-p", "app"]);
     assert_eq!(run.status.code(), Some(43), "{run:?}");
-    assert!(!project.0.join("target/kagari/dev").exists());
+    assert!(project.0.join("target/kagari/dev/deps").is_dir());
     let built = project.run(&["build", "-p", "app", "-o", "app.kbc", "--quiet"]);
     assert!(built.status.success(), "{built:?}");
     assert!(

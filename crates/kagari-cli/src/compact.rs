@@ -7,7 +7,7 @@ mod tests;
 use self::input::Artifacts;
 use crate::{
     CliError,
-    args::{JitMode, ScriptBuild},
+    args::{JitMode, OutputOptions, ScriptBuild},
     embedding_error, output_bindings,
     progress::{Request, write_error},
     report::Report,
@@ -88,23 +88,40 @@ pub(crate) fn run_source(
 ) -> Result<i32, CliError> {
     let cancel = &request.cancel;
     request.plan(1);
-    let unit = request.unit(0, &path.display().to_string());
+    let target = path.display().to_string();
+    if request.shell.interactive() {
+        request
+            .shell
+            .action("Compiling", &target)
+            .map_err(write_error)?;
+    }
+    let unit = request.unit(0, &target);
     let driver = unit.driver();
     let program = source_session(cancel)
         .and_then(|source| check_file(driver, &source, path, cancel))
         .and_then(|checked| prepare_run(driver, &checked, script, jit, cancel));
     unit.finish(program.is_ok());
-    run_prepared(program, request, "")
+    run_prepared(program, request, "", &target)
 }
 
 pub(crate) fn run_prepared(
     program: Result<Program, CliError>,
     request: &Request,
     context: &str,
+    target: &str,
 ) -> Result<i32, CliError> {
     request.finish()?;
     match program {
-        Ok(program) => entry::run(&program, false, &request.cancel),
+        Ok(program) => {
+            if !context.is_empty() || request.shell.interactive() {
+                request.completed(1).map_err(write_error)?;
+                request
+                    .shell
+                    .action("Running", target)
+                    .map_err(write_error)?;
+            }
+            entry::run(&program, false, &request.cancel)
+        }
         Err(CliError::Source(diagnostics)) => {
             Report::write_source_failure(context, &diagnostics, request).map_err(write_error)?;
             Err(CliError::Reported(1))
@@ -144,10 +161,19 @@ pub(crate) fn prepare_run(
     jit: JitMode,
     cancel: &CancellationToken,
 ) -> Result<Program, CliError> {
-    entry::require_source(checked)?;
+    checked.require_entry().map_err(embedding_error)?;
     let program = driver
         .prepare(checked, &script.options(cancel).lowering)
         .map_err(embedding_error)?;
+    link_project(driver, program, jit, cancel)
+}
+
+pub(crate) fn link_project(
+    driver: Driver<'_>,
+    program: VerifiedCompactProgram,
+    jit: JitMode,
+    cancel: &CancellationToken,
+) -> Result<Program, CliError> {
     let engine = runtime_engine(cancel)?;
     driver
         .stage(CompileStage::Linking, cancel)
@@ -159,6 +185,7 @@ pub(crate) fn run_artifact(
     path: &Path,
     dependencies: &[PathBuf],
     jit: JitMode,
+    options: OutputOptions,
 ) -> Result<i32, CliError> {
     let cancel = CancellationToken::default();
     let input = Artifacts::read(path, dependencies)?;
@@ -177,7 +204,9 @@ pub(crate) fn run_artifact(
         ));
     }
     let engine = runtime_engine(&cancel)?;
-    entry::run(&link(engine, program, jit, &cancel)?, false, &cancel)
+    let program = link(engine, program, jit, &cancel)?;
+    entry::announce(path, options)?;
+    entry::run(&program, false, &cancel)
 }
 
 pub(crate) fn require_jit_feature(jit: JitMode) -> Result<(), CliError> {

@@ -1,7 +1,9 @@
 //! LSP completion projection and validation of the client-roundtripped resolve data.
 
+mod render;
+
 use crate::{
-    handlers::RequestInput,
+    handlers::{RESOLVE_STAMPS, RequestInput, lifecycle::CompletionDocs},
     language::{offset, range},
     protocol::source_uri,
     state::{CallableSnippets, ContextVersion},
@@ -10,15 +12,16 @@ use kagari_analyzer::{
     AnalyzerQueries,
     ide::{
         completion::{
-            CompletionCandidate, CompletionKind, CompletionRelevance, imported_call_arguments,
+            CompletionCandidate, CompletionKind, CompletionRelevance, ModuleSlot,
+            imported_call_parameters,
         },
-        imports::{ImportSuggestion, SourceEdit},
+        imports::{ImportRank, ImportSuggestion, SourceEdit},
     },
     lexical_index::LexicalIndex,
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_sema::{db::ProjectView, declarations::DeclarationId};
@@ -27,22 +30,19 @@ use kagari_source::{
     source::SourceFile,
 };
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionList, CompletionTextEdit, Documentation,
-    InsertTextFormat, MarkupContent, MarkupKind, Position, Range, TextEdit, Uri,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
+    CompletionTextEdit, Documentation, InsertTextFormat, MarkupContent, MarkupKind, Position,
+    Range, TextEdit, Uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
 use std::{
     collections::BTreeMap,
-    hash::{BuildHasher, Hash, Hasher, RandomState},
+    hash::{BuildHasher, Hash, Hasher},
     slice,
-    sync::LazyLock,
 };
 
-// Authenticate the issued target and edit against the live owners, without
-// retaining a candidate list or exposing an analysis-local declaration slot.
-static RESOLVE_STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-const DISPLAYED_AUTO_IMPORTS: usize = 64;
+const DISPLAYED_DISCOVERIES: usize = 64;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,8 +55,6 @@ struct CompletionResolveData {
     origin: Option<FileSpan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     documentation_owners: Vec<ModuleIdentity>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deferred_import: Option<SourceEdit>,
     stamp: String,
 }
 
@@ -65,7 +63,7 @@ pub(crate) struct ResolveRequest {
     item: CompletionItem,
 }
 
-type Label = (String, CompletionKind);
+type Label = (String, CompletionKind, Option<DefinitionId>);
 type Candidates = BTreeMap<Label, Vec<CompletionCandidate>>;
 
 struct Context<'a> {
@@ -77,10 +75,10 @@ struct AgreedCompletion {
     replacement: Span,
     // Each candidate retains its own context's logical documentation owner.
     candidates: Candidates,
+    module_slot: Option<ModuleSlot>,
     imports: Vec<ImportSuggestion>,
-    following_paren: bool,
     allow_call: bool,
-    deferred_imports: bool,
+    deferred_matches: bool,
 }
 
 pub(crate) fn run(
@@ -102,11 +100,30 @@ pub(crate) fn run(
         let uri = source_uri(input.name()).ok_or("completion input has no document URI")?;
         let edit_range = replacement_range(input, &completions)?;
         let owner_stamp = owner_stamp(&contexts);
-        let snippets = request.client.completion_snippets
-            && request.completion.callable_snippets == CallableSnippets::AddParentheses
-            && completions.allow_call
-            && !completions.following_paren;
-        for ((label, kind), candidates) in &completions.candidates {
+        let calls = if request.client.completion_snippets && completions.allow_call {
+            request.completion.callable_snippets
+        } else {
+            CallableSnippets::None
+        };
+        let mut newline = None;
+        let modules;
+        let visible =
+            if let (Some(slot), Some(paths)) = (&completions.module_slot, request.module_files) {
+                let prefix = &input.text()[completions.replacement.start..offset];
+                let files = slot
+                    .discover(paths, prefix, cancel)
+                    .map_err(|_| "completion cancelled")?;
+                let truncated = files.len() > DISPLAYED_DISCOVERIES;
+                modules = files.take(DISPLAYED_DISCOVERIES).collect::<Vec<_>>();
+                Visible {
+                    items: modules.iter().map(slice::from_ref).collect(),
+                    truncated,
+                }
+            } else {
+                select_candidates(&completions.candidates, cancel)?
+            };
+        incomplete = completions.deferred_matches || visible.truncated;
+        for (index, candidates) in visible.items.into_iter().enumerate() {
             check_cancel(cancel)?;
             let mut data = CompletionResolveData::new(input, &uri, offset);
             data.origin = candidates[0].origin;
@@ -118,27 +135,70 @@ pub(crate) fn run(
                     .unwrap_or_default();
             }
             let first = &candidates[0];
+            let (label, kind) = (&first.label, &first.kind);
             let relevance = candidates
                 .iter()
                 .map(|candidate| candidate.relevance)
                 .max()
                 .unwrap_or_default();
-            let detail = candidates
+            let mut detail = candidates
                 .iter()
                 .all(|item| item.detail == first.detail)
                 .then(|| first.detail.clone())
                 .flatten();
-            let arguments = first.call_arguments().filter(|arguments| {
-                snippets
+            let spelling = first.insertion.as_deref().unwrap_or(label);
+            let template = first.snippet.as_deref().filter(|_| {
+                request.client.completion_snippets
                     && candidates
                         .iter()
-                        .all(|item| item.call_arguments() == Some(*arguments))
+                        .all(|candidate| candidate.snippet == first.snippet)
             });
-            let (edit, format) = primary_edit(
-                edit_range,
-                first.insertion.as_deref().unwrap_or(label),
-                arguments,
-            );
+            if *kind == CompletionKind::Snippet && template.is_none() {
+                continue;
+            }
+            let snippet = if let Some(template) = template {
+                let separator = newline.get_or_insert_with(|| {
+                    render::line_break(
+                        input,
+                        completions.replacement.start,
+                        request.client.adjusts_indentation,
+                    )
+                });
+                Some(template.replace('\n', separator))
+            } else {
+                render::call(
+                    spelling,
+                    calls,
+                    candidates.iter().map(|item| item.parameters.as_ref()),
+                    cancel,
+                )?
+            };
+            let (edit, format) = render::primary_edit(edit_range, spelling, snippet);
+            let mut label_details =
+                if request.client.completion_labels && first.parameters.is_some() {
+                    detail.as_deref().and_then(render::signature)
+                } else {
+                    None
+                };
+            let mut additional_text_edits = None;
+            let sort_text = if let Some((import, rank)) = &first.trait_import {
+                additional_text_edits = Some(vec![import_edit(input, import.edit.clone())?]);
+                if request.client.completion_labels {
+                    label_details
+                        .get_or_insert_with(Default::default)
+                        .description = Some(import.path.clone());
+                } else {
+                    detail = Some(match detail {
+                        Some(signature) => format!("{signature} (from {})", import.path),
+                        None => import.path.clone(),
+                    });
+                }
+                import_sort_key(*rank, label, &import.path)
+            } else if completions.module_slot.is_some() {
+                format!("{index:04}")
+            } else {
+                format!("{}_{label}_{:02}", bucket(relevance), *kind as u8)
+            };
             let filter = if *kind == CompletionKind::Attribute
                 && input.text()[completions.replacement.start..completions.replacement.end]
                     .starts_with('"')
@@ -151,52 +211,75 @@ pub(crate) fn run(
                 owner_stamp,
                 CompletionItem {
                     label: label.clone(),
+                    label_details,
                     kind: Some(item_kind(*kind)),
                     detail,
                     filter_text: Some(filter.to_owned()),
                     text_edit: Some(edit),
                     insert_text_format: Some(format),
-                    sort_text: Some(format!("{}_{label}_{:02}", bucket(relevance), *kind as u8)),
+                    sort_text: Some(sort_text),
+                    additional_text_edits,
                     ..CompletionItem::default()
                 },
             )?);
         }
-        incomplete =
-            completions.deferred_imports || completions.imports.len() > DISPLAYED_AUTO_IMPORTS;
-        completions
-            .imports
-            .sort_by(|a, b| (&a.label, &a.path, &a.target).cmp(&(&b.label, &b.path, &b.target)));
-        completions.imports.truncate(DISPLAYED_AUTO_IMPORTS);
+        incomplete |= completions.imports.len() > DISPLAYED_DISCOVERIES;
+        completions.imports.sort_unstable_by(|a, b| {
+            (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))
+        });
+        completions.imports.truncate(DISPLAYED_DISCOVERIES);
         for mut suggestion in completions.imports {
             check_cancel(cancel)?;
             let mut data = CompletionResolveData::new(input, &uri, offset);
             data.origin = Some(suggestion.origin);
             data.documentation_owners = vec![suggestion.target.module().clone(); contexts.len()];
-            let additional_text_edits = if request.client.completion_additional_edits {
-                data.deferred_import = suggestion.import.take();
+            // Clients can filter this list across subsequent edits. The issued
+            // revision may expire before resolve, so acceptance must stand alone.
+            let additional_text_edits = suggestion
+                .import
+                .take()
+                .map(|edit| import_edit(input, edit))
+                .transpose()?
+                .map(|edit| vec![edit]);
+            let sort_text = Some(import_sort_key(
+                suggestion.rank,
+                &suggestion.label,
+                &suggestion.path,
+            ));
+            let snippet = if calls == CallableSnippets::None {
                 None
             } else {
-                suggestion
-                    .import
-                    .take()
-                    .map(|edit| import_edit(input, edit))
-                    .transpose()?
-                    .map(|edit| vec![edit])
+                let parameters = contexts
+                    .iter()
+                    .map(|context| {
+                        imported_call_parameters(context.view, &suggestion.target, cancel)
+                            .map_err(|err| err.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                render::call(
+                    &suggestion.replacement,
+                    calls,
+                    parameters.iter().map(Option::as_ref),
+                    cancel,
+                )?
             };
-            let sort_text = Some(format!("4_{}_{}", suggestion.label, suggestion.path));
-            let arguments = if snippets {
-                agreed_call_arguments(&contexts, &suggestion, cancel)?
-            } else {
-                None
-            };
-            let (edit, format) = primary_edit(edit_range, &suggestion.replacement, arguments);
+            let (edit, format) = render::primary_edit(edit_range, &suggestion.replacement, snippet);
+            let label_details =
+                request
+                    .client
+                    .completion_labels
+                    .then(|| CompletionItemLabelDetails {
+                        detail: None,
+                        description: Some(suggestion.path.clone()),
+                    });
             items.push(data.issue(
                 owner_stamp,
                 CompletionItem {
                     kind: Some(import_kind(&suggestion)),
                     filter_text: Some(suggestion.label.clone()),
                     label: suggestion.label,
-                    detail: Some(suggestion.path),
+                    detail: label_details.is_none().then_some(suggestion.path),
+                    label_details,
                     text_edit: Some(edit),
                     insert_text_format: Some(format),
                     sort_text,
@@ -215,33 +298,59 @@ pub(crate) fn run(
     .map_err(|err| err.to_string())
 }
 
-fn bucket(relevance: CompletionRelevance) -> u8 {
-    match relevance {
-        CompletionRelevance::Expected => 0,
-        CompletionRelevance::Local => 1,
-        CompletionRelevance::Scope => 2,
-        CompletionRelevance::Implicit => 3,
-    }
+fn import_sort_key(rank: ImportRank, label: &str, path: &str) -> String {
+    let (class, end) = match rank {
+        ImportRank::Exact => (0, 0),
+        ImportRank::Prefix => (1, 0),
+        ImportRank::Substring => (2, 0),
+        ImportRank::Subsequence(end) => (3, end),
+    };
+    format!("4_{class}_{end:016x}_{label} {path}")
 }
 
-fn agreed_call_arguments(
-    contexts: &[Context<'_>],
-    suggestion: &ImportSuggestion,
+struct Visible<'a> {
+    items: Vec<&'a [CompletionCandidate]>,
+    truncated: bool,
+}
+
+/// Method imports occur only at a dot. Named imports use their own checked
+/// paths and never compete for the same slots in one completion list.
+fn select_candidates<'a>(
+    candidates: &'a Candidates,
     cancel: &CancellationToken,
-) -> Result<Option<bool>, String> {
-    let mut agreed = None;
-    for context in contexts {
-        let arguments = imported_call_arguments(context.view, &suggestion.target, cancel)
-            .map_err(|err| err.to_string())?;
-        let Some(arguments) = arguments else {
-            return Ok(None);
-        };
-        if agreed.is_some_and(|prior| prior != arguments) {
-            return Ok(None);
+) -> Result<Visible<'a>, String> {
+    let mut items = Vec::with_capacity(candidates.len());
+    let mut methods = Vec::new();
+    for group in candidates.values() {
+        check_cancel(cancel)?;
+        let first = &group[0];
+        if let Some((import, rank)) = &first.trait_import {
+            methods.push(((*rank, &first.label, &import.path), group.as_slice()));
+        } else {
+            items.push(group.as_slice());
         }
-        agreed = Some(arguments);
     }
-    Ok(agreed)
+    let truncated = methods.len() > DISPLAYED_DISCOVERIES;
+    methods.sort_unstable_by_key(|(key, _)| *key);
+    items.extend(
+        methods
+            .into_iter()
+            .take(DISPLAYED_DISCOVERIES)
+            .map(|(_, group)| group),
+    );
+    Ok(Visible { items, truncated })
+}
+
+fn bucket(relevance: CompletionRelevance) -> &'static str {
+    match relevance {
+        CompletionRelevance::ExpectedNamed => "0_0",
+        CompletionRelevance::ExpectedLocal => "0_1",
+        CompletionRelevance::Expected => "0_2",
+        CompletionRelevance::ExpectedCall => "0_3",
+        CompletionRelevance::Local => "1",
+        CompletionRelevance::Scope => "2",
+        CompletionRelevance::Implicit => "3",
+    }
 }
 
 impl ResolveRequest {
@@ -266,7 +375,7 @@ impl ResolveRequest {
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         check_cancel(cancel)?;
-        let Self { mut data, mut item } = self;
+        let Self { data, mut item } = self;
         // Routing has already resolved the URI to this normalized source.
         if data.file != input.id() || data.revision != input.revision() {
             return Err(
@@ -277,32 +386,17 @@ impl ResolveRequest {
         if contexts.is_empty() || data.stamp != data.signature(owner_stamp(&contexts), &item) {
             return Err("completion item identity is invalid or stale".into());
         }
-        if let Some(edit) = data.deferred_import.take() {
-            let expected = import_edit(input, edit)?;
-            let primary = match item.text_edit.as_ref() {
-                Some(CompletionTextEdit::Edit(edit)) => edit.range,
-                Some(CompletionTextEdit::InsertAndReplace(edit)) => edit.replace,
-                None => return Err("missing completion primary edit".into()),
-            };
-            let additional = expected.range;
-            if additional.end >= primary.start && primary.end >= additional.start {
-                return Err("completion import edit overlaps the primary edit".into());
-            }
-            if item
-                .additional_text_edits
-                .as_deref()
-                .is_some_and(|edits| edits != slice::from_ref(&expected))
-            {
-                return Err("completion import edits do not match the issued item".into());
-            }
-            item.additional_text_edits = Some(vec![expected]);
-        }
-        item.documentation = agreed_documentation(&contexts, &data, cancel)?.map(|value| {
-            Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value,
-            })
-        });
+        item.documentation = match request.client.completion_docs {
+            CompletionDocs::Disabled => None,
+            format => agreed_documentation(&contexts, &data, cancel)?.map(|value| {
+                let kind = if matches!(format, CompletionDocs::PlainText) {
+                    MarkupKind::PlainText
+                } else {
+                    MarkupKind::Markdown
+                };
+                Documentation::MarkupContent(MarkupContent { kind, value })
+            }),
+        };
         check_cancel(cancel)?;
         to_value(item).map_err(|err| err.to_string())
     }
@@ -349,18 +443,28 @@ fn agreed_completion(
         for candidate in list.candidates {
             check_cancel(cancel)?;
             unique
-                .entry((candidate.label.clone(), candidate.kind))
+                .entry((
+                    candidate.label.clone(),
+                    candidate.kind,
+                    candidate
+                        .trait_import
+                        .as_ref()
+                        .map(|(import, _)| import.target.clone()),
+                ))
                 .and_modify(|it| *it = None)
                 .or_insert(Some(candidate));
         }
         if let Some(prior) = &mut agreed {
-            if prior.replacement != list.replacement
-                || prior.following_paren != list.following_paren
-            {
+            let same_slot = match (&mut prior.module_slot, list.module_slot) {
+                (Some(prior), Some(slot)) => prior.agree(slot),
+                (None, None) => true,
+                _ => false,
+            };
+            if prior.replacement != list.replacement || !same_slot {
                 return Ok(None);
             }
             prior.allow_call &= list.allow_call;
-            prior.deferred_imports |= list.deferred_imports;
+            prior.deferred_matches |= list.deferred_matches;
             prior.imports.retain(|suggestion| {
                 list.imports
                     .binary_search_by(|candidate| {
@@ -382,14 +486,14 @@ fn agreed_completion(
         } else {
             agreed = Some(AgreedCompletion {
                 replacement: list.replacement,
+                module_slot: list.module_slot,
                 candidates: unique
                     .into_iter()
                     .filter_map(|(label, candidate)| Some((label, vec![candidate?])))
                     .collect(),
                 imports: list.imports,
-                following_paren: list.following_paren,
                 allow_call: list.allow_call,
-                deferred_imports: list.deferred_imports,
+                deferred_matches: list.deferred_matches,
             });
         }
     }
@@ -418,6 +522,8 @@ fn import_kind(suggestion: &ImportSuggestion) -> CompletionItemKind {
 
 fn same_target(a: &CompletionCandidate, b: &CompletionCandidate) -> bool {
     a.insertion == b.insertion
+        && a.trait_import == b.trait_import
+        && (a.trait_import.is_none() || a.declaration == b.declaration)
         && match (a.origin, b.origin) {
             (Some(a), Some(b)) => a == b,
             (None, None) => a.declaration == b.declaration,
@@ -434,7 +540,6 @@ impl CompletionResolveData {
             offset,
             origin: None,
             documentation_owners: Vec::new(),
-            deferred_import: None,
             stamp: String::new(),
         }
     }
@@ -453,10 +558,6 @@ impl CompletionResolveData {
         let origin = self
             .origin
             .map(|site| (site.file, site.revision, site.range.start, site.range.end));
-        let import = self
-            .deferred_import
-            .as_ref()
-            .map(|edit| (edit.span.start, edit.span.end, &edit.text));
         let mut hasher = RESOLVE_STAMPS.build_hasher();
         (
             owner_stamp,
@@ -466,7 +567,6 @@ impl CompletionResolveData {
             self.offset,
             origin,
             &self.documentation_owners,
-            import,
         )
             .hash(&mut hasher);
 
@@ -490,7 +590,16 @@ impl CompletionResolveData {
             &item.sort_text,
             &item.filter_text,
             &item.insert_text,
-            item.command.is_some(),
+            item.label_details
+                .as_ref()
+                .map(|label| (&label.detail, &label.description)),
+            item.command
+                .as_ref()
+                .map(|command| (&command.title, &command.command, &command.arguments)),
+            &item.commit_characters,
+            item.preselect,
+            item.deprecated,
+            to_value(&item.tags).expect("completion tags serialize as integers"),
         )
             .hash(&mut hasher);
         match item.text_edit.as_ref() {
@@ -502,15 +611,13 @@ impl CompletionResolveData {
                 (2_u8, edit.insert, edit.replace, &edit.new_text).hash(&mut hasher);
             }
         }
-        if self.deferred_import.is_none() {
-            item.additional_text_edits
-                .as_ref()
-                .map(Vec::len)
-                .hash(&mut hasher);
-            if let Some(edits) = &item.additional_text_edits {
-                for edit in edits {
-                    (edit.range, &edit.new_text).hash(&mut hasher);
-                }
+        item.additional_text_edits
+            .as_ref()
+            .map(Vec::len)
+            .hash(&mut hasher);
+        if let Some(edits) = &item.additional_text_edits {
+            for edit in edits {
+                (edit.range, &edit.new_text).hash(&mut hasher);
             }
         }
         format!("{:016x}", hasher.finish())
@@ -557,19 +664,6 @@ fn replacement_range(input: &SourceFile, completions: &AgreedCompletion) -> Resu
     range(input, completions.replacement).ok_or_else(|| "invalid completion edit range".into())
 }
 
-fn primary_edit(
-    range: Range,
-    spelling: &str,
-    arguments: Option<bool>,
-) -> (CompletionTextEdit, InsertTextFormat) {
-    let (text, format) = match arguments {
-        Some(true) => (format!("{spelling}($1)$0"), InsertTextFormat::SNIPPET),
-        Some(false) => (format!("{spelling}()$0"), InsertTextFormat::SNIPPET),
-        None => (spelling.to_owned(), InsertTextFormat::PLAIN_TEXT),
-    };
-    (CompletionTextEdit::Edit(TextEdit::new(range, text)), format)
-}
-
 fn item_kind(kind: CompletionKind) -> CompletionItemKind {
     match kind {
         CompletionKind::Binding => CompletionItemKind::VARIABLE,
@@ -587,7 +681,7 @@ fn item_kind(kind: CompletionKind) -> CompletionItemKind {
         CompletionKind::TypeAlias | CompletionKind::Primitive => CompletionItemKind::CLASS,
         CompletionKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
         CompletionKind::Attribute => CompletionItemKind::PROPERTY,
-        CompletionKind::Stub => CompletionItemKind::SNIPPET,
+        CompletionKind::Stub | CompletionKind::Snippet => CompletionItemKind::SNIPPET,
     }
 }
 
@@ -652,12 +746,14 @@ mod tests {
     ) -> RequestInput<'a> {
         RequestInput {
             open_files: &[],
+            module_files: None,
             views,
             owner_versions: versions,
             lexical: None,
             client: Default::default(),
             workspace: None,
             inlay_hints: Default::default(),
+            hint_stamp: None,
             code_lens: Default::default(),
             completion: Default::default(),
             format: None,
@@ -910,10 +1006,15 @@ mod tests {
         let cursor = Position::new(1, 10);
         let left_items = complete(input, std::slice::from_ref(&left), cursor).items;
         let right_items = complete(input, std::slice::from_ref(&right), cursor).items;
-        assert_eq!(left_items.len(), 1);
-        assert_eq!(right_items.len(), 1);
-        assert_eq!(left_items[0].label, "length");
-        assert_eq!(right_items[0].label, "length");
+        for items in [&left_items, &right_items] {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].label, "length");
+            assert_eq!(items[1].label, "measure");
+            assert_eq!(
+                items[1].additional_text_edits.as_ref().unwrap()[0].new_text,
+                "use dep::Measure as _;\n"
+            );
+        }
         let right_request = request(std::slice::from_ref(&right), &[ContextVersion(2)]);
         let cancel = CancellationToken::default();
         assert!(
@@ -939,9 +1040,13 @@ mod tests {
             complete_request(input, &request(&equivalent, &versions), cursor, &cancel).unwrap(),
         )
         .unwrap();
-        let [item] = list.items.as_slice() else {
-            panic!("{list:?}")
-        };
+        assert_eq!(list.items.len(), 2);
+        let item = &list.items[1];
+        assert_eq!(item.label, "measure");
+        assert_eq!(
+            item.additional_text_edits,
+            left_items[1].additional_text_edits
+        );
         let reordered = [second_left, left];
         let reversed_versions = [versions[1], versions[0]];
         let response: CompletionItem = from_value(

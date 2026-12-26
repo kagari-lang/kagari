@@ -1,0 +1,45 @@
+pub struct Sample {}
+
+mod lib {
+    mod hidden {
+        pub mod api {
+            pub mod nested {
+                pub fn fetch_user() -> i32 {
+                    1
+                }
+            }
+        }
+
+        pub trait Zoom {
+            fn zoom(self, depth: i32) -> i32;
+        }
+
+        impl Zoom for crate::Sample {
+            fn zoom(self, depth: i32) -> i32 {
+                depth
+            }
+        }
+    }
+
+    pub use self::hidden::api as Public;
+    pub use self::hidden::Zoom as Lens;
+    pub use self::hidden::Zoom as OtherLens;
+
+    pub struct Helper {}
+
+    pub struct Tag {}
+}
+
+use crate::lib::{Helper, Tag};
+
+fn Lens() -> i32 {
+    1
+}
+
+fn show(x: Sample) -> i32 {
+    x.zo(2)
+}
+
+fn broken() -> i32 {
+    true
+}

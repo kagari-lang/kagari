@@ -1,14 +1,17 @@
 //! Detached discovery for a registry of independent workspace roots.
 
 use super::{
-    ProjectionError,
+    ProjectionError, declaration_path,
     local::{PackageGraph, SourceCapture},
     project::{
         Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
         display_error, path_text,
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_package::{
     filesystem::FilesystemSources,
     identity::PackageSelection,
@@ -16,11 +19,11 @@ use kagari_package::{
     modules::{ModuleDeclarations, ModuleLimits, SourceInput},
 };
 use kagari_source::{
-    declaration_tree::profile,
     identity::FileId,
     source::SourceFile,
     source_database::{SourceDatabase, SourceSnapshot, normalize_source_name},
 };
+use kagari_std_source::profile::Profile;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -57,7 +60,7 @@ pub struct DiscoveredGraphDelta {
 pub struct CommittedProjectGraph {
     root: PathBuf,
     graph: PackageGraph<FileId>,
-    paths: BTreeSet<String>,
+    pub(super) paths: Arc<BTreeSet<String>>,
     manifests: BTreeSet<String>,
     declarations: Option<Declarations>,
     exports: BTreeMap<FileId, ModuleIdentity>,
@@ -177,7 +180,7 @@ pub fn discover_project(
         bases.extend(observed);
     }
     if let Some(previous) = previous {
-        for path in &previous.paths {
+        for path in previous.paths.iter() {
             check_cancel(cancel)?;
             if bases.contains_key(path) {
                 continue;
@@ -263,7 +266,7 @@ impl DiscoveredGraphDelta {
         Ok(CommittedProjectGraph {
             root: self.root,
             graph: self.graph.bind_files(&ids),
-            paths,
+            paths: Arc::new(paths),
             manifests: self.manifests,
             declarations: self.declarations,
             exports,
@@ -282,6 +285,50 @@ impl CommittedProjectGraph {
     /// Package selections that directly bind this file (not selections that merely import it).
     pub fn owners(&self, file: FileId) -> &[PackageSelection] {
         self.graph.owners.get(&file).map_or(&[], Vec::as_slice)
+    }
+
+    /// Authored package name, physical module and workspace membership per binding.
+    /// A shared document can have a different binding in each package.
+    pub fn authored_modules(
+        &self,
+        file: FileId,
+    ) -> impl Iterator<Item = (&str, &ModuleIdentity, bool)> {
+        self.owners(file)
+            .iter()
+            .map(move |owner| {
+                let node = &self.graph.nodes[owner];
+                (owner.family.name(), &node.files[&file], node.member)
+            })
+            .chain(
+                self.exports
+                    .get(&file)
+                    .map(|module| (module.package().as_str(), module, false)),
+            )
+    }
+
+    /// Exact package identities reached by a manifest alias in this root.
+    pub fn alias_targets<'a>(&'a self, name: &'a str) -> impl Iterator<Item = PackageId> + 'a {
+        self.graph.nodes.values().flat_map(move |node| {
+            let local = node
+                .local
+                .iter()
+                .filter(move |(alias, _)| alias.eq_ignore_ascii_case(name))
+                .map(|(_, target)| target.family.package_id());
+            let exported = node
+                .exported
+                .iter()
+                .filter(move |(alias, _)| alias.eq_ignore_ascii_case(name))
+                .map(|(_, target)| target.clone());
+            local.chain(exported)
+        })
+    }
+
+    /// The same selection used for semantic inputs, including restricted exports.
+    pub fn std_profile(&self) -> Profile {
+        self.declarations
+            .as_ref()
+            .map(|d| d.profile)
+            .unwrap_or_default()
     }
 
     /// All available package contexts, including external local dependencies.
@@ -364,10 +411,7 @@ impl CommittedProjectGraph {
         else {
             return false;
         };
-        normalize_source_name(name).is_ok_and(|name| {
-            Path::new(&name).starts_with(&directory)
-                || Path::new(&name) == profile::path(Path::new(&directory))
-        })
+        normalize_source_name(name).is_ok_and(|name| declaration_path(directory, name))
     }
 
     /// Assemble an immutable context from a matching shared physical snapshot. Package

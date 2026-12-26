@@ -158,6 +158,8 @@ pub(crate) struct Hooks {
     pub(crate) discovered: Option<TestDiscoveredHook>,
     pub(crate) request: Option<TestRequestHook>,
     pub(crate) diagnostic: Option<TestDiagnosticHook>,
+    /// Separate worker-order assertions from the production deadline on slow CI runners.
+    pub(crate) clear_window: Option<Duration>,
     pub(crate) build: Option<BuildHook>,
     pub(crate) publish_diagnostics: Option<TestPublishHook>,
     pub(crate) publish_check: Option<TestPublishHook>,

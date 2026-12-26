@@ -97,6 +97,14 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
         let variant = facts.typed.type_table().pattern_variant(pattern).unwrap();
         let variant = facts.aggregates.variant(variant).unwrap();
         assert_eq!(variant.owner.module().package().as_str(), "kagari-core");
+        assert_eq!(
+            snapshot
+                .queries()
+                .nominal_type_at(file, offset, &Default::default())
+                .unwrap(),
+            Some(binding::option_declaration()),
+            "the matched pattern has type Option<i32> even though the arm returns i32",
+        );
     }
     let core = snapshot
         .queries()

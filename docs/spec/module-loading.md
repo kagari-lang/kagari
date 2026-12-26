@@ -141,7 +141,7 @@ formatting, linting and offline inspection.
 - [`kg compile <FILE.kgr>`](toolchain-tools.md#explicit-root-compiler)
   follows declared modules without project discovery. Use `--single-file`
   to read only the named file.
-- `kg run` compiles and invokes the selected project's separate `main` entry;
+- `kg run` builds or reuses the selected package and invokes its `main` entry.
   `kg run <FILE.kgr>` compiles and runs a standalone source file.
 - `kg run <ROOT.kbc> [--dep <PACKAGE.kbc>]...` and `kg run <APP.kapp>` validate
   and execute the root entry without reading manifests or source files. Use the
@@ -186,8 +186,10 @@ select another parent. An explicit `-o PATH` requests an additional copy
 of the selected root. See [build inputs and updates](packages.md#build-inputs-and-updates)
 for the identities of the generation and its products.
 
-Source and project `run` prepare verified code directly without
-publishing a build product or printing a `built` path. Both project commands use
+Project `run` builds or reuses the same [verified package and dependencies](toolchain-tools.md#exact-build-reuse)
+as project `build`. It links that in-memory program without reopening exported
+paths or printing a `built` path. Running an explicit source file prepares
+verified code directly without publishing a product. Both project commands use
 the same package acquisition, lockfile policy and structured registrations.
 Neither reads or writes generated Native declarations. `run --output` is invalid.
 

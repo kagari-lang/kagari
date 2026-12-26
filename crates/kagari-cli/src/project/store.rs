@@ -15,7 +15,7 @@ use self::{
 };
 use crate::{
     CliError,
-    args::{ProjectArgs, ScriptBuild},
+    args::{ProjectAction, ProjectArgs, ScriptBuild},
     delivery::{Delivery, Encoded},
     project::{locate, package_error},
     publication::Staged,
@@ -23,9 +23,8 @@ use crate::{
     storage::{Store, directory, file},
 };
 use blake3::{Hasher, hash};
-use kagari::engine::source::driver::Profile;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
-use kagari_bytecode::artifact::ArtifactKind;
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_package::{
     snapshot::ProgramInputs,
     workspace::{MemberSelection, WorkspaceInputs},
@@ -58,20 +57,29 @@ pub(super) struct Ticket<'a> {
     target: &'a Target,
     inputs: &'a ProgramInputs,
     owner: Owner,
-    kind: ArtifactKind,
+    action: ProjectAction,
     jobs: NonZeroUsize,
     dir: PathBuf,
     suppliers: BTreeMap<PackageId, Owner>,
     predecessor: Option<String>,
     root_limit: usize,
     pub(super) output_inputs: Option<Vec<u8>>,
+    pub(super) program: Option<VerifiedCompactProgram>,
     epoch: u64,
 }
 
 type Sessions<T> = BTreeMap<PackageId, T>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reuse {
+    Bypass,
+    Exact,
+    Incremental,
+}
+
 pub(super) struct Published {
     pub reused: bool,
+    pub program: Option<VerifiedCompactProgram>,
     pub product: Product,
     pub export: Result<(), CliError>,
 }
@@ -85,10 +93,7 @@ impl Target {
         let parent = parent.unwrap_or_else(|| workspace.join("target"));
         let store =
             Store::open(&parent, true)?.ok_or_else(|| failure("missing managed directory"))?;
-        let profile = match script.profile() {
-            Profile::Dev => "dev",
-            Profile::Release => "release",
-        };
+        let profile = script.profile_name();
         Ok(Self {
             store,
             workspace: workspace_id(workspace)?,
@@ -103,7 +108,7 @@ impl Target {
     pub(super) fn begin<'a>(
         &'a self,
         inputs: &'a ProgramInputs,
-        kind: ArtifactKind,
+        action: ProjectAction,
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<Ticket<'a>, CliError> {
@@ -111,7 +116,7 @@ impl Target {
             &self.workspace,
             self.profile,
             inputs.root(),
-            kind.extension(),
+            action.kind().extension(),
         );
         let dir = self.profile_dir().join("roots").join(owner.scope()?);
         let _guard = self.store.read(cancel)?;
@@ -120,8 +125,9 @@ impl Target {
             target: self,
             inputs,
             owner,
-            kind,
+            action,
             jobs,
+            program: None,
             dir,
             suppliers: BTreeMap::new(),
             predecessor,
@@ -137,7 +143,7 @@ impl Ticket<'_> {
         mut self,
         input: String,
         output: Option<&Path>,
-        reuse: bool,
+        reuse: Reuse,
         project: bool,
         cancel: &CancellationToken,
         compile: impl FnOnce(
@@ -146,24 +152,28 @@ impl Ticket<'_> {
             Option<(Vec<u8>, Delivery)>,
         ) -> Result<(Encoded, Option<Sessions<Vec<u8>>>), CliError>,
     ) -> Result<Published, CliError> {
-        if reuse && let Some(product) = self.restore(&input, output, cancel)? {
+        if reuse != Reuse::Bypass
+            && let Some(product) = self.restore(&input, output, cancel)?
+        {
             observe::count("cache.exact", 1);
             return Ok(product);
         }
         observe::count("cache.compile", 1);
-        let prior = if reuse {
-            self.previous_output(cancel)?
+        let (previous, prior) = if reuse == Reuse::Incremental {
+            let prior = self.previous_output(cancel)?;
+            (self.sessions(!project || prior.is_none(), cancel)?, prior)
         } else {
-            None
-        };
-        let previous = if reuse {
-            self.sessions(!project || prior.is_none(), cancel)?
-        } else {
-            Sessions::default()
+            (Sessions::default(), None)
         };
         check(cancel)?;
         let (delivery, session) = compile(previous, &mut self, prior)?;
-        self.commit(input, delivery, session.filter(|_| reuse), output, cancel)
+        self.commit(
+            input,
+            delivery,
+            session.filter(|_| reuse == Reuse::Incremental),
+            output,
+            cancel,
+        )
     }
 
     /// The complete encoded set is admitted before the publication lock. A
@@ -177,7 +187,7 @@ impl Ticket<'_> {
         cancel: &CancellationToken,
     ) -> Result<Published, CliError> {
         let _stage = observe::span("project.commit");
-        let delivery = delivery.into_delivery(self.kind)?;
+        let delivery = delivery.into_delivery(self.action.kind())?;
         let generation = Generation::new(&self.owner, input, &delivery)?;
         let bytes = json(&generation)?;
         let store = &self.target.store;
@@ -242,7 +252,7 @@ impl Ticket<'_> {
                     sessions::stage(&self.dir, &generation.scope, blob, false, cancel)?
                 {
                     history.push((self.dir.join(sessions::NAME), file));
-                    reference = Some((&owner, Verdict::reference(id, self.kind)));
+                    reference = Some((&owner, Verdict::reference(id, self.action.kind())));
                 }
             }
             history.extend(self.target.stage_sessions(
@@ -267,6 +277,7 @@ impl Ticket<'_> {
             .try_for_each(|(path, file)| file.replace(&path));
         let mut published = self.export(&generation, &delivery.root, output, cancel);
         published.export = published.export.and(cached);
+        published.program = self.program;
         Ok(published)
     }
 
@@ -306,6 +317,7 @@ impl Ticket<'_> {
             product,
             export,
             reused: false,
+            program: None,
         }
     }
 }
@@ -441,12 +453,18 @@ fn failure(error: impl Display) -> CliError {
     CliError::message(1, format!("managed build store: {error}"))
 }
 
+#[derive(Default)]
+pub(super) struct Removed {
+    pub files: usize,
+    pub bytes: u128,
+}
+
 pub(super) fn clean_project(
     args: &ProjectArgs,
     release: bool,
     cwd: &Path,
     cancel: &CancellationToken,
-) -> Result<(), CliError> {
+) -> Result<Removed, CliError> {
     let (source, directory) = locate(args, cwd)?;
     let workspace = WorkspaceInputs::load(
         &source,
@@ -475,7 +493,7 @@ pub(super) fn clean_project(
         .as_ref()
         .map_or_else(|| path.join("target"), |path| cwd.join(path));
     let Some(store) = Store::open(&parent, false)? else {
-        return Ok(());
+        return Ok(Removed::default());
     };
     clean::remove(
         &store,

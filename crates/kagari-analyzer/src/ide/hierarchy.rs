@@ -87,22 +87,20 @@ pub fn prepare(
         let Some(module) = queries.analysis_at(file, offset) else {
             continue;
         };
-        let call = if matches!(kind, HierarchyKind::Call) {
-            calls::callee_at(module, offset, cancel)?
-        } else {
-            None
+        let definition = match kind {
+            HierarchyKind::Type => queries.nominal_type_at(file, offset, cancel)?,
+            HierarchyKind::Call => match calls::callee_at(module, offset, cancel)? {
+                Some(id) => Some(id),
+                None => queries
+                    .definition_at(file, offset, cancel)?
+                    .and_then(|declaration| match declaration.id {
+                        DeclarationId::Definition(id) => Some(id),
+                        _ => None,
+                    }),
+            },
         };
-        let definition = match call {
-            Some(definition) => definition,
-            None => {
-                let Some(declaration) = queries.definition_at(file, offset, cancel)? else {
-                    return Ok(None);
-                };
-                let DeclarationId::Definition(definition) = &declaration.id else {
-                    return Ok(None);
-                };
-                definition.clone()
-            }
+        let Some(definition) = definition else {
+            return Ok(None);
         };
         let Some(item) = item(view, &definition, kind, cancel)? else {
             return Ok(None);

@@ -24,7 +24,8 @@ use serde::{Serialize, Serializer};
 use serde_json::to_writer;
 use std::{
     collections::BTreeMap,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
+    path::Path,
     sync::Arc,
 };
 
@@ -378,10 +379,6 @@ impl Report {
         }
     }
 
-    pub fn finish(self, options: OutputOptions) -> Result<(), CliError> {
-        self.complete(&Request::new("", options))
-    }
-
     /// The selection loop calls this only for the next contiguous completed root.
     pub fn flush_root(&mut self, request: &Request, more: bool) {
         if request.shell.enabled() && self.flushed != self.records.len() {
@@ -468,6 +465,7 @@ impl Report {
     }
 
     fn write_terminal(&mut self, request: &Request, show_summary: bool) -> io::Result<()> {
+        let concise = show_summary && self.summary.exit_code == 0 && self.records.is_empty();
         request.shell.batch(false, |output, screen| {
             self.write_records(output, screen, request.options)?;
             let omitted = self.budget.omitted;
@@ -477,7 +475,7 @@ impl Report {
             if self.summary.truncated {
                 writeln!(output,"Diagnostic collection was truncated. Counts include only collected findings and more may exist.")?;
             }
-            if request.options.quiet || request.options.message_format == MessageFormat::Short {
+            if concise || request.options.quiet || request.options.message_format == MessageFormat::Short {
                 return Ok(());
             }
             if self.summary.command != "fmt" {
@@ -500,12 +498,34 @@ impl Report {
             }
             Ok(())
         })?;
+        if concise {
+            request.completed(self.summary.succeeded)?;
+        }
         if !request.options.quiet && !self.products.is_empty() {
-            let mut output = io::stdout().lock();
-            for product in &self.products {
-                product.write_text(&mut output)?;
+            if request.shell.interactive() && io::stdout().is_terminal() {
+                let cwd = Path::new(".").canonicalize().ok();
+                let show = |verb: &str, name: &str, path: &Path| {
+                    let path = cwd
+                        .as_ref()
+                        .and_then(|base| path.strip_prefix(base).ok())
+                        .unwrap_or(path);
+                    request
+                        .shell
+                        .action(verb, format_args!("{name}: {}", path.display()))
+                };
+                for product in &self.products {
+                    show("Artifact", &product.name, &product.path)?;
+                    for (name, path) in &product.dependencies {
+                        show("Dependency", name, path)?;
+                    }
+                }
+            } else {
+                let mut output = io::stdout().lock();
+                for product in &self.products {
+                    product.write_text(&mut output)?;
+                }
+                output.flush()?;
             }
-            output.flush()?;
         }
         Ok(())
     }

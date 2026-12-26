@@ -4,10 +4,11 @@ use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::main_loop::Hooks;
 use kagari_source::{line_index::PositionEncoding, source::SourceFile};
 use lsp_types::{
-    CodeLens, CodeLensParams, DidChangeConfigurationParams, InlayHint, InlayHintLabel,
-    InlayHintParams, Location, Position, Range, TextDocumentIdentifier, Uri,
-    notification::DidChangeConfiguration,
-    request::{CodeLensRequest, CodeLensResolve, InlayHintRequest},
+    CodeLens, CodeLensParams, DidChangeConfigurationParams, DidCloseTextDocumentParams, InlayHint,
+    InlayHintKind, InlayHintLabel, InlayHintParams, Location, Position, Range,
+    TextDocumentIdentifier, Uri,
+    notification::{DidChangeConfiguration, DidCloseTextDocument},
+    request::{CodeLensRequest, CodeLensResolve, InlayHintRequest, InlayHintResolveRequest},
 };
 use serde_json::{Value, from_value, json};
 use std::fs;
@@ -38,6 +39,12 @@ fn inlay_hints_clip_utf16_viewport_and_follow_live_toggles() {
         hints.iter().map(|hint| hint.position).collect::<Vec<_>>(),
         expected
     );
+    assert!(
+        hints
+            .iter()
+            .all(|hint| hint.data.is_none() && hint.text_edits.is_none())
+    );
+    assert!(matches!(&hints[1].label, InlayHintLabel::String(s) if s == ": i32"));
     let location = Location::new(file.clone(), find_range(HINTS, "Sample"));
     for &index in &[0, 2] {
         let InlayHintLabel::LabelParts(parts) = &hints[index].label else {
@@ -58,6 +65,93 @@ fn inlay_hints_clip_utf16_viewport_and_follow_live_toggles() {
         json!({"inlayHints": {"closureParameterTypes": false}}),
     );
     assert!(inlay(&mut client, &file, viewport).is_empty());
+
+    let arguments = include_str!("../../tests/fixtures/lsp/presentation-arguments.kgr");
+    client.change(&file, 2, arguments);
+    let digits = find_range(arguments, "22");
+    let [amount] = inlay(&mut client, &file, digits).try_into().unwrap();
+    assert_eq!(amount.kind, Some(InlayHintKind::PARAMETER));
+    assert_eq!(amount.position, digits.start);
+    assert!(matches!(amount.label, InlayHintLabel::String(name) if name == "amount:"));
+    assert_eq!(amount.padding_right, Some(true));
+    assert!(amount.text_edits.is_none());
+    configure(&client, json!({"inlayHints": {"parameterNames": false}}));
+    assert!(inlay(&mut client, &file, digits).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn compound_hint_links_resolve_one_insertion_for_the_same_open_version() {
+    let scratch = Scratch::new();
+    let capabilities = from_value(json!({
+        "textDocument": {"inlayHint":{"resolveSupport":{"properties":["textEdits"]}}}
+    }))
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[], Hooks::default(), capabilities);
+    let file: Uri = "untitled:type-hint.kgr".parse().unwrap();
+    client.open(&file, 1, HINTS);
+    let viewport = find_range(HINTS, "val pair =");
+    let [hint] = inlay(&mut client, &file, viewport).try_into().unwrap();
+    assert!(hint.data.is_some() && hint.text_edits.is_none(), "{hint:?}");
+    let InlayHintLabel::LabelParts(parts) = &hint.label else {
+        panic!("{hint:?}")
+    };
+    assert_eq!(
+        parts.iter().map(|p| p.value.as_str()).collect::<String>(),
+        ": (T, [Sample])"
+    );
+    let links = parts
+        .iter()
+        .filter_map(|p| Some((p.value.as_str(), p.location.clone()?)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        links,
+        [
+            ("T", Location::new(file.clone(), find_range(HINTS, "T"))),
+            (
+                "Sample",
+                Location::new(file.clone(), find_range(HINTS, "Sample"))
+            ),
+        ]
+    );
+    let resolved = client
+        .roundtrip::<InlayHintResolveRequest>(hint.clone())
+        .unwrap();
+    let [edit] = resolved.text_edits.unwrap().try_into().unwrap();
+    let position = find_range(HINTS, "val pair").end;
+    assert_eq!(edit.range, Range::new(position, position));
+    assert_eq!(edit.new_text, ": (T, [Sample])");
+
+    let mut tampered = hint.clone();
+    tampered.data.as_mut().unwrap()["text"] = json!(": i32");
+    assert!(
+        client
+            .roundtrip::<InlayHintResolveRequest>(tampered)
+            .is_err()
+    );
+    let mut moved = hint.clone();
+    moved.position.character += 1;
+    assert!(client.roundtrip::<InlayHintResolveRequest>(moved).is_err());
+    client.change(&file, 2, HINTS);
+    assert!(
+        client
+            .roundtrip::<InlayHintResolveRequest>(hint.clone())
+            .is_err()
+    );
+    client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier::new(file.clone()),
+    });
+    client.open(&file, 1, HINTS);
+    let [fresh] = inlay(&mut client, &file, viewport).try_into().unwrap();
+    assert!(client.roundtrip::<InlayHintResolveRequest>(hint).is_err());
+    assert_eq!(
+        client
+            .roundtrip::<InlayHintResolveRequest>(fresh)
+            .unwrap()
+            .text_edits,
+        Some(vec![edit])
+    );
     client.shutdown();
 }
 

@@ -90,6 +90,10 @@ impl OutputOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
+    Create {
+        destination: Destination,
+        options: CreateArgs,
+    },
     Lint {
         source: PathBuf,
         policy: Policy,
@@ -167,6 +171,15 @@ pub(crate) enum ProjectAction {
     Run,
 }
 
+impl ProjectAction {
+    pub fn kind(self) -> ArtifactKind {
+        match self {
+            Self::Build(kind) => kind,
+            Self::Run => ArtifactKind::Package,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectArgs {
     pub contracts: Contracts,
@@ -185,6 +198,9 @@ pub(crate) struct ProjectArgs {
 
 #[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FormatArgs {
+    #[command(flatten)]
+    pub status: StatusArgs,
+
     /// Report formatting differences without writing.
     #[arg(long)]
     pub check: bool,
@@ -210,6 +226,8 @@ const TOP_HELP: &str = "\
 {usage-heading} {usage}
 
 Core:
+  new      Create an application or library in a new directory
+  init     Initialize an existing directory, keeping its sources
   run      Run a project, source file, package or application
   build    Compile to a .kbc package or a .kapp application
   compile  Compile an explicit root without project discovery
@@ -238,6 +256,29 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Create a runnable application or a library in a new directory.
+    #[command(
+        after_help = "Run `kg new hello`, then `cd hello` and `kg run`. Use `kg new rules --lib` for a library. Both join the nearest workspace unless excluded or created with --standalone."
+    )]
+    New {
+        /// Directory to create.
+        path: PathBuf,
+
+        #[command(flatten)]
+        options: CreateArgs,
+    },
+    /// Initialize an existing directory, preserving existing sources and .gitignore.
+    #[command(
+        after_help = "Reuses src/main.kgr, main.kgr, src/lib.kgr or lib.kgr in that order. With --lib only library roots are considered."
+    )]
+    Init {
+        /// Package directory (defaults to the current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        #[command(flatten)]
+        options: CreateArgs,
+    },
     /// Run a project, source file, bytecode package or application.
     Run(RunArgs),
     /// Compile to a linkable bytecode package or a runnable application.
@@ -265,6 +306,9 @@ enum Operation {
         release: bool,
 
         #[command(flatten)]
+        status: StatusArgs,
+
+        #[command(flatten)]
         selection: Selection,
     },
     /// Format source files.
@@ -279,6 +323,51 @@ enum Operation {
     },
     /// Verify and disassemble bytecode without executing it.
     Inspect(InspectArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Destination {
+    New(PathBuf),
+    Existing(PathBuf),
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateArgs {
+    #[command(flatten)]
+    pub status: StatusArgs,
+
+    /// Keep the package independent instead of joining the nearest workspace.
+    #[arg(long)]
+    pub standalone: bool,
+
+    /// Override the package name inferred from the directory.
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Create a library (src/lib.kgr) instead of an application (src/main.kgr).
+    #[arg(long)]
+    pub lib: bool,
+}
+
+#[derive(Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct StatusArgs {
+    /// Hide routine messages and keep errors.
+    #[arg(short, long)]
+    quiet: bool,
+
+    /// Control terminal colors.
+    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
+    color: Color,
+}
+
+impl StatusArgs {
+    pub fn output(self) -> OutputOptions {
+        OutputOptions {
+            quiet: self.quiet,
+            color: self.color,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Args)]
@@ -350,6 +439,13 @@ pub(crate) struct ScriptBuild {
 }
 
 impl ScriptBuild {
+    pub(crate) fn profile_name(self) -> &'static str {
+        match self.profile() {
+            Profile::Dev => "dev",
+            Profile::Release => "release",
+        }
+    }
+
     pub(crate) fn profile(self) -> Profile {
         self.profile.unwrap_or(if self.release {
             Profile::Release
@@ -407,6 +503,13 @@ struct RunArgs {
     )]
     jit: JitMode,
 
+    /// Maximum concurrent project workers (defaults to available CPUs).
+    #[arg(short = 'j', long, value_name = "N", conflicts_with = "target")]
+    jobs: Option<NonZeroUsize>,
+
+    #[command(flatten)]
+    cache: ProjectCache,
+
     #[command(flatten)]
     script: ScriptBuild,
 
@@ -453,17 +556,8 @@ struct BuildArgs {
     #[arg(short = 'j', long, value_name = "N")]
     jobs: Option<NonZeroUsize>,
 
-    /// Reuse verified project generations (default in dev).
-    #[arg(long, conflicts_with_all=["no_incremental","target"])]
-    incremental: bool,
-
-    /// Recompile even if a matching generation exists.
-    #[arg(long, conflicts_with = "target")]
-    no_incremental: bool,
-
-    /// Store project outputs under DIR/kagari/<profile>.
-    #[arg(long, value_name = "DIR", conflicts_with = "target")]
-    target_dir: Option<PathBuf>,
+    #[command(flatten)]
+    cache: ProjectCache,
 
     #[command(flatten)]
     contracts: Contracts,
@@ -479,6 +573,27 @@ struct BuildArgs {
 
     #[command(flatten)]
     diagnostics: OutputOptions,
+}
+
+#[derive(Args)]
+struct ProjectCache {
+    /// Reuse compiler work after project edits (default in dev). Both profiles reuse unchanged builds.
+    #[arg(long, conflicts_with_all = ["no_incremental", "target"])]
+    incremental: bool,
+
+    /// Recompile even if a matching generation exists.
+    #[arg(long, conflicts_with = "target")]
+    no_incremental: bool,
+
+    /// Store project outputs under DIR/kagari/<profile>.
+    #[arg(long, value_name = "DIR", conflicts_with = "target")]
+    target_dir: Option<PathBuf>,
+}
+
+impl ProjectCache {
+    fn incremental(&self) -> Option<bool> {
+        (self.incremental || self.no_incremental).then_some(self.incremental)
+    }
 }
 
 #[derive(Args)]
@@ -610,6 +725,20 @@ impl Cli {
             .map_err(argument_error)?;
         let options = Arguments::from_arg_matches(&matches)?;
         let (output, command) = match options.command {
+            Operation::New { path, options } => (
+                options.status.output(),
+                Command::Create {
+                    destination: Destination::New(path),
+                    options,
+                },
+            ),
+            Operation::Init { path, options } => (
+                options.status.output(),
+                Command::Create {
+                    destination: Destination::Existing(path),
+                    options,
+                },
+            ),
             Operation::Run(args) => return args.into_cli(),
             Operation::Build(args) => (args.diagnostics, args.into_command()?),
             Operation::Compile {
@@ -618,6 +747,7 @@ impl Cli {
             } => (diagnostics, Command::Compile(compiler)),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
             Operation::Clean {
+                status,
                 selection,
                 release,
                 target_dir,
@@ -627,12 +757,9 @@ impl Cli {
                     target_dir,
                     ..selection.project(Resolution::default())
                 };
-                (
-                    OutputOptions::default(),
-                    Command::Clean { project, release },
-                )
+                (status.output(), Command::Clean { project, release })
             }
-            Operation::Fmt(args) => (OutputOptions::default(), args.into_command()?),
+            Operation::Fmt(args) => (args.format.status.output(), args.into_command()?),
             Operation::Lint(args) => {
                 let lint = matches
                     .subcommand_matches("lint")
@@ -684,6 +811,9 @@ impl RunArgs {
             Command::Project {
                 action: ProjectAction::Run,
                 options: ProjectArgs {
+                    jobs: self.jobs,
+                    incremental: self.cache.incremental(),
+                    target_dir: self.cache.target_dir,
                     script: self.script,
                     ..self.selection.project(self.resolution)
                 },
@@ -729,10 +859,9 @@ impl BuildArgs {
                 options: ProjectArgs {
                     contracts: self.contracts,
                     output: self.output,
-                    target_dir: self.target_dir,
                     jobs: self.jobs,
-                    incremental: (self.incremental || self.no_incremental)
-                        .then_some(self.incremental),
+                    incremental: self.cache.incremental(),
+                    target_dir: self.cache.target_dir,
                     script: self.script,
                     ..self.selection.project(self.resolution)
                 },

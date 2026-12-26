@@ -9,7 +9,7 @@ use kagari_sema::{
     db::ModuleView,
     language::{DERIVABLE, SOURCE_ATTRIBUTES},
 };
-use kagari_syntax::ast::visit::NodeRef;
+use kagari_syntax::{ast::visit::NodeRef, token::TokenKind};
 use kagari_types::language::is_language_module;
 
 pub(super) fn candidates(
@@ -31,16 +31,22 @@ pub(super) fn candidates(
             result
         }
         ["derive"] => {
-            let Some(args) = site.enclosing.iter().rev().find_map(|node| match node {
+            let args = site.enclosing.iter().rev().find_map(|node| match node {
                 NodeRef::AttributeArgs(args) => Some(*args),
                 _ => None,
-            }) else {
+            });
+            if args.is_none()
+                && !site
+                    .previous
+                    .is_some_and(|token| token.lexical_kind() == TokenKind::LParen)
+            {
                 return Vec::new();
-            };
+            }
             let mut available: Vec<_> =
                 DERIVABLE.into_iter().map(|p| attribute(p.name())).collect();
             for argument in args
-                .arguments()
+                .into_iter()
+                .flat_map(|args| args.arguments())
                 .filter(|arg| arg.body_span() != site.replacement)
             {
                 available.retain(|item| item.label != argument.source_text());

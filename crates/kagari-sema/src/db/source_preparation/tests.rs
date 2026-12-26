@@ -60,7 +60,21 @@ fn inline_views_share_exact_parse_and_lowerings_and_outlive_eviction() {
     assert_ne!(nested_source.id(), child_id);
     assert_eq!(nested_source.span(range), physical.source().span(range));
 
-    assert_eq!(user_files(&first, root).count(), 3);
+    let expected: Vec<_> = user_files(&first, root)
+        .map(|module| module.source().id())
+        .collect();
+    assert_eq!(expected.len(), 3);
+    let selected = first
+        .modules_for_files([root, child_id, root, FileId::fresh()], &Default::default())
+        .unwrap();
+    assert_eq!(
+        selected
+            .iter()
+            .map(|module| module.source().id())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(first.modules_for_file(child_id).count(), 0);
     let child_location = child.syntax().location();
     assert_ne!(physical.syntax().location(), child_location);
     for file in user_files(&first, root) {

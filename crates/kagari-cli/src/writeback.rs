@@ -39,6 +39,10 @@ struct Identity {
 
 impl CapturedFile {
     pub fn read(path: &Path) -> io::Result<Self> {
+        Self::read_bounded(path, MAX_BYTES)
+    }
+
+    pub fn read_bounded(path: &Path, limit: u64) -> io::Result<Self> {
         let path = if path.is_absolute() {
             path.to_owned()
         } else {
@@ -55,13 +59,15 @@ impl CapturedFile {
         }
         let mut file = File::open(&path)?;
         let metadata = file.metadata()?;
-        if metadata.len() > MAX_BYTES {
+        if metadata.len() > limit {
             return Err(failure("source exceeds byte limit"));
         }
         let identity = identity(&file, &metadata)?;
         let mut text = String::new();
-        (&mut file).take(MAX_BYTES + 1).read_to_string(&mut text)?;
-        if text.len() as u64 > MAX_BYTES || !same_metadata(&metadata, &file.metadata()?) {
+        (&mut file)
+            .take(limit.saturating_add(1))
+            .read_to_string(&mut text)?;
+        if text.len() as u64 > limit || !same_metadata(&metadata, &file.metadata()?) {
             return Err(failure("source changed while reading"));
         }
         Ok(Self {

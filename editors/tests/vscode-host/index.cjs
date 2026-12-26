@@ -54,9 +54,15 @@ async function checkPairs(editor) {
     assert.equal(editor.document.getText(), prefix + open + close, `Code pairing for ${open}`);
     assert.equal(editor.selection.active.character, prefix.length + 1);
   }
-  await replace(editor, prefix);
-  await vscode.commands.executeCommand('type', { text: '<' });
-  assert.equal(editor.document.getText(), prefix + '<', 'Angle brackets do not autoclose');
+  for (const open of ['<', '|']) {
+    await replace(editor, prefix);
+    await vscode.commands.executeCommand('type', { text: open });
+    assert.equal(editor.document.getText(), prefix + open, `${open} must not autoclose`);
+  }
+  await replace(editor, prefix + ';', prefix.length);
+  for (const text of ['"', 'x', '"']) await vscode.commands.executeCommand('type', { text });
+  assert.equal(editor.document.getText(), prefix + '"x";');
+  assert.equal(editor.selection.active.character, prefix.length + 3);
 
   for (const [text, cursor] of [
     ['val value = "text ";', 'val value = "text '.length],
@@ -178,13 +184,14 @@ async function checkCallableCompletion(editor, original) {
   const completions = (resolveCount) => vscode.commands.executeCommand(
     'vscode.executeCompletionItemProvider', document.uri, position(), undefined, resolveCount);
   const itemName = (item) => typeof item.label === 'string' ? item.label : item.label.label;
-  const getItem = async (snippets) => {
+  const getItem = async (snippet) => {
     const { list, index } = await waitFor('configured callable completion', async () => {
       const list = await completions(0);
       const index = list?.items.findIndex((item) => itemName(item) === label) ?? -1;
       if (index < 0) return false;
       const item = list.items[index];
-      return snippets === (item.insertText instanceof vscode.SnippetString) && { list, index };
+      const text = item.insertText instanceof vscode.SnippetString ? item.insertText.value : item.insertText;
+      return text === (snippet ?? label) && { list, index };
     });
     const initial = list.items[index];
     assert.match(initial.detail, /fn.*i32.*i32/);
@@ -192,7 +199,7 @@ async function checkCallableCompletion(editor, original) {
     const item = (await completions(index + 1)).items.find((item) => itemName(item) === label);
     assert.equal(item.detail, initial.detail);
     assert.equal(item.documentation?.value, 'Adds one to a seed.');
-    if (snippets) assert.equal(item.insertText?.value, `${label}($1)$0`);
+    if (snippet) assert.equal(item.insertText?.value, snippet);
     else assert.equal(item.insertText, label);
   };
 
@@ -209,20 +216,26 @@ async function checkCallableCompletion(editor, original) {
 
   try {
     await replace(editor, draft, offset + prefix.length);
-    await getItem(true);
+    await getItem(`${label}($1)$0`);
     await accept(`${label}()`);
     assert.equal(document.offsetAt(editor.selection.active), offset + label.length + 1);
     await vscode.commands.executeCommand('type', { text: '41' });
     assert.equal(document.getText(), original);
 
+    await settings.update(option, 'fillArguments', vscode.ConfigurationTarget.Global);
+    await replace(editor, draft, offset + prefix.length);
+    await getItem('smoke_answer(${1:seed})$0');
+    await accept(`${label}(seed)`);
+    assert.equal(document.getText(editor.selection), 'seed');
+
     await settings.update(option, 'none', vscode.ConfigurationTarget.Global);
     await replace(editor, draft, offset + prefix.length);
-    await getItem(false);
+    await getItem();
     await accept(label);
 
     await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
     await replace(editor, draft, offset + prefix.length);
-    await getItem(true);
+    await getItem(`${label}($1)$0`);
     await record('[kagari-host] callable completion, lazy docs, tab stop, and live settings/reset passed');
   } finally {
     await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
@@ -238,11 +251,20 @@ async function checkIndentation(editor) {
     await vscode.commands.executeCommand('editor.action.forceRetokenize');
     await vscode.commands.executeCommand('type', { text });
   };
-  const example = 'fn example() {}';
-  await replace(editor, example, example.indexOf('}'));
-  await type('\n');
-  assert.equal(document.getText(), 'fn example() {\n    \n}');
-  assert.ok(editor.selection.active.isEqual(new vscode.Position(1, 4)));
+  for (const [prefix, suffix, spaces] of [
+    ['fn example() {', '}', 4],
+    ['fn example() {\n    draw(', ');\n}', 8],
+    ['fn example() {\n    draw(1,', ');\n}', 8],
+    ['fn example() {\n    val items = [1,', '];\n}', 8],
+    ['fn example() {\n    val values = [', '];\n}', 8],
+    ['fn example(n: i32) {\n    match n {\n        _ => {', '},\n    };\n}', 12],
+  ]) {
+    await replace(editor, prefix + suffix, prefix.length);
+    await type('\n');
+    const inner = ' '.repeat(spaces);
+    assert.equal(document.getText(), prefix + '\n' + inner + '\n' + inner.slice(4) + suffix);
+    assert.equal(document.offsetAt(editor.selection.active), prefix.length + 1 + spaces);
+  }
 
   for (const [open, close] of [['[', ']'], ['(', ')'], ['{', '}']]) {
     await replace(editor, `fn example() {\n    val value = ${open}`);
@@ -251,6 +273,12 @@ async function checkIndentation(editor) {
     await type(close);
     assert.equal(document.lineAt(2).text, `    ${close}`, `Type ${close} on the indented line`);
   }
+  await replace(editor, 'fn example() {\n    draw(1, // first argument');
+  await type('\n');
+  assert.equal(document.lineAt(2).text, '        ');
+  await replace(editor, 'fn example() {\n    match n {\n        _ => (),');
+  await type('\n');
+  assert.equal(document.lineAt(3).text, '        ', 'An arm comma stays at the current level');
   for (const marker of ['///', '//!']) {
     await replace(editor, `    ${marker} Explains the next declaration.`);
     await type('\n');
@@ -317,7 +345,17 @@ async function checkFormatting(folder, runDirectory) {
     await offeredFormat('project width fallback after deletion', wide);
     assert.equal(document.version, version, 'Watcher results apply without another buffer revision');
     assert.equal(await fs.readFile(document.fileName, 'utf8'), original, 'Draft remains unsaved');
-    await record('[kagari-host] Format Document, request tabs, live width override/reset and disk-only style changes passed');
+    const broken = 'fn unfinished(\n';
+    await replace(editor, draft + broken);
+    const start = draft.indexOf('first_argument');
+    editor.selection = new vscode.Selection(document.positionAt(start), document.positionAt(start + 5));
+    await vscode.commands.executeCommand('editor.action.formatSelection');
+    assert.equal(document.getText(), wide + broken, 'Format Selection leaves the damaged sibling untouched');
+    const tail = document.positionAt(wide.length);
+    editor.selection = new vscode.Selection(tail, tail.translate(0, 5));
+    await vscode.commands.executeCommand('editor.action.formatSelection');
+    assert.equal(document.getText(), wide + broken, 'A damaged selection gets no edits');
+    await record('[kagari-host] Format Document and Selection, request tabs, live overrides and disk-only style changes passed');
   } finally {
     await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
     await fs.writeFile(projectFile, project);
@@ -360,6 +398,16 @@ exports.run = async function run() {
   // Showing Kagari invokes the actual extension's onLanguage activation.
   await vscode.window.showTextDocument(document, { preview: false });
   await waitFor('Kagari activation', () => extension.isActive);
+  if (mode === 'dev') {
+    const settings = vscode.workspace.getConfiguration('kagari');
+    assert.equal(settings.get('server.path'), path.join(runDirectory, 'missing-analyzer'));
+    const call = document.positionAt(document.getText().lastIndexOf('smoke_answer'));
+    const definitions = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, call);
+    assert.equal(definitions?.length ?? 0, 0);
+    // The following cross-root queries must succeed after just this change.
+    await settings.update('server.path', process.env.KAGARI_HOST_ANALYZER, vscode.ConfigurationTarget.Global);
+    await record('[kagari-host] corrected the missing executable once after activation');
+  }
   await record(`[kagari-host] standalone .kgr recognized; analyzer=${process.env.KAGARI_HOST_ANALYZER}`);
   await checkCodeLens(await checkWorkspaceDefinitions(folders));
   await checkFormatting(folders[0], runDirectory);

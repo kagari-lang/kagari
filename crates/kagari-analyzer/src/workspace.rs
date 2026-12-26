@@ -28,10 +28,24 @@ pub mod discovery;
 mod disk_project;
 mod host_checks;
 mod local;
+pub mod module_files;
 mod project;
 
 #[cfg(test)]
 mod tests;
+
+// This comparison only classifies declaration paths. Keep the physical
+// source key and the spelling of package inputs unchanged.
+fn declaration_path(mut directory: String, mut name: String) -> bool {
+    let mut profile = profile::path(Path::new(&directory));
+    if cfg!(any(windows, target_os = "macos")) {
+        directory.make_ascii_lowercase();
+        name.make_ascii_lowercase();
+        profile.as_mut_os_str().make_ascii_lowercase();
+    }
+    let path = Path::new(&name);
+    path.starts_with(directory) || path == profile
+}
 
 /// Mount all editor libraries for a standalone snapshot without a package profile.
 pub fn include_builtins(
@@ -150,10 +164,9 @@ impl EditorWorkspace {
         else {
             return false;
         };
-        self.sources.source_name(name).is_ok_and(|name| {
-            Path::new(&name).starts_with(&directory)
-                || Path::new(&name) == profile::path(Path::new(&directory))
-        })
+        self.sources
+            .source_name(name)
+            .is_ok_and(|name| declaration_path(directory, name))
     }
 
     /// Opens an editor overlay, capturing the local disk base if the project has not supplied one.

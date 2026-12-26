@@ -1,0 +1,28 @@
+mod policy {
+    pub trait Limit {
+        type Item;
+        const BOTTOM: i32;
+    }
+}
+
+use crate::policy::Limit as Bounds;
+
+struct Row {}
+
+impl policy::Limit for Row {
+    type Item = i32;
+    const BOTTOM: i32 = 0;
+}
+
+fn accepts<X: Bounds<Item = i32>>(value: X) {}
+
+const LOW: i32 = 1;
+
+use crate::LOW as START;
+
+fn in_range(LOW: i32) -> bool {
+    match LOW {
+        LOW..=START => true,
+        _ => false,
+    }
+}

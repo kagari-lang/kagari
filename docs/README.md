@@ -248,11 +248,12 @@ work and acceptance criteria.
   [embedding contract](spec/embedding-api.md#installed-programs-and-public-paths)
   owns the API and finite generic/layout limits. Remaining preparation/tooling and
   repair linking have separate existing owners.
-- [Editor follow-ups](implementation-roadmap.md#toolchain-distribution-and-modes):
-  complete broader CI/platform acceptance and separately authorized old-repository
-  administration. LSP01–LSP08 and selected local acceptance are complete. The
-  [language server architecture](architecture.md#language-server-foundation)
-  owns edits over committed snapshots, completion and resolve.
+- [Editor follow-ups](implementation-roadmap.md#toolchain-distribution-and-modes)
+  cover remaining edits, host limitations, broader CI and platform acceptance,
+  and separately authorized old-repository administration. See the
+  [language server architecture](architecture.md#language-server-foundation),
+  [editing decisions](lsp-architecture-design.md#2-editing-decisions) and
+  [release measurements](performance-baseline.md#interactive-editing-and-shared-diagnostics-on-windows).
 - [KBC disassembly CI follow-up](implementation-roadmap.md#kbc-disassembly): the
   [offline command and selection contract](spec/toolchain-tools.md#kbc-disassembly)
   is implemented; full workspace and feature/backend/platform acceptance remains

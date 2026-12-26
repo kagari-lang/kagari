@@ -1,16 +1,40 @@
 //! Edit admission for identifier and same-parent file renames.
 
-use super::{RenamePlan, WorkspaceQueries, location_key, physical_span, spelling, target::Target};
-use crate::{file::FileQueries, ide::highlight::occurrences::Symbol};
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
-use kagari_sema::{analysis::error::AnalysisError, db::ModuleView, declarations::DeclarationId};
+mod imports;
+
+use super::{
+    BindingRenames, RenamePlan, WorkspaceQueries, location_key, physical_span, spelling,
+    target::Target,
+};
+use crate::{
+    file::FileQueries,
+    ide::{
+        highlight::occurrences::{Occurrences, Symbol},
+        imports::conflicts::scope_has_name,
+    },
+    sites::generics::{self, GenericScopes},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
+};
 use kagari_source::{
     identity::{FileId, FileSpan},
     source::SourceFile,
 };
-use kagari_syntax::{lexer::lex, token::TokenKind};
-use kagari_types::names::NameNamespace;
-use std::collections::BTreeMap;
+use kagari_syntax::{
+    ast::{views::TypeView, visit::NodeRef},
+    lexer::lex,
+    token::TokenKind,
+};
+use kagari_types::{scalar::BuiltinType, surface::builtin_type};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type EditSet = BTreeMap<(FileId, usize, usize), FileSpan>;
 
@@ -50,19 +74,51 @@ impl WorkspaceQueries<'_> {
                 return Ok(None);
             }
             if let Symbol::Declaration(DeclarationId::Definition(id)) = &target.symbol
-                && id.kind() == Some(DefinitionKind::Method)
-                && id.parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        Some(DefinitionKind::Trait | DefinitionKind::Impl)
-                    )
-                })
+                && !self.can_rename_member(id)
             {
-                // Method names can participate in a trait contract across receiver types.
                 return Ok(None);
             }
         }
-        self.rename_target(&target, new_name, editable, cancel)
+        let name = if target.alias.is_some() {
+            let Some(name) = self
+                .physical
+                .file(file)
+                .and_then(|doc| spelling(doc, target.selected))
+            else {
+                return Ok(None);
+            };
+            name
+        } else {
+            &target.name
+        };
+        self.rename_target(&target, name, new_name, editable, cancel)
+    }
+
+    // A single member edit cannot update a trait contract across implementations,
+    // associated type bindings and projections. Inherent constants are independent.
+    fn can_rename_member(&self, id: &DefinitionId) -> bool {
+        let Some(parent) = id.parent() else {
+            return true;
+        };
+        if !matches!(
+            parent.kind(),
+            Some(DefinitionKind::Trait | DefinitionKind::Impl)
+        ) {
+            return true;
+        }
+        match id.kind() {
+            Some(DefinitionKind::Method | DefinitionKind::AssociatedType) => false,
+            Some(DefinitionKind::Const) => self.owners.iter().all(|view| {
+                let Some(module) = view.module_by_identity(parent.module()) else {
+                    return false;
+                };
+                module
+                    .declarations()
+                    .impl_target(parent)
+                    .is_some_and(|slot| module.items().impls[slot.index()].trait_ref.is_none())
+            }),
+            _ => true,
+        }
     }
 
     /// Plans the source side of renaming a physical non-root module in place.
@@ -95,64 +151,77 @@ impl WorkspaceQueries<'_> {
         let Some(target) = module_target else {
             return Ok(None);
         };
-        self.rename_target(&target, Some(name), editable, cancel)
+        self.rename_target(&target, &target.name, Some(name), editable, cancel)
     }
 
     fn rename_target(
         &self,
         target: &Target,
+        name: &str,
         new_name: Option<&str>,
         editable: impl Fn(FileId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<Option<RenamePlan>, AnalysisError> {
-        let alias = target.alias_scope(self.consumers, cancel)?;
-        let (scope, name) = alias
-            .as_ref()
-            .map_or((&target.scope, target.name.as_str()), |(scope, name)| {
-                (scope, name.as_str())
-            });
         let Some(origin) = target.alias.or(target.origin) else {
             return Ok(None);
         };
-        if !editable(origin.file) || target.alias.is_some() && alias.is_none() {
+        if !editable(origin.file) {
             return Ok(None);
         }
         if new_name.is_some_and(|replacement| !valid_identifier(replacement)) {
             return Ok(None);
         }
-        let ids = self.candidates(name, cancel)?;
+        let replacement = new_name.filter(|&replacement| replacement != name);
+        let ids = self.candidates(&target.scope, name, cancel)?;
         let mut all = EditSet::new();
         let mut per_view = Vec::with_capacity(self.consumers.len());
         let mut rejected = false;
         for view in self.consumers {
             let mut edits = EditSet::new();
+            let alias = target.alias_scope(view, cancel)?;
+            if target.alias.is_some() && alias.is_none() {
+                per_view.push((view, edits));
+                continue;
+            }
+            let scope = alias.as_ref().unwrap_or(&target.scope);
             self.visit(
                 view,
                 target,
                 scope,
                 ids.as_ref(),
                 cancel,
-                |module, document, sites| {
+                |module, document, sites, symbol| {
+                    if symbol.is_binding() {
+                        let locals = BindingRenames::project(module, document, sites, cancel)?;
+                        let Some(spans) = locals.plan(origin.range, replacement, cancel)? else {
+                            rejected = true;
+                            return Ok(());
+                        };
+                        for &span in spans {
+                            cancel.check()?;
+                            let site = physical_span(document, span);
+                            edits.insert(location_key(site), site);
+                        }
+                        return Ok(());
+                    }
                     let mut matches = EditSet::new();
                     for site in sites.sites() {
                         cancel.check()?;
-                        if target.matches(sites, site, document)
+                        if site.symbol == *symbol
                             && spelling(document, site.span) == Some(name)
                             && site.alias == target.alias
                         {
                             let location = physical_span(document, site.span);
                             if !editable(document.id())
                                 || site.ambiguous_alias
-                                || new_name
-                                    .filter(|&replacement| replacement != name)
-                                    .is_some_and(|replacement| {
-                                        collides_with_declared(
-                                            module,
-                                            target,
-                                            replacement,
-                                            site.declaration,
-                                        )
-                                    })
+                                || replacement.is_some_and(|replacement| {
+                                    collides_with_declared(
+                                        module,
+                                        target,
+                                        replacement,
+                                        site.declaration,
+                                    )
+                                })
                             {
                                 rejected = true;
                                 break;
@@ -167,18 +236,28 @@ impl WorkspaceQueries<'_> {
                         cancel.check()?;
                         let location = physical_span(document, site.span);
                         if matches.contains_key(&location_key(location))
-                            && (!target.matches(sites, site, document)
-                                || site.alias != target.alias)
+                            && (site.symbol != *symbol || site.alias != target.alias)
                         {
                             // One identifier can name two bindings, e.g. a field shorthand.
                             rejected = true;
                             return Ok(());
                         }
                     }
-                    if let Some(replacement) = new_name.filter(|&replacement| replacement != name)
+                    if collides_with_syntax(
+                        module,
+                        document,
+                        &matches,
+                        symbol,
+                        replacement,
+                        cancel,
+                    )? {
+                        rejected = true;
+                        return Ok(());
+                    }
+                    if let Some(replacement) = replacement
                         && collides_with_uses(
                             module,
-                            target,
+                            target.origin,
                             document,
                             &matches,
                             replacement,
@@ -193,6 +272,12 @@ impl WorkspaceQueries<'_> {
                 },
             )?;
             if rejected {
+                return Ok(None);
+            }
+            if !edits.is_empty()
+                && let Some(replacement) = replacement
+                && imports::captures(view, scope, target, name, replacement, &edits, cancel)?
+            {
                 return Ok(None);
             }
             all.extend(edits.iter().map(|(key, site)| (*key, *site)));
@@ -229,16 +314,8 @@ fn collides_with_declared(
     name: &str,
     declaration: bool,
 ) -> bool {
-    if let Some(alias) = target.alias {
-        let introduces_alias = module
-            .names()
-            .imports
-            .directives
-            .iter()
-            .any(|directive| directive.span == Some(alias));
-        return introduces_alias && scope_has_name(module, name);
-    }
-    if !declaration || target.symbol.is_binding() {
+    // Explicit aliases are module bindings checked by the import walk.
+    if target.alias.is_some() || !declaration {
         return false;
     }
     match &target.symbol {
@@ -250,20 +327,236 @@ fn collides_with_declared(
     }
 }
 
-fn scope_has_name(module: ModuleView<'_>, name: &str) -> bool {
-    NameNamespace::ALL.into_iter().any(|namespace| {
-        module
-            .names()
-            .imports
-            .scope
-            .candidates(name, namespace)
-            .is_some()
-    })
+impl<'a> BindingRenames<'a> {
+    pub(crate) fn for_module(
+        view: &ProjectView,
+        module: ModuleView<'a>,
+        document: &'a SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let sites = Occurrences::build(view, module, document, cancel)?;
+        Self::project(module, document, &sites, cancel)
+    }
+
+    fn project(
+        module: ModuleView<'a>,
+        document: &'a SourceFile,
+        sites: &Occurrences,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let mut declarations = BTreeMap::new();
+        let mut uses = HashMap::<_, Vec<_>>::new();
+        let mut identifiers = HashSet::new();
+        let mut shared = HashSet::new();
+        let mut owners = HashMap::new();
+        for site in sites.sites() {
+            cancel.check()?;
+            if let Some(previous) = owners.insert(site.span.start, &site.symbol)
+                && previous != &site.symbol
+            {
+                shared.insert(site.span.start);
+            }
+            let Symbol::Declaration(DeclarationId::Binding(id)) = &site.symbol else {
+                continue;
+            };
+            if site.declaration {
+                declarations.insert(site.span.start, (site.span, id.clone()));
+            }
+            uses.entry(id.clone()).or_default().push(site.span);
+        }
+        let syntax = module.syntax();
+        for token in NodeRef::ModuleBody(syntax.body()).tokens() {
+            cancel.check()?;
+            if token.lexical_kind() == TokenKind::Ident
+                && let Some(name) = spelling(document, token.span())
+            {
+                identifiers.insert(name);
+            }
+        }
+        syntax.visit_owned(&mut |node| {
+            if let Some(span) = shorthand(node) {
+                shared.insert(span.start);
+            }
+            cancel.check().is_ok()
+        });
+        cancel.check()?;
+        for site in sites.sites() {
+            cancel.check()?;
+            if shared.contains(&site.span.start)
+                && let Symbol::Declaration(DeclarationId::Binding(id)) = &site.symbol
+            {
+                uses.remove(id);
+            }
+        }
+        Ok(Self {
+            file: FileQueries::new(module, cancel)?,
+            document,
+            declarations,
+            uses,
+            identifiers,
+        })
+    }
+
+    /// The caller supplies the physical declaration in this exact view.
+    pub(crate) fn plan(
+        &self,
+        origin: Span,
+        replacement: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&[Span]>, AnalysisError> {
+        let Some((span, binding)) = self.declarations.get(&origin.start) else {
+            return Ok(None);
+        };
+        let Some(sites) = self.uses.get(binding) else {
+            return Ok(None);
+        };
+        if *span != origin {
+            return Ok(None);
+        }
+        if let Some(name) = replacement {
+            if scope_has_name(self.file.module, name) {
+                return Ok(None);
+            }
+            // A new identifier absent from the whole source cannot
+            // shadow a lexical name or collide with a sibling pattern.
+            if self.identifiers.contains(name) {
+                if self.group_collision(origin, name, cancel)? {
+                    return Ok(None);
+                }
+                // A local cannot be a qualified member. Each projected
+                // declaration and use already supplies the lookup offset.
+                for span in sites {
+                    cancel.check()?;
+                    if self
+                        .file
+                        .bindings_in_scope(span.start, span.start)
+                        .occupied
+                        .contains(name)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(sites))
+    }
+
+    fn group_collision(
+        &self,
+        origin: Span,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AnalysisError> {
+        // All parameters or pattern siblings are introduced together,
+        // before they are visible to the ordinary scope check.
+        let mut group = None;
+        self.file.module.syntax().visit_owned(&mut |node| {
+            let span = node.body_span();
+            if group.is_some()
+                || cancel.check().is_err()
+                || span.start > origin.start
+                || origin.end > span.end
+            {
+                return false;
+            }
+            if matches!(
+                node,
+                NodeRef::Pattern(_) | NodeRef::ParamList(_) | NodeRef::ClosureParamList(_)
+            ) {
+                group = Some(span);
+                return false;
+            }
+            true
+        });
+        cancel.check()?;
+        if let Some(group) = group {
+            for (_, (span, _)) in self.declarations.range(group.start..group.end) {
+                cancel.check()?;
+                if spelling(self.document, *span) == Some(name) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// A named variant payload can have a field with no independent symbol.
+fn shorthand(node: NodeRef<'_>) -> Option<Span> {
+    match node {
+        NodeRef::PatternField(field) if field.is_shorthand() => Some(field.name()?.body_span()),
+        NodeRef::FieldInit(field) if field.is_shorthand() => Some(field.name()?.body_span()),
+        _ => None,
+    }
+}
+
+/// Match the whole path to an edit. A qualified type such as crate::Item
+/// cannot resolve to a generic parameter or a builtin after the rename.
+fn type_spelling(node: NodeRef<'_>, symbol: &Symbol) -> Option<Span> {
+    let path = match node {
+        // In Type::VALUE the receiver is itself a bare type. A
+        // module qualifier does not use the generic environment.
+        NodeRef::Path(_) if !matches!(symbol, Symbol::Namespace(_)) => {
+            return Some(generics::receiver(node)?.body_span());
+        }
+        NodeRef::GenericParam(param) => return Some(param.name()?.body_span()),
+        NodeRef::TraitRef(reference) => reference.path()?,
+        NodeRef::Type(ty) => match ty.view() {
+            TypeView::Named(path) => path,
+            TypeView::Applied(applied) => applied.path()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(path.body_span())
+}
+
+fn collides_with_syntax(
+    module: ModuleView<'_>,
+    document: &SourceFile,
+    edits: &EditSet,
+    symbol: &Symbol,
+    replacement: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<bool, AnalysisError> {
+    let mut found = false;
+    let builtin =
+        matches!(replacement.and_then(builtin_type), Some(ty) if ty != BuiltinType::String);
+    let mut scopes = GenericScopes::default();
+    module.syntax().visit_owned(&mut |node| {
+        if found || cancel.check().is_err() {
+            return false;
+        }
+        let span = node.body_span();
+        if edits
+            .range((document.id(), span.start, 0)..(document.id(), span.end, 0))
+            .next()
+            .is_none()
+        {
+            return false;
+        }
+        if shorthand(node).is_some() {
+            found = true;
+            return false;
+        }
+        let Some(name) = replacement else {
+            return true;
+        };
+        scopes.enter(node);
+        if let Some(site) = type_spelling(node, symbol)
+            && edits.contains_key(&(document.id(), site.start, site.end))
+        {
+            found = builtin || !matches!(scopes.binding(site.start, name, cancel), Ok(None));
+        }
+        !found
+    });
+    cancel.check()?;
+    Ok(found)
 }
 
 fn collides_with_uses(
     module: ModuleView<'_>,
-    target: &Target,
+    origin: Option<FileSpan>,
     document: &SourceFile,
     sites: &EditSet,
     name: &str,
@@ -286,15 +579,22 @@ fn collides_with_uses(
         if sites.contains_key(&location_key(location))
             && !matches!(previous, Some(TokenKind::ColonColon | TokenKind::Dot))
         {
-            let local = queries
-                .visible_bindings(token.span.start)
-                .iter()
-                .any(|other| {
-                    other.declaration.name == name
-                        && Some(other.declaration.origin) != target.origin
+            let scope = queries.bindings_in_scope(token.span.start, token.span.start);
+            let local = scope.occupied.contains(name)
+                && !scope.visible.iter().any(|other| {
+                    other.declaration.name == name && Some(other.declaration.origin) == origin
                 });
             if local || scope_has_name(module, name) {
-                return Ok(true);
+                // The name after a group brace can be just as qualified
+                // as the one after ::. Check the binding introduced by a
+                // use at its module, not the path segment as a bare use.
+                if !module.names().imports.directives.iter().any(|directive| {
+                    directive.root_span.is_some_and(|root| {
+                        root.range.start <= token.span.start && token.span.end <= root.range.end
+                    })
+                }) {
+                    return Ok(true);
+                }
             }
         }
         previous = Some(token.kind.clone());

@@ -1,7 +1,7 @@
 //! Trace managed products under one exclusive lock. Unknown files are never
 //! enumerated as deletion candidates merely because they share a directory.
 use super::{
-    MANIFEST, MAX_OWNER_RECORD, OWNER, TAG, check, claim, decode, digest, epoch, failure,
+    MANIFEST, MAX_OWNER_RECORD, OWNER, Removed, TAG, check, claim, decode, digest, epoch, failure,
     manifest::{Generation, Owner},
     read, sessions, valid_digest,
 };
@@ -34,7 +34,7 @@ pub(super) fn remove(
     selected: Option<&BTreeSet<String>>,
     release: bool,
     cancel: &CancellationToken,
-) -> Result<(), CliError> {
+) -> Result<Removed, CliError> {
     let _guard = store.write(cancel)?;
     let mut plan = Removal::default();
     for profile in ["release", "dev"] {
@@ -90,6 +90,7 @@ pub(super) fn remove(
     staged.replace(&stamp)?;
     // Remove visibility before reclaiming bytes. Keep receipts until the
     // corresponding objects have either been removed or retained by a peer.
+    let mut removed = Removed::default();
     for path in plan
         .manifests
         .into_iter()
@@ -99,10 +100,13 @@ pub(super) fn remove(
         .chain(plan.claims)
     {
         check(cancel)?;
+        let size = fs::metadata(&path).map_err(failure)?.len();
         fs::remove_file(&path)
             .map_err(|error| failure(format!("cannot remove {}: {error}", path.display())))?;
+        removed.files += 1;
+        removed.bytes += u128::from(size);
     }
-    Ok(())
+    Ok(removed)
 }
 
 impl Removal {

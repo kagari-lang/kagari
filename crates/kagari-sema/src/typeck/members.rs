@@ -21,25 +21,20 @@ use kagari_types::{
 };
 
 /// Enumerates declared, assumed and intrinsic interfaces for this receiver.
-/// No call is selected or admitted.
+/// An optional trait restricts candidates for a known constraint. When requested,
+/// append the identities of compatible headers with unbound impl parameters to
+/// `needs_call`. They can conflict once arguments or a result type are available,
+/// but cannot establish a selected interface on their own.
 pub fn interfaces(
-    aggregates: &CatalogView<'_>,
-    ty: &Ty,
-    assumptions: &GenericBounds,
-    cancel: &CancellationToken,
-) -> Result<Vec<NominalTy>, ImplementationSearchError> {
-    matching_interfaces(aggregates, ty, None, assumptions, cancel)
-}
-
-/// A named constraint uses the same receiver semantics as full member lookup.
-pub(super) fn matching_interfaces(
     aggregates: &CatalogView<'_>,
     ty: &Ty,
     requested: Option<&DefinitionId>,
     assumptions: &GenericBounds,
+    needs_call: Option<&mut Vec<DefinitionId>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
-    let mut implemented = aggregates.declared_interfaces(ty, requested, assumptions, cancel)?;
+    let mut implemented =
+        aggregates.declared_interfaces(ty, requested, assumptions, needs_call, cancel)?;
     if !matches!(
         (ty).kind(),
         TyKind::Trait(_) | TyKind::Parameter(_) | TyKind::SelfType(_) | TyKind::Projection { .. }

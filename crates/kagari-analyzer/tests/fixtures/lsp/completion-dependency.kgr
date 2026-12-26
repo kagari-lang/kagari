@@ -2,3 +2,13 @@ pub struct Items {
     /// A member provided by this dependency.
     pub val length: i32,
 }
+
+pub trait Measure {
+    fn measure(self) -> i32;
+}
+
+impl Measure for Items {
+    fn measure(self) -> i32 {
+        self.length
+    }
+}

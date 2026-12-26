@@ -1,6 +1,6 @@
 use super::{Kind, Modifier, classify};
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_core_source::include_foundation;
+use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ fn semantic_styles_follow_bindings_and_authored_declaration_flavors() {
         &file,
         &[Arc::new(view)],
         Span::new(0, SOURCE.len()),
+        |id| packaged_modules().iter().any(|file| file.id() == id),
         &cancel,
     )
     .unwrap();
@@ -69,6 +70,52 @@ fn semantic_styles_follow_bindings_and_authored_declaration_flavors() {
         assert!(styles[0].has(Modifier::Declaration));
         assert!(!styles[1].has(Modifier::Declaration));
     }
+    let roles = |name: &str| {
+        find(name)
+            .into_iter()
+            .map(|style| {
+                (
+                    style.kind,
+                    style.has(Modifier::Mutable),
+                    style.has(Modifier::Modification),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // The same spelling denotes both the implicit field and the source
+    // variable in a shorthand initializer. The variable is being read.
+    assert_eq!(
+        roles("total"),
+        [
+            (Kind::Property, true, false),
+            (Kind::Variable, true, false),
+            (Kind::Variable, true, false),
+            (Kind::Variable, true, true),
+            (Kind::Property, true, true),
+            (Kind::Variable, true, false),
+            (Kind::Variable, true, false),
+            (Kind::Property, true, false),
+        ]
+    );
+    assert_eq!(roles("counter"), [(Kind::Variable, false, false); 3]);
+    assert_eq!(
+        roles("ACTIVE"),
+        [
+            (Kind::Variable, true, false),
+            (Kind::Variable, true, false),
+            (Kind::Variable, true, true),
+        ]
+    );
+    let library = |name: &str| {
+        find(name)
+            .into_iter()
+            .map(|style| style.has(Modifier::DefaultLibrary))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(library("Maybe"), [true, true]);
+    assert_eq!(library("Option"), [true, false, false]);
+    assert_eq!(library("Handle"), [false]);
+    assert_eq!(library("signal"), [false]);
     assert_eq!(find("/* 中😀 */")[0].kind, Kind::Comment);
     assert_eq!(find("// End-of-file comment.")[0].kind, Kind::Comment);
     assert_eq!(find("+")[0].kind, Kind::Operator);

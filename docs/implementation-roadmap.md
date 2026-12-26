@@ -3999,6 +3999,63 @@ preserves source-free loading and retained-generation cleanup.
 
 ## Toolchain distribution and modes
 
+The workspace [release profile](../Cargo.toml) enables Fat LTO for `kg`
+and other release targets following a reported runtime improvement. With
+[Cargo 1.100.1 profiles](https://doc.rust-lang.org/cargo/reference/profiles.html#lto),
+LLVM can optimize across Rust crate boundaries at final link. Cargo applies
+LTO to the profile and disallows package overrides. Bench and profiling
+inherit release. Embedding workspaces control their own profiles. This
+setting leaves script overflow semantics and JIT options unchanged.
+For comparisons with earlier binaries, record the LTO setting and measure
+link cost separately from execution. Use `CARGO_PROFILE_RELEASE_LTO=false`
+to reproduce the earlier default on the same revision.
+
+Local verification on Windows x64 MSVC with Rust 1.100.1 confirmed
+`-C lto=fat` on the default-feature `kg` binary. The expression example
+returned 42 from source and from its standalone bytecode with JIT off and
+eager. This checks the build and CLI behavior. No runtime speedup was
+measured here. Full workspace and cross-platform tests remain with CI.
+
+[Project builds and runs](spec/toolchain-tools.md#exact-build-reuse) separate
+[Cargo 0.89 freshness](https://github.com/rust-lang/cargo/blob/0.89.0/src/cargo/core/compiler/fingerprint/mod.rs)
+from [profile incremental compilation](https://doc.rust-lang.org/cargo/reference/profiles.html#incremental).
+The CLI matches captured content and verifies the complete managed delivery
+for either profile. Only dev enables compiler sessions on a miss by default.
+An explicit `--no-incremental` retains Kagari's forced rebuild behavior.
+Project execution takes the verified program from compilation or admission
+and links current providers after publication. It never caches runtime state.
+Standalone execution keeps its direct path.
+
+Focused Windows tests cover cross-process reuse in both directions, edited
+dependencies, custom targets, missing entries, forced compilation, cleanup
+and single-file isolation. For a fresh `kg new` package, trace each command
+with a new `KAGARI_OBSERVE` path. After `kg build --release`, both
+`kg run --release` and another build recorded one `cache.exact`, one
+`delivery.verify` and no `driver.build` or `sema.body_checks`. An edit
+triggered compilation and the next unchanged request hit. Eager JIT
+reused the same package. Full workspace and platform coverage remain in CI.
+
+[Package creation](spec/toolchain-tools.md#creating-a-package) follows the
+[Cargo 0.89 creation flow](https://github.com/rust-lang/cargo/blob/0.89.0/src/cargo/ops/cargo_new.rs#L752-L809)
+for parent membership and comment-preserving TOML edits. Kagari has its own
+exclusion, nested ownership and default selection rules. The package loader
+owns those rules and the package name check. The CLI previews the two proposed
+manifests against existing members before publishing files. For example, a new
+`apps/demo` under `members = ["apps/*"]` needs no parent write. A duplicate
+package name fails before either manifest changes. Parent replacement shares
+the formatter's identity, link and concurrent edit checks. Multi-file
+publication still assumes a caller-controlled directory tree.
+
+[Terminal feedback](spec/toolchain-tools.md#output-contracts) uses the
+existing stderr shell. Timings cover preparation up to script entry.
+The managed store counts actual deletions under its cleanup lock. Local tests
+sample creation, workspace membership and rollback, run streams, human and
+JSON diagnostics, formatting, progress and selective cleanup. Windows hard
+link and junction cases passed. The Windows symbolic link setup in
+`cargo test -p kagari-cli --bin kg writeback::tests::symbolic_file_and_directory_links_keep_their_relationship`
+failed locally with OS error 1314 before the assertions. Keep that check on
+a symlink-capable CI host, along with non-Windows and full workspace coverage.
+
 The current workspace product names are:
 
 | Role | Package / command |
@@ -4064,20 +4121,50 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the current rule set.
 
-LSP09 is implemented before step 04. Its [A–E sequence](lsp-architecture-design.md#58-built-in-standard-library-sources--optional-host-declaration-export)
-owns the source projection, editor defaults, Host publication, navigation
-and acceptance. LSP01–LSP08 passed local acceptance. The [language server architecture](architecture.md#language-server-foundation)
-owns workspace and interactive query behavior. The [LSP architecture guide](lsp-architecture-design.md#performance-targets-illustrative-budgets-for-a-300k-loc-warm-session)
-owns warm-session budgets and the initial acquisition measurement method. The
-[matched stdio results](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows)
-cover 200, 500, and 1,500 files on Windows. The
-[final confirmation](performance-baseline.md#final-lsp-and-formatter-confirmation-on-windows)
-repeated the 1,500-file workload against the same release used by both editors.
+LSP01–LSP18 passed selected local acceptance. The
+[language server architecture](architecture.md#language-server-foundation)
+owns the implementation contracts. The [LSP guide](lsp-architecture-design.md)
+covers package selections, library sources, editing decisions and the
+[acceptance sequences](lsp-architecture-design.md#editing-sequences).
+See the [release measurements](performance-baseline.md#interactive-editing-and-shared-diagnostics-on-windows)
+for the 300k-line workload, the rotating package control and shared files.
+The remaining editor work adds no gate to step 04.
+
+- **Fresh inputs.** Opening or saving during a full refresh can still
+  stall a request. Measure discovery separately from preparation and
+  duplicate checks in the [compiler pipeline audit](#compiler-pipeline-audit-and-remediation).
+  Preserve overlay precedence, dependency invalidation and cancellation.
+- **Completion and imports.** Without an established destination a
+  completion can still add parentheses. A qualified re-export with no
+  visible short name or direct declaration path can lack a pattern
+  completion or match repair. Qualified symbol search follows written
+  paths and does not expand arbitrary re-exports.
+- **Edits.** Keep conservative qualification or refusal where a strong
+  binding can hide a glob, a pattern could change meaning or a static
+  receiver shares a name with a generic parameter. Narrow these cases
+  using checked targets. Postfix rewrites such as `.if`, `.for`, `.match`,
+  `.val`, `.var` and `.return`, and extraction of variables or functions,
+  need preserved comments, evaluation order, captures and control flow.
+  Unused-import removal must account for re-exports, method lookup and
+  package participation. Nested range formatting and damage before a
+  selection require preservation guarantees from the formatter.
+- **Editor integration.** Linked editing remains open. A Run lens needs
+  an explicit user gesture and a verified package, entry point and working
+  directory. Module qualifiers can have references and rename edits
+  without a Go to Definition destination. Map source-backed namespaces
+  to unambiguous declarations. Keep manifest schema support in the client.
+  Launching Zed 1.33 during extension indexing can require restarting
+  the language server. A signature request can precede the second edit of an
+  auto-import. See the [Zed guide](../editors/zed/README.md#prerequisites)
+  for recovery and the [VS Code guide](../editors/vscode/README.md#language-server-settings)
+  for per-editor behavior.
+
 Full workspace and full editor-tooling CI, clean Linux editor
 installation, the complete syntax-example inventory and broader platform/editor
-matrices remain open. Coordinated trait-method rename and associated-type
-choice fixes require additional language-aware edits. Marketplace publication
-is outside this scope. The [editor guide](../editors/README.md) owns installation
+matrices remain open. Renaming a trait member requires coordinated edits
+to methods, associated types or constants across implementations. Fixes
+for associated type choices also remain open. Marketplace publication is
+outside this scope. The [editor guide](../editors/README.md) owns installation
 and host checks for the VSIX and staged Zed extension. Both packages now
 include the [shared file icons](../editors/README.md#file-icons). The flame
 uses deep orange on light or unknown backgrounds and gold on dark ones.

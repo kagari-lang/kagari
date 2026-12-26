@@ -1,0 +1,57 @@
+mod m {
+    pub struct Item {}
+
+    impl Item {
+        pub fn value(self) -> i32 {
+            7
+        }
+    }
+
+    pub fn make() -> Item {
+        Item {}
+    }
+}
+
+trait Item {
+    fn value(self) -> i32;
+}
+
+impl Item for m::Item {
+    fn value(self) -> i32 {
+        42
+    }
+}
+
+fn dispatch() -> i32 {
+    val concrete = m::make();
+    val erased: Item = m::make();
+    concrete.value() + erased.value()
+}
+
+enum Slot<T> {
+    Empty,
+    Filled(T),
+}
+
+fn wrap() -> Slot<i32> {
+    Slot::Filled(1)
+}
+
+fn examples<T>(input: T) {
+    val copied = input;
+    val singleton = (1,);
+    val wrapped = wrap();
+    val (grouped) = true;
+    val (left, right) = (1, 2);
+    val target: i64 = 1;
+    val fixed: i64 = 1i64;
+    val inferred: Slot<i32> = Slot::Empty;
+    val empty: [i32] = [];
+    val annotated: /* unit */ i32 = 1;
+    var counter = 0;
+    counter = 1;
+}
+
+fn hidden<i32>() {
+    val scalar = 1;
+}

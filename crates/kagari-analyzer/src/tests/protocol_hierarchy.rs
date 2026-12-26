@@ -1,15 +1,15 @@
 //! The hierarchy wire methods share checked edges across workspace selections.
 
-use super::harness::{Scratch, TestLspClient, file_uri};
+use super::harness::{Scratch, TestLspClient, definition_at, file_uri};
 use crate::main_loop::Hooks;
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyOutgoingCallsParams,
-    CallHierarchyPrepareParams, Position, Range, SymbolKind, TextDocumentIdentifier,
-    TextDocumentPositionParams, TypeHierarchyItem, TypeHierarchyPrepareParams,
-    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
+    CallHierarchyPrepareParams, GotoDefinitionResponse, Position, Range, SymbolKind,
+    TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyItem,
+    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
     request::{
         CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
-        TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
+        GotoTypeDefinition, TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
     },
 };
 use std::fs;
@@ -116,9 +116,27 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
 
     let target = prepare_call(&mut client, location(&fixture.api_file, API, "target()"));
     assert_eq!(target.uri, fixture.api_file);
+    assert_eq!(target.detail.as_deref(), Some("api"));
     assert_eq!(target.kind, SymbolKind::FUNCTION);
+    let mut returned = target.clone();
+    returned.uri = fixture.app_file.clone();
+    assert!(
+        client
+            .roundtrip::<CallHierarchyIncomingCalls>(incoming(returned.clone()))
+            .unwrap()
+            .is_none()
+    );
+    // VS Code re-encodes file URIs. Use a filename escape to exercise the
+    // same identity check even on hosts without a drive letter.
+    returned.uri = target
+        .uri
+        .as_str()
+        .replace("root.kgr", "%72oot.kgr")
+        .parse()
+        .unwrap();
+    assert_ne!(returned.uri.as_str(), target.uri.as_str());
     let callers = client
-        .roundtrip::<CallHierarchyIncomingCalls>(incoming(target.clone()))
+        .roundtrip::<CallHierarchyIncomingCalls>(incoming(returned))
         .unwrap()
         .unwrap();
     let [caller] = callers.as_slice() else {
@@ -126,6 +144,7 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
     };
     assert_eq!(caller.from.name, "real_caller");
     assert_eq!(caller.from.uri, fixture.app_file);
+    assert_eq!(caller.from.detail.as_deref(), Some("app"));
     let expected: Vec<_> = APP
         .match_indices("aliased()")
         .map(|(start, call)| Range::new(position(APP, start), position(APP, start + call.len())))
@@ -166,6 +185,7 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
     };
     assert_eq!(edge.to.name, "call");
     assert_eq!(edge.to.kind, SymbolKind::METHOD);
+    assert_eq!(edge.to.detail.as_deref(), Some("core::ops"));
     assert_ne!(edge.to.uri, fixture.app_file);
     let from_site = prepare_call(&mut client, location(&fixture.app_file, APP, "f(21)"));
     assert_eq!(from_site.uri, edge.to.uri);
@@ -180,6 +200,16 @@ fn call_hierarchy_combines_consumer_calls_and_implicit_fn_dispatch() {
     assert!(callers.iter().any(|call| call.from.name == invoke.name
         && call.from.uri == invoke.uri
         && call.from_ranges == [range]));
+
+    let value = location(&fixture.app_file, APP, "aliased)(42)");
+    let destination = client
+        .definition(&fixture.app_file, value.position)
+        .unwrap();
+    assert_eq!(destination.uri, target.uri);
+    assert_eq!(destination.range, target.selection_range);
+    let argument = prepare_call(&mut client, value);
+    assert_eq!(argument.uri, target.uri);
+    assert_eq!(argument.selection_range, target.selection_range);
 
     client.change(&fixture.api_file, 2, &format!("\n{API}"));
     assert!(
@@ -198,6 +228,7 @@ fn type_hierarchy_resolves_cross_package_subtraits_and_nominal_implementors() {
 
     let parent = prepare_type(&mut client, location(&fixture.api_file, API, "Parent {}"));
     assert_eq!(parent.uri, fixture.api_file);
+    assert_eq!(parent.detail.as_deref(), Some("api"));
     assert_eq!(parent.kind, SymbolKind::INTERFACE);
     let children = client
         .roundtrip::<TypeHierarchySubtypes>(TypeHierarchySubtypesParams {
@@ -212,6 +243,41 @@ fn type_hierarchy_resolves_cross_package_subtraits_and_nominal_implementors() {
     assert_eq!(
         names,
         ["Child", "Handle", "NativeRecord", "Shade", "Worker"]
+    );
+
+    let handle = children.iter().find(|item| item.name == "Handle").unwrap();
+    let worker = children.iter().find(|item| item.name == "Worker").unwrap();
+    for (spelling, expected) in [
+        ("Alias =", handle),
+        ("Alias)", handle),
+        ("parameter:", handle),
+        ("Alias {", handle),
+        ("local =", handle),
+        ("local }", handle),
+        ("item: local", handle),
+        ("Active::color", worker),
+    ] {
+        let value = location(&fixture.app_file, APP, spelling);
+        let result = client
+            .roundtrip::<GotoTypeDefinition>(definition_at(&fixture.app_file, value.position))
+            .unwrap()
+            .unwrap();
+        let GotoDefinitionResponse::Scalar(site) = result else {
+            panic!("one nominal type for {spelling}");
+        };
+        assert_eq!(site.uri, expected.uri, "{spelling}");
+        assert_eq!(site.range, expected.selection_range, "{spelling}");
+        let root = prepare_type(&mut client, value);
+        assert_eq!(root.uri, expected.uri);
+        assert_eq!(root.selection_range, expected.selection_range);
+    }
+
+    let keyword = location(&fixture.app_file, APP, "val local =");
+    assert!(
+        client
+            .roundtrip::<GotoTypeDefinition>(definition_at(&fixture.app_file, keyword.position))
+            .unwrap()
+            .is_none()
     );
 
     for child in &children {

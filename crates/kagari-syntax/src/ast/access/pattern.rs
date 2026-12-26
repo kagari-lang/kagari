@@ -7,8 +7,10 @@ use crate::ast::{
         RangeOp,
     },
     misc::Name,
+    site::ListEntry,
     views::PatternBoundView,
 };
+use kagari_base::span::Span;
 
 impl<'a> Ast<'a, Pattern> {
     pub fn is_or(self) -> bool {
@@ -36,6 +38,15 @@ impl<'a> Ast<'a, Pattern> {
             || self.rest_index().is_some()
     }
 
+    /// Exact `..` token in `Point { x, .. }`, excluding a trailing comma.
+    /// Positional and nested rests do not belong to this field list.
+    pub fn field_rest_span(self) -> Option<Span> {
+        let Pattern::Struct(pattern) = self.node else {
+            return None;
+        };
+        Some(self.with(&pattern.rest.as_ref()?.dots).body_span())
+    }
+
     pub fn is_wildcard(self) -> bool {
         matches!(self.node, Pattern::Wildcard(_))
             || self
@@ -60,15 +71,27 @@ impl<'a> Ast<'a, Pattern> {
         }
     }
 
+    fn positional_entries(self) -> &'a [ListEntry<PositionalPattern>] {
+        match self.node {
+            Pattern::Tuple(pattern) => &pattern.elements.entries,
+            Pattern::TupleStruct(pattern) => &pattern.elements.entries,
+            _ => &[],
+        }
+    }
+
+    /// Written commas in a tuple or constructor pattern, including trailing
+    /// separators and missing elements. In `Pair((a, b), ..)` only the comma
+    /// after the inner tuple belongs to the constructor.
+    pub fn positional_commas(self) -> impl Iterator<Item = Span> + 'a {
+        self.positional_entries().iter().filter_map(move |entry| {
+            let token = entry.separator.as_ref()?.as_ref()?;
+            Some(self.with(token).body_span())
+        })
+    }
+
     /// Number of explicit positional children before `..`; nested rests do not count.
     pub fn rest_index(self) -> Option<usize> {
-        let entries = match self.node {
-            Pattern::Tuple(pattern) => &pattern.elements,
-            Pattern::TupleStruct(pattern) => &pattern.elements,
-            _ => return None,
-        };
-        entries
-            .entries
+        self.positional_entries()
             .iter()
             .filter_map(|entry| entry.element.as_ref())
             .position(|entry| matches!(entry, PositionalPattern::Rest(_)))
@@ -82,9 +105,7 @@ impl<'a> Ast<'a, Pattern> {
                 pattern.alternatives.as_slice(),
             ),
             Pattern::Grouped(pattern) => (pattern.pattern.as_ref(), &[][..], &[][..]),
-            Pattern::Tuple(pattern) => (None, pattern.elements.entries.as_ref(), &[][..]),
-            Pattern::TupleStruct(pattern) => (None, pattern.elements.entries.as_ref(), &[][..]),
-            _ => (None, &[][..], &[][..]),
+            _ => (None, self.positional_entries(), &[][..]),
         };
         first
             .into_iter()
@@ -147,6 +168,11 @@ impl<'a> Ast<'a, PatternLiteral> {
 
 impl<'a> Ast<'a, PatternField> {
     required_child!(name, Name, name);
+
+    /// True for `Point { x }`, false for both `x: binding` and a recovered `x:`.
+    pub fn is_shorthand(self) -> bool {
+        self.node.pattern.is_none()
+    }
 
     pub fn pattern(self) -> Option<Ast<'a, Pattern>> {
         self.node

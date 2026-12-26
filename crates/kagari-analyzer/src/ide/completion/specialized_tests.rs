@@ -40,7 +40,7 @@ fn braced_fields_use_the_selected_owner_and_hide_written_or_private_fields() {
         };
         assert_eq!(remaining.kind, CompletionKind::Field);
         assert_eq!(remaining.label, "y");
-        assert_eq!(remaining.insertion, None);
+        assert_eq!(remaining.insertion.as_deref(), Some("y,"));
         assert_eq!(remaining.detail.as_deref(), Some("i32"));
         assert_eq!(remaining.relevance, relevance);
         let site = remaining.origin.unwrap().range;
@@ -63,6 +63,7 @@ fn braced_fields_use_the_selected_owner_and_hide_written_or_private_fields() {
     };
     assert_eq!(field.label, "y");
     assert_eq!(field.insertion.as_deref(), Some("y: "));
+    assert_eq!(field.snippet.as_deref(), Some("y: $0,"));
     assert_eq!(field.relevance, CompletionRelevance::Local);
 }
 

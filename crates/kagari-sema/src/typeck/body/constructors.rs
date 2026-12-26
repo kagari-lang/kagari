@@ -145,6 +145,15 @@ impl<'a> BodyChecker<'a> {
             .cloned();
         let name = format!("{}::{}", signature.declaration.name, member);
         let generic_params = signature.generic_params.clone();
+        let application = expected.and_then(|ty| match ty.kind() {
+            TyKind::Enum(owner)
+                if owner.declaration == enumeration
+                    && owner.arguments.len() == generic_params.len() =>
+            {
+                Some((ty, &owner.arguments))
+            }
+            _ => None,
+        });
         let braced = match self.lowered.module.expr(expression).kind {
             ExprKind::StructInit { fields, .. } => Some(fields),
             _ => None,
@@ -153,6 +162,13 @@ impl<'a> BodyChecker<'a> {
             match variant.named_slots(fields.iter().map(|f| f.name), false) {
                 Ok(slots) => Some(slots),
                 Err(reason) => {
+                    if variant.shape.labels().is_some() {
+                        self.type_table.insert_incomplete_variant(
+                            expression,
+                            variant.id.clone(),
+                            application.map(|(ty, _)| ty.clone()),
+                        );
+                    }
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                             struct_name: name,
@@ -179,21 +195,15 @@ impl<'a> BodyChecker<'a> {
             enumeration: enumeration.clone(),
             variant: variant.as_ref().map(|variant| variant.id.clone()),
         };
-        self.type_table
-            .insert_enum_constructor(callee, target.clone());
+        if callee != expression {
+            self.type_table
+                .insert_enum_constructor(callee, target.clone());
+        }
         self.type_table.insert_enum_constructor(expression, target);
         // Every argument is checked once, even when the variant is absent or its
         // signature is erroneous. Known target facts survive argument failures.
         let mut substitution = TypeSubstitution::default();
-        let expected_arguments = match (expected).map(Ty::kind) {
-            Some(TyKind::Enum(nominal)) if nominal.declaration == enumeration => {
-                Some(&nominal.arguments)
-            }
-            _ => None,
-        };
-        if let Some(arguments) = expected_arguments
-            && arguments.len() == generic_params.len()
-        {
+        if let Some((_, arguments)) = application {
             substitution.extend(
                 generic_params
                     .iter()
@@ -567,6 +577,11 @@ impl<'a> BodyChecker<'a> {
         for (index, (name, value_expr, value_ty, field_completes)) in field_tys.iter().enumerate() {
             let (first, target) = explicit[name];
             resolved.fields.push(target.map(|field| field.id.clone()));
+            // Preserve the unresolved slot. A missing label is a syntax error,
+            // not a repeated or unknown identifier.
+            if name.is_empty() {
+                continue;
+            }
             if index != first {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {

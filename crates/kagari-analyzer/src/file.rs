@@ -6,9 +6,15 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
 };
 use kagari_hir::{
-    hir::{expr::ExprKind, place::PlaceKind},
+    hir::{
+        expr::ExprKind,
+        ids::{BodyOwner, HirOwner},
+        item::Item,
+        place::PlaceKind,
+    },
     lower::LoweredModule,
 };
 use kagari_sema::{
@@ -27,7 +33,7 @@ use kagari_sema::{
     },
 };
 use kagari_types::ty::Ty;
-use std::cell::OnceCell;
+use std::{cell::OnceCell, collections::HashSet};
 
 /// A visible lexical declaration paired with its checked type in this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +42,13 @@ pub struct VisibleBinding {
     pub ty: Ty,
     /// Binding declaration valid only in the originating file analysis.
     pub declaration: Declaration,
+}
+
+/// Even an inaccessible outer binding blocks module fallback in a local function.
+#[derive(Default)]
+pub(crate) struct BindingScope<'a> {
+    pub(crate) visible: Vec<VisibleBinding>,
+    pub(crate) occupied: HashSet<&'a str>,
 }
 
 /// Editor queries over one module or a selected body in its exact lowering.
@@ -48,7 +61,7 @@ pub struct FileQueries<'a> {
     pub(crate) module: ModuleView<'a>,
     facts: FileFacts<'a>,
     cancel: CancellationToken,
-    offset: Option<usize>,
+    selection: Option<(BodyOwner, usize)>,
     sites: OnceCell<SourceSites<'a>>,
 }
 
@@ -61,7 +74,7 @@ pub(crate) struct SelectedBody<'a> {
 
 #[derive(Debug)]
 enum Checked<'a> {
-    Module(&'a AnalyzedModule),
+    Module(&'a AnalyzedModule, BodyOwner),
     Body(Box<BodyView<'a>>),
 }
 
@@ -93,19 +106,24 @@ impl<'a> SelectedBody<'a> {
 
     pub(crate) fn for_owner(
         module: ModuleView<'a>,
-        owner: ResolvedName,
+        owner: BodyOwner,
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, AnalysisError> {
         if let Some(result) = module.checked_analysis() {
             return Ok(Some(Self {
                 module,
-                checked: Checked::Module(result.facts()),
+                checked: Checked::Module(result.facts(), owner),
                 offset,
             }));
         }
         let declarations = module.signature_declarations(cancel)?;
-        let Some(definition) = declarations.definition(owner) else {
+        let name = match owner {
+            BodyOwner::Function(id) => ResolvedName::Function(id),
+            BodyOwner::Const(id) => ResolvedName::Const(id),
+            BodyOwner::Static(id) => ResolvedName::Static(id),
+        };
+        let Some(definition) = declarations.definition(name) else {
             return Ok(None);
         };
         Ok(module.body(definition, cancel)?.map(|body| Self {
@@ -116,20 +134,23 @@ impl<'a> SelectedBody<'a> {
     }
 
     pub(crate) fn queries(&self, cancel: &CancellationToken) -> FileQueries<'_> {
-        let facts = match &self.checked {
-            Checked::Module(facts) => FileFacts::checked(facts),
-            Checked::Body(body) => FileFacts {
-                lowered: body.lowered(),
-                typed: body.facts(),
-                names: body.names(),
-                declarations: body.declarations(),
-                aggregates: body.aggregates(),
-                imported_functions: body.imported_functions(),
-                imported_statics: body.imported_statics(),
-                imported_constants: body.imported_constants(),
-            },
+        let (owner, facts) = match &self.checked {
+            Checked::Module(facts, owner) => (*owner, FileFacts::checked(facts)),
+            Checked::Body(body) => (
+                body.body_owner(),
+                FileFacts {
+                    lowered: body.lowered(),
+                    typed: body.facts(),
+                    names: body.names(),
+                    declarations: body.declarations(),
+                    aggregates: body.aggregates(),
+                    imported_functions: body.imported_functions(),
+                    imported_statics: body.imported_statics(),
+                    imported_constants: body.imported_constants(),
+                },
+            ),
         };
-        FileQueries::with_facts(self.module, facts, Some(self.offset), cancel)
+        FileQueries::with_facts(self.module, facts, Some((owner, self.offset)), cancel)
     }
 }
 
@@ -165,16 +186,20 @@ impl<'a> FileQueries<'a> {
     fn with_facts(
         module: ModuleView<'a>,
         facts: FileFacts<'a>,
-        offset: Option<usize>,
+        selection: Option<(BodyOwner, usize)>,
         cancel: &CancellationToken,
     ) -> Self {
         Self {
             module,
             facts,
             cancel: cancel.clone(),
-            offset,
+            selection,
             sites: OnceCell::new(),
         }
+    }
+
+    pub(crate) fn body_owner(&self) -> Option<BodyOwner> {
+        self.selection.map(|(owner, _)| owner)
     }
 
     pub(crate) fn facts(&self) -> FileFacts<'a> {
@@ -188,8 +213,8 @@ impl<'a> FileQueries<'a> {
         }
         let syntax = self.module.syntax();
         let lowered = self.module.lowered();
-        let sites = match self.offset {
-            Some(offset) => SourceSites::at(lowered, &syntax, offset, &self.cancel)?,
+        let sites = match self.selection {
+            Some((_, offset)) => SourceSites::at(lowered, &syntax, offset, &self.cancel)?,
             None => SourceSites::build(lowered, &syntax, &self.cancel)?,
         };
         Ok(self.sites.get_or_init(|| sites))
@@ -322,8 +347,11 @@ impl<'a> FileQueries<'a> {
     /// Returns the most specific available checked type at a source byte offset.
     pub fn type_at(&self, offset: usize) -> Option<Ty> {
         let facts = self.facts();
-        let ty = type_at_in(facts.lowered, facts.typed.type_table(), offset)?;
-        Some(ty)
+        let owner = match self.body_owner() {
+            Some(owner) => Some(owner),
+            None => body_at(facts.lowered, offset, &self.cancel).ok()?,
+        };
+        type_at_in(facts.lowered, facts.typed.type_table(), owner, offset)
     }
 
     /// Returns the checked receiver type for member access at this byte offset.
@@ -386,6 +414,16 @@ impl<'a> FileQueries<'a> {
             .nodes
             .expressions()
             .filter_map(|(id, expr)| {
+                if let Some((span, binder)) = sites.generic_expr_receiver(
+                    id,
+                    &expr.kind,
+                    facts.typed.type_table(),
+                    facts.declarations,
+                ) && span.start <= offset
+                    && offset < span.end
+                {
+                    return Some((span, binder));
+                }
                 let span = match &expr.kind {
                     ExprKind::Field { .. }
                     | ExprKind::Name { .. }
@@ -509,12 +547,7 @@ impl<'a> FileQueries<'a> {
                     return None;
                 };
                 let call = facts.typed.type_table().call_resolution(id)?;
-                let callee_span = match &facts.lowered.module.expr(*callee).kind {
-                    ExprKind::Field { .. } | ExprKind::Name { .. } => {
-                        sites.expr_reference_span(*callee)?
-                    }
-                    _ => facts.lowered.module.expr_span(*callee),
-                };
+                let callee_span = sites.expr_reference_span(*callee)?;
                 if !(callee_span.start <= offset && offset < callee_span.end) {
                     return None;
                 }
@@ -568,9 +601,14 @@ impl<'a> FileQueries<'a> {
 
     /// Collects visible lexical bindings and their checked types at a source byte offset.
     pub fn visible_bindings(&self, offset: usize) -> Vec<VisibleBinding> {
+        self.bindings_in_scope(offset, offset).visible
+    }
+
+    pub(crate) fn bindings_in_scope(&self, anchor: usize, offset: usize) -> BindingScope<'a> {
         let facts = self.facts();
-        ScopeIndex::at(facts.lowered, facts.names, offset, &self.cancel)
-            .visible_bindings(offset)
+        let (bindings, occupied) =
+            ScopeIndex::at(facts.lowered, facts.names, anchor, offset, &self.cancel);
+        let visible = bindings
             .into_iter()
             .filter_map(|binding| {
                 let declaration = facts.declarations.target(binding.resolved.clone())?.clone();
@@ -587,7 +625,8 @@ impl<'a> FileQueries<'a> {
                 .unwrap_or(Ty::unknown());
                 Some(VisibleBinding { declaration, ty })
             })
-            .collect()
+            .collect();
+        BindingScope { visible, occupied }
     }
 }
 
@@ -601,7 +640,7 @@ pub(crate) fn type_reference_at<'a>(
     declarations: &'a Declarations,
     offset: usize,
 ) -> Option<Option<&'a Declaration>> {
-    type_reference_target_at(lowered, sites, table, offset).map(|target| {
+    type_reference_target_at(lowered, sites, table, declarations, offset).map(|target| {
         target.and_then(|target| match target {
             ResolvedTypeTarget::Source(id) => declarations
                 .get(&DeclarationId::Definition(id.clone()))
@@ -625,6 +664,7 @@ pub(crate) fn type_reference_target_at(
     lowered: &LoweredModule,
     sites: &SourceSites<'_>,
     table: &impl TypeReferenceFacts,
+    declarations: &Declarations,
     offset: usize,
 ) -> Option<Option<ResolvedTypeTarget>> {
     let (type_id, _) = lowered
@@ -634,7 +674,19 @@ pub(crate) fn type_reference_target_at(
         .filter(|(_, span)| span.start <= offset && offset < span.end)
         .min_by_key(|(_, span)| span.end - span.start)?;
     let resolved = table.type_ref(type_id)?;
-
+    if let Some((span, binder)) = resolved
+        .target
+        .as_ref()
+        .and_then(|target| sites.generic_type_receiver(type_id, target, declarations))
+        && span.start <= offset
+        && offset < span.end
+        && let DeclarationId::GenericParameter { owner, position } = &binder.id
+    {
+        return Some(Some(ResolvedTypeTarget::Generic {
+            owner: owner.clone(),
+            position: *position,
+        }));
+    }
     let target = sites
         .type_name_span(type_id)
         .filter(|span| span.start <= offset && offset < span.end)
@@ -642,43 +694,80 @@ pub(crate) fn type_reference_target_at(
     Some(target)
 }
 
-pub(crate) fn type_at_in(lowered: &LoweredModule, table: &TypeTable, offset: usize) -> Option<Ty> {
-    let expressions = lowered.module.nodes.expressions().filter_map(|(id, _)| {
-        let span = lowered.module.expr_span(id);
-        (span.start <= offset && offset < span.end)
-            .then(|| table.expr_type(id).map(|ty| (span.end - span.start, ty)))
-            .flatten()
+pub(crate) fn type_at_in(
+    lowered: &LoweredModule,
+    table: &TypeTable,
+    owner: Option<BodyOwner>,
+    offset: usize,
+) -> Option<Ty> {
+    let nodes = &lowered.module.nodes;
+    let Some(owner) = owner else {
+        return signature_type_at(lowered, table, offset);
+    };
+    // The surrounding block can produce a completely different type.
+    // Bindings have their own checked sites, including closure parameters.
+    for (id, span) in nodes.body_local_sites(owner) {
+        if span.start <= offset
+            && offset < span.end
+            && let Some(ty) = table.local_type(id)
+        {
+            return Some(ty);
+        }
+    }
+    let expressions = types_at(nodes.body_expression_sites(owner), offset, |id| {
+        table.expr_type(id)
     });
-    let places = lowered.module.nodes.places().filter_map(|(id, _)| {
-        let span = lowered.module.place_span(id);
-        (span.start <= offset && offset < span.end)
-            .then(|| table.place_type(id).map(|ty| (span.end - span.start, ty)))
-            .flatten()
+    let annotations = types_at(nodes.body_type_ref_sites(owner), offset, |id| {
+        Some(table.type_ref(id)?.ty.clone())
+    });
+    let places = types_at(nodes.body_place_sites(owner), offset, |id| {
+        table.place_type(id)
+    });
+    let patterns = types_at(nodes.body_pattern_sites(owner), offset, |id| {
+        table.pattern_type(id).cloned()
     });
     expressions
-        .chain(type_annotations_at(lowered, table, offset))
+        .chain(annotations)
         .chain(places)
+        .chain(patterns)
         .min_by_key(|(len, _)| *len)
         .map(|(_, ty)| ty)
 }
 
-pub(crate) fn type_annotations_at(
+pub(crate) fn signature_type_at(
     lowered: &LoweredModule,
-    table: &impl TypeReferenceFacts,
+    types: &impl TypeReferenceFacts,
     offset: usize,
-) -> impl Iterator<Item = (usize, Ty)> {
-    lowered
-        .module
+) -> Option<Ty> {
+    let module = &lowered.module;
+    for alias in &module.headers.type_aliases {
+        if let Some(span) = module.item_site(Item::TypeAlias(alias.id)).name
+            && span.start <= offset
+            && offset < span.end
+        {
+            return Some(types.type_ref(alias.target?)?.ty.clone());
+        }
+    }
+    let headers = module
         .nodes
         .type_ref_sites()
-        .filter_map(move |(id, span)| {
-            if !(span.start <= offset && offset < span.end) {
-                return None;
-            }
-            table
-                .type_ref(id)
-                .map(|resolved| (span.end - span.start, resolved.ty.clone()))
-        })
+        .take_while(|(id, _)| id.owner() == HirOwner::Declaration);
+    types_at(headers, offset, |id| Some(types.type_ref(id)?.ty.clone()))
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, ty)| ty)
+}
+
+fn types_at<I>(
+    sites: impl Iterator<Item = (I, Span)>,
+    offset: usize,
+    ty: impl Fn(I) -> Option<Ty>,
+) -> impl Iterator<Item = (usize, Ty)> {
+    sites.filter_map(move |(id, span)| {
+        if !(span.start <= offset && offset < span.end) {
+            return None;
+        }
+        Some((span.end - span.start, ty(id)?))
+    })
 }
 
 pub(crate) fn member_receiver_type_in(

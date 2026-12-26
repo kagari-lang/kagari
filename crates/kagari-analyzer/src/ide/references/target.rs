@@ -2,7 +2,7 @@
 
 use crate::ide::highlight::occurrences::{Occurrences, Site, Symbol};
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
@@ -17,7 +17,6 @@ use kagari_source::{
     source::SourceFile,
 };
 use kagari_types::{names::NameNamespace, visibility::Visibility};
-use std::sync::Arc;
 
 pub(super) enum Scope {
     Local(FileId),
@@ -163,16 +162,27 @@ impl Target {
                 || self.symbol == other.symbol)
     }
 
-    pub(super) fn matches(&self, sites: &Occurrences, candidate: &Site, doc: &SourceFile) -> bool {
-        if self.symbol.is_binding() {
-            return candidate.symbol.is_binding()
-                && sites.sites().any(|site| {
-                    site.declaration
-                        && site.symbol == candidate.symbol
-                        && self.origin == Some(super::physical_span(doc, site.span))
-                });
+    /// Local IDs belong to a particular analysis. Map the physical declaration
+    /// to this consumer once, then compare its ID directly at every use.
+    pub(super) fn symbol_in<'a>(
+        &'a self,
+        sites: &'a Occurrences,
+        document: &SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&'a Symbol>, Cancelled> {
+        if !self.symbol.is_binding() {
+            return Ok(Some(&self.symbol));
         }
-        self.symbol == candidate.symbol
+        for site in sites.sites() {
+            cancel.check()?;
+            if site.declaration
+                && site.symbol.is_binding()
+                && self.origin == Some(super::physical_span(document, site.span))
+            {
+                return Ok(Some(&site.symbol));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn owner(&self) -> Option<&ModuleIdentity> {
@@ -185,32 +195,26 @@ impl Target {
         }
     }
 
+    /// A shared file can be a private module of more than one package.
+    /// Determine visibility within the consumer that will check the edit.
     pub(super) fn alias_scope(
         &self,
-        views: &[Arc<ProjectView>],
+        view: &ProjectView,
         cancel: &CancellationToken,
-    ) -> Result<Option<(Scope, String)>, AnalysisError> {
+    ) -> Result<Option<Scope>, AnalysisError> {
         let Some(alias) = self.alias else {
             return Ok(None);
         };
-        for view in views {
-            for module in view.modules() {
+        for module in view.modules_for_files([alias.file], cancel)? {
+            for directive in &module.names().imports.directives {
                 cancel.check()?;
-                if module.source().origin_id() != alias.file {
-                    continue;
-                }
-                for directive in &module.names().imports.directives {
-                    if directive.span == Some(alias)
-                        && let ImportKind::Named { alias: Some(name) } = &directive.kind
-                    {
-                        return Ok(Some((
-                            Scope::Visible {
-                                owner: module.identity().clone(),
-                                visibility: directive.visibility,
-                            },
-                            name.as_str().to_owned(),
-                        )));
-                    }
+                if directive.span == Some(alias)
+                    && matches!(directive.kind, ImportKind::Named { alias: Some(_) })
+                {
+                    return Ok(Some(Scope::Visible {
+                        owner: module.identity().clone(),
+                        visibility: directive.visibility,
+                    }));
                 }
             }
         }

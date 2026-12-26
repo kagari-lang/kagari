@@ -23,17 +23,26 @@ struct Scope<'a> {
     bindings: Vec<(&'a Binding, usize)>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Cursor<'a> {
+    // An authored byte identifies the scope even at the end of an unfinished block.
+    anchor: usize,
+    // Completed statements before this position are visible to the next edit.
+    offset: usize,
+    cancel: &'a CancellationToken,
+}
+
 /// Query-local index borrowing the exact lowering and resolution that own its entries.
 /// It projects structure and selected identities; it never resolves a spelling or variant.
 #[derive(Debug)]
-pub(crate) struct ScopeIndex<'a> {
+pub(crate) struct ScopeIndex<'a, 'c> {
     lowered: &'a LoweredModule,
     names: &'a ResolvedNames,
     scopes: Vec<Scope<'a>>,
-    point: Option<(usize, &'a CancellationToken)>,
+    point: Option<Cursor<'c>>,
 }
 
-impl<'a> ScopeIndex<'a> {
+impl<'a, 'c> ScopeIndex<'a, 'c> {
     #[cfg(test)]
     pub(crate) fn new(lowered: &'a LoweredModule, names: &'a ResolvedNames) -> Self {
         Self::build(lowered, names, None)
@@ -42,16 +51,22 @@ impl<'a> ScopeIndex<'a> {
     pub(crate) fn at(
         lowered: &'a LoweredModule,
         names: &'a ResolvedNames,
+        anchor: usize,
         offset: usize,
-        cancel: &'a CancellationToken,
-    ) -> Self {
-        Self::build(lowered, names, Some((offset, cancel)))
+        cancel: &'c CancellationToken,
+    ) -> (Vec<&'a Binding>, HashSet<&'a str>) {
+        let cursor = Cursor {
+            anchor,
+            offset,
+            cancel,
+        };
+        Self::build(lowered, names, Some(cursor)).collect_visible(anchor, offset)
     }
 
     fn build(
         lowered: &'a LoweredModule,
         names: &'a ResolvedNames,
-        point: Option<(usize, &'a CancellationToken)>,
+        point: Option<Cursor<'c>>,
     ) -> Self {
         let mut index = Self {
             lowered,
@@ -83,20 +98,29 @@ impl<'a> ScopeIndex<'a> {
     }
 
     fn contains_cursor(&self, span: Span) -> bool {
-        self.point.is_none_or(|(offset, cancel)| {
-            span.start <= offset && offset < span.end && cancel.check().is_ok()
+        self.point.is_none_or(|point| {
+            span.start <= point.anchor && point.anchor < span.end && point.cancel.check().is_ok()
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn visible_bindings(&self, offset: usize) -> Vec<&'a Binding> {
+        self.collect_visible(offset, offset).0
+    }
+
+    fn collect_visible(
+        &self,
+        anchor: usize,
+        offset: usize,
+    ) -> (Vec<&'a Binding>, HashSet<&'a str>) {
         let Some((id, selected)) = self
             .scopes
             .iter()
             .enumerate()
-            .filter(|(_, scope)| scope.span.start <= offset && offset < scope.span.end)
+            .filter(|(_, scope)| scope.span.start <= anchor && anchor < scope.span.end)
             .min_by_key(|(id, scope)| (scope.span.end - scope.span.start, Reverse(*id)))
         else {
-            return Vec::new();
+            return Default::default();
         };
         let owner = selected.owner;
         let mut current = Some((id, selected.bindings.len()));
@@ -119,7 +143,7 @@ impl<'a> ScopeIndex<'a> {
             current = scope.parent;
         }
         visible.sort_by(|a, b| a.name.cmp(&b.name));
-        visible
+        (visible, seen)
     }
 
     fn scope(&mut self, owner: BodyOwner, span: Span, parent: Option<usize>) -> usize {
@@ -203,8 +227,9 @@ impl<'a> ScopeIndex<'a> {
             }
         }
         for stmt in block.statements() {
-            if self.point.is_some_and(|(offset, cancel)| {
-                offset < self.lowered.module.stmt_span(stmt).start || cancel.check().is_err()
+            if self.point.is_some_and(|point| {
+                point.offset < self.lowered.module.stmt_span(stmt).start
+                    || point.cancel.check().is_err()
             }) {
                 break;
             }
@@ -217,15 +242,24 @@ impl<'a> ScopeIndex<'a> {
 
     fn condition_block(&mut self, condition: &Condition, body: BlockId, scope: usize) {
         self.expr(condition.value(), scope);
-        let scope = if let Condition::Binding { pattern, .. } = condition {
-            let span = self.lowered.module.block_span(body);
-            let child = self.child(scope, span);
-            self.pattern(child, *pattern, span.start);
-            child
+        if let Condition::Binding { pattern, .. } = condition {
+            self.pattern_block(*pattern, body, scope);
         } else {
-            scope
-        };
-        self.block(body, scope);
+            self.block(body, scope);
+        }
+    }
+
+    fn pattern_block(&mut self, pattern: PatternId, body: BlockId, scope: usize) {
+        let module = &self.lowered.module;
+        let span = module.block_span(body);
+        // A missing body is lowered to a placeholder spanning the whole control
+        // expression. Only an authored block after the pattern introduces names.
+        if span.start < module.pattern_span(pattern).end || !self.contains_cursor(span) {
+            return;
+        }
+        let child = self.child(scope, span);
+        self.pattern(child, pattern, span.start);
+        self.block(body, child);
     }
 
     fn stmt(&mut self, id: StmtId, scope: usize) {
@@ -256,7 +290,13 @@ impl<'a> ScopeIndex<'a> {
                     ResolvedName::Static(*id),
                     module.item_site(Item::Static(*id)).name_or_full().start,
                 );
-                let child = self.scope(BodyOwner::Static(*id), module.expr_span(root), Some(scope));
+                // The initializer has its own capture barrier, including the
+                // gap after '=' before any expression has been written.
+                let child = self.scope(
+                    BodyOwner::Static(*id),
+                    module.item_site(Item::Static(*id)).full,
+                    Some(scope),
+                );
                 self.expr(root, child);
             }
         }
@@ -309,13 +349,25 @@ impl<'a> ScopeIndex<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(*scrutinee, scope);
-                for arm in arms.iter() {
-                    let mut span = self.lowered.module.expr_span(arm.expr);
-                    if let Some(guard) = arm.guard {
-                        span.start = self.lowered.module.expr_span(guard).start;
+                let module = &self.lowered.module;
+                let mut arms = arms.iter().peekable();
+                while let Some(arm) = arms.next() {
+                    // The binding is available at the guard and arrow, even if
+                    // recovery produced a positionless missing arm expression.
+                    let start = module.pattern_span(arm.pattern).end;
+                    let mut end = module.expr_span(arm.expr).end;
+                    if end < start {
+                        end = arms.peek().map_or_else(
+                            || module.expr_span(id).end,
+                            |next| module.pattern_span(next.pattern).start,
+                        );
+                    }
+                    let span = Span::new(start, end.max(start));
+                    if !self.contains_cursor(span) {
+                        continue;
                     }
                     let child = self.child(scope, span);
-                    self.pattern(child, arm.pattern, span.start);
+                    self.pattern(child, arm.pattern, start);
                     if let Some(guard) = arm.guard {
                         self.expr(guard, child);
                     }
@@ -352,10 +404,7 @@ impl<'a> ScopeIndex<'a> {
                 body,
             } => {
                 self.expr(*iterable, scope);
-                let span = self.lowered.module.block_span(*body);
-                let child = self.child(scope, span);
-                self.pattern(child, *pattern, span.start);
-                self.block(*body, child);
+                self.pattern_block(*pattern, *body, scope);
             }
             ExprKind::Continue => {}
             ExprKind::Block(block) | ExprKind::Loop { body: block } => self.block(*block, scope),

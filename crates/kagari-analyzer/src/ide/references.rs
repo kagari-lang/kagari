@@ -8,14 +8,20 @@ mod tests;
 use self::target::{Scope, Target};
 use crate::{
     AnalyzerQueries,
+    file::FileQueries,
     ide::highlight::occurrences::{Occurrences, Symbol},
     lexical_index::LexicalIndex,
+    snapshot::CursorTarget,
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
-    declarations::DeclarationId,
+    declarations::{BindingId, DeclarationId},
 };
 use kagari_source::{
     identity::{FileId, FileSpan},
@@ -23,7 +29,7 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -36,6 +42,16 @@ pub struct WorkspaceQueries<'a> {
     consumers: &'a [Arc<ProjectView>],
     physical: &'a SourceSnapshot,
     lexical: Option<&'a LexicalIndex>,
+}
+
+/// Declaration sites and uses for local renames in one request. The IDs
+/// and borrowed spellings are only meaningful in this module projection.
+pub(crate) struct BindingRenames<'a> {
+    file: FileQueries<'a>,
+    document: &'a SourceFile,
+    declarations: BTreeMap<usize, (Span, BindingId)>,
+    uses: HashMap<BindingId, Vec<Span>>,
+    identifiers: HashSet<&'a str>,
 }
 
 /// A verified identifier rewrite in current physical source coordinates.
@@ -84,7 +100,7 @@ impl<'a> WorkspaceQueries<'a> {
         include_declaration: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<FileSpan>, AnalysisError> {
-        let ids = self.candidates(&target.name, cancel)?;
+        let ids = self.candidates(&target.scope, &target.name, cancel)?;
         let mut locations = BTreeMap::new();
         for consumer in self.consumers {
             self.visit(
@@ -93,10 +109,10 @@ impl<'a> WorkspaceQueries<'a> {
                 &target.scope,
                 ids.as_ref(),
                 cancel,
-                |_, document, sites| {
+                |_, document, sites, symbol| {
                     for site in sites.sites() {
                         cancel.check()?;
-                        if target.matches(sites, site, document)
+                        if site.symbol == *symbol
                             && (site.alias.is_some()
                                 || site.ambiguous_alias
                                 || spelling(document, site.span) == Some(&target.name))
@@ -116,22 +132,26 @@ impl<'a> WorkspaceQueries<'a> {
         Ok(locations.into_values().collect())
     }
 
-    /// Resolves written and derived implementations of the trait or trait method at the cursor.
-    /// Signature lookup checks the catalog without asking unrelated bodies for facts.
+    /// Resolves implementations of a trait, trait method or nominal type.
+    /// A named receiver selects declarations by their outer type constructor.
+    /// Signature lookup never asks unrelated bodies for facts.
     pub fn implementations(
         &self,
         file: FileId,
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Vec<FileSpan>, AnalysisError> {
-        let Some(target) = self.select(file, offset, cancel)? else {
-            return Ok(Vec::new());
-        };
-        let Symbol::Declaration(DeclarationId::Definition(definition)) = &target.symbol else {
+        let Some(definition) = self.implementation_target(file, offset, cancel)? else {
             return Ok(Vec::new());
         };
         let (trait_id, method) = match definition.kind() {
-            Some(DefinitionKind::Trait) => (definition.clone(), None),
+            Some(
+                DefinitionKind::Struct
+                | DefinitionKind::Enum
+                | DefinitionKind::NativeType
+                | DefinitionKind::HostType,
+            ) => return self.receiver_implementations(&definition, cancel),
+            Some(DefinitionKind::Trait) => (&definition, None),
             Some(DefinitionKind::Method) => {
                 let Some(owner) = definition
                     .parent()
@@ -139,7 +159,7 @@ impl<'a> WorkspaceQueries<'a> {
                 else {
                     return Ok(Vec::new());
                 };
-                (owner.clone(), Some(definition))
+                (owner, Some(&definition))
             }
             _ => return Ok(Vec::new()),
         };
@@ -150,7 +170,7 @@ impl<'a> WorkspaceQueries<'a> {
                 continue;
             }
             let catalog = view.aggregates(cancel)?.scope(cancel)?;
-            for implementation in catalog.declared_trait_implementations(&trait_id, cancel) {
+            for implementation in catalog.declared_trait_implementations(trait_id, cancel) {
                 let implementation = implementation?;
                 let id = match method {
                     Some(method) => {
@@ -186,13 +206,118 @@ impl<'a> WorkspaceQueries<'a> {
         Ok(locations.into_values().collect())
     }
 
+    // Only the selected name is needed. Building every reference here would
+    // check unrelated bodies even for a cursor on a type declaration.
+    fn implementation_target(
+        &self,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<DefinitionId>, AnalysisError> {
+        let mut agreed = None;
+        for view in self.owners {
+            cancel.check()?;
+            if view.module(file).is_none() {
+                continue;
+            }
+            let queries = view.queries();
+            let Some((_, target)) = queries.target_at(file, offset, cancel)? else {
+                return Ok(None);
+            };
+            let declaration = match target {
+                CursorTarget::Declaration(declaration) => declaration,
+                CursorTarget::Derived(_, _, contract) => contract.clone(),
+                _ => return Ok(None),
+            };
+            let DeclarationId::Definition(id) = &declaration.id else {
+                return Ok(None);
+            };
+            // A shared alias can resolve to different types in its owners.
+            let selected = if id.kind() == Some(DefinitionKind::TypeAlias) {
+                let Some(receiver) = queries.alias_nominal_at(id, file, offset, cancel)? else {
+                    return Ok(None);
+                };
+                if receiver.kind() == Some(DefinitionKind::Trait) {
+                    return Ok(None);
+                }
+                receiver
+            } else {
+                id.clone()
+            };
+            let candidate = (declaration.origin, selected);
+            if agreed
+                .as_ref()
+                .is_some_and(|previous| previous != &candidate)
+            {
+                return Ok(None);
+            }
+            agreed = Some(candidate);
+        }
+        Ok(agreed.map(|(_, selected)| selected))
+    }
+
+    fn receiver_implementations(
+        &self,
+        receiver: &DefinitionId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<FileSpan>, AnalysisError> {
+        let mut locations = BTreeMap::new();
+        for view in self.consumers {
+            cancel.check()?;
+            if view.module_by_identity(receiver.module()).is_none() {
+                continue;
+            }
+            let catalog = view.aggregates(cancel)?.scope(cancel)?;
+            for implementation in catalog.declared_receiver_implementations(receiver, cancel) {
+                let id = &implementation?.id;
+                if let Some(site) = view
+                    .module_by_identity(id.module())
+                    .and_then(|module| module.implementation_location(id))
+                {
+                    locations.insert(location_key(site), site);
+                }
+            }
+            // Inherent blocks can live outside the defining module, use a
+            // transparent alias and have no members. Neither a name posting
+            // nor the method index covers them. Inspect only lowered headers.
+            for module in view.modules() {
+                cancel.check()?;
+                if module.items().impls.is_empty() {
+                    continue;
+                }
+                let types = module.signatures(cancel)?.signature_facts();
+                for header in &module.items().impls {
+                    cancel.check()?;
+                    if header.trait_ref.is_none()
+                        && let Some(ty) = header.for_type.and_then(|id| types.type_ref(id))
+                        && ty
+                            .ty
+                            .nominal_identity()
+                            .is_some_and(|(id, _)| id == receiver)
+                        && let Some(id) = module.declarations().impl_identity(header.id)
+                        && let Some(site) = module.implementation_location(id)
+                    {
+                        locations.insert(location_key(site), site);
+                    }
+                }
+            }
+        }
+        Ok(locations.into_values().collect())
+    }
+
     fn select(
         &self,
         file: FileId,
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<Target>, AnalysisError> {
-        let Some(document) = self.physical.file(file) else {
+        // Embedded declarations can anchor a search without joining the
+        // editable document index. Only retained owners supply their text.
+        let Some(document) = self.physical.file(file).or_else(|| {
+            self.owners
+                .iter()
+                .find_map(|view| view.physical_sources().file(file))
+        }) else {
             return Ok(None);
         };
         let mut agreed: Option<Target> = None;
@@ -230,9 +355,13 @@ impl<'a> WorkspaceQueries<'a> {
 
     fn candidates(
         &self,
+        scope: &Scope,
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<BTreeSet<FileId>>, AnalysisError> {
+        if let Scope::Local(file) = scope {
+            return Ok(Some(BTreeSet::from([*file])));
+        }
         match self.lexical {
             Some(index) => Ok(index.candidates(name, self.physical, cancel)?),
             None => Ok(None),
@@ -246,32 +375,45 @@ impl<'a> WorkspaceQueries<'a> {
         scope: &Scope,
         ids: Option<&BTreeSet<FileId>>,
         cancel: &CancellationToken,
-        mut visit: impl FnMut(ModuleView<'_>, &SourceFile, &Occurrences) -> Result<(), AnalysisError>,
+        mut visit: impl FnMut(
+            ModuleView<'_>,
+            &SourceFile,
+            &Occurrences,
+            &Symbol,
+        ) -> Result<(), AnalysisError>,
     ) -> Result<(), AnalysisError> {
         if let Some(owner) = target.owner()
             && view.module_by_identity(owner).is_none()
         {
             return Ok(());
         }
-        for module in view.modules() {
+        let scan = |module: ModuleView<'_>| {
             cancel.check()?;
             let file = module.source().origin_id();
-            if !scope.allows(module.identity(), file) || ids.is_some_and(|ids| !ids.contains(&file))
-            {
-                continue;
+            if !scope.allows(module.identity(), file) {
+                return Ok(());
             }
             // Foundation and copied declaration sources can be navigation targets;
             // the workspace index tracks authored physical inputs only.
             let Some(document) = self.physical.file(file) else {
-                continue;
+                return Ok(());
             };
             if document.revision() != module.source().revision() {
-                continue;
+                return Ok(());
             }
             let sites = Occurrences::build(view, module, document, cancel)?;
-            visit(module, document, &sites)?;
+            if let Some(symbol) = target.symbol_in(&sites, document, cancel)? {
+                visit(module, document, &sites, symbol)?;
+            }
+            Ok(())
+        };
+        match ids {
+            Some(ids) => view
+                .modules_for_files(ids.iter().copied(), cancel)?
+                .into_iter()
+                .try_for_each(scan),
+            None => view.modules().try_for_each(scan),
         }
-        Ok(())
     }
 }
 

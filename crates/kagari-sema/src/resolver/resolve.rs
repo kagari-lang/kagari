@@ -588,7 +588,6 @@ impl<'a> BodyResolver<'a> {
         let _: Result<(), ()> = nodes.visit_pattern_names(pattern, &mut |pattern, local| {
             let name = nodes.local(local).name;
             if !name.is_empty()
-                && name != "<missing>"
                 && !self
                     .resolved
                     .lexical

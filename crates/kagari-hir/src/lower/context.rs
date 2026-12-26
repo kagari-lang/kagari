@@ -1,7 +1,11 @@
 //! Shared HIR construction state, synchronized allocation and source-range helpers.
 
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_syntax::ast::{borrow::AstNode, expr::BinaryOp as AstBinaryOp};
+use kagari_syntax::ast::{
+    borrow::AstNode,
+    expr::{BinaryOp as AstBinaryOp, Pattern},
+    site::Required,
+};
 use std::mem;
 
 use crate::hir::{
@@ -195,9 +199,8 @@ impl Lowerer {
         self.alloc_expr(Span::default(), LoweredExpr::Missing)
     }
 
-    pub(crate) fn synthetic_name_pattern(&mut self, name: &str) -> PatternId {
-        let local = self.alloc_local(Span::default(), name.to_string());
-        self.alloc_pattern(Span::default(), LoweredPattern::Name { local })
+    pub(crate) fn missing_pattern(&mut self, slot: &Required<Pattern>) -> PatternId {
+        self.alloc_pattern(missing_span(slot), LoweredPattern::Missing)
     }
 
     pub(crate) fn synthetic_name_place(&mut self, name: &str) -> PlaceId {
@@ -213,6 +216,14 @@ impl Lowerer {
 /// Semantic locations and replacement extents must stay within written tokens.
 pub(crate) fn syntax_span(node: &impl AstNode) -> Span {
     node.body_span()
+}
+
+/// The typed accessor returned no child. Retain the parser's insertion point.
+pub(crate) fn missing_span<T>(slot: &Required<T>) -> Span {
+    let Required::Missing { at } = slot else {
+        unreachable!("present grammar slot has a child");
+    };
+    Span::new(*at as usize, *at as usize)
 }
 
 /// The body's constant-time first/last lexical boundaries, including internal recovery.

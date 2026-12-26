@@ -743,6 +743,21 @@ fn binding_addresses(
 }
 
 impl ModuleGraph {
+    /// Candidate modules whose bindings or imports refer to the owner's source
+    /// unit. Includes private imports and indirect readers. Callers must confirm
+    /// the exact target and its visibility. Ambiguous graphs have no reverse index.
+    pub fn binding_readers(&self, owner: &ModuleIdentity) -> Option<&[ModuleIdentity]> {
+        let unit = self.catalog.source_unit(owner)?;
+        Some(
+            self.catalog
+                .readers
+                .as_ref()?
+                .addresses
+                .get(&unit.file)
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
     /// Direct participants reading this module. Ambiguous graphs have no reverse index.
     pub fn dependents(&self, owner: &ModuleIdentity) -> Option<&[FileId]> {
         Some(

@@ -5,7 +5,7 @@ use super::{
     manifest::{Entry, Generation},
     read, revision_checked,
 };
-use crate::{CliError, delivery::Delivery, storage::directory};
+use crate::{CliError, args::ProjectAction, delivery::Delivery, storage::directory};
 use kagari_base::{cancellation::CancellationToken, observe};
 use std::path::Path;
 
@@ -31,10 +31,28 @@ impl Ticket<'_> {
             };
             pair
         };
-        if delivery.verify(self.kind, None, self.jobs, cancel).is_err() {
+        let Ok(verified) = delivery.verify(self.action.kind(), self.jobs, cancel) else {
             check(cancel)?;
             return Ok(None);
+        };
+        // Library bytecode has no source-level reason for a missing entry.
+        // Let the compiler diagnose the declaration before lowering.
+        if self.action == ProjectAction::Run {
+            if verified.program().entry.is_none() {
+                return Ok(None);
+            }
+            // Execution owns the verified snapshot and needs no export refresh.
+            let _guard = store.read(cancel)?;
+            self.require_current()?;
+            check(cancel)?;
+            return Ok(Some(Published {
+                reused: true,
+                program: Some(verified),
+                product: generation.product(&self.target.profile_dir()),
+                export: Ok(()),
+            }));
         }
+        drop(verified);
         let _guard = store.write(cancel)?;
         self.require_current()?;
         check(cancel)?;

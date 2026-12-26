@@ -1,8 +1,11 @@
 //! Protocol-neutral editor feature queries over syntax or an exact semantic view.
 
+mod annotations;
 pub mod code_actions;
 pub mod code_lens;
 pub mod completion;
+mod constructors;
+mod cursor;
 pub mod hierarchy;
 pub mod highlight;
 pub mod hover;
@@ -14,3 +17,5 @@ pub mod signature;
 pub mod structure;
 pub mod symbols;
 mod trait_stubs;
+mod type_definition;
+mod visibility;

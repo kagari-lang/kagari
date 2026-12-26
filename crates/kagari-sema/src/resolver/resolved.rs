@@ -10,6 +10,7 @@ use kagari_hir::{
             NativeTypeId, ParamId, PatternId, PlaceId, StaticId, StructId, TraitId, TypeAliasId,
         },
         nodes::HirNodes,
+        path::PathNames,
         pattern::PatternKind,
         writeability::Writeability,
     },
@@ -20,6 +21,7 @@ use kagari_hir::{
         scope::{DeclarationNames, NameTable},
     },
 };
+use kagari_types::names::NameNamespace;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -201,6 +203,20 @@ pub(crate) struct LexicalNames {
 }
 
 impl ResolvedNames {
+    /// Select the module-local constant named by a range pattern endpoint.
+    /// An identically named parameter or local does not affect this lookup.
+    /// Checking the constant's scalar value belongs to type checking.
+    pub fn pattern_bound_const(&self, path: PathNames<'_>) -> Option<ConstId> {
+        let target = self
+            .items
+            .lookup(path.single_name()?, NameNamespace::Value)?
+            .target()?;
+        match project_name(&self.catalog, &target, self.items.source_unit())? {
+            ResolvedName::Const(id) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Classifies pattern structure using resolved bare-name variants; requires the matching body arena and is not full type validation.
     pub fn pattern_is_irrefutable(&self, body: &HirNodes, id: PatternId) -> bool {
         match body.pattern(id).kind {
@@ -219,7 +235,8 @@ impl ResolvedNames {
             PatternKind::Or(alternatives) => alternatives
                 .iter()
                 .any(|alternative| self.pattern_is_irrefutable(body, alternative)),
-            PatternKind::Range { .. }
+            PatternKind::Missing
+            | PatternKind::Range { .. }
             | PatternKind::Literal(_)
             | PatternKind::EnumVariant { .. } => false,
         }
@@ -362,6 +379,12 @@ impl ResolvedNames {
     /// Returns the recorded expression binding, or `None` when no binding was recorded.
     pub fn expr_resolution(&self, id: ExprId) -> Option<ResolvedName> {
         self.read_body(id)?.expr_resolution(id, self.projection())
+    }
+
+    /// Variant selected by the resolver for this pattern, before payload checking.
+    /// A bare name with no variant selection can introduce a local instead.
+    pub fn pattern_variant(&self, id: PatternId) -> Option<&ResolvedName> {
+        self.lexical.pattern_variants.get(&id)
     }
 
     /// Returns the recorded place-root binding, or `None` when no binding was recorded.

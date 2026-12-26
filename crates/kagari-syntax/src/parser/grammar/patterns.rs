@@ -326,7 +326,7 @@ impl Parser<'_> {
                     let comma = self.eat(TokenKind::Comma);
                     rest = Some(PatternRest { dots, comma });
                 }
-            } else if self.at(TokenKind::Ident) {
+            } else if self.at_any(&[TokenKind::Ident, TokenKind::Colon]) {
                 if rest.is_some() {
                     self.position(4, 0);
                     self.error_here(DiagnosticKind::UnexpectedToken);

@@ -36,25 +36,37 @@ uv run python scripts/bench.py run frontend --group lsp --files 1500 --output ta
 uv run python crates/kagari-analyzer/benches/lsp_scale/rotation.py --files 500 --output target/lsp-scale/rotation
 ```
 
-The runner divides client-observed latency from server timings. Source cache
-counts measure parses owned by Sema. Cold discovery requires a completed scan,
-and each measured body edit requires root and revision evidence for overlay reuse
-or completed discovery. Overlay inspection, completed scans, and available disk
-probe counts are reported separately. To measure a frozen pre-LSP06 executable
-with `--binary`, explicitly pass `--legacy-discovery-trace` to either driver.
-This mode requires a full discovery trace per edit and reports disk probes as
-unavailable. The normal driver also measures a warm documentation resolve
-against an issued completion and asserts that the replacement survives.
-Versioned diagnostic notifications establish the end-to-end edit latency, while
-the worker trace measures compute. The trace timestamps also identify hover
-samples that overlap actual workspace-check work. Cold sessions start with a new
-language server process. Report initial discovery and first-open publication
-separately from the warm body-edit budgets. On Windows, the driver measures the server's working set
-at index readiness and the peak through the last workload operation, including
-in the rotation control. Record OS file-cache conditions separately. Rotation
-visits all twelve package contexts twice. For each visit, it checks
-the exact definition and the cache results for two consecutive edits, so the
-shared workspace size and the selected context's reuse can be assessed separately.
+Both drivers require the current trace fields, including when using `--binary`.
+Each cold session starts a fresh server, waits for discovery and checks the
+workspace symbol. The probe's cold `semanticPreparation` must miss once per
+physical input, including embedded libraries. The coordinator reports that
+input count directly in `source_cache.projected_documents`. Hits and misses
+count Sema parse cache accesses. A body edit can skip unchanged documents
+and a broken edit can revisit the changed document during recovery.
+
+For each edit the drivers match discovery or overlay inspection, preparation
+and admitted diagnostics by root, package, document version, source revision
+and context version where applicable. They check the projected count, one
+miss and zero evictions. Navigation requests must reuse type surfaces and
+callable contracts and pass their answer checks. Rotation visits all twelve
+packages twice and checks two consecutive edits per visit. A `p00` edit also
+updates the `p11` projection. The definition and cache checks use the owner
+`p00`, even if the consumer finishes first.
+
+The navigation driver times the first current-version E0031 after deleting
+`length` from `items.length`. Repair requires both a versioned empty publication
+and a matching `openDiagnostics` trace with status `ready` and zero diagnostics.
+Either may arrive first. An early clear alone cannot confirm repair. The
+reported repair time is a client-observed upper bound including the definition
+reply and trace polling. Worker queue and compute times, overlay inspection,
+completed scans and available disk probes are recorded separately.
+
+The driver also checks that a warm documentation resolve preserves the issued
+completion edit. Trace timestamps identify hover samples that overlap actual
+workspace-check work. Report initial discovery and first-open publication
+separately from warm edits. On Windows both drivers measure the server's
+working set at index readiness and the peak through the last workload
+operation. Record OS file-cache conditions separately.
 
 ## AST: neutral same-lock comparisons
 

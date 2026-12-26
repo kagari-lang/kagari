@@ -1,21 +1,24 @@
 mod alias;
 
 use self::alias::{AliasRoute, classifies_alias};
-use crate::{ide::highlight::OccurrenceKind, navigation::NavigationIndex, sites::SourceSites};
+use crate::{
+    declarations::AlternativeBindings, ide::highlight::OccurrenceKind, navigation::NavigationIndex,
+    sites::SourceSites,
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::{
-    hir::{expr::ExprKind, place::PlaceKind, stmt::StmtKind},
+    hir::{expr::ExprKind, pattern::PatternKind, place::PlaceKind, stmt::StmtKind},
     imports::{ImportKind, NamespaceId, ResolvedTarget},
 };
 use kagari_sema::{
     AnalyzedModule,
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
-    declarations::DeclarationId,
+    declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
     typeck::table::{CallTarget, ResolvedTypeTarget},
 };
@@ -76,7 +79,9 @@ impl Occurrences {
         projection.places(cancel)?;
         projection.patterns_and_aliases(module, cancel)?;
         // Reuse settled navigation provenance for path qualifiers and import leaves.
-        for (span, hit) in NavigationIndex::build(module, cancel)?.hits() {
+        for (span, hit) in
+            NavigationIndex::with_sites(module, facts, &projection.sites, cancel)?.hits()
+        {
             cancel.check()?;
             let symbol = projection.path_target(&hit.target);
             if let Some(symbol) = &symbol
@@ -120,11 +125,12 @@ impl Occurrences {
             if !(site.span.start <= offset && offset < site.span.end) {
                 continue;
             }
-            // A shorthand initializer spells two targets at the same token. Select
-            // its value use over the implicit destination. Equal-priority, distinct
-            // targets (e.g. a dual-category import) are ambiguous.
+            // Select the bound local in a shorthand pattern and the value
+            // read in a shorthand initializer. Distinct targets of equal
+            // priority (e.g. a dual-category import) remain ambiguous.
             let priority = (
                 site.span.end - site.span.start,
+                !(site.declaration && site.symbol.is_binding()),
                 site.kind != OccurrenceKind::Read,
             );
             if best.is_none_or(|best| priority < best) {
@@ -176,20 +182,23 @@ impl Projection<'_> {
         let facts = self.facts;
         for declaration in facts.declarations.iter() {
             cancel.check()?;
-            if !declaration.name.is_empty()
-                && !declaration.name.starts_with('<')
-                && let Some(site) = self.occurrences.push_physical(
-                    self.document,
-                    self.declared_symbol(&declaration.id),
-                    declaration.origin,
-                    OccurrenceKind::Text,
-                )
-            {
-                site.declaration = true;
-            }
+            self.declaration(declaration, declaration.origin);
         }
-
         Ok(())
+    }
+
+    fn declaration(&mut self, declaration: &Declaration, origin: FileSpan) {
+        if !declaration.name.is_empty()
+            && !declaration.name.starts_with('<')
+            && let Some(site) = self.occurrences.push_physical(
+                self.document,
+                self.declared_symbol(&declaration.id),
+                origin,
+                OccurrenceKind::Text,
+            )
+        {
+            site.declaration = true;
+        }
     }
 
     fn types(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
@@ -200,6 +209,16 @@ impl Projection<'_> {
             let Some(target) = types.type_ref(id).and_then(|ty| ty.target.as_ref()) else {
                 continue;
             };
+            if let Some((span, binder)) =
+                self.sites
+                    .generic_type_receiver(id, target, &facts.declarations)
+            {
+                self.push(
+                    Some(Symbol::Declaration(binder.id.clone())),
+                    Some(span),
+                    OccurrenceKind::Text,
+                );
+            }
             let symbol = match target {
                 ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id) => {
                     Symbol::definition(id)
@@ -225,6 +244,16 @@ impl Projection<'_> {
         let types = facts.typed.type_table();
         for (id, expr) in facts.lowered.module.nodes.expressions() {
             cancel.check()?;
+            if let Some((span, binder)) =
+                self.sites
+                    .generic_expr_receiver(id, &expr.kind, types, &facts.declarations)
+            {
+                self.push(
+                    Some(Symbol::Declaration(binder.id.clone())),
+                    Some(span),
+                    OccurrenceKind::Text,
+                );
+            }
             let span = self.sites.expr_reference_span(id);
             match expr.kind {
                 ExprKind::Name { .. } => {
@@ -354,8 +383,12 @@ impl Projection<'_> {
         let types = facts.typed.type_table();
         let nodes = &facts.lowered.module.nodes;
         let mut fields = HashMap::new();
-        for (id, _) in nodes.patterns() {
+        let mut alternatives = AlternativeBindings::default();
+        for (id, pattern) in nodes.patterns() {
             cancel.check()?;
+            if let PatternKind::Or(branches) = pattern.kind {
+                alternatives.record(nodes, branches, || cancel.check())?;
+            }
             self.push(
                 types.pattern_variant(id).map(Symbol::definition),
                 self.sites.pattern_reference_span(id),
@@ -364,6 +397,12 @@ impl Projection<'_> {
             if let Some(ids) = types.pattern_fields(id) {
                 let span = nodes.pattern_span(id);
                 fields.insert((span.start, span.end), ids);
+            }
+        }
+        for (span, declaration) in alternatives.sites(nodes, &facts.declarations) {
+            cancel.check()?;
+            if let Some(origin) = facts.lowered.source.span(span) {
+                self.declaration(declaration, origin);
             }
         }
         let mut aliases = HashMap::new();
@@ -405,15 +444,23 @@ impl Projection<'_> {
                 NodeRef::Pattern(pattern) => {
                     let span = pattern.body_span();
                     if let Some(ids) = fields.get(&(span.start, span.end)) {
-                        for (field, id) in pattern.fields().zip(*ids) {
+                        // Only successfully resolved labels have IDs. Recovery
+                        // must not shift a later ID onto an earlier field.
+                        let mut resolved = ids.iter().peekable();
+                        for field in pattern.fields() {
                             if cancel.check().is_err() {
                                 return false;
                             }
-                            self.push(
-                                Some(Symbol::definition(id)),
-                                field.name().map(|name| name.body_span()),
-                                OccurrenceKind::Read,
-                            );
+                            if let Some(name) = field.name()
+                                && let Some(id) =
+                                    resolved.next_if(|id| id.name() == Some(name.source_text()))
+                            {
+                                self.push(
+                                    Some(Symbol::definition(id)),
+                                    Some(name.body_span()),
+                                    OccurrenceKind::Read,
+                                );
+                            }
                         }
                     }
                 }

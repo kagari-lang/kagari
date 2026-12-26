@@ -1,0 +1,27 @@
+enum Side {
+    Left,
+    Right,
+}
+
+mod Shelf {
+    pub enum Shelf {
+        Left,
+        Right,
+    }
+}
+
+struct Triple {
+    val first: i32,
+    val middle: i32,
+    val last: i32,
+}
+
+fn pick(Side: i32, side: Side, input: Triple) -> i32 {
+    val Triple { : a, middle: b, last: c } = input;
+    val pair = (Side::, Side);
+    val other = (Shelf::Shelf::, 1);
+    match side {
+        Side:: => Side + b,
+        _ => Side + c,
+    }
+}

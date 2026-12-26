@@ -51,6 +51,7 @@ impl BodyChecker<'_> {
         expected: &Ty,
         env: &mut BodyTypeEnv,
     ) {
+        let mut selected = None;
         let checked = (|| {
             let variant = self
                 .pattern_variant_signature(pattern, path)
@@ -65,6 +66,9 @@ impl BodyChecker<'_> {
             {
                 return Err(format!("wrong enum owner for `{path}`"));
             }
+            // The owner is known independently of the mapping from written
+            // fields to payload slots. Only a complete mapping can cover an arm.
+            selected = variant.shape.labels().map(|_| variant.id.clone());
             let slots = variant.named_slots(fields.iter().map(|f| f.name), rest)?;
             let enumeration = self
                 .queries()
@@ -80,11 +84,13 @@ impl BodyChecker<'_> {
                 .iter()
                 .map(|&slot| variant.payload[slot].substitute(&substitution))
                 .collect();
-            Ok((variant.id.clone(), slots, types))
+            Ok((slots, types))
         })();
+        if let Some(variant) = selected {
+            self.type_table.insert_pattern_variant(pattern, variant);
+        }
         match checked {
-            Ok((variant, slots, types)) => {
-                self.type_table.insert_pattern_variant(pattern, variant);
+            Ok((slots, types)) => {
                 self.type_table.insert_pattern_slots(pattern, slots);
                 for (field, ty) in fields.iter().zip(types) {
                     self.check_pattern(field.pattern, &ty, env);
@@ -146,6 +152,7 @@ impl BodyChecker<'_> {
             self.diagnostics.push(mismatch());
             return;
         }
+        self.type_table.insert_pattern_variant(pattern, variant.id);
         let Some(slots) = fields.slots(variant.payload.len()) else {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
@@ -162,7 +169,6 @@ impl BodyChecker<'_> {
             .cloned()
             .zip(arguments.iter().cloned())
             .collect();
-        self.type_table.insert_pattern_variant(pattern, variant.id);
         let slots: Vec<_> = slots.collect();
         for (field, &slot) in fields.elements.iter().zip(&slots) {
             self.check_pattern(field, &variant.payload[slot].substitute(&substitution), env);

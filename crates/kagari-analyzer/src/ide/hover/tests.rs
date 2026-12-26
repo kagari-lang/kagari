@@ -1,7 +1,7 @@
 use super::hover_at;
 use crate::{
     AnalyzerQueries,
-    query_tests::{fixture_module, set_fixture, with_foundation},
+    query_tests::{fixture_module, set_fixture, with_foundation, with_standard_sources},
 };
 use kagari_base::span::Span;
 use kagari_sema::db::SemanticDb;
@@ -142,10 +142,15 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
         (
             "keep",
             "keep(entry",
-            "pub fn keep<T>(value: T) -> T",
+            "crate::helpers\npub fn keep(value: i32) -> i32",
             "Return the supplied value unchanged.",
         ),
-        ("count", "count))", "val count: i32", "The stored count."),
+        (
+            "count",
+            "count))",
+            "crate\nval count: i32",
+            "The stored count.",
+        ),
     ] {
         let use_start = SOURCE.find(use_site).unwrap();
         let result = hover_at(&view, file, use_start + 1, &cancel)
@@ -160,6 +165,15 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
         );
         assert!(result.markdown.ends_with(docs));
     }
+    let declared = hover_at(&view, file, SOURCE.find("keep<T>").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(declared.markdown.contains("pub fn keep<T>(value: T) -> T"));
+    assert!(
+        declared
+            .markdown
+            .ends_with("Return the supplied value unchanged.")
+    );
     let field = SOURCE.find("count))").unwrap();
     assert!(hover_at(&view, file, field - 1, &cancel).unwrap().is_none());
 
@@ -168,7 +182,7 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
     assert!(
         result
             .markdown
-            .starts_with("```kgr\nvalue struct Entry\n```")
+            .starts_with("```kgr\ncrate\nvalue struct Entry {\n    val count: i32,\n}\n```")
     );
     let definition = view
         .queries()
@@ -193,8 +207,131 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
     let result = hover_at(&view, file, module, &cancel).unwrap().unwrap();
     assert_eq!(result.range, Span::new(module, module + "helpers".len()));
     assert!(
-        result.markdown.contains("mod ") && result.markdown.ends_with("Helpers for the editor.")
+        result.markdown.contains("mod crate::helpers")
+            && result.markdown.ends_with("Helpers for the editor.")
     );
     assert!(result.declaration.is_some());
     assert!(view.module(file).unwrap().checked_analysis().is_none());
+}
+
+#[test]
+fn checked_calls_operators_and_constants_use_the_selected_body() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/hover-operations.kgr");
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set("operations.kgr", SOURCE.into(), SourceLayer::Base)
+        .unwrap();
+    let cancel = Default::default();
+    let view = SemanticDb::default()
+        .snapshot(with_foundation(sources.snapshot()), &cancel)
+        .unwrap();
+    let module = view.module(file).unwrap();
+    let at = |anchor: &str| hover_at(&view, file, SOURCE.rfind(anchor).unwrap(), &cancel).unwrap();
+    assert!(!at("LIMIT:").unwrap().markdown.contains(" = "));
+    let record = at("Record,").unwrap();
+    assert!(record.markdown.contains("pub val age: i32"), "{record:?}");
+    assert!(!record.markdown.contains("secret"));
+    let method = at("pick(n)").unwrap();
+    assert!(
+        method
+            .markdown
+            .contains("impl<T> Reader<T>\npub(crate) fn pick(fallback: i32) -> i32"),
+        "{method:?}"
+    );
+    assert!(method.markdown.ends_with("Return the fallback."));
+    let explicit = at("add(r.age").unwrap();
+    assert!(
+        explicit.markdown.contains("trait Add")
+            && explicit.markdown.contains("fn add(rhs: i32) -> i32"),
+        "{explicit:?}"
+    );
+    let overloaded = at("+ INITIAL").unwrap();
+    assert_eq!(overloaded.declaration, explicit.declaration);
+    assert!(
+        overloaded.markdown.contains("<Number as Add<i32")
+            && overloaded.markdown.contains("::add(i32) -> i32"),
+        "{overloaded:?}"
+    );
+    for (anchor, expected) in [
+        ("INITIAL;", "const SCORE: i32 = 42"),
+        ("LIMIT +", "const LIMIT: i32 = 3"),
+        ("await?", "Task<Option<i32>>.await -> Option<i32>"),
+        ("Some(pending", "fn Some(bool) -> Option<bool>"),
+    ] {
+        let hover = at(anchor).unwrap_or_else(|| panic!("no hover on {anchor}"));
+        assert!(hover.markdown.contains(expected), "{hover:?}");
+    }
+    assert!(!at("BASE\n").unwrap().markdown.contains(" = "));
+    let propagate = at("? >").unwrap();
+    let question = SOURCE.find('?').unwrap();
+    assert_eq!(propagate.range, Span::new(question, question + 1));
+    for part in ["Option<i32>? -> i32", "`Some`", "`None`", "`Option<bool>`"] {
+        assert!(propagate.markdown.contains(part), "{propagate:?}");
+    }
+    assert!(at(">>").is_none());
+    assert!(module.checked_analysis().is_none());
+    let checked = module.analyze(&cancel).unwrap();
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    assert!(at("LIMIT:").unwrap().markdown.contains(" = 3"));
+}
+
+#[test]
+fn aggregate_previews_stop_before_a_large_payload_or_long_variant_list() {
+    let payload = "i32, ".repeat(128);
+    let variants = (0..24).map(|n| format!("V{n}, ")).collect::<String>();
+    let text = format!("enum Large {{ Head, Huge({payload}bool) }} enum Many {{ {variants}Last }}");
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set("preview.kgr", text.clone(), SourceLayer::Base)
+        .unwrap();
+    let cancel = Default::default();
+    let view = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap();
+    for (name, visible, omitted) in [("Large", "Head", "Huge"), ("Many", "V0", "Last")] {
+        let hover = hover_at(&view, file, text.find(name).unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(
+            hover.markdown.contains(visible) && hover.markdown.contains('…'),
+            "{hover:?}"
+        );
+        assert!(!hover.markdown.contains(omitted), "{hover:?}");
+    }
+    assert!(view.module(file).unwrap().checked_analysis().is_none());
+}
+
+#[test]
+fn recovery_does_not_assign_an_enclosing_type_to_invalid_operators() {
+    for (source, token, code) in [
+        (
+            "fn f(t: core::task::Task<i32>) -> i32 { t.await }",
+            "await",
+            "E0302",
+        ),
+        ("fn f(i: i32) -> i32 { i? }", "?", "E0225"),
+    ] {
+        let mut sources = SourceDatabase::default();
+        let file = sources
+            .set("recovery.kgr", source.into(), SourceLayer::Base)
+            .unwrap();
+        let cancel = Default::default();
+        let view = SemanticDb::default()
+            .snapshot(with_standard_sources(sources.snapshot()), &cancel)
+            .unwrap();
+        assert!(
+            hover_at(&view, file, source.find(token).unwrap(), &cancel)
+                .unwrap()
+                .is_none()
+        );
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        assert!(
+            diagnostics.iter().any(|d| d.kind.code() == code),
+            "{source}: {diagnostics:?}"
+        );
+    }
 }

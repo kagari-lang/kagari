@@ -62,6 +62,23 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
         .unwrap();
     assert!(external.markdown.contains("where …"), "{external:?}");
     assert!(!external.markdown.contains("Internal"));
+    assert!(!external.markdown.contains("::hidden"), "{external:?}");
+    let make = hover_at(&snapshot, root, text.rfind("make()").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(make.markdown.contains("fn make("), "{make:?}");
+    assert!(
+        !make.markdown.contains("::hidden") && !make.markdown.contains("Internal"),
+        "{make:?}"
+    );
+    let inferred = hover_at(&snapshot, root, text.rfind("identity(").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        inferred.markdown.contains("fn identity(same: _) -> _"),
+        "{inferred:?}"
+    );
+    assert!(!inferred.markdown.contains("Internal"), "{inferred:?}");
 
     let method = hover_at(&snapshot, root, text.find("hash()").unwrap(), &cancel)
         .unwrap()
@@ -110,6 +127,19 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
     assert!(
         hover.markdown.contains("where Internal<T>: Hash"),
         "{hover:?}"
+    );
+    assert!(
+        hover.markdown.contains("pub val hidden: Internal<T>"),
+        "{hover:?}"
+    );
+    let inferred = hover_at(&edited, root, exposed.rfind("identity(").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(
+        inferred
+            .markdown
+            .contains("fn identity(same: Internal<i32>) -> Internal<i32>"),
+        "{inferred:?}"
     );
 }
 
@@ -378,7 +408,7 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
     for (name, module) in [
         (
             "Vec",
-            ModuleIdentity::new("kagari-std", ["collections"]).unwrap(),
+            ModuleIdentity::new("kagari-std", ["collections", "sequence", "vec"]).unwrap(),
         ),
         ("Option", option_declaration().module().clone()),
         ("Iterator", Protocol::Iterator.module()),

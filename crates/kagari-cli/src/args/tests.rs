@@ -186,7 +186,7 @@ fn diagnostic_output_options(
 #[case::list_rules(&["lint", "--list-rules", "--color=auto"], ErrorKind::ArgumentConflict)]
 #[case::list_rules_progress(&["lint", "--list-rules", "--progress=auto"], ErrorKind::ArgumentConflict)]
 #[case::list_rules_quiet(&["lint", "--list-rules", "-q"], ErrorKind::ArgumentConflict)]
-#[case::fmt(&["fmt", "--color=always"], ErrorKind::UnknownArgument)]
+#[case::fmt(&["fmt", "--message-format=json"], ErrorKind::UnknownArgument)]
 #[case::inspect(&["inspect", "main.kbc", "--message-format=short"], ErrorKind::UnknownArgument)]
 fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case] kind: ErrorKind) {
     let error = parse(args).unwrap_err();
@@ -210,7 +210,8 @@ fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case]
 #[case::binding_on_run(&["run", "--host-contract", "api=game"])]
 #[case::workspace_and_package(&["build", "--workspace", "-p", "game"])]
 #[case::source_with_target_dir(&["build", "main.kgr", "--target-dir", "shared"])]
-#[case::run_with_target_dir(&["run", "--target-dir", "shared"])]
+#[case::run_file_with_target_dir(&["run", "main.kgr", "--target-dir", "shared"])]
+#[case::run_artifact_with_cache(&["run", "main.kbc", "--incremental"])]
 #[case::clean_workspace_and_package(&["clean", "--workspace", "-p", "game"])]
 #[case::clean_rejects_resolution(&["clean", "--frozen"])]
 #[case::clean_rejects_output(&["clean", "-o", "game.kbc"])]

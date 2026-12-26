@@ -57,5 +57,31 @@ fn flags_cover_every_projection_input_and_keep_recovery_distinct() {
     assert!(wrapped.contains_parameter() && wrapped.contains_self_type());
     assert!(wrapped.contains_projection() && wrapped.is_unresolved());
     assert!(!wrapped.is_concrete());
+
+    // A projected member can have its own arguments in addition to
+    // arguments and associated bindings on its interface.
+    let mut components = Vec::new();
+    let text = wrapped.display_with_names(&|_| Some("Input"), |range, target| {
+        let identity = match target {
+            DisplayTarget::Definition(id) => id.name().unwrap().to_owned(),
+            DisplayTarget::Parameter(p) => format!("#{}", p.position),
+            DisplayTarget::Native(native) => panic!("unexpected {native:?}"),
+        };
+        components.push((range, identity));
+    });
+    assert_eq!(text, "([<_ as Family<Input, Self, Item = _>>::Item<_>],)");
+    assert_eq!(
+        components
+            .iter()
+            .map(|(range, id)| (&text[range.start..range.end], id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Family", "Family"),
+            ("Input", "#0"),
+            ("Self", "Family"),
+            ("Item", "Item"),
+            ("Item", "Item")
+        ]
+    );
     assert!(!Ty::unknown().has_error() && !Ty::error().has_unknown());
 }

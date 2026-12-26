@@ -105,8 +105,9 @@ pub struct ResolvedCall<R = ExprId, F = FunctionId> {
     pub receiver: Option<R>,
     /// Declaration parameter order; arguments may refer to an enclosing binder.
     pub type_arguments: Vec<Ty>,
-    /// Absent for incomplete calls, terminating callees and language helpers
-    /// whose operands are not an ordinary callable signature.
+    /// Can be absent for incomplete calls, terminating callees or language helpers.
+    /// For a named call like `consume(stop())` where `stop()` never returns,
+    /// the selection survives but only the inner call has an applied signature.
     pub signature: Option<AppliedCallSignature>,
 }
 
@@ -132,6 +133,17 @@ pub struct ResolvedEnumConstructor {
     pub enumeration: DefinitionId,
     /// Missing members keep their known enum owner for error recovery.
     pub variant: Option<DefinitionId>,
+}
+
+// A failed named field list still has a selected variant. Keep its context
+// instead of slots, since the expression itself has the error type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EnumConstructor {
+    Resolved(ResolvedEnumConstructor),
+    IncompleteFields {
+        variant: DefinitionId,
+        application: Option<Ty>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,7 +220,7 @@ pub struct BodyCheckResult {
     place_indexes: HashMap<BodySlot<PlaceId>, NominalTy>,
     place_index_writes: HashMap<BodySlot<PlaceId>, (NominalTy, DefinitionId)>,
     struct_inits: HashMap<BodySlot<ExprId>, ResolvedStructInit>,
-    enum_constructors: HashMap<BodySlot<ExprId>, ResolvedEnumConstructor>,
+    enum_constructors: HashMap<BodySlot<ExprId>, EnumConstructor>,
     exprs: Dense<Ty>,
     callable_coercions: HashMap<BodySlot<ExprId>, (Ty, NominalTy)>,
     interface_coercions: HashMap<BodySlot<ExprId>, ResolvedInterfaceCoercion>,
@@ -679,7 +691,22 @@ impl TypeTable {
         self.bodies
             .get_mut(id)
             .enum_constructors
-            .insert(id.relative(), target);
+            .insert(id.relative(), EnumConstructor::Resolved(target));
+    }
+
+    pub(crate) fn insert_incomplete_variant(
+        &mut self,
+        id: ExprId,
+        variant: DefinitionId,
+        application: Option<Ty>,
+    ) {
+        self.bodies.get_mut(id).enum_constructors.insert(
+            id.relative(),
+            EnumConstructor::IncompleteFields {
+                variant,
+                application,
+            },
+        );
     }
 
     pub(crate) fn insert_scalar(&mut self, id: ExprId, value: ScalarValue) {
@@ -1088,7 +1115,26 @@ impl TypeTable {
 
     /// Returns the recorded enum/variant constructor selection, or `None` when no such fact was recorded.
     pub fn enum_constructor(&self, id: ExprId) -> Option<&ResolvedEnumConstructor> {
-        self.bodies.get(id)?.enum_constructors.get(&id.relative())
+        match self.bodies.get(id)?.enum_constructors.get(&id.relative())? {
+            EnumConstructor::Resolved(target) => Some(target),
+            EnumConstructor::IncompleteFields { .. } => None,
+        }
+    }
+
+    /// Selected named variant and its applied enum type, when known.
+    /// The selection survives invalid labels and does not imply checked slots.
+    pub fn named_variant(&self, id: ExprId) -> Option<(&DefinitionId, Option<&Ty>)> {
+        let body = self.bodies.get(id)?;
+        match body.enum_constructors.get(&id.relative())? {
+            EnumConstructor::Resolved(target) => {
+                target.field_slots.as_ref()?;
+                Some((target.variant.as_ref()?, body.exprs.get(id.index())))
+            }
+            EnumConstructor::IncompleteFields {
+                variant,
+                application,
+            } => Some((variant, application.as_ref())),
+        }
     }
 
     /// Returns the recorded checked scalar value, or `None` when no such fact was recorded.
@@ -1106,7 +1152,9 @@ impl TypeTable {
         self.bodies.get(id)?.pattern_ranges.get(&id.relative())
     }
 
-    /// Returns the recorded field definitions in pattern field order, or `None` when no such fact was recorded.
+    /// Returns resolved field definitions in written order, or `None` without a matched struct.
+    /// An unknown, missing or duplicate label has no entry. Positional consumers
+    /// need a complete mapping. Tooling can match the retained names in order.
     pub fn pattern_fields(&self, id: PatternId) -> Option<&[DefinitionId]> {
         self.bodies
             .get(id)?
@@ -1115,8 +1163,18 @@ impl TypeTable {
             .map(Vec::as_slice)
     }
 
-    /// Returns the recorded selected enum variant, or `None` when no such fact was recorded.
+    /// Returns a selected enum variant with checked payload slots, including empty ones.
     pub fn pattern_variant(&self, id: PatternId) -> Option<&DefinitionId> {
+        let body = self.bodies.get(id)?;
+        let variant = body.pattern_variants.get(&id.relative())?;
+        body.pattern_slots
+            .contains_key(&id.relative())
+            .then_some(variant)
+    }
+
+    /// Selected variant after owner and alias checking, even for an incomplete field list.
+    /// Coverage and lowering require [`Self::pattern_variant`] instead.
+    pub fn pattern_variant_target(&self, id: PatternId) -> Option<&DefinitionId> {
         self.bodies.get(id)?.pattern_variants.get(&id.relative())
     }
 

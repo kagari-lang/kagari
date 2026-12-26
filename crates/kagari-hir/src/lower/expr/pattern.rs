@@ -74,6 +74,8 @@ impl Lowerer {
                             .unwrap_or_default();
                         let pattern = if let Some(nested) = field.pattern() {
                             self.lower_pattern(&nested)
+                        } else if let Some(nested) = &field.data().pattern {
+                            self.missing_pattern(&nested.pattern)
                         } else {
                             let field_span =
                                 field.name().map(|name| token_span(&name)).unwrap_or(span);
@@ -115,9 +117,7 @@ impl Lowerer {
         } else if let Some(literal) = pattern.literal() {
             LoweredPattern::Literal(self.lower_pattern_literal(literal))
         } else {
-            LoweredPattern::Name {
-                local: self.alloc_local(span, "<missing>".to_string()),
-            }
+            LoweredPattern::Missing
         };
 
         self.alloc_pattern(span, kind)

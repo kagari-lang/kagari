@@ -3,6 +3,18 @@ const vscode = require('vscode');
 const { LanguageClient, RevealOutputChannelOn } = require('vscode-languageclient/node');
 const { serverOptions } = require('./transport.cjs');
 
+// vscode-languageclient advertises only the built-in modifiers. Include
+// the additional one registered for Kagari themes in the extension manifest.
+class KagariLanguageClient extends LanguageClient {
+  fillInitializeParams(params) {
+    super.fillInitializeParams(params);
+    const tokens = params.capabilities.textDocument?.semanticTokens;
+    if (tokens && !tokens.tokenModifiers.includes('mutable')) {
+      tokens.tokenModifiers = [...tokens.tokenModifiers, 'mutable'];
+    }
+  }
+}
+
 let client;
 let pending = Promise.resolve();
 
@@ -20,6 +32,7 @@ function schedulerSettings(settings) {
       maxWidth: settings.get('format.maxWidth') ?? undefined,
     },
     inlayHints: {
+      parameterNames: settings.get('inlayHints.parameterNames'),
       bindingTypes: settings.get('inlayHints.bindingTypes'),
       closureParameterTypes: settings.get('inlayHints.closureParameterTypes'),
       chainedTypes: settings.get('inlayHints.chainedTypes'),
@@ -45,16 +58,50 @@ async function stopClient() {
   await active?.dispose();
 }
 
+// Snippet acceptance bypasses the typing trigger for "(". Install the
+// command on the initial list, even if Tab wins the race with documentation.
+const parameterHints = { command: 'editor.action.triggerParameterHints', title: 'Trigger Parameter Hints' };
+
+async function provideCompletionItem(document, position, context, token, next) {
+  const list = await next(document, position, context, token);
+  if (list && vscode.workspace.getConfiguration('editor.parameterHints', document).get('enabled', true)) {
+    for (const item of list.items ?? list) {
+      if (!item.command && item.insertText instanceof vscode.SnippetString
+          && /\(\$(?:1\b|\{1:)/.test(item.insertText.value)) {
+        item.command = parameterHints;
+      }
+    }
+  }
+  return list;
+}
+
+async function resolveCompletionItem(item, token, next) {
+  if (item.command !== parameterHints) return next(item, token);
+  // Keep the protocol item's prototype and data, excluding only our command.
+  const issued = Object.assign(Object.create(Object.getPrototypeOf(item)), item, { command: undefined });
+  const resolved = await next(issued, token);
+  if (resolved && !resolved.command) resolved.command = parameterHints;
+  return resolved;
+}
+
 async function startClient(output, files) {
   await stopClient();
   const options = serverOptions(vscode.workspace.getConfiguration('kagari'));
-  client = new LanguageClient('kagari', 'Kagari', options, {
+  const next = new KagariLanguageClient('kagari', 'Kagari', options, {
     documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
     synchronize: { fileEvents: files },
+    middleware: { provideCompletionItem, resolveCompletionItem },
     outputChannel: output,
     revealOutputChannelOn: RevealOutputChannelOn.Never,
   });
-  await client.start();
+  try {
+    await next.start();
+  } catch (error) {
+    // A failed spawn creates diagnostics but has no connection to stop.
+    next.diagnostics?.dispose();
+    throw error;
+  }
+  client = next;
   await sendSettings();
 }
 
@@ -83,7 +130,7 @@ function activate(context) {
   const files = vscode.workspace.createFileSystemWatcher('**/{*.kgr,Kagari.toml,Kagari.lock}');
   const update = (restart) => {
     pending = pending.then(() => restart ? startClient(output, files) : sendSettings()).catch((error) => {
-      output.appendLine(`Kagari language server: ${error.message}`);
+      output.appendLine(`Kagari language server: ${error?.message ?? error}`);
     });
     return pending;
   };

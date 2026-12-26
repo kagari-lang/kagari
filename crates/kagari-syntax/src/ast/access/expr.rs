@@ -6,7 +6,7 @@ use crate::{
         expr::{
             ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
             BindingCondition, BlockExpr, BreakExpr, CallExpr, CastExpr, ClosureExpr, ClosureParam,
-            ClosureParams, CollectionContents, CollectionEntry, CollectionExpr, Condition,
+            ClosureParams, CollectionContents, CollectionEntry, CollectionExpr, Condition, Expr,
             FieldExpr, FieldInit, FieldInitList, ForExpr, IfExpr, IndexExpr, InterpolatedString,
             Interpolation, Literal, LoopExpr, MatchArm, MatchArmList, MatchExpr, ParenExpr,
             PathExpr, Pattern, PrefixExpr, PrefixOp, PropagateExpr, RangeExpr, RangeOp, ReturnExpr,
@@ -14,12 +14,14 @@ use crate::{
         },
         format::Spec,
         misc::{GenericArgList, Name, Path},
+        site::{Required, SeparatedList},
         tokens::{self, Token},
         ty::{QualifiedType, TypeSyntax},
         views::{ConditionView, ExprView, StmtView, StringPartView},
     },
     kind::SyntaxKind,
 };
+use kagari_base::span::Span;
 
 impl<'a> Ast<'a, BlockExpr> {
     pub fn statements(self) -> impl Iterator<Item = StmtView<'a>> {
@@ -66,6 +68,16 @@ impl<'a> Ast<'a, PathExpr> {
                 .as_ref()
                 .map(|name| self.with(name)),
             PathExpr::Plain(_) | PathExpr::Qualified(_) => None,
+        }
+    }
+
+    /// The referenced name in `E`, `E<T>` or `E<T>::V`. A trailing separator
+    /// leaves this absent, even if the qualifier has a name.
+    pub fn terminal(self) -> Option<Ast<'a, Name>> {
+        match self.node {
+            PathExpr::Applied(path) if path.member.is_some() => self.name(),
+            PathExpr::Qualified(_) => self.qualified_type()?.member(),
+            PathExpr::Plain(_) | PathExpr::Applied(_) => self.path()?.terminal(),
         }
     }
 
@@ -184,6 +196,23 @@ impl<'a> Ast<'a, CallExpr> {
     pub fn args(self) -> impl Iterator<Item = ExprView<'a>> {
         self.list(&self.node.arguments).map(|expr| expr.view())
     }
+
+    /// Returns the argument interior and zero-based slot at a physical byte offset.
+    /// Both edges accept insertions. A missing close ends at its recovery anchor.
+    /// Returns `None` outside the parentheses or if the opening token is missing.
+    /// In `f(g(a,b),,c)`, the slot at `c` is 2.
+    pub fn argument_slot(self, offset: usize) -> Option<(Span, usize)> {
+        let start = self.with(self.node.open.as_ref()?).body_span().end;
+        let end = match &self.node.close {
+            Required::Present(close) => self.with(close).body_span().start,
+            Required::Missing { at } => *at as usize,
+        };
+        if !(start..=end).contains(&offset) {
+            return None;
+        }
+        let index = element_slot(self.with(&self.node.arguments), offset);
+        Some((Span::new(start, end), index))
+    }
 }
 
 impl<'a> Ast<'a, FieldExpr> {
@@ -251,17 +280,23 @@ impl<'a> Ast<'a, FieldInitList> {
             })
     }
 
+    /// The `..base` entry is always last. Recovery keeps trailing input
+    /// outside the typed list, even when a second update was written.
     pub fn update_base(self) -> Option<Ast<'a, StructUpdateBase>> {
-        self.list(&self.node.entries)
-            .find_map(|entry| match entry.node {
-                StructEntry::Update(update) => Some(entry.with(update)),
-                StructEntry::Field(_) => None,
-            })
+        match self.node.entries.entries.last()?.element.as_ref()? {
+            StructEntry::Update(update) => Some(self.with(update)),
+            StructEntry::Field(_) => None,
+        }
     }
 }
 
 impl<'a> Ast<'a, FieldInit> {
     required_child!(name, Name, name);
+
+    /// True for `Point { x }`, false for both `x: value` and a recovered `x:`.
+    pub fn is_shorthand(self) -> bool {
+        self.node.value.is_none()
+    }
 
     pub fn name_text(self) -> Option<String> {
         self.name()?.text()
@@ -348,7 +383,26 @@ impl<'a> Ast<'a, ClosureParam> {
     }
 }
 
+// Separator positions are ordered by the parser, even across missing
+// entries. The only entry without a separator can be the last one.
+fn element_slot(list: Ast<'_, SeparatedList<Expr>>, offset: usize) -> usize {
+    list.node
+        .entries
+        .partition_point(|entry| match &entry.separator {
+            Some(Required::Present(comma)) => list.with(comma).body_span().end <= offset,
+            Some(Required::Missing { at }) => (*at as usize) <= offset,
+            None => false,
+        })
+}
+
 impl<'a> Ast<'a, TupleExpr> {
+    /// Counts direct separators up to a physical byte offset. In `(a, b c,)`
+    /// the missing comma before `c` puts it in slot 2. The trailing comma
+    /// opens slot 3. Missing elements still occupy slots, unlike `elements()`.
+    pub fn element_slot(self, offset: usize) -> usize {
+        element_slot(self.with(&self.node.elements), offset)
+    }
+
     pub fn elements(self) -> impl Iterator<Item = ExprView<'a>> {
         self.list(&self.node.elements).map(|expr| expr.view())
     }
@@ -356,7 +410,15 @@ impl<'a> Ast<'a, TupleExpr> {
 
 impl<'a> Ast<'a, ArrayExpr> {
     pub fn is_repeat(self) -> bool {
-        matches!(self.node.contents, ArrayContents::Repeat { .. })
+        self.semicolon().is_some()
+    }
+
+    /// The separator in `[value; count]`, even if either operand is missing.
+    pub fn semicolon(self) -> Option<Ast<'a, Token<tokens::Semi>>> {
+        match &self.node.contents {
+            ArrayContents::Repeat { separator, .. } => Some(self.with(separator)),
+            ArrayContents::List(_) => None,
+        }
     }
 
     pub fn elements(self) -> impl Iterator<Item = ExprView<'a>> {

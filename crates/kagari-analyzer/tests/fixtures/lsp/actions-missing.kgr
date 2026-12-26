@@ -1,0 +1,52 @@
+mod events {
+    mod wire {
+        pub enum Message<T> {
+            Idle,
+            Pair(bool, bool),
+            Hit {
+                ready: bool,
+                amount: T,
+            },
+            Done,
+        }
+    }
+
+    pub use self::wire::Message as Signal;
+}
+
+use crate::events::Signal;
+
+struct Packet<T> {
+    val tag: i32,
+    val ready: bool,
+    val amount: T,
+}
+
+fn tick() -> i32 {
+    static var COUNT: i32 = 0;
+    COUNT += 1;
+    COUNT
+}
+
+fn pack(amount: i32, ready: bool) -> Packet<i32> {
+    Packet {
+        tag: tick(), // Evaluate once.
+        ready,
+        amount,
+    }
+}
+
+fn send(amount: i32, ready: bool) -> Signal<i32> {
+    Signal::Hit { ready, amount }
+}
+
+fn read(input: Signal<i32>, enabled: bool) -> i32 {
+    match input {
+        Signal::Idle | Signal::Pair(false, _) => 0,
+        Signal::Hit { ready: true, amount } if enabled => amount,
+        Signal::Pair(true, true) => 1,
+        Signal::Pair(..) => 2,
+        Signal::Hit { .. } => 3,
+        Signal::Done => 4,
+    }
+}

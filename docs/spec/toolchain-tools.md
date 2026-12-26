@@ -14,6 +14,50 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Creating a package
+
+Use `kg new PATH` to create a directory and its missing parents. Use
+`kg init [PATH]` in an existing directory, defaulting to the current directory.
+Both commands accept `--lib`, `--name NAME` and `--standalone`.
+
+```sh
+kg new hello
+cd hello
+kg run
+```
+
+The application prints `Hello, Kagari!`. To create a library, run
+`kg new game-rules --lib` and use `kg build` inside it. Both commands write
+[`Kagari.toml`](packages.md) with version `0.1.0`, using the directory name
+unless overridden by `--name`. They create a `.gitignore` containing
+`/target/` only when absent. They report the package kind, manifest, source
+and suggested next command. Neither command initializes Git, resolves
+dependencies or creates a lockfile.
+
+By default the package joins the nearest enclosing [workspace](packages.md).
+For example, `kg new apps/demo` appends `"apps/demo"` to its `workspace.members`
+unless an existing entry such as `"apps/*"` covers it. An excluded package
+stays independent. An existing `default-members` list stays unchanged.
+Use `kg new tools --standalone` to give the package its own `[workspace]`
+without editing the parent. If a parent member pattern already selects that
+path, exclude it first or choose a different location.
+
+An empty package starts with `src/main.kgr` or, with `--lib`, `src/lib.kgr`.
+For existing sources, `kg init` selects the first regular file in this order:
+`src/main.kgr`, `main.kgr`, `src/lib.kgr`, `lib.kgr`. With `--lib` it only
+considers the two library roots. It records the selected path without moving,
+editing or checking the source. Use `kg check` to validate it.
+
+`new` rejects an existing destination. `init` rejects an existing manifest,
+including a workspace manifest. Both validate the package name before writing.
+The destination directory, `src` and inspected files must not be links or
+Windows reparse points. The CLI checks proposed members with the workspace
+loader before creating files. It creates files exclusively, writes the new
+manifest after the source, then replaces the parent manifest only if the
+captured file is unchanged and safe to replace. This requires a caller-controlled
+directory tree. Failure triggers best-effort cleanup of new files. A crash
+or concurrent edit can leave partial results or newly created directories.
+
 ## Explicit root compiler
 
 `kg compile` compiles one explicit root without searching for projects, locks or
@@ -138,7 +182,7 @@ for runnable root signatures, returned values and command failures.
 
 Project builds publish under `<target-dir>/kagari/`. The default target
 directory is the workspace's `target/`. Use the same `--target-dir DIR`
-for building and cleaning a shared target. For example, to build a release
+for building, running and cleaning a shared target. For example, to build a release
 application and later reclaim this package's managed release products, use
 
 ```sh
@@ -162,6 +206,8 @@ earlier failure before commit leaves the previous generation in place and
 omits it from this request's report. No build installs code in a live host.
 
 `kg clean` defaults to both profiles and all roots of the current workspace.
+It reports removed file count and logical size, including managed receipts
+and sessions. An empty cleanup reports `Removed 0 files`.
 Use `--release` for release alone or `-p NAME` to restrict package ownership.
 Cleanup validates the store and accounts for other roots before deleting
 recognized products. It leaves the permanent lock, ownership metadata,
@@ -219,10 +265,20 @@ Lint still consumes the analysis it checked.
 
 ## Exact build reuse
 
-For a project, `kg build` reuses a verified generation by default in dev.
-Use `--incremental` to opt in for release or `--no-incremental` to force
-compilation. Both paths publish managed outputs. For explicit files use
-`kg compile --incremental DIR` to cache successful products under
+Project `kg build` and `kg run` share the selected root's package and
+dependencies. Both dev and release reuse an exact verified generation by
+default. A hit prints `Fresh` in human status output. Each run still links
+the program and invokes its entry. A run hit uses the verified snapshot
+without reading or rewriting convenience exports. Application builds
+(`--app`) have their own generation.
+
+After inputs change, dev also reuses eligible compiler work. Release
+rebuilds by default. Use `--incremental` for partial reuse in release or
+`--no-incremental` to force compilation even on an exact match. Both paths
+publish managed outputs.
+
+Running an explicit file bypasses the project store. For standalone
+compilation, use `kg compile --incremental DIR` to cache products under
 `DIR/kagari/standalone/`. The default `--no-incremental` bypasses that store.
 Hits recheck complete library pairs or executable graphs and regenerate
 dep-info for the current inputs and destinations. Metadata and dep-info
@@ -236,7 +292,7 @@ this proof through a cache key or a digest.
 
 Every request repeats discovery and matches captured content, provider
 identity, effective options, toolchain and requested products. A hit checks
-the complete delivery before recreating exports. Missing or damaged cache
+the complete delivery before execution or export. Missing or damaged cache
 data triggers recomputation. Unsafe paths or invalid ownership can still
 fail the request. Failed builds supply no hits. Check and lint perform their
 own analysis. An executable hit supplies no SDK source replay state.
@@ -419,6 +475,7 @@ and diagnostics to stderr. It rejects `--check` with stdin. The `check`, `lint`,
 Run accepts human and short diagnostics during compilation. These commands
 accept `--color auto|always|never`,
 `--progress auto|always|never` and `--quiet` (also `-q`).
+The `new`, `init`, `clean` and `fmt` commands also accept `--color` and `--quiet`.
 For human or short diagnostics, `--error-limit N` defaults to 30. Zero shows
 every collected error. An explicit limit conflicts with JSON, which always
 reports every collected diagnostic. Formatting and inspection keep their
@@ -672,6 +729,14 @@ most once every 50 ms except to restore status after a diagnostic batch.
 Color and cursor motion are independent. Quiet suppresses routine status,
 product lines and routine summaries. Diagnostics and machine records remain.
 Run clears the display before executing and leaves program streams alone.
+
+Persistent human status lines use right-aligned verbs on stderr. A project
+run reports the package and version, finished profile and elapsed preparation
+time, then the target before script entry. For standalone runs, routine
+messages are interactive only. A successful build with both streams attached
+to terminals reports artifact and dependency paths on stderr. Redirecting
+either stream keeps the text product list on stdout. Short and JSON output
+do not contain progress or timing lines.
 
 JSON output is newline-delimited objects on stdout, ending with one summary.
 A build emits sorted diagnostics, then one `artifact` per available product

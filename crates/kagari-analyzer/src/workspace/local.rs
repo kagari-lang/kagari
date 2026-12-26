@@ -38,6 +38,7 @@ pub(super) struct PackageGraph<K> {
 
 pub(super) struct Node<K> {
     root: String,
+    pub(super) member: bool,
     pub(super) files: BTreeMap<K, ModuleIdentity>,
     pub(super) local: BTreeMap<String, PackageSelection>,
     pub(super) exported: BTreeMap<String, PackageId>,
@@ -191,6 +192,7 @@ impl PhysicalTree {
 impl PackageGraph<String> {
     pub(super) fn discover(
         packages: BTreeMap<PackageSelection, ResolvedPackage>,
+        members: &BTreeSet<PackageSelection>,
         input: &impl SourceInput,
         volume: &Path,
         cancel: &CancellationToken,
@@ -238,10 +240,12 @@ impl PackageGraph<String> {
                     DependencySource::Path(_) => None,
                 })
                 .collect();
+            let member = members.contains(&selection);
             nodes.insert(
                 selection,
                 Node {
                     root,
+                    member,
                     files,
                     local: package.dependencies().clone(),
                     exported,
@@ -281,6 +285,7 @@ impl PackageGraph<String> {
                         selection,
                         Node {
                             root: node.root,
+                            member: node.member,
                             files: node
                                 .files
                                 .into_iter()

@@ -1,0 +1,30 @@
+use crate::a;
+use crate::b;
+use crate::c;
+
+use crate::d;
+pub use crate::e;
+pub use crate::f;
+// A fresh group.
+pub use crate::g;
+pub(crate) use crate::h;
+pub(crate) use crate::i; // Keep visible.
+pub(crate) use crate::j;
+#[tag]
+pub(crate) use crate::k;
+
+mod nested {
+    use super::a;
+    use super::pair::{
+        Left,
+        Right,
+    };
+    use super::c;
+}
+
+use one;
+use incomplete::;
+use two;
+use three
+use four;
+use five;

@@ -126,11 +126,12 @@ impl Context<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), ImplementationSearchError> {
         let mut selected = None;
-        for available in members::matching_interfaces(
+        for available in members::interfaces(
             self.aggregates,
             actual,
             Some(&expected_interface.declaration),
             self.assumptions,
+            None,
             cancel,
         )? {
             cancel

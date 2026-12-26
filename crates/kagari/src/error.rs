@@ -10,6 +10,8 @@ use kagari_compiler::source::lower::MirLoweringError;
 #[cfg(feature = "source")]
 use kagari_package::error::PackageError;
 use kagari_runtime::error::RuntimeError;
+#[cfg(feature = "source")]
+use kagari_sema::program::exports::EntryError;
 #[cfg(feature = "diagnostic-help")]
 use kagari_source::error_codes;
 #[cfg(feature = "source")]
@@ -55,6 +57,9 @@ pub enum EmbeddingError {
     },
     #[error("{message}")]
     Source { message: String },
+    #[cfg(feature = "source")]
+    #[error("invalid entry in `{name}`: {error}")]
+    InvalidEntry { name: String, error: EntryError },
     #[cfg(feature = "source")]
     #[error(transparent)]
     ProviderBinding(Box<BindingError>),
@@ -109,7 +114,8 @@ impl EmbeddingError {
             Self::Registration { error } => error.kind().code().to_owned(),
             Self::Source { .. } => "KG_SOURCE_INPUT".to_owned(),
             #[cfg(feature = "source")]
-            Self::SourceName { .. }
+            Self::InvalidEntry { .. }
+            | Self::SourceName { .. }
             | Self::SourceDatabase { .. }
             | Self::PackageInput { .. }
             | Self::ProviderBinding(_) => "KG_SOURCE_INPUT".to_owned(),

@@ -1,16 +1,32 @@
-use crate::AnalyzerQueries;
-use crate::file::FileQueries;
-use crate::query_tests::with_standard_sources;
+use crate::{
+    AnalyzerQueries,
+    file::FileQueries,
+    ide::completion::{CallParameters, CompletionCandidate},
+    query_tests::{fixture_module, project_packages, set_fixture, with_standard_sources},
+};
 use kagari_base::identity::DefinitionKind;
 use kagari_core_source::add_foundation;
-use kagari_sema::db::SemanticDb;
-use kagari_sema::declarations::DeclarationId;
+use kagari_sema::{db::SemanticDb, declarations::DeclarationId};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use kagari_std_source::LIBRARY;
 use std::sync::Arc;
+
+fn method_imports<'a>(methods: &'a [CompletionCandidate], name: &str) -> Vec<Option<&'a str>> {
+    let mut paths = methods
+        .iter()
+        .filter(|item| item.label == name)
+        .map(|item| {
+            item.trait_import
+                .as_ref()
+                .map(|(import, _)| import.path.as_str())
+        })
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    paths
+}
 
 #[test]
 fn extension_completion_requires_a_trait_import() {
@@ -29,9 +45,9 @@ fn extension_completion_requires_a_trait_import() {
         let snapshot = database
             .snapshot(assembly.finish(&cancel).unwrap(), &cancel)
             .unwrap();
-        let methods = FileQueries::new(snapshot.module(app.id()).unwrap(), &Default::default())
+        let methods = FileQueries::new(snapshot.module(app.id()).unwrap(), &cancel)
             .unwrap()
-            .method_completions(offset, &Default::default())
+            .method_completions(offset, &cancel)
             .unwrap();
         assert!(
             methods.iter().any(|method| method.label == "abs"),
@@ -42,6 +58,72 @@ fn extension_completion_requires_a_trait_import() {
             has_extension,
             "{methods:?}"
         );
+        let list = snapshot
+            .queries()
+            .completion(app.id(), offset, None, &cancel)
+            .unwrap()
+            .unwrap();
+        let imports = |name: &str| method_imports(&list.candidates, name);
+        assert_eq!(imports("abs"), [None]);
+        // Current::blocked participates in lookup even though f64 is not Ord.
+        assert!(imports("blocked").is_empty());
+        if has_extension {
+            assert_eq!(imports("sin"), [None]);
+            assert_eq!(imports("cos"), [None]);
+        } else {
+            assert_eq!(
+                imports("sin"),
+                [Some("crate::extra::Trig"), Some("std::math::FloatMath")]
+            );
+            assert_eq!(imports("cos"), [Some("std::math::FloatMath")]);
+        }
+    }
+}
+
+#[test]
+fn an_import_route_must_preserve_the_checked_set_of_implementations() {
+    let mut sources = SourceDatabase::default();
+    for (package, text) in [
+        (
+            "hidden",
+            include_str!("../../tests/fixtures/lsp/completion-dependency.kgr"),
+        ),
+        ("base", "pub use hidden::Items;"),
+        (
+            "lib",
+            "pub use hidden::Measure as Lens; pub struct Marker {}",
+        ),
+    ] {
+        set_fixture(&mut sources, package, fixture_module(package, &[]), text);
+    }
+    let cancel = Default::default();
+    let mut database = SemanticDb::default();
+    let dependencies = [
+        ("app", "base", "base"),
+        ("app", "lib", "lib"),
+        ("base", "hidden", "hidden"),
+        ("lib", "hidden", "hidden"),
+    ];
+    // The receiver and implementation always participate via base. Only
+    // the second case can justify importing Lens through the extra package.
+    for (extra, active) in [("", false), ("use lib::Marker; ", true)] {
+        let text = format!("{extra}fn f(x: base::Items) -> i32 {{ x.mea() }}");
+        let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), &text);
+        let snapshot = database
+            .snapshot(project_packages(sources.snapshot(), &dependencies), &cancel)
+            .unwrap();
+        let list = snapshot
+            .queries()
+            .completion(file, text.find("mea").unwrap() + 3, None, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(list.candidates.iter().any(|item| item.label == "length"));
+        let imports = method_imports(&list.candidates, "measure");
+        if active {
+            assert_eq!(imports, [Some("lib::Lens")]);
+        } else {
+            assert!(imports.is_empty());
+        }
     }
 }
 
@@ -92,7 +174,10 @@ fn generic<T: Read>(value: T) { value. }
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "{name}: {candidates:?}");
         let candidate = matching[0];
-        assert_eq!(candidate.call_arguments(), Some(false));
+        assert_eq!(
+            candidate.parameters,
+            Some(CallParameters::Named(Vec::new()))
+        );
         assert_eq!(candidate.detail.as_deref(), Some("fn() -> i32"));
         let DeclarationId::Definition(identity) = candidate.declaration.as_ref().unwrap() else {
             panic!("source identity")
@@ -142,15 +227,7 @@ fn generic<T: Read>(value: T) { value. }
 
 #[test]
 fn inherent_completion_filters_known_bounds_but_retains_method_generics() {
-    let text = r#"
-struct Box<T> { val value: T }
-impl<T> Box<T> {
-    fn ordered(self) -> i32 where T: Ord { 42 }
-    fn choose<U>(self, value: U) -> U { value }
-}
-fn integers(value: Box<i32>) { value. }
-fn floats(value: Box<f64>) { value. }
-"#;
+    let text = include_str!("../../tests/fixtures/method-bounds-completion.kgr");
     let mut sources = SourceDatabase::default();
     let id = sources
         .set("bounds.kgr", text.into(), SourceLayer::Base)
@@ -161,15 +238,16 @@ fn floats(value: Box<f64>) { value. }
             &Default::default(),
         )
         .unwrap();
-    let file = snapshot.module(id).unwrap();
     for (offset, ordered) in [
-        (text.find("value. }").unwrap() + 6, true),
-        (text.rfind("value. }").unwrap() + 6, false),
+        (text.find("value.choose").unwrap() + "value.".len(), true),
+        (text.rfind("value.choose").unwrap() + "value.".len(), false),
     ] {
-        let methods = FileQueries::new(file, &Default::default())
+        let methods = snapshot
+            .queries()
+            .completion(id, offset, None, &Default::default())
             .unwrap()
-            .method_completions(offset, &Default::default())
-            .unwrap();
+            .unwrap()
+            .candidates;
         assert_eq!(
             methods.iter().any(|method| method.label == "ordered"),
             ordered,
@@ -179,7 +257,30 @@ fn floats(value: Box<f64>) { value. }
             .iter()
             .find(|method| method.label == "choose")
             .expect("generic method remains available");
-        assert_eq!(choose.call_arguments(), Some(true));
+        assert_eq!(
+            choose.parameters,
+            Some(CallParameters::Named(vec!["value".into()]))
+        );
         assert_eq!(choose.detail.as_deref(), Some("fn(value: U) -> U"));
+        // Existing<U> on Box<i32> only becomes a competing interface once
+        // the call supplies U. An import would introduce an ambiguity.
+        if ordered {
+            assert!(method_imports(&methods, "adjust").is_empty());
+        } else {
+            assert_eq!(
+                method_imports(&methods, "adjust"),
+                [Some("crate::extra::Adjust")]
+            );
+        }
+        // Both Read<i32> and Read<f64> apply to Box<f64>. Method bounds
+        // cannot disambiguate the receiver even though only i32 is Ord.
+        if ordered {
+            assert_eq!(
+                method_imports(&methods, "read"),
+                [Some("crate::extra::Read")]
+            );
+        } else {
+            assert!(method_imports(&methods, "read").is_empty());
+        }
     }
 }

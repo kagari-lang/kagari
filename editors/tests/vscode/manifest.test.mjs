@@ -19,6 +19,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(manifest.browser, undefined);
   assert.deepEqual(manifest.contributes.languages.map(({ id, extensions }) => ({ id, extensions })),
     [{ id: 'kagari', extensions: ['.kgr'] }]);
+  assert.deepEqual(manifest.contributes.semanticTokenModifiers.map(({ id }) => id), ['mutable']);
   const [contribution] = manifest.contributes.grammars;
   assert.equal(contribution.language, 'kagari');
   assert.equal(contribution.scopeName, 'source.kagari');
@@ -49,7 +50,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(settings['kagari.server.trace'].default, 'off');
   assert.equal(settings['kagari.lint.enabled'].default, true);
   const callableSnippets = settings['kagari.completion.callableSnippets'];
-  assert.deepEqual(callableSnippets.enum, ['addParentheses', 'none']);
+  assert.deepEqual(callableSnippets.enum, ['addParentheses', 'fillArguments', 'none']);
   assert.equal(callableSnippets.default, 'addParentheses');
   assert.equal(callableSnippets.scope, 'window');
   const maxWidth = settings['kagari.format.maxWidth'];
@@ -58,6 +59,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(maxWidth.scope, 'window');
   assert.equal(maxWidth.minimum, 20);
   assert.equal(maxWidth.maximum, 1000);
+  assert.equal(settings['kagari.inlayHints.parameterNames'].default, true);
   assert.equal(settings['kagari.inlayHints.bindingTypes'].default, true);
   assert.equal(settings['kagari.inlayHints.closureParameterTypes'].default, true);
   assert.equal(settings['kagari.inlayHints.chainedTypes'].default, true);

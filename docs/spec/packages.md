@@ -29,6 +29,11 @@ rules = { package = "combat-rules", path = "../combat-rules", version = "1" }
 service = { package = "service-api", host = "approved/service", version = "2" }
 ```
 
+Package names contain 1 to 256 ASCII characters. Start with a letter or
+underscore and continue with letters, digits, underscores or hyphens. A lone
+`_` is invalid. See [creating a package](toolchain-tools.md#creating-a-package)
+for directory-based defaults.
+
 Each dependency has exactly one `path` or `host` source, optional `package` and
 optional semantic version requirement. `package` defaults to the dependency key.
 The key is the importing package's alias, not the dependency's identity. Package

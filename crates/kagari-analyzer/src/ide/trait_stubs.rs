@@ -1,9 +1,7 @@
 //! Missing direct impl members projected from checked, applied trait contracts.
 
-use crate::ide::imports;
-use kagari_base::{
-    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
-};
+use crate::ide::annotations::source::{Scope, SourceTypes};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::hir::item::Item;
 use kagari_sema::{
     aggregates::traits::{MethodSignature, TraitSignature},
@@ -13,10 +11,9 @@ use kagari_sema::{
     resolver::resolved::ResolvedName,
 };
 use kagari_types::{
-    names::NameNamespace,
     scalar::BuiltinType,
     surface::builtin_type_spec,
-    ty::{GenericParam, NominalTy, Ty, TyKind, substitution::TypeSubstitution},
+    ty::{Ty, TyKind, substitution::TypeSubstitution},
 };
 
 pub(super) struct MemberStub {
@@ -200,9 +197,23 @@ impl TypeRenderer<'_> {
         method: &MethodSignature,
         substitute: &TypeSubstitution<'_>,
     ) -> Option<String> {
+        let source = SourceTypes {
+            levels: self
+                .module
+                .syntax()
+                .physical_parse()
+                .options()
+                .limits
+                .max_nesting,
+            view: self.view,
+            module: self.module,
+            declarations: self.declarations,
+            scope: Scope::Method(method),
+            cancel: self.cancel,
+        };
         let render = |ty| {
             let applied = substitute.apply(ty, self.cancel).ok()?;
-            self.ty(&applied, method)
+            source.ty(&applied)
         };
         let params = method
             .params
@@ -243,7 +254,7 @@ impl TypeRenderer<'_> {
                 })
                 .map(|constraint| {
                     let applied = substitute.apply_nominal(constraint, self.cancel).ok()?;
-                    self.nominal(&applied, method)
+                    source.nominal(&applied)
                 })
                 .collect::<Option<Vec<_>>>()?;
             if !constraints.is_empty() {
@@ -275,108 +286,5 @@ impl TypeRenderer<'_> {
             method.name,
             params.join(", ")
         ))
-    }
-
-    fn ty(&self, ty: &Ty, method: &MethodSignature) -> Option<String> {
-        match ty.kind() {
-            TyKind::Builtin(ty) => Some(builtin_type_spec(*ty)?.name.into()),
-            TyKind::Parameter(parameter) => Some(self.parameter(parameter, method)?.into()),
-            TyKind::SelfType(_) => Some("Self".into()),
-            TyKind::Tuple(items) => {
-                let entries = self.types(items, method)?;
-                let comma = if items.len() == 1 { "," } else { "" };
-                Some(format!("({entries}{comma})"))
-            }
-            TyKind::Array(item) => Some(format!("[{}]", self.ty(item, method)?)),
-            TyKind::Function { params, result } => Some(format!(
-                "fn({}) -> {}",
-                self.types(params, method)?,
-                self.ty(result, method)?
-            )),
-            TyKind::Host(ty)
-            | TyKind::Struct(ty)
-            | TyKind::ValueStruct(ty)
-            | TyKind::NativeObject(ty)
-            | TyKind::Enum(ty)
-            | TyKind::Trait(ty) => self.nominal(ty, method),
-            TyKind::Projection {
-                receiver,
-                interface,
-                member,
-                arguments,
-            } => {
-                let args = if arguments.is_empty() {
-                    String::new()
-                } else {
-                    format!("<{}>", self.types(arguments, method)?)
-                };
-                Some(format!(
-                    "<{} as {}>::{}{args}",
-                    self.ty(receiver, method)?,
-                    self.nominal(interface, method)?,
-                    member.name()?
-                ))
-            }
-            TyKind::Range(..) | TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => None,
-        }
-    }
-
-    fn nominal(&self, ty: &NominalTy, method: &MethodSignature) -> Option<String> {
-        let mut path = self.path(&ty.declaration)?;
-        let mut args = ty
-            .arguments
-            .iter()
-            .map(|arg| self.ty(arg, method))
-            .collect::<Option<Vec<_>>>()?;
-        for (key, value) in &ty.associated_types {
-            args.push(format!("{} = {}", key.name()?, self.ty(value, method)?));
-        }
-        if !args.is_empty() {
-            path.push('<');
-            path.push_str(&args.join(", "));
-            path.push('>');
-        }
-        Some(path)
-    }
-
-    fn types(&self, types: &[Ty], method: &MethodSignature) -> Option<String> {
-        Some(
-            types
-                .iter()
-                .map(|item| self.ty(item, method))
-                .collect::<Option<Vec<_>>>()?
-                .join(", "),
-        )
-    }
-
-    fn parameter<'a>(
-        &'a self,
-        param: &GenericParam,
-        method: &'a MethodSignature,
-    ) -> Option<&'a str> {
-        method
-            .generic_params
-            .iter()
-            .find(|binder| &binder.identity == param)
-            .map(|binder| binder.name.as_str())
-            .or_else(|| self.declarations.binder_name(param))
-    }
-
-    fn path(&self, target: &DefinitionId) -> Option<String> {
-        let name = target.name()?;
-        let matches = |path: &str| {
-            imports::resolve(self.module, path, NameNamespace::Type, self.cancel)
-                .ok()
-                .flatten()
-                .as_ref()
-                == Some(target)
-        };
-        if matches(name) {
-            return Some(name.into());
-        }
-        imports::module_prefixes(self.view, self.module.identity(), target.module())
-            .into_iter()
-            .map(|module| format!("{module}::{name}"))
-            .find(|path| matches(path))
     }
 }

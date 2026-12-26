@@ -1,4 +1,16 @@
+pub mod facade {
+    pub use core::option::Option as Maybe;
+}
+
 pub host struct Handle;
+
+struct Option {
+    val mark: i32,
+}
+
+struct Counter {
+    var total: i32,
+}
 
 pub native fn signal(value: i32) -> i32;
 
@@ -15,6 +27,16 @@ enum State {
 }
 
 static val BASE: i32 = 1;
+static var ACTIVE: i32 = 0;
+
+fn update(_pending: facade::Maybe<i32>, _local: Option) -> i32 {
+    var total = ACTIVE;
+    val counter = Counter { total };
+    total += 1;
+    counter.total = total;
+    ACTIVE = total;
+    counter.total
+}
 
 fn take_number(_label: String, numeric: i32) -> i32 {
     numeric

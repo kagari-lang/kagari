@@ -389,14 +389,16 @@ fn missing_applied_member_does_not_erase_explicit_type_syntax() {
     let module = &lowered.module;
     let (_, expr) = module.nodes.expressions().next().unwrap();
     let ExprKind::Name {
-        path: ExprPath::Applied {
-            application,
-            member: None,
-        },
+        path:
+            path @ ExprPath::Applied {
+                application,
+                member: Some(""),
+            },
     } = &expr.kind
     else {
         panic!("missing member must retain the base application: {expr:?}");
     };
+    assert!(path.names(&module.nodes).iter().eq(["api", "Choice", ""]));
     assert!(matches!(&module.type_ref(*application).kind,
         TypeKind::Generic { path, arguments, .. } if path.iter().eq(["api", "Choice"]) && arguments.positional().count() == 1));
 }

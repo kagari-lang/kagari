@@ -3,21 +3,24 @@
 use crate::{
     declarations::DeclarationQueries,
     file::{
-        SelectedBody, member_receiver_type_in, type_annotations_at, type_at_in, type_reference_at,
+        SelectedBody, member_receiver_type_in, signature_type_at, type_at_in, type_reference_at,
     },
     sites::SourceSites,
     snapshot::SnapshotQueries,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
-    hir::{ids::BodyOwner, item::Item, nodes::BodyRoot},
+    hir::{
+        ids::BodyOwner,
+        item::{Item, function::FunctionKind},
+        nodes::BodyRoot,
+    },
     lower::LoweredModule,
 };
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{BodyView, ModuleView},
     declarations::Declaration,
-    resolver::resolved::ResolvedName,
     semantic::signatures::TypedParameter,
     typeck::ModuleSignatures,
 };
@@ -28,7 +31,7 @@ pub(crate) fn body_at(
     lowered: &LoweredModule,
     offset: usize,
     cancel: &CancellationToken,
-) -> Result<Option<ResolvedName>, Cancelled> {
+) -> Result<Option<BodyOwner>, Cancelled> {
     let module = &lowered.module;
     let headers = &module.headers;
     let owners = headers
@@ -45,29 +48,50 @@ pub(crate) fn body_at(
     let mut best = None;
     for owner in owners {
         cancel.check()?;
-        let Some(root) = module.nodes.body_root(owner) else {
-            continue;
-        };
-        let span = match root {
+        let span = module.nodes.body_root(owner).map(|root| match root {
             BodyRoot::Block(id) => module.block_span(id),
             BodyRoot::Expr(id) => module.expr_span(id),
-        };
-        let len = span.end - span.start;
-        if span.start <= offset
+        });
+        if let Some(span) = span
+            && span.start < span.end
+            && span.start <= offset
             && offset <= span.end
-            && best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
         {
-            best = Some((
-                len,
-                match owner {
-                    BodyOwner::Function(id) => ResolvedName::Function(id),
-                    BodyOwner::Const(id) => ResolvedName::Const(id),
-                    BodyOwner::Static(id) => ResolvedName::Static(id),
-                },
-            ));
+            let len = span.end - span.start;
+            if best.as_ref().is_none_or(|(best_len, _)| len < *best_len) {
+                best = Some((len, owner));
+            }
+            continue;
+        }
+        // Nested signatures belong to the declaration arena, even when the
+        // author has not written a function body or a static initializer yet.
+        let local = match owner {
+            BodyOwner::Function(id)
+                if matches!(
+                    headers.functions[id.index()].kind,
+                    FunctionKind::Local { .. }
+                ) =>
+            {
+                Item::Function(id)
+            }
+            BodyOwner::Static(id) if module.static_item(id).owner.is_some() => Item::Static(id),
+            _ => continue,
+        };
+        let full = module.item_site(local).full;
+        if full.start <= offset && offset < full.end {
+            // The initializer owns the gap after its annotation, including
+            // '=' and parentheses outside a lowered or still missing root.
+            // The static's name and type remain in the declaration arena.
+            if let Item::Static(id) = local
+                && let Some(ty) = module.static_item(id).ty
+                && module.type_ref_span(ty).end <= offset
+            {
+                return Ok(Some(owner));
+            }
+            return Ok(None);
         }
     }
-    Ok(best.map(|(_, name)| name))
+    Ok(best.map(|(_, owner)| owner))
 }
 
 pub(crate) struct DeclaredParameter<'a> {
@@ -121,7 +145,7 @@ impl<'a> SnapshotQueries<'a> {
                 {
                     Some(parameter.parameter.ty.clone())
                 } else {
-                    signature_annotation_at(module, signatures, offset)
+                    signature_type_at(module.lowered(), signatures.signature_facts(), offset)
                 }
             }
         };
@@ -170,13 +194,24 @@ impl<'a> SnapshotQueries<'a> {
         cancel: &CancellationToken,
     ) -> Result<Option<Ty>, AnalysisError> {
         let signatures = module.signatures(cancel)?;
-        Ok(signature_annotation_at(module, signatures, offset))
+        Ok(signature_type_at(
+            module.lowered(),
+            signatures.signature_facts(),
+            offset,
+        ))
     }
 
     /// Returns types only within the selected body's authored lexical extent.
     pub fn body_type_at(&self, body: &BodyView<'_>, offset: usize) -> Option<Ty> {
         body_contains(body, offset)
-            .then(|| type_at_in(body.lowered(), body.type_table(), offset))
+            .then(|| {
+                type_at_in(
+                    body.lowered(),
+                    body.type_table(),
+                    Some(body.body_owner()),
+                    offset,
+                )
+            })
             .flatten()
     }
 
@@ -186,16 +221,6 @@ impl<'a> SnapshotQueries<'a> {
             .then(|| member_receiver_type_in(body.lowered(), body.type_table(), offset))
             .flatten()
     }
-}
-
-fn signature_annotation_at(
-    module: ModuleView<'_>,
-    signatures: &ModuleSignatures,
-    offset: usize,
-) -> Option<Ty> {
-    type_annotations_at(module.lowered(), signatures.signature_facts(), offset)
-        .min_by_key(|(len, _)| *len)
-        .map(|(_, ty)| ty)
 }
 
 fn body_contains(body: &BodyView<'_>, offset: usize) -> bool {

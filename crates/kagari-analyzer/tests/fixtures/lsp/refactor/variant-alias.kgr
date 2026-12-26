@@ -1,0 +1,66 @@
+pub enum Flag {
+    Up,
+    Down,
+}
+
+use self::Flag::Up as ready;
+use self::Event as Message;
+
+enum Event {
+    A(Flag),
+    B {
+        status: Flag,
+    },
+    C {
+        OTHER: i32,
+    },
+}
+
+impl Event {
+    const LIMIT: i32 = 8;
+
+    fn wrap(value: Flag) -> Event {
+        Event::A(value)
+    }
+}
+
+fn limit() -> i32 {
+    Event::LIMIT
+}
+
+fn from_flag(value: Flag) -> Event {
+    Event::wrap(value)
+}
+
+const OTHER: i32 = 10;
+
+fn load() -> Message {
+    Message::C { OTHER }
+}
+
+mod bridge {
+    pub use super::Flag::*;
+
+    pub fn Down() -> i32 {
+        4
+    }
+}
+
+mod reader {
+    use super::bridge::*;
+
+    fn fallback(value: super::Flag) -> i32 {
+        match value {
+            visible => 1,
+            _ => 2,
+        }
+    }
+}
+
+fn read(event: Message) -> i32 {
+    match event {
+        Message::A(ready) | Message::B { status: ready } => 1,
+        Message::A(other) => 2,
+        _ => 3,
+    }
+}

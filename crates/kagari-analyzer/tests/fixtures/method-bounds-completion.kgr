@@ -1,0 +1,49 @@
+struct Box<T> {
+    val value: T,
+}
+
+impl<T> Box<T> {
+    fn ordered(self) -> i32 where T: Ord {
+        42
+    }
+
+    fn choose<U>(self, value: U) -> U {
+        value
+    }
+}
+
+trait Existing<U> {
+    fn adjust(self, amount: U) -> i32 {
+        2
+    }
+}
+
+impl<U> Existing<U> for Box<i32> {}
+
+mod extra {
+    pub trait Adjust {
+        fn adjust(self, amount: i32) -> i32 {
+            3
+        }
+    }
+
+    pub trait Read<U> {
+        fn read(self) -> i32 where U: Ord {
+            1
+        }
+    }
+}
+
+impl<T> extra::Adjust for Box<T> {}
+
+impl<T> extra::Read<i32> for Box<T> {}
+
+impl extra::Read<f64> for Box<f64> {}
+
+fn integers(value: Box<i32>) {
+    value.choose(1);
+}
+
+fn floats(value: Box<f64>) {
+    value.choose(1);
+}

@@ -1,4 +1,4 @@
-use super::CompletionKind;
+use super::{CallParameters, CompletionKind};
 use crate::{
     AnalyzerQueries,
     lexical_index::LexicalIndex,
@@ -123,6 +123,91 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
 }
 
 #[test]
+fn recovered_scopes_keep_the_declaration_visible_before_the_edit() {
+    for (input, expected) in [
+        ("fn f(foo:i32) { val bar = fo¦", "foo:i32"),
+        ("fn f(foo:i32) { val foo = fo¦ }", "foo:i32"),
+        ("fn f(foo:i32) { val foo = ¦", "foo:i32"),
+        ("fn f(foo:i32) { val bar = [foo; ¦", "foo:i32"),
+        ("fn f(foo:i32) { val foo = foo;  ¦", "foo = foo"),
+        ("mod m { fn f(foo:i32) { { val bar = foo; }  ¦", "foo:i32"),
+        ("fn f(foo:i32) { for bar in ¦ {} }", "foo:i32"),
+        ("fn f(foo:i32) { if val bar = fo¦", "foo:i32"),
+        ("fn f(foo:i32) { while val bar = fo¦", "foo:i32"),
+        ("fn f(bar:i32) { static val foo:i32 = ¦ 0; }", "foo:i32"),
+        ("fn f(bar:i32) { static val foo:i32 = ¦", "foo:i32"),
+        ("fn f(foo:i32) { static val seed:i32 = 0; ¦", "foo:i32"),
+        ("fn f() { match Some(1) { Some(foo) if ¦", "foo)"),
+        ("fn f() { match Some(1) { Some(foo) if fo¦", "foo)"),
+        ("fn f() { match Some(1) { Some(foo) => ¦", "foo)"),
+        (
+            "fn f() { match Some(1) { Some(foo) => ¦ 1, _ => 2 } }",
+            "foo)",
+        ),
+        ("fn f() { val g = |foo:i32| ¦ 1; }", "foo:i32"),
+    ] {
+        let cursor = input.find('¦').unwrap();
+        let source = input.replace('¦', "");
+        let (file, view) = analyze_with(&source, with_standard_sources);
+        let list = view
+            .queries()
+            .completion(file, cursor, None, &Default::default())
+            .unwrap()
+            .unwrap();
+        let bindings: Vec<_> = list
+            .candidates
+            .iter()
+            .filter(|item| item.kind == CompletionKind::Binding)
+            .map(|item| (item.label.as_str(), item.origin.unwrap().range.start))
+            .collect();
+        let mut visible = vec![("foo", source.find(expected).unwrap())];
+        if let Some(seed) = source.find("seed:i32") {
+            visible.push(("seed", seed));
+        }
+        assert_eq!(bindings, visible, "{input}");
+    }
+}
+
+#[test]
+fn auto_import_qualifies_shadowed_names_and_unstable_edit_positions() {
+    for (marked, label) in [
+        ("mod api { pub struct User {} } fn f<User>(x: Us¦", "User"),
+        (
+            "mod api { pub struct User {} } use crate::api::User; fn f<User>(x: Us¦",
+            "User",
+        ),
+        ("mod api { pub struct i32 {} } fn f(x: i3¦2) {}", "i32"),
+        (
+            "mod api { pub fn fetch() {} } fn f(fetch:i32) { fn g() { fe¦",
+            "fetch",
+        ),
+        (
+            "mod api { pub fn fetch() {} pub fn get() {} } fn f() { fe¦; } use crate::api::{get};",
+            "fetch",
+        ),
+    ] {
+        let offset = marked.find('¦').unwrap();
+        let (file, view) = analyze(&marked.replace('¦', ""));
+        let list = view
+            .queries()
+            .completion(file, offset, None, &Default::default())
+            .unwrap()
+            .unwrap();
+        let import = list
+            .imports
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap();
+        assert_eq!(
+            import.replacement,
+            format!("crate::api::{label}"),
+            "{marked}"
+        );
+        assert_eq!(import.import, None);
+    }
+}
+
+#[test]
 fn module_names_binders_and_qualified_members_use_their_own_namespace() {
     let (file, view) = analyze_with(SCOPES, with_standard_sources);
     let queries = view.queries();
@@ -186,7 +271,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             .iter()
             .any(|item| item.label == "hidden")
     );
-    assert!(qualifier.following_paren);
+    assert!(!qualifier.allow_call);
     for (anchor, head, label, kind, detail, arguments) in [
         (
             "local = identity",
@@ -194,7 +279,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "identity",
             CompletionKind::Function,
             "fn(value: i32) -> i32",
-            true,
+            vec!["value".into()],
         ),
         (
             "SizedValue<i32>::same",
@@ -202,7 +287,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "same",
             CompletionKind::Method,
             "fn(item: i32) -> i32",
-            true,
+            vec!["item".into()],
         ),
         (
             "<Reader as Read>::fallback",
@@ -210,7 +295,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "fallback",
             CompletionKind::Method,
             "fn() -> i32",
-            false,
+            vec![],
         ),
     ] {
         let list = complete(anchor, head.len());
@@ -226,7 +311,11 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "duplicate candidate for {anchor}"
         );
         assert_eq!(candidate.detail.as_deref(), Some(detail), "{anchor}");
-        assert_eq!(candidate.call_arguments(), Some(arguments), "{anchor}");
+        assert_eq!(
+            candidate.parameters,
+            Some(CallParameters::Named(arguments)),
+            "{anchor}"
+        );
     }
     for (anchor, head, label, kind) in [
         ("super::twice", "super::", "twice", CompletionKind::Function),
@@ -425,3 +514,7 @@ fn analyze_with(
         .unwrap();
     (file, view)
 }
+
+mod patterns;
+mod postfix;
+mod slots;

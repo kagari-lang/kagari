@@ -1,6 +1,6 @@
 //! Await checks the current callable context and preserves its completed output.
 
-use crate::typeck::{BodyTypeEnv, asynchronous, body::BodyChecker};
+use crate::typeck::{BodyTypeEnv, body::BodyChecker};
 use kagari_hir::hir::ids::ExprId;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::Ty;
@@ -25,7 +25,7 @@ impl BodyChecker<'_> {
         if operand_type.is_never() {
             return operand_type;
         }
-        if let Some(output) = asynchronous::await_output(self.declarations, &operand_type) {
+        if let Some(output) = self.declarations.await_output(&operand_type) {
             return output.clone();
         }
         if !operand_type.is_unresolved() {

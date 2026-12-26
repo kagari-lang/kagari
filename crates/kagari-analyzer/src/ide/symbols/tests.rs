@@ -7,7 +7,7 @@ use super::{Symbol, SymbolKind, document_symbols};
 fn outline_keeps_declaration_order_and_nested_names_without_analysis() {
     let text = include_str!("../../../tests/fixtures/lsp/syntax-structure.kgr");
     let input = SourceFile::new("memory://outline.kgr", text);
-    let symbols = document_symbols(&input, &CancellationToken::default()).unwrap();
+    let symbols = document_symbols(&input, true, &CancellationToken::default()).unwrap();
     let [module] = symbols.as_slice() else {
         panic!("expected one top-level module")
     };
@@ -54,6 +54,20 @@ fn outline_keeps_declaration_order_and_nested_names_without_analysis() {
         &text[structure.range.start..structure.range.end],
         "/// A generic box.\n    /// Stores a single value.\n    #[tag]\n    pub struct Box<T> {\n        val value: T,\n    }"
     );
+    assert_eq!(structure.detail.as_deref(), Some("<T>"));
+    assert_eq!(structure.children[0].detail.as_deref(), Some("T"));
+    assert_eq!(
+        enumeration.children[1].children[0].detail.as_deref(),
+        Some("T")
+    );
+    assert!(interface.children[0].detail.is_none());
+    assert_eq!(implementation.children[0].detail.as_deref(), Some("T"));
+    assert_eq!(implementation.children[1].detail.as_deref(), Some("i32"));
+    assert_eq!(
+        implementation.children[2].detail.as_deref(),
+        Some("fn(self) -> T")
+    );
+    assert_eq!(function.detail.as_deref(), Some("fn(value: i32) -> i32"));
     assert!(text[function.range.start..].starts_with("fn pick"));
     assert_ranges(text, module);
 }
@@ -62,14 +76,15 @@ fn outline_keeps_declaration_order_and_nested_names_without_analysis() {
 fn outline_skips_a_missing_name_but_keeps_a_recovered_neighbor() {
     let input = SourceFile::new("recover.kgr", "fn () {}\nfn retained(");
     let cancel = CancellationToken::default();
-    let symbols = document_symbols(&input, &cancel).unwrap();
+    let symbols = document_symbols(&input, true, &cancel).unwrap();
     assert_eq!(
         outline_entries(&symbols),
         [("retained", SymbolKind::Function)]
     );
     assert_ranges(input.text(), &symbols[0]);
+    assert!(symbols[0].detail.is_none());
     cancel.cancel();
-    assert_eq!(document_symbols(&input, &cancel), Err(Cancelled));
+    assert_eq!(document_symbols(&input, true, &cancel), Err(Cancelled));
 }
 
 fn outline_entries(symbols: &[Symbol]) -> Vec<(&str, SymbolKind)> {

@@ -78,14 +78,13 @@ impl MainLoop<'_> {
                     self.record_phase("textIngestion", started.elapsed(), status);
                 }
                 let Some(name) = changed? else { return Ok(()) };
+                let file = self.text.sources.file_id(&name).expect("changed overlay");
+                self.restart_diagnostics(self.config.debounce, Some(file));
                 if before != self.text.snapshot().revision() {
-                    self.changed_overlay(&name, self.config.debounce);
-                } else {
-                    // Identical source revisions can carry a new client version.
-                    self.publication.restart(self.config.debounce);
-                    self.prune_diagnostics();
+                    self.changed_overlay(&name, file);
                 }
-                self.publication.focus(self.text.sources.file_id(&name));
+                // Identical source revisions can carry a new client version.
+                self.prune_diagnostics();
             }
             DidCloseTextDocument::METHOD => match self.text.close(decode(params)?)? {
                 Document::Editable((name, id, uri)) => {
@@ -130,7 +129,7 @@ impl MainLoop<'_> {
                     || previous_lint != self.config.lint_enabled
                     || previous_check != self.config.check_on_save
                 {
-                    self.publication.restart(self.config.debounce);
+                    self.restart_diagnostics(self.config.debounce, None);
                 }
                 if previous_lint && !self.config.lint_enabled {
                     self.clear_lint();

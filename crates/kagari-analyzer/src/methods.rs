@@ -1,7 +1,11 @@
 use crate::{
     file::FileQueries,
-    ide::completion::{
-        CompletionCandidate, CompletionKind, CompletionRelevance, callable_detail, candidate,
+    ide::{
+        completion::{
+            CallParameters, CompletionCandidate, CompletionKind, CompletionRelevance,
+            callable_detail, candidate,
+        },
+        imports::traits::MethodImports,
     },
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -23,13 +27,13 @@ use kagari_types::ty::{
     substitution::{TypeTransformError, resolve_associated_outputs},
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod tests;
 
 impl FileQueries<'_> {
-    /// Source-declared methods available on a complete or incomplete receiver.
+    /// In-scope source methods available on a complete or incomplete receiver.
     /// Results retain declaration identities for snapshot documentation/navigation.
     pub fn method_completions(
         &self,
@@ -41,7 +45,7 @@ impl FileQueries<'_> {
             return Ok(Vec::new());
         };
         let catalog = self.facts().aggregates.scope(cancel)?;
-        self.methods_for(&catalog, &receiver, offset, cancel)
+        self.methods_for(&catalog, &receiver, offset, None, cancel)
     }
 
     pub(crate) fn methods_for(
@@ -49,9 +53,10 @@ impl FileQueries<'_> {
         catalog: &CatalogView<'_>,
         receiver: &Ty,
         offset: usize,
+        import: Option<&mut MethodImports<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, Cancelled> {
-        match self.collect_methods(catalog, receiver, offset, cancel) {
+        match self.collect_methods(catalog, receiver, offset, import, cancel) {
             Ok(candidates) => {
                 cancel.check()?;
                 Ok(candidates)
@@ -115,6 +120,7 @@ impl FileQueries<'_> {
         catalog: &CatalogView<'_>,
         receiver: &Ty,
         offset: usize,
+        import: Option<&mut MethodImports<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, ImplementationSearchError> {
         if receiver.is_unresolved() {
@@ -139,7 +145,7 @@ impl FileQueries<'_> {
             else {
                 continue;
             };
-            inherent_names.insert(function.name.clone());
+            inherent_names.insert(function.name.as_str());
             for parameter in &function.generic_params {
                 substitution
                     .entry(parameter.identity())
@@ -164,24 +170,124 @@ impl FileQueries<'_> {
                 .map_err(|_| ImplementationSearchError::Cancelled)?,
             );
         }
+        self.collect_trait_methods(&query, &inherent_names, import, &mut candidates)?;
+        let mut identities = HashSet::new();
+        candidates.retain(|candidate| identities.insert(candidate.declaration.clone()));
+        candidates.sort_by(|a, b| a.label.cmp(&b.label));
+        Ok(candidates)
+    }
+
+    fn collect_trait_methods(
+        &self,
+        query: &members::MemberQuery<'_>,
+        inherent_names: &HashSet<&str>,
+        mut import: Option<&mut MethodImports<'_>>,
+        candidates: &mut Vec<CompletionCandidate>,
+    ) -> Result<(), ImplementationSearchError> {
+        let facts = self.facts();
         let scope = query.method_trait_scope(&facts.names.imports)?;
-        let interfaces = members::interfaces(catalog, receiver, assumptions, cancel)?;
-        for interface in interfaces {
-            if !scope.allows(&interface.declaration) {
-                continue;
+        let &members::MemberQuery {
+            aggregates: catalog,
+            receiver,
+            assumptions,
+            cancel,
+        } = query;
+        let mut surfaces = Vec::new();
+        let mut scoped_names = HashSet::new();
+        let mut missing_counts = HashMap::new();
+        let mut needs_call = Vec::new();
+        let interfaces = members::interfaces(
+            catalog,
+            receiver,
+            None,
+            assumptions,
+            Some(&mut needs_call),
+            cancel,
+        )?;
+        let needs_call: HashSet<_> = needs_call.into_iter().collect();
+        for id in &needs_call {
+            if scope.allows(id)
+                && let Some(contract) = catalog.trait_(id)
+            {
+                for method in &contract.methods {
+                    cancel
+                        .check()
+                        .map_err(|_| ImplementationSearchError::Cancelled)?;
+                    if method
+                        .params
+                        .first()
+                        .is_some_and(|param| param.name == "self")
+                    {
+                        scoped_names.insert(method.name.as_str());
+                    }
+                }
             }
+        }
+        for interface in interfaces {
             let Some(contract) = catalog.trait_(&interface.declaration) else {
                 continue;
             };
-            let implementation =
-                explicit_implementation(catalog, &interface, receiver, assumptions, cancel)
-                    .map_err(|_| ImplementationSearchError::Cancelled)?;
+            let in_scope = scope.allows(&contract.id);
+            if !in_scope && (import.is_none() || needs_call.contains(&contract.id)) {
+                continue;
+            }
+            let mut methods = Vec::new();
+            // Lookup counts distinct (method, applied interface) pairs before
+            // checking bounds. Sema has already merged repeated interface paths.
+            // Each missing trait would be imported independently.
             for method in &contract.methods {
-                if inherent_names.contains(&method.name)
+                cancel
+                    .check()
+                    .map_err(|_| ImplementationSearchError::Cancelled)?;
+                let name = method.name.as_str();
+                if inherent_names.contains(name)
                     || !method.params.first().is_some_and(|p| p.name == "self")
                 {
                     continue;
                 }
+                let rank = if in_scope {
+                    scoped_names.insert(name);
+                    None
+                } else {
+                    let Some(rank) = import.as_deref_mut().and_then(|search| search.rank(name))
+                    else {
+                        continue;
+                    };
+                    *missing_counts.entry((&contract.id, name)).or_insert(0usize) += 1;
+                    Some(rank)
+                };
+                methods.push((method, rank));
+            }
+            if !methods.is_empty() {
+                surfaces.push((interface, contract, in_scope, methods));
+            }
+        }
+        for (interface, contract, in_scope, mut methods) in surfaces {
+            let trait_import = if in_scope {
+                None
+            } else {
+                methods.retain(|(method, _)| {
+                    let name = method.name.as_str();
+                    !scoped_names.contains(name) && missing_counts[&(&contract.id, name)] == 1
+                });
+                if methods.is_empty() {
+                    continue;
+                }
+                let Some(search) = import.as_deref_mut() else {
+                    continue;
+                };
+                let Some(edit) = search
+                    .find(catalog, &contract.id, cancel)
+                    .map_err(|_| ImplementationSearchError::Cancelled)?
+                else {
+                    continue;
+                };
+                Some(edit)
+            };
+            let implementation =
+                explicit_implementation(catalog, &interface, receiver, assumptions, cancel)
+                    .map_err(|_| ImplementationSearchError::Cancelled)?;
+            for (method, rank) in methods {
                 let mut substitution: TypeSubstitution = contract
                     .generic_params
                     .iter()
@@ -199,6 +305,7 @@ impl FileQueries<'_> {
                 }
                 substitution.retain(|_, ty| !ty.is_unresolved());
                 let mut item = candidate(&method.declaration, CompletionKind::Method);
+                item.trait_import = trait_import.clone().zip(rank);
                 if let Some(target) =
                     implementation.and_then(|implementation| implementation.methods.get(&method.id))
                 {
@@ -224,10 +331,7 @@ impl FileQueries<'_> {
                 );
             }
         }
-        let mut identities = HashSet::new();
-        candidates.retain(|candidate| identities.insert(candidate.declaration.clone()));
-        candidates.sort_by(|a, b| a.label.cmp(&b.label));
-        Ok(candidates)
+        Ok(())
     }
 }
 
@@ -305,6 +409,12 @@ pub(crate) fn method_detail<'a>(
             (*name, label)
         }),
         &result,
+    ));
+    item.parameters = Some(CallParameters::Named(
+        parameters
+            .iter()
+            .map(|(name, _, _)| (*name).to_owned())
+            .collect(),
     ));
     item.ty = Some(Ty::new(TyKind::Function {
         params: parameters.into_iter().map(|(_, _, ty)| ty).collect(),

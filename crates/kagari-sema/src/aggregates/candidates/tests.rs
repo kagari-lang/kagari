@@ -1,7 +1,10 @@
 use super::{
     CandidateReads, CatalogView, ImplementationSignature, MemberRef, PoolRange, type_head,
 };
-use crate::aggregates::{AggregateCatalog, CatalogBuilder};
+use crate::{
+    aggregates::{AggregateCatalog, CatalogBuilder},
+    types::NamedGenericParam,
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -10,7 +13,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
-use std::mem::size_of;
+use std::{mem::size_of, slice};
 
 fn id(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
     DefinitionId::root(ModuleIdentity::root(module))
@@ -73,32 +76,76 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
     assert_eq!(size_of::<PoolRange>(), 8);
     let required = nominal(id("trait", DefinitionKind::Trait, "Marker"));
     let foreign = nominal(id("trait", DefinitionKind::Trait, "Foreign"));
-    let [a, b, c, d, e] =
-        ["a", "b", "c", "d", "e"].map(|module| id(module, DefinitionKind::Impl, ""));
+    let [a, b, c, d, e, f] =
+        ["a", "b", "c", "d", "e", "f"].map(|module| id(module, DefinitionKind::Impl, ""));
     let int = Ty::builtin(BuiltinType::I32);
-    let boolean = Ty::builtin(BuiltinType::Bool);
-    let open = Ty::parameter(GenericParam {
-        owner: (&b).into(),
-        position: 0,
-    });
+    let model = nominal(id("model", DefinitionKind::Struct, "Entry"));
+    let parameter = |owner: &DefinitionId| NamedGenericParam {
+        identity: GenericParam {
+            owner: owner.into(),
+            position: 0,
+        },
+        name: "T".into(),
+    };
+    let open = parameter(&b).as_type();
+    let mut blanket = implementation(b.clone(), &required, open.clone());
+    blanket.generic_params.push(parameter(&b));
+    let array = |ty| Ty::array(Box::new(ty));
+    let mut generic = implementation(f.clone(), &foreign, array(parameter(&f).as_type()));
+    generic.generic_params.push(parameter(&f));
     let cancel = CancellationToken::default();
     let catalog = snapshot(
         [
+            generic,
             implementation(e.clone(), &foreign, int.clone()),
             implementation(d.clone(), &required, int.clone()),
-            implementation(c.clone(), &required, boolean),
-            implementation(b.clone(), &required, open.clone()),
+            implementation(c.clone(), &required, Ty::structure(model.clone())),
+            blanket,
             implementation(a.clone(), &required, int.clone()),
         ],
         [],
         &cancel,
     );
     let view = catalog.scope(&cancel).unwrap();
+    let discover = |view: &CatalogView<'_>, receiver: &Ty| {
+        view.receiver_implementations(receiver, &cancel)
+            .map(|candidate| candidate.unwrap().id.clone())
+            .collect::<Vec<_>>()
+    };
+    // A cross-trait lookup visits only the blanket and the generic array
+    // header. The ordinary solver still has to instantiate both of them.
+    let integers = array(int.clone());
+    assert_eq!(view.implementations().count(), 6);
+    assert_eq!(discover(&view, &integers), [b.clone(), f]);
+    assert_eq!(discover(&view, &open), slice::from_ref(&b));
+    assert_eq!(discover(&view, &int), [a.clone(), b.clone(), d.clone(), e]);
+    view.reads.replace(Some(CandidateReads::default()));
+    assert_eq!(
+        view.declared_interfaces(&integers, None, &Default::default(), None, &cancel)
+            .unwrap(),
+        [required.clone(), foreign]
+    );
+    // A new trait can add a result even if its identity was never read.
+    assert!(view.reads.take().is_none());
+
     let select = |view: &CatalogView<'_>, receiver: &Ty| {
         view.implementation_candidates(&required, receiver, &cancel)
             .map(|candidate| candidate.unwrap().id.clone())
             .collect::<Vec<_>>()
     };
+    // An exact declaration search excludes the wildcard even when it
+    // could apply, without changing the ordinary solver's merged candidates.
+    assert_eq!(
+        discover(&view, &Ty::structure(model.clone())),
+        [b.clone(), c.clone()]
+    );
+    let declared = |view: &CatalogView<'_>| {
+        view.declared_receiver_implementations(&model.declaration, &cancel)
+            .map(|candidate| candidate.unwrap().id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(declared(&view), slice::from_ref(&c));
+
     let mut changes = CandidateReads::default();
     changes.changed(view.implementation_signature(&c).unwrap());
     view.reads.replace(Some(CandidateReads::default()));
@@ -117,7 +164,10 @@ fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
     changes.changed(view.implementation_signature(&b).unwrap());
     assert!(exact.affected(&changes, &cancel).unwrap());
     let selected = catalog.for_module(d.module(), &cancel).unwrap();
-    assert_eq!(select(&selected.scope(&cancel).unwrap(), &int), [d]);
+    let selected = selected.scope(&cancel).unwrap();
+    assert_eq!(discover(&selected, &int), slice::from_ref(&d));
+    assert_eq!(select(&selected, &int), [d]);
+    assert!(declared(&selected).is_empty());
 }
 
 #[test]
@@ -173,6 +223,9 @@ fn candidate_skips_poll_cancellation_before_dereferencing_hidden_rows() {
         assert!(matches!(candidates.next(), Some(Err(Cancelled))));
         assert!(candidates.next().is_none());
     }
+    let mut candidates = view.receiver_implementations(&receiver, &cancel);
+    assert!(matches!(candidates.next(), Some(Err(Cancelled))));
+    assert!(candidates.next().is_none());
 }
 
 #[test]

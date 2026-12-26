@@ -1,7 +1,36 @@
-use crate::{error::PackageError, input::InputTree, path, workspace::WorkspaceLimits};
+use crate::{
+    error::PackageError,
+    input::InputTree,
+    manifest::Workspace,
+    path,
+    workspace::{Membership, WorkspaceLimits},
+};
 use glob::{MatchOptions, Pattern};
 use kagari_base::cancellation::CancellationToken;
 use std::collections::BTreeSet;
+
+impl Workspace {
+    /// Matches one proposed directory without enumerating the other members.
+    /// Both directories are normalized relative to the same input root.
+    /// Returns an error for an invalid pattern or a path outside the input root.
+    pub fn membership(
+        &self,
+        base: &str,
+        directory: &str,
+        origin: &str,
+    ) -> Result<Membership, PackageError> {
+        if is_excluded(directory, &exclusions(base, &self.exclude, origin)?) {
+            return Ok(Membership::Excluded);
+        }
+        for spelling in &self.members {
+            let pattern = parse(&path::join(base, spelling, origin)?, origin)?;
+            if pattern.matches_with(directory, options()) {
+                return Ok(Membership::Declared);
+            }
+        }
+        Ok(Membership::Unlisted)
+    }
+}
 
 pub(super) struct Discovery<'a, T> {
     pub input: &'a T,

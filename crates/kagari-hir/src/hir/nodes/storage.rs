@@ -360,6 +360,7 @@ impl BodyBuilder {
         let expr = |id: ExprId| checked_slot!(id, arena, owner, self.exprs);
         let pools = &mut self.pattern_place_pools;
         let row = match input {
+            LoweredPattern::Missing => Pattern::Missing,
             LoweredPattern::Wildcard => Pattern::Wildcard,
             LoweredPattern::Name { local } => {
                 Pattern::Name(checked_slot!(local, arena, owner, self.locals))
@@ -454,6 +455,7 @@ impl Body {
             rest: fields.rest.map(|rest| (rest.get() - 1) as usize),
         };
         let kind = match *row {
+            Pattern::Missing => PatternKind::Missing,
             Pattern::Wildcard => PatternKind::Wildcard,
             Pattern::Name(slot) => PatternKind::Name {
                 local: LocalId::new(id.arena(), id.owner(), slot.index()),

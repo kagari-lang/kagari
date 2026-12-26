@@ -6,7 +6,7 @@ mod completion;
 pub(crate) mod formatting;
 mod hierarchy;
 mod hover;
-mod inlay_hints;
+pub(crate) mod inlay_hints;
 pub(crate) mod lifecycle;
 mod navigation;
 pub(crate) mod refactoring;
@@ -21,7 +21,7 @@ use crate::{
     language,
     state::{CodeLensConfig, CompletionConfig, ContextVersion, InlayHintConfig},
 };
-use kagari_analyzer::lexical_index::LexicalIndex;
+use kagari_analyzer::{lexical_index::LexicalIndex, workspace::module_files::ModuleFiles};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{identity::FileId, source::SourceFile};
@@ -46,7 +46,13 @@ use lsp_types::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_value, json, to_value};
-use std::sync::Arc;
+use std::{
+    hash::RandomState,
+    sync::{Arc, LazyLock},
+};
+
+// Tie issued edits to the producing process and live inputs without retaining lists.
+static RESOLVE_STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 pub(crate) const REFRESH_DECLARATIONS: &str = "kagari/refreshDeclarations";
 pub(crate) const RUN_CHECK: &str = "kagari/runCheck";
@@ -98,11 +104,14 @@ pub(crate) struct RequestInput<'a> {
     pub(crate) client: ClientFeatures,
     pub(crate) workspace: Option<&'a refactoring::WorkspaceInputs>,
     pub(crate) inlay_hints: InlayHintConfig,
+    pub(crate) hint_stamp: Option<u64>,
     pub(crate) code_lens: CodeLensConfig,
     pub(crate) completion: CompletionConfig,
     pub(crate) format: Option<&'a formatting::Settings>,
     pub(crate) generation: u64,
     pub(crate) open_files: &'a [FileId],
+    /// Only package-owned documents may request external module names.
+    pub(crate) module_files: Option<&'a ModuleFiles>,
 }
 
 impl DocumentRequest {
@@ -319,13 +328,27 @@ impl DocumentRequest {
         )
     }
 
-    /// Code actions need physical edit targets, but only the input's owners vote on them.
+    pub(crate) fn is_code_action(&self) -> bool {
+        matches!(self, Self::CodeActions(..) | Self::ResolveAction(..))
+    }
+
+    /// Edit targets and hierarchy labels need the workspace graph. Only the
+    /// input's owners vote on actions and hierarchy root selection.
     pub(crate) fn needs_workspace_inputs(&self) -> bool {
-        self.needs_all_contexts() || matches!(self, Self::CodeActions(..) | Self::ResolveAction(..))
+        self.needs_all_contexts()
+            || self.is_code_action()
+            || matches!(
+                self,
+                Self::Semantic(
+                    SemanticRequest::PrepareCallHierarchy | SemanticRequest::PrepareTypeHierarchy,
+                    _
+                )
+            )
     }
 
     pub(crate) fn uses_lexical_index(&self) -> bool {
-        self.needs_workspace_inputs()
+        self.needs_all_contexts()
+            || self.is_code_action()
             || matches!(self, Self::Semantic(SemanticRequest::Completion, _))
     }
 
@@ -402,7 +425,9 @@ impl DocumentRequest {
                 code_actions::resolve(input, request, *action, cancel)
             }
             Self::Symbols(_) => symbols::document_symbols(input, cancel),
-            Self::Folding(_) => symbols::folding_ranges(input, cancel),
+            Self::Folding(_) => {
+                symbols::folding_ranges(input, request.client.line_folding_only, cancel)
+            }
             Self::Selection(params) => symbols::selection_ranges(input, params.positions, cancel),
             Self::Formatting(params) => {
                 let options = request

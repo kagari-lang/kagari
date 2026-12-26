@@ -1,26 +1,40 @@
 //! Source edits justified by a retained semantic snapshot.
 
+mod bindings;
+mod missing;
 #[cfg(test)]
 mod tests;
 mod trait_members;
 
 use crate::{
     AnalyzerQueries,
-    ide::imports::{self, ImportQuery, SourceEdit},
+    ide::{
+        annotations,
+        imports::{self, ImportQuery, SourceEdit},
+        references::BindingRenames,
+    },
     lexical_index::LexicalIndex,
 };
 use kagari_base::{
     cancellation::CancellationToken, identifier::is_identifier, identity::definition::DefinitionId,
     span::Span,
 };
-use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
+use kagari_lint::registry::LintId;
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
-    identity::FileSpan,
+    identity::{FileId, FileSpan},
     source::SourceFile,
 };
-use kagari_syntax::ast::visit::{ElementRef, NodeRef};
+use kagari_syntax::{
+    ast::visit::{ElementRef, NodeRef},
+    token::TokenKind,
+};
 use kagari_types::names::NameNamespace;
+use std::collections::{HashMap, hash_map::Entry};
 
 /// A titled edit plan in the captured physical document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +42,27 @@ pub struct EditPlan {
     pub title: String,
     pub edits: Vec<SourceEdit>,
     pub target: Option<(DefinitionId, FileSpan)>,
+}
+
+/// Add or remove an annotation only for a binding with independent inference.
+pub fn annotation(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    Ok(
+        annotations::at(view, source, selection, cancel)?.map(|edit| EditPlan {
+            title: if edit.text.is_empty() {
+                "Remove type annotation"
+            } else {
+                "Add type annotation"
+            }
+            .into(),
+            edits: vec![edit],
+            target: None,
+        }),
+    )
 }
 
 /// Suggests edits supported by an exact Sema diagnostic and source range.
@@ -42,6 +77,18 @@ pub fn semantic_fixes(
         return Ok(Vec::new());
     };
     match &diagnostic.kind {
+        DiagnosticKind::InvalidStructInitializer { .. } => {
+            Ok(missing::entries(view, source, span, None, cancel)?
+                .into_iter()
+                .collect())
+        }
+        DiagnosticKind::NonExhaustiveEnumMatch {
+            uncovered_variants, ..
+        } => Ok(
+            missing::entries(view, source, span, Some(uncovered_variants), cancel)?
+                .into_iter()
+                .collect(),
+        ),
         DiagnosticKind::UnknownName { name } => import_fixes(
             view,
             source,
@@ -62,6 +109,11 @@ pub fn semantic_fixes(
             lexical,
             cancel,
         ),
+        DiagnosticKind::InvalidAssignmentTarget { .. } => {
+            Ok(bindings::allow_assignment(view, source, span, cancel)?
+                .into_iter()
+                .collect())
+        }
         DiagnosticKind::TraitMethodMismatch { .. }
         | DiagnosticKind::InvalidAssociatedType { .. } => {
             Ok(trait_members::missing(view, source, span, cancel)?
@@ -113,34 +165,90 @@ fn import_fixes(
         .collect())
 }
 
-/// Returns an authored-scope suppression for a verified unused-binding or parameter lint.
-pub fn unused_suppression(
-    view: &ProjectView,
+/// Plans for one physical document and one of its owning project views.
+/// Reuse each selected module's binding sites only until this request ends.
+pub struct LintFixes<'a> {
+    view: &'a ProjectView,
+    source: &'a SourceFile,
+    renames: HashMap<FileId, BindingRenames<'a>>,
+}
+
+impl<'a> LintFixes<'a> {
+    pub fn new(view: &'a ProjectView, source: &'a SourceFile) -> Self {
+        Self {
+            view,
+            source,
+            renames: HashMap::new(),
+        }
+    }
+
+    /// Requires a lint verified at this range in the same snapshot.
+    pub fn plans(
+        &mut self,
+        span: Span,
+        lint: LintId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<EditPlan>, AnalysisError> {
+        let source = self.source;
+        let Some(module) = self.view.queries().analysis_at(source.id(), span.start) else {
+            return Ok(Vec::new());
+        };
+        let mut plans = Vec::new();
+        match lint {
+            LintId::UnusedBinding | LintId::UnusedParameter => {
+                let locals = match self.renames.entry(module.source().id()) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(BindingRenames::for_module(
+                        self.view, module, source, cancel,
+                    )?),
+                };
+                plans.extend(bindings::unused(locals, source, span, cancel)?);
+                plans.extend(unused_suppression(
+                    module,
+                    source,
+                    span,
+                    lint.rule().name,
+                    cancel,
+                )?);
+            }
+            LintId::UnnecessaryVar => {
+                plans.extend(bindings::keyword(
+                    module,
+                    source,
+                    span,
+                    TokenKind::VarKw,
+                    cancel,
+                )?);
+            }
+            _ => {}
+        }
+        Ok(plans)
+    }
+}
+
+fn unused_suppression(
+    module: ModuleView<'_>,
     source: &SourceFile,
     span: Span,
     rule: &str,
     cancel: &CancellationToken,
 ) -> Result<Option<EditPlan>, AnalysisError> {
-    if !matches!(rule, "unused_binding" | "unused_parameter") {
-        return Ok(None);
-    }
-    let Some(module) = view.queries().analysis_at(source.id(), span.start) else {
-        return Ok(None);
-    };
     let syntax = module.syntax();
     let mut owner = None;
-    for node in NodeRef::ModuleBody(syntax.body()).descendants() {
-        cancel.check()?;
+    syntax.visit_owned(&mut |node| {
         let body = node.body_span();
+        if cancel.check().is_err() || body.start > span.start || body.end < span.end {
+            return false;
+        }
         if matches!(
             node,
             NodeRef::FnDef(_) | NodeRef::MethodDef(_) | NodeRef::StaticDef(_)
-        ) && body.start <= span.start
-            && body.end >= span.end
-        {
+        ) {
             owner = Some(node);
         }
-    }
+        true
+    });
+    cancel.check()?;
     let Some(owner) = owner else { return Ok(None) };
     let name = owner
         .declaration_name()

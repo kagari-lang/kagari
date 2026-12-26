@@ -1,12 +1,12 @@
 use crate::{
     error::PackageError,
     manifest::{
-        Dependency, DependencyRequirement, DependencySource, Inheritance, Manifest, PackageManifest,
+        Dependency, DependencyRequirement, DependencySource, Inheritance, Manifest,
+        PackageManifest, is_package_name,
     },
     path,
 };
-use kagari_base::cancellation::CancellationToken;
-use kagari_syntax::{lexer::lex, token::TokenKind};
+use kagari_base::{cancellation::CancellationToken, identifier::is_package_alias};
 use std::collections::BTreeMap;
 
 impl Manifest {
@@ -24,7 +24,7 @@ impl Manifest {
             ));
         }
         if let Some(package) = &self.package {
-            validate_name(&package.name, origin, true)?;
+            validate_package_name(&package.name, origin)?;
             if self.workspace.is_some() && package.workspace.is_some() {
                 return Err(PackageError::input(
                     origin,
@@ -123,9 +123,14 @@ fn validate_dependency(
     origin: &str,
     allow_inheritance: bool,
 ) -> Result<(), PackageError> {
-    validate_name(alias, origin, false)?;
+    if !is_package_alias(alias) {
+        return Err(PackageError::input(
+            origin,
+            format!("invalid dependency alias name {alias:?}"),
+        ));
+    }
     if let Some(name) = &dependency.package {
-        validate_name(name, origin, true)?;
+        validate_package_name(name, origin)?;
     }
     let inherited = dependency.workspace == Some(true);
     let has_fields = dependency.package.is_some()
@@ -160,27 +165,11 @@ fn validate_dependency(
     Ok(())
 }
 
-fn validate_name(name: &str, origin: &str, package: bool) -> Result<(), PackageError> {
-    let mut chars = name.chars();
-    let valid = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || (package && c == '-'));
-    let identifier = package
-        || lex(name)
-            .first()
-            .is_some_and(|token| token.kind == TokenKind::Ident);
-    if !valid || name == "_" || !identifier {
+fn validate_package_name(name: &str, origin: &str) -> Result<(), PackageError> {
+    if !is_package_name(name) {
         return Err(PackageError::input(
             origin,
-            format!(
-                "invalid {} name {name:?}",
-                if package {
-                    "package"
-                } else {
-                    "dependency alias"
-                }
-            ),
+            format!("invalid package name {name:?}"),
         ));
     }
     Ok(())

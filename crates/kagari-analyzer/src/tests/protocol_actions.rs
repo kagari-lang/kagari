@@ -1,5 +1,7 @@
 //! Apply code action and auto-import completion edits through the running LSP.
 
+mod completion;
+
 use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::{language::offset, main_loop::Hooks};
 use kagari_base::identity::ModuleIdentity;
@@ -11,13 +13,10 @@ use kagari_source::{
 };
 use lsp_server::ErrorCode;
 use lsp_types::{
-    ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
-    CodeActionParams, CompletionItem, CompletionList, CompletionParams, CompletionResponse,
-    CompletionTextEdit, Diagnostic, DidChangeConfigurationParams, DocumentChanges, Documentation,
-    InsertTextFormat, Location, MarkupContent, MarkupKind, MessageType, NumberOrString, OneOf,
-    Position, Range, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
-    notification::DidChangeConfiguration,
-    request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
+    CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
+    Diagnostic, DocumentChanges, Location, MessageType, NumberOrString, OneOf, Position, Range,
+    TextDocumentIdentifier, TextEdit, Uri,
+    request::{CodeActionRequest, CodeActionResolveRequest},
 };
 use serde_json::{from_value, json};
 use std::fs;
@@ -26,276 +25,9 @@ const ARGUMENTS: &str = include_str!("../../tests/fixtures/lsp/actions-arguments
 const SPEND: &str = include_str!("../../tests/fixtures/lsp/actions-spend.kgr");
 const API: &str = include_str!("../../tests/fixtures/lsp/actions-api.kgr");
 const COMPLETION: &str = include_str!("../../tests/fixtures/lsp/actions-completion.kgr");
-const CONFLICT: &str = include_str!("../../tests/fixtures/lsp/actions-namespace-conflict.kgr");
+
 const TRAIT: &str = include_str!("../../tests/fixtures/lsp/actions-trait.kgr");
 const ORGANIZE: &str = include_str!("../../tests/fixtures/lsp/actions-organize.kgr");
-const RENDER: &str = include_str!("../../tests/fixtures/lsp/completion-render.kgr");
-
-#[test]
-fn completion_ranks_checked_types_and_applies_negotiated_callable_snippets() {
-    for support in [false, true] {
-        let scratch = Scratch::new();
-        let root = scratch.package("render", RENDER);
-        let file = file_uri(&root.join("root.kgr"));
-        let capabilities: ClientCapabilities = from_value(json!({
-            "textDocument": {"completion": {"completionItem": {"snippetSupport": support}}}
-        }))
-        .unwrap();
-        let mut client = TestLspClient::start_with_capabilities(
-            &scratch.0,
-            &[&root],
-            Hooks::default(),
-            capabilities,
-        );
-        client.open(&file, 1, RENDER);
-        let read = |client: &mut TestLspClient, marker, label| {
-            items(client, &file, find_range(RENDER, marker).end)
-                .into_iter()
-                .find(|item| item.label == label)
-                .expect("completion candidate")
-        };
-        let choose = read(&mut client, "candidate = palette::CHOO", "choose");
-        assert_eq!(choose.detail.as_deref(), Some("fn(index: i32) -> Color"));
-        assert_eq!(choose.filter_text.as_deref(), Some("choose"));
-        assert!(choose.documentation.is_none());
-        check_primary(&choose, support, "choose($1)$0", "choose");
-        check_primary(
-            &read(&mut client, "preset = palette::EM", "empty"),
-            support,
-            "empty()$0",
-            "empty",
-        );
-        for marker in [
-            "existing = palette::CHOO",
-            "-> Color = palette::choose",
-            "palette::{choose",
-        ] {
-            check_primary(&read(&mut client, marker, "choose"), false, "", "choose");
-        }
-        let callback = read(&mut client, "-> Color = palette::choose", "choose");
-        assert!(callback.sort_text.as_deref().unwrap().starts_with("0_"));
-        let mut round_tripped = choose.clone();
-        if !support {
-            round_tripped.insert_text_format = None;
-        }
-        let applicable = client
-            .roundtrip::<ResolveCompletionItem>(round_tripped)
-            .unwrap();
-        assert_eq!(applicable.text_edit, choose.text_edit);
-        assert_eq!(applicable.detail, choose.detail);
-        assert_eq!(applicable.sort_text, choose.sort_text);
-        assert_eq!(
-            applicable.documentation,
-            Some(Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: "Selects a color from the requested index.".into(),
-            }))
-        );
-        if support {
-            for (value, enabled) in [("none", false), ("addParentheses", true)] {
-                client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
-                    settings: json!({"kagari": {"completion": {"callableSnippets": value}}}),
-                });
-                check_primary(
-                    &read(&mut client, "candidate = palette::CHOO", "choose"),
-                    enabled,
-                    "choose($1)$0",
-                    "choose",
-                );
-            }
-            let list = items(&mut client, &file, find_range(RENDER, "= shade").end);
-            for (label, prefix) in [
-                ("near", "0_"),
-                ("Red", "0_"),
-                ("choose", "0_"),
-                ("number", "1_"),
-            ] {
-                let item = list.iter().find(|item| item.label == label).unwrap();
-                assert!(
-                    item.sort_text.as_deref().unwrap().starts_with(prefix),
-                    "{item:?}"
-                );
-            }
-        }
-        client.shutdown();
-    }
-}
-
-fn check_primary(item: &CompletionItem, snippets: bool, snippet: &str, plain: &str) {
-    let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
-        panic!("{item:?}");
-    };
-    if snippets {
-        assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
-        assert_eq!(edit.new_text, snippet);
-    } else {
-        assert_eq!(item.insert_text_format, Some(InsertTextFormat::PLAIN_TEXT));
-        assert_eq!(edit.new_text, plain);
-    }
-}
-
-#[test]
-fn auto_import_limit_applies_after_checked_selection_and_is_retriggerable() {
-    const INPUT: &str = "mod api;\n\nfn fetch() {\n    NOMINAL_BOUNDARY;\n}\n";
-    let scratch = Scratch::new();
-    let root = scratch.package("boundary", INPUT);
-    let provider = |count| {
-        let mut source = (0..count)
-            .map(|index| format!("pub fn nominal_boundary_{index:03}() {{}}\n"))
-            .collect::<String>();
-        source.push_str("fn nominal_boundary_hidden() {}\n");
-        source
-    };
-    let api = root.join("api.kgr");
-    fs::write(&api, provider(65)).unwrap();
-    let api = file_uri(&api);
-    let file = file_uri(&root.join("root.kgr"));
-    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
-    client.open(&api, 1, &provider(65));
-    client.open(&file, 1, INPUT);
-    let token = find_range(INPUT, "NOMINAL_BOUNDARY");
-    let imports = |list: CompletionList| {
-        let names = list
-            .items
-            .into_iter()
-            .filter(|item| item.sort_text.as_deref().unwrap().starts_with("4_"))
-            .map(|item| item.label)
-            .collect::<Vec<_>>();
-        (list.is_incomplete, names)
-    };
-    assert_eq!(
-        imports(completion_list(&mut client, &file, token.start)),
-        (true, Vec::new())
-    );
-    let first = imports(completion_list(&mut client, &file, token.end));
-    assert_eq!(
-        first,
-        (
-            true,
-            (0..64)
-                .map(|i| format!("nominal_boundary_{i:03}"))
-                .collect()
-        )
-    );
-    assert_eq!(
-        imports(completion_list(&mut client, &file, token.end)),
-        first
-    );
-    client.change(&api, 2, &provider(64));
-    let exact = imports(completion_list(&mut client, &file, token.end));
-    assert_eq!(exact, (false, first.1));
-    client.shutdown();
-}
-
-#[test]
-fn completion_auto_import_negotiates_additional_edits_and_resolves_after_application() {
-    for deferred in [false, true] {
-        let scratch = Scratch::new();
-        let root = scratch.package("actions", COMPLETION);
-        fs::write(root.join("api.kgr"), API).unwrap();
-        let file = file_uri(&root.join("root.kgr"));
-        let api = file_uri(&root.join("api.kgr"));
-        let properties = if deferred {
-            vec!["additionalTextEdits"]
-        } else {
-            Vec::new()
-        };
-        let capabilities: ClientCapabilities = from_value(json!({
-            "textDocument": { "completion": { "completionItem": { "resolveSupport": { "properties": properties } } } }
-        })).unwrap();
-        let mut client = TestLspClient::start_with_capabilities(
-            &scratch.0,
-            &[&root],
-            Hooks::default(),
-            capabilities,
-        );
-        client.open(&file, 1, COMPLETION);
-        let item = items(&mut client, &file, find_range(COMPLETION, "    hel").end)
-            .into_iter()
-            .find(|item| item.label == "helper")
-            .expect("auto-import helper");
-        assert_eq!(item.additional_text_edits.is_none(), deferred);
-        let mut altered = item.clone();
-        altered.additional_text_edits = Some(vec![TextEdit::new(
-            Range::new(Position::new(0, 0), Position::new(0, 0)),
-            "use crate::api::hidden;\n".into(),
-        )]);
-        let rejected = client
-            .roundtrip::<ResolveCompletionItem>(altered)
-            .unwrap_err();
-        assert_eq!(rejected.code, ErrorCode::RequestFailed as i32);
-        assert!(
-            rejected
-                .message
-                .contains(if deferred { "edits" } else { "identity" })
-        );
-        let applicable = client
-            .roundtrip::<ResolveCompletionItem>(item.clone())
-            .unwrap();
-        assert_eq!(applicable.text_edit, item.text_edit);
-        assert_eq!(applicable.sort_text, item.sort_text);
-        assert_eq!(
-            applicable.documentation,
-            Some(Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: "Returns the provider value.".into(),
-            }))
-        );
-        if !deferred {
-            assert_eq!(applicable.additional_text_edits, item.additional_text_edits);
-        }
-        let edited = apply_completion(COMPLETION, applicable);
-        let expected = COMPLETION
-            .replacen("mod api;", "use crate::api::helper;\nmod api;", 1)
-            .replace("hel()", "helper()");
-        assert_eq!(edited, expected);
-        assert_eq!(edited.matches("use crate::api::helper;").count(), 1);
-        client.change(&file, 2, &edited);
-        assert_eq!(
-            client.definition(&file, find_range(&edited, "helper()").start),
-            Some(Location::new(api, find_range(API, "helper")))
-        );
-        client.shutdown();
-    }
-}
-
-#[test]
-fn completion_uses_a_primary_qualified_edit_when_the_other_namespace_is_occupied() {
-    let scratch = Scratch::new();
-    let root = scratch.package("actions", CONFLICT);
-    fs::write(root.join("api.kgr"), API).unwrap();
-    let file = file_uri(&root.join("root.kgr"));
-    let api = file_uri(&root.join("api.kgr"));
-    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
-    client.open(&file, 1, CONFLICT);
-    let token = find_range(CONFLICT, "Tok)");
-    let position = Position::new(token.end.line, token.end.character - 1);
-    let item = items(&mut client, &file, position)
-        .into_iter()
-        .find(|item| item.detail.as_deref() == Some("crate::api::Token"))
-        .expect("qualified type completion");
-    assert_eq!(
-        item.text_edit,
-        Some(CompletionTextEdit::Edit(TextEdit::new(
-            Range::new(token.start, position),
-            "crate::api::Token".into()
-        )))
-    );
-    assert!(item.additional_text_edits.is_none());
-    let resolved = client
-        .roundtrip::<ResolveCompletionItem>(item.clone())
-        .unwrap();
-    assert_eq!(resolved.text_edit, item.text_edit);
-    assert!(resolved.additional_text_edits.is_none());
-    let edited = apply_completion(CONFLICT, resolved);
-    assert_eq!(edited, CONFLICT.replace("Tok)", "crate::api::Token)"));
-    client.change(&file, 2, &edited);
-    assert_eq!(
-        client.definition(&file, find_range(&edited, "Token)").start),
-        Some(Location::new(api, find_range(API, "Token")))
-    );
-    client.shutdown();
-}
 
 #[test]
 fn code_actions_apply_import_trait_lint_and_organization_edits() {
@@ -380,6 +112,16 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
         .into_iter()
         .find(|item| item.range.start == lint_position && code_of(item, "unused_parameter"))
         .unwrap();
+    let rename = quickfix(
+        &mut client,
+        &file,
+        lint.clone(),
+        "Rename `value` to `_value`",
+    );
+    assert_eq!(
+        resolve_and_apply(&mut client, &file, &implemented, rename),
+        implemented.replace("noisy(value:", "noisy(_value:")
+    );
     let action = quickfix(&mut client, &file, lint, "Allow unused_parameter in noisy");
     let suppressed = resolve_and_apply(&mut client, &file, &implemented, action);
     assert_eq!(
@@ -420,6 +162,193 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
             "use crate::api::alpha;\n\nuse crate::api::zebra;"
         )
     );
+    client.shutdown();
+}
+
+#[test]
+fn binding_repairs_recheck_real_diagnostics_and_preserve_initializers_and_writes() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/actions-bindings.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "textDocument": {"codeAction": {"resolveSupport": {"properties":["edit"]}, "dataSupport":true}}
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    let broken = INPUT.replacen("var /* count */", "val /* count */", 1);
+    client.open(&file, 1, &broken);
+    let error = diagnostic(&mut client, &file, 1, "E0217");
+    let fix = quickfix(
+        &mut client,
+        &file,
+        error,
+        "Change `val` to `var` for `current`",
+    );
+    let writable = resolve_and_apply(&mut client, &file, &broken, fix.clone());
+    assert_eq!(writable, INPUT);
+    client.change(&file, 2, &writable);
+    assert!(client.roundtrip::<CodeActionResolveRequest>(fix).is_err());
+    let diagnostics = client.wait_diagnostics(&file, 2).diagnostics;
+    let lint = diagnostics
+        .iter()
+        .find(|item| code_of(item, "unused_binding"))
+        .unwrap();
+    let fix = quickfix(
+        &mut client,
+        &file,
+        lint.clone(),
+        "Rename `pending` to `_pending`",
+    );
+    // A large selection must not copy every diagnostic into each resolve payload.
+    let selection = Range::new(
+        Position::default(),
+        find_range(INPUT, "current += step;").end,
+    );
+    let all = actions(
+        &mut client,
+        &file,
+        selection,
+        diagnostics,
+        CodeActionKind::QUICKFIX,
+    );
+    assert!(all.iter().any(|action| action.title.contains("`step`")));
+    assert!(all.contains(&fix));
+    let renamed = resolve_and_apply(&mut client, &file, &writable, fix);
+    assert_eq!(renamed, INPUT.replace("pending", "_pending"));
+    client.change(&file, 3, &renamed);
+    let lint = diagnostic(&mut client, &file, 3, "unnecessary_var");
+    let fix = quickfix(&mut client, &file, lint, "Change `var` to `val` for `step`");
+    let immutable = resolve_and_apply(&mut client, &file, &renamed, fix);
+    assert_eq!(immutable, renamed.replace("var step", "val step"));
+    client.change(&file, 4, &immutable);
+    let result = client.wait_publication(|p| p.uri == file && p.version == Some(4));
+    assert!(result.diagnostics.is_empty(), "{result:?}");
+}
+
+#[test]
+fn annotation_rewrites_use_the_selected_binding_and_current_document_version() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/annotation-locals.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("annotations", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": {"workspaceEdit": {"documentChanges":true}},
+        "textDocument": {"codeAction": {"resolveSupport": {"properties":["edit"]}, "dataSupport":true}}
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 7, INPUT);
+    let selected = find_range(INPUT, "concrete");
+    assert!(
+        actions(
+            &mut client,
+            &file,
+            selected,
+            vec![],
+            CodeActionKind::QUICKFIX
+        )
+        .is_empty()
+    );
+    let [add] = actions(
+        &mut client,
+        &file,
+        selected,
+        vec![],
+        CodeActionKind::REFACTOR,
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(add.kind, Some(CodeActionKind::REFACTOR_REWRITE));
+    assert_eq!(add.title, "Add type annotation");
+    assert!(add.edit.is_none());
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(add.clone())
+        .unwrap();
+    let edit = versioned_edit(&file, 7, resolved);
+    assert_eq!(edit.range, Range::new(selected.end, selected.end));
+    let edited = apply(INPUT, vec![edit]);
+    assert_eq!(
+        edited,
+        INPUT.replace("val concrete =", "val concrete: crate::m::Item =")
+    );
+    client.change(&file, 8, &edited);
+    assert!(client.roundtrip::<CodeActionResolveRequest>(add).is_err());
+    let ty = find_range(&edited, "crate::m::Item");
+    let [remove] = actions(
+        &mut client,
+        &file,
+        ty,
+        vec![],
+        CodeActionKind::REFACTOR_REWRITE,
+    )
+    .try_into()
+    .unwrap();
+    assert_eq!(remove.title, "Remove type annotation");
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(remove)
+        .unwrap();
+    assert_eq!(
+        apply(&edited, vec![versioned_edit(&file, 8, resolved)]),
+        INPUT
+    );
+    let erased = find_range(&edited, "erased");
+    assert!(actions(&mut client, &file, erased, vec![], CodeActionKind::REFACTOR).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn missing_labels_replay_one_trigger_for_the_entire_literal() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/actions-missing.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } },
+        "textDocument": { "codeAction": { "resolveSupport": { "properties": ["edit"] }, "dataSupport": true } }
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    let with_other_error = INPUT.replace("        Signal::Done => 4,\n", "");
+    let broken = with_other_error.replace("        ready,\n        amount,\n", "");
+    client.open(&file, 1, &broken);
+    let diagnostics = client.wait_diagnostics(&file, 1).diagnostics;
+    let labels = diagnostics
+        .iter()
+        .filter(|item| code_of(item, "E0222"))
+        .collect::<Vec<_>>();
+    let [first, second] = labels.as_slice() else {
+        panic!("{diagnostics:?}")
+    };
+    assert_eq!(first.range, second.range);
+    assert_ne!(first.message, second.message);
+    let single = quickfix(&mut client, &file, (*second).clone(), "Fill missing fields");
+    let all = actions(
+        &mut client,
+        &file,
+        Range::new(Position::default(), find_range(&broken, "=> 3,").end),
+        diagnostics,
+        CodeActionKind::QUICKFIX,
+    );
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.contains(&single));
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(single)
+        .unwrap();
+    let repaired = apply(&broken, vec![versioned_edit(&file, 1, resolved)]);
+    assert_eq!(repaired, with_other_error);
     client.shutdown();
 }
 
@@ -469,16 +398,21 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
         missing.message.contains("unguarded arm") && missing.message.contains("_ => <value>"),
         "{missing:?}"
     );
-    assert!(
-        actions(
-            &mut client,
-            &file,
-            missing.range,
-            vec![missing],
-            CodeActionKind::QUICKFIX
-        )
-        .is_empty()
+    // The compiler fallback stays advice. The IDE may separately add the
+    // uncovered variant with an explicit unresolved expression to fill in.
+    let scaffolds = actions(
+        &mut client,
+        &file,
+        missing.range,
+        vec![missing],
+        CodeActionKind::QUICKFIX,
     );
+    let [scaffold] = scaffolds.as_slice() else {
+        panic!("{scaffolds:?}")
+    };
+    assert_eq!(scaffold.title, "Add missing match arms with TODOs");
+    assert_ne!(scaffold.is_preferred, Some(true));
+    assert!(scaffold.edit.is_none() && scaffold.data.is_some());
 
     let choose = |client: &mut TestLspClient, diagnostic| {
         quickfix(
@@ -535,7 +469,36 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
     assert_eq!(updated, ARGUMENTS.replace("\"42\"", "42"));
     client.change(&file, 39, &updated);
     let after = client.wait_diagnostics(&file, 39);
-    assert!(after.diagnostics.iter().any(|d| code_of(d, "E0301")));
+    let missing = after
+        .diagnostics
+        .iter()
+        .find(|d| code_of(d, "E0301"))
+        .unwrap()
+        .clone();
+    let scaffold = quickfix(
+        &mut client,
+        &file,
+        missing,
+        "Add missing match arms with TODOs",
+    );
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(scaffold)
+        .unwrap();
+    let repaired = apply(&updated, vec![versioned_edit(&file, 39, resolved)]);
+    assert_eq!(
+        repaired,
+        updated.replace(
+            "Choice::Left => 1,",
+            "Choice::Left => 1,\n        Choice::Right => __todo,"
+        )
+    );
+    client.change(&file, 40, &repaired);
+    let after_scaffold = client.wait_diagnostics(&file, 40);
+    let [unresolved] = after_scaffold.diagnostics.as_slice() else {
+        panic!("{after_scaffold:?}")
+    };
+    assert!(code_of(unresolved, "E0101"));
+    assert_eq!(unresolved.range, find_range(&repaired, "__todo"));
     assert!(!after.diagnostics.iter().any(|d| code_of(d, "E0204")));
     client.shutdown();
 }
@@ -744,29 +707,6 @@ fn actions(
         .collect()
 }
 
-fn items(client: &mut TestLspClient, file: &Uri, position: Position) -> Vec<CompletionItem> {
-    completion_list(client, file, position).items
-}
-
-fn completion_list(client: &mut TestLspClient, file: &Uri, position: Position) -> CompletionList {
-    match client
-        .roundtrip::<Completion>(CompletionParams {
-            text_document_position: TextDocumentPositionParams::new(
-                TextDocumentIdentifier::new(file.clone()),
-                position,
-            ),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-            context: None,
-        })
-        .unwrap()
-        .unwrap()
-    {
-        CompletionResponse::List(list) => list,
-        CompletionResponse::Array(items) => panic!("expected CompletionList, got {items:?}"),
-    }
-}
-
 fn find_range(text: &str, needle: &str) -> Range {
     let source = SourceFile::new("ranges.kgr", text);
     let start = text.find(needle).unwrap();
@@ -778,15 +718,6 @@ fn find_range(text: &str, needle: &str) -> Range {
         )
     };
     Range::new(position(start), position(start + needle.len()))
-}
-
-fn apply_completion(text: &str, item: CompletionItem) -> String {
-    let Some(CompletionTextEdit::Edit(edit)) = item.text_edit else {
-        panic!("missing completion edit")
-    };
-    let mut edits = item.additional_text_edits.unwrap_or_default();
-    edits.push(edit);
-    apply(text, edits)
 }
 
 fn resolve_and_apply(

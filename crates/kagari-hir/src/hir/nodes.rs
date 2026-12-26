@@ -221,6 +221,13 @@ impl HirNodes {
             .map(move |(slot, span)| (PlaceId::new(self.arena, HirOwner::Body(owner), slot), span))
     }
 
+    /// Visits local binding addresses and spans in this body, including
+    /// closure parameters and individual leaves of destructuring patterns.
+    pub fn body_local_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (LocalId, Span)> {
+        self.body_sites(owner, BodySourceKind::Local)
+            .map(move |(slot, span)| (LocalId::new(self.arena, HirOwner::Body(owner), slot), span))
+    }
+
     /// Visits pattern addresses and spans belonging to this body alone.
     pub fn body_pattern_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (PatternId, Span)> {
         self.body_sites(owner, BodySourceKind::Pattern)
@@ -362,11 +369,25 @@ impl HirNodes {
 
     /// Decodes statements in owner order, then in allocation order within the owner.
     pub fn statements(&self) -> impl Iterator<Item = (StmtId, StmtView)> {
-        self.bodies().flat_map(move |(owner, body)| {
-            body.stmts.iter().enumerate().map(move |(index, node)| {
-                let id = StmtId::new(self.arena, HirOwner::Body(owner), index);
-                (id, self.stmt_view(id, node))
-            })
+        self.bodies()
+            .flat_map(move |(owner, body)| self.statement_views(owner, body))
+    }
+
+    /// Visits only the statements of a selected body, including its closures.
+    pub fn body_statements(&self, owner: BodyOwner) -> impl Iterator<Item = (StmtId, StmtView)> {
+        self.entry(owner)
+            .into_iter()
+            .flat_map(move |entry| self.statement_views(owner, &entry.body))
+    }
+
+    fn statement_views<'a>(
+        &'a self,
+        owner: BodyOwner,
+        body: &'a Body,
+    ) -> impl Iterator<Item = (StmtId, StmtView)> + 'a {
+        body.stmts.iter().enumerate().map(move |(index, node)| {
+            let id = StmtId::new(self.arena, HirOwner::Body(owner), index);
+            (id, self.stmt_view(id, node))
         })
     }
 
@@ -647,7 +668,10 @@ impl HirNodes {
                     self.visit_pattern_names(field.pattern, visit)?;
                 }
             }
-            PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
+            PatternKind::Missing
+            | PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. } => {}
         }
         Ok(())
     }

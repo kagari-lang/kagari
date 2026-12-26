@@ -8,7 +8,7 @@ use lsp_types::{
     notification::{DidChangeTextDocument, DidChangeWorkspaceFolders, DidCloseTextDocument},
     request::WorkspaceSymbolRequest,
 };
-use std::sync::Arc;
+use std::{fs, sync::Arc};
 
 const WORKSPACE: &str = include_str!("../../tests/fixtures/lsp/workspace-symbols.kgr");
 
@@ -51,7 +51,10 @@ fn workspace_symbols_follow_discovery_edits_and_detachment_without_sema() {
     );
     let retry = Range::new(Position::new(1, 7), Position::new(1, 17));
     assert_eq!(symbols[0].location, Location::new(file.clone(), retry));
-    assert_eq!(symbols[0].container_name.as_deref(), Some("menu"));
+    assert_eq!(symbols[0].container_name.as_deref(), Some("symbols::menu"));
+    assert_eq!(search(&mut client, "symbols::menu::rmenu"), &symbols[..1]);
+    assert_eq!(search(&mut client, "menu::"), &symbols[..1]);
+    assert!(search(&mut client, "other::menu::rmenu").is_empty());
     assert!(search(&mut client, "internal_menu").is_empty());
 
     client.open(&file, 1, WORKSPACE);
@@ -85,6 +88,45 @@ fn workspace_symbols_follow_discovery_edits_and_detachment_without_sema() {
     });
     assert!(search(&mut client, "rmenu").is_empty());
     sema.release();
+    client.shutdown();
+}
+
+#[test]
+fn qualified_search_distinguishes_receivers_and_orders_member_dependency_library() {
+    let workspace = Scratch::new();
+    let receiver = include_str!("../../tests/fixtures/lsp/workspace-receivers.kgr");
+    let app = workspace.package("ui", receiver);
+    let dependency = workspace.package("support", "pub fn len() {}\n");
+    let path = app.join("Kagari.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        format!(
+            "{manifest}[dependencies]\nToolKit = {{ package = 'support', path = '../support' }}\n"
+        ),
+    )
+    .unwrap();
+    let mut client = TestLspClient::start(&workspace.0, &[&app], Hooks::default());
+    let other = file_uri(&dependency.join("root.kgr"));
+    client.open(&other, 1, "pub fn len() {}\n");
+
+    let found = search(&mut client, "len");
+    let [left, right, external, rest @ ..] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(left.container_name.as_deref(), Some("ui::left::Item"));
+    assert_eq!(right.container_name.as_deref(), Some("ui::right::Item"));
+    assert_eq!(left.location.uri, file_uri(&app.join("root.kgr")));
+    assert_ne!(left.location.range, right.location.range);
+    assert_eq!(external.location.uri, other);
+    assert_eq!(external.container_name.as_deref(), Some("support"));
+    assert_eq!(search(&mut client, "toolkit::LEN"), &found[2..3]);
+    assert_eq!(search(&mut client, "ui::right::Item::ln"), &found[1..2]);
+    assert!(search(&mut client, "ui::Item::len").is_empty());
+    assert!(rest.iter().any(|symbol| {
+        symbol.name == "len"
+            && symbol.container_name.as_deref() == Some("std::collections::sequence::vec::Vec")
+    }));
     client.shutdown();
 }
 

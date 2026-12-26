@@ -211,7 +211,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
     'git.enabled': false,
     'chat.disableAIFeatures': true,
     'chat.agent.enabled': false,
-    'kagari.server.path': analyzer,
+    'kagari.server.path': mode === 'dev' ? path.join(directory, 'missing-analyzer') : analyzer,
     'kagari.checkOnSave.mode': 'off',
   }, null, 2) + '\n');
   console.log(`[kagari-host] ${mode} isolated artifacts: ${directory}`);

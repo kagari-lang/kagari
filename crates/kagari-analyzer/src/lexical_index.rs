@@ -30,7 +30,8 @@ pub struct OutlineEntry {
     pub kind: SymbolKind,
     /// Name selection in the physical source's bytes.
     pub span: Span,
-    pub container: Option<Arc<str>>,
+    /// Enclosing declarations, outermost first, relative to the physical module.
+    pub container: Arc<[Arc<str>]>,
 }
 
 /// Candidate postings and declaration outlines over exact physical source revisions.
@@ -135,13 +136,11 @@ impl LexicalIndex {
             .flat_map(|entries| entries.iter())
     }
 
-    /// Enumerate case-sensitive prefix matches in name order. Pass an empty
-    /// prefix to enumerate the workspace outline.
-    pub fn prefixed<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a OutlineEntry> {
+    /// Group active declarations by spelling so fuzzy search scores each name once.
+    pub fn declarations(&self) -> impl Iterator<Item = (&str, &[OutlineEntry])> {
         self.outlines
-            .range(Arc::<str>::from(prefix)..)
-            .take_while(move |(name, _)| name.starts_with(prefix))
-            .flat_map(|(_, entries)| entries.iter())
+            .iter()
+            .map(|(name, entries)| (name.as_ref(), entries.as_slice()))
     }
 
     /// Includes matching declarations, written aliases and files with a glob
@@ -189,7 +188,7 @@ impl LexicalIndex {
     fn insert(
         &mut self,
         id: FileId,
-        file: FileSummary,
+        mut file: FileSummary,
         outline: Vec<OutlineEntry>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
@@ -205,6 +204,7 @@ impl LexicalIndex {
         }
         for entry in outline {
             cancel.check()?;
+            file.outline_names.insert(entry.name.clone());
             Arc::make_mut(self.outlines.entry(entry.name.clone()).or_default()).push(entry);
         }
         if file.has_glob {

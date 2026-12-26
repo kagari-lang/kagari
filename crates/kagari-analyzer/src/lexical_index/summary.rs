@@ -7,7 +7,7 @@ use crate::{
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_source::{identity::Revision, source::SourceFile};
 use kagari_syntax::{
-    parser::{ParseOptions, parse},
+    parser::{Parse, ParseOptions, parse},
     token::TokenKind,
 };
 use std::{collections::BTreeSet, sync::Arc};
@@ -91,17 +91,39 @@ impl FileSummary {
                 Ok(Arc::from(name))
             })
             .collect::<Result<_, Cancelled>>()?;
+        let outline = OutlineEntry::collect(&parsed, cancel)?;
+        Ok((summary, outline))
+    }
+}
+
+impl OutlineEntry {
+    /// Collect declarations without building editable-file identifier postings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Cancelled`] when interrupted.
+    pub fn for_document(
+        source: &SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Self>, Cancelled> {
+        Self::collect(&parse(source, ParseOptions::default(), cancel)?, cancel)
+    }
+
+    fn collect(parsed: &Parse, cancel: &CancellationToken) -> Result<Vec<Self>, Cancelled> {
+        let input = parsed.source();
         let mut outline = Vec::new();
-        let mut pending: Vec<_> = parsed_symbols(&parsed, cancel)?
+        let root: Arc<[Arc<str>]> = Arc::new([]);
+        let mut pending: Vec<_> = parsed_symbols(parsed, false, cancel)?
             .into_iter()
             .rev()
-            .map(|symbol| (symbol, None))
+            .map(|symbol| (symbol, root.clone()))
             .collect();
         while let Some((
             Symbol {
                 name,
                 kind,
                 selection_range,
+                receiver_path,
                 children,
                 ..
             },
@@ -110,14 +132,28 @@ impl FileSummary {
         {
             cancel.check()?;
             let name: Arc<str> = Arc::from(name);
-            summary.outline_names.insert(name.clone());
-            pending.extend(
-                children
-                    .into_iter()
-                    .rev()
-                    .map(|child| (child, Some(name.clone()))),
-            );
-            outline.push(OutlineEntry {
+            if !children.is_empty() {
+                // Share both path components and the sibling slice. A long
+                // module name must not be copied into every method and field.
+                let mut path = container.to_vec();
+                if receiver_path.is_empty() {
+                    path.push(name.clone());
+                } else {
+                    path.extend(
+                        receiver_path
+                            .iter()
+                            .map(|span| Arc::<str>::from(&input.text()[span.start..span.end])),
+                    );
+                }
+                let path: Arc<[_]> = path.into();
+                pending.extend(
+                    children
+                        .into_iter()
+                        .rev()
+                        .map(|child| (child, path.clone())),
+                );
+            }
+            outline.push(Self {
                 file: input.id(),
                 revision: input.revision(),
                 name,
@@ -126,7 +162,7 @@ impl FileSummary {
                 container,
             });
         }
-        Ok((summary, outline))
+        Ok(outline)
     }
 }
 

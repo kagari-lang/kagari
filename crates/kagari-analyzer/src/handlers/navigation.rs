@@ -8,7 +8,6 @@ use kagari_analyzer::{AnalyzerQueries, ide::highlight::OccurrenceKind};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::{analysis::error::AnalysisError, db::ProjectView, declarations::DeclarationId};
 use kagari_source::{identity::FileSpan, source::SourceFile};
-use kagari_types::ty::TyKind;
 use lsp_types::{DocumentHighlight, DocumentHighlightKind, Location, Position};
 use serde_json::{Value, to_value};
 use std::sync::Arc;
@@ -74,21 +73,11 @@ fn nominal_site(
     offset: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<FileSpan>, AnalysisError> {
-    let Some(ty) = view.queries().type_at(input.id(), offset, cancel)? else {
+    let Some(definition) = view.queries().nominal_type_at(input.id(), offset, cancel)? else {
         return Ok(None);
     };
-    let definition = match ty.kind() {
-        TyKind::Host(ty)
-        | TyKind::Struct(ty)
-        | TyKind::ValueStruct(ty)
-        | TyKind::Enum(ty)
-        | TyKind::Trait(ty)
-        | TyKind::NativeObject(ty) => &ty.declaration,
-        TyKind::SelfType(definition) => definition,
-        _ => return Ok(None),
-    };
     Ok(view
-        .declaration(&DeclarationId::Definition(definition.clone()))
+        .declaration(&DeclarationId::Definition(definition))
         .and_then(|declaration| declaration.source_location()))
 }
 

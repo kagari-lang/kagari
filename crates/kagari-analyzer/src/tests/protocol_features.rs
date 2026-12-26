@@ -20,7 +20,7 @@ use lsp_types::{
         RangeFormatting, ResolveCompletionItem, SelectionRangeRequest, SignatureHelpRequest,
     },
 };
-use serde_json::json;
+use serde_json::{from_value, json};
 use std::{
     fs,
     sync::{
@@ -206,7 +206,7 @@ fn syntax_and_formatting_use_the_overlay_while_definition_waits_for_discovery() 
     let document = TextDocumentIdentifier::new(file.clone());
     let query = Position::new(5, 6);
     let (discovery, hold_discovery) = Gate::new("save discovery of unformatted overlay");
-    let mut client = TestLspClient::start(
+    let mut client = TestLspClient::start_with_capabilities(
         &workspace.0,
         &[&root],
         Hooks {
@@ -217,6 +217,7 @@ fn syntax_and_formatting_use_the_overlay_while_definition_waits_for_discovery() 
             })),
             ..Hooks::default()
         },
+        from_value(json!({"textDocument": {"foldingRange": {"lineFoldingOnly": true}}})).unwrap(),
     );
     client.open(&file, 1, FORMATTED);
     assert_eq!(
@@ -256,9 +257,9 @@ fn syntax_and_formatting_use_the_overlay_while_definition_waits_for_discovery() 
         .expect("folds for function bodies");
     assert!(folds.contains(&FoldingRange {
         start_line: 4,
-        start_character: Some(20),
-        end_line: 6,
-        end_character: Some(0),
+        start_character: None,
+        end_line: 5,
+        end_character: None,
         kind: Some(FoldingRangeKind::Region),
         collapsed_text: None,
     }));

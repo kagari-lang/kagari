@@ -3,16 +3,21 @@
 
 use crate::protocol::source_uri;
 use blake3::Hasher;
-use kagari_core_source::packaged_modules;
+use kagari_analyzer::lexical_index::OutlineEntry;
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::PackageId,
+};
+use kagari_core_source::{LIBRARY as CORE, packaged_modules};
 use kagari_source::{identity::FileId, source::SourceFile, source_database::normalize_source_name};
-use kagari_std_source::profile::all_documents;
+use kagari_std_source::{LIBRARY as STD, profile::all_documents};
 use lsp_types::Uri;
 use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, Error, ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 use tempfile::NamedTempFile;
 
@@ -36,15 +41,20 @@ static ROOT: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     )
 });
 
+struct EmbeddedFile {
+    relative: PathBuf,
+    outline: OnceLock<Vec<OutlineEntry>>,
+}
+
 struct Catalog {
-    paths: BTreeMap<FileId, PathBuf>,
+    files: BTreeMap<FileId, EmbeddedFile>,
     sources: BTreeMap<PathBuf, Arc<SourceFile>>,
 }
 
 // Only trusted, compiled-in names can contribute path components. In particular,
 // a client opening a virtual URI cannot direct a write to an arbitrary path.
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    let mut paths = BTreeMap::new();
+    let mut files = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for file in packaged_modules().iter().cloned().chain(all_documents()) {
         let (_, relative) = file.name().split_once(":///").expect("library origin");
@@ -53,11 +63,49 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .update(&[0])
             .update(file.text().as_bytes());
         let path = PathBuf::from(hash.finalize().to_hex().as_str()).join(relative);
-        paths.insert(file.id(), path.clone());
+        files.insert(
+            file.id(),
+            EmbeddedFile {
+                relative: path.clone(),
+                outline: OnceLock::new(),
+            },
+        );
         sources.insert(path, file);
     }
-    Catalog { paths, sources }
+    Catalog { files, sources }
 });
+
+/// Only identities from the embedded catalog are library inputs. A source
+/// path, package spelling, or reserved URI alone cannot establish this.
+pub(crate) fn bundled(file: FileId) -> bool {
+    CATALOG.files.contains_key(&file)
+}
+
+/// Embedded text is immutable for the process lifetime. Only publish a
+/// complete outline, and leave filtered-out documents unparsed.
+pub(crate) fn outline(
+    id: FileId,
+    cancel: &CancellationToken,
+) -> Result<(&'static SourceFile, &'static [OutlineEntry]), Cancelled> {
+    let file = &CATALOG.files[&id];
+    let source = &CATALOG.sources[&file.relative];
+    if let Some(entries) = file.outline.get() {
+        return Ok((source, entries));
+    }
+    let entries = OutlineEntry::for_document(source, cancel)?;
+    Ok((source, file.outline.get_or_init(|| entries)))
+}
+
+pub(crate) fn package_alias(file: FileId, package: &PackageId) -> Option<&'static str> {
+    if !bundled(file) {
+        return None;
+    }
+    CORE.packages
+        .iter()
+        .chain(STD.packages)
+        .find(|source| source.id == package.as_str())
+        .and_then(|source| source.alias)
+}
 
 pub(crate) fn reserved(name: &str) -> bool {
     name.starts_with("kagari-core:")
@@ -86,11 +134,11 @@ pub(crate) fn source(name: &str) -> Option<Arc<SourceFile>> {
 
 pub(crate) fn document_uri(file: &SourceFile) -> Option<Uri> {
     if reserved(file.name())
-        && let Some(relative) = CATALOG.paths.get(&file.id())
+        && let Some(embedded) = CATALOG.files.get(&file.id())
         && let Some(root) = ROOT.as_ref()
     {
-        let target = root.join(relative);
-        match materialize(root, relative, file.text()) {
+        let target = root.join(&embedded.relative);
+        match materialize(root, &embedded.relative, file.text()) {
             Ok(()) => return source_uri(target.to_str()?),
             Err(error) => eprintln!("kagari-analyzer: cannot cache {}: {error}", file.name()),
         }

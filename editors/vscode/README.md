@@ -49,6 +49,36 @@ color theme. Selecting **Kagari** replaces the active file icon theme.
 Other themes can also display the source flame if they use VS Code's
 language icons. Installing the extension leaves the current theme selected.
 
+## Type annotations
+
+Use **Refactor...** on a `val` or `var` name to add or remove its type when
+inference is independent of that annotation. With editor inlay hints enabled,
+hover a type component for its navigation target. A hint may stay readable
+even when the analyzer cannot safely insert the type.
+
+## Quick fixes and navigation
+
+Open **Quick Fix** on an incomplete constructor or match to fill missing
+fields or add uncovered arms. The analyzer uses a matching local when
+possible. Actions marked **with TODOs** insert `__todo` where you need to
+supply a value. Replace each placeholder to finish the edit. Fixes for
+unused bindings preserve the initializer.
+
+Use **Go to Implementation** on a type or its alias for the written
+blocks and derive sites. **Show Type Hierarchy** follows a binding's
+inferred type. For workspace symbol search, try `Item::len` or a longer
+path such as `my_app::model::Item::len`. The qualifier follows declaration
+paths and written implementation receivers. A re-export can have a
+different path. Search for the last name alone if needed.
+
+## Semantic highlighting
+
+Themes can style `*.mutable:kagari` for names declared with `var`,
+`*.modification:kagari` for writes and `*.defaultLibrary:kagari` for
+bundled library symbols. Unused diagnostics mark just the name. Rendering
+depends on the theme and the editor's semantic highlighting and unused
+code settings.
+
 ## Language server settings
 
 | Setting | Behavior |
@@ -57,11 +87,21 @@ language icons. Installing the extension leaves the current theme selected.
 | `kagari.server.debugTcpAddress` | Attach to a running loopback analyzer, for example `127.0.0.1:9257`. |
 | `kagari.server.trace` | `off`, `stderr` in the **Kagari Language Server** output, or an absolute trace file path. |
 | `kagari.lint.enabled` | Toggle open-file lint diagnostics. |
-| `kagari.completion.callableSnippets` | `addParentheses` adds parentheses and argument tab stops in call positions. Use `none` to insert only the callable name. |
+| `kagari.completion.callableSnippets` | `addParentheses` adds parentheses and one tab stop for a nonempty argument list. `fillArguments` inserts a tab stop per argument, using declared names where available. `none` inserts the name alone. |
 | `kagari.format.maxWidth` | Override the formatter's target line width from 20 to 1000 columns. Reset the setting to use the project's width. |
-| `kagari.inlayHints.*` | Independently toggle local binding, closure parameter and chained expression type hints. |
+| `kagari.inlayHints.*` | Independently toggle call argument names and the types of local bindings, closure parameters and chained expressions. |
 | `kagari.codeLens.*` | Enable reference or implementation counts, each off by default. |
 | `kagari.checkOnSave.*` | Choose the in-process checker, a configured external command, or disabled checks. |
+
+After a failed launch, check **Kagari Language Server** in Output and
+correct `kagari.server.path`. The extension starts a fresh client on that
+change. The same window can stay open.
+
+Accepting a call with argument placeholders opens parameter hints when
+`editor.parameterHints.enabled` is on. Existing calls, imports and known
+function-value positions keep the bare name. This includes a callback in
+a typed tuple, array or closure result. If the destination is unknown, the
+server can still offer a call.
 
 For TCP debugging, start the analyzer with
 `kagari-analyzer --listen 127.0.0.1:9257` and set `kagari.server.debugTcpAddress`
@@ -76,8 +116,14 @@ the editor's location peek view.
 **Format Document** and **Format Selection** use the analyzer. The project
 `[format]` section in `Kagari.tools.toml` supplies formatting defaults. VS Code
 passes the active editor's indentation style and tab size with each request.
-Enter between braces splits them onto separate lines and places the cursor on
-the indented line. Enter also continues `///` and `//!` doc comments.
+A selection inside a complete top-level item before a broken sibling
+can format the whole item. A selection spanning the damage gets no edit.
+
+Enter inside empty `()`, `[]` or `{}` leaves an indented line between
+the delimiters. At the end of a simple call or array, Enter after a
+trailing comma can also move the closer to its own line. Enter continues
+`///` and `//!` documentation comments. This last rule is line-based and
+can also insert a prefix on a matching line inside a multiline string.
 
 ## Scope and maintenance
 

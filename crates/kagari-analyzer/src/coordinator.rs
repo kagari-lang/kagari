@@ -307,6 +307,7 @@ impl ContextCache {
                 revision: job.source.revision(),
                 elapsed,
                 cache: TraceSourceCache {
+                    projected_documents: job.source.files().len(),
                     hits: after.hits - before.hits,
                     misses: after.misses - before.misses,
                     evictions: after.evictions - before.evictions,

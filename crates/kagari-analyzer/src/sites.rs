@@ -1,19 +1,26 @@
 //! Query-local reference sites projected from the exact retained syntax and HIR origins.
 
+pub(crate) mod generics;
+
+use self::generics::GenericScopes;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };
 use kagari_hir::{
-    hir::ids::{ExprId, PatternId, PlaceId, TypeRefId},
+    hir::{
+        ids::{ExprId, GenericParamId, PatternId, PlaceId, TypeRefId},
+        pattern::PatternKind,
+    },
     lower::LoweredModule,
 };
 use kagari_syntax::ast::{
     borrow::Ast,
+    expr::PathExpr,
     item::UseTree,
     misc::{Name, Path},
     module::ModuleSyntax,
-    views::TypeView,
+    views::{PatternBoundView, TypeView},
     visit::NodeRef,
 };
 use std::collections::HashMap;
@@ -38,8 +45,10 @@ struct TypeSite {
 pub(crate) struct SourceSites<'a> {
     lowered: &'a LoweredModule,
     expressions: HashMap<(usize, usize), ExpressionSite>,
+    generic_receivers: HashMap<usize, GenericParamId>,
     types: HashMap<(usize, usize), TypeSite>,
-    patterns: HashMap<(usize, usize), Span>,
+    patterns: HashMap<(usize, usize), Vec<Span>>,
+    range_bounds: HashMap<(usize, usize), [Option<Span>; 2]>,
     pub(crate) imports: Vec<Vec<(usize, Span)>>,
 }
 
@@ -47,10 +56,19 @@ fn key(span: Span) -> (usize, usize) {
     (span.start, span.end)
 }
 
+fn path_spans(path: Ast<'_, PathExpr>) -> Vec<Span> {
+    path.path()
+        .into_iter()
+        .flat_map(|path| path.segments())
+        .chain(path.name())
+        .map(|name| name.body_span())
+        .collect()
+}
+
 fn type_site(path: Option<Ast<'_, Path>>, terminal: Option<Ast<'_, Name>>) -> TypeSite {
     TypeSite {
         name: path
-            .and_then(|path| path.segments().last())
+            .and_then(|path| path.terminal())
             .or(terminal)
             .map(|name| name.body_span()),
         path: path
@@ -88,10 +106,18 @@ impl<'a> SourceSites<'a> {
         let mut sites = Self {
             lowered,
             expressions: HashMap::new(),
+            generic_receivers: HashMap::new(),
             types: HashMap::new(),
             patterns: HashMap::new(),
+            range_bounds: HashMap::new(),
             imports: Vec::new(),
         };
+        let mut receivers = lowered
+            .module
+            .headers
+            .generic_parameter_ids()
+            .next()
+            .map(|_| GenericScopes::default());
         syntax.visit_owned(&mut |node| {
             if cancel.check().is_err() {
                 return false;
@@ -108,6 +134,11 @@ impl<'a> SourceSites<'a> {
                     return false;
                 }
             }
+            if let Some(receivers) = &mut receivers
+                && receivers.visit(node, &mut sites, cancel).is_err()
+            {
+                return false;
+            }
             match node {
                 NodeRef::FieldExpr(field) => {
                     sites.expressions.insert(
@@ -119,32 +150,17 @@ impl<'a> SourceSites<'a> {
                     );
                 }
                 NodeRef::PathExpr(path) => {
-                    let path_segments = path
-                        .path()
-                        .map(|path| path.segments().collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    let owner = path_segments
-                        .get(
-                            path_segments
-                                .len()
-                                .saturating_sub(if path.name().is_some() { 1 } else { 2 }),
-                        )
-                        .filter(|_| path.name().is_some() || path_segments.len() >= 2)
-                        .map(|name| name.body_span());
+                    let spans = path_spans(path);
+                    // For `m::E::` every authored name is a qualifier. Navigation
+                    // resolves those prefixes, including any import aliases.
+                    let reference = path.terminal().map(|name| name.body_span());
+                    let owner = reference.and_then(|_| spans.iter().rev().nth(1).copied());
                     sites.expressions.insert(
                         key(path.body_span()),
                         ExpressionSite {
-                            reference: path
-                                .name()
-                                .or_else(|| path.path()?.segments().last())
-                                .or_else(|| path.qualified_type()?.member())
-                                .map(|name| name.body_span()),
+                            reference,
                             owner,
-                            path: path_segments
-                                .into_iter()
-                                .chain(path.name())
-                                .map(|name| name.body_span())
-                                .collect(),
+                            path: spans,
                             ..Default::default()
                         },
                     );
@@ -172,10 +188,9 @@ impl<'a> SourceSites<'a> {
                         ExpressionSite {
                             reference: expr
                                 .path()
-                                .and_then(|path| {
-                                    path.name().or_else(|| path.path()?.segments().last())
-                                })
+                                .and_then(|path| path.terminal())
                                 .map(|name| name.body_span()),
+                            path: expr.path().map(path_spans).unwrap_or_default(),
                             fields: expr
                                 .field_list()
                                 .fields()
@@ -194,14 +209,14 @@ impl<'a> SourceSites<'a> {
                             TypeSite {
                                 name: expr
                                     .path()
-                                    .and_then(|path| path.path()?.segments().last())
+                                    .and_then(|path| path.path()?.terminal())
                                     .map(|name| name.body_span()),
                                 ..Default::default()
                             },
                         );
                     }
                 }
-                NodeRef::FieldInit(field) if field.value().is_none() => {
+                NodeRef::FieldInit(field) if field.is_shorthand() => {
                     if let Some(name) = field.name() {
                         sites.expressions.insert(
                             key(name.body_span()),
@@ -213,13 +228,19 @@ impl<'a> SourceSites<'a> {
                     }
                 }
                 NodeRef::Pattern(pattern) => {
-                    if let Some(name) = pattern
-                        .path()
-                        .and_then(|path| path.name().or_else(|| path.path()?.segments().last()))
-                    {
+                    if let Some(path) = pattern.path() {
                         sites
                             .patterns
-                            .insert(key(pattern.body_span()), name.body_span());
+                            .insert(key(pattern.body_span()), path_spans(path));
+                    } else if let Some(bounds) = pattern.range_bounds() {
+                        // Keep left and right in place even for `0..=MAX` or a missing end.
+                        let spans = bounds.map(|bound| match bound {
+                            Some(PatternBoundView::Path(path)) => Some(path.body_span()),
+                            _ => None,
+                        });
+                        if spans.iter().any(Option::is_some) {
+                            sites.range_bounds.insert(key(pattern.body_span()), spans);
+                        }
                     }
                 }
                 NodeRef::Type(ty) => {
@@ -239,13 +260,7 @@ impl<'a> SourceSites<'a> {
                 NodeRef::TraitRef(reference) => {
                     sites.types.insert(
                         key(reference.body_span()),
-                        TypeSite {
-                            name: reference
-                                .path()
-                                .and_then(|path| path.segments().last())
-                                .map(|name| name.body_span()),
-                            ..Default::default()
-                        },
+                        type_site(reference.path(), None),
                     );
                 }
                 _ => {}
@@ -316,10 +331,36 @@ impl<'a> SourceSites<'a> {
             .reference
     }
 
+    pub(crate) fn place_path_spans(&self, id: PlaceId) -> &[Span] {
+        self.expressions
+            .get(&key(self.lowered.module.place_span(id)))
+            .map_or(&[], |site| &site.path)
+    }
+
     pub(crate) fn pattern_reference_span(&self, id: PatternId) -> Option<Span> {
+        let nodes = &self.lowered.module.nodes;
+        match nodes.pattern(id).kind {
+            // Includes shorthand fields, which have no nested pattern syntax.
+            PatternKind::Name { local } => Some(nodes.local_span(local)),
+            PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => self
+                .pattern_path_spans(id)
+                .get(path.qualifier().len())
+                .copied(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pattern_path_spans(&self, id: PatternId) -> &[Span] {
         self.patterns
             .get(&key(self.lowered.module.pattern_span(id)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn range_bound_spans(&self, id: PatternId) -> [Option<Span>; 2] {
+        self.range_bounds
+            .get(&key(self.lowered.module.pattern_span(id)))
             .copied()
+            .unwrap_or_default()
     }
 
     pub(crate) fn type_name_span(&self, id: TypeRefId) -> Option<Span> {

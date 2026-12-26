@@ -46,7 +46,8 @@ class Client:
         self.progress = collections.defaultdict(list)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
-        self.trace_reader = self.trace_path.open(encoding="utf-8")
+        self.trace_reader = self.trace_path.open("rb")
+        self.trace_tail = b""
         self.trace = []
 
     def read(self):
@@ -125,10 +126,13 @@ class Client:
         received, result = self.response(request)
         return received - sent, result
 
-    def wait_diagnostics(self, uri, version, accept):
+    def wait_publication(self, uri, version, accept=None):
         key = uri, version
         while True:
-            for arrived, diagnostics in self.diagnostics.pop(key, ()):
+            publications = self.diagnostics.pop(key, ())
+            if publications and accept is None:
+                return publications[-1]
+            for arrived, diagnostics in publications:
                 if accept(diagnostics):
                     return arrived, diagnostics
             self.receive()
@@ -143,7 +147,10 @@ class Client:
             self.receive()
 
     def read_trace(self):
-        self.trace.extend(json.loads(line) for line in self.trace_reader.readlines())
+        # A trace read can race an append, particularly while waiting for clean diagnostics.
+        lines = (self.trace_tail + self.trace_reader.read()).split(b"\n")
+        self.trace_tail = lines.pop()
+        self.trace.extend(map(json.loads, lines))
         return len(self.trace)
 
     def finish(self):

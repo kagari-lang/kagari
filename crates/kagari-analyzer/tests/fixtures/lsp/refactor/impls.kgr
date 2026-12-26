@@ -1,0 +1,47 @@
+pub mod api {
+    #[derive(Debug)]
+    pub enum State<T> {
+        On(T),
+        Off,
+    }
+
+    impl<T> State<T> {
+        pub fn first(self) -> bool {
+            true
+        }
+
+        pub fn second(self) -> bool {
+            false
+        }
+    }
+
+    pub type Flag = State<bool>;
+}
+
+use crate::api::Flag as Light;
+
+type Id<T> = T;
+
+type Switch = Id<Light>;
+
+impl Light {}
+
+impl api::State<i32> {
+    const LEVEL: i32 = 7;
+}
+
+trait Named {}
+
+impl Named for Light {}
+
+trait Blanket {}
+
+impl<T> Blanket for T {}
+
+struct State {}
+
+impl State {}
+
+fn read(value: Light) -> bool {
+    value.first()
+}

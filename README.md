@@ -100,6 +100,14 @@ Explore more in the [runnable examples](examples/README.md), the
 
 Build the CLI with `cargo build --release -p kagari-cli --bin kg`. It includes
 Cranelift JIT by default. Add `--no-default-features` for a VM-only binary.
+Workspace release builds use Fat LTO for cross-crate optimization. Expect
+longer links. Set `CARGO_PROFILE_RELEASE_LTO=false` for a build with Cargo's
+default local LTO policy.
+
+With `kg` on your PATH, run `kg new hello`, then `cd hello` and `kg run`.
+Use `kg new game-rules --lib` for a library or [`kg init`](docs/spec/toolchain-tools.md#creating-a-package)
+to add a manifest to an existing directory. Both commands join the nearest
+Kagari workspace by default. Use `--standalone` for an independent package.
 
 ```sh
 # Check, format, and lint source files

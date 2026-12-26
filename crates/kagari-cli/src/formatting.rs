@@ -1,18 +1,32 @@
 //! Formatter command IO; layout remains in the pure formatter crate.
 
 pub(crate) mod project;
-mod writeback;
 
-use crate::{CliError, args::FormatArgs, report::Report};
+use crate::{
+    CliError,
+    args::FormatArgs,
+    progress::{Operation, Request},
+    report::Report,
+    writeback::CapturedFile,
+};
 use kagari_format::{FormatError, Options, format};
 use kagari_source::source::SourceFile;
 use std::{
     io::{self, Error, Read, Write},
     path::Path,
 };
-use writeback::CapturedFile;
+
+fn format_request(args: &FormatArgs) -> Request {
+    let action = if args.check {
+        Operation::CheckFormat
+    } else {
+        Operation::Format
+    };
+    Request::new(action, args.status.output())
+}
 
 pub(crate) fn run(path: &Path, args: &FormatArgs) -> Result<(), CliError> {
+    let request = format_request(args);
     let mut report = Report::new("fmt");
     if let Err(error) = run_into(path, args, &mut report) {
         report.summary.incomplete += 1;
@@ -22,7 +36,7 @@ pub(crate) fn run(path: &Path, args: &FormatArgs) -> Result<(), CliError> {
             error.to_string(),
         );
     }
-    report.finish(Default::default())
+    report.complete(&request)
 }
 
 fn run_into(path: &Path, args: &FormatArgs, report: &mut Report) -> io::Result<()> {
@@ -72,7 +86,7 @@ fn format_captured(
                     report.operational(
                         source.name(),
                         "KG_FORMAT_DIFFERENCE",
-                        "source requires formatting",
+                        "source requires formatting. Run `kg fmt` without --check to apply changes",
                     );
                     return Ok(());
                 }

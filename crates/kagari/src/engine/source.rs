@@ -113,6 +113,18 @@ impl CheckedModule {
         &self.program
     }
 
+    /// Require a runnable script entry, preserving the source selection error.
+    pub fn require_entry(&self) -> CompileResult<()> {
+        self.program
+            .exports()
+            .require_entry()
+            .map(|_| ())
+            .map_err(|error| EmbeddingError::InvalidEntry {
+                name: self.source_name.clone(),
+                error,
+            })
+    }
+
     /// Admit the complete checked closure for one compilation or source inspection.
     pub(crate) fn compilation_input(
         &self,

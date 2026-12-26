@@ -516,12 +516,13 @@ impl Coverage<'_, '_> {
                 self.positional_row(id, fields.elements.iter(), arity)
             }
             (Constructor::Product, PatternKind::Struct { fields, .. }) => {
+                let resolved = self.checker.type_table.pattern_fields(id)?;
+                if resolved.len() != fields.len() {
+                    return None;
+                }
                 let mut row = vec![None; arity];
-                for (field, id) in fields
-                    .iter()
-                    .zip(self.checker.type_table.pattern_fields(id)?)
-                {
-                    row[self.checker.queries().field(id)?.slot] = Some(field.pattern);
+                for (field, id) in fields.iter().zip(resolved) {
+                    *row.get_mut(self.checker.queries().field(id)?.slot)? = Some(field.pattern);
                 }
                 Some(row)
             }

@@ -20,10 +20,15 @@ use crate::{
 };
 
 pub(super) fn lower_path(path: Option<Ast<'_, AstPath>>) -> Path<'_> {
-    path.into_iter()
-        .flat_map(|path| path.segments())
+    path.into_iter().flat_map(path_names).collect()
+}
+
+/// A recovered `E::` still has a qualifier. The empty terminal cannot
+/// name a declaration, and keeps the path from becoming a local binding.
+pub(super) fn path_names(path: Ast<'_, AstPath>) -> impl Iterator<Item = &str> {
+    path.segments()
         .map(|name| name.source_text())
-        .collect()
+        .chain(path.terminal().is_none().then_some(""))
 }
 
 impl Lowerer {

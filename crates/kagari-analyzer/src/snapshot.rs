@@ -58,18 +58,14 @@ impl<'a> SnapshotQueries<'a> {
     pub fn analysis_at(&self, file: FileId, offset: usize) -> Option<ModuleView<'a>> {
         let physical = self.analysis.module(file)?;
         self.analysis
-            .modules()
-            .filter(|candidate| {
-                let source = candidate.source();
-                source.origin_id() == file
-                    && source
-                        .inline_range()
-                        .is_some_and(|range| range.start <= offset && offset < range.end)
+            .inline_modules(file)
+            .filter_map(|module| {
+                let range = module.source().inline_range()?;
+                (range.start <= offset && offset < range.end)
+                    .then_some((range.end - range.start, module))
             })
-            .min_by_key(|candidate| {
-                let range = candidate.source().inline_range().expect("inline candidate");
-                range.end - range.start
-            })
+            .min_by_key(|(width, _)| *width)
+            .map(|(_, module)| module)
             .or(Some(physical))
     }
 
@@ -106,7 +102,7 @@ impl<'a> SnapshotQueries<'a> {
                     return Ok(None);
                 };
                 let body =
-                    SelectedBody::for_owner(module, ResolvedName::Function(owner), offset, cancel)?;
+                    SelectedBody::for_owner(module, BodyOwner::Function(owner), offset, cancel)?;
                 let declaration = body
                     .as_ref()
                     .and_then(|body| body.queries(cancel).definition_at(offset).cloned());
@@ -319,9 +315,13 @@ impl<'a> SnapshotQueries<'a> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
-        if let Some(Some(ResolvedTypeTarget::AssociatedType(member))) =
-            type_reference_target_at(module.lowered(), sites, table, offset)
-        {
+        if let Some(Some(ResolvedTypeTarget::AssociatedType(member))) = type_reference_target_at(
+            module.lowered(),
+            sites,
+            table,
+            module.declarations(),
+            offset,
+        ) {
             let Some(node) = self.analysis.module_graph().node(member.module()) else {
                 return Ok(None);
             };

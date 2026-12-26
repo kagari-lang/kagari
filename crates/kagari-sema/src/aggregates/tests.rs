@@ -130,6 +130,18 @@ fn shared_indexes_keep_owner_member_and_impl_queries_reachable() {
         assert!(isolated.field(&field.id).is_none());
     }
     assert_eq!(importing.variant(&variant.id), Some(variant));
+    assert_eq!(
+        importing
+            .associated_value_name_in_use(&variant.id, &variant.name, &cancel)
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        isolated
+            .associated_value_name_in_use(&variant.id, &variant.name, &cancel)
+            .unwrap(),
+        None
+    );
     assert_eq!(importing.trait_method(&method.id), Some(method));
     assert_eq!(importing.language_enum(&option), Some(&option));
     assert_eq!(

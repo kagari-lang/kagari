@@ -1,7 +1,7 @@
 //! Struct update typing and the checked constructor/base handoff.
 use crate::tests::analyze_with_standard;
 use crate::typeck::table::CallTarget;
-use kagari_hir::hir::expr::ExprKind;
+use kagari_hir::hir::{expr::ExprKind, ids::HirOwner};
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 
 const FACTORIES: &str =
@@ -227,10 +227,9 @@ fn struct_update_completion_uses_only_normally_produced_operands() {
 
 #[test]
 fn struct_update_missing_base_preserves_the_written_marker_and_other_errors() {
-    let source = SourceFile::new(
-        "missing-update.kgr",
-        "struct Item { val value: i32 } fn main() { Item { value: false, .. }; Missing { value: unknown, ..absent }; }",
-    );
+    const TEXT: &str =
+        include_str!("../../../../tests/fixtures/analysis/struct_update/missing-values.kgr");
+    let source = SourceFile::new("missing-update.kgr", TEXT);
     let analysis = analyze_with_standard(&source).unwrap();
     let facts = analysis.facts();
     let base = facts
@@ -245,11 +244,33 @@ fn struct_update_missing_base_preserves_the_written_marker_and_other_errors() {
             _ => None,
         })
         .expect("written update without its operand");
-    assert!(matches!(
-        facts.lowered.module.expr(base).kind,
-        ExprKind::Missing
-    ));
-    for name in ["unknown", "absent"] {
+    let HirOwner::Body(owner) = base.owner() else {
+        panic!("expected an update in a function body");
+    };
+    let body = facts.typed.body(owner).unwrap();
+    let close = TEXT.find("};").unwrap();
+    let comma = TEXT.find(", ..unknown_base").unwrap();
+    let checker = body
+        .diagnostics()
+        .iter()
+        .filter(|error| error.kind == DiagnosticKind::ExpectedExpression)
+        .map(|error| {
+            let span = error.project(&facts.lowered.module, owner).span.unwrap();
+            (span.start, span.end)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(checker, [(close, close), (comma, comma)]);
+    let gaps = analysis
+        .diagnostics()
+        .iter()
+        .filter(|error| error.kind == DiagnosticKind::ExpectedExpression)
+        .map(|error| {
+            let span = error.span.unwrap();
+            (span.start, span.end)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(gaps, [(close, close + 1), (comma, comma + 1)]);
+    for name in ["unknown_base", "unknown", "absent"] {
         assert!(
             analysis.diagnostics().iter().any(|diagnostic| matches!(
                 &diagnostic.kind, DiagnosticKind::UnknownName { name: actual } if actual == name

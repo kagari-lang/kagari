@@ -1,5 +1,9 @@
 //! The CLI owns request state. Source drivers see only a single unit's observer.
-use crate::{CliError, args::OutputOptions, report::terminal::shell::TerminalShell};
+use crate::{
+    CliError,
+    args::{OutputOptions, ScriptBuild},
+    report::terminal::shell::TerminalShell,
+};
 use kagari::engine::source::{
     driver::Driver,
     observer::{CompileObserver, CompileStage},
@@ -8,6 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use std::{
     io,
     sync::{Mutex, PoisonError},
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,27 +44,76 @@ trait BuildObserver: Sync {
     fn observe(&self, event: Event<'_>);
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Operation {
+    Diagnostics,
+    Build(ScriptBuild),
+    Compile(ScriptBuild),
+    Check,
+    Lint,
+    Format,
+    CheckFormat,
+}
+
+impl Operation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Diagnostics => "",
+            Self::Build(_) => "Building",
+            Self::Compile(_) => "Compiling",
+            Self::Check => "Checking",
+            Self::Lint => "Linting",
+            Self::Format => "Formatting",
+            Self::CheckFormat => "Checking format",
+        }
+    }
+}
+
 pub(crate) struct Request {
     pub options: OutputOptions,
     pub shell: TerminalShell,
     pub cancel: CancellationToken,
-    operation: &'static str,
+    operation: Operation,
+    started: Instant,
     display: Mutex<Display>,
 }
 
 impl Request {
-    pub fn new(operation: &'static str, options: OutputOptions) -> Self {
+    pub fn new(operation: Operation, options: OutputOptions) -> Self {
         let request = Self {
             options,
             shell: TerminalShell::new(options),
             cancel: CancellationToken::default(),
             operation,
+            started: Instant::now(),
             display: Mutex::default(),
         };
-        if !operation.is_empty() {
+        if !matches!(operation, Operation::Diagnostics) {
             request.notify(Event::Started);
         }
         request
+    }
+
+    pub fn completed(&self, count: usize) -> io::Result<()> {
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let (verb, unit) = match self.operation {
+            Operation::Diagnostics => return Ok(()),
+            Operation::Build(script) | Operation::Compile(script) => {
+                return self.shell.action(
+                    "Finished",
+                    format_args!("{} profile in {elapsed:.2}s", script.profile_name()),
+                );
+            }
+            Operation::Format => ("Formatted", "file"),
+            Operation::CheckFormat => ("Checked", "file"),
+            Operation::Lint => ("Linted", "target"),
+            Operation::Check => ("Checked", "target"),
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        self.shell.action(
+            verb,
+            format_args!("{count} {unit}{plural} in {elapsed:.2}s"),
+        )
     }
 
     fn notify(&self, event: Event<'_>) {
@@ -174,7 +228,7 @@ impl BuildObserver for Request {
         if display.error.is_some() {
             return;
         }
-        if let Some(status) = display.update(self.operation, event)
+        if let Some(status) = display.update(self.operation.label(), event)
             && let Err(error) = self.shell.status(&status)
         {
             drop(display);

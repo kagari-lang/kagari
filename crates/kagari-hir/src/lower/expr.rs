@@ -10,12 +10,11 @@ use crate::{
         },
         ids::ExprId,
         path::Path,
-        pattern::LoweredPattern,
         ty::LoweredType,
     },
     lower::{
-        context::{Lowerer, lower_binary_op, syntax_span, token_span},
-        ty::lower_path,
+        context::{Lowerer, lower_binary_op, missing_span, syntax_span, token_span},
+        ty::{lower_path, path_names},
     },
 };
 use kagari_syntax::ast::{
@@ -40,6 +39,17 @@ pub(super) fn lower_plain_path(path: Ast<'_, PathExpr>) -> Option<Path<'_>> {
     Some(lower_path(path.path()))
 }
 
+/// An explicit separator after the arguments reserves a member position,
+/// including when the name is still missing.
+fn applied_member(path: Ast<'_, PathExpr>) -> Option<&str> {
+    match path.data() {
+        PathExpr::Applied(applied) if applied.member.is_some() => {
+            Some(path.name().map_or("", |name| name.source_text()))
+        }
+        _ => None,
+    }
+}
+
 /// Names retained by constructor pattern lookup.
 pub(super) fn lower_written_path(path: Ast<'_, PathExpr>) -> Path<'_> {
     if let Some(qualified) = path.qualified_type() {
@@ -51,9 +61,8 @@ pub(super) fn lower_written_path(path: Ast<'_, PathExpr>) -> Path<'_> {
     }
     path.path()
         .into_iter()
-        .flat_map(|base| base.segments())
-        .chain(path.name())
-        .map(|name| name.source_text())
+        .flat_map(path_names)
+        .chain(applied_member(path))
         .collect()
 }
 
@@ -87,9 +96,7 @@ impl Lowerer {
         let kind = self.applied_type_kind(base, arguments);
         LoweredExprPath::Applied {
             application: self.alloc_type(span, kind),
-            member: path
-                .and_then(|path| path.name())
-                .and_then(|name| name.text()),
+            member: path.and_then(applied_member).map(str::to_owned),
         }
     }
 
@@ -99,7 +106,7 @@ impl Lowerer {
                 pattern: binding
                     .pattern()
                     .map(|pattern| self.lower_pattern(&pattern))
-                    .unwrap_or_else(|| self.synthetic_name_pattern("<missing>")),
+                    .unwrap_or_else(|| self.missing_pattern(&binding.data().pattern)),
                 initializer: binding
                     .initializer()
                     .map(|expr| self.lower_expr(&expr))
@@ -269,6 +276,12 @@ impl Lowerer {
                             .value()
                             .map(|expr| self.lower_expr(&expr))
                             .unwrap_or_else(|| {
+                                if let Some(value) = &field.data().value {
+                                    return self.alloc_expr(
+                                        missing_span(&value.expression),
+                                        LoweredExpr::Missing,
+                                    );
+                                }
                                 let Some(name) = field.name() else {
                                     return self.missing_expr();
                                 };
@@ -287,7 +300,9 @@ impl Lowerer {
                 base: struct_expr.field_list().update_base().map(|base| {
                     base.value()
                         .map(|expr| self.lower_expr(&expr))
-                        .unwrap_or_else(|| self.missing_expr())
+                        .unwrap_or_else(|| {
+                            self.alloc_expr(missing_span(&base.data().value), LoweredExpr::Missing)
+                        })
                 }),
             },
             ExprView::MatchExpr(match_expr) => LoweredExpr::Match {
@@ -302,7 +317,7 @@ impl Lowerer {
                         pattern: arm
                             .pattern()
                             .map(|pattern| self.lower_pattern(&pattern))
-                            .unwrap_or_else(|| self.synthetic_name_pattern("<missing>")),
+                            .unwrap_or_else(|| self.missing_pattern(&arm.data().pattern)),
                         guard: arm.guard().map(|expr| self.lower_expr(&expr)),
                         expr: arm
                             .expr()
@@ -325,9 +340,7 @@ impl Lowerer {
                 pattern: node
                     .pattern()
                     .map(|pattern| self.lower_pattern(&pattern))
-                    .unwrap_or_else(|| {
-                        self.alloc_pattern(syntax_span(node), LoweredPattern::Wildcard)
-                    }),
+                    .unwrap_or_else(|| self.missing_pattern(&node.data().pattern)),
                 iterable: node
                     .iterable()
                     .map(|expr| self.lower_expr(&expr))
@@ -357,15 +370,19 @@ impl Lowerer {
                 is_async: closure.is_async(),
                 params: closure
                     .params()
-                    .map(|param| ClosureParam {
-                        local: self.alloc_local(
-                            syntax_span(&param),
-                            param
-                                .name()
-                                .and_then(|name| name.text())
-                                .unwrap_or_default(),
-                        ),
-                        ty: param.ty().map(|ty| self.lower_type(&ty)),
+                    .map(|param| {
+                        let name = param.name();
+                        let span = name
+                            .as_ref()
+                            .map(token_span)
+                            .unwrap_or_else(|| syntax_span(&param));
+                        ClosureParam {
+                            local: self.alloc_local(
+                                span,
+                                name.and_then(|name| name.text()).unwrap_or_default(),
+                            ),
+                            ty: param.ty().map(|ty| self.lower_type(&ty)),
+                        }
                     })
                     .collect(),
                 body: closure

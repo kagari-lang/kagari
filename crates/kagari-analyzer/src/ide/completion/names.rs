@@ -2,14 +2,17 @@
 
 use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, candidate,
-    context::{CompletionSite, NameRole, PathOwner, SiteKind},
+    context::{CompletionSite, NameRole, PathOwner, SiteKind, enclosing_loop, in_constant},
+    variant_of,
 };
 use crate::{
-    file::{FileQueries, SelectedBody, VisibleBinding},
+    file::{BindingScope, FileQueries, SelectedBody},
     methods::method_detail,
+    sites::generics::{starts_generic_scope, type_parameters},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
+    identifier::is_identifier,
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
@@ -35,7 +38,7 @@ use kagari_sema::{
     },
     types::TypeSubstitution,
 };
-use kagari_syntax::ast::{borrow::Ast, misc::GenericParamList, ty::QualifiedType, visit::NodeRef};
+use kagari_syntax::ast::{borrow::Ast, ty::QualifiedType, visit::NodeRef};
 use kagari_types::{
     names::NameNamespace,
     scalar::BuiltinType,
@@ -44,23 +47,47 @@ use kagari_types::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+impl NameRole {
+    /// Qualified leaves obey the same grammar as unqualified names.
+    pub(super) fn accepts(self, kind: CompletionKind) -> bool {
+        match self {
+            Self::Bound => matches!(kind, CompletionKind::Trait | CompletionKind::Module),
+            Self::Pattern => matches!(
+                kind,
+                CompletionKind::Module
+                    | CompletionKind::Variant
+                    | CompletionKind::Const
+                    | CompletionKind::Struct
+                    | CompletionKind::Enum
+                    | CompletionKind::TypeAlias
+            ),
+            _ => true,
+        }
+    }
+}
+
 pub(super) fn in_scope(
     view: &ProjectView,
     module: ModuleView<'_>,
     role: NameRole,
     enclosing: &[NodeRef<'_>],
-    locals: &[VisibleBinding],
+    locals: &BindingScope<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    if let NameRole::Keywords(words) = role {
+        return Ok(words.iter().copied().map(keyword).collect());
+    }
     let mut result = Vec::new();
     let mut shadowed = BTreeSet::new();
-    if matches!(role, NameRole::Type | NameRole::Bound) {
+    if role == NameRole::Type {
         generic_parameters(module, enclosing, &mut result, &mut shadowed, cancel)?;
-    } else {
-        for binding in locals {
+    } else if role.is_value() {
+        for binding in &locals.visible {
             cancel.check()?;
             let declaration = &binding.declaration;
-            shadowed.insert(declaration.name.clone());
+            if role == NameRole::Interpolation && declaration.name == "self" {
+                continue;
+            }
             let kind = match &declaration.id {
                 DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Function) => {
                     CompletionKind::Function
@@ -76,14 +103,18 @@ pub(super) fn in_scope(
             result.push(item);
         }
     }
-    let namespace = matches!(role, NameRole::Type | NameRole::Bound).then_some(NameNamespace::Type);
+    let namespace = match role {
+        NameRole::Type | NameRole::Bound => Some(NameNamespace::Type),
+        NameRole::Interpolation => Some(NameNamespace::Value),
+        _ => None,
+    };
     let names = module.names();
     for spelling in names.catalog.scope_spellings(&names.items) {
         cancel.check()?;
         for category in NameNamespace::ALL {
             if namespace.is_some_and(|required| category != required)
-                || (shadowed.contains(spelling)
-                    && (namespace.is_some() || category == NameNamespace::Value))
+                || shadowed.contains(spelling)
+                || (category == NameNamespace::Value && locals.occupied.contains(spelling))
                 || (matches!(role, NameRole::Type)
                     && builtin_type(spelling).is_some_and(|ty| ty != BuiltinType::String))
             {
@@ -95,7 +126,7 @@ pub(super) fn in_scope(
             if let Some(item) = outcome
                 .hit()
                 .and_then(|hit| target(view, module, spelling, hit))
-                && (!matches!(role, NameRole::Bound) || item.kind == CompletionKind::Trait)
+                && role.accepts(item.kind)
             {
                 result.push(item);
             }
@@ -111,37 +142,13 @@ pub(super) fn in_scope(
             }
         }
     }
-    let keywords: &[&str] = match role {
-        NameRole::Module => &[
-            "async", "const", "enum", "fn", "impl", "mod", "native", "pub", "static", "struct",
-            "trait", "type", "use", "value",
-        ],
-        NameRole::Statement => &[
-            "async", "await", "const", "false", "fn", "for", "if", "loop", "match", "return",
-            "static", "true", "val", "var", "while",
-        ],
-        NameRole::Expression => &[
-            "async", "await", "false", "for", "if", "loop", "match", "return", "true", "while",
-        ],
-        NameRole::Type | NameRole::Bound => &[],
-    };
-    for &keyword in keywords {
-        if !shadowed.contains(keyword) {
-            result.push(CompletionCandidate::plain(keyword, CompletionKind::Keyword));
-        }
+    if role == NameRole::Interpolation {
+        return Ok(result);
     }
-    if matches!(role, NameRole::Statement | NameRole::Expression)
-        && enclosing.iter().any(|node| {
-            matches!(
-                node,
-                NodeRef::LoopExpr(_) | NodeRef::WhileExpr(_) | NodeRef::ForExpr(_)
-            )
-        })
-    {
-        result.extend(
-            ["break", "continue"]
-                .map(|text| CompletionCandidate::plain(text, CompletionKind::Keyword)),
-        );
+    if role == NameRole::Pattern {
+        result.extend(["true", "false"].map(keyword));
+    } else if role.is_value() {
+        value_keywords(role, enclosing, &mut result);
     }
     for spelling in ["crate", "super", "self"] {
         if let Some(item) = names
@@ -157,6 +164,59 @@ pub(super) fn in_scope(
     Ok(result)
 }
 
+fn keyword(word: &str) -> CompletionCandidate {
+    CompletionCandidate::plain(word, CompletionKind::Keyword)
+}
+
+fn value_keywords(
+    role: NameRole,
+    enclosing: &[NodeRef<'_>],
+    result: &mut Vec<CompletionCandidate>,
+) {
+    result.extend(["false", "true"].map(keyword));
+    if in_constant(enclosing) {
+        return;
+    }
+    result.extend(["async", "for", "if", "loop", "match", "while"].map(keyword));
+    let statement = matches!(role, NameRole::Statement | NameRole::AfterIf);
+    if statement {
+        result.extend(["fn", "val", "var"].map(keyword));
+    }
+    if role == NameRole::AfterIf {
+        result.push(keyword("else"));
+    } else if role == NameRole::Condition {
+        result.push(keyword("val"));
+    }
+    for node in enclosing.iter().rev() {
+        match node {
+            NodeRef::FnDef(_) | NodeRef::MethodDef(_) => {
+                result.push(keyword("return"));
+                if statement {
+                    result.push(keyword("static"));
+                }
+                break;
+            }
+            NodeRef::ClosureExpr(_) | NodeRef::AsyncBlockExpr(_) => {
+                result.push(keyword("return"));
+                break;
+            }
+            NodeRef::StaticDef(_) | NodeRef::ModuleBody(_) => break,
+            _ => {}
+        }
+    }
+    if enclosing_loop(enclosing).is_some() {
+        result.extend(["break", "continue"].map(keyword));
+    }
+}
+
+fn generic_scope<'a, 's>(enclosing: &'s [NodeRef<'a>]) -> &'s [NodeRef<'a>] {
+    let first = enclosing
+        .iter()
+        .rposition(|node| starts_generic_scope(*node))
+        .unwrap_or(0);
+    &enclosing[first..]
+}
+
 fn generic_parameters(
     module: ModuleView<'_>,
     enclosing: &[NodeRef<'_>],
@@ -164,7 +224,7 @@ fn generic_parameters(
     shadowed: &mut BTreeSet<String>,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
-    for &node in enclosing.iter().rev() {
+    for &node in generic_scope(enclosing).iter().rev() {
         cancel.check()?;
         if matches!(node, NodeRef::TraitDef(_) | NodeRef::ImplBlock(_))
             && shadowed.insert("Self".into())
@@ -193,27 +253,8 @@ fn generic_parameters(
                 result.push(item);
             }
         }
-        // A module boundary starts a separate declaration environment.
-        if matches!(node, NodeRef::ModuleBody(_)) {
-            break;
-        }
     }
     Ok(())
-}
-
-fn type_parameters(node: NodeRef<'_>) -> Option<Ast<'_, GenericParamList>> {
-    match node {
-        NodeRef::FnDef(node) => node.generic_params(),
-        NodeRef::MethodDef(node) => node.generic_params(),
-        NodeRef::StructDef(node) => node.generic_params(),
-        NodeRef::EnumDef(node) => node.generic_params(),
-        NodeRef::TraitDef(node) => node.generic_params(),
-        NodeRef::ImplBlock(node) => node.generic_params(),
-        NodeRef::TypeAlias(node) => node.generic_params(),
-        NodeRef::NativeTypeDef(node) => node.generic_params(),
-        NodeRef::AssociatedType(node) => node.generic_params(),
-        _ => None,
-    }
 }
 
 pub(super) fn in_path(
@@ -225,7 +266,7 @@ pub(super) fn in_path(
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     let SiteKind::Path {
         segments,
-        namespace,
+        role,
         owner,
         ..
     } = &site.kind
@@ -233,24 +274,38 @@ pub(super) fn in_path(
         unreachable!("completion path selected by the cursor classifier");
     };
     let segments = segments.as_slice();
-    let namespace = *namespace;
+    let namespace = match role {
+        NameRole::Import => None,
+        NameRole::Type | NameRole::Bound => Some(NameNamespace::Type),
+        _ => Some(NameNamespace::Value),
+    };
     if let (Some(PathOwner::Qualified(qualified)), Some(namespace)) = (*owner, namespace) {
         return qualified_items(view, module, qualified, namespace, body, cancel);
     }
     if segments.is_empty() {
-        let mut candidates = in_scope(view, module, NameRole::Module, &[], &[], cancel)?;
-        candidates.retain(|candidate| !matches!(candidate.kind, CompletionKind::Keyword));
-        return Ok(candidates);
+        return in_scope(
+            view,
+            module,
+            NameRole::Import,
+            &[],
+            &BindingScope::default(),
+            cancel,
+        );
     }
+    let scope = generic_scope(&site.enclosing);
     if namespace.is_some() && segments == ["Self"] {
+        if !scope
+            .iter()
+            .any(|node| matches!(node, NodeRef::ImplBlock(_) | NodeRef::TraitDef(_)))
+        {
+            return Ok(Vec::new());
+        }
         return self_items(view, module, namespace, site.replacement.start, cancel);
     }
     if let ([name], Some(namespace)) = (segments, namespace)
-        && site
-            .enclosing
+        && scope
             .iter()
             .rev()
-            .take_while(|node| !matches!(node, NodeRef::ModuleBody(_)))
             .filter_map(|node| type_parameters(*node))
             .flat_map(|parameters| parameters.params())
             .any(|parameter| {
@@ -283,7 +338,7 @@ pub(super) fn in_path(
             let Some(spec) = builtin_types().iter().find(|spec| spec.name == segments[0]) else {
                 return Ok(Vec::new());
             };
-            return inherent_items(module, &Ty::builtin(spec.ty), cancel);
+            return associated_values(module, None, &Ty::builtin(spec.ty), cancel);
         }
         _ => return Ok(Vec::new()),
     };
@@ -320,15 +375,26 @@ pub(super) fn in_path(
             }
         }
     }
+    let definition = match &hit.target {
+        ResolvedTarget::Source(source) => names.catalog.source_definition(source),
+        ResolvedTarget::Namespace(_) => None,
+    };
     if let Some(PathOwner::Applied(span)) = owner {
         if namespace == Some(NameNamespace::Value)
             && let [Some(receiver)] = checked_types(module, [*span], body, cancel)?
         {
-            result.extend(inherent_items(module, &receiver.ty, cancel)?);
+            if !receiver.ty.is_unresolved() {
+                for item in &mut result {
+                    cancel.check()?;
+                    if variant_of(item, &receiver.ty) {
+                        item.ty = Some(receiver.ty.clone());
+                    }
+                }
+            }
+            result.extend(associated_values(module, definition, &receiver.ty, cancel)?);
         }
     } else if namespace.is_some()
-        && let ResolvedTarget::Source(source) = hit.target
-        && let Some(id) = names.catalog.source_definition(&source)
+        && let Some(id) = definition
     {
         result.extend(associated_items(view, module, id, namespace, cancel)?);
     }
@@ -370,7 +436,7 @@ fn self_items(
             return Ok(Vec::new());
         };
         let mut result = if namespace == Some(NameNamespace::Value) {
-            inherent_items(module, &receiver.ty, cancel)?
+            associated_values(module, None, &receiver.ty, cancel)?
         } else {
             Vec::new()
         };
@@ -424,7 +490,9 @@ fn generic_items(
     let aggregates = module.aggregates(cancel)?;
     let catalog = aggregates.scope(cancel)?;
     let bounds = tooling_members(catalog.expanded_bounds(&function.bounds, cancel))?;
-    let available = tooling_members(members::interfaces(&catalog, &receiver, &bounds, cancel))?;
+    let available = tooling_members(members::interfaces(
+        &catalog, &receiver, None, &bounds, None, cancel,
+    ))?;
     interface_items(
         view,
         module,
@@ -490,7 +558,9 @@ fn qualified_items(
     let available = tooling_members(members::interfaces(
         &catalog,
         &receiver_type.ty,
+        None,
         &bounds,
+        None,
         cancel,
     ))?;
     let Some(selected) = available
@@ -596,14 +666,14 @@ fn associated_items(
     let signatures = module.signature_declarations(cancel)?;
     let types = signatures.imported_types();
     if let Some(alias) = types.alias(owner)
-        && !alias.parameters.is_empty()
+        && (!alias.parameters.is_empty() || alias.error.is_some())
     {
         return Ok(Vec::new());
     }
     let Some(receiver) = types.by_declaration(owner) else {
         return Ok(Vec::new());
     };
-    inherent_items(module, &receiver.ty, cancel)
+    associated_values(module, Some(owner), &receiver.ty, cancel)
 }
 
 fn interface_items(
@@ -680,8 +750,9 @@ fn interface_items(
     Ok(by_name.into_values().flatten().collect())
 }
 
-fn inherent_items(
+fn associated_values(
     module: ModuleView<'_>,
+    path: Option<&DefinitionId>,
     receiver: &Ty,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
@@ -697,6 +768,21 @@ fn inherent_items(
         cancel,
     };
     let mut result = Vec::new();
+    // An alias has no import namespace. Its applied type selects variants in
+    // expressions and patterns only. Ordinary enums already use lookup_member.
+    if path.and_then(DefinitionId::kind) == Some(DefinitionKind::TypeAlias)
+        && let TyKind::Enum(ty) = receiver.kind()
+        && let Some(owner) = catalog.enumeration(&ty.declaration)
+    {
+        for variant in &owner.variants {
+            cancel.check()?;
+            if is_identifier(&variant.name) {
+                let mut item = candidate(&variant.declaration, CompletionKind::Variant);
+                item.ty = Some(receiver.clone());
+                result.push(item);
+            }
+        }
+    }
     for method in catalog.inherent_methods_for(receiver, cancel) {
         let method = method?;
         let Some(substitution) =

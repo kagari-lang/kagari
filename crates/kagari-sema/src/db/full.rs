@@ -14,7 +14,8 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     observe,
 };
-use kagari_source::diagnostic::Diagnostic;
+use kagari_hir::collections::HashSet;
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::sync::Arc;
 
 fn analyze_prepared(
@@ -130,6 +131,22 @@ pub(super) fn analyze_parsed(
 
     analyzed.facts.source_diagnostics = parsed.physical().shared_diagnostics();
 
+    // A missing expression can have both a parser diagnostic on the next
+    // token and a checker diagnostic at the insertion point. Keep the parser's
+    // range in the merged view. The body retains its own error for validity.
+    let gaps = parsed
+        .diagnostics()
+        .filter(|error| error.kind == DiagnosticKind::ExpectedExpression)
+        .filter_map(|error| error.span.map(|span| span.start))
+        .collect::<HashSet<_>>();
+    if !gaps.is_empty() {
+        analyzed.diagnostics.retain(|error| {
+            error.kind != DiagnosticKind::ExpectedExpression
+                || !error
+                    .span
+                    .is_some_and(|span| span.start == span.end && gaps.contains(&span.start))
+        });
+    }
     if analyzed.diagnostics.len() > policy.max_semantic_diagnostics {
         analyzed
             .diagnostics

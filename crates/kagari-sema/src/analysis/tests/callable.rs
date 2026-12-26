@@ -385,7 +385,7 @@ fn inherent_method_selection_checks_receiver_owner_before_same_named_members() {
 }
 
 #[test]
-fn applied_signatures_preserve_parameter_contracts_through_coercion_and_divergence() {
+fn calls_preserve_parameter_contracts_through_coercion_and_divergence() {
     let text = include_str!("../../../tests/fixtures/analysis/applied_call_contracts.kgr");
     let mut sources = SourceDatabase::default();
     let root = sources
@@ -421,7 +421,29 @@ fn applied_signatures_preserve_parameter_contracts_through_coercion_and_divergen
         else {
             continue;
         };
-        let call = facts.typed.type_table.call_resolution(site).unwrap();
+        let table = &facts.typed.type_table;
+        let call = table.call_resolution(site).unwrap();
+        seen.push(name);
+        if name == "consume" {
+            // stop() prevents entry. Only the selected declaration supplies
+            // the contract, with no executable application for this call.
+            let CallTarget::Function(target) = call.target else {
+                panic!("expected the selected consume function");
+            };
+            let function = facts.typed.signatures.function(target).unwrap();
+            assert_eq!(function.name, name);
+            assert_eq!(function.params.len(), 1);
+            assert_eq!(function.params[0].ty, Ty::builtin(BuiltinType::I32));
+            assert_eq!(function.return_type, Ty::builtin(BuiltinType::I32));
+            assert!(call.signature.is_none());
+            let argument = args.get(0).unwrap();
+            let stop = table.call_resolution(argument).unwrap().signature.unwrap();
+            assert!(stop.params.is_empty());
+            assert!(stop.return_type.is_never());
+            assert!(table.expr_type(argument).unwrap().is_never());
+            assert!(table.expr_type(site).unwrap().is_never());
+            continue;
+        }
         let signature = call.signature.unwrap();
         assert_eq!(signature.params.len(), 1);
         if name == "read" {
@@ -429,27 +451,13 @@ fn applied_signatures_preserve_parameter_contracts_through_coercion_and_divergen
                 matches!(signature.params[0].kind(), TyKind::Trait(interface)
                 if interface.arguments == [Ty::builtin(BuiltinType::I32)])
             );
-            let coercion = facts
-                .typed
-                .type_table
-                .interface_coercion(args.get(0).unwrap())
-                .unwrap();
+            let coercion = table.interface_coercion(args.get(0).unwrap()).unwrap();
             assert_eq!(
                 signature.params[0],
                 Ty::interface(coercion.interface_type.clone())
             );
         } else {
             assert_eq!(signature.params, [Ty::builtin(BuiltinType::I32)]);
-        }
-        if name == "consume" {
-            assert!(
-                facts
-                    .typed
-                    .type_table
-                    .expr_type(args.get(0).unwrap())
-                    .unwrap()
-                    .is_never()
-            );
         }
         assert_eq!(
             signature.return_type,
@@ -459,7 +467,6 @@ fn applied_signatures_preserve_parameter_contracts_through_coercion_and_divergen
                 BuiltinType::I32
             })
         );
-        seen.push(name);
     }
     seen.sort_unstable();
     assert_eq!(seen, ["callback", "consume", "read"]);

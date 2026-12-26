@@ -504,6 +504,26 @@ impl ProjectView {
         })
     }
 
+    /// Borrows every inline module originating in this file, including nested
+    /// modules and supplied source extents without a physical parent.
+    pub fn inline_modules(&self, origin: FileId) -> impl Iterator<Item = ModuleView<'_>> {
+        self.0
+            .inline_modules
+            .get(&origin)
+            .into_iter()
+            .flatten()
+            .map(|&child| self.module(child).expect("indexed inline module"))
+    }
+
+    /// Visits the physical module when present, then its inline modules.
+    /// Synthetic IDs are not physical origins. Poll cancellation between modules.
+    pub fn modules_for_file(&self, file: FileId) -> impl Iterator<Item = ModuleView<'_>> {
+        let root = self
+            .module(file)
+            .filter(|module| module.source().origin_id() == file);
+        root.into_iter().chain(self.inline_modules(file))
+    }
+
     /// Selects logical modules of the requested physical documents in file ID order.
     /// Repeated IDs, synthetic IDs and unknown documents add no further modules.
     pub fn modules_for_files(
@@ -518,16 +538,9 @@ impl ProjectView {
             if !seen.insert(file) {
                 continue;
             }
-            if let Some(module) = self.module(file)
-                && module.source().origin_id() == file
-            {
+            for module in self.modules_for_file(file) {
+                cancel.check()?;
                 selected.push(module);
-            }
-            if let Some(children) = self.0.inline_modules.get(&file) {
-                for &child in children {
-                    cancel.check()?;
-                    selected.push(self.module(child).expect("indexed inline module"));
-                }
             }
         }
         observe::count("sema.requested_files", seen.len());

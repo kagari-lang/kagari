@@ -623,7 +623,7 @@ impl Parser<'_> {
             );
         }
         let mark = self.begin();
-        let path = self.parse_started_path();
+        let path = self.parse_started_path(true);
         let mut cursor = self.cursor();
         let first = self.nth_nontrivia_kind_from(&mut cursor);
         let separator = first == Some(TokenKind::ColonColon);
@@ -1047,7 +1047,7 @@ impl Parser<'_> {
             DiagnosticKind::ExpectedStructLiteralBodyStart,
         );
         let mut entries = Vec::new();
-        while self.at(TokenKind::Ident) && self.continue_parsing() {
+        while self.at_any(&[TokenKind::Ident, TokenKind::Colon]) && self.continue_parsing() {
             self.position(1, entries.len());
             let field = self.parse_struct_entry();
             let separator = self.eat(TokenKind::Comma).map(Required::Present);

@@ -49,10 +49,18 @@ pub(super) fn capabilities() -> ClientCapabilities {
                 .into_iter()
                 .map(SemanticTokenType::new)
                 .collect(),
-                token_modifiers: ["declaration", "definition", "readonly", "static", "async"]
-                    .into_iter()
-                    .map(SemanticTokenModifier::new)
-                    .collect(),
+                token_modifiers: [
+                    "declaration",
+                    "definition",
+                    "readonly",
+                    "static",
+                    "async",
+                    "defaultLibrary",
+                    "modification",
+                ]
+                .into_iter()
+                .map(SemanticTokenModifier::new)
+                .collect(),
                 formats: vec![TokenFormat::RELATIVE],
                 ..Default::default()
             }),
@@ -146,7 +154,7 @@ fn semantic_tokens_negotiate_legend_and_apply_raw_wire_delta_after_utf16_edit() 
         !legend
             .token_modifiers
             .iter()
-            .any(|modifier| matches!(modifier.as_str(), "host" | "native"))
+            .any(|modifier| matches!(modifier.as_str(), "host" | "native" | "mutable"))
     );
     client.open(&uri, 1, SOURCE);
     let before = full(&mut client, &uri);
@@ -160,6 +168,23 @@ fn semantic_tokens_negotiate_legend_and_apply_raw_wire_delta_after_utf16_edit() 
         decoded(&before_data)
             .all(|(_, _, _, modifiers)| modifiers < (1 << legend.token_modifiers.len()))
     );
+
+    let has = |text: &str, modifier: &str| {
+        let expected = pos(SOURCE.find(text).unwrap());
+        let bit = legend
+            .token_modifiers
+            .iter()
+            .position(|m| m.as_str() == modifier)
+            .unwrap();
+        let (_, _, _, mask) = decoded(&before_data)
+            .find(|(start, _, _, _)| *start == expected)
+            .unwrap();
+        mask & (1 << bit) != 0
+    };
+    assert!(has("Maybe<i32>", "defaultLibrary"));
+    assert!(!has("Option)", "defaultLibrary"));
+    assert!(has("total +=", "modification"));
+    assert!(!has("total = ACTIVE", "modification"));
 
     let emoji = pos(SOURCE.find("\"中😀\"").unwrap() + "\"中".len());
     let offset = SOURCE.find("16)").unwrap();
@@ -221,6 +246,15 @@ fn closing_and_reopening_evicts_history_and_rejects_in_flight_token_results() {
     let (worker, hold_worker) = Gate::new("semantic token worker retained old open document");
     let request_id = RequestId::from(70);
     let gate_id = request_id.clone();
+    let mut client_caps = capabilities();
+    client_caps
+        .text_document
+        .as_mut()
+        .unwrap()
+        .semantic_tokens
+        .as_mut()
+        .unwrap()
+        .token_modifiers = vec![SemanticTokenModifier::new("mutable")];
     let mut client = TestLspClient::start_with_capabilities(
         &workspace.0,
         &[&root],
@@ -232,10 +266,24 @@ fn closing_and_reopening_evicts_history_and_rejects_in_flight_token_results() {
             })),
             ..Hooks::default()
         },
-        capabilities(),
+        client_caps,
     );
     client.open(&uri, 1, SOURCE);
     let original = full(&mut client, &uri);
+    // No modification bit was negotiated. Reads and writes both carry
+    // the mutable binding property, but the receiver remains a val.
+    let data = integers(&original["data"]);
+    for (text, expected) in [
+        ("total = ACTIVE", 1),
+        ("total +=", 1),
+        ("counter.total =", 0),
+    ] {
+        let at = pos(SOURCE.find(text).unwrap());
+        let (_, _, _, mask) = decoded(&data)
+            .find(|(position, _, _, _)| *position == at)
+            .unwrap();
+        assert_eq!(mask, expected, "{text}");
+    }
     client.request_with_id::<SemanticTokensFullRequest>(request_id.clone(), full_params(&uri));
     worker.wait();
     client.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {

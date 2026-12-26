@@ -12,6 +12,31 @@ pub enum Shade {
     Light,
 }
 
+type Alias = api::Handle;
+
+struct Wrapper<T> {
+    val item: T,
+}
+
+type Active = Worker;
+
+impl Worker {
+    pub fn color() -> Shade {
+        Shade::Light
+    }
+}
+
+pub fn classify(value: Alias) -> Shade {
+    {
+        fn echo(parameter: Alias) -> Alias {
+            parameter
+        }
+        val local = echo(value);
+        val _unused = Wrapper { item: local };
+        Active::color()
+    }
+}
+
 impl Parent for Worker {}
 
 impl Parent for Shade {}
@@ -28,6 +53,14 @@ pub fn value_only() -> i32 {
     cb()
 }
 
-pub fn invoke<F>(f: F) -> i32 where F: Fn (i32,) -> i32 {
+pub fn invoke<F>(f: F) -> i32 where F: Fn (i32) -> i32 {
     f(21)
+}
+
+fn choose<F>(f: F, _other: fn() -> i32) -> F {
+    f
+}
+
+pub fn indirect<F>(f: F) -> i32 where F: Fn (i32) -> i32 {
+    choose(f, aliased)(42)
 }

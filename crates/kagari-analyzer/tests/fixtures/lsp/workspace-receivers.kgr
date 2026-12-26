@@ -1,0 +1,23 @@
+mod left {
+    pub struct Item<T> {
+        val value: T,
+    }
+}
+
+mod right {
+    pub struct Item {}
+}
+
+impl<T> left::Item<T> {
+    pub fn len(self) -> i32 {
+        1
+    }
+}
+
+mod methods {
+    impl crate::right::Item {
+        pub fn len(self) -> i32 {
+            2
+        }
+    }
+}

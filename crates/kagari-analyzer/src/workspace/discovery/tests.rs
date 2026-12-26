@@ -315,6 +315,13 @@ fn shared_files_keep_one_id_but_exports_and_manifest_aliases_are_contextual() {
                 .unwrap()
         )
     );
+    let possible_alias = a
+        .join(DEFAULT_DIRECTORY.to_ascii_uppercase())
+        .join("not-yet-published.kgr");
+    assert_eq!(
+        first.contains_declaration_path(possible_alias.to_str().unwrap()),
+        cfg!(any(windows, target_os = "macos"))
+    );
     assert!(!first.contains_path(b.join("main.kgr").to_str().unwrap()));
 
     let physical = sources.snapshot();

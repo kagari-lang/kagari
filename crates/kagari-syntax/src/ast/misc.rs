@@ -52,7 +52,9 @@ group!(
     /// A path continuation owning its separator and required next name.
     ///
     /// In `math::sqrt`, `separator` is the `::` token and `name` holds `sqrt`;
-    /// [`PathSegments`] owns the initial `math` name.
+    /// [`PathSegments`] owns the initial `math` name. In `f(math::, x)`,
+    /// the path retains `::` and a missing name at the comma. The call
+    /// still owns the comma and both argument positions.
     PathSegment {
         pub separator: Token<tokens::ColonColon>,
         pub name: Required<Name>,

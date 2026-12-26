@@ -39,7 +39,7 @@ pub const RULES: [Rule; 7] = [
         rationale: "A local binding has no resolved reads.",
         scope: "Local and pattern bindings, including shadowing and closure reads; underscore names express intent.",
         example: "Warn: val unused = record_event(); Pass: val _unused = record_event();",
-        limitation: "The initializer may have effects. No deletion or executable edit is suggested. Writes alone are not reads.",
+        limitation: "Prefix an intentionally unread name with `_`. Keep initializers and writes that may have side effects.",
     },
     Rule {
         default_level: Level::Warn,
@@ -49,7 +49,7 @@ pub const RULES: [Rule; 7] = [
         rationale: "A source-body parameter has no resolved reads.",
         scope: "Function and closure parameters; excludes bodyless signatures, self and underscore names.",
         example: "Warn: fn f(value:i32) {} Pass: fn f(_value:i32) {}",
-        limitation: "Only positively eligible bodies are inspected; recovered facts are not proof of absence.",
+        limitation: "Prefix an intentionally unused parameter with `_` to keep its position. This check skips invalid bodies.",
     },
     Rule {
         default_level: Level::Warn,
@@ -59,7 +59,7 @@ pub const RULES: [Rule; 7] = [
         rationale: "An initialized local variable is never rebound and can use val.",
         scope: "Ordinary local var bindings; direct and compound assignments count as rebinding, member mutation does not.",
         example: "Warn: var count=1; consume(count); Pass: var count=1; count+=1;",
-        limitation: "Deferred initialization and captured bindings are conservatively excluded because changing capture mode needs separate evidence.",
+        limitation: "Updating a field leaves the binding intact. This check skips captures and deferred initialization.",
     },
     Rule {
         default_level: Level::Warn,

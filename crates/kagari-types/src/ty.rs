@@ -16,6 +16,7 @@ mod tests;
 pub mod validation;
 
 use crate::{
+    language::constructors::NativeTypeConstructor,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{binder::BinderOwner, substitution::TypeSubstitution},
@@ -31,6 +32,15 @@ use std::{
     hash::{BuildHasher, Hash, Hasher, RandomState},
     sync::{Arc, OnceLock},
 };
+
+/// Semantic target of a name in a rendered type. A native constructor
+/// requires a corresponding public declaration in the requesting project.
+#[derive(Debug, Clone, Copy)]
+pub enum DisplayTarget<'a> {
+    Definition(&'a DefinitionId),
+    Parameter(&'a GenericParam),
+    Native(NativeTypeConstructor),
+}
 
 /// Semantic types preserve nominal identity and container arguments.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -276,7 +286,9 @@ impl Ty {
         Self::allocate(TyKind::Infer(id))
     }
 
-    pub(crate) fn nominal_identity(&self) -> Option<(&DefinitionId, DefinitionKind)> {
+    /// Returns the outer nominal declaration and its expected definition kind.
+    /// Parameters, projections and structural types have no nominal head.
+    pub fn nominal_identity(&self) -> Option<(&DefinitionId, DefinitionKind)> {
         Some(match self.kind() {
             TyKind::Struct(nominal) | TyKind::ValueStruct(nominal) => {
                 (&nominal.declaration, DefinitionKind::Struct)

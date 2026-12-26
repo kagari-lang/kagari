@@ -11,7 +11,7 @@ use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
     Position as LspPosition, TextDocumentContentChangeEvent, Uri,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +34,7 @@ pub(crate) struct TextState {
     pub(crate) sources: SourceDatabase,
     pub(crate) open: BTreeMap<FileId, OpenDocument>,
     pub(crate) libraries: BTreeMap<FileId, Arc<SourceFile>>,
+    open_paths: OnceCell<Arc<[String]>>,
     next_epoch: u64,
 }
 
@@ -43,6 +44,7 @@ impl TextState {
             sources,
             open: BTreeMap::new(),
             libraries: BTreeMap::new(),
+            open_paths: OnceCell::new(),
             next_epoch: 0,
         }
     }
@@ -64,6 +66,20 @@ impl TextState {
             .sources
             .file_id(&name)
             .and_then(|id| snapshot.file(id).cloned()))
+    }
+
+    /// Share just the effective names across completion requests. A text edit
+    /// changes no paths. Open and close retire this set even at equal revisions.
+    pub(crate) fn open_paths(&self) -> Arc<[String]> {
+        self.open_paths
+            .get_or_init(|| {
+                let snapshot = self.snapshot();
+                self.open
+                    .keys()
+                    .filter_map(|&id| snapshot.file(id).map(|file| file.name().to_owned()))
+                    .collect()
+            })
+            .clone()
     }
 
     pub(crate) fn overlays(&self) -> BTreeMap<String, Arc<SourceFile>> {
@@ -110,6 +126,7 @@ impl TextState {
             .next_epoch
             .checked_add(1)
             .expect("open document epoch exhausted");
+        self.open_paths.take();
         self.open.insert(
             id,
             OpenDocument {
@@ -178,6 +195,7 @@ impl TextState {
         self.sources
             .close_overlay(&name)
             .map_err(|error| error.to_string())?;
+        self.open_paths.take();
         let document = self.open.remove(&id).expect("open document");
         Ok(Document::Editable((name, id, document.uri)))
     }

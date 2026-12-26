@@ -1,10 +1,10 @@
-use super::{MANIFEST, OWNER, Owner, Sessions, Target, clean, digest, sessions};
+use super::{MANIFEST, OWNER, Owner, Reuse, Sessions, Target, clean, digest, sessions};
 use crate::{
-    args::{ProjectArgs, ScriptBuild},
+    args::{ProjectAction, ProjectArgs, ScriptBuild},
     checking,
     compact::source_session,
     delivery::Delivery,
-    progress::Request,
+    progress::{Operation, Request},
     project::{Acquisition, tests::fixture},
 };
 use kagari::engine::source::driver::Driver;
@@ -15,7 +15,7 @@ use std::{fs, num::NonZeroUsize, thread};
 #[test]
 fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() {
     let workspace = fixture();
-    let request = Request::new("Building", Default::default());
+    let request = Request::new(Operation::Build(Default::default()), Default::default());
     let cancel = &request.cancel;
     let acquired = Acquisition::load(&Default::default(), &workspace, &request, true).unwrap();
     let inputs = acquired.project.roots["app"].program.as_ref().unwrap();
@@ -33,7 +33,12 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let target = Target::open(&workspace, None, script).unwrap();
     let begin = || {
         target
-            .begin(inputs, kind, NonZeroUsize::MIN, cancel)
+            .begin(
+                inputs,
+                ProjectAction::Build(kind),
+                NonZeroUsize::MIN,
+                cancel,
+            )
             .unwrap()
     };
     let root = inputs.root().family.package_id();
@@ -115,7 +120,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .build(
             next.clone(),
             None,
-            true,
+            Reuse::Incremental,
             true,
             cancel,
             |sessions, ticket, _| {
@@ -149,7 +154,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .build(
             next.clone(),
             Some(&output),
-            true,
+            Reuse::Exact,
             true,
             cancel,
             |_, _, _| panic!("unchanged build called the compiler"),
@@ -157,10 +162,17 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap();
     assert!(fresh.reused);
     let forced = begin()
-        .build(next.clone(), None, false, true, cancel, |sessions, _, _| {
-            assert!(sessions.is_empty());
-            Ok((encode(), frames(vec![9])))
-        })
+        .build(
+            next.clone(),
+            None,
+            Reuse::Bypass,
+            true,
+            cancel,
+            |sessions, _, _| {
+                assert!(sessions.is_empty());
+                Ok((encode(), frames(vec![9])))
+            },
+        )
         .unwrap();
     assert!(!forced.reused);
     assert_eq!(fs::read(&history).unwrap(), saved);
@@ -172,11 +184,18 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .set_len(1024 * 1024 + 1)
         .unwrap();
     let repaired = begin()
-        .build(next.clone(), None, true, true, cancel, |sessions, _, _| {
-            assert_eq!(sessions[&root], [vec![2], vec![1]]);
-            assert_eq!(sessions[&dependency], [vec![7]]);
-            Ok((encode(), frames(b"replacement".to_vec())))
-        })
+        .build(
+            next.clone(),
+            None,
+            Reuse::Incremental,
+            true,
+            cancel,
+            |sessions, _, _| {
+                assert_eq!(sessions[&root], [vec![2], vec![1]]);
+                assert_eq!(sessions[&dependency], [vec![7]]);
+                Ok((encode(), frames(b"replacement".to_vec())))
+            },
+        )
         .unwrap();
     assert!(!repaired.reused);
     assert!(
@@ -198,12 +217,19 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     damaged[index] ^= 1;
     fs::write(&history, damaged).unwrap();
     let rebuilt = begin()
-        .build(next.clone(), None, true, true, cancel, |sessions, _, _| {
-            assert_eq!(sessions[&root], [vec![2]]);
-            // A damaged root and a repair without supplier writes leave its history intact.
-            assert_eq!(sessions[&dependency], [vec![7]]);
-            Ok((encode(), frames(vec![3])))
-        })
+        .build(
+            next.clone(),
+            None,
+            Reuse::Incremental,
+            true,
+            cancel,
+            |sessions, _, _| {
+                assert_eq!(sessions[&root], [vec![2]]);
+                // A damaged root and a repair without supplier writes leave its history intact.
+                assert_eq!(sessions[&dependency], [vec![7]]);
+                Ok((encode(), frames(vec![3])))
+            },
+        )
         .unwrap();
     assert!(!rebuilt.reused);
     assert_eq!(rebuilt.product.path, repaired.product.path);
@@ -211,7 +237,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .build(
             digest(b"third"),
             None,
-            true,
+            Reuse::Incremental,
             true,
             cancel,
             |sessions, _, _| {
@@ -250,7 +276,12 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap()
         .unwrap();
     let mut app = target
-        .begin(inputs, ArtifactKind::Application, NonZeroUsize::MIN, cancel)
+        .begin(
+            inputs,
+            ProjectAction::Build(ArtifactKind::Application),
+            NonZeroUsize::MIN,
+            cancel,
+        )
         .unwrap();
     assert_eq!(
         app.sessions(true, cancel).unwrap()[&root],
@@ -271,7 +302,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         },
         &workspace,
         None,
-        &Request::new("Checking", Default::default()),
+        &Request::new(Operation::Check, Default::default()),
     );
     assert!(report.has_diagnostic("KG_INPUT", "owner mismatch"));
     assert!(report.has_diagnostic("E0229", "return type mismatch"));
@@ -287,7 +318,14 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         script,
     )
     .unwrap();
-    let mut ticket = peer.begin(inputs, kind, NonZeroUsize::MIN, cancel).unwrap();
+    let mut ticket = peer
+        .begin(
+            inputs,
+            ProjectAction::Build(kind),
+            NonZeroUsize::MIN,
+            cancel,
+        )
+        .unwrap();
     ticket.sessions(true, cancel).unwrap();
     let foreign = history_path(&peer);
     let receipt = foreign
@@ -300,7 +338,14 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap();
     // Even a well-formed copy from the other workspace is ineligible.
     fs::write(&foreign, saved).unwrap();
-    let mut mismatched = peer.begin(inputs, kind, NonZeroUsize::MIN, cancel).unwrap();
+    let mut mismatched = peer
+        .begin(
+            inputs,
+            ProjectAction::Build(kind),
+            NonZeroUsize::MIN,
+            cancel,
+        )
+        .unwrap();
     assert!(mismatched.sessions(true, cancel).unwrap()[&root].is_empty());
     fs::remove_file(receipt).unwrap();
     fs::write(&foreign, b"unclaimed").unwrap();
@@ -328,8 +373,6 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     );
     assert!(!history.exists());
     assert_eq!(fs::read(foreign).unwrap(), b"unclaimed");
-    before
-        .verify(kind, None, NonZeroUsize::MIN, cancel)
-        .unwrap();
+    before.verify(kind, NonZeroUsize::MIN, cancel).unwrap();
     assert_eq!(fs::read(output).unwrap(), before.root);
 }

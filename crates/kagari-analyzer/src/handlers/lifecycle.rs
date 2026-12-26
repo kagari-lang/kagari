@@ -3,14 +3,16 @@
 use crate::protocol::local_file_path;
 use lsp_types::{
     CallHierarchyServerCapability, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
-    CodeLensOptions, CompletionOptions, FileOperationFilter, FileOperationPattern,
-    FileOperationRegistrationOptions, FoldingRangeProviderCapability, HoverProviderCapability,
-    ImplementationProviderCapability, InitializeParams, InitializeResult, OneOf,
-    PositionEncodingKind, RenameOptions, SelectionRangeProviderCapability,
-    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SignatureHelpOptions,
-    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
-    TypeDefinitionProviderCapability, WorkspaceFileOperationsServerCapabilities,
-    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
+    CodeLensOptions, CompletionOptions, CompletionOptionsCompletionItem, DiagnosticTag,
+    FileOperationFilter, FileOperationPattern, FileOperationRegistrationOptions,
+    FoldingRangeProviderCapability, HoverProviderCapability, ImplementationProviderCapability,
+    InitializeParams, InitializeResult, InlayHintOptions, InlayHintServerCapabilities,
+    InsertTextMode, MarkupKind, OneOf, PositionEncodingKind, RenameOptions,
+    SelectionRangeProviderCapability, SemanticTokensServerCapabilities, ServerCapabilities,
+    ServerInfo, SignatureHelpOptions, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
+    WorkspaceFileOperationsServerCapabilities, WorkspaceFoldersServerCapabilities,
+    WorkspaceServerCapabilities,
 };
 use serde_json::{Value, to_value};
 use std::path::{Path, PathBuf};
@@ -24,11 +26,24 @@ pub(crate) enum Lifecycle {
 }
 
 #[derive(Clone, Copy, Default)]
+pub(crate) enum CompletionDocs {
+    #[default]
+    Markdown,
+    PlainText,
+    Disabled,
+}
+
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ClientFeatures {
-    pub(crate) completion_additional_edits: bool,
+    pub(crate) completion_docs: CompletionDocs,
     pub(crate) completion_snippets: bool,
+    pub(crate) completion_labels: bool,
+    pub(crate) adjusts_indentation: bool,
     pub(crate) code_action_edit: bool,
     pub(crate) document_changes: bool,
+    pub(crate) inlay_edit: bool,
+    pub(crate) unused_tag: bool,
+    pub(crate) line_folding_only: bool,
     pub(crate) refresh_inlay_hints: bool,
     pub(crate) refresh_code_lenses: bool,
 }
@@ -37,19 +52,32 @@ impl ClientFeatures {
     pub(crate) fn from_initialize(params: &InitializeParams) -> Self {
         let text = params.capabilities.text_document.as_ref();
         let workspace = params.capabilities.workspace.as_ref();
-        let completion = text
-            .and_then(|text| text.completion.as_ref())
-            .and_then(|cap| cap.completion_item.as_ref());
+        let lists = text.and_then(|text| text.completion.as_ref());
+        let completion = lists.and_then(|cap| cap.completion_item.as_ref());
         Self {
-            completion_additional_edits: completion
-                .and_then(|item| item.resolve_support.as_ref())
-                .is_some_and(|resolve| {
-                    resolve
-                        .properties
-                        .iter()
-                        .any(|p| p == "additionalTextEdits")
-                }),
+            // Without resolveSupport, documentation and detail are the two
+            // original lazy properties. An explicit property list takes precedence.
+            completion_docs: match completion {
+                Some(item)
+                    if item.resolve_support.as_ref().is_some_and(|support| {
+                        !support.properties.iter().any(|key| key == "documentation")
+                    }) =>
+                {
+                    CompletionDocs::Disabled
+                }
+                Some(item) => match item.documentation_format.as_deref() {
+                    Some([MarkupKind::PlainText, ..]) => CompletionDocs::PlainText,
+                    Some([]) => CompletionDocs::Disabled,
+                    _ => CompletionDocs::Markdown,
+                },
+                None => CompletionDocs::Markdown,
+            },
             completion_snippets: completion.is_some_and(|item| item.snippet_support == Some(true)),
+            completion_labels: completion
+                .is_some_and(|item| item.label_details_support == Some(true)),
+            adjusts_indentation: lists.is_some_and(|cap| {
+                cap.insert_text_mode == Some(InsertTextMode::ADJUST_INDENTATION)
+            }),
             code_action_edit: text
                 .and_then(|text| text.code_action.as_ref())
                 .filter(|cap| cap.data_support == Some(true))
@@ -58,6 +86,17 @@ impl ClientFeatures {
             document_changes: workspace
                 .and_then(|workspace| workspace.workspace_edit.as_ref())
                 .is_some_and(|edit| edit.document_changes == Some(true)),
+            unused_tag: text
+                .and_then(|text| text.publish_diagnostics.as_ref())
+                .and_then(|diagnostics| diagnostics.tag_support.as_ref())
+                .is_some_and(|tags| tags.value_set.contains(&DiagnosticTag::UNNECESSARY)),
+            line_folding_only: text
+                .and_then(|text| text.folding_range.as_ref())
+                .is_some_and(|cap| cap.line_folding_only == Some(true)),
+            inlay_edit: text
+                .and_then(|text| text.inlay_hint.as_ref())
+                .and_then(|hint| hint.resolve_support.as_ref())
+                .is_some_and(|support| support.properties.iter().any(|name| name == "textEdits")),
             refresh_inlay_hints: workspace
                 .and_then(|workspace| workspace.inlay_hint.as_ref())
                 .is_some_and(|cap| cap.refresh_support == Some(true)),
@@ -101,7 +140,10 @@ pub(crate) fn watch_support(params: &InitializeParams) -> Option<bool> {
         .map(|cap| cap.relative_pattern_support == Some(true))
 }
 
-pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilities>) -> Value {
+pub(crate) fn capabilities(
+    client: ClientFeatures,
+    semantic_tokens: Option<SemanticTokensServerCapabilities>,
+) -> Value {
     let result = InitializeResult {
         capabilities: ServerCapabilities {
             position_encoding: Some(PositionEncodingKind::UTF16),
@@ -116,6 +158,7 @@ pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilit
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
+                    CodeActionKind::REFACTOR_REWRITE,
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 resolve_provider: Some(true),
@@ -124,7 +167,14 @@ pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilit
             type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
             call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
             semantic_tokens_provider: semantic_tokens,
-            inlay_hint_provider: Some(OneOf::Left(true)),
+            inlay_hint_provider: Some(if client.inlay_edit {
+                OneOf::Right(InlayHintServerCapabilities::Options(InlayHintOptions {
+                    resolve_provider: Some(true),
+                    ..Default::default()
+                }))
+            } else {
+                OneOf::Left(true)
+            }),
             code_lens_provider: Some(CodeLensOptions {
                 resolve_provider: Some(true),
             }),
@@ -132,6 +182,9 @@ pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilit
             hover_provider: Some(HoverProviderCapability::Simple(true)),
             completion_provider: Some(CompletionOptions {
                 resolve_provider: Some(true),
+                completion_item: Some(CompletionOptionsCompletionItem {
+                    label_details_support: Some(true),
+                }),
                 trigger_characters: Some(vec![".".into(), ":".into()]),
                 ..Default::default()
             }),

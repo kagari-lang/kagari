@@ -11,7 +11,6 @@ use self::{
 };
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -32,7 +31,7 @@ use crate::{
     contracts::Contracts,
     delivery::Delivery,
     embedding_error,
-    progress::{Request, Unit},
+    progress::{Operation, Request, Unit, write_error},
     report::{MessageFormat, Report},
 };
 
@@ -166,11 +165,17 @@ impl Compiler {
 
     pub(crate) fn run(&self, diagnostics: OutputOptions) -> Result<(), CliError> {
         let paths = self.outputs()?;
-        let request = Request::new("Building", diagnostics);
+        let request = Request::new(Operation::Build(self.script), diagnostics);
         let context = self
             .name
             .clone()
             .unwrap_or_else(|| self.source.display().to_string());
+        if request.shell.interactive() {
+            request
+                .shell
+                .action("Building", &context)
+                .map_err(write_error)?;
+        }
         request.plan(1);
         let unit = request.unit(0, &context);
         let mut report = Report::new("build");
@@ -305,7 +310,7 @@ impl Compiler {
                     names,
                     cancel,
                 )?;
-                delivery.verify(kind, Some(&artifact), NonZeroUsize::MIN, cancel)?;
+                delivery.verify_export(kind, &artifact, cancel)?;
                 products.add_delivery(output, path, delivery);
             }
         }

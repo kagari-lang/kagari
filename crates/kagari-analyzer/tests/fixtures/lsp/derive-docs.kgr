@@ -8,13 +8,19 @@ pub mod api {
             val state: T,
         }
 
+        impl<T> Internal<T> {
+            pub fn identity(self, same: Self) -> Self {
+                same
+            }
+        }
+
         pub fn make() -> Internal<i32> {
             Internal { state: 1 }
         }
 
         #[derive(Hash)]
         pub struct Public<T> {
-            val hidden: Internal<T>,
+            pub val hidden: Internal<T>,
         }
     }
 
@@ -24,6 +30,7 @@ pub mod api {
 
 fn inspect(key: crate::api::Public<i32>) {
     crate::api::make().hash();
+    crate::api::make().identity(crate::api::make());
 }
 
 #[derive(Hash)]

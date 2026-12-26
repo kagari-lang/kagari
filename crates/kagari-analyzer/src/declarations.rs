@@ -3,8 +3,12 @@
 use kagari_base::span::Span;
 use kagari_hir::{
     hir::{
-        attribute::AssociatedOwner, expr::ExprKind, ids::GenericParamId, item::Item,
-        pattern::PatternKind,
+        attribute::AssociatedOwner,
+        expr::ExprKind,
+        ids::{GenericParamId, LocalId},
+        item::Item,
+        nodes::HirNodes,
+        pattern::{PatternKind, PatternList},
     },
     lower::LoweredModule,
 };
@@ -12,6 +16,58 @@ use kagari_sema::{
     declarations::{Declaration, Declarations},
     resolver::resolved::ResolvedName,
 };
+use std::{collections::HashMap, convert::Infallible};
+
+/// Only one local per spelling is visible after an OR pattern. Keep the
+/// disjoint source sites of that binding for this query. For a nested OR,
+/// a first leaf can itself name a non-first leaf of the outer alternative.
+#[derive(Default)]
+pub(crate) struct AlternativeBindings(HashMap<LocalId, LocalId>);
+
+impl AlternativeBindings {
+    pub(crate) fn record<E>(
+        &mut self,
+        nodes: &HirNodes,
+        branches: PatternList<'_>,
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut branches = branches.iter();
+        let Some(first) = branches.next() else {
+            return Ok(());
+        };
+        let mut names = HashMap::new();
+        nodes.visit_pattern_names(first, &mut |_, local| {
+            names.insert(nodes.local(local).name, local);
+            check()
+        })?;
+        for branch in branches {
+            check()?;
+            nodes.visit_pattern_names(branch, &mut |_, local| {
+                if let Some(&canonical) = names.get(nodes.local(local).name) {
+                    self.0.insert(local, canonical);
+                }
+                check()
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sites<'d>(
+        &self,
+        nodes: &HirNodes,
+        declarations: &'d Declarations,
+    ) -> impl Iterator<Item = (Span, &'d Declaration)> {
+        self.0.iter().filter_map(move |(&local, &first)| {
+            let mut root = first;
+            while let Some(&parent) = self.0.get(&root) {
+                root = parent;
+            }
+            // The resolver excludes bare variants and unavailable bodies.
+            let target = declarations.target(ResolvedName::Local(root))?;
+            Some((nodes.local_span(local), target))
+        })
+    }
+}
 
 #[derive(Debug)]
 struct DeclarationSite<'a> {
@@ -170,16 +226,23 @@ impl<'a> DeclarationSiteIndex<'a> {
                 index.generics(lowered, declarations, &member.generic_params);
             }
         }
-        // Canonical targets exclude variant names, alternate-pattern leaves and
-        // unavailable bodies; structural traversal does not reclassify any binder.
+        let mut alternatives = AlternativeBindings::default();
         for (_, pattern) in module.nodes.patterns() {
-            if let PatternKind::Name { local, .. } = pattern.kind {
-                index.insert(
+            match pattern.kind {
+                PatternKind::Name { local } => index.insert(
                     module.local_span(local),
                     declarations.target(ResolvedName::Local(local)),
                     false,
-                );
+                ),
+                PatternKind::Or(branches) => {
+                    let Ok(()) =
+                        alternatives.record(&module.nodes, branches, || Ok::<_, Infallible>(()));
+                }
+                _ => {}
             }
+        }
+        for (span, declaration) in alternatives.sites(&module.nodes, declarations) {
+            index.insert(span, Some(declaration), false);
         }
         for (_, expr) in module.nodes.expressions() {
             if let ExprKind::Closure { params, .. } = &expr.kind {

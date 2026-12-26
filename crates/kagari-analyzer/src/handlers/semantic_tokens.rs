@@ -3,7 +3,7 @@
 mod legend;
 
 use self::legend::Legend;
-use crate::{handlers::decode, language};
+use crate::{handlers::decode, language, library};
 use kagari_analyzer::ide::semantic_tokens::{Token, classify};
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::db::ProjectView;
@@ -147,8 +147,8 @@ impl TokenWork {
             Mode::Range(range) => viewport(input, *range)?,
             Mode::Full | Mode::Delta(_) => Span::new(0, input.text().len()),
         };
-        let classified =
-            classify(input, views, viewport, cancel).map_err(|error| error.to_string())?;
+        let classified = classify(input, views, viewport, library::bundled, cancel)
+            .map_err(|error| error.to_string())?;
         let encoded = encode(input, &classified, &self.legend, cancel)?;
         let result_id = self.result_id.map(|id| id.to_string());
         if let Some(previous) = self.previous.as_deref()

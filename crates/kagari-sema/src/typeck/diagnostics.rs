@@ -146,6 +146,11 @@ impl AnchoredDiagnostic<BodyAnchor> {
         self.at(|anchor| anchor.site(module, owner))
     }
 
+    /// Projects just the primary range without copying the diagnostic or its evidence.
+    pub fn primary_span(&self, module: &Module, owner: BodyOwner) -> Option<Span> {
+        self.range.at(self.anchor.site(module, owner)?)
+    }
+
     pub(super) fn body_sites(&self) -> impl Iterator<Item = BodyAnchor> {
         let related = self.evidence.as_deref().and_then(Evidence::local_site);
         iter::once(self.anchor).chain(related.map(|(anchor, _)| anchor))
@@ -278,10 +283,11 @@ pub(crate) fn anchor_items(
         .collect()
 }
 
-/// Use the constant's authored site when an initializer expression has no source extent.
+/// Fall back to the constant's name only for an unanchored initializer.
+/// A parser recovery point inside an expression already identifies the gap.
 pub(super) fn expr_diagnostic_span(module: &Module, expr: ExprId) -> Span {
     let span = module.expr_span(expr);
-    if span.start == span.end
+    if span == Span::default()
         && let HirOwner::Body(BodyOwner::Const(id)) = expr.owner()
     {
         module.item_site(Item::Const(id)).name_or_full()

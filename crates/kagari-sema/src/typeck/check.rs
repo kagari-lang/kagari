@@ -868,7 +868,8 @@ pub(crate) fn check_bodies_controlled(
                     continue;
                 };
                 let body_output = if function.is_async {
-                    asynchronous::future_output(declarations, &typed_function.return_type)
+                    declarations
+                        .future_output(&typed_function.return_type)
                         .cloned()
                         .unwrap_or(Ty::error())
                 } else {

@@ -3,6 +3,7 @@
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::{
     ast::{
+        misc::Path,
         site::{RecoveryPart, Required},
         views::{ConditionView, ExprView, ItemView},
         visit::{ElementRef, NodeRef},
@@ -51,6 +52,64 @@ fn missing_condition_and_else_body_cannot_shift_field_roles() {
             );
         }
     }
+}
+
+#[test]
+fn missing_names_keep_their_consumed_separators_and_following_values() {
+    let text = "fn f(){val S{ : x } = s; S{ : pair(n::, x) }}";
+    let parsed = parse(
+        &SourceFile::new("missing-names", text),
+        ParseOptions::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let diagnostics = parsed.diagnostics();
+    let [pattern, field, segment] = diagnostics.as_slice() else {
+        panic!("unexpected diagnostics: {diagnostics:?}");
+    };
+    assert!(matches!(pattern.kind, DiagnosticKind::ExpectedFieldName));
+    assert!(matches!(field.kind, DiagnosticKind::ExpectedFieldName));
+    assert!(matches!(segment.kind, DiagnosticKind::ExpectedPath));
+    let comma = text.find(',').unwrap();
+    assert_eq!(segment.span.unwrap().start, comma);
+    let module = parsed.module();
+    let pattern = module
+        .descendants()
+        .find_map(|node| match node {
+            NodeRef::PatternField(field) => Some(field),
+            _ => None,
+        })
+        .unwrap();
+    assert!(pattern.name().is_none());
+    assert_eq!(pattern.pattern().unwrap().source_text(), "x");
+
+    let ItemView::FnDef(function) = module.items().next().unwrap() else {
+        panic!()
+    };
+    let ExprView::StructExpr(literal) = function.body().unwrap().tail_expr().unwrap() else {
+        panic!()
+    };
+    let field = literal.field_list().fields().next().unwrap();
+    assert!(field.name().is_none());
+    let Some(ExprView::CallExpr(call)) = field.value() else {
+        panic!()
+    };
+    let mut args = call.args();
+    let Some(ExprView::PathExpr(path)) = args.next() else {
+        panic!()
+    };
+    let path = path.path().unwrap();
+    assert_eq!(path.source_text(), "n::");
+    assert_eq!(path.segments().count(), 1);
+    let Path::Segmented(path) = path.data() else {
+        panic!()
+    };
+    assert!(matches!(path.rest[0].name, Required::Missing {at} if at as usize == comma));
+    let Some(ExprView::PathExpr(next)) = args.next() else {
+        panic!()
+    };
+    assert_eq!(next.source_text(), "x");
+    assert!(args.next().is_none());
 }
 
 #[test]
@@ -133,7 +192,12 @@ fn continued_lists_keep_recovery_positions_and_authored_token_order() {
 
 #[test]
 fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct() {
-    for text in ["fn f(){f(a,,b,)}", "fn f(){f(a @@@,b)}", "fn f(){f(a"] {
+    for text in [
+        "fn f(){f(a,,b,)}",
+        "fn f(){f(a b)}",
+        "fn f(){f(a @@@,b)}",
+        "fn f(){f(a",
+    ] {
         let parsed = parse(
             &SourceFile::new("arguments", text),
             ParseOptions::default(),
@@ -148,7 +212,15 @@ fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct()
         let ExprView::CallExpr(call) = function.body().unwrap().tail_expr().unwrap() else {
             panic!()
         };
+        let start = text.find('a').unwrap();
+        let (interior, first) = call.argument_slot(start).unwrap();
+        assert_eq!(first, 0);
+        assert_eq!(interior.start, start);
+        assert!(call.argument_slot(start - 1).is_none());
+        assert!(call.argument_slot(interior.end + 1).is_none());
         if text.contains(",,") {
+            assert_eq!(call.argument_slot(text.find('b').unwrap()).unwrap().1, 2);
+            assert_eq!(call.argument_slot(interior.end).unwrap().1, 3);
             let entries = &call.data().arguments.entries;
             assert_eq!(entries.len(), 3);
             assert!(matches!(entries[1].element, Required::Missing { .. }));
@@ -158,6 +230,9 @@ fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct()
                     .all(|entry| matches!(entry.separator, Some(Required::Present(_))))
             );
             assert_eq!(call.args().count(), 2);
+        } else if let Some(gap) = text.find(" b") {
+            assert_eq!(call.argument_slot(gap).unwrap().1, 0);
+            assert_eq!(call.argument_slot(gap + 1).unwrap().1, 1);
         } else if text.contains('@') {
             assert_eq!(call.args().count(), 2);
             let skipped = call.unexpected().collect::<Vec<_>>();
@@ -169,6 +244,7 @@ fn missing_list_elements_trailing_separators_and_skipped_input_remain_distinct()
         } else {
             assert!(
                 matches!(call.data().close, Required::Missing { at } if at as usize == text.len())
+                    && call.argument_slot(text.len()) == Some((interior, 0))
             );
         }
         assert_eq!(

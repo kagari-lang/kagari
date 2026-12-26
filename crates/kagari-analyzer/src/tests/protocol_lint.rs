@@ -1,7 +1,7 @@
 use super::harness::{Scratch, TestLspClient, file_uri};
 use lsp_types::{
-    Diagnostic, DidChangeConfigurationParams, DidChangeWatchedFilesParams, FileChangeType,
-    FileEvent, NumberOrString, Position, Range,
+    Diagnostic, DiagnosticTag, DidChangeConfigurationParams, DidChangeWatchedFilesParams,
+    FileChangeType, FileEvent, NumberOrString, Position, Range,
     notification::{DidChangeConfiguration, DidChangeWatchedFiles},
 };
 use serde_json::json;
@@ -35,6 +35,7 @@ fn derived_hash_warning_tracks_an_unopened_sibling_without_an_overlay_edit() {
     let original = client.wait_diagnostics(&uri, 1);
     assert_eq!(original.diagnostics.len(), 1, "{original:?}");
     assert!(has_code(&original.diagnostics[0], "unused_parameter"));
+    assert_eq!(original.diagnostics[0].tags, None);
     update(&client, MANUAL);
     let published = client.wait_diagnostics(&uri, 1);
     assert_eq!(published.diagnostics.len(), 2, "{published:?}");
@@ -68,7 +69,15 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
     let root = scratch.package("optional-lint", ROOT);
     fs::write(root.join("child.kgr"), CHILD).unwrap();
     let uri = file_uri(&root.join("child.kgr"));
-    let mut client = TestLspClient::start(&scratch.0, &[&root], Default::default());
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Default::default(),
+        serde_json::from_value(json!({
+            "textDocument": {"publishDiagnostics": {"tagSupport": {"valueSet": [1]}}}
+        }))
+        .unwrap(),
+    );
     client.open(&uri, 1, CHILD);
 
     let merged = client.wait_diagnostics(&uri, 1);
@@ -77,13 +86,35 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
         .iter()
         .filter(|item| item.source.as_deref() == Some("kagari-lint"))
         .collect::<Vec<_>>();
-    assert_eq!(lint.len(), 1, "{merged:?}");
-    assert!(lint[0].message.contains("visible"));
-    assert_eq!(lint[0].range.start, Position::new(3, 8));
+    assert_eq!(lint.len(), 4, "{merged:?}");
+    for (rule, line, column, name, unused) in [
+        ("unused_parameter", 3, 8, "visible", true),
+        ("unused_binding", 4, 8, "unused", true),
+        ("unnecessary_var", 4, 8, "unused", false),
+        ("unused_parameter", 5, 17, "arg", true),
+    ] {
+        let item = lint
+            .iter()
+            .find(|item| {
+                item.range.start.line == line
+                    && matches!(&item.code, Some(NumberOrString::String(actual)) if actual == rule)
+            })
+            .unwrap();
+        assert!(item.message.contains(name));
+        assert_eq!(
+            item.range,
+            Range::new(
+                Position::new(line, column),
+                Position::new(line, column + name.len() as u32)
+            )
+        );
+        assert_eq!(item.tags, unused.then(|| vec![DiagnosticTag::UNNECESSARY]));
+    }
     let sema = merged
         .diagnostics
-        .into_iter()
+        .iter()
         .filter(|item| item.source.as_deref() == Some("kagari"))
+        .cloned()
         .collect::<Vec<_>>();
     assert!(
         sema.iter()
@@ -98,7 +129,7 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
         settings: json!({"kagari": {"lintEnabled": true}}),
     });
     let restored = client.wait_diagnostics(&uri, 1);
-    assert_eq!(restored.diagnostics.len(), sema.len() + 1);
+    assert_eq!(restored, merged);
     assert!(
         client
             .shutdown()

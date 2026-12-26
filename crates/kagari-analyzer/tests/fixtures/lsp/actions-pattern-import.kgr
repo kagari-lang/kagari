@@ -1,0 +1,29 @@
+mod api;
+
+mod palette {
+    pub enum Flag {
+        Active,
+        Idle,
+    }
+
+    pub use self::Flag::Active as _active;
+
+    pub struct _active {}
+}
+
+use crate::palette::Flag;
+
+mod consumer {
+    use super::*;
+
+    pub fn old(x: Flag, c: bool) -> i32 {
+        match x {
+            _active if c => 1,
+            _ => 2,
+        }
+    }
+}
+
+fn make(_x: _active) -> Flag {
+    _active
+}

@@ -1,6 +1,6 @@
 //! Signature help for an active call in a retained source revision.
 
-mod semantic;
+pub(super) mod semantic;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -13,10 +13,82 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };
-use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
+use kagari_sema::{
+    aggregates::{CatalogView, EnumSignature, VariantSignature},
+    analysis::error::AnalysisError,
+    db::ProjectView,
+    types::TyExt,
+};
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_syntax::ast::visit::NodeRef;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{
+    NominalTy, Ty, TyKind,
+    substitution::{TypeSubstitution, TypeTransformError},
+};
+
+/// Only nonempty positional variants accept call syntax.
+pub(crate) fn tuple_payload(variant: &VariantSignature) -> Option<&[Ty]> {
+    (!variant.payload.is_empty() && variant.shape.labels().is_none()).then_some(&variant.payload)
+}
+
+/// Project the same positional constructor for an applied completion or call.
+/// With no application, borrow the declaration's payload directly.
+pub(crate) fn with_tuple_signature<T>(
+    catalog: &CatalogView<'_>,
+    variant: &VariantSignature,
+    application: Option<Ty>,
+    cancel: &CancellationToken,
+    use_signature: impl FnOnce(&[Ty], &Ty) -> T,
+) -> Result<Option<T>, Cancelled> {
+    let Some(declared) = tuple_payload(variant) else {
+        return Ok(None);
+    };
+    let Some(mut result) = application.filter(
+        |ty| matches!(ty.kind(), TyKind::Enum(owner) if owner.declaration == variant.owner),
+    ) else {
+        return Ok(catalog
+            .enumeration(&variant.owner)
+            .map(|owner| use_signature(declared, &enum_template(owner))));
+    };
+    // Fill only unknown arguments. Ok(1) can still retain Result<i32, E>.
+    if result.is_unresolved() {
+        let Some(owner) = catalog.enumeration(&variant.owner) else {
+            return Ok(None);
+        };
+        result.recover_from(&enum_template(owner));
+    }
+    let TyKind::Enum(owner) = result.kind() else {
+        return Ok(None);
+    };
+    if owner.arguments.is_empty() {
+        return Ok(Some(use_signature(declared, &result)));
+    }
+    let substitution = TypeSubstitution::for_owner(&owner.declaration, &owner.arguments);
+    let mut payload = Vec::with_capacity(declared.len());
+    for ty in declared {
+        cancel.check()?;
+        if !ty.contains_parameter() {
+            payload.push(ty.clone());
+            continue;
+        }
+        match substitution.apply(ty, cancel) {
+            Ok(ty) => payload.push(ty),
+            Err(TypeTransformError::Cancelled) => return Err(Cancelled),
+            Err(TypeTransformError::InvalidContract | TypeTransformError::LimitExceeded) => {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(use_signature(&payload, &result)))
+}
+
+fn enum_template(owner: &EnumSignature) -> Ty {
+    Ty::enumeration(NominalTy {
+        declaration: owner.id.clone(),
+        arguments: owner.generic_params.iter().map(|p| p.as_type()).collect(),
+        associated_types: Default::default(),
+    })
+}
 
 /// A parameter's byte range within the rendered signature label.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,37 +124,44 @@ pub fn signature_help_at(
     cancel: &CancellationToken,
 ) -> Result<Option<SignatureInfo>, AnalysisError> {
     cancel.check()?;
-    let queries = view.queries();
-    // A caret at a module's end can still belong to an unclosed call inside it.
-    let Some(module) = queries.analysis_at(file, offset.saturating_sub(1)) else {
+    let Some(physical) = view.module(file) else {
         return Ok(None);
     };
-    let Some(call) = syntax::active_call(&module.syntax(), offset, cancel)? else {
+    let Some(call) = syntax::active_call(&physical.syntax(), offset, cancel)? else {
+        return Ok(None);
+    };
+    // Trailing trivia can extend beyond the end of a recovered inline module.
+    let queries = view.queries();
+    let Some(module) = queries.analysis_at(file, call.span.start) else {
         return Ok(None);
     };
     let Some(body) = SelectedBody::at(module, call.span.start, cancel)? else {
         return Ok(None);
     };
-    let signature = semantic::signature(&queries, body.queries(cancel), call, cancel)?;
+    let signature = semantic::at(&body.queries(cancel), call, cancel, |contract| {
+        contract.render(&queries, module, call.parameter, cancel)
+    })?
+    .transpose()?;
     cancel.check()?;
     Ok(signature)
 }
 
-/// Projects the active argument type without rendering signature help or
-/// preparing the body a second time.
-pub(crate) fn argument_type_at(
+/// Projects the active parameter's type and optional authored name from the
+/// selected body, without rendering a label or loading documentation.
+pub(crate) fn argument_at(
     file: &FileQueries<'_>,
     expression: NodeRef<'_>,
     offset: usize,
     cancel: &CancellationToken,
-) -> Result<Option<Ty>, Cancelled> {
-    let call = syntax::call_at(expression, offset, cancel);
+) -> Result<Option<(Ty, Option<String>)>, AnalysisError> {
+    let call = syntax::call_at(expression, offset);
     cancel.check()?;
     let Some((_, call)) = call else {
         return Ok(None);
     };
-    Ok(semantic::with_contract(file, call, cancel, |contract| {
-        contract.parameter_type(call.parameter)
-    })?
-    .flatten())
+    let argument = semantic::at(file, call, cancel, |contract| {
+        contract.argument(call.parameter)
+    })?;
+    cancel.check()?;
+    Ok(argument.flatten())
 }
