@@ -108,8 +108,10 @@ the visible opaque declaration. Installation also checks the snapshot
 carrier. An ordinary `NativeRoot<T>` can only cross this adapter in a
 registered DTO, which retains its own actor and type checks.
 
-The verifier checks the closed signature, passing styles and effect summary.
-Installation independently checks the Rust payload, access and exact binding.
+The verifier checks the closed signature. The [Compact import](bytecode/records.md)
+records the Native receiver loan. The selected installation supplies Host
+passing styles and the effect summary, including a Host method's receiver
+access. Installation checks the Rust payload, access and exact binding.
 The effect summary allows allocation, traps and changes to external
 services even for shared receivers. Only the receiver loan and handle access
 determine whether the callback can obtain mutable payload access. Field

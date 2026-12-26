@@ -733,8 +733,8 @@ functions retain a declaration and a binding domain rather than freezing its bod
 
 Use the [SDK error variants](../../crates/kagari/src/failure.rs) to identify
 the failing operation. For instance, a script calling an unknown method
-gets a source diagnostic. A verified import whose installed receiver loan
-differs fails at link time. A live receiver already held under a conflicting
+gets a source diagnostic. A verified import whose installed Native
+receiver loan differs fails at link time. A live receiver already held under a conflicting
 loan produces `RuntimeErrorKind::HostBorrowConflict` during execution.
 
 | Boundary | How to handle failure |

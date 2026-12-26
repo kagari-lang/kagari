@@ -59,7 +59,9 @@ and a plain `&[bool]` input.
 foreign roots, same-width mismatches, reload, collection during decode,
 alias conflicts before entry even for empty arrays, snapshots and disjoint
 writes. Stripped VM and actual JIT calls check effects after provider and
-output errors, cancellation and successful reuse.
+output errors, cancellation and successful reuse. The same module suite
+checks the [Compact contract](spec/bytecode/records.md) separately for
+installed Host passing styles and a mismatched Native receiver loan.
 
 Three focused heap and projection tests also passed under Miri on
 `x86_64-unknown-linux-gnu` with nightly `33686a5743`. That compiler warned

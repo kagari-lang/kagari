@@ -227,28 +227,32 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
         .add_modules([inventory(2)?, combat(restricted)?])?
         .build()?;
     assert_ne!(readonly.registered_modules_fingerprint().unwrap(), contract);
-    // The producer requests an exclusive loan. The consumer only grants shared access.
-    let Err(Error::Link(error)) = readonly.load_bytes(&bytes) else {
+    // Compact carries the Native receiver loan on Config.multiplier.
+    let exclusive_bytes = exclusive.export_bytes(source)?;
+    let Err(Error::Link(error)) = engine.load_bytes(&exclusive_bytes) else {
         panic!("a shared receiver must not authorize an exclusive method");
     };
     assert!(
         matches!(&*error,
             LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch }
-            if declaration.name() == Some("send_message")),
+            if declaration.name() == Some("multiplier")),
         "{error:?}"
     );
-    for (installation, expected, jit) in [
-        (engine, 79, false),
-        (other, 71, false),
+    for (installation, result, hp, jit) in [
+        (engine, 79, 79, false),
+        (other, 71, 71, false),
+        // The installation supplies Host passing styles. The shared preview
+        // leaves hp unchanged after scoring, so hit detects zero damage.
+        (readonly, -1, 82, false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (install()?.with_jit().build()?, 79, true),
+        (install()?.with_jit().build()?, 79, 79, true),
     ] {
         let program = installation.load_bytes(&bytes)?;
         let run = program.bind_scoped::<Player, (), i32>("hit")?;
         let mut actor = program.actor();
         let mut player = Player { hp: 100, level: 3 };
-        assert_eq!(actor.scope_host(&run, &mut player, ())?, expected);
-        assert_eq!((player.hp, player.level), (expected, 3));
+        assert_eq!(actor.scope_host(&run, &mut player, ())?, result);
+        assert_eq!((player.hp, player.level), (hp, 3));
         assert_eq!(actor.jit_entries(), u64::from(jit), "hit");
     }
     Ok(())
