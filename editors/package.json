@@ -17,6 +17,8 @@
     "check:generated": "node scripts/check-generated.mjs",
     "stage:zed": "node scripts/stage-zed.mjs",
     "build:zed": "node scripts/test-zed-build.mjs",
+    "package:zed": "node scripts/package-zed.mjs",
+    "install:zed": "node scripts/install-zed.mjs",
     "test:zed-host": "node scripts/test-zed-host.mjs",
     "test:vscode-host": "node scripts/test-vscode-host.mjs",
     "package:vscode": "node scripts/package-vscode.mjs"
@@ -32,6 +34,8 @@
     "tree-sitter": "0.25.1",
     "tree-sitter-cli": "0.25.10",
     "vscode-oniguruma": "2.0.1",
-    "vscode-textmate": "9.3.2"
+    "vscode-textmate": "9.3.2",
+    "yauzl": "3.4.0",
+    "yazl": "2.5.1"
   }
 }

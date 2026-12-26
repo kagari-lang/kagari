@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, realpath, writeFile, readFile } from
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse, stringify } from 'smol-toml';
-import { stageFileIcons } from './file-icons.mjs';
+import { fileIcons, stageFileIcons } from './file-icons.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 export const artifactsDirectory = path.join(repository, 'target', 'editors');
@@ -90,9 +90,28 @@ export async function snapshotGrammar({ directory } = {}) {
   return { directory: output, grammarRepository, grammarDirectory, repositoryUrl, revision };
 }
 
+export const extensionSource = path.join(repository, 'editors', 'zed');
+const language = 'languages/kagari';
+
+async function languageFiles() {
+  const queries = (await readdir(path.join(extensionSource, language))).filter((name) => name.endsWith('.scm')).sort();
+  for (const required of ['highlights.scm', 'brackets.scm']) {
+    if (!queries.includes(required)) throw new Error(`Missing source query ${required}`);
+  }
+  return ['config.toml', ...queries].map(name => `${language}/${name}`);
+}
+
+// Never copy the whole stage: grammars/kagari contains a disposable Git checkout.
+export async function runtimeFiles(indexOnly = false) {
+  const files = ['extension.toml', 'icon_themes/kagari.json', ...fileIcons.map(name => `icons/${name}`),
+    ...await languageFiles()];
+  if (!indexOnly) files.push('grammars/kagari.wasm', 'extension.wasm');
+  return files;
+}
+
 /** Stage current on-disk assets, including uncommitted generated C, for a dev install. */
 export async function stageZed({ directory } = {}) {
-  const source = path.join(repository, 'editors', 'zed');
+  const source = extensionSource;
   const manifest = parse(await readFile(path.join(source, 'extension.toml'), 'utf8'));
   if (manifest.grammars?.kagari?.path !== grammarSubpath) {
     throw new Error(`Expected the Kagari grammar monorepo path ${grammarSubpath}`);
@@ -109,15 +128,9 @@ export async function stageZed({ directory } = {}) {
   for (const name of ['Cargo.toml', 'Cargo.lock', 'src/lib.rs', 'icon_themes/kagari.json']) {
     await copyFile(path.join(source, name), path.join(extensionDirectory, name));
   }
-  const languageSource = path.join(source, 'languages', 'kagari');
-  const languageDestination = path.join(extensionDirectory, 'languages', 'kagari');
-  await mkdir(languageDestination, { recursive: true });
-  const queries = (await readdir(languageSource)).filter((name) => name.endsWith('.scm')).sort();
-  for (const required of ['highlights.scm', 'brackets.scm']) {
-    if (!queries.includes(required)) throw new Error(`Missing source query ${required}`);
-  }
-  for (const name of ['config.toml', ...queries]) {
-    await copyFile(path.join(languageSource, name), path.join(languageDestination, name));
+  await mkdir(path.join(extensionDirectory, language), { recursive: true });
+  for (const name of await languageFiles()) {
+    await copyFile(path.join(source, name), path.join(extensionDirectory, name));
   }
   const manifestPath = path.join(extensionDirectory, 'extension.toml');
   await writeFile(manifestPath, stringify(manifest));

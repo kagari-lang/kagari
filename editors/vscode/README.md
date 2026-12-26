@@ -2,7 +2,10 @@
 
 The Kagari extension provides syntax highlighting, editing and language server
 features for `.kgr` files. The language ID is `kagari` and the TextMate scope is
-`source.kagari`. The extension is distributed locally as a VSIX.
+`source.kagari`. Install the VSIX matching your **extension host** OS and CPU with
+**Extensions: Install from VSIX...**, then open a `.kgr` file in a trusted workspace.
+The package includes the native analyzer. No separate Rust, Node, PATH setup or
+first-run download is required. For remote development, match the remote host.
 
 ## Develop and install locally
 
@@ -15,19 +18,16 @@ npm --workspace kagari-language test
 npm run package:vscode
 ```
 
-The packaging command bundles the client and writes
-`target/editors/kagari-language-0.1.0.vsix`. Install the file with
-**Extensions: Install from VSIX...**, or run the CLI command below.
+Packaging builds the native release analyzer with Cargo and bundles it alongside
+the client. For example, to install the Windows x64 build:
 
 ```sh
-code --install-extension ../target/editors/kagari-language-0.1.0.vsix
+code --install-extension ../target/editors/kagari-language-0.1.0-win32-x64.vsix
 ```
 
-Build the analyzer separately with `cargo build --locked --release -p kagari-analyzer`.
-The extension starts `kagari-analyzer` on the extension host's PATH over stdio
-when opening a `.kgr` file. Set **Kagari › Server: Path** to the executable if it
-is outside that PATH. The local Cargo build writes it to `target/release/`.
-Use trusted workspaces for analyzer launch and configured external checks.
+An explicit **Kagari › Server: Path** overrides the bundled executable. A client-only
+development build without the binary looks for `kagari-analyzer` on PATH. Analyzer
+launch and configured external checks require a trusted workspace.
 
 For an Extension Development Host, run the following from the repository root.
 
@@ -83,7 +83,7 @@ code settings.
 
 | Setting | Behavior |
 | --- | --- |
-| `kagari.server.path` | Analyzer executable on the extension host. |
+| `kagari.server.path` | Override the executable on the extension host. Empty selects the bundled analyzer. |
 | `kagari.server.debugTcpAddress` | Attach to a running loopback analyzer, for example `127.0.0.1:9257`. |
 | `kagari.server.trace` | `off`, `stderr` in the **Kagari Language Server** output, or an absolute trace file path. |
 | `kagari.lint.enabled` | Toggle open-file lint diagnostics. |

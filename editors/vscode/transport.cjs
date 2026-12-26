@@ -1,3 +1,4 @@
+const { existsSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
@@ -27,13 +28,14 @@ function socketStreams(endpoint) {
   });
 }
 
-function serverOptions(settings) {
+function serverOptions(settings, directory = __dirname) {
   const address = settings.get('server.debugTcpAddress', '').trim();
   if (address) {
     const endpoint = loopbackEndpoint(address);
     return () => socketStreams(endpoint);
   }
-  const command = settings.get('server.path', 'kagari-analyzer').trim() || 'kagari-analyzer';
+  const bundled = path.join(directory, process.platform === 'win32' ? 'kagari-analyzer.exe' : 'kagari-analyzer');
+  const command = settings.get('server.path', '').trim() || (existsSync(bundled) ? bundled : 'kagari-analyzer');
   const trace = settings.get('server.trace', 'off').trim();
   if (trace && trace !== 'off' && trace !== 'stderr' && !path.isAbsolute(trace)) {
     throw new Error('kagari.server.trace requires off, stderr, or an absolute file path');

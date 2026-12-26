@@ -5,6 +5,10 @@ Zed's built-in commands use the server for diagnostics, navigation, formatting
 and code actions. The configuration and queries live in
 [languages/kagari](languages/kagari/), and the launcher lives in [src](src/).
 
+To install a distributed ZIP, follow [INSTALL.txt](INSTALL.txt). Both the
+extension and the native language server are included. The prerequisites below
+are for building from source only.
+
 ## Prerequisites
 
 Use the parent npm workspace's pinned Node dependencies and generated **ABI 15**
@@ -12,10 +16,10 @@ parser. Native capture tests need Python and a C/C++ toolchain (VS 2022 on Windo
 The reproducible grammar build uses **WASI SDK 34.0** and the Rust launcher builds
 for `wasm32-wasip2`. Install the target with `rustup target add wasm32-wasip2`.
 
-Build the analyzer from the repository root with
+For a development extension without a bundled server, build the analyzer with
 `cargo build --locked --release -p kagari-analyzer`. Put the resulting
 `kagari-analyzer` on the PATH visible to Zed or use its language server settings.
-An explicit path takes precedence over worktree PATH discovery. Zed passes
+An explicit path takes precedence over the bundled server, then worktree PATH. Zed passes
 arguments and environment variables directly to the executable.
 
 If a file opened during extension indexing has syntax colors but no
@@ -99,6 +103,33 @@ products in the staging test. To use a Linux SDK from Windows, additionally set
 `KAGARI_TEST_ZED_WSL=Ubuntu`; `WASI_SDK_PATH` remains the host-visible SDK root.
 The non-WASM capture/staging/fetch tests require
 neither an SDK nor a running editor.
+
+## Prebuilt local installation
+
+From `editors/` after `npm ci`, build a redistributable archive and optionally
+install it into your own Zed profile:
+
+```sh
+npm run package:zed
+npm run install:zed
+```
+
+`package:zed` builds both WASM files using the [build options below](#real-wasm-build)
+and the native release analyzer for the packaging host. Without explicit SDK options
+or `WASI_SDK_PATH`, it can reuse Zed's cached WASI SDK 34. The ZIP (for example,
+`target/editors/kagari-zed-0.1.0-win32-x64.zip`) mirrors the Zed extensions layout:
+`installed/kagari` contains the manifest, adapter, grammar and resources;
+`work/kagari/bin` contains the server. No checkout or local grammar URL is needed.
+
+`install:zed` reads that ZIP without recompiling. Use only a trusted build from
+this checkout: file names, CRCs and the manifest are checked, not authenticity.
+This is a local deployment into the default [Zed data directory](https://zed.dev/docs/extensions/installing-extensions),
+not a gallery publication or an official ZIP import command. It replaces only
+`installed/kagari` and the packaged server executable under `work/kagari/bin`.
+An old dev link is detached without touching its target. Previous regular files
+are kept in the printed backup directory. Close Zed before upgrading, then restart it.
+Remove stale `lsp.kagari-analyzer.binary.path` overrides to use the packaged server.
+You can now delete the ZIP and stage. Run both commands again to update.
 
 ## Reproducible development installation
 

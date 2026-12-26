@@ -132,18 +132,21 @@ export async function buildZed({ stage, sdkPath, download = false, timeoutMs = 1
   return result;
 }
 
+export function buildOptions(args) {
+  const unknown = args.filter((arg) => arg !== '--download-sdk' && !arg.startsWith('--sdk=')
+    && !arg.startsWith('--timeout-ms=') && !arg.startsWith('--wsl='));
+  if (unknown.length) throw new Error(`Unknown arguments: ${unknown.join(' ')}`);
+  return { sdkPath: args.find((arg) => arg.startsWith('--sdk='))?.slice(6),
+    wsl: args.find((arg) => arg.startsWith('--wsl='))?.slice(6),
+    download: args.includes('--download-sdk'),
+    timeoutMs: Number(args.find((arg) => arg.startsWith('--timeout-ms='))?.slice(13) ?? 120000) };
+}
+
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log('node scripts/test-zed-build.mjs [--sdk=<WASI SDK 34 host root>] [--wsl=<installed distribution>] [--download-sdk] [--timeout-ms=120000]');
   } else {
-    const unknown = args.filter((arg) => arg !== '--download-sdk' && !arg.startsWith('--sdk=')
-      && !arg.startsWith('--timeout-ms=') && !arg.startsWith('--wsl='));
-    if (unknown.length) { console.error(`Unknown arguments: ${unknown.join(' ')}`); process.exitCode = 1; }
-    else buildZed({ sdkPath: args.find((arg) => arg.startsWith('--sdk='))?.slice(6),
-      wsl: args.find((arg) => arg.startsWith('--wsl='))?.slice(6),
-      download: args.includes('--download-sdk'),
-      timeoutMs: Number(args.find((arg) => arg.startsWith('--timeout-ms='))?.slice(13) ?? 120000),
-    }).catch((error) => { console.error(error); process.exitCode = 1; });
+    await buildZed(buildOptions(args));
   }
 }

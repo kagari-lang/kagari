@@ -58,8 +58,8 @@
       "title": "Kagari",
       "properties": {
         "kagari.server.path": {
-          "type": "string", "default": "kagari-analyzer", "scope": "machine",
-          "description": "Analyzer executable path or command on the extension host's PATH."
+          "type": "string", "default": "", "scope": "machine",
+          "description": "Override the analyzer executable. Leave empty to use the bundled analyzer, or PATH for a development build without one."
         },
         "kagari.server.debugTcpAddress": {
           "type": "string", "default": "", "scope": "machine",

@@ -2475,8 +2475,12 @@ live in [frontend benchmarks](frontend-benchmarks.md).
 
 The [editor tooling workspace](../editors/README.md) independently owns a
 Tree-sitter grammar, Zed queries and adapter, and a VS Code extension with a
-bundled language client. Both editors launch the separate `kagari-analyzer`
-binary over stdio by default. Grammar-based highlighting and editing remain
+bundled language client. Each platform package includes its own native
+`kagari-analyzer` process, launched over stdio. VS Code resolves it beside the
+client on the extension host. Zed resolves it in the extension's private work
+directory, separate from the WASM and grammar installation. Explicit server
+settings override the package; development installs without a bundled binary
+use PATH. Grammar-based highlighting and editing remain
 available independently. The compiler's syntax and HIR own typed semantics;
 editor grammars stay outside analysis and compilation.
 

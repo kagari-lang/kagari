@@ -4157,7 +4157,27 @@ matrices remain open. Renaming a trait member requires coordinated edits
 to methods, associated types or constants across implementations. Fixes
 for associated type choices also remain open. Marketplace publication is
 outside this scope. The [editor guide](../editors/README.md) owns installation
-and host checks for the VSIX and staged Zed extension. Both packages now
+and host checks for the [platform packages](../editors/README.md#distributing-and-installing-editor-packages).
+Follow [VS Code's platform-specific packaging](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+with `vsce` 4.0.0: match the native server to the extension host, not the UI.
+For Zed 1.33, use the [installed/work split](https://zed.dev/docs/extensions/installing-extensions):
+ship the analyzer in the extension's own work directory, which resolves
+relative server commands. The ZIP is an offline overlay, not a gallery API.
+Both builds use Cargo's locked release artifact rather than the builder's PATH.
+Windows checks cover replacement of live and broken dev links, regular-directory
+backup, corrupt ZIP rejection and rollback of the server on adapter failure.
+In isolated Windows x64 profiles with the global analyzer removed from PATH,
+VS Code 1.151.1 passed the installed VSIX suite. Zed 1.33.0 loaded the ZIP's
+grammar and launched its `work/kagari/bin` executable. With only trace arguments
+set, `initialize` and `semanticPreparation` succeeded and `openDiagnostics`
+reached `ready` for `zed-smoke`. The trace is not a raw protocol transcript.
+Both archives passed CRC checks and held the same executable without a
+`VCRUNTIME140.dll` import. Remote workspaces, other platform packages and CI
+remain unverified locally.
+Workspace Clippy on Rust 1.101.0
+is blocked by `unnecessary_lazy_evaluations` in `kagari-sema/src/program.rs:529`
+(`cargo clippy --workspace --all-targets -- -D warnings`); the Sema owner
+should resolve it before workspace acceptance. Both packages now
 include the [shared file icons](../editors/README.md#file-icons). The flame
 uses deep orange on light or unknown backgrounds and gold on dark ones.
 Windows checks covered README and offline viewer theme switching, installed

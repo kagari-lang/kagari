@@ -44,7 +44,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.deepEqual(manifest.contributes.commands.map(({ command }) => command),
     ['kagari.refreshDeclarations', 'kagari.runCheck']);
   const settings = manifest.contributes.configuration.properties;
-  assert.equal(settings['kagari.server.path'].default, 'kagari-analyzer');
+  assert.equal(settings['kagari.server.path'].default, '');
   assert.equal(settings['kagari.server.path'].scope, 'machine');
   assert.equal(settings['kagari.server.debugTcpAddress'].default, '');
   assert.equal(settings['kagari.server.trace'].default, 'off');
@@ -87,7 +87,8 @@ test('packaging uses a payload allowlist and repository-consistent license texts
   assert.deepEqual(rules, ['**', '!package.json', '!README.md', '!LICENSE', '!LICENSE-MIT', '!LICENSE-APACHE',
     '!icon.png', '!kagari-icon-theme.json',
     '!language-configuration.json', '!syntaxes/', '!syntaxes/kagari.tmLanguage.json', '!dist/',
-    '!dist/extension.cjs', '!dist/terminateProcess.sh', '!dist/THIRD-PARTY-NOTICES.txt',
+    '!dist/extension.cjs', '!dist/kagari-analyzer', '!dist/kagari-analyzer.exe',
+    '!dist/terminateProcess.sh', '!dist/THIRD-PARTY-NOTICES.txt',
     '!dist/icons/kgr-light.svg', '!dist/icons/kgr-dark.svg', '!dist/icons/kbc-light.svg',
     '!dist/icons/kbc-dark.svg', '!dist/icons/kapp.svg']);
   const manifest = await json('package.json');

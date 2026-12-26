@@ -226,9 +226,9 @@ jobs:
       - name: Test grammar corpus and selected syntax boundaries
         run: npm run test:grammar
 
-      - name: Build the Zed adapter and WASM grammar (download official WASI SDK 34)
-        timeout-minutes: 6
-        run: npm run build:zed -- --download-sdk
+      - name: Package Zed with WASI SDK 34 and the native analyzer
+        timeout-minutes: 12
+        run: npm run package:zed -- --download-sdk
 
       - name: Test Zed captures, configuration and WASM staging
         timeout-minutes: 6
@@ -251,11 +251,18 @@ jobs:
           mkdir -p ../target/editors
           npm run package:vscode
 
+      - name: Upload Zed package
+        uses: actions/upload-artifact@v7
+        with:
+          name: kagari-zed
+          path: target/editors/kagari-zed-*-linux-x64.zip
+          if-no-files-found: error
+
       - name: Upload VSIX
         uses: actions/upload-artifact@v7
         with:
           name: kagari-vscode
-          path: target/editors/*.vsix
+          path: target/editors/kagari-language-*-linux-x64.vsix
           if-no-files-found: error
 
   compact-jit:

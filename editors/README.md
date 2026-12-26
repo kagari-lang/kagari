@@ -80,10 +80,11 @@ by exact hashes, including when new files have not yet been added to Git.
 
 ## Language server
 
-Both editor extensions use the separately installed `kagari-analyzer` binary.
-Build and install it from the repository root with
-`cargo install --locked --path crates/kagari-analyzer`. Select an absolute binary
-path in editor settings if the editor's environment cannot find it on `PATH`.
+Each platform package includes its own `kagari-analyzer` executable. Neither editor
+requires recipients to install Rust, Node or the server. Explicit executable
+settings take precedence. Development builds without a bundled server search PATH;
+for those, use `cargo install --locked --path crates/kagari-analyzer` from the
+repository root or set the absolute executable path in editor settings.
 The [VS Code](vscode/README.md) and [Zed](zed/README.md) guides describe the
 settings and local packaging for each client.
 
@@ -119,20 +120,25 @@ disk state. Saving an affected document, a relevant file notification or
 Use `cargo test --locked -p kagari-analyzer --test stdio` for real process framing,
 loopback transport and lifecycle checks without launching an editor.
 
-## Local editor installation
+## Distributing and installing editor packages
 
-- **Zed:** run `npm run stage:zed`, then install the printed staged extension
-  directory using **Install Dev Extension**. See the [Zed guide](zed/README.md)
-  for WASI SDK 34, the explicit WASM build and isolated-host probe. The maintained
-  manifest refers to this repository's `main`; staging always replaces it with a
-  resolved local snapshot SHA, so uncommitted grammar changes work without a
-  second maintained repository or an absolute path committed to source.
-- **VS Code:** run `npm run package:vscode` and use **Extensions: Install from
-  VSIX...** with `target/editors/kagari-language-0.1.0.vsix`. For a development
-  checkout, launch an Extension Development Host with `editors/vscode` as its
-  extension-development path after building the extension bundle. The VSIX
-  includes the client bundle. The separately installed analyzer provides the LSP
-  features, while grammar-based highlighting is available from the extension.
+On the build machine, use the Rust toolchain and `npm ci` in `editors/`.
+Run `npm run package:vscode` and `npm run package:zed` (also requires the
+[WASI prerequisites](zed/README.md#prerequisites)). Each command builds the
+locked release server and writes a package below `target/editors/`. Build on
+each target platform; the suffix identifies the editor host OS and architecture,
+not the UI machine for remote workspaces. Windows uses MSVC, Linux uses glibc.
+
+Send just the matching archive to the recipient. For example, on Windows x64:
+
+- **VS Code:** install `kagari-language-0.1.0-win32-x64.vsix` using
+  **Extensions: Install from VSIX...** and open a trusted workspace.
+- **Zed:** unpack `kagari-zed-0.1.0-win32-x64.zip` and follow its
+  [INSTALL.txt](zed/INSTALL.txt). Copy both `installed` and `work` into the
+  extensions directory. Developers can instead run `npm run install:zed`
+  for a [standalone local installation](zed/README.md#prebuilt-local-installation).
+  Use `npm run stage:zed` and **Install Dev Extension** only for development
+  with a live link. Keep that stage while the link is in use.
 
 Actual VS Code host contracts can be run with an existing editor, without an
 editor download:

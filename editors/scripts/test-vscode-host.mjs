@@ -5,6 +5,7 @@ import { access, copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/p
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveCliArgsFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
+import { platform } from './analyzer.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -211,7 +212,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
     'git.enabled': false,
     'chat.disableAIFeatures': true,
     'chat.agent.enabled': false,
-    'kagari.server.path': mode === 'dev' ? path.join(directory, 'missing-analyzer') : analyzer,
+    ...(mode === 'dev' && { 'kagari.server.path': path.join(directory, 'missing-analyzer') }),
     'kagari.checkOnSave.mode': 'off',
   }, null, 2) + '\n');
   console.log(`[kagari-host] ${mode} isolated artifacts: ${directory}`);
@@ -235,7 +236,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
     KAGARI_HOST_MODE: mode, KAGARI_HOST_RUN_DIRECTORY: directory,
     KAGARI_HOST_EXECUTABLE: executable, KAGARI_HOST_EXTENSION_SOURCE: extensionSource,
     KAGARI_HOST_EXTENSIONS_DIRECTORY: extensions, KAGARI_HOST_SAMPLE: sample,
-    KAGARI_HOST_WORKSPACE: workspace, KAGARI_HOST_ANALYZER: analyzer,
+    KAGARI_HOST_WORKSPACE: workspace, KAGARI_HOST_ANALYZER: mode === 'dev' ? analyzer : '',
   };
   if (mode === 'dev') {
     await boundedProcess(process.execPath, [script, '--worker'], {
@@ -327,17 +328,17 @@ async function main() {
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 300000,
     'Host timeout must be 1000..300000 milliseconds');
   const manifest = JSON.parse(await readFile(path.join(extensionSource, 'package.json'), 'utf8'));
-  const vsix = path.resolve(option('vsix') ?? path.join(artifacts, `${manifest.name}-${manifest.version}.vsix`));
+  const vsix = path.resolve(option('vsix') ?? path.join(artifacts, `${manifest.name}-${manifest.version}-${platform}.vsix`));
   const analyzer = path.resolve(option('analyzer') ?? path.join(repository, 'target', 'release',
     process.platform === 'win32' ? 'kagari-analyzer.exe' : 'kagari-analyzer'));
-  await access(analyzer);
+  if (mode !== 'installed') await access(analyzer);
   const executable = await executablePath(option('vscode'));
   const cli = await cliInvocation(executable);
   const version = await boundedProcess(cli.command, [...cli.args, '--version'], {
     timeoutMs: 15000, environment: cli.environment,
   });
   console.log(`[kagari-host] existing executable: ${executable}; version=${version.trim().split(/\r?\n/)[0]}; no download`);
-  console.log(`[kagari-host] real analyzer: ${analyzer}`);
+  if (mode !== 'installed') console.log(`[kagari-host] development analyzer: ${analyzer}`);
   await mkdir(artifacts, { recursive: true });
   if (mode !== 'installed') {
     await boundedProcess(process.execPath, [path.join(path.dirname(script), 'package-vscode.mjs'), '--build-only'], { timeoutMs: 60000 });

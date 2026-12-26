@@ -381,6 +381,8 @@ exports.run = async function run() {
     const relative = path.relative(extensionDirectory, loadedPath);
     assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative), loadedPath);
     assert.notEqual(loadedPath, sourcePath);
+    assert.equal(vscode.workspace.getConfiguration('kagari').get('server.path'), '');
+    await fs.access(path.join(loadedPath, 'dist', process.platform === 'win32' ? 'kagari-analyzer.exe' : 'kagari-analyzer'));
   }
   const manifest = extension.packageJSON;
   assert.equal(manifest.publisher, 'kagari-lang');
@@ -408,7 +410,7 @@ exports.run = async function run() {
     await settings.update('server.path', process.env.KAGARI_HOST_ANALYZER, vscode.ConfigurationTarget.Global);
     await record('[kagari-host] corrected the missing executable once after activation');
   }
-  await record(`[kagari-host] standalone .kgr recognized; analyzer=${process.env.KAGARI_HOST_ANALYZER}`);
+  await record(`[kagari-host] standalone .kgr recognized; analyzer=${process.env.KAGARI_HOST_ANALYZER || 'bundled'}`);
   await checkCodeLens(await checkWorkspaceDefinitions(folders));
   await checkFormatting(folders[0], runDirectory);
   const editor = await vscode.window.showTextDocument(document, { preview: false });

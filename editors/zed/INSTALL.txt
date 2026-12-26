@@ -1,0 +1,24 @@
+Kagari for Zed - offline installation
+
+Use a trusted package matching your local OS and CPU. The native language
+server is included. You do not need Rust, Node, Git, or an existing server.
+
+1. If you have a Kagari development extension, uninstall it in Zed first.
+   Quit Zed. Never extract through a development symlink or junction.
+2. Extract this ZIP to a temporary directory. Locate Zed's extensions folder:
+
+   Windows: %LOCALAPPDATA%\Zed\extensions
+   macOS:   ~/Library/Application Support/Zed/extensions
+   Linux:   ~/.local/share/zed/extensions (or $XDG_DATA_HOME/zed/extensions)
+
+3. Copy installed/kagari to installed/kagari under that folder and copy
+   work/kagari/bin to work/kagari/bin. Create missing parent directories.
+   Keep all other extensions. On upgrade, back up the previous Kagari files
+   first. Do not replace the entire installed or work directory.
+   On macOS/Linux, ensure work/kagari/bin/kagari-analyzer is executable.
+4. Start Zed and open a .kgr file. No server path is needed. If you previously
+   configured lsp.kagari-analyzer.binary.path, clear it to use this bundle.
+   After initial indexing, use Editor: Restart Language Server if necessary.
+
+This ZIP is not an Install Dev Extension input. For an SSH/remote workspace,
+the analyzer must run on the workspace host; a local binary may not match it.

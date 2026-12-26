@@ -12,6 +12,8 @@
 !syntaxes/kagari.tmLanguage.json
 !dist/
 !dist/extension.cjs
+!dist/kagari-analyzer
+!dist/kagari-analyzer.exe
 !dist/terminateProcess.sh
 !dist/THIRD-PARTY-NOTICES.txt
 !dist/icons/kgr-light.svg

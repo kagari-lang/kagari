@@ -13,7 +13,7 @@ The default mode is `both`, run sequentially. Windows discovers the existing
 `Code.exe` through `where.exe code`; no editor is downloaded. Other installations
 can pass `--vscode=/absolute/path/to/the/editor`. `--vsix=/absolute/package.vsix`
 selects a local Kagari VSIX and `--analyzer=/absolute/path/to/kagari-analyzer`
-selects the executable. Host timeouts accept 1000..300000 ms
+selects the development executable only. Host timeouts accept 1000..300000 ms
 (default 120000); discovery, CLI operations and harness packaging are also bounded.
 From `editors/`, `npm run test:vscode-host -- both` exposes the same runner.
 
@@ -51,8 +51,8 @@ successful assertion reports, rejects failure reports and verifies load origin.
 The suite opens a standalone file and verifies that VS Code recognizes `.kgr`
 and activates the bundled client. In development mode the first launch uses
 a missing executable. The test observes no definitions, corrects the path
-once and requires working cross-root navigation. Installed mode starts
-with the working executable. The client launches the real analyzer over
+once and requires working cross-root navigation. Installed mode checks that
+the VSIX contains the native executable and starts with no path override. The client launches the real analyzer over
 stdio, initializes with both workspace folders, and resolves a qualified call
 to the exact URI and name range in each root. It repeats navigation after an
 unsaved editor edit and after a disk-only change. The suite then enables CodeLens

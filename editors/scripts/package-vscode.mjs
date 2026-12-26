@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { buildAnalyzer, executable, platform } from './analyzer.mjs';
 import { stageFileIcons } from './file-icons.mjs';
 
 const require = createRequire(import.meta.url);
@@ -45,13 +46,17 @@ await writeFile(path.join(dist, 'THIRD-PARTY-NOTICES.txt'), await bundledNotices
 await stageFileIcons(dist);
 
 if (!process.argv.includes('--build-only')) {
+  const analyzer = buildAnalyzer();
+  await rm(path.join(dist, executable.endsWith('.exe') ? 'kagari-analyzer' : 'kagari-analyzer.exe'), { force: true });
+  await copyFile(analyzer, path.join(dist, executable));
+  await chmod(path.join(dist, executable), 0o755);
   const { name, version, repository } = JSON.parse(await readFile(path.join(extension, 'package.json'), 'utf8'));
   const readmeBase = `${repository.url.replace(/\.git$/, '')}/blob/HEAD/${repository.directory}`;
   await mkdir(artifacts, { recursive: true });
   // Runtime libraries are inside dist/extension.cjs; workspace dependency trees stay outside the VSIX.
   const result = spawnSync(process.execPath, [require.resolve('@vscode/vsce/vsce'),
-    'package', '--no-dependencies', '--baseContentUrl', readmeBase,
-    '--out', fileURLToPath(new URL(`${name}-${version}.vsix`, artifacts))],
+    'package', '--no-dependencies', '--target', platform, '--baseContentUrl', readmeBase,
+    '--out', fileURLToPath(new URL(`${name}-${version}-${platform}.vsix`, artifacts))],
   { cwd: extension, stdio: 'inherit', timeout: 120000, windowsHide: true });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`VSIX packaging failed (${result.signal ?? result.status})`);

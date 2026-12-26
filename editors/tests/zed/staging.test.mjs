@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, symlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,8 @@ import { parse } from 'smol-toml';
 import { artifactsDirectory, checkoutGrammar, grammarAssets, grammarSubpath,
   productDirectory, runGit, snapshotGrammar, stageZed } from '../../scripts/stage-zed.mjs';
 import { buildZed } from '../../scripts/test-zed-build.mjs';
+import { packageLayout, packageZed } from '../../scripts/package-zed.mjs';
+import { installZed } from '../../scripts/install-zed.mjs';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const sourceExtension = path.join(repository, 'editors', 'zed');
@@ -111,6 +113,55 @@ test('staging cannot overwrite source, escape through symlinks, or replace an ex
   const link = path.join(directory, 'source-link');
   await symlink(sourceExtension, link, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(productDirectory(path.join(link, 'must-not-be-created'), 'unused-'), /below/);
+});
+
+test('install replaces live and dangling dev links without writing through them, and preserves regular installs', async () => {
+  const root = await productDirectory(undefined, 'zed-install-');
+  const stage = await stageZed({ directory: path.join(root, 'stage') });
+  const layout = { ...await packageLayout(), archive: path.join(root, 'kagari.zip') };
+  const extension = stage.extensionDirectory;
+  const installed = path.join(root, 'extensions', 'installed', 'kagari');
+  const link = () => symlink(extension, installed, process.platform === 'win32' ? 'junction' : 'dir');
+  await mkdir(path.dirname(installed), { recursive: true });
+  await mkdir(path.join(extension, 'grammars'));
+  // Opaque payloads here; the SDK-backed build test checks actual WASM contents.
+  await writeFile(path.join(extension, 'grammars', 'kagari.wasm'), 'grammar');
+  await writeFile(path.join(extension, 'extension.wasm'), 'adapter');
+  const analyzer = path.join(stage.directory, 'analyzer');
+  await writeFile(analyzer, 'server');
+  await packageZed(stage, layout, analyzer);
+  await link();
+  const { server } = await installZed(layout, root);
+  assert.equal(await readFile(server, 'utf8'), 'server');
+  assert.equal(path.dirname(server), path.join(root, 'extensions', 'work', 'kagari', 'bin'));
+  assert.ok((await lstat(installed)).isDirectory());
+  assert.deepEqual(await readFile(path.join(installed, 'extension.toml')), await readFile(path.join(sourceExtension, 'extension.toml')));
+  assert.equal(parse(await readFile(stage.manifestPath, 'utf8')).grammars.kagari.repository, stage.repositoryUrl);
+  assert.deepEqual(await readdir(path.join(installed, 'grammars')), ['kagari.wasm']);
+  assert.deepEqual((await readdir(installed)).sort(), ['LICENSE-APACHE', 'LICENSE-MIT', 'extension.toml',
+    'extension.wasm', 'grammars', 'icon_themes', 'icons', 'languages']);
+  await rm(installed, { recursive: true });
+  await link();
+  await rm(stage.directory, { recursive: true });
+  await installZed(layout, root);
+  assert.equal(await readFile(path.join(installed, 'extension.wasm'), 'utf8'), 'adapter');
+  await writeFile(path.join(installed, 'local'), 'keep');
+  const { backup } = await installZed(layout, root);
+  assert.equal(await readFile(path.join(backup, 'installed/kagari/local'), 'utf8'), 'keep');
+  assert.equal(await readFile(path.join(backup, layout.server), 'utf8'), 'server');
+  assert.equal(await readFile(path.join(installed, 'grammars', 'kagari.wasm'), 'utf8'), 'grammar');
+  await writeFile(path.join(installed, 'local'), 'unchanged');
+  await rename(installed, path.join(root, 'saved'));
+  await writeFile(installed, 'unexpected file');
+  await writeFile(server, 'previous server');
+  await assert.rejects(installZed(layout, root), /Unexpected installation entry/);
+  assert.equal(await readFile(server, 'utf8'), 'previous server', 'Roll back the binary when the adapter cannot be replaced');
+  await rm(installed);
+  await rename(path.join(root, 'saved'), installed);
+  await writeFile(layout.archive, 'not a zip');
+  await assert.rejects(installZed(layout, root), /zip|central directory/i);
+  assert.equal(await readFile(path.join(installed, 'local'), 'utf8'), 'unchanged');
+  await rm(root, { recursive: true });
 });
 
 test('optional real Zed-style WASM build (requires WASI SDK 34)', {

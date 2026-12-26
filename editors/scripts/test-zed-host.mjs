@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'smol-toml';
 import { buildZed, run } from './test-zed-build.mjs';
-import { productDirectory, stageZed } from './stage-zed.mjs';
+import { productDirectory, runtimeFiles, stageZed } from './stage-zed.mjs';
 
 const mac = process.platform === 'darwin';
 const windows = process.platform === 'win32';
@@ -119,10 +119,8 @@ async function prepareHost(stage, directory, workspace, indexOnly) {
   await mkdir(installed, { recursive: true });
   await mkdir(config, { recursive: true });
   await mkdir(temporary);
-  const entries = ['extension.toml', 'languages', 'icon_themes', 'icons'];
-  if (!indexOnly) entries.push('grammars/kagari.wasm', 'extension.wasm');
-  for (const entry of entries) {
-    await cp(path.join(stage.extensionDirectory, entry), path.join(installed, entry), { recursive: true });
+  for (const entry of await runtimeFiles(indexOnly)) {
+    await cp(path.join(stage.extensionDirectory, entry), path.join(installed, entry));
   }
   await writeFile(path.join(config, 'settings.json'), JSON.stringify({
     telemetry: { metrics: false, diagnostics: false }, auto_update: false, disable_ai: true,
