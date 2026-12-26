@@ -1,0 +1,28 @@
+value struct Row {
+    val x: i32,
+    val y: i32,
+    val z: i32,
+    val w: i32,
+}
+
+fn rows() -> [Row] {
+    [Row { x: 3, y: 4, z: 5, w: 6 }]
+}
+
+fn log() -> [i32] {
+    [0]
+}
+
+fn mark(effects: [i32]) -> i32 {
+    effects[0] = effects[0] + 1;
+    7
+}
+
+fn edit(items: [Row], effects: [i32], index: u64) {
+    items[index] = Row { x: mark(effects), ..items[0] };
+}
+
+fn inspect(items: [Row], effects: [i32]) -> i32 {
+    val r = items[0];
+    effects[0] * 10000 + r.x * 1000 + r.y * 100 + r.z * 10 + r.w
+}

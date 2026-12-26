@@ -4,8 +4,9 @@
 [Borrow model](architecture.md#host-data-interaction-models) to fixed
 numeric Script arrays. The [embedding API](spec/embedding-api.md#fixed-numeric-array-loans)
 and [Host interop rules](spec/host-interop.md#fixed-array-loans) define
-the shipped interfaces and failure semantics. External memory, persistent
-exchange and structured elements remain [separate proposals](#deferred-proposals).
+the shipped interfaces and failure semantics. The [UI baseline](#ui-baseline)
+informs [BX03](#bx03-layout-checked-records), [BX02a](#bx02a-single-activation-external-views)
+and [BX02b](#bx02b-persistent-exchange).
 
 ## BX01 workload and decision
 
@@ -120,17 +121,228 @@ a 240 × 160 full frame in Ray-Craft
 read a Script `Vec<i32>`. Account for explicit staging or migrate its producer
 to fixed arrays before comparing tiles. Neither demo gates BX01.
 
+## UI baseline
+
+The `kagari-demos` UI on top of `704c01a66` pins the same clean
+Kagari `77b2e111e` for both routes. Run `kagari-ui --bulk --bench` with
+the Cargo config produced by `demos/ui/kagari-ui/pin.ps1`. Its
+`BENCHMARKS.md` records the controls, timing boundaries and allocation
+probe. Existing callbacks remain the default.
+
+- **A** uses the existing node calls. The merged `label` queue needs
+  20,003 calls at 10,001 nodes versus 35,003 for individual fields.
+- **B** reuses Script `[i32]` and `[u8]` arrays and submits both used
+  prefixes once. KUIF v1 has three header words, 17 words per preorder
+  node, exclusive subtree ends and consecutive UTF-8 ranges. At 1280 × 820
+  the opening Gallery frame has 613 nodes and 42,619 bytes. Calls went
+  from 918 to four, including three non-payload calls on both paths.
+- `src/bridge.rs` admits one output route per frame and checks counts
+  before slicing. `src/packet.rs` validates the tree, IDs, bounds, modal
+  layer and text while constructing an owned frame. Errors, duplicate
+  submissions, mixed output and traps discard staged output, mounts and
+  redraw requests. Previous published state survives. This staging
+  leaves ordinary Script and Host effects intact.
+
+The replay checks canonical packets outside timing, tree equality,
+state, redraw and recovery, with an independent Rust queue. Median of
+three warm per-process P50s on Windows x64, i9-12900K, Rust 1.101.0,
+release without LTO and default build parallelism. At 10,001 nodes the
+JIT took 1.61 ms for B versus 6.63 ms for `label` (5.64 ms with the
+original scripts). VM took 22.34 ms versus 4.94 ms (4.66 ms original).
+The JIT gain also held in Gallery and Studio. VM time was concentrated
+in Script production before submission. A 0.20 ms Rust decode control
+alone would miss that cost. GPUI conversion was measured separately.
+Layout, drawing and presentation remain unmeasured.
+
+## BX03 Layout-checked records
+
+**Proposed API.** Allow read-only record parameters in
+plain synchronous Rust callbacks. Script owns a fixed array. Rust borrows
+its contiguous elements until the callback returns. Multiple arguments
+use the existing [BX01 rules](spec/host-interop.md#fixed-array-loans).
+This is the [Borrow model](architecture.md#host-data-interaction-models).
+
+For example, a UI package would import a provider-declared `UiNode` and
+construct values with 17 public numeric fields. A proposed registration
+looks like this (names are provisional).
+
+```rust
+m.record_type::<UiNode>()?;
+m.func("submit", |nodes: &[UiNode], count: i32, text: &[u8], used: i32| {
+    stage_validated_frame(nodes, count, text, used)
+})?;
+```
+
+The typed path C uses the same 17 `i32` fields as B, 68 bytes per element
+on the target with alignment four. The fixed array carries records only.
+KUIF framing belongs to B. The separate text array still uses byte offsets
+and lengths. Rust's owned UI `Node` contains a `String` and cannot serve as
+the borrowed record. Reserve a parent index at begin and write the whole
+value at end when practical. Include any extra state or replacements
+needed for late style changes and subtree ends in producer costs.
+
+**Scope.** One provider owns the nominal declaration. Restrict the initial
+surface to nongeneric, nonempty, flat records of BX01 numeric primitives.
+No Script layout syntax, mutable record loans, record roots, nested products,
+private collection buffers, context callbacks, methods, async inputs or
+borrowed results. Keep the existing numeric `ArrayElement` sealed. No new
+GPU layout class, external allocation, exchange channel or JIT fast path.
+Revisit those independently when a consumer needs them. Factory-sim
+instance upload and over-aligned matrices remain separate follow-ups.
+
+### Ownership and admission
+
+| Owner | Responsibility | Failure |
+| --- | --- | --- |
+| Rust derive and SDK registration | Exact Rust type, ordered field names, numeric kinds and offsets, record size and alignment. Register one public Script `value struct` with immutable fields in the owning module. | Reject an unsupported Rust shape or conflicting registration before use. |
+| Provider contract | Carry the logical declaration and exact array signature through source export, compile-only import and identity checks. | Reject missing or conflicting logical definitions. |
+| Runtime link | Match the installed Rust requirement to the final checked declaration and physical product recipe before admitting the callback. | Reject the affected binding before execution or publishing a reload. |
+| Heap and callback | Check the live fixed array, resolve the rooted arguments after conversions and keep the loans disjoint from all writers. | Fail before callback entry. Keep existing cleanup and trap order. |
+| UI consumer | Validate lengths and node semantics. Own any data needed after return. | Discard a failed frame without publishing partial state. |
+
+**Rust evidence.** Follow [bytemuck 1.25.2 Pod derive](https://docs.rs/bytemuck/latest/bytemuck/derive.Pod.html)
+for field and padding checks. Require `#[repr(C)]`, `Copy` and named public
+fields. Generate the evidence from actual field types and Rust's
+[`offset_of!`](https://doc.rust-lang.org/std/mem/macro.offset_of.html),
+size and alignment. Use the sealed numeric bounds for each field. Exclude
+packed or explicitly aligned records, padding including trailing padding,
+zero-sized fields, bool, char, enums, references and types with drop glue.
+The derive implements an unsafe contract covering the exact type, field
+layout and validity of every bit pattern. A safe user trait, field
+spelling, type name or fingerprint cannot authorize a cast. Kagari also
+requires the installed nominal schema to match.
+
+**Logical identity.** Register the Rust type once in the existing
+[provider index](../crates/kagari-runtime/src/native/provider.rs). Generate
+one logical declaration and use it for registration, source and
+[fingerprinting](../crates/kagari/src/module/fingerprint.rs). The
+[source writer](../crates/kagari/src/module/source.rs) can emit a
+`value struct` definition but its `Writer::ty` cannot yet name one in a
+signature. Extend it alongside [Types::validate](../crates/kagari/src/module/resolve.rs)
+and [contract validation](../crates/kagari/src/module/contract/validation.rs).
+Check category as well as declaration ID. Limit use to direct fixed array
+parameters of plain synchronous functions. Keep returns, nested carriers
+and [owned DTOs](spec/embedding-api.md#value-collections) unchanged.
+
+Reuse [type declaration records](../crates/kagari-exec/src/declarations/wire/declarations.rs),
+[WireType](../crates/kagari-exec/src/type_wire.rs) and the existing
+[Compact tag 18 and L1–L2](spec/bytecode/records.md). Compile-only import
+carries no authority to project Rust memory. Keep physical offsets and
+pointers out of portable data. No wire, execution ABI or version change
+is planned. Specify any newly discovered format need before implementation.
+
+**Link admission.** Carry the requirement on the registered adapter.
+For a new [Native import](../crates/kagari-runtime/src/native/binding/link.rs)
+use the final facts already available in [NativeTargets](../crates/kagari-runtime/src/code/native.rs).
+
+- Check the exact applied `TyKind::ValueStruct` and its ordered public,
+  immutable field names and types against the provider declaration.
+  [AggregateContracts::struct_fields](../crates/kagari-runtime/src/code/aggregate.rs)
+  supplies fields across base and patch. Its key alone omits the category.
+- Compare [Product::scalar_fields](../crates/kagari-exec/src/layout/storage/product.rs),
+  offsets, stride and alignment against the Rust evidence. A unary wrapper
+  can reuse a child recipe and a zero-word child can disappear. A physical
+  match alone cannot authorize access. Reject a missing or incompatible
+  recipe at binding. Other valid programs keep their storage choices.
+- [Exact adapter preparation](../crates/kagari-runtime/src/native/binding.rs)
+  must succeed before the invoker becomes callable. A retained
+  [P3 import reference](spec/bytecode/patches.md) reuses its admitted slot
+  without preparation under the existing importer, provider, signature
+  and layout invariants. An authorized first use can reference an installed
+  layout absent from patch bytes. Validate it against the combined indexes.
+  Reject incompatible publication atomically and preserve [call selection](spec/module-activation.md#live-installations-and-call-selection).
+  No per-frame field scan, per-array cache or global layout registry.
+
+**Live memory.** Product fields use little-endian bytes. Initially enable
+direct borrowing only on little-endian targets with proven alignment.
+Use the [heap's product payload](../crates/kagari-runtime/src/heap/storage/arrays.rs)
+after the stride word, exclude the Buffer flag even for a full buffer,
+and check the live kind and stride. Reuse checked allocation extents.
+Require a non-null aligned payload even for an empty slice. Prove this
+for page and large allocations. Reject unsupported targets at binding.
+Apply [Rust 1.101 slice requirements](https://doc.rust-lang.org/std/slice/fn.from_raw_parts.html)
+to initialized records in one live allocation. No pointer survives a call.
+Use [plain argument staging](../crates/kagari-runtime/src/native/binding/callback/slices.rs)
+and finish alias checks before forming any views. No record decoding,
+additional root or payload allocation is needed to grant the loan.
+
+### BX03 implementation stages
+
+**BX03.1 measured. Hold BX03.2–BX03.5.** The
+[producer comparison](../benchmarks/README.md#ui-record-production)
+reproduces the [UI queue](#ui-baseline) with matched complete-row writes.
+Source and stripped layouts match (17 i32 fields, stride 68, alignment 4).
+The JIT shows no consistent construction win and no extra managed
+allocations. The VM materializes a temporary for each record and two
+more per parent update. At 10,001 nodes with 2,501 updates this adds
+15,003 objects and 3,840,768 charged bytes per frame, even with byte
+copying disabled. This cost precedes any potential Host borrow.
+
+[IP20 VM data production](interpreter-performance-plan.md#ip20-vm-data-production)
+confirmed the decision. At 10,001 nodes with updates and UTF-8 the
+paired record / word time ratio was 1.1635 on VM and 1.0050 on JIT.
+Both direct-store experiments regressed ordinary VM word production.
+Per-label Native copying regressed JIT. Keep BX01 and the current UI
+default. Resume BX03.2 only for a measured record-specific benefit or
+a concrete schema maintenance need with the remaining production cost
+explicitly accepted. Savings common to both producers do not count
+as evidence for a record API.
+
+Keep each checkpoint buildable. Run focused tests and the
+[repository checks](../AGENTS.md#validation-and-execution). Leave full
+workspace and platform matrices to CI. Keep the record adapter private
+until both the link and memory checks are in place.
+
+1. **BX03.1 · Measure before adding APIs.** Use a local 17-field Script
+   `value struct` in the existing queue workload. Compare with B at the same
+   sizes, including initialization, node construction, parent completion
+   and any managed temporaries. Consume all rows and check them against
+   the reference outside timing. Confirm the source and stripped product
+   layout with an independent offset oracle. If construction regresses,
+   diagnose it before proceeding. Continue only for a measurable packing
+   cost or a concrete schema maintenance problem. Record the decision here.
+2. **BX03.2 · Register one record.** After the IP20 decision above,
+   specify the embedding, Host and failure contracts, then add the
+   derive and declaration. Recompile generated source and round-trip
+   the compile-only contract. Verify
+   field-sensitive fingerprints. Reject padding, nonnumeric fields,
+   wrong categories, conflicting IDs and unsupported signature positions.
+   Preserve owned DTO rejection and BX01 registration.
+3. **BX03.3 · Admit the binding.** Connect the adapter to logical and
+   physical facts. Use valid independent stripped inputs with swapped
+   same-kind fields, signedness changes and a nested wrapper to test
+   supplier mismatch. Verify rejection before entry. Test missing Rust
+   evidence at registration and an unavailable recipe at its layout
+   consumer where reachable. Never manufacture a portable proof field.
+   Exercise a retained import, an authorized new import using a base
+   layout and an incompatible patch with the old installation still usable.
+4. **BX03.4 · Project and invoke.** Add the heap projection and a record
+   input kind to `PlainArg`. Expose read-only `&[R]` on `func`. Extend
+   [heap tests](../crates/kagari-runtime/src/heap/arrays/tests.rs) for
+   empty, small, large and Buffer cases. Check pointer identity, signed
+   bits and NaNs under Miri. At the SDK mix two reads of one array, text,
+   a collecting conversion and a disjoint numeric writer. Verify escape
+   rejection, callback failure, cancellation and reuse through stripped
+   VM and observed native JIT entry.
+5. **BX03.5 · Decide adoption.** Run B and C with the same SDK, input,
+   text, capacity policy, validation, ownership and publication. Verify
+   the same replay outputs as A. Compare full-frame time, calls, copies
+   and allocations under the [measurement policy](implementation-roadmap.md#quick-measurements).
+   Require no loan-induced allocation or payload copy. Check an unchanged
+   numeric callback for overhead. Keep the simpler route if gains are
+   inconclusive. Identify any remaining allocation or
+   copy that BX02a could remove before scheduling it.
+
 ## Deferred proposals
 
-Choose follow-ups from the observed costs and ownership needs. BX02a and BX02b are
-independent. BX03 can extend BX01 directly. Each BX04 track depends only
-on the relevant external memory contract and its own prerequisites.
+After the [UI baseline](#ui-baseline) and BX03 assessment, consider BX02a
+before BX02b. Neither requires the other or BX03. Keep the existing
+[roadmap order](implementation-roadmap.md#host-bulk-exchange-order).
 
 | Candidate | Start when | First decision |
 | --- | --- | --- |
 | [BX02a](#bx02a-single-activation-external-views) | A synchronous Host-owned buffer still requires a material staging copy. | Prove non-escape and revocation across all execution paths before exposing a view. |
 | [BX02b](#bx02b-persistent-exchange) | A consumer must retain a completed buffer while the producer continues. | Compare synchronous handoff first. Select frame or stream semantics for the actual consumer. |
-| [BX03](#bx03-layout-checked-records) | Packing structured records into scalar arrays remains costly. | Verify a flat record layout at both ends before allowing direct access. |
 | [BX04 JIT](#bx04-jit-access-to-external-buffers) | A shipped BX02 path spends measurable time repeating access checks. | Prove backing identity and trap order before hoisting. |
 | [BX04 C](#bx04-c-projection) | FFI01 and FFI02 exist and a C caller needs a specific BX02 path. | Project the checked Rust contract and validate lifetime and release rules from C. |
 
@@ -187,27 +399,6 @@ before choosing synchronization. Never block Script waiting for a reader.
   or layout contracts before adoption. Stress delayed readers, wraparound,
   teardown and reload under appropriate race and memory checks before making
   progress guarantees.
-
-### BX03 Layout-checked records
-
-For factory-sim, compare packed scalar staging against direct
-`[GpuInstance]` upload. Consider opt-in `#[repr(C)]` value structs and a Rust
-derive only if packing remains material. Start with flat numeric fields.
-Reuse [Product](../crates/kagari-exec/src/layout/storage/product.rs)
-`scalar_fields()`, stride and alignment for exact comparison at binding.
-Require trusted Rust layout evidence and verify the installed Script layout
-independently, including source-free loading and reload. A digest alone
-cannot establish memory safety.
-
-Reject padding, references, invalid bit patterns, zero-sized fields,
-occupancy maps, incompatible endianness and boxed fallback. Demonstrate
-alignment on small and large allocations before admitting any target layout,
-including a proposed 16-byte-aligned matrix. The current codec uses low
-bytes of a little-endian word. Taking the first four native bytes of a
-64-bit word containing 1 yields zero on big-endian targets. Use width-specific
-encoding if needed, or restrict borrowing to proven compatible layouts.
-Keep ordinary products unchanged. Specify any portable changes before
-implementation.
 
 ### BX04 JIT access to external buffers
 

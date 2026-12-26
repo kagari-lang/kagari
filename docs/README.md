@@ -167,7 +167,9 @@ work and acceptance criteria.
   re-checks. Its first step (IE01, IE12, IE04, IE03) was implemented on
   2026-12-09; the other items wait on decisions D2–D5 or on their owners.
   Adopted items move to their plan owners and the file is removed.
-- [Interpreter performance](interpreter-performance-plan.md): active IP08-IP13.
+- [Interpreter performance](interpreter-performance-plan.md) owns
+  the [IP20 VM data production findings](interpreter-performance-plan.md#ip20-vm-data-production)
+  behind the BX03.2 hold.
   IP08-IP12 cover attribution, internal calls, instruction/operand decisions
   and bounded collection transactions. IP09/IP10 changes passed scoped local
   gates; IP11 candidates were rejected by their performance gates. IP12
@@ -334,8 +336,11 @@ work and acceptance criteria.
   C# (.NET/Unity), Go, and Java (JDK 22+ FFM); not implemented.
 - [Host bulk data exchange](host-bulk-data-exchange-design.md) records the
   [fixed numeric array API](spec/embedding-api.md#fixed-numeric-array-loans)
-  and measurements. External buffers, record layouts, JIT optimization and
-  C bindings remain separate proposals.
+  and [UI replay](host-bulk-data-exchange-design.md#ui-baseline).
+  The [BX03 record proposal](host-bulk-data-exchange-design.md#bx03-layout-checked-records)
+  remains on hold after the [producer measurements](../benchmarks/README.md#ui-record-production)
+  and [IP20](interpreter-performance-plan.md#ip20-vm-data-production).
+  External buffers, JIT optimization and C bindings remain separate proposals.
 - [Host project loader & persistent incremental loading](host-project-loader-design.md):
   queued design (`PL01`–`PL04`) for `Engine::open_project` / `LoadedProject`
   pointing directly at a `Kagari.toml` project or workspace directory—3-tier

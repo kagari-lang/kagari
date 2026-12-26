@@ -1,8 +1,8 @@
 //! Root lifetimes and nominal chains after independent bytecode loading.
 
 use super::{
-    Argument, CancellationToken, RuntimeLimits, StagedProgram, Value, Vm, assert_idle, compile,
-    function,
+    Argument, CancellationToken, Fault, Opcode, RuntimeLimits, StagedProgram, Value, Vm,
+    assert_idle, compile, function,
 };
 use std::fmt::Write;
 
@@ -79,4 +79,56 @@ fn deep_products_round_trip_through_managed_storage_in_either_order() {
         ));
         rows.reverse();
     }
+}
+
+#[test]
+fn failed_product_store_preserves_rhs_effects_and_original_row() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!("../../../tests/fixtures/product-store.kgr"));
+    let [rows, log, edit, inspect] =
+        ["rows", "log", "edit", "inspect"].map(|name| function(&product, name).0);
+    let store = product
+        .instructions(edit)
+        .unwrap()
+        .iter()
+        .find(|i| i.opcode == Opcode::ArraySetRef)
+        .unwrap()
+        .start_pc;
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
+    let Value::Ref(items) = vm.run(rows, &[], &cancel).unwrap() else {
+        panic!("missing rows")
+    };
+    let Value::Ref(effects) = vm.run(log, &[], &cancel).unwrap() else {
+        panic!("missing log")
+    };
+    let args = [
+        Argument::Ref(&items),
+        Argument::Ref(&effects),
+        Argument::Scalar(u64::MAX),
+    ];
+    let Err(error) = vm.run(edit, &args, &cancel) else {
+        panic!("invalid store committed")
+    };
+    assert!(matches!(error.fault, Fault::ArrayIndexOutOfBounds));
+    assert_eq!(error.location.unwrap().pc, store);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+    assert!(matches!(
+        vm.run(inspect, &args[..2], &cancel),
+        Ok(Value::Scalar(13456))
+    ));
+    vm.run(
+        edit,
+        &[
+            Argument::Ref(&items),
+            Argument::Ref(&effects),
+            Argument::Scalar(0),
+        ],
+        &cancel,
+    )
+    .unwrap();
+    assert!(matches!(
+        vm.run(inspect, &args[..2], &cancel),
+        Ok(Value::Scalar(27456))
+    ));
 }

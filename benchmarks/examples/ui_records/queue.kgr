@@ -1,0 +1,253 @@
+//! Same preorder as the UI stress queue. Both paths generate the same text.
+//! Only the borrowed numeric representation is varied. No record loan exists yet.
+
+use alloc::string::String;
+use core::cmp::PartialOrd;
+use core::fmt::Display;
+use core::iter::{Iterable, Iterator};
+
+value struct UiNode {
+    val kind: i32,
+    val id: i32,
+    val w: i32,
+    val h: i32,
+    val gap: i32,
+    val flags: i32,
+    val bg: i32,
+    val fg: i32,
+    val border: i32,
+    val radius: i32,
+    val px: i32,
+    val py: i32,
+    val size: i32,
+    val weight: i32,
+    val start: i32,
+    val length: i32,
+    val end: i32,
+}
+
+static var records: [UiNode] = [];
+static var words: [i32] = [];
+static var utf8: [u8] = [];
+
+pub fn reserve(count: u64, typed: bool) {
+    if typed {
+        val empty = UiNode {
+            kind: 0,
+            id: 0,
+            w: 0,
+            h: 0,
+            gap: 0,
+            flags: 0,
+            bg: 0,
+            fg: 0,
+            border: 0,
+            radius: 0,
+            px: 0,
+            py: 0,
+            size: 0,
+            weight: 0,
+            start: 0,
+            length: 0,
+            end: 0,
+        };
+        records = [empty; count];
+    } else {
+        words = [0; count * 17];
+    }
+    utf8 = [0u8; count * 4];
+}
+
+fn store(
+    typed: bool,
+    index: i32,
+    kind: i32,
+    w: i32,
+    h: i32,
+    gap: i32,
+    bg: i32,
+    fg: i32,
+    radius: i32,
+    x: i32,
+    y: i32,
+    size: i32,
+    weight: i32,
+    start: i32,
+    length: i32,
+    end: i32,
+) {
+    if typed {
+        records[index as u64] = UiNode {
+            kind: kind,
+            id: 0,
+            w: w,
+            h: h,
+            gap: gap,
+            flags: 0,
+            bg: bg,
+            fg: fg,
+            border: -1,
+            radius: radius,
+            px: x,
+            py: y,
+            size: size,
+            weight: weight,
+            start: start,
+            length: length,
+            end: end,
+        };
+    } else {
+        val a = words;
+        val i = (index * 17) as u64;
+        a[i] = kind;
+        a[i + 1] = 0;
+        a[i + 2] = w;
+        a[i + 3] = h;
+        a[i + 4] = gap;
+        a[i + 5] = 0;
+        a[i + 6] = bg;
+        a[i + 7] = fg;
+        a[i + 8] = -1;
+        a[i + 9] = radius;
+        a[i + 10] = x;
+        a[i + 11] = y;
+        a[i + 12] = size;
+        a[i + 13] = weight;
+        a[i + 14] = start;
+        a[i + 15] = length;
+        a[i + 16] = end;
+    }
+}
+
+fn close(typed: bool, index: i32, end: i32) {
+    if typed {
+        val a = records;
+        val i = index as u64;
+        a[i] = UiNode { end: end, ..a[i] };
+    } else {
+        words[(index * 17 + 16) as u64] = end;
+    }
+}
+
+fn label(typed: bool, copy: bool, index: i32, at: i32, s: String, w: i32, color: i32, weight: i32) -> i32 {
+    val len = s.len() as i32;
+    if copy {
+        val dst = utf8;
+        var cursor = at as u64;
+        for byte in s.bytes() {
+            dst[cursor] = byte;
+            cursor += 1;
+        }
+    }
+    store(typed, index, 2, w, 0, 0, -1, color, 0, 0, 0, 13, weight, at, len, index + 1);
+    at + len
+}
+
+// Backfill imitates begin/end. With it disabled, write a complete parent
+// directly into its reserved slot after the children have been emitted.
+pub fn produce(first: i32, count: i32, typed: bool, backfill: bool, copy: bool) -> i32 {
+    if backfill {
+        store(typed, 0, 1, -1, 0, 2, 0x0c1120, 0xe6ebff, 10, 8, 8, 14, 400, 0, 0, 0);
+    }
+    var at = 0;
+    var n = 0;
+    while n < count {
+        val row = 1 + n * 8;
+        val i = first + n;
+        val job = i + 1;
+        val load = (job * 71 + job / 7) % 101;
+        val color = if load >= 90 {
+            0xff7d8a
+        } else if load >= 65 {
+            0xf7c55d
+        } else {
+            0x62ebc1
+        };
+        val state = if load >= 90 {
+            "Critical"
+        } else if load >= 65 {
+            "Active"
+        } else {
+            "Ready"
+        };
+        val zone = if i % 3 == 0 {
+            "East"
+        } else if i % 3 == 1 {
+            "West"
+        } else {
+            "South"
+        };
+        val bg = if i % 2 == 0 {
+            0x131b30
+        } else {
+            0x10172a
+        };
+        val start = at;
+        if backfill {
+            store(typed, row, 0, -1, 32, 10, bg, 0xe6ebff, 6, 12, 6, 14, 400, at, 0, 0);
+        }
+        store(typed, row + 1, 0, 8, 8, 0, color, -1, 4, 0, 0, 14, 400, at, 0, row + 2);
+        at = label(typed, copy, row + 2, at, "JOB-{job}", 130, 0xe6ebff, 600);
+        at = label(typed, copy, row + 3, at, zone, 72, 0x9caecd, 400);
+        if backfill {
+            store(typed, row + 4, 0, 202, 6, 0, 0x232f49, -1, 3, 0, 0, 14, 400, at, 0, 0);
+        }
+        store(typed, row + 5, 0, load * 2 + 2, 6, 0, color, -1, 3, 0, 0, 14, 400, at, 0, row + 6);
+        if backfill {
+            close(typed, row + 4, row + 6);
+        } else {
+            store(typed, row + 4, 0, 202, 6, 0, 0x232f49, -1, 3, 0, 0, 14, 400, at, 0, row + 6);
+        }
+        at = label(typed, copy, row + 6, at, "{load}%", 48, color, 600);
+        at = label(typed, copy, row + 7, at, state, 72, color, 500);
+        if backfill {
+            close(typed, row, row + 8);
+        } else {
+            store(typed, row, 0, -1, 32, 10, bg, 0xe6ebff, 6, 12, 6, 14, 400, start, 0, row + 8);
+        }
+        n += 1;
+    }
+    if backfill {
+        close(typed, 0, 1 + count * 8);
+    } else {
+        store(typed, 0, 1, -1, 0, 2, 0x0c1120, 0xe6ebff, 10, 8, 8, 14, 400, 0, 0, 1 + count * 8);
+    }
+    at
+}
+
+pub fn text() -> [u8] {
+    utf8
+}
+
+// Read back every field outside the measured interval.
+pub fn inspect(typed: bool) -> [i32] {
+    if !typed {
+        return words;
+    }
+    val src = records;
+    val a = [0; src.len() * 17];
+    var i = 0u64;
+    while i < src.len() {
+        val r = src[i];
+        val j = i * 17;
+        a[j] = r.kind;
+        a[j + 1] = r.id;
+        a[j + 2] = r.w;
+        a[j + 3] = r.h;
+        a[j + 4] = r.gap;
+        a[j + 5] = r.flags;
+        a[j + 6] = r.bg;
+        a[j + 7] = r.fg;
+        a[j + 8] = r.border;
+        a[j + 9] = r.radius;
+        a[j + 10] = r.px;
+        a[j + 11] = r.py;
+        a[j + 12] = r.size;
+        a[j + 13] = r.weight;
+        a[j + 14] = r.start;
+        a[j + 15] = r.length;
+        a[j + 16] = r.end;
+        i += 1;
+    }
+    a
+}

@@ -832,6 +832,72 @@ The separate baseline process also varied substantially on A. This sample
 does not establish a scalar speedup. The [Retro-NES comparison](../docs/host-bulk-data-exchange-design.md#retro-nes-integration)
 includes the producer and actual JIT execution.
 
+### UI record production
+
+[The BX03.1 control](examples/ui_records/main.rs) runs the
+[queue producer](examples/ui_records/queue.kgr) with ordinary Script arrays.
+Run timing and allocation diagnostics separately from the repository root.
+
+```text
+cargo run --locked -p kagari-bench --release --example ui_records
+cargo run --locked -p kagari-bench --example ui_records --features jit-dump,gc-stats
+```
+
+For IP20 timing, both builds run three warmups and eleven samples per
+route. Pass `--reverse` to reverse backend, size, treatment and initial
+producer order. Set `UI_RECORDS_KBC` to a distinct disposable output path
+for each process to compare the exact stripped bytes used for execution.
+Use the [IP20 protocol](../docs/interpreter-performance-plan.md#ip20-validation)
+for retention. The earlier exploratory numbers below use fewer samples.
+
+The same row builder writes 17 consecutive `i32` words or one `UiNode`
+value. This isolates the data representation within the
+[UI workload](../docs/host-bulk-data-exchange-design.md#ui-baseline).
+It excludes the KUIF header, UI routing, growth, callback, Host validation
+and GPUI. Each variant gets a fresh actor with fixed row and byte capacity.
+`reserve` includes array initialization. `backfill` closes parents with a
+single word write or a record update. With it off, each parent is written
+once after its children. `utf8` controls the byte loop only. Both arms
+construct the same strings and compute byte offsets.
+
+An independent Rust `repr(C)` row checks field names, order, scalar kinds,
+offsets, stride and alignment in source and decoded stripped layouts.
+The stripped program runs on VM and observed JIT. Check byte count on
+each invocation and read every word and used byte of the final frame
+against a Rust queue after sampling. Earlier readback could allocate
+and trigger collection inside a subsequent sample. No record loan is used.
+
+Local sample on `77b2e111e` plus the example and a local Sema lint edit,
+Windows x64 MSVC, i9-12900K (24 logical CPUs), Rust 1.101.0, workspace
+release profile, default features and build parallelism. Reused builds,
+one producer at a time, two warmups followed by nine alternating pairs.
+Three processes, median of per-process medians in microseconds with
+parent updates and UTF-8 writes enabled. Reserve is one call per process.
+Median export took 102.7 ms and loading took 1.9 ms on VM and 54.5 ms on JIT.
+
+| Backend | Nodes | Reserve words | Reserve records | Produce words | Produce records |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| VM | 513 | 29.8 | 11.6 | 416.1 | 552.9 |
+| VM | 10,001 | 129.7 | 142.1 | 8,373.6 | 9,585.9 |
+| JIT | 513 | 6.7 | 5.0 | 37.0 | 36.7 |
+| JIT | 10,001 | 122.5 | 145.0 | 822.8 | 768.3 |
+
+JIT ordering changed across runs at 10,001 nodes. The allocation signal is
+clearer. A separate dev diagnostic after two warmups gave these managed
+charges per 10,001-node frame with UTF-8 enabled.
+
+| Backend | Writes | Objects | Bytes | Collections |
+| --- | --- | ---: | ---: | ---: |
+| VM | Words, either strategy | 12,500 | 320,000 | 0 |
+| VM | Records, complete parents | 22,501 | 2,880,256 | 1 |
+| VM | Records, parent updates | 27,503 | 4,160,768 | 2 |
+| JIT | Either form and strategy | 7,500 | 160,000 | 0 |
+
+Skipping the byte loop saved 5,000 VM objects and 160,000 charged bytes
+in both representations. The record delta remained. These are managed
+allocation charges, independent of the 68-byte inline array stride.
+See the [decision and next experiment](../docs/host-bulk-data-exchange-design.md#bx03-implementation-stages).
+
 ## Incremental builds and source reload
 
 Use the [incremental example](examples/incremental/main.rs) to compare

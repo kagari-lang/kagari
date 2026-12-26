@@ -7,9 +7,12 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-[BX01](#bx01-host-array-borrowing) passed local acceptance. Resume the
-[review follow-up before step 20](#review-follow-up-before-20). Keep the
-outstanding platform and workspace checks in CI.
+**Resume the [review before step 20](#review-follow-up-before-20).**
+[IP20](interpreter-performance-plan.md#ip20-vm-data-production) found no
+record-specific win that passed the VM and JIT controls. Keep the
+[BX01 UI replay](host-bulk-data-exchange-design.md#ui-baseline) as the
+packed control. [Further Host exchange work](#host-bulk-exchange-order)
+remains conditional. Outstanding CI requirements still apply.
 
 [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
 passed local G0–G6 acceptance ahead of W3 and W5. Validate Windows
@@ -124,6 +127,7 @@ key retains its identity.
 | 13–15 | [Parallel compilation](#1315-bound-parallel-work) | Schedule ready work within measured memory and job budgets. |
 | 16–19 | [Incremental and separate compilation](#1619-reuse-work-across-processes) | Reuse checked answers, implementations and generated products across processes and roots. |
 | VL5 | [Explicit value structs](value-layout-design.md#vl5-explicit-value-structs) | Preserve the compact array and Vec layouts, snapshot rules and whole-value replacement controls. |
+| Conditional | [BX03.2–BX03.5 → BX02a → BX02b](#host-bulk-exchange-order) | Require evidence for record registration, scoped external views or persistent handoff separately. |
 | **Before 20** | [Review follow-up for NI07 and 05–19](#review-follow-up-before-20) | Restore Compact acceptance, fix retention and reuse regressions, then simplify lowering, scheduling and repeated checks. |
 | Alongside 20–30 | [Official packages](stdlib/packages.md#official-packages) | Verify portable consumption of optional packages and tooling in fresh projects and stripped deployments. |
 | 20–23 | [1M through 10M and sustained operation](#scale-and-sustained-operation) | Report build, deployment and live-update results at every viable size. |
@@ -5010,6 +5014,12 @@ is claimed.
 
 ## Interpreter performance follow-up
 
+[IP20](interpreter-performance-plan.md#ip20-vm-data-production) leaves wide
+record temporaries and short-label byte iteration unresolved. Revisit
+only with a way to isolate the shared VM path or avoid per-label Native
+transitions. Historical dispatch, lifecycle and cross-platform acceptance
+remain separate.
+
 [OC01–OC10](compiler-mir-modernization-plan.md#oc01oc10-cross-function-optimization-and-abstraction-costs)
 completed [local acceptance](compiler-mir-modernization-plan.md#oc10-integrated-decision)
 on 2026-12-14. On M1 Max the [integrated comparison](performance-baseline.md#oc10-integrated-comparison)
@@ -5727,9 +5737,28 @@ the [frame comparison](../benchmarks/README.md#frame-transfer) and the
 separate Retro-NES integration. CI still owns the full workspace, pinned
 Miri run and platform, feature and backend matrices.
 
-Reassess [external views, persistent exchange and record layout](host-bulk-data-exchange-design.md#deferred-proposals)
-against remaining costs. Schedule JIT optimization and C projection
-independently. Script slice syntax and collection internals stay out of BX01.
+### Host bulk exchange order
+
+1. **[BX01 UI integration](host-bulk-data-exchange-design.md#ui-baseline)**
+   provides the packed comparison via `kagari-ui --bulk --bench`. Keep
+   [Retro-NES](host-bulk-data-exchange-design.md#retro-nes-integration)
+   as the scalar control.
+2. **BX03.1 → [IP20](interpreter-performance-plan.md#ip20-vm-data-production).**
+   The measured record producer still adds VM temporaries before any Host
+   call. Neither store candidate passed the ordinary word controls.
+3. **[BX03.2–BX03.5](host-bulk-data-exchange-design.md#bx03-implementation-stages)**
+   stay on hold after IP20. Require a record-specific benefit or an
+   accepted production cost for a concrete schema maintenance need.
+4. **[BX02a](host-bulk-data-exchange-design.md#bx02a-single-activation-external-views)**
+   follows if writing into synchronous Host-owned storage would remove a
+   measured allocation or copy.
+5. **[BX02b](host-bulk-data-exchange-design.md#bx02b-persistent-exchange)**
+   follows if the producer needs to advance during a live consumer read.
+
+This order sets priority. BX02a and BX02b remain independent of record
+support and each other. Skip stages without a demonstrated need and resume
+the main queue. [BX04 JIT and C](host-bulk-data-exchange-design.md#deferred-proposals)
+remain separately gated.
 
 ### Host integration follow-ups
 
