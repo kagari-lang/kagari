@@ -777,7 +777,7 @@ dependencies = [
  "kagari-codegen",
  "kagari-exec",
  "kagari-types",
- "object 0.40.0",
+ "object 0.41.1",
 ]
 
 [[package]]
@@ -1309,6 +1309,15 @@ dependencies = [
  "crc32fast",
  "hashbrown 0.17.2",
  "indexmap",
+ "memchr",
+]
+
+[[package]]
+name = "object"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
+dependencies = [
  "memchr",
 ]
 
