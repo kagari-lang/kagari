@@ -1,0 +1,98 @@
+---
+title: 变量、常量与基本类型
+description: 使用 val/var 声明绑定、标量常量与固定宽度基本类型。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 是静态类型语言：每个绑定在编译期都有确定的类型，而局部变量的类型通常可以根据初始化表达式自动推导。
+
+## `val` 与 `var` 绑定
+
+用 `val` 声明不可重新赋值的绑定，用 `var` 声明可重新赋值的绑定：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val name = "Kagari";
+    var score = 10;
+    score += 32;
+    println("{name}: {score}");
+}
+```
+
+尝试给 `val` 重新赋值会在编译期报错：
+
+```kagari
+val limit = 100;
+// limit = 200; // 编译错误：不能给不可变绑定 `limit` 重新赋值
+```
+
+:::tip[`val` 锁定的是变量槽位，而不是冻结内部对象]
+如果 `val` 持有共享对象（如 `Vec` 或带有 `var` 字段的结构体），你依然可以修改对象内部的内容，只是不能把这个变量名指向另一个对象。详见 <a href={zhPage('language/values')}>值语义、共享对象与内存模型</a>。
+:::
+
+所有局部变量在声明时都必须立即初始化，不支持延迟初始化。
+
+## 变量遮蔽（Shadowing）
+
+用 `val` 或 `var` 再次声明同名变量，会在当前作用域创建一个**全新绑定**（甚至可以更换类型）；新绑定的初始化表达式依然可以看到外层的旧值：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val x = 5;
+    val x = x * 2;       // 用 10 遮蔽前一个 x
+    val x = "x={x}";     // 再次遮蔽为 String
+    println(x);          // 输出：x=10
+}
+```
+
+## 编译期常量（`const`）
+
+使用 `const` 定义固定不变的编译期常量。常量必须显式标注类型，目前支持标量（布尔、整数、浮点、`char`、`()`）及其常量标量表达式：
+
+```kagari
+const MAX_PLAYERS: i32 = 16;
+const DOUBLE_LIMIT: i32 = MAX_PLAYERS * 2;
+```
+
+如果需要运行期惰性初始化并跨调用持久保存的状态，请使用 `static`（见 <a href={zhPage('language/modules')}>模块、可见性与静态状态</a>）。
+
+## 基本类型
+
+Kagari 的所有数值位宽都是**固定且与宿主机平台无关**的。语言中没有 `isize` / `usize`，集合长度与标准索引统一使用 `u64`。
+
+| 分类 | 类型 | 无后缀字面量默认类型 | 示例 |
+| --- | --- | --- | --- |
+| 有符号整数 | `i8`、`i16`、`i32`、`i64` | `i32` | `42`、`-7`、`1_000i64`、`0xFFu8` |
+| 无符号整数 | `u8`、`u16`、`u32`、`u64` | `i32`（可按上下文推导） | `0u64`、`255u8`、`0b1010u32` |
+| 浮点数 | `f32`、`f64` | `f64` | `3.14`、`0.5f32`、`1.5e3` |
+| 布尔 | `bool` | — | `true`、`false` |
+| Unicode 标量 | `char` | — | `'a'`、`'雪'`、`'\n'` |
+| 字符串 | `String` | — | `"hello"`、`r"原始 {字面量}"` |
+| 单元类型 | `()` | — | `()`（无返回值函数的返回类型） |
+
+无后缀整数字面量会优先服从上下文期望类型（例如 `val idx: u64 = 0;` 无需后缀），无上下文时默认为 `i32`。
+
+### 显式数值转换
+
+Kagari 绝不会静默做隐式数值拓宽或截断。需要类型转换时使用 `as`，或在关注溢出时使用带检查的转换方法：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val small: i32 = 42;
+    val wide: i64 = small as i64;
+    val ratio: f64 = wide as f64 / 100.0;
+    println("wide={wide}, ratio={ratio}");
+}
+```
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/values')}>值语义、共享对象与内存模型</a>
+- 规范文档：<a href={source('docs/spec/syntax.md#literals')}>字面量规范</a> 与 <a href={source('docs/spec/syntax.md#binding-and-field-writeability')}>绑定可写性规范</a>

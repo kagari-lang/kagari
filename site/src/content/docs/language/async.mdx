@@ -1,0 +1,106 @@
+---
+title: Async and structured concurrency
+description: Write cold async functions, compose futures with join and spawn host-owned tasks in a TaskScope.
+---
+
+import SourceExample from '@components/SourceExample.astro';
+import { page, source } from '@site/links.mjs';
+
+Kagari provides **structured concurrency** built around cold futures and
+host-owned task scopes. Script code never spins up hidden background OS threads;
+the Rust host controls scheduling, I/O completion, and cancellation.
+
+## Cold futures: `async fn`, `async {}`, and `.await`
+
+An `async fn` returns a **cold `Future<T>`**. Calling it captures its arguments
+without running the body; work begins only when you `.await` it or submit it to
+a `TaskScope`:
+
+```kagari
+async fn fetch_bonus(level: i32) -> i32 {
+    level * 10
+}
+
+async fn compute_reward(level: i32) -> i32 {
+    val future = fetch_bonus(level); // cold: has not started yet
+    val bonus = future.await;        // drives the future to completion
+    bonus + 5
+}
+```
+
+You can also create one-shot `async { ... }` blocks and repeatable `async |x| ...`
+closures (which return a fresh `Future<T>` on each call):
+
+<SourceExample
+  path="examples/syntax/async.kgr"
+  command="cargo run -p kagari-cli -- check examples/syntax/async.kgr"
+  result="Type-checks cold async functions, async closures, and nested async blocks."
+/>
+
+## Composing futures with `join` and `try_join`
+
+Import `join` or `try_join` from `std::task` (or `core::task`) to run two cold
+futures concurrently and wait for both:
+
+```kagari
+use std::task::join;
+
+async fn load_profile() -> String { "Kagari" }
+async fn load_score() -> i32 { 42 }
+
+async fn load_summary() -> (String, i32) {
+    join(load_profile(), load_score()).await
+}
+```
+
+- `join(left, right)` runs both futures cooperatively and returns `(A, B)` in
+  input order. If either traps or is cancelled, the sibling is closed cleanly.
+- `try_join(left, right)` works on `Future<Result<A, E>>` and
+  `Future<Result<B, E>>`, returning early on the first `Err` while cancelling
+  the sibling.
+
+## Structured tasks with `TaskScope`
+
+To launch independent concurrent tasks whose lifetime is bounded by the host,
+a Rust host passes a **`TaskScope`** capability into your script. Scripts cannot
+forge a `TaskScope` on their own.
+
+```kagari
+use std::task::{SpawnError, Task, TaskScope};
+
+async fn background_step(id: i32) -> i32 {
+    id * 2
+}
+
+pub async fn run_job(scope: TaskScope) -> Result<i32, SpawnError> {
+    val task: Task<i32> = scope.spawn(background_step(21))?;
+    Ok(task.await)
+}
+```
+
+### Lifecycle guarantees
+
+- **Scope owns admitted tasks**: Dropping a `Task<T>` handle does **not** cancel
+  the task—the host's `TaskScope` keeps driving it until completion or scope
+  shutdown.
+- **Admission errors are explicit**: `scope.spawn(...)` returns
+  `Result<Task<T>, SpawnError>` (`ScopeClosed`, `CapacityExceeded`, or
+  `DispatchUnavailable`).
+- **Explicit cancellation**: Call `task.cancel()` to request cooperative
+  cancellation of a running task. Completed tasks are unaffected, and cancelling
+  a waiting task detaches its wait without cancelling unrelated tasks.
+- **Hot reload safe**: Already-created futures and admitted tasks retain their
+  selected code generation while ordinary inner helper calls select the latest
+  published implementation.
+
+## Driving async scripts from Rust
+
+Because scheduling belongs to the host, `kg run` executes synchronous `main()`
+entries; asynchronous script entries and `TaskScope`s are driven by your Rust
+host runtime. See <a href={page('host/deployment')}>Execution modes, async and deployment</a>
+and the full runnable <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code> host example</a>.
+
+## Further reading
+
+- Next: <a href={page('library/overview')}>Standard library and prelude</a>
+- Normative specs: <a href={source('docs/async-execution-design.md')}>async execution</a> and <a href={source('docs/host-task-scope-design.md')}>host task scopes</a>

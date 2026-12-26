@@ -1,154 +1,122 @@
 ---
-title: Types, values and shared identity
-description: Follow scalar copies, GC-managed objects and shared identity through a small program.
+title: Values, shared objects and memory
+description: Understand GC-managed shared objects, value structs, equality vs identity and Kagari memory semantics.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-Before passing a record to a function, decide what the caller and callee will
-share. Kagari is statically typed, but static typing does not mean every assignment
-copies an object. This chapter builds on
-<a href={page('language/variables')}>bindings</a> and establishes the value model
-used by collections, closures and data models throughout the guide.
+Understanding what happens when you assign a value or pass it to a function is
+the single most important mental model in Kagari. Once this clicks, collections,
+closures, traits, and hot reload all fall into place.
 
-## Two kinds of copying
+## Two kinds of types: Values vs Shared Objects
 
-Scalars, strings, tuples, enums and value structs have **value semantics**.
-Copying an integer copies its number. Copying a record declared with
-`value struct`, a tuple or an enum preserves each member's semantics.
-A member that names an object still names that same object afterward.
-See the <a href={page('language/data-model')}>point snapshot example</a>.
+Every Kagari type falls into one of two categories:
 
-Ordinary structs, arrays, vectors, maps and sets are **identity-bearing objects**. Assignment,
-arguments and returns share their identity. Their script storage is managed by a
-tracing garbage collector, not by Rust moves, lifetimes or a script borrow checker.
-You can keep using an object after passing it to an ordinary function.
+| Category | Types | On assignment / parameter pass | Has object identity (`===`)? |
+| --- | --- | --- | --- |
+| **Values** | Scalars (`i32`, `f64`, `bool`, `char`, `()`), `String`, tuples, `enum`, `value struct` | **Shallow copy** of the value | No |
+| **Shared objects** | Ordinary `struct`, arrays `[T]`, `Vec`, `VecDeque`, `HashMap`, `HashSet`, closures, `native`/`host` objects | **Shares the same GC-managed instance** | Yes |
 
-`val` fixes a slot, not the referenced object. Read-only collection views likewise
-restrict operations through that view; they do not freeze another writable alias.
-There is no generic deep-copy or deep-freeze operation.
-
-## Watch a point change
-
-The example defines a `Point` record. You do not need all the declaration syntax
-yet; pay attention to the point, the pair of numbers and the `fetch` closure.
-
-<SourceExample
-  path="examples/syntax/data-model.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/data-model.kgr"
-  result="main returns 42. kg exits with status 42 without printing the value."
-/>
-
-`point` initially refers to a point with coordinates `20` and `21`. Updating its
-writable `y` field makes the sum `42`, even though `point` is a `val`.
-The tuple `pair` then receives the numbers `20` and `22`; the array `values`
-receives those numbers too.
-
-Later, `fetch()` returns the same point object. Assigning `fetch().y = 42` is
-visible through `point.y`. It does not change the numbers already stored in
-`pair` or `values`. The final sum is still `20 + 22`, so `main` returns `42`.
-
-Conceptual state after the mutation, not Kagari source:
-
-```text
-point and fetch()  -> the same Point object, now x=20, y=42
-pair               -> the value (20, 22)
-values             -> an array object containing 20 and 22
-```
-
-This distinction is shallow, not recursive. If a tuple held a vector instead of
-numbers, copying that tuple would preserve the vector's shared identity.
-
-## Static val still shares an object
-
-A <a href={page('language/modules#choose-const-or-persistent-static-storage')}>module static</a>
-uses the same value model, even when its cell survives compatible reload:
+### Watching the difference in action
 
 ```kagari
-struct Counter { var value: i32 }
-static val COUNTER: Counter = Counter { value: 0 };
+use std::io::println;
 
-fn main() -> i32 {
-    COUNTER.value += 1;
-    COUNTER.value
+value struct Coord {
+    val x: i32,
+    val y: i32,
+}
+
+struct Unit {
+    val name: String,
+    var pos: Coord,
+}
+
+fn move_right(unit: Unit, dx: i32) {
+    val p = unit.pos;
+    unit.pos = Coord { x: p.x + dx, y: p.y };
+}
+
+fn main() {
+    val scout = Unit { name: "Scout", pos: Coord { x: 1, y: 2 } };
+    val saved_pos = scout.pos; // copies Coord by value
+    val alias = scout;         // shares the exact same Unit object
+
+    move_right(alias, 5);
+
+    val old_x = saved_pos.x;
+    val new_x = scout.pos.x;
+    val same = scout === alias;
+    println("saved_x={old_x}, current_x={new_x}, same_unit={same}");
+    // Output: saved_x=1, current_x=6, same_unit=true
 }
 ```
 
-The first call returns 1. Later calls in the same installation update the same
-object. `COUNTER.value += 1` is allowed because the field is writable; assigning
-another Counter to COUNTER would be rejected because its binding is `val`.
-Neither storing an object in a static nor publishing compatible code copies or
-freezes that object.
+Notice two crucial properties:
+1. **No move semantics**: passing `alias` to `move_right` does not consume it.
+2. **Shallow copying**: copying a tuple or `value struct` copies its fields; if one of those fields holds a shared object (such as a `Vec`), both copies still point to that same `Vec`.
 
-Static access can initialize and fail, so assignment first ensures and reads its
-static root **before** evaluating the RHS. Direct `COUNT += rhs()` uses that
-captured number, even if `rhs()` changes COUNT. For a projected destination such
-as `STATE.values[index()] += rhs()`, the root object is captured first, but the
-intermediate fields, bounds and destination value are resolved after the RHS.
-Rebinding STATE does not retarget the old object; replacing that object's `values`
-field affects the final write. Index/RHS evaluation occurs once, and completed
-RHS effects survive a later bounds failure. See the
-<a href={source('docs/spec/value-semantics.md#static-roots')}>exact assignment contract</a>.
+## Three separate mutability questions
 
-## Choose a type deliberately
+Newcomers often conflate binding mutability, field mutability, and read-only
+views. Kagari keeps them completely separate:
 
-Type annotations describe the values allowed in a slot or signature. Unsuffixed
-integer literals use surrounding constraints and otherwise default to `i32`;
-float literals otherwise default to `f64`. A suffix such as `20i64` selects a
-primitive type. It does not authorize arbitrary implicit numeric conversion.
+| Question | Controlled by | Example |
+| --- | --- | --- |
+| Can I reassign this variable? | `val` vs `var` on the binding | `var total = 0; total = 1;` |
+| Can I overwrite this field? | `val` vs `var` on the struct field | `struct Player { var hp: i32 }` |
+| Can this caller mutate the collection? | Read-only interface (`List<T>`) vs mutable (`MutableList<T>` / `Vec<T>`) | `fn count(xs: List<i32>) -> u64` |
 
-The integer types are `i8`, `i16`, `i32`, `i64` and `u8`, `u16`, `u32`, `u64`.
-Their widths do not depend on the host. There are no `isize`/`usize` builtin types,
-aliases or literal suffixes; use `i64`/`u64` for 64-bit values. Standard lengths,
-counts and indices use `u64`, not a host-sized script integer.
+A read-only view like `List<T>` is **shallow and live**: callers holding `List<T>`
+cannot call `push`, yet if another alias holds the underlying `Vec<T>` and
+appends to it, the `List<T>` view immediately sees the new element.
 
-`[20, 22]` creates a fixed-length array of type `[i32]`, with writable elements.
-`Vec::from([20, 22])` explicitly constructs growable vector storage. Array length
-is not a type parameter, and a range index does not create a borrowed slice.
-Read about access views separately in
-<a href={page('library/collections')}>collections and access</a>.
+## Value equality (`==`) vs object identity (`===`)
 
-## Equality is not identity
+- **`==` / `!=`** call the type's checked `PartialEq` implementation. Primitives
+  implement `PartialEq` out of the box; for your own structs and enums, add
+  `#[derive(PartialEq)]` or implement `PartialEq` manually.
+- **`===` / `!==`** test whether two references point to the **exact same
+  heap object**, without calling any user code. They only work on statically
+  known shared object types (never on primitives, `value struct`, or erased
+  interfaces).
 
-`==` asks a type's checked `PartialEq` implementation to compare values. Primitive
-numbers have this support; a user struct or enum needs an explicit implementation.
-Having fields or an object identity supplies no automatic equality implementation.
+```kagari
+use std::io::println;
 
-`===` asks whether two statically known object operands identify the same object.
-`!==` is its negation. These operators do not call user equality code. Interface
-values cannot use them, even when the hidden payload is an object.
-Value structs have no identity. An ordinary struct keeps its identity
-even when all its fields use `val`.
+#[derive(PartialEq)]
+struct Tag {
+    val label: String,
+}
 
-Deliberately invalid fragment, not a diagnostic transcript:
+fn main() {
+    val a = Tag { label: "fire" };
+    val b = Tag { label: "fire" };
+    val same_ref = a;
 
-```text
-1 === 1
+    val eq = a == b;
+    val id_ab = a === b;
+    val id_as = a === same_ref;
+    println("a==b: {eq}, a===b: {id_ab}, a===same_ref: {id_as}");
+    // Output: a==b: true, a===b: false, a===same_ref: true
+}
 ```
 
-Integers are values, not identity-bearing objects. Use `==` to compare these
-numbers. Conversely, replacing `==` with `===` is not a way to implement content
-comparison for an arbitrary generic type or an erased interface.
+## How Kagari manages memory
 
-## Limits and next steps
+- **Generational, incremental GC**: Script objects live on a tracing heap
+  managed by a generational collector with incremental major marking—keeping
+  short-lived allocations cheap and avoiding long collection pauses.
+- **When to choose `value struct`**: Use `value struct` for small, flat data
+  like coordinates, colors, ranges, or timestamps that benefit from copy
+  semantics and zero heap allocation. Use ordinary `struct` for entities with
+  identity or mutable shared state.
+- **Host isolation**: The script GC never owns arbitrary Rust memory. Host
+  resources cross the boundary only through explicit native bindings and
+  checked scopes (covered in <a href={page('host/ownership')}>Ownership and scoped access</a>).
 
-GC manages script reachability; it does not grant access to arbitrary Rust memory
-or remove host rooting and scoped-borrow rules. The external
-<a href={source('docs/spec/host-interop.md')}>host interop specification</a> owns
-those boundaries. Strings use byte lengths and UTF-8 boundary-checked slices,
-not an implicit character-indexed mutable buffer.
+## Further reading
 
-A wide integer does not imply a large allocation: `[4294967296u64]` holds one
-64-bit value, whereas `[0u8; 4294967296u64]` requests that many elements. Capacity
-still depends on address width, element size, allocator limits and available
-memory. Unsupported sizes must not wrap; underlying out-of-memory failure is not
-promised recoverable. See the
-<a href={source('docs/spec/runtime.md#machine-and-resource-boundaries')}>machine and resource boundary contract</a>.
-
-For exact rules, read
-<a href={source('docs/spec/value-semantics.md#values-and-identity')}>values and identity</a>,
-<a href={source('docs/spec/value-semantics.md#accepted-comparison-design')}>comparison eligibility</a>
-and <a href={source('docs/spec/syntax.md#literals')}>literal typing</a>.
-Next, use these values in
-<a href={page('language/control-flow')}>operators and control flow</a>.
+- Next: <a href={page('language/control-flow')}>Operators and control flow</a>
+- Normative spec: <a href={source('docs/spec/value-semantics.md')}>value semantics</a> and <a href={source('docs/spec/runtime.md')}>runtime boundaries</a>

@@ -1,0 +1,90 @@
+---
+title: 字符串、格式化与迭代器
+description: 掌握字符串插值与格式说明、安全 UTF-8 切片以及惰性迭代器链。
+---
+
+import LibraryExamples from '@components/LibraryExamples.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+`String` 是归属 `alloc::string` 的不可变 UTF-8 值类型，惰性迭代器定义在 `core::iter` 中——两者即使在未安装 `std` 的精简宿主里也可以直接使用。
+
+## 字符串插值与格式化
+
+普通双引号字符串原生支持 `{name}` 插值以及冒号后的格式说明。字段访问或复杂表达式需先绑定到局部变量再插值：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val name = "Kagari";
+    val id = 42;
+    val price = 3.125;
+    println("Hello {name}! ID={id:04X}, price={price:.2}, debug={name:?}");
+    // 输出：Hello Kagari! ID=002A, price=3.12, debug="Kagari"
+}
+```
+
+### 常用格式说明符
+
+| 写法 | 输出示例 | 含义 |
+| --- | --- | --- |
+| `"{val}"` | `Kagari` | 调用 `Display` |
+| `"{val:?}"` | `"Kagari"` | 调用 `Debug` |
+| `"{id:#06x}"` | `0x002a` | 带 `0x` 前缀的小写十六进制（同时支持 `X`、`b`、`o`） |
+| `"{price:.2}"` | `3.12` | 保留两位小数（`e` / `E` 为科学计数法） |
+| `"{name:·^8}"` | `·Kagari·` | 按 Unicode 标量宽度对齐（`<`、`^`、`>`）并填充 |
+| `"{{literal}}"` | `{literal}` | 转义花括号字面量 |
+
+### 原始字符串与多行字符串
+
+需要原样保留反斜杠和花括号时，使用原始字符串 `r"..."` 或 `r#"..."#`：
+
+```kagari
+val path = r"C:\games\kagari";
+val json_template = r#"{"greeting": "Hello {name}"}"#;
+```
+
+## UTF-8 字节长度与字符串操作
+
+`String.len()` 返回 **UTF-8 字节数**（`u64`），而非字符数。`slice(start, end)` 会校验 UTF-8 边界，切在多字节字符中间或越界时会触发 Trap。
+
+- **遍历与计数**：`char_count()`、`chars()`、`char_indices()`、`bytes()`、`lines()`、`split(sep)`、`split_whitespace()`。
+- **检索与替换**：`contains`、`starts_with`、`ends_with`、`find`、`replace`、`trim`、`strip_prefix`、`split_once`（均为字面子串匹配，非正则）。
+
+<LibraryExamples owner="String" path="library/core/alloc/string.kgr" methods={['char_count', 'char_indices', 'slice', 'strip_prefix', 'split_once']} />
+
+## 惰性迭代器
+
+对集合调用 `.iter()` 会返回迭代游标。适配器（`map`、`filter`、`take`、`skip`、`zip`、`enumerate`）都是**惰性**的——直到 `collect`、`fold`、`sum`、`find`、`any`、`all`、`count` 或 `for` 循环真正消费时才会逐项拉取：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val nums = Vec::[1, 2, 3, 4, 5, 6];
+    val doubled_evens: Vec<i32> = nums
+        .iter()
+        .filter(|x| x % 2 == 0)
+        .map(|x| x * 10)
+        .collect();
+    println("Result: {doubled_evens:?}"); // 输出：Result: [20, 40, 60]
+}
+```
+
+### 适配器与终端消费者示例
+
+<LibraryExamples owner="IteratorExt" path="library/core/core/iter.kgr" methods={['map', 'filter', 'take', 'take_while', 'zip', 'enumerate']} />
+<LibraryExamples owner="IteratorExt" path="library/core/core/iter.kgr" methods={['find', 'any', 'all', 'fold', 'try_fold', 'collect']} />
+
+### 定长数组辅助方法
+
+<LibraryExamples owner="array" path="library/core/core/array.kgr" methods={['from_fn', 'fill', 'copy', 'copy_within']} />
+
+### 自定义迭代器
+
+在游标结构体上实现 `Iterator`（指定 `type Item` 与 `fn next(self) -> Option<Self::Item>`），并在容器上实现 `Iterable`（`type Iter = MyCursor; fn iter(self) -> MyCursor`），即可无缝接入 `for` 循环与全部 `IteratorExt` 适配器。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('library/math-random')}>数值、数学与随机数</a>
+- 规范文档：<a href={source('docs/spec/builtins.md#primitive-operations-and-formatting')}>字符串与格式化规范</a> 与 <a href={source('docs/spec/builtins.md#iteration-protocols')}>迭代协议规范</a>

@@ -1,88 +1,82 @@
 ---
-title: JSON and logging
-description: Read typed fields, preserve exact integers, serialize shared data and send structured events to an installed sink.
+title: IO, JSON and structured logging
+description: Write to host output, parse and serialize exact JSON values and emit structured log events.
 ---
 
-import { page, source } from '@site/links.mjs';
 import LibraryExamples from '@components/LibraryExamples.astro';
+import { page, source } from '@site/links.mjs';
 
-Enable `std-json` for <a href={source('library/std/std/json.kgr')}>JSON</a>.
-It selects Collections for object and array storage. Logging has a separate
-`std-log` feature and needs a host sink. The `full-stdlib` CLI supplies both.
+Standard library modules that communicate with the outside world (`std::io` and
+`std::log`) go through sinks installed by the host (`kg` installs stdout/stderr
+automatically; Rust hosts configure their own sinks via `Engine::builder()`).
 
-## Parse one document
+## Console output (`std::io`)
 
-`json::parse` returns `Result<JsonValue, JsonError>`. Use `?` to propagate
-a malformed document and `Option` for a field that can be absent. In this
-example, a missing field and a field of the wrong type both mean there
-is no usable count.
+Import `print` or `println` from `std::io`:
 
-```kgr
-use std::json;
-use std::json::JsonError;
-
-fn count(text: String) -> Result<Option<u64>, JsonError> {
-    val row = json::parse(text)?;
-    Ok(row.get("count").and_then(|value| value.as_u64()))
-}
+```kagari
+use std::io::{print, println};
 
 fn main() {
-    assert_eq(count(r#"{"count":0}"#).unwrap(), Some(0u64));
-    assert(count(r#"{}"#).unwrap().is_none());
-    assert(count(r#"{"count":-1}"#).unwrap().is_none());
-    assert(count("[").is_err());
+    print("Status: ");
+    println("ready");
 }
 ```
 
-Use `parse_with_limits(text, max_depth, max_bytes)` for a caller-supplied
-nesting and UTF-8 byte budget. For example, `[1,2]` needs five bytes.
-A larger byte allowance cannot override the host limit. For diagnostics,
-read `error.kind` and, when present, `error.location`.
+## Parsing and writing JSON (`std::json`)
 
-<LibraryExamples owner="std::json" path="library/std/std/json.kgr" methods={['parse']} />
+Enable `std-json` in embedded hosts (included by default in `kg`). `json::parse`
+returns `Result<JsonValue, JsonError>` and preserves **exact 64-bit integers**
+separately from floats:
 
-## Distinguish missing, null and wrong type
+```kagari
+use std::io::println;
+use std::json;
+use std::json::JsonError;
 
-To report precise validation errors, check `as_object` first. For an object,
-`get("note")` returns `None` for an absent key. A present JSON `null` gives
-`Some(value)` with `value.is_null()` true. Only a string yields `Some(text)`
-from `as_str`. See <a href={page('library/option-result')}>Option and Result</a>
-for turning each case into an application error.
+fn read_count(raw: String) -> Result<Option<u64>, JsonError> {
+    val doc = json::parse(raw)?;
+    Ok(doc.get("count").and_then(|v| v.as_u64()))
+}
 
-<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['get', 'get_index', 'is_null', 'as_str', 'as_bool']} />
+fn main() {
+    val ok = read_count(r#"{"count": 42}"#);
+    val missing = read_count(r#"{}"#);
+    println("ok={ok:?}, missing={missing:?}");
+}
+```
 
-## Keep identifiers exact
+### Exact number extraction
 
-| JSON text | `as_i64` | `as_u64` | `as_f64` |
+| JSON input | `as_i64()` | `as_u64()` | `as_f64()` |
 | --- | --- | --- | --- |
 | `-1` | `Some(-1)` | `None` | `None` |
 | `8` | `Some(8)` | `Some(8)` | `None` |
 | `8.0` | `None` | `None` | `Some(8.0)` |
 
-Use `to_f64_lossy` for a measurement where rounding is acceptable. The
-integer 9007199254740993 rounds to 9007199254740992 as an `f64`.
+Use `to_f64_lossy()` when approximate floating-point conversion is acceptable.
+Use `parse_with_limits(text, max_depth, max_bytes)` when parsing untrusted
+payloads with caller-supplied depth and byte budgets.
 
-<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['as_i64', 'as_u64', 'as_f64', 'to_f64_lossy']} />
+### JSON API examples
 
-## Edit and serialize
+<LibraryExamples owner="std::json" path="library/std/std/json.kgr" methods={['parse', 'stringify', 'stringify_pretty']} />
+<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['get', 'get_index', 'is_null', 'as_str', 'as_bool', 'as_i64', 'as_u64', 'as_f64', 'to_f64_lossy', 'as_array', 'as_object']} />
 
-`as_array` and `as_object` return handles to the original containers.
-Changes are visible to the next serialization. A cycle cannot be represented
-in JSON, and object key order is unspecified. Choose compact output for
-transport and `stringify_pretty` for inspection.
+`as_array()` and `as_object()` return live handles to the underlying
+containers—edits appear immediately on the next `stringify` or
+`stringify_pretty` call.
 
-<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['as_array', 'as_object']} />
-<LibraryExamples owner="std::json" path="library/std/std/json.kgr" methods={['stringify', 'stringify_pretty']} />
+## Structured logging (`std::log`)
 
-## Send a structured event
-
-Install a destination with `Engine::builder().with_log_sink(sink)` in Rust.
-For a plain message use `trace`, `debug`, `info`, `warn` or `error`.
-Use `write` with a target and ordered `Field` values when consumers need
-to filter or aggregate events. `Value::Uint` preserves a large order ID.
-
-Check `enabled` before building expensive arguments. A filtered event
-returns `Ok(())`. A rejected write returns `Err(LogError::Rejected)`.
-Success does not guarantee that a buffered sink has flushed.
+In Rust hosts, install a sink with `Engine::builder().with_log_sink(sink)`.
+Scripts can log plain messages (`trace`, `debug`, `info`, `warn`, `error`) or
+structured key-value events via `write` with ordered `Field` entries. Call
+`enabled(level, target)` first before building expensive diagnostic payloads.
 
 <LibraryExamples owner="std::log" path="library/std/std/log.kgr" methods={['enabled', 'write', 'info', 'warn', 'error', 'debug', 'trace']} />
+
+## Further reading
+
+- Next: <a href={page('host/overview')}>First Rust host</a>
+- Normative specs: <a href={source('docs/spec/json.md')}>JSON specification</a> and <a href={source('docs/spec/standard-declarations.md')}>standard declarations</a>

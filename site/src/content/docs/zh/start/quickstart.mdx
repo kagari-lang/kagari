@@ -1,0 +1,145 @@
+---
+title: 快速开始
+description: 五分钟创建第一个 Kagari 项目、运行程序并体验核心语法。
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import { source, zhPage } from '@site/links.mjs';
+
+读完本页后，你将完成 `kg` 命令行工具的创建与运行流程，并用结构体、枚举、模式匹配与集合写出第一个完整的 Kagari 程序。
+
+:::tip[想跳过本地安装直接试试？]
+本页所有代码都可以直接粘贴到 <a href={zhPage('playground')}>在线 Playground</a> 中在浏览器本地编译运行，无需安装 Rust 工具链。
+:::
+
+## 创建并运行第一个项目
+
+如果你尚未构建 `kg`，请先完成 <a href={zhPage('start/installation')}>从源码安装</a>。
+
+<Steps>
+1. **新建应用项目：**
+
+   ```sh
+   kg new hello
+   cd hello
+   ```
+
+   `kg new` 会生成一个干净的最小项目结构：
+
+   ```text
+   hello/
+   ├── Kagari.toml
+   └── src/
+       └── main.kgr
+   ```
+
+2. **运行程序：**
+
+   ```sh
+   kg run
+   ```
+
+   终端将输出：
+
+   ```text
+   Hello, Kagari!
+   ```
+
+   `kg run` 会编译并执行 `src/main.kgr`，正常以退出码 `0` 结束。
+</Steps>
+
+:::note[通过 Cargo 直接运行]
+如果尚未把 `kg` 安装到系统 `PATH`，可以在仓库根目录把命令中的 `kg` 替换为 `cargo run --locked -p kagari-cli --bin kg --`。
+:::
+
+## 五分钟语法巡礼
+
+打开 `src/main.kgr`，将其替换为下面的战斗日志示例。它一次串起了日常最常用的 6 个特性：`val`/`var`、`struct`、`enum`、`match`、`Vec::[...]` 集合字面量以及字符串插值。
+
+```kagari
+use std::io::println;
+
+enum Hit {
+    Normal(i32),
+    Critical(i32),
+    Miss,
+}
+
+struct Player {
+    val name: String,
+    var hp: i32,
+}
+
+impl Player {
+    fn take_hit(self, hit: Hit) -> i32 {
+        val damage = match hit {
+            Hit::Normal(amount) => amount,
+            Hit::Critical(amount) => amount * 2,
+            Hit::Miss => 0,
+        };
+        if damage >= self.hp {
+            self.hp = 0;
+        } else {
+            self.hp -= damage;
+        }
+        damage
+    }
+}
+
+fn main() {
+    val hero = Player { name: "Kagari", hp: 50 };
+    val hits = Vec::[Hit::Normal(12), Hit::Critical(15), Hit::Miss, Hit::Normal(20)];
+
+    var total_damage = 0;
+    for hit in hits {
+        val dealt = hero.take_hit(hit);
+        total_damage += dealt;
+        val hp = hero.hp;
+        println("Hit for {dealt} -> remaining HP: {hp}");
+    }
+
+    val name = hero.name;
+    println("{name} absorbed {total_damage} total damage.");
+}
+```
+
+运行 `kg run`：
+
+```text
+Hit for 12 -> remaining HP: 38
+Hit for 30 -> remaining HP: 8
+Hit for 0 -> remaining HP: 8
+Hit for 20 -> remaining HP: 0
+Kagari absorbed 62 total damage.
+```
+
+## 刚刚发生了什么？
+
+- **`val` 与 `var`**：`hero` 使用 `val` 声明，不能把 `hero` 重新绑定到另一个 `Player`；但它的字段 `hp` 是 `var`，因此 `hero.take_hit(...)` 可以原地修改血量。
+- **GC 共享对象**：把 `self` 传入 `take_hit` 不会移动或消耗 `hero`——普通结构体和集合都是由 GC 管理的共享引用对象。
+- **穷尽式 `match`**：编译器要求覆盖 `Hit` 的所有分支；漏掉 `Hit::Miss` 会在编译期直接报错。
+- **表达式导向**：`take_hit` 最后一行的 `damage` 自动作为返回值，无需写 `return`。
+- **字符串插值**：`"{name} absorbed {total_damage}"` 可直接格式化局部变量。字段访问（如 `hero.hp`）需先绑定到局部变量 `val hp = hero.hp`，再插值 `{hp}`。
+
+## 检查、Lint 与格式化
+
+在不运行脚本的情况下，`kg` 可以快速提供静态校验和代码风格检查：
+
+```sh
+kg check
+kg lint
+kg fmt
+```
+
+- `kg check`：对整个包执行语法与类型检查，不执行代码。
+- `kg lint`：在 `check` 基础上追加风格与潜在隐患检查（未使用变量、多余的 `var`、命名规范等）。
+- `kg fmt`：统一格式化 `.kgr` 源码并完整保留注释。
+
+## 下一步
+
+- 有 Rust 或 TypeScript 经验？阅读 <a href={zhPage('start/coming-from')}>从 Rust 或 TypeScript 快速上手</a>，五分钟建立心智模型。
+- 想在编辑器里获得补全、悬停提示和实时报错？前往 <a href={zhPage('start/editors')}>编辑器与 LSP 配置</a>。
+- 系统学习语言核心？按顺序阅读 <a href={zhPage('language/variables')}>变量与常量</a> 与 <a href={zhPage('language/values')}>类型、值语义与对象同一性</a>。
+- 准备在 Rust 项目中嵌入脚本？直接进入 <a href={zhPage('host/overview')}>第一个 Rust 宿主</a>。
+
+你也可以随时浏览仓库中的完整语法示例目录 <a href={source('examples/syntax')}><code>examples/syntax/</code></a>。

@@ -1,0 +1,91 @@
+---
+title: 错误处理
+description: 使用 Option、Result 与 ? 传播业务错误，并区分可恢复错误与运行时 Trap。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 将**预期内的失败**与**程序缺陷 / 运行时故障**严格分开。语言中没有 `try`/`catch` 异常机制：值缺失与业务错误都是普通值，分别用 `Option<T>` 与 `Result<T, E>` 表达。
+
+## `Option<T>`：可能缺失的值
+
+`Option<T>` 要么是 `Some(value)`，要么是 `None`。标准库中的安全查询（如 `Vec.get`、`Vec.pop`、`HashMap.get`）都返回 `Option`，不会直接 Trap：
+
+```kagari
+use std::io::println;
+
+fn first_even(items: Vec<i32>) -> Option<i32> {
+    for x in items {
+        if x % 2 == 0 {
+            return Some(x);
+        }
+    }
+    None
+}
+
+fn main() {
+    val found = first_even(Vec::[1, 3, 8, 9]).unwrap_or(0);
+    println("First even: {found}"); // 输出：First even: 8
+}
+```
+
+## `Result<T, E>` 与 `?` 传播运算符
+
+`Result<T, E>` 要么是 `Ok(value)`，要么是 `Err(error)`。在返回 `Result`（或 `Option`）的函数内部，后缀 `?` 会在成功时解包值、在失败时立即向上返回 `Err` / `None`：
+
+```kagari
+use std::io::println;
+
+fn divide(a: i32, b: i32) -> Result<i32, String> {
+    if b == 0 {
+        return Err("cannot divide by zero");
+    }
+    Ok(a / b)
+}
+
+fn average_pair(a: i32, b: i32, count: i32) -> Result<i32, String> {
+    val total = a + b;
+    val avg = divide(total, count)?;
+    Ok(avg)
+}
+
+fn main() {
+    match average_pair(20, 22, 2) {
+        Ok(value) => println("Average: {value}"),
+        Err(msg) => println("Error: {msg}"),
+    }
+}
+```
+
+如果内层错误类型 `E1` 与外层函数返回错误类型 `E2` 不同，只要实现了 `E2: From<E1>`，`?` 会自动完成错误类型转换。
+
+## 常用的 `Option` 与 `Result` 组合子
+
+| 方法 | 行为 |
+| --- | --- |
+| `unwrap_or(default)` | 返回内部值，否则返回**提前求值**的默认值。 |
+| `unwrap_or_else(\|\| ...)` | 仅在 `None` / `Err` 时**惰性计算**默认值。 |
+| `map(\|v\| ...)` | 在不解包的前提下转换 `Some(v)` / `Ok(v)` 中的值。 |
+| `and_then(\|v\| ...)` | 串联下一个返回 `Option` 或 `Result` 的步骤。 |
+| `ok_or(err)` / `ok_or_else(\|\| ...)` | 将 `Option<T>` 转为 `Result<T, E>`，便于在 `Result` 函数中配合 `?` 使用。 |
+| `is_some()` / `is_none()` / `is_ok()` / `is_err()` | 检查状态而不取出内容。 |
+
+当默认值构造需要分配内存或执行计算时，优先使用 `unwrap_or_else`；当失败属于正常业务情况时，优先使用 `match`、`if val` 或 `?`，避免直接 `.unwrap()`。
+
+## Trap 与可恢复错误的区别
+
+违反硬性不变式的操作会触发 **Trap**，而不是返回 `Err`：
+
+- 整数算术溢出（`i32::MAX + 1`）与除零（`1 / 0`）
+- 数组或 `Vec` 索引越界（`items[99]`）
+- 显式 `assert(false)` 或对 `None` / `Err` 调用 `.unwrap()`
+- 调用栈溢出或宿主请求取消
+
+:::caution[Trap 无法被 `?` 捕获，也不会回滚已执行的修改]
+Trap 会中止当前脚本调用，并将结构化运行时错误与调用栈返回给 Rust 宿主（在 `kg run` 中则打印到 stderr 并以状态码 `1` 退出）。在 Trap 之前已经写入共享对象或 `static` 的修改不会被自动撤销。
+:::
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/traits')}>泛型、Trait 与接口</a>
+- 规范文档：<a href={source('docs/spec/failure-semantics.md')}>失败语义规范</a> 与 <a href={source('docs/spec/error-reporting.md')}>错误报告规范</a>

@@ -1,0 +1,98 @@
+---
+title: 模式匹配与解构
+description: 解构数据结构、编写带守卫的穷尽 match 以及使用 if val 与 while val。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+模式（Patterns）让你可以用统一的语法在 `val`/`var` 声明、`match` 分支、`if val` 与 `while val` 中检查并提取数据。
+
+## 穷尽式 `match`
+
+`match` 自上而下依次匹配分支，并在编译期强制**穷尽检查**——漏掉任意枚举变体或未覆盖全部取值都会直接报错。
+
+```kagari
+use std::io::println;
+
+enum Status {
+    Ok(i32),
+    Retry { attempts: i32 },
+    Failed(String),
+}
+
+fn summarize(status: Status) -> String {
+    match status {
+        Status::Ok(code) => "ok ({code})",
+        Status::Retry { attempts } if attempts < 3 => "retrying ({attempts})",
+        Status::Retry { .. } => "giving up",
+        Status::Failed(reason) => "failed: {reason}",
+    }
+}
+
+fn main() {
+    println(summarize(Status::Retry { attempts: 2 }));
+    println(summarize(Status::Retry { attempts: 5 }));
+}
+```
+
+### 常用模式语法
+
+| 模式 | 含义 | 示例 |
+| --- | --- | --- |
+| 通配符 `_` | 匹配任意值且不绑定变量 | `_ => "other"` |
+| 或模式 `\|` | 匹配多个候选项（各分支绑定同名变量） | `1 \| 2 \| 3 => "small"` |
+| 闭区间 `..=` | 匹配包含端点的标量范围 | `90..=100 => "A"` |
+| 守卫 `if cond` | 对已绑定变量追加运行时条件 | `n if n % 2 == 0 => "even"` |
+| 省略其余 `..` | 忽略结构体或元组的其余字段 | `Point { x, .. } => x` |
+| 字面量 / `const` | 与常量或标量字面量比较 | `LIMIT => "max"` |
+
+## 在 `val` 和 `var` 中解构
+
+元组、结构体这类不可反驳（必然成功）的模式可以直接在声明时拆包：
+
+```kagari
+struct Rect {
+    val w: i32,
+    val h: i32,
+}
+
+fn main() {
+    val rect = Rect { w: 10, h: 4 };
+    val Rect { w, h } = rect;
+    var (left, right) = (w, h);
+    left += 2;
+    val area = left * right;
+    assert_eq(area, 48);
+}
+```
+
+最外层的 `val` 或 `var` 统一决定所有解构出来的叶子变量是否可重绑定。把标量字段解构到 `var` 中得到的是独立拷贝，修改 `left` 不会回写 `rect.w`。
+
+## 条件匹配：`if val` 与 `while val`
+
+当你只关心某一个分支（例如 `Some(x)` 或 `Ok(v)`）时，用 `if val` 或 `while val` 比完整 `match` 更简洁：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val stack = Vec::[10, 20, 30];
+    while val Some(top) = stack.pop() {
+        println("Popped {top}");
+    }
+
+    val maybe: Option<i32> = Some(42);
+    if val Some(answer) = maybe {
+        println("Answer is {answer}");
+    }
+}
+```
+
+:::tip[区分常量匹配与新变量绑定]
+在 `val` 声明中，裸标识符总是创建新局部变量。而在 `match`、`if val` 与 `while val` 中，如果标识符解析为已有的 `const` 或单元枚举变体（如 `None`），它会作为**值比较**；只有未解析到常量的名称才会绑定新变量。
+:::
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/error-handling')}>错误处理</a>
+- 规范文档：<a href={source('docs/spec/syntax.md#patterns')}>模式匹配规范</a>

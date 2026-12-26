@@ -1,0 +1,59 @@
+---
+title: 第一个 Rust 宿主
+description: 构建 Engine、编译或加载字节码，并从 Rust 类型安全地调用 Kagari 函数。
+---
+
+import SourceExample from '@components/SourceExample.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+在 Rust 中嵌入 Kagari 遵循清晰的四步流程：**构建 `Engine`**（注册允许脚本访问的 API）、**编译或加载 `Program`**、**绑定类型化入口**，以及**在 `Actor` 上执行**。
+
+## 一个完整可运行的宿主示例
+
+下面的仓库示例在 `application::text` 模块注册了 Rust `split_once` 回调，将脚本编译为不含源码的 `.kbc` 字节码，重新加载并类型安全地调用脚本的公开函数 `split_text`：
+
+<SourceExample
+  path="crates/kagari/examples/typed_native.rs"
+  command="cargo run -p kagari --example typed_native"
+  result={'验证并打印 Some(("hello", "雪,")) 以及 None。'}
+/>
+
+## 四个核心宿主类型
+
+| 类型 | 职责 | 线程模型 |
+| --- | --- | --- |
+| **`Engine`** | 持有已注册原生模块、可选标准库配置及编译器/加载器设置。 | 构建后不可变，可安全共享。 |
+| **`Program`** | 已验证并链接好的脚本程序镜像（调用 `.into_shared()` 支持热重载与多 Actor 共享）。 | 代码镜像不可变，支持多 Actor 共享。 |
+| **`Function<Args, Ret>`** | 由 `program.bind::<Args, Ret>("name")` 返回的静态类型检查句柄。 | 可跨多次调用与兼容热重载复用。 |
+| **`Actor` / `Runtime`** | 拥有独立的脚本 GC 堆与调用栈。 | 单一可变所有者（`&mut actor`），同一时刻仅单线程驱动。 |
+
+## 按需裁剪标准库模块
+
+`core` 与 `alloc` 始终内置，其余标准库模块在 `Engine::builder()` 上显式开启：
+
+- 开启 Cargo feature `stdlib` 并调用 `.with_stdlib()` 启用全部标准库；
+- 或仅开启特定 feature（如 `std-math`、`std-json`）并调用 `.with_std_modules([StdModule::Math])`；
+- 通过 `.with_output(...)` 挂载 `std::io`，通过 `.with_log_sink(...)` 挂载 `std::log`。
+
+## 调用约定与参数元组
+
+`program.bind::<Args, Ret>("name")` 使用 **Rust 元组** 表示脚本参数列表：
+
+- `()` — 无参数
+- `(String,)` — 单个参数（注意尾随逗号！）
+- `(i32, String)` — 两个参数
+- `((i32, i32),)` — 单个元组类型参数
+
+`program.bind` 按名称绑定 `pub` 公开函数。如需运行脚本的无参 `fn main()`（不论私有还是公开），请调用 `actor.run_entry(&cancel)`，并通过 `actor.entry_failure(&value)` 检查外层 `Result::Err`。
+
+## 清晰区分不同阶段的错误
+
+- **编译错误**：返回带源码行列信息的结构化诊断。
+- **加载 / 链接错误**：在任何脚本代码执行前拦截非法字节码、缺失原生提供者或不兼容热重载候选。
+- **执行错误（Trap 与取消）**：可检查 `code()`、可选源码位置 `location()` 与脚本调用栈。
+- **脚本返回的 `Err(e)`**：属于 `Result` 返回值的普通业务数据，而非运行时 Trap。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('host/native')}>原生函数、类型与 Serde 互操作</a>
+- 规范文档：<a href={source('docs/spec/embedding-api.md')}>嵌入 API 规范</a> 与 <a href={source('crates/kagari/src/error.rs')}>Rust 错误类型定义</a>

@@ -1,99 +1,56 @@
 ---
 title: Status and limits
-description: Understand the current source-build workflow, execution and library boundaries, and tools that are not yet available.
+description: See what is ready today, what is experimental and what is planned across Kagari.
 ---
 
 import { page, source } from '@site/links.mjs';
 
-Kagari is an early-development, statically typed scripting language for
-Rust-hosted applications. Use the source checkout and its current contracts, not
-a production-readiness or release-compatibility assumption. Registry reservation
-packages are **not functional releases**; start with
-<a href={page('start/installation')}>source installation</a>.
+Kagari is in active early development and currently distributed from source.
+This page summarizes what works today, where boundaries sit, and what is still
+on the roadmap so you can evaluate it honestly.
 
-## What you can use now
+## Feature matrix
 
-- Check and execute typed `.kgr` programs with functions, closures, structs, enums,
-  patterns, generics, traits/interfaces and `Option`/`Result` propagation. The
-  <a href={page('start/quickstart')}>quickstart</a> starts with a runnable expression program.
-- Iterate over fixed-length arrays, bounded integer ranges and explicit String
-  cursors. Std supplies read-only and mutable collection interfaces alongside
-  `Vec`, `VecDeque`, `HashMap` and `HashSet`.
-  Begin with the <a href={page('library/overview')}>library guide</a> rather than
-  assuming every similarly named Rust API exists.
-- Check local package workspaces and declared modules; emit and validate `.kbc`
-  artifacts for execution without source. Current package acquisition is local,
-  not a remote package-registry workflow.
-- Embed through the Rust SDK, install typed native APIs and publish checked reload
-  candidates. Active calls keep their bodies; ordinary inner calls select
-  current implementations. The external
-  <a href={source('docs/spec/embedding-api.md')}>embedding contract</a> and
-  <a href={source('docs/spec/module-activation.md')}>activation rules</a> describe
-  those host-managed operations.
-- Format, check and lint with `kg`, and install local Zed/VS Code syntax adapters.
-  See <a href={page('reference/cli')}>CLI and diagnostics</a> and
-  <a href={page('start/editors')}>editor setup</a>.
+| Area | Status | Details |
+| --- | --- | --- |
+| Core language & type system | **Ready** | `val`/`var`, `struct`, `value struct`, `enum`, generics, traits, interfaces, `#[derive(...)]`, closures, pattern matching, `Option`/`Result` + `?`, scalar `const`, persistent `static`. |
+| Structured concurrency (`async`) | **Ready** | `async fn`, `await`, cold `Future`, `TaskScope`, cooperative cancellation, host-driven async execution. |
+| Memory management (GC) | **Ready** | Generational, incremental tracing GC for script objects; `value struct` for inline copy values; isolated from Rust host memory. |
+| Standard library | **Ready (focused)** | `core` / `alloc` / `std`: `Vec`, `VecDeque`, `HashMap`, `HashSet`, read-only `List`/`Map`/`Set` views, strings, iterators, `num`/`math`/`random`, `json`, `log`, `io`. |
+| Rust host SDK & hot reload | **Ready** | Typed closures, `native struct`, scoped `host struct`, Serde DTO interop, declaration exports, atomic live reload preserving active frames & `static` cells. |
+| CLI & formatting/linting | **Ready** | `kg new`, `init`, `check`, `lint`, `fmt`, `build`, `run`, `inspect`, `clean`, incremental project builds, JSON diagnostics. |
+| Editor & LSP (`kagari-analyzer`) | **Ready (local)** | Bundled in local VS Code & Zed extensions: live diagnostics, completion, hover, goto-definition, references, rename, semantic tokens, outline, formatting. Not yet on public marketplaces. |
+| Cranelift JIT | **Experimental** | Optional `--features jit` (`--jit=tiered` / `--jit=eager`) on source and `.kbc` artifacts; unsupported paths fall back to the interpreter before entry. |
+| AOT native bundles | **Experimental** | Optional `--features aot` (Cranelift & LLVM backends) for x86_64 Windows MSVC trusted DLL bundles alongside `.kbc`; not general cross-compilation or standalone binaries. |
+| Interactive debugger / DAP | **Planned** | `DebugSession` currently supports rooted snapshots and binding watches; interactive breakpoint pausing and DAP adapters are designed but not yet shipped. |
+| `const fn` & reflection | **Planned** | Compile-time constants are currently scalar-only; runtime reflection and interface downcasting are designed in roadmap plans. |
+| Package registry, `kg repl`, `kg test` | **Planned** | Package dependencies currently use local paths or host-supplied sources; no remote registry, REPL, or built-in test runner yet. |
 
-## Shared objects, not Rust moves
+## Core runtime guarantees and boundaries
 
-`val` prevents rebinding; it does not freeze a referenced object. Assignment and
-argument passing share structs and collections. Read-only collection views hide
-container mutators but stay live, and referenced elements may still be writable.
-There is no script-visible Rust borrow checker, lifetime model, general deep copy
-or deep freeze. <a href={page('language/values')}>Types and shared values</a> explains
-what copying a value does in practice.
+### Shared objects, not Rust ownership in scripts
 
-GC manages script-owned objects, not unrestricted Rust references. Installed host
-interfaces retain their separate access, borrow, rooting and lifetime checks.
-One script heap is driven exclusively on one host thread at a time; shared
-concurrent script-heap mutation is not provided.
+- `val` prevents reassigning a binding, not mutating fields of a shared object.
+- Read-only collection views (`List`, `Map`, `Set`) restrict mutation through that view while remaining live—another writable alias can still change the underlying container.
+- One script heap runs on one host thread at a time; concurrent shared-heap mutation is not supported.
 
-## Failures do not roll back earlier work
+### Failures do not roll back side effects
 
-For example, if a script updates a score and then traps on an invalid index, the
-completed score update remains. `Result` handles ordinary business rejection;
-`?` is not an exception handler for overflow, bounds failures or cancellation.
-Cleanup releases execution resources without undoing business effects. Hosts
-that need a transaction must define one explicitly. See the external
-<a href={source('docs/spec/failure-semantics.md')}>failure contract</a>.
+`Result` + `?` handles expected domain errors. Traps (overflow, out-of-bounds
+indexing, division by zero) and cancellation abort execution and clean up
+runtime resources cleanly, **without** rolling back earlier mutations. Hosts that
+need transactional rollback should model it explicitly. See
+<a href={source('docs/spec/failure-semantics.md')}>failure semantics</a>.
 
-Kagari primarily embeds trusted scripts. Cooperative cancellation and call-depth
-protection do not provide hard preemption, process isolation or per-script
-CPU/memory quotas. A blocking Rust callback cannot be forcibly interrupted by a
-script cancellation request. Hosts own service admission, deadlines and isolation
-for untrusted code; see <a href={source('docs/spec/security.md')}>execution control and access</a>.
+### Security model
 
-## Native execution is a limited optional mode
+Kagari is designed primarily for trusted or host-curated scripts. Cooperative
+cancellation and call-depth limits prevent runaway script loops, but do not
+provide OS-level process sandboxing or forcibly interrupt a blocking Rust
+callback. For untrusted multi-tenant workloads, combine Kagari with host-level
+deadlines and isolation. See <a href={source('docs/spec/security.md')}>security and access</a>.
 
-The interpreter is the default CLI path. The optional Cranelift JIT works
-with both source and compiled artifacts. `--jit=eager` requires a native
-entry, while `--jit=tiered` starts in the interpreter. Both follow the
-<a href={page('reference/cli#entry-and-exit-status')}>CLI exit rules</a>. The
-<a href={source('docs/spec/jit.md')}>JIT specification</a> owns current coverage
-and fallback rules.
+## Further reading
 
-AOT is a separate, feature-gated trusted-bundle workflow for the documented
-x86_64 Windows MSVC scalar subset. It is not general cross-compilation or a
-standalone executable distribution. Unsupported entries fail the AOT build; see
-<a href={source('docs/spec/aot.md')}>AOT deployment</a> for target, linker and trust
-requirements. Neither native mode implies wider language or API support.
-
-## Do not plan around unavailable tools or APIs
-
-- There is no implemented `kg repl` or `kg test` command.
-- Syntax adapters do not start a language server. The separate analyzer currently
-  supplies stdio lifecycle/document synchronization, not semantic IDE features,
-  diagnostics, completion or formatting. Marketplace publication and automatic
-  server-launch integration are not available.
-- Interactive debugger/DAP control is not shipped. Existing debugger hooks and
-  snapshot notifications are not an interactive paused session.
-- Runtime interface type tests/downcasts and automatic suspended-state migration
-  are not available. Reload is not arbitrary type mutation or monkey-patching.
-- Full Rust standard-library parity, implicit host IO and deep collection
-  snapshots are not part of the installed library surface.
-
-This page is a user-facing boundary summary, not a delivery schedule. Consult
-<a href={page('reference/specifications')}>the specification index</a> for precise
-current rules. The external <a href={source('docs/project_goal.md')}>project goals</a>
-and <a href={source('docs/implementation-roadmap.md')}>roadmap</a> own direction and
-pending work; a proposal there is not an available command or API.
+- <a href={page('reference/specifications')}>Specifications and sources</a> — exact contracts for syntax, bytecode, JIT, AOT, and embedding.
+- <a href={source('docs/project_goal.md')}>Project goals</a> and <a href={source('docs/implementation-roadmap.md')}>implementation roadmap</a> — active architectural plans and milestones.

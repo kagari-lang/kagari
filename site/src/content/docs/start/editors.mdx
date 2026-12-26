@@ -1,23 +1,33 @@
 ---
 title: Editor setup
-description: Install local Zed or VS Code syntax support and understand the separate analyzer's current limits.
+description: Install VS Code or Zed support with the bundled kagari-analyzer language server.
 ---
 
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 import { page, source } from '@site/links.mjs';
 
-Make `.kgr` files easier to read and edit, then use the CLI to check them. The
-repository provides local syntax adapters for Zed and VS Code. They supply
-highlighting, comment toggling and bracket/quote pairing, **not** type checking
-or automatic language-server startup. They are not marketplace releases.
+Kagari provides local extensions for **VS Code** and **Zed**, both powered by the
+`kagari-analyzer` Language Server Protocol (LSP) server. Each extension bundles
+syntax highlighting, file icons, and `kagari-analyzer` so you get full IDE
+intelligence without extra runtime setup.
 
-## Choose syntax support first
+## What you get out of the box
 
-Basic highlighting needs neither `kg` nor `kagari-analyzer`, and works on a file
-without a `Kagari.toml` manifest. Installing from this checkout does require the
-editor tooling's development dependencies: Node 22.12 or newer, npm, Python 3 and
-a native C/C++ toolchain. Windows users need Visual Studio C++ build tools; the
-<a href={source('editors/README.md#development-prerequisites')}>editor prerequisite guide</a>
-also covers selecting a uv-managed Python.
+`kagari-analyzer` provides semantic IDE features for single files, untitled
+buffers, and multi-package `Kagari.toml` workspaces:
+
+- **Live diagnostics**: parse, name-resolution, and type errors as you type
+- **Code completion**: local bindings, methods, fields, enum variants, traits, and auto-imports
+- **Navigation**: Go to Definition (including jumping into embedded `core`/`std` library source), Find References, Go to Implementation, and Workspace Symbol Search
+- **Hover & outline**: resolved types, visibility, signatures, document outline, and call/type hierarchies
+- **Refactoring & formatting**: semantic Rename across modules and document formatting matching `kg fmt`
+- **Semantic tokens**: accurate syntax coloring resolved by the compiler frontend
+
+## Prerequisites for building local extensions
+
+Because extensions are not published to marketplaces yet, package them once from
+your checkout. You need **Node 22.12+**, **npm**, **Python 3**, **Rust/Cargo**,
+and a native C/C++ toolchain (Visual Studio C++ Build Tools on Windows).
 
 From the repository root:
 
@@ -26,88 +36,88 @@ cd editors
 npm ci
 ```
 
-This installs the locked editor build tools and may download packages, the
-Tree-sitter CLI and Node headers. It does not publish an extension. Run the
-following editor-specific commands from `editors/` too.
+## Install in your editor
 
-### VS Code
+<Tabs>
+  <TabItem label="VS Code">
+<Steps>
+1. **Package the local VSIX** (from `editors/`):
 
-Package the local extension:
+   ```sh
+   npm run package:vscode
+   ```
 
-```sh
-npm run package:vscode
-```
+   This compiles and bundles `kagari-analyzer` alongside the TextMate grammar and
+   LSP client into `target/editors/` beneath the repository root.
 
-In VS Code, choose **Extensions: Install from VSIX...** and select
-`target/editors/kagari-language-0.1.0.vsix` beneath the **repository root**, not
-beneath `editors/`. Open a `.kgr` file and check that its language mode is
-**Kagari**. The current extension requires VS Code 1.142.0 or newer.
+2. **Install in VS Code:**
 
-The installed VSIX is declarative: it has no activation code, analyzer process or
-Node-module runtime requirement. Its TextMate grammar recognizes lexical regions;
-a colored identifier is not proof that a type or function resolves. For the
-Extension Development Host workflow, use the
+   Open the Command Palette, run **Extensions: Install from VSIX...**, and select
+   the generated `.vsix` under `target/editors/`.
+
+3. **Open any `.kgr` file** and verify the status bar language mode shows **Kagari**.
+</Steps>
+
+For Extension Development Host workflows and client settings, see the
 <a href={source('editors/vscode/README.md')}>VS Code adapter guide</a>.
+  </TabItem>
+  <TabItem label="Zed">
+<Steps>
+1. **Stage a local dev extension** (from `editors/`):
 
-### Zed
+   ```sh
+   npm run stage:zed
+   ```
 
-Stage a local extension snapshot:
+   The command prints an `extensionDirectory` path containing the staged grammar,
+   queries, and analyzer integration.
 
-```sh
-npm run stage:zed
-```
+2. **Install in Zed:**
 
-Use Zed's **Extensions → Install Dev Extension** command and select the printed
-`extensionDirectory`. **Do not install `editors/zed/` directly.** Staging points
-the extension at the checkout's actual grammar snapshot, including local grammar
-changes. Keep the entire printed staging tree while the extension is installed,
-and restage/reinstall after changing grammar or queries.
+   Run **Extensions → Install Dev Extension** and select the printed
+   `extensionDirectory`. Do not select `editors/zed/` directly.
 
-Zed must compile and load a real WASM grammar. The documented development setup
-uses WASI SDK 34; an ordinary native C compiler or a Rust WASM target does not
-replace it. Follow the
-<a href={source('editors/zed/README.md#real-wasm-build')}>Zed SDK and WASM build instructions</a>,
-including the Windows/WSL choices, if the SDK is not already available. Staging
-success alone does not establish that the editor loaded the grammar.
+3. **Keep the staged directory** in place while the extension is installed, and
+   re-run `npm run stage:zed` after updating grammar or queries.
+</Steps>
 
-## Try an interpolation example
-
-Open <a href={source('examples/syntax/string-interpolation.kgr')}>the canonical string interpolation example</a>.
-In `"Hello {name}, score={score}"`, the text should be highlighted as string
-text and the names inside braces as identifiers. Bind computed values before the
-string; holes accept only `{name}` or `{name:?}`, without internal whitespace.
-Raw strings such as `r"Literal {name}"` have no interpolation. Try comment toggling
-and pairing in code versus string text. These are editing behaviors, not semantic
-diagnostics.
-
-To check and execute the file, return to the repository root:
+Zed compiles a real Tree-sitter WASM grammar (requiring WASI SDK 34). See the
+<a href={source('editors/zed/README.md#real-wasm-build')}>Zed WASM build guide</a>
+for platform setup details.
+  </TabItem>
+  <TabItem label="Other LSP editors">
+Install `kagari-analyzer` onto your `PATH`:
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/string-interpolation.kgr
-cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/string-interpolation.kgr
+cargo install --locked --path crates/kagari-analyzer
 ```
 
-The program checks its constructed strings and returns `42`. The runner
-exits with status 42 without printing that value. An editor theme may choose
-different colors; the CLI, not the color scheme, determines whether the program
-is valid.
+Configure your editor's LSP client to launch `kagari-analyzer` over **stdio**
+for `.kgr` files (with `Kagari.toml` as the workspace root marker).
 
-## What the analyzer does today
+For debugging or TCP-based editor clients, `kagari-analyzer` also supports
+`--listen 127.0.0.1:0`, `--connect 127.0.0.1:<port>`, `--debounce-ms`, and
+`--trace <path|stderr>`. See <a href={source('editors/README.md#language-server')}>the editor tooling guide</a>
+for all flags.
+  </TabItem>
+</Tabs>
 
-`kagari-analyzer` is a **separate Rust executable**. Its current stdio LSP
-foundation supports initialization, shutdown and open/close/full-text document
-synchronization with UTF-16 positions. It does not yet provide diagnostics,
-completion, go-to-definition, semantic tokens or formatting, and the adapters do
-not launch it. Installing a syntax extension therefore does not silently enable
-those features.
+## Teaching the editor about custom Rust host APIs
 
-There is no need to start the analyzer to follow this manual. Protocol-client
-authors can consult the
-<a href={source('docs/architecture.md#language-server-foundation')}>current analyzer capabilities</a>
-and <a href={source('crates/kagari-analyzer/src')}>analyzer source</a>; running a
-stdio server in a terminal is not an interactive checking command.
+If your scripts call native functions or host types registered in Rust, export
+checked declarations from your host engine:
 
-Use <a href={page('reference/cli')}>CLI check, lint and format</a> for source tools
-now. The <a href={source('editors/README.md')}>repository editor guide</a> owns detailed
-installation and tested platform scope; <a href={page('reference/status')}>status and limits</a>
-distinguishes current tools from planned IDE features.
+```rust
+engine.export_declarations("target/kagari/declarations")?;
+```
+
+Point your project or editor profile at that declaration directory so
+`kagari-analyzer` gives full completion, hover, and type checking for your
+application's custom native modules. See
+<a href={page('host/native')}>Native functions and types</a> and
+<a href={source('docs/spec/packages.md#editor-declaration-exports')}>declaration exports</a>.
+
+## Next steps
+
+- Ready to write code? Head to the <a href={page('start/quickstart')}>Quickstart</a>.
+- Need command-line checking, linting, or CI JSON output? See <a href={page('reference/cli')}>CLI and diagnostics</a>.

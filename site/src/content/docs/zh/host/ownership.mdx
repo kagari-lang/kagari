@@ -1,0 +1,53 @@
+---
+title: 宿主对象、作用域与协作式取消
+description: 在 DTO 拷贝、托管 native 对象与作用域 host 借用之间做选型，并掌握重入与协作式取消。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+向脚本暴露 Rust 状态之前，先明确**谁拥有这份状态**。Kagari 的 GC 只管理脚本堆对象，绝不扫描任意 Rust 内存，也不会绕过 Rust 的别名与借用规则。
+
+## 三种宿主数据策略选型
+
+| 策略 | 所有者 | 脚本侧体验 | 适用场景 |
+| --- | --- | --- | --- |
+| **DTO 值转换**（`KagariSchema` / 基本类型） | 两侧各自独立拷贝 | 普通脚本值 | 请求参数、配置、事件、轻量返回值 |
+| **托管原生对象**（`pub native struct` + `NativeRoot<T>`） | Kagari GC 堆 | 带声明方法的共享对象 | 由脚本创建、内部封装不透明 Rust 载荷的实体 |
+| **作用域宿主对象**（`pub host struct` + `Runtime::scope_host`） | 外部 Rust 宿主 | 仅在调用作用域内有效的受控句柄 | 在单次调用期间借出 `&mut World`、游戏状态或会话句柄 |
+
+## 托管原生对象与借用检查
+
+使用 `pub native struct` 时，Rust 通过 `actor.root_native(value)` 在脚本堆中分配不透明载荷。返回的 `NativeRoot<T>` 会在 GC 期间将其牢牢扎根；克隆该句柄指向同一个底层对象。
+
+方法回调（`NativeLoanFn`）在调用期间通过 `SharedReceiver<T>` 或 `MutableReceiver<T>` 借用载荷：
+- 冲突的并发可变借用会在运行时被干净拒绝；
+- 持有借用期间禁止分配脚本对象或重入脚本代码。
+
+本地运行示例：`cargo run -p kagari --example scoped_host`（<a href={source('crates/kagari/examples/scoped_host.rs')}>源码</a>）。
+
+## 作用域外部宿主访问
+
+当 Rust 保留对外部状态的所有权时，使用 `bind_scoped` 绑定入口并通过 `Runtime::scope_host` 借出宿主对象：
+
+- 脚本拿到的受控句柄**严格限定**在本次同步调用期间有效；
+- 一旦函数返回、发生 Trap、取消或 unwind，该访问权立即失效——即使脚本把句柄存进 `static` 或闭包，后续访问也会被安全拦截；
+- 只读句柄拒绝写入；直接宿主字段支持读取与普通赋值（`player.hp = ...`），复合更新（`+=`）请通过原子宿主方法暴露。
+
+## Root 保护、重入与线程模型
+
+- **显式 Root**：`EntryValue`、`NativeRoot<T>` 以及类型化脚本 Root 负责在对应 Actor 上保活托管值；不再使用时及时丢弃，GC 即可回收。
+- **同步重入**：通过 `HostCtx::reenter` 从原生回调再次调用脚本时，外层调用栈的值仍受 Root 保护；重入前请先释放 Rust 载荷借用。
+- **单线程单 Actor**：每个 `Actor` 拥有独立的 GC 堆。多个线程可以共享同一个 `Program`（通过 `.into_shared()`）并各自创建独立 `Actor`，不要把同一个 `Actor` 并发跨线程共享。
+
+## 协作式取消
+
+将 `CancellationToken` 传入 `call_with_cancel` 或 `run_entry`：
+
+- 脚本循环、函数调用与异步挂起点会自动轮询取消标记，并以 `KG_RUNTIME_CANCELLED` 安全中止；
+- 耗时较长的 Rust 原生循环内请定期调用 `cx.check_cancel()`；
+- 取消**不会**强行打断阻塞中的操作系统调用或回滚已完成副作用。后续新调用请使用新的 `CancellationToken`。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('host/reload')}>热重载实战</a>
+- 规范文档：<a href={source('docs/spec/host-interop.md')}>宿主互操作规范</a> 与 <a href={source('docs/spec/embedding-api.md')}>嵌入 API 规范</a>

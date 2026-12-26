@@ -1,0 +1,105 @@
+---
+title: 值语义、共享对象与内存模型
+description: 掌握 GC 共享对象、value struct、值相等与对象同一性以及内存管理模型。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+理解“赋值与传参到底发生了什么”，是掌握 Kagari 最关键的一步。建立起这个心智模型之后，集合、闭包、Trait 与热重载的行为都会非常直觉。
+
+## 两类类型：值类型 vs 共享对象
+
+Kagari 中的所有类型都归属以下两类之一：
+
+| 类别 | 包含类型 | 赋值 / 传参行为 | 具备对象同一性（`===`）？ |
+| --- | --- | --- | --- |
+| **值类型（Values）** | 标量（`i32`、`f64`、`bool`、`char`、`()`）、`String`、元组、`enum`、`value struct` | **浅拷贝**该值 | 否 |
+| **共享对象（Shared objects）** | 普通 `struct`、数组 `[T]`、`Vec`、`VecDeque`、`HashMap`、`HashSet`、闭包、`native`/`host` 对象 | **共享同一个 GC 托管实例** | 是 |
+
+### 直观对比
+
+```kagari
+use std::io::println;
+
+value struct Coord {
+    val x: i32,
+    val y: i32,
+}
+
+struct Unit {
+    val name: String,
+    var pos: Coord,
+}
+
+fn move_right(unit: Unit, dx: i32) {
+    val p = unit.pos;
+    unit.pos = Coord { x: p.x + dx, y: p.y };
+}
+
+fn main() {
+    val scout = Unit { name: "Scout", pos: Coord { x: 1, y: 2 } };
+    val saved_pos = scout.pos; // 按值拷贝 Coord
+    val alias = scout;         // 共享同一个 Unit 堆对象
+
+    move_right(alias, 5);
+
+    val old_x = saved_pos.x;
+    val new_x = scout.pos.x;
+    val same = scout === alias;
+    println("saved_x={old_x}, current_x={new_x}, same_unit={same}");
+    // 输出：saved_x=1, current_x=6, same_unit=true
+}
+```
+
+注意两个核心特征：
+1. **没有移动语义（Move）**：把 `alias` 传给 `move_right` 后，原有变量依然可用。
+2. **值拷贝是浅层的**：拷贝元组或 `value struct` 只复制其直接字段；如果其中一个字段保存着共享对象（如 `Vec`），两份拷贝依然指向同一个 `Vec`。
+
+## 三个相互独立的可变性维度
+
+初学者容易把绑定可变性、字段可变性和只读视图混为一谈。在 Kagari 中，它们彼此独立：
+
+| 问题 | 控制方式 | 示例 |
+| --- | --- | --- |
+| 这个变量名能重新赋值吗？ | 绑定上的 `val` vs `var` | `var total = 0; total = 1;` |
+| 这个字段能原地改写吗？ | 结构体字段上的 `val` vs `var` | `struct Player { var hp: i32 }` |
+| 调用方能修改这个集合吗？ | 只读接口（`List<T>`）vs 可写（`MutableList<T>` / `Vec<T>`） | `fn count(xs: List<i32>) -> u64` |
+
+只读视图（例如 `List<T>`）是**浅层且实时的**：拿到 `List<T>` 的调用方无法调用 `push`，但如果另一处持有原始 `Vec<T>` 的代码追加了元素，`List<T>` 视图会立刻看到最新内容。
+
+## 值相等（`==`）与对象同一性（`===`）
+
+- **`==` / `!=`**：调用类型经过静态检查的 `PartialEq` 实现。基本类型开箱支持；自定义结构体和枚举可通过 `#[derive(PartialEq)]` 或手写 `impl PartialEq` 获得。
+- **`===` / `!==`**：直接判断两个引用是否指向**同一个堆对象实例**，不会调用任何用户代码。仅适用于静态已知的共享对象类型（不能用于标量、`value struct` 或擦除了具体类型的接口值）。
+
+```kagari
+use std::io::println;
+
+#[derive(PartialEq)]
+struct Tag {
+    val label: String,
+}
+
+fn main() {
+    val a = Tag { label: "fire" };
+    val b = Tag { label: "fire" };
+    val same_ref = a;
+
+    val eq = a == b;
+    val id_ab = a === b;
+    val id_as = a === same_ref;
+    println("a==b: {eq}, a===b: {id_ab}, a===same_ref: {id_as}");
+    // 输出：a==b: true, a===b: false, a===same_ref: true
+}
+```
+
+## Kagari 如何管理内存
+
+- **分代增量 GC**：脚本对象由分代追踪式垃圾回收器管理，并结合增量老年代标记——短命临时对象回收极快，同时避免漫长的全停顿（STW）。
+- **什么时候选 `value struct`**：对于坐标、颜色、范围、时间戳这类小而扁平的数据，使用 `value struct` 既能获得直觉的值拷贝语义，又能避免多余的堆分配；对于有身份或需要多处共享修改的实体，使用普通 `struct`。
+- **宿主隔离**：脚本 GC 绝不接管任意 Rust 内存。宿主资源只能通过显式声明的原生绑定与受控作用域跨界访问（详见 <a href={zhPage('host/ownership')}>宿主对象与作用域访问</a>）。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/control-flow')}>运算符与控制流</a>
+- 规范文档：<a href={source('docs/spec/value-semantics.md')}>值语义规范</a> 与 <a href={source('docs/spec/runtime.md')}>运行时边界规范</a>

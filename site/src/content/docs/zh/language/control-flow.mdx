@@ -1,0 +1,114 @@
+---
+title: 运算符与控制流
+description: 掌握表达式导向的分支、循环、范围迭代与安全溢出算术。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 的大多数控制流结构都是**表达式**：代码块、`if`/`else`、`match`，甚至 `loop` 都可以直接求值并返回结果。
+
+## 检查溢出算术与运算符
+
+标准整数运算符（`+`、`-`、`*`、`/`、`%` 以及复合赋值 `+=` 等）默认开启**溢出检查**——发生溢出或除零时会干净地触发 Trap，而不会静默回绕：
+
+```kagari
+val sum = 20 + 22;                    // 42
+val masked = 0xFFu8 & 0x0Fu8;         // 位运算：&、|、^、<<、>>、!
+val ok = sum > 0 && (100 / sum) == 2; // && 与 || 从左到右短路求值
+```
+
+如果你确实需要回绕或饱和算术，请显式调用数值方法（`wrapping_add`、`saturating_sub`、`checked_mul` 等），详见 <a href={zhPage('library/math-random')}>数值、数学与随机数</a>。
+
+:::note[求值顺序]
+操作数与函数参数始终遵循**从左到右、仅求值一次**的原则。`&&` 和 `||` 在结果已确定后会跳过右侧表达式。
+:::
+
+## 代码块与 `if` 表达式
+
+代码块按顺序执行语句，并将最后一行不带分号的表达式作为结果返回：
+
+```kagari
+use std::io::println;
+
+fn tier(score: i32) -> String {
+    if score >= 90 {
+        "gold"
+    } else if score >= 70 {
+        "silver"
+    } else {
+        "bronze"
+    }
+}
+
+fn main() {
+    val badge = tier(84);
+    println("Badge: {badge}"); // 输出：Badge: silver
+}
+```
+
+分支条件必须是 `bool` 类型——整数和字符串绝不会被隐式当作真值。
+
+## 循环：`for`、`while` 与 `loop`
+
+### 使用 `for ... in` 遍历范围与集合
+
+`..` 表示半开区间（`0..5` 生成 `0, 1, 2, 3, 4`），`..=` 表示闭区间（`1..=5` 包含 `5`）：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    var sum = 0;
+    for n in 1..=5 {
+        sum += n;
+    }
+
+    val names = Vec::["Ada", "Lin", "Kai"];
+    for name in names {
+        println("Hello, {name}!");
+    }
+    println("Sum 1..=5 = {sum}");
+}
+```
+
+凡是实现 `Iterable` 的类型都可以用于 `for` 循环，包括定长数组 `[T]`、`Vec`、`VecDeque`、`HashMap`、`HashSet`、只读视图（`List`、`Map`、`Set`）以及自定义迭代器。
+
+### `while` 循环
+
+```kagari
+var attempts = 0;
+var total = 0;
+while attempts < 5 {
+    attempts += 1;
+    if attempts == 3 {
+        continue;
+    }
+    total += attempts;
+}
+```
+
+### 可返回值的 `loop`
+
+无条件循环可以通过 `break expr` 直接产出值：
+
+```kagari
+use std::io::println;
+
+fn main() {
+    var n = 1;
+    val power = loop {
+        if n >= 100 {
+            break n;
+        }
+        n *= 2;
+    };
+    println("First power of 2 >= 100: {power}"); // 输出：128
+}
+```
+
+嵌套循环同样支持带标签的 `break` 与 `continue`（如 `'outer: for ... { break 'outer; }`）。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/functions')}>函数与闭包</a>
+- 规范文档：<a href={source('docs/spec/syntax.md#expressions-and-control-flow')}>表达式与控制流规范</a>

@@ -1,72 +1,46 @@
 ---
 title: Playground
-description: Compile and run a single Kagari source file locally in your browser.
+description: Compile and run Kagari locally in your browser with zero setup.
 ---
 
 import Playground from '@components/Playground.astro';
 import { page, source } from '@site/links.mjs';
 
-Compile and run Kagari in your browser, without installing the CLI. **Run** loads
-the compiler on demand and executes the root `main` function in a dedicated Worker.
-Your source is compiled locally, not sent to a server. The editor remains usable
-while the Worker compiles or runs.
+Try Kagari directly in your browser without installing Rust or the CLI. Clicking
+**Run** loads the WebAssembly compiler on demand and executes `fn main()` in a
+dedicated browser Worker. Your code stays completely local—nothing is sent to a
+server.
 
 <Playground />
 
-## Printing and results
+## Printing output and viewing results
 
-The prefilled program returns `42` in the Result panel without printing. The
-browser host also installs the standard library and a bounded `std::io` sink:
+Try pasting this snippet into the editor and pressing **Ctrl+Enter** (or **Cmd+Enter**):
 
 ```kagari
-use std::io::print;
+use std::io::println;
 
-fn main() -> u64 {
-    print("Hello from Kagari 😀");
-    18446744073709551615u64
+fn main() -> i32 {
+    val name = "Kagari";
+    println("Hello from {name}!");
+    42
 }
 ```
 
-Replace the editor's contents with this complete example to try output. `print`
-leaves the message unchanged; `std::io::println` includes a newline in the same
-message. The Output panel displays messages on separate lines **only after the
-runtime's `drive()` call returns**. Printing before an infinite loop does not flush
-anything to the page; stopping the Worker loses that unsent output.
+- `std::io::print` and `std::io::println` appear in the **Output** panel when `main()` finishes.
+- The return value of `main()` appears in the **Result** panel with full precision (including 64-bit integers like `u64`).
+- Click any diagnostic's location button to jump straight to that line and column in the editor.
 
-Results use tagged values: this program returns a `u64` with the decimal string
-`"18446744073709551615"`, without losing precision through a JavaScript number.
-Strings may be visibly truncated; complex values are reported by kind, not by
-walking their object graphs. Output and diagnostics are displayed as text, never
-interpreted as HTML. Select a diagnostic's location button to focus its UTF-16
-range in the editor. Locations apply only to the submitted source; editing it
-disables old location buttons until you run again.
+## Sandbox limits
 
-## Execution boundaries
+- **Stop** and **Reset** terminate and replace the Worker immediately, even if your script is stuck in an infinite loop.
+- **No external I/O**: scripts in the browser have no filesystem, network, or DOM access, and source is not persisted when you leave the page.
+- **Resource caps**: source up to **256 KiB** UTF-8; output up to **256 messages / 64 KiB** per run (**4 KiB** per message). Output flushes once execution returns.
 
-- **Stop** terminates and replaces the Worker from the main thread, even during
-  compilation, loading or a non-returning script. It does not send a soft-cancel
-  request or wait for execution to yield. The next run uses fresh runtime state.
-- **Reset** also terminates and replaces the Worker, then clears displayed results
-  without changing your source. Before the first run, it only clears the display
-  and does not load the compiler.
-- Neither operation promises destructors or cleanup callbacks, or rolls back
-  completed effects. Both discard output not yet sent to the page. Runtime work
-  is not split into transfer-budget slices; the Worker cannot process messages
-  while a synchronous `drive()` is still executing.
-- A fatal Worker or WASM failure invalidates that instance. Run again to create a
-  fresh one; ordinary language errors do not require Worker replacement.
-- Source is limited to **256 KiB of UTF-8**. Output is limited to **256 messages /
-  64 KiB per run**, and **4 KiB per message**. Truncation is visible and does not
-  stop execution. Diagnostics and returned strings are bounded separately.
+:::tip[Working on multi-file projects?]
+Install the local CLI in the <a href={page('start/quickstart')}>Quickstart</a> for
+multi-module projects, `Kagari.toml` workspaces, formatting, and full LSP support.
+:::
 
-This is a single-file experiment, not a full IDE or a hardened arbitrary-code
-hosting service. Traffic limits are **not** hard compiler-memory or execution-time
-quotas. Scripts have no filesystem, network, DOM access, remote imports or
-arbitrary JavaScript callbacks. Source is not persisted across page navigation.
-A browser with JavaScript, module Workers and WebAssembly is required.
-
-For local projects, use the <a href={page('start/quickstart')}>CLI quickstart</a>.
-See the <a href={source('crates/kagari-web/README.md')}>browser adapter contract</a>
-for exact result and diagnostic formats, and the
-<a href={page('reference/status')}>status and limits</a> before depending on this
-early-development language.
+For exact browser adapter formats and WASM build provenance, see
+<a href={source('crates/kagari-web/README.md')}><code>crates/kagari-web/README.md</code></a>.

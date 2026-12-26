@@ -1,0 +1,56 @@
+---
+title: 标准库总览与 Prelude
+description: 了解 core、alloc、std 分层、默认 Prelude 与运行时断言。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 的库体系分为三层，方便嵌入式 Rust 宿主按需裁剪脚本可见的能力面：
+
+| 层级 | 提供内容 | 是否依赖宿主 I/O？ |
+| --- | --- | --- |
+| **`core`** | 基本类型、`Option`、`Result`、`Iterator`/`Iterable`、`PartialEq`/`Eq`/`Ord`/`Hash`/`Default`、数值解析与溢出策略、`Future`/`TaskScope`、`assert*`。 | 否 |
+| **`alloc`** | 不可变 `String` 与定容底层缓冲 `Buffer<T>`。 | 否 |
+| **`std`** *（可选）* | `Vec`、`VecDeque`、`HashMap`、`HashSet`、只读集合视图（`List`/`Map`/`Set`）、`std::math`、`std::random`、`std::json`、`std::log`、`std::io`，以及 `core`/`alloc` 的重导出。 | 仅 `std::io` 与 `std::log` 需宿主 Sink |
+
+`kg` CLI 默认安装完整标准库；Rust 宿主可以通过 `Engine::builder()` 自主选择要安装的模块。
+
+## 默认 Prelude 包含什么？
+
+启用标准 Prelude 后，最常用的类型与 Trait 无需显式 `use` 即可使用：
+
+- **常用类型与变体**：`String`、`Option`、`Some`、`None`、`Result`、`Ok`、`Err`、`Vec`
+- **核心 Trait**：`Default`、`PartialEq`、`Eq`、`PartialOrd`、`Ord`、`From`、`Into`、`Iterator`、`Iterable`、`IteratorExt`、`FromIterator`
+- **断言宏/函数**：`assert`、`assert_with`、`assert_eq`、`assert_eq_with`、`assert_ne`、`assert_ne_with`
+
+更专用的名称——如 `HashMap`、`HashSet`、`VecDeque`、`List`、`MutableList`、`Hash`、`Debug`、`Display`、`Ordering`、`FloatMath`、`Rng`、`json`、`log` 以及 `std::io::println`——需要显式 `use` 导入。
+
+局部声明和显式 `use` 导入的优先级始终高于 Prelude。
+
+## 按任务速查
+
+| 需求 | 对应章节 |
+| --- | --- |
+| 数组、`Vec`、`HashMap` 与只读视图 `List`/`Map`/`Set` | <a href={zhPage('library/collections')}>集合与只读视图</a> |
+| 字符串插值、安全 UTF-8 切片、惰性 `map`/`filter`/`collect` | <a href={zhPage('library/strings-iteration')}>字符串、格式化与迭代器</a> |
+| 检查/回绕整数运算、`FloatMath` 与可复现随机数 `Rng` | <a href={zhPage('library/math-random')}>数值、数学与随机数</a> |
+| `std::io::println`、JSON 解析序列化、结构化日志 `std::log` | <a href={zhPage('library/json-log')}>IO、JSON 与结构化日志</a> |
+| `Option`、`Result`、`?` 与组合子 | <a href={zhPage('language/error-handling')}>错误处理</a> |
+| `Future`、`join`、`TaskScope` | <a href={zhPage('language/async')}>异步编程与结构化并发</a> |
+
+## 断言
+
+断言用于守卫“合法程序绝不应违反的不变式”（预期内的用户输入错误请返回 `Result`）。断言在 release 模式下依然生效。
+
+| 检查 | 简洁形式 | 失败时惰性构造消息 |
+| --- | --- | --- |
+| 条件为真 | `assert(ok)` | `assert_with(ok, \|\| "invalid row {row}")` |
+| 两值相等 | `assert_eq(a, b)` | `assert_eq_with(a, b, \|\| "expected {b}, got {a}")` |
+| 两值不等 | `assert_ne(a, b)` | `assert_ne_with(a, b, \|\| "duplicate ID {a}")` |
+
+请把错误消息的格式化写在 `|| "..."` 闭包内部，这样在断言通过时不会产生任何字符串拼接开销。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('library/collections')}>集合与只读视图</a>
+- 规范文档：<a href={source('docs/spec/builtins.md')}>内建库与 Prelude 规范</a> 与 <a href={source('docs/spec/standard-declarations.md')}>标准声明规范</a>

@@ -1,0 +1,150 @@
+---
+title: 结构体、枚举、元组与默认值
+description: '用结构体、value struct、枚举、元组、#[derive] 与结构体更新语法建模数据。'
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 提供四种核心数据建模工具：**普通结构体 `struct`**（GC 共享对象）、**值结构体 `value struct`**（按值拷贝）、**枚举 `enum`**（带标签联合）以及**元组**。
+
+## 结构体与方法
+
+每个字段必须显式标注 `val`（构造后只读）或 `var`（可原地修改）。方法写在 `impl` 块中，直接接收 `self`（无需 `&self` 或 `&mut self`）：
+
+```kagari
+use std::io::println;
+
+struct Account {
+    val owner: String,
+    var balance: i64,
+}
+
+impl Account {
+    fn new(owner: String, opening: i64) -> Account {
+        Account { owner, balance: opening }
+    }
+
+    fn deposit(self, amount: i64) {
+        self.balance += amount;
+    }
+}
+
+fn main() {
+    val acct = Account::new("Mina", 100);
+    acct.deposit(50);
+    val owner = acct.owner;
+    val bal = acct.balance;
+    println("{owner} balance: {bal}"); // 输出：Mina balance: 150
+}
+```
+
+## `value struct`：按值拷贝的轻量记录
+
+在 `struct` 前加上 `value` 即可定义值结构体：它在赋值和传参时按字段拷贝，且没有堆对象同一性：
+
+```kagari
+use std::io::println;
+
+#[derive(Debug, PartialEq)]
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+impl Point {
+    fn moved(self, dx: i32, dy: i32) -> Point {
+        Point { x: self.x + dx, y: self.y + dy }
+    }
+}
+
+fn main() {
+    val origin = Point { x: 0, y: 0 };
+    val next = origin.moved(3, 4);
+    println("origin={origin:?}, next={next:?}");
+}
+```
+
+`value struct` 的字段固定为 `val`。需要修改后的版本时，直接返回新构造的实例（常与下面的结构体更新语法配合使用）。
+
+## `Default` 与结构体更新语法（`..base`）
+
+为结构体实现 `Default`，再配合 `..base` 语法，即可只覆盖关心的几个字段来快速构造新结构体：
+
+```kagari
+use std::io::println;
+
+#[derive(Debug)]
+struct Config {
+    val retries: i32,
+    val timeout_ms: i32,
+    val verbose: bool,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { retries: 3, timeout_ms: 1_000, verbose: false }
+    }
+}
+
+fn main() {
+    val base = Config { timeout_ms: 5_000, ..Config::default() };
+    val debug_cfg = Config { verbose: true, ..base };
+    println("{debug_cfg:?}");
+}
+```
+
+:::note[结构体更新是浅拷贝]
+`..base` 会创建新的结构体并复制其余字段的值。如果被复制的字段持有共享对象（如 `Vec`），新结构体仍与原结构体共享该 `Vec`。
+:::
+
+## 枚举（带标签联合）
+
+枚举可以自由混合单元变体、元组变体与具名字段变体，也可以在 `impl` 块中定义方法：
+
+```kagari
+use std::io::println;
+
+enum Command {
+    Quit,
+    Move { x: i32, y: i32 },
+    Say(String),
+}
+
+fn describe(cmd: Command) -> String {
+    match cmd {
+        Command::Quit => "shutting down",
+        Command::Move { x, y } => "moving to ({x}, {y})",
+        Command::Say(text) => "saying: {text}",
+    }
+}
+
+fn main() {
+    println(describe(Command::Move { x: 4, y: 9 }));
+    println(describe(Command::Say("ready")));
+}
+```
+
+## 元组
+
+元组用于将固定数量的异构值打包在一起而无需专门命名类型。可以通过 `.0`、`.1` 访问或直接解构：
+
+```kagari
+val pair: (String, i32) = ("score", 42);
+val (label, amount) = pair;
+val first = pair.0;
+```
+
+## 自动派生标准 Trait
+
+在脚本 `struct`、`value struct` 或 `enum` 上标注 `#[derive(...)]`，即可自动生成常用核心 Trait 实现：
+
+- **`Debug`**：支持 `{value:?}` 调试格式化输出
+- **`PartialEq`** 与 **`Eq`**：按字段顺序逐一比较的结构相等
+- **`Hash`**：结构化哈希（作为 `HashMap` 键或 `HashSet` 元素时必需）
+
+泛型派生与细节见 <a href={zhPage('language/traits')}>泛型、Trait 与接口</a>。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/patterns')}>模式匹配与解构</a>
+- 规范文档：<a href={source('docs/spec/syntax.md#data-declarations')}>数据声明规范</a> 与 <a href={source('docs/spec/traits.md#derived-implementations')}>派生实现规范</a>

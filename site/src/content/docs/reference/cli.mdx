@@ -1,198 +1,98 @@
 ---
-title: CLI and diagnostics
-description: Select source or project commands, check and lint without execution, and interpret kg output and exit statuses.
+title: CLI, lint, format and debugging
+description: Run kg commands, configure formatting and lints, consume JSON diagnostics and understand debugger hooks.
 ---
 
 import { page, source } from '@site/links.mjs';
 
-Use `kg` to check a program before executing it, format source, or inspect a
-reported failure. Build it through <a href={page('start/installation')}>source installation</a>
-first. Commands below run from the repository root and use Cargo so they do not
-assume a binary directory is on `PATH`.
+`kg` is the all-in-one CLI for creating projects, checking types, linting,
+formatting, compiling bytecode, and executing Kagari programs.
 
-## Check, then run
+## Command cheat sheet
 
-```sh
-cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/expressions.kgr
-cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/expressions.kgr
-```
-
-`check` validates language rules without executing source. `run` compiles and
-calls the program's `main`. This <a href={source('examples/syntax/expressions.kgr')}>example</a>
-returns `42`, so expect process status 42 and no printed value.
-
-## Entry and exit status
-
-Declare a free `fn main()` in the root module. It may be private. Parameters
-and generic type arguments are not supported. For a project, place it in the
-selected package's root module. A library can be checked and built without
-an entry. If a compiled package lacks one, rebuild it from a runnable root.
-
-```kgr
-fn main() -> i32 {
-    42
-}
-```
-
-Check `$LASTEXITCODE` in PowerShell or `$?` in a POSIX shell immediately after
-`kg run`. A shell treats a nonzero status as failure even when the script chose
-it deliberately. Use 0 through 255 for portable status codes. Windows preserves
-the full signed value. Common Unix shells report the low eight bits.
-
-| Outcome | Exit status | Diagnostic |
+| Task | Command | What it does |
 | --- | --- | --- |
-| Direct `i32`, including 1 or 2 | The returned number | None |
-| `()`, `String`, `u32`, `Option`, `Ok(42)` or any other ordinary value | 0 | None |
-| Outer Core `Err(e)` | 1 | `Result::Err` and the error payload |
-| Missing or invalid entry, compilation error or trap | 1 | Error on stderr |
-| Invalid CLI arguments | 2 | Usage error |
+| New app / library | `kg new app` / `kg new util --lib` | Scaffolds `Kagari.toml` + `src/main.kgr` or `src/lib.kgr`. |
+| Initialize existing dir | `kg init [PATH]` | Adds `Kagari.toml` while preserving existing `.kgr` files. |
+| Type-check | `kg check [FILE]` | Checks syntax and types without running code. |
+| Syntax-only check | `kg check --syntax-only FILE` | Parses a single file only. |
+| Lint | `kg lint [FILE]` | Runs required checks plus style/correctness lints. |
+| Format | `kg fmt [FILE]` | Formats `.kgr` files in place while preserving comments (`--check` for CI). |
+| Build bytecode | `kg build [FILE] [-o out.kbc]` | Compiles verified `.kbc` bytecode without executing. |
+| Run source or `.kbc` | `kg run [FILE]` | Executes `fn main()` from source, project, or `.kbc` artifact. |
+| Inspect bytecode | `kg inspect out.kbc --list-functions` | Validates and disassembles a `.kbc` artifact. |
+| Clean build cache | `kg clean` | Removes managed dev/release build artifacts. |
 
-Use `std::io::println` to display data. The same status rules apply to a source
-file, project, bytecode package, application and trusted AOT bundle. The AOT
-runner also reports the native return value. Embedding hosts receive the
-typed result and choose their own policy.
+Omit `FILE` to operate on the nearest `Kagari.toml` project; use `-p NAME` for
+one workspace member or `--workspace` for all members. Pass `--release` for
+release outputs, `--no-incremental` to force a full rebuild, and `--locked` /
+`--offline` / `--frozen` in CI.
 
-## Select a command by task
+## Entry point and exit codes
 
-In this table, `kg` means the executable built above; through Cargo, replace it
-with `cargo run --locked -p kagari-cli --bin kg --`. Put command options after
-the subcommand, as in `kg build --frozen`.
+Runnable programs declare a zero-argument, non-generic `fn main()` in the root
+module.
 
-| Task | Command form | Effect |
+| `main()` outcome | Exit code | Output |
 | --- | --- | --- |
-| Create a package | `kg new hello` | Creates a runnable application in a new directory. Add `--lib` for a library. |
-| Initialize a directory | `kg init [PATH]` | Uses the current directory by default. Preserves existing source files and refuses to overwrite a manifest. |
-| Clean build products | `kg clean` | Removes managed dev and release products for the workspace. Keeps explicit exports. |
-| Check syntax only | `kg check --syntax-only file.kgr` | Parses one file; does not establish type correctness. |
-| Check language rules | `kg check file.kgr` | Reports required diagnostics, without execution or executable output. |
-| Check style too | `kg lint file.kgr` | Performs required checks and adds optional lint findings. |
-| Preview formatting changes | `kg fmt file.kgr --check` | Reports differences without writing. Exit 1 can mean formatting differences, not a language error. |
-| Apply formatting | `kg fmt file.kgr` | Rewrites changed files while preserving non-whitespace tokens, including comments. |
-| Build a single-file artifact | `kg build file.kgr -o output.kbc` | Writes bytecode without running it. The default output is `file.kbc` next to the source. |
-| Execute an artifact | `kg run output.kbc` | Validates and interprets the artifact without reading source or package manifests. Required native bindings must still match. |
-| Inspect an artifact | `kg inspect output.kbc --list-functions` | Validates the artifact and lists its functions without executing them. |
+| Returns `()`, `String`, `Option`, `Ok(...)`, or any ordinary non-`i32` value | `0` | None (use `std::io::println` to print) |
+| Returns `i32` directly | The returned integer (`0..=255` portable) | None |
+| Returns outer `Err(e)` | `1` | Error printed to stderr |
+| Compile error, missing `main`, or runtime trap | `1` | Diagnostic/stack trace on stderr |
+| Invalid CLI flags or config | `2` | Usage error on stderr |
 
-Run `cd hello` followed by `kg run` to print `Hello, Kagari!`. Both
-`new` and `init` accept `--name NAME` to override the directory name.
-For an existing script, run `kg init` in its directory. It looks for
-`src/main.kgr`, `main.kgr`, `src/lib.kgr`, then `lib.kgr`. With `--lib`,
-only library roots are considered.
+## Machine-readable JSON diagnostics (CI)
 
-Inside a Kagari workspace, both commands add the new package to the nearest
-workspace unless it is excluded. If a member pattern already includes it,
-the parent manifest stays unchanged. Use `--standalone` for an independent
-package outside the parent's member patterns. Use `-q` to hide routine
-status messages and keep diagnostics.
-
-In a project, `kg build` and `kg run` share verified packages. For example,
-after `kg build --release`, `kg run --release` prints `Fresh` and runs the
-program if its inputs match. Dev and release keep separate outputs. Pass
-the same `--target-dir DIR` to both commands when using a custom directory.
-Use `--no-incremental` to force a rebuild. After edits, dev can reuse
-compiler work and release opts in with `--incremental`. Running a file
-directly with `kg run main.kgr` skips the project cache.
-
-For a concrete artifact round trip, keep disposable output under `target/` in
-this checkout:
+`kg check`, `kg lint`, and `kg build` support `--message-format json` for CI and
+tooling integration:
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- build examples/syntax/expressions.kgr -o target/expressions.kbc
-cargo run --locked -p kagari-cli --bin kg -- run target/expressions.kbc
+kg check --workspace --message-format json
 ```
 
-`build` reports the written path. Running the artifact exits with status 42,
-just like the source. Bare file paths are not commands;
-use `kg run` for both `.kgr` and `.kbc` files.
-
-## Select a project rather than a file
-
-Omit the file for project `fmt`, `check`, `lint`, `build` and `run`. Discovery starts
-at the nearest `Kagari.toml`, or at `--manifest-path`. `-p NAME` selects packages;
-`--workspace` selects all members and cannot be combined with `-p`. `run` requires
-exactly one selected package; `build` can build libraries without `main`.
-
-For example, using the tracked package workspace:
-
-```sh
-cargo run --locked -p kagari-cli --bin kg -- check --manifest-path examples/package-workspace/Kagari.toml --workspace
-```
-
-Do not combine an explicit source/artifact path with project selectors. Source
-discovery follows declared modules and dependencies rather than compiling every
-`.kgr` file it finds. Project formatting selects declared workspace members;
-check/lint also resolve their dependencies. Source and package `run` prepare code
-directly without writing a `.kbc` file or printing a `built` path. Use `build`
-to save an artifact; package `run` still follows the same lockfile policy.
-
-Project resolution accepts `--locked`, `--offline` and `--frozen` (both).
-Acquisition is currently local only; these flags do not imply a package registry.
-They do not apply to formatting. The `--locked` **before** Cargo's `--` in these
-examples controls Rust dependencies, independently of a `kg` project lock flag
-placed **after** it. See the external
-<a href={source('docs/spec/module-loading.md#cli-loading')}>CLI loading contract</a>
-for selection, input roots and output locations.
-
-## Read structured diagnostics
-
-```sh
-cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/expressions.kgr --message-format json
-```
-
-For this successful standalone check, stdout ends with:
+Output is **newline-delimited JSON (NDJSON)**: one JSON object per diagnostic
+(zero-based lines, UTF-8 byte columns, end-exclusive spans) followed by a final
+summary line:
 
 ```json
 {"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"exit_code":0}
 ```
 
-`check` and `lint` support `human` or `json` output. JSON is **newline-delimited
-objects**, not one JSON array: diagnostic objects precede a final summary.
-Use codes, severities and structured locations rather than parsing human message
-wording. JSON source locations use zero-based lines and UTF-8 byte columns with
-end-exclusive ranges; human source diagnostics use one-based positions. Missing
-locations remain explicit instead of pointing at unrelated source text. Runtime
-stack reports are a separate output contract.
+## Linting and `Kagari.tools.toml`
 
-A successful source-tool command exits 0, including when it reports warnings.
-Language errors, denied lint findings, input/write errors or `fmt --check`
-differences exit 1. Argument/project-tool configuration errors exit 2. Argument
-parsing can fail before a JSON report exists, so capture stderr too. `kg --help`
-(or `kg -h` or `kg help`) and command-specific help (`kg help <COMMAND>` or
-`kg <COMMAND> --help`) print to stdout and exit 0. Running `kg` with no arguments
-prints usage to stderr and exits 2.
-
-## Ask the linter what it checks
+Discover available lint rules and explanations directly from the CLI:
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- lint --list-rules
-cargo run --locked -p kagari-cli --bin kg -- lint --explain unnecessary_var
+kg lint --list-rules
+kg lint --explain unnecessary_var
 ```
 
-These commands need no project and do not execute scripts. The linter
-checks unused bindings and parameters, unnecessary `var` and naming conventions.
-It also warns when derived Hash overlaps handwritten PartialEq.
-Use `kg lint --explain derived_hash_with_manual_eq` for guidance. `-A RULE`, `-W RULE` and
-`-D RULE` change an optional rule's level; `-D warnings` promotes remaining
-warnings. None can suppress a required parser or type error. There is no autofix
-mode.
+Override rule severity per invocation with `-A RULE` (allow), `-W RULE` (warn),
+`-D RULE` (deny), or `-D warnings` (deny all warnings). Required compiler errors
+can never be silenced.
 
-`Kagari.tools.toml` configures project formatting and lint levels. Explicit file
-mode uses defaults and flags, without ancestor configuration discovery. Only
-`fmt` accepts stdin (`--stdin` or `-`), and not together with `--check`.
+Place a `Kagari.tools.toml` at your project or workspace root to persist
+formatting options (`indent_width`, `indent_style`, `max_width`, `newline`) and
+lint levels for the whole team. `kg fmt` also supports piping via `--stdin` (or `-`).
 
-## Native modes and precise references
+## Native execution flags (JIT / AOT)
 
-Use `kg run --jit=eager file.kgr` to require a native entry or
-`kg run --jit=tiered output.kbc` to start in the interpreter and compile
-on demand. Both modes require the `jit` Cargo feature. The default is `--jit=off`.
+- **JIT** (requires `--features jit`): `kg run --jit=tiered file.kgr` starts in
+  the interpreter and compiles hot functions; `--jit=eager` requires a native
+  entry. Default is `--jit=off`.
+- **AOT** (requires `--features aot`, x86_64 Windows MSVC): `kg build --aot file.kgr -o bundle`
+  creates a trusted native bundle, loaded with `kg run --aot bundle`.
 
-With Cargo feature `aot`, `kg build --aot file.kgr -o bundle` builds from source,
-not from a `.kbc` file. `kg run --aot bundle` loads the trusted native bundle;
-`kg run bundle` rejects the directory. This is not a standalone executable
-packaging workflow. See
-<a href={page('reference/status')}>current limits</a> before choosing a native mode.
+## Debugging status
 
-The external <a href={source('docs/spec/toolchain-tools.md')}>source-tool contract</a>
-owns configuration, writeback, lint policy and diagnostic schemas;
-<a href={source('docs/spec/error-reporting.md')}>error reporting</a> owns runtime
-origins and stacks. For the exact current argument parser and usage text, consult
-<a href={source('crates/kagari-cli/src/args.rs')}>CLI source</a> or local `--help`.
+Kagari includes a host-side `DebugSession` API supporting rooted frame snapshots
+and binding-name watches, while interactive breakpoint pausing and DAP editor
+adapters are designed in <a href={source('docs/debugger-design.md')}><code>docs/debugger-design.md</code></a>
+and remain planned. For runtime errors today, Kagari reports structured
+backtraces (and script code can capture explicit backtraces via
+`std::debug::Backtrace`).
+
+## Further reading
+
+- <a href={page('reference/status')}>Status and limits</a>
+- Normative specs: <a href={source('docs/spec/toolchain-tools.md')}>toolchain tools</a>, <a href={source('docs/spec/error-reporting.md')}>error reporting</a>, and <a href={source('docs/spec/debugger.md')}>debugger specification</a>

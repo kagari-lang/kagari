@@ -1,0 +1,59 @@
+---
+title: Execution modes, async and deployment
+description: Ship source-free .kbc bytecode, drive script async tasks and enable optional JIT or AOT backends.
+---
+
+import { page, source } from '@site/links.mjs';
+
+Once your host integration works in development, Kagari gives you clean options
+for production deployment, host-driven async execution, and native acceleration.
+
+## Source-free bytecode deployment (`.kbc`)
+
+You do not need to ship the compiler frontend or raw `.kgr` files to production:
+
+1. **Build time**: compile scripts to portable `.kbc` bytecode via `kg build` or `engine.export_bytes(...)`.
+2. **Runtime host**: disable the `source` Cargo feature on `kagari` and load `.kbc` bytes via `engine.load_bytes(&bytes)`.
+
+Loaded `.kbc` artifacts are **independently verified** at load time against the
+installed native providers—no compiler crates (`kagari-syntax`, `kagari-sema`,
+`kagari-compiler`) are linked into your serving binary.
+
+## Driving async scripts from Rust
+
+Scripts never spawn hidden threads. To run `async fn` entries or supply a
+`TaskScope`:
+
+1. Create a scope from your actor: `let scope = runtime.task_scope();` and pass `scope.handle(&mut runtime)?` into script code.
+2. Bind async entries with `program.bind_async::<Args, Ret>("name")?`.
+3. Install a standard Rust `std::task::Waker` via `runtime.set_task_waker(waker)` so external I/O completions notify your host loop.
+4. Pump ready script work with `runtime.drive_ready()?`, which returns `DriveStatus::Idle` when all tasks finish or `DriveStatus::Waiting` when waiting on host I/O.
+
+See the complete runnable host driver in
+<a href={source('crates/kagari/examples/async_tasks/host.rs')}><code>crates/kagari/examples/async_tasks/host.rs</code></a>.
+
+## Choosing an execution backend
+
+| Mode | Cargo feature | Strengths | Best for |
+| --- | --- | --- | --- |
+| **Bytecode interpreter** *(default)* | *(none)* | Portable across all targets & WASM, instant startup, full hot reload & async support. | General scripting, WASM/browser, quick iteration |
+| **Cranelift JIT** *(experimental)* | `jit` | Compiles hot bytecode functions to native code in-process (`--jit=tiered` / `--jit=eager`); safe fallback to interpreter. | Compute-heavy scripts on long-lived hosts |
+| **AOT native bundles** *(experimental)* | `aot` | Compiles trusted native DLL alongside `.kbc` on the build machine (Cranelift or LLVM backend, x86_64 Windows MSVC); zero JIT compiler in production. | Latency-sensitive trusted deployments on Windows x64 |
+
+### Loading a trusted AOT bundle
+
+Build a bundle on the build machine with `kg build --aot script.kgr -o bundle`,
+then load it in a compiler-free host via `AotBundle::load` and
+`engine.link_aot(bundle, AotPolicy::RequireEntry, &cancel)`. See the complete
+<a href={source('crates/kagari/examples/aot_host.rs')}><code>aot_host</code> example</a>.
+
+:::caution[AOT bundles are trusted native code]
+Only load AOT bundles produced by your own build pipeline with matching Kagari
+versions. Never load untrusted DLLs from third parties.
+:::
+
+## Further reading
+
+- <a href={page('reference/cli')}>CLI, lint, format and debugging</a>
+- <a href={page('reference/status')}>Status and limits</a>
+- Normative specs: <a href={source('docs/spec/artifacts.md')}>artifacts</a>, <a href={source('docs/spec/jit.md')}>JIT</a>, and <a href={source('docs/spec/aot.md')}>AOT deployment</a>

@@ -1,0 +1,109 @@
+---
+title: Projects, packages and workspaces
+description: Structure Kagari.toml packages, share dependencies across workspaces and configure project tooling.
+---
+
+import SourceExample from '@components/SourceExample.astro';
+import { page, source } from '@site/links.mjs';
+
+Single `.kgr` files are great for experiments, while real applications organize
+code into **packages** and multi-package **workspaces** described by
+`Kagari.toml`.
+
+## Creating a package
+
+Use `kg new` to create a fresh package, or `kg init` inside an existing folder:
+
+```sh
+kg new my-game          # runnable app with src/main.kgr
+kg new shared-rules --lib # library package with src/lib.kgr
+```
+
+A minimal package manifest (`Kagari.toml`):
+
+```toml
+[package]
+name = "my-game"
+version = "0.1.0"
+
+[dependencies]
+rules = { path = "../rules" }
+```
+
+By default, library roots live at `src/lib.kgr` and runnable apps at
+`src/main.kgr`. Running `kg check`, `kg build`, or `kg run` with no file path
+discovers the nearest `Kagari.toml` automatically.
+
+## Multi-package workspaces
+
+Group related packages under a root `Kagari.toml` so they share a single
+`Kagari.lock` and workspace dependency definitions:
+
+```toml
+[workspace]
+members = ["gameplay", "rules"]
+
+[workspace.dependencies]
+rules = { path = "rules" }
+```
+
+A member package explicitly opts into workspace dependencies:
+
+```toml
+[package]
+name = "gameplay"
+version = "0.1.0"
+
+[dependencies]
+rules = { workspace = true }
+```
+
+:::note[Explicit edges only]
+Workspace membership does not implicitly make every sibling importable. A
+package can only import dependencies explicitly listed in its own `[dependencies]`
+table (or re-exported through them).
+:::
+
+### Example workspace in this repository
+
+The repository ships a complete multi-package workspace under
+<a href={source('examples/package-workspace')}><code>examples/package-workspace/</code></a>
+where `gameplay` depends on `rules`:
+
+<SourceExample
+  path="examples/package-workspace/gameplay/src/lib.kgr"
+  command="cargo run -p kagari-cli -- run --manifest-path examples/package-workspace/Kagari.toml -p gameplay"
+  result="Calls rules::damage and rules::bonus across package boundaries."
+/>
+
+Run workspace-wide checks or target one member with `-p`:
+
+```sh
+kg check --workspace
+kg run -p gameplay
+kg build --release -p gameplay
+```
+
+## Project build cache and profiles
+
+`kg build` and `kg run` share compiled verified packages inside `target/` (dev
+and release profiles stay separate). Dev builds reuse incremental compilation
+work automatically; pass `--no-incremental` to force a clean rebuild, or
+`kg clean` to wipe managed outputs.
+
+Lockfile flags (`--locked`, `--offline`, `--frozen`) enforce deterministic
+resolution in CI. Current package acquisition supports local paths and
+host-supplied packages (no remote package registry yet).
+
+## Configuring formatting and lints (`Kagari.tools.toml`)
+
+Place a `Kagari.tools.toml` at your workspace or package root to standardize
+`kg fmt` and `kg lint` settings across your team (indentation, line width,
+newline style, and per-rule lint levels). See
+<a href={page('reference/cli')}>CLI and diagnostics</a> for the available flags
+and rules.
+
+## Further reading
+
+- Next: <a href={page('language/async')}>Async and structured concurrency</a>
+- Normative specs: <a href={source('docs/spec/packages.md')}>packages and manifests</a> and <a href={source('docs/spec/module-loading.md')}>module loading</a>

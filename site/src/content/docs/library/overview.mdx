@@ -1,187 +1,65 @@
 ---
-title: Library and prelude
-description: Use the installed foundation, distinguish implicit prelude names from imports, and find current library contracts.
+title: Standard library and prelude
+description: Navigate core, alloc and std modules, prelude names and runtime assertions.
 ---
 
-
-import LibraryExamples from '@components/LibraryExamples.astro';
 import { page, source } from '@site/links.mjs';
 
-## Find a task
+Kagari's library is split into three clean layers so embedded Rust hosts can
+install only the surface their scripts need:
 
-| Task | Guide | Declarations |
+| Layer | What it provides | Requires host I/O? |
 | --- | --- | --- |
-| Check an invariant with a custom message | [Assertions](#assertions) | <a href={source('library/core/core/panic.kgr')}>core::panic</a> |
-| Handle a missing lookup or report an error | <a href={page('library/option-result')}>Option and Result</a> | <a href={source('library/core/core/option.kgr')}>Option</a>, <a href={source('library/core/core/result.kgr')}>Result</a> |
-| Choose a list, queue, map or set | <a href={page('library/collections')}>Collections and access</a> | <a href={source('library/std/std/collections.kgr')}>Interfaces</a>, <a href={source('library/core/core/array.kgr')}>arrays</a> |
-| Format values and slice UTF-8 text | <a href={page('library/strings-iteration#format-a-message')}>Formatting</a> | <a href={source('library/core/alloc/string.kgr')}>String</a>, <a href={source('library/core/core/char.kgr')}>char</a> |
-| Transform a sequence lazily | <a href={page('library/strings-iteration#delay-work-until-consumption')}>Iteration</a> | <a href={source('library/core/core/iter.kgr')}>IteratorExt</a> |
-| Validate input or report an event | <a href={page('library/json-log')}>JSON and logging</a> | <a href={source('library/std/std/json.kgr')}>JSON</a>, <a href={source('library/std/std/log.kgr')}>log</a> |
-| Control overflow or repeat a simulation | [Numeric policies and sampling](#numeric-policies-and-sampling) | <a href={source('library/core/core/num.kgr')}>Numbers</a>, <a href={source('library/std/std/random.kgr')}>Rng</a> |
+| **`core`** | Primitives, `Option`, `Result`, `Iterator`/`Iterable`, `PartialEq`/`Eq`/`Ord`/`Hash`/`Default`, numeric parsing/policies, `Future`/`TaskScope`, `assert*`. | No |
+| **`alloc`** | Immutable `String` and fixed-capacity `Buffer<T>` backing store. | No |
+| **`std`** *(optional)* | `Vec`, `VecDeque`, `HashMap`, `HashSet`, read-only collection views (`List`/`Map`/`Set`), `std::math`, `std::random`, `std::json`, `std::log`, `std::io`, and re-exports of `core`/`alloc`. | Only `std::io` and `std::log` need host sinks |
 
-Expand a method signature in the guides for an example you can copy into a
-`.kgr` file and run with `kg run`. Each example comes from the declaration's
-documentation. Check the module requirements before running it in an embedded host.
+The `kg` CLI installs the full standard library by default. Rust hosts choose
+which modules to enable via `Engine::builder()`.
 
-## Use a core trait without stdlib
+## What is in the prelude?
 
-```kgr
-use core::cmp::PartialEq;
+With the standard prelude active, everyday types and traits are available
+without writing `use`:
 
-fn same<T: PartialEq>(left: T, right: T) -> bool { left == right }
-```
+- **Types & variants**: `String`, `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Vec`
+- **Core traits**: `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `From`, `Into`, `Iterator`, `Iterable`, `IteratorExt`, `FromIterator`
+- **Assertions**: `assert`, `assert_with`, `assert_eq`, `assert_eq_with`, `assert_ne`, `assert_ne_with`
 
-`PartialEq` is declared in Kagari. The compiler checks that the declaration
-supports `==`. A script type can implement `eq` and use `same` without installing
-a Rust callback. A collection names its item and cursor types in its
-`Iterable` implementation. Its `iter()` returns that cursor, which gets
-`map` and `collect` from the core `IteratorExt` trait.
+Specialized types—such as `HashMap`, `HashSet`, `VecDeque`, `List`, `MutableList`,
+`Hash`, `Debug`, `Display`, `Ordering`, `FloatMath`, `Rng`, `json`, `log`, and
+`std::io::println`—are imported explicitly with `use`.
 
-## Why some names need no import
+Local declarations and explicit `use` imports always take precedence over
+prelude names.
 
-A **prelude** is a small set of implicitly available names. With stdlib installed, `String`,
-`Option`, `Result` and their `Some`, `None`, `Ok`, `Err` constructors are examples.
-Iteration traits such as `Iterator` and `Iterable`, common comparison/conversion
-traits and `Default` are also in the prelude. Local declarations and explicit
-imports take precedence over these implicit names.
+## Quick task map
 
-The prelude is not the entire library. Collection interfaces such as `List` and
-`MutableList`, and names such as `Hash`, `Debug`, `Display` and `Ordering`, also
-need explicit imports when you name them. An operator can work without its trait
-name being imported; writing that trait's bound or implementation requires the
-name in scope.
-
-Without the standard prelude, import trait and type names explicitly, for
-example `use core::iter::{Iterable, Iterator};`. No collection module is needed.
-
-## Paths are names, not ownership rules
-
-`core` contains foundational types, traits and operations. `alloc::string` owns
-`String` and its methods, and optional `std::collections` supplies six collection
-interfaces and four Script types: `Vec`, `VecDeque`, `HashMap` and `HashSet`.
-Public `std` paths re-export canonical declarations; for example,
-`std::option::Option` and `core::option::Option` name the same type. Choosing a
-spelling does not change its implementations or turn a shared object into a
-Rust-owned value.
-
-The CLI selects Std. SDK users choose a source profile and link providers
-separately. Core and Alloc supply `trim` without Std.
-Host-sensitive operations such
-as application IO require explicitly installed host APIs. See the external
-<a href={source('docs/spec/standard-declarations.md')}>native library and installation contract</a>
-for that boundary.
+| Need | Where to go |
+| --- | --- |
+| Arrays, `Vec`, `HashMap`, read-only `List`/`Map`/`Set` | <a href={page('library/collections')}>Collections and read-only views</a> |
+| String interpolation, UTF-8 slicing, lazy `map`/`filter`/`collect` | <a href={page('library/strings-iteration')}>Strings, formatting and iterators</a> |
+| Checked/wrapping math, `FloatMath`, deterministic `Rng` | <a href={page('library/math-random')}>Numbers, math and random</a> |
+| `std::io::println`, JSON parse/stringify, structured `std::log` | <a href={page('library/json-log')}>IO, JSON and structured logging</a> |
+| `Option`, `Result`, `?`, and combinators | <a href={page('language/error-handling')}>Error handling</a> |
+| `Future`, `join`, `TaskScope` | <a href={page('language/async')}>Async and structured concurrency</a> |
 
 ## Assertions
 
-Use an assertion to check a condition that must hold for the program to
-continue. For invalid user input that a caller can handle, return
-<a href={page('library/option-result')}>a Result</a>. Assertions remain
+Use assertions to enforce invariants that should never fail in valid code
+(for expected user or input errors, return `Result` instead). Assertions stay
 active in release builds.
 
-| Check | Fixed message | Build a message on failure |
+| Check | Simple form | Lazy message on failure |
 | --- | --- | --- |
-| Condition is true | `assert(ok)` | `assert_with(ok, \|\| "invalid row {row}")` |
-| Values are equal | `assert_eq(a, b)` | `assert_eq_with(a, b, \|\| "expected {b}, got {a}")` |
-| Values differ | `assert_ne(a, b)` | `assert_ne_with(a, b, \|\| "duplicate ID {a}")` |
+| Condition | `assert(ok)` | `assert_with(ok, \|\| "invalid row {row}")` |
+| Equality | `assert_eq(a, b)` | `assert_eq_with(a, b, \|\| "expected {b}, got {a}")` |
+| Inequality | `assert_ne(a, b)` | `assert_ne_with(a, b, \|\| "duplicate ID {a}")` |
 
-The final argument is a zero-argument function returning a string. Put the
-work **inside** the callback. A string computed before the call is built even
-when the assertion succeeds. Equality checks evaluate the operands once,
-left to right, then compare once through `PartialEq`. Bind each value to a
-name if you also need it in the message.
+Build custom failure strings **inside** the `|| "..."` closure so no formatting
+work happens when the assertion passes.
 
-```kgr
-fn main() {
-    val requested = 3;
-    val available = 5;
-    assert_with(requested <= available, || "need {requested}, have {available}");
-}
-```
+## Further reading
 
-With `requested = 3` the callback never runs. Change it to `6` and the host
-receives `AssertionFailed` with `need 6, have 5`. The callback runs once.
-A failure inside the callback propagates with its own error kind. The host
-retains up to 4096 UTF-8 bytes of diagnostic text. No operand is printed
-automatically.
-
-<LibraryExamples owner="core::panic" path="library/core/core/panic.kgr" methods={['assert', 'assert_with', 'assert_eq', 'assert_eq_with', 'assert_ne', 'assert_ne_with', 'panic']} />
-
-## Numeric policies and sampling
-
-Core integer policies and float utilities are inherent methods on primitive types;
-no trait import is needed.
-Choose the overflow policy where the algorithm needs it, rather than changing the
-meaning of ordinary `+`, `-` or `*`:
-
-- For a fixed-width state recurrence, `state.wrapping_add(increment)` and
-  `bits.wrapping_mul(multiplier)` explicitly compute modulo the receiver's width.
-  Ordinary integer arithmetic follows the script build's overflow policy.
-- For a recoverable range failure, `left.checked_mul(right)` returns `Option`.
-  Match `Some(value)` or `None`; this does not suppress unrelated runtime failures.
-- `overflowing_add` returns a wrapped value and an arithmetic overflow flag;
-  `saturating_add` clamps to the type's range. Neither is an alias for checked `+`.
-- `bits.rotate_left(13u32)` wraps shifted-out bits around to the other end.
-  Rotations and ordinary shifts reduce nonnegative counts modulo the bit width.
-  Rotations take a `u32` count. Ordinary shifts accept any integer type and
-  trap on negative counts.
-- Unsigned `wrapping_add_signed` takes the corresponding signed-width offset.
-
-Receiver and operands need their exact declared types. For example, a `u64`
-wrapping multiply needs a `u64` multiplier, not an implicitly widened `i32`.
-Methods evaluate receiver and arguments once, left to right.
-
-The companion <a href={source('examples/numeric-sampling.kgr')}>numeric sampling example</a>
-keeps vector/ray calculations and fixed-seed SplitMix64 state in Kagari rather
-than installing a native renderer or RNG. SplitMix64's explicit wrapping increment
-and multiply steps come from
-<a href="https://prng.di.unimi.it/splitmix64.c">Vigna's reference recurrence</a>
-(2015 source, consulted 2026-10-21); this is an example algorithm, not a public RNG
-API or a cryptographic guarantee. To obtain an `f64` sample in [0, 1), use the high
-53 bits scaled by 2^-53. Converting the entire `u64` and dividing by a rounded
-maximum can include 1. Keep sample counts bounded and use named, explicitly typed
-source-local literal constants; native associated constants are not available.
-
-### Separate exact bits from numerical answers
-
-Core provides `sqrt`, rounding, bounds and classification at both float widths.
-Optional `std::math::FloatMath` supplies trigonometric, exponential, logarithmic
-and power methods. Bring it into scope through the std prelude or explicitly with
-`use std::math::FloatMath;`.
-`f32` operations stay `f32`. Angles are radians; `y.atan2(x)` takes y as receiver,
-while `value.powi(exponent)` takes an exact `i32` exponent even on `f64`.
-
-For a sphere intersection, a negative discriminant's `sqrt()` returns NaN rather
-than trapping. Check the domain before using the root in a hit calculation.
-`sqrt` is correctly rounded; extended math has unspecified precision, with no
-universal ULP bound, portable bit identity or bit-identical repeated approximate
-result guarantee. Check analytic numerical results with justified tolerances, not
-cross-platform bit snapshots. Power wrappers enforce unit cases even for signaling
-NaNs and preserve integer-exponent parity; they are not unconditionally identical
-to a direct host Rust power call.
-
-For exact representation work, `f32::from_bits(bits)` takes `u32` and
-`f64::from_bits(bits)` takes `u64`. An immediate `.to_bits()` round trip preserves
-every bit, including NaN payloads and zero signs. Later arithmetic or math need
-not preserve those payloads. `min` and `max` ignore one NaN and may choose either
-sign for equal opposite-signed zeros. `clamp` is not a min/max composition:
-NaN bounds or reversed bounds cause `ScriptTrap`, even if the receiver is NaN;
-valid bounds retain a NaN receiver.
-
-The <a href={source('docs/spec/builtins.md#numeric-scalar-methods')}>numeric inventory</a>
-owns the exact signatures, and
-<a href={source('docs/spec/value-semantics.md#floating-point-utilities-and-math')}>value semantics</a>
-owns edge cases and precision. These calls do not extend native-call const
-evaluation or JIT support. For a reproducible stream, Std also supplies
-<a href={source('docs/spec/builtins.md#deterministic-random-streams')}>`std::random::Rng`</a>.
-It takes an explicit seed and does not provide ambient entropy.
-
-<LibraryExamples owner="Rng" path="library/std/std/random.kgr" methods={['from_seed', 'range_i64']} />
-<LibraryExamples owner="std::random" path="library/std/std/random.kgr" methods={['shuffle']} />
-
-## Further reference
-
-See the <a href={source('docs/spec/builtins.md#foundation-trait-inventory')}>trait inventory</a>
-and <a href={source('docs/spec/builtins.md#namespaces-and-prelude')}>prelude and paths</a>
-for the complete contracts. The <a href={source('library/core/')}>core and alloc modules</a>
-and <a href={source('library/std/')}>std modules</a> carry the signatures,
-failure conditions and examples next to their implementations.
+- Next: <a href={page('library/collections')}>Collections and read-only views</a>
+- Normative specs: <a href={source('docs/spec/builtins.md')}>builtins and prelude</a> and <a href={source('docs/spec/standard-declarations.md')}>standard declarations</a>

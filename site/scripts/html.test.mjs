@@ -48,9 +48,9 @@ test('DOM checker checks CSS assets relative to their stylesheet', () => {
   assert(validateHtml(files, options).some((error) => error.includes('missing CSS asset')));
 });
 
-test('only the generated error page may use Starlight\'s synthetic 404 canonical', () => {
+test('only the generated error page may use Starlight\'s synthetic 404 canonical and locale alternates', () => {
   const files = fixture();
-  files.set('404.html', '<link rel="canonical" href="https://kagari-lang.github.io/kagari/404/"><a href="/kagari/">Home</a>');
+  files.set('404.html', '<link rel="canonical" href="https://kagari-lang.github.io/kagari/404/"><link rel="alternate" hreflang="zh-CN" href="https://kagari-lang.github.io/kagari/zh/404/"><a href="/kagari/">Home</a>');
   assert.deepEqual(validateHtml(files, options), []);
   files.set('index.html', files.get('index.html').replace('</body>', '<a href="/kagari/404/">Missing</a></body>'));
   assert(validateHtml(files, options).some((error) => error.includes('missing link target /kagari/404/')));

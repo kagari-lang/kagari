@@ -1,0 +1,48 @@
+---
+title: 规范索引与源码地图
+description: 快速直达仓库中的语法、运行时、字节码与宿主 SDK 权威规范与示例源码。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+本站点是 **《Kagari 语言指南》**，专注于带你循序渐进掌握语言与 Rust 嵌入实践。当你需要查证极端边角规则、字节码二进制布局或精确 API 契约时，请直达 GitHub 仓库（`main` 分支）中的权威规范文档。
+
+## 语言与标准库规范
+
+| 主题 | 仓库规范 |
+| --- | --- |
+| 语法、文法与表达式 | <a href={source('docs/spec/syntax.md')}>Syntax</a> · <a href={source('docs/kagari.ebnf')}>EBNF 文法</a> |
+| 值语义、拷贝、相等性与哈希 | <a href={source('docs/spec/value-semantics.md')}>Value semantics</a> |
+| 泛型、Trait、派生与接口 | <a href={source('docs/spec/traits.md')}>Traits & interfaces</a> |
+| Core/Alloc/Std 内建库、Prelude 与迭代器 | <a href={source('docs/spec/builtins.md')}>Builtins & prelude</a> |
+| 集合接口与只读视图 | <a href={source('docs/spec/collection-access.md')}>Collection access</a> |
+| JSON 与标准原生声明 | <a href={source('docs/spec/json.md')}>JSON</a> · <a href={source('docs/spec/standard-declarations.md')}>Standard declarations</a> |
+| 模块、包与工作区 | <a href={source('docs/spec/modules.md')}>Modules</a> · <a href={source('docs/spec/packages.md')}>Packages</a> · <a href={source('docs/spec/module-loading.md')}>Loading</a> |
+| 异步执行与宿主任务作用域 | <a href={source('docs/async-execution-design.md')}>Async execution</a> · <a href={source('docs/host-task-scope-design.md')}>Host task scopes</a> |
+
+## 运行时、宿主嵌入与执行后端
+
+| 主题 | 仓库规范 |
+| --- | --- |
+| Rust 嵌入 SDK | <a href={source('docs/spec/embedding-api.md')}>Embedding API</a> · <a href={source('docs/native-registration.md')}>原生注册指南</a> |
+| 宿主对象、作用域借用与字段访问 | <a href={source('docs/spec/host-interop.md')}>Host interop</a> |
+| 热重载与惰性静态初始化 | <a href={source('docs/spec/module-activation.md')}>Module activation & reload</a> |
+| 失败语义、Trap、取消与安全边界 | <a href={source('docs/spec/failure-semantics.md')}>Failure semantics</a> · <a href={source('docs/spec/execution.md')}>Execution</a> · <a href={source('docs/spec/security.md')}>Security</a> |
+| 运行时内存与 GC 边界 | <a href={source('docs/spec/runtime.md')}>Runtime</a> · <a href={source('docs/architecture/runtime.md')}>运行时架构地图</a> |
+| 字节码与可执行产物 | <a href={source('docs/spec/bytecode.md')}>Compact bytecode</a> · <a href={source('docs/spec/artifacts.md')}>Artifacts</a> |
+| 原生后端（JIT 与 AOT） | <a href={source('docs/spec/codegen-backend.md')}>Backend contract</a> · <a href={source('docs/spec/jit.md')}>JIT</a> · <a href={source('docs/spec/aot.md')}>AOT</a> |
+| CLI 工具、错误报告与调试器 | <a href={source('docs/spec/toolchain-tools.md')}>Toolchain tools</a> · <a href={source('docs/spec/error-reporting.md')}>Error reporting</a> · <a href={source('docs/spec/debugger.md')}>Debugger</a> |
+
+## 源码与可运行示例入口
+
+| 想查看 | 直达路径 |
+| --- | --- |
+| Rust SDK 公开入口与 feature 定义 | <a href={source('crates/kagari/src/lib.rs')}><code>crates/kagari/src/lib.rs</code></a> · <a href={source('crates/kagari/Cargo.toml')}><code>Cargo.toml</code></a> |
+| 可运行的 Rust 宿主嵌入示例 | <a href={source('crates/kagari/examples/typed_native.rs')}><code>typed_native</code></a> · <a href={source('crates/kagari/examples/serde_interop.rs')}><code>serde_interop</code></a> · <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code></a> · <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code></a> · <a href={source('crates/kagari/examples/aot_host.rs')}><code>aot_host</code></a> |
+| Core 与 Std Kagari 源码 | <a href={source('library/core/src/lib.rs')}><code>library/core</code></a> · <a href={source('library/std/src/lib.rs')}><code>library/std</code></a> |
+| 可运行的 Kagari 语法程序 | <a href={source('examples/syntax')}><code>examples/syntax/</code></a> · <a href={source('examples/package-workspace')}><code>examples/package-workspace/</code></a> |
+| CLI 参数定义源码 | <a href={source('crates/kagari-cli/src/args.rs')}><code>crates/kagari-cli/src/args.rs</code></a> |
+| 编辑器与 LSP 工具指南 | <a href={source('editors/README.md')}><code>editors/README.md</code></a> |
+| 完整仓库文档索引 | <a href={source('docs/README.md')}><code>docs/README.md</code></a> · <a href={source('docs/implementation-roadmap.md')}><code>docs/implementation-roadmap.md</code></a> |
+
+返回 <a href={zhPage('start/quickstart')}>快速开始</a> 或 <a href={zhPage('reference/status')}>当前状态与边界</a>。

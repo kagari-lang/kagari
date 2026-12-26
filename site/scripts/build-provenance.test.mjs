@@ -126,13 +126,13 @@ test('Rust provenance closure tracks new/removed sources, lock/config/toolchain 
   assert.notEqual(await current(), original);
 });
 
-test('bounded Pages orchestration builds fresh products then site then checks 27 routes once', async () => {
+test('bounded Pages orchestration builds fresh products then site then checks 30 routes once', async () => {
   const calls = [];
   await buildPages(async (...args) => { calls.push(args); });
   assert.deepEqual(calls, [
     [process.execPath, [join(siteRoot, 'scripts/wasm-products.mjs')], { timeout: 960_000, mirror: true }],
     [process.execPath, [join(siteRoot, 'scripts/build.mjs')], { timeout: 420_000, mirror: true }],
-    [process.execPath, [join(siteRoot, 'scripts/check.mjs'), '--expected-pages', '27'], { timeout: 180_000, mirror: true }],
+    [process.execPath, [join(siteRoot, 'scripts/check.mjs'), '--expected-pages', '30'], { timeout: 180_000, mirror: true }],
   ]);
   for (let failing = 0; failing < calls.length; failing += 1) {
     const attempted = [];

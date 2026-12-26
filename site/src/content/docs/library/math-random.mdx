@@ -1,0 +1,111 @@
+---
+title: Numbers, math and random
+description: Use checked/wrapping integer methods, FloatMath operations and deterministic seeded Rng streams.
+---
+
+import LibraryExamples from '@components/LibraryExamples.astro';
+import { page, source } from '@site/links.mjs';
+
+Kagari gives you explicit control over numeric overflow, standard floating-point
+math, and reproducible seeded randomness with zero hidden global state.
+
+## Explicit integer overflow policies
+
+Ordinary operators (`+`, `-`, `*`, `/`) trap on overflow. When you need another
+policy, choose it explicitly on any integer type (`i8..i64`, `u8..u64`):
+
+| Family | Behavior on overflow | Examples |
+| --- | --- | --- |
+| `checked_*` | Returns `Option<T>` (`None` on overflow / div-by-zero) | `a.checked_add(b)`, `a.checked_mul(b)` |
+| `wrapping_*` | Two's-complement wraparound | `a.wrapping_add(b)`, `a.wrapping_sub(b)` |
+| `saturating_*` | Clamps to `MIN` or `MAX` | `hp.saturating_sub(damage)` |
+| `overflowing_*` | Returns `(wrapped_value, did_overflow)` | `a.overflowing_add(b)` |
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val hp: u8 = 10u8;
+    val remaining = hp.saturating_sub(25u8);
+    val wrapped = 250u8.wrapping_add(10u8);
+    val safe = 200u8.checked_add(100u8);
+    println("remaining={remaining}, wrapped={wrapped}, safe={safe:?}");
+    // Output: remaining=0, wrapped=4, safe=None
+}
+```
+
+### Parsing numbers from text
+
+Import `std::str::FromStr` (or `core::str::FromStr`) to parse numbers cleanly
+into `Result<T, ParseError>`:
+
+```kagari
+use std::io::println;
+use std::str::FromStr;
+
+fn main() {
+    val parsed = i32::from_str("42");
+    println("Parsed: {parsed:?}"); // Output: Parsed: Ok(42)
+}
+```
+
+## Floating-point math (`std::math`)
+
+Basic rounding, classification (`is_nan`, `is_finite`), bit conversion, and
+`sqrt` are built into `core::num`. Import `std::math::FloatMath` (plus
+width-specific constants in `std::math::f32` / `std::math::f64`) for
+trigonometric, logarithmic, and power functions, plus integer `gcd` and `lcm`:
+
+```kagari
+use std::io::println;
+use std::math::{FloatMath, gcd, lcm};
+use std::math::f64::PI;
+
+fn main() {
+    val angle = PI / 2.0;
+    val sine = angle.sin();
+    val g = gcd(48i64, 18i64);
+    val l = lcm(12i64, 18i64);
+    println("sin(pi/2)={sine:.4}, gcd={g}, lcm={l}");
+}
+```
+
+Floating-point domain errors return `NaN` or infinity following IEEE-754
+conventions rather than trapping.
+
+## Deterministic randomness (`std::random`)
+
+Kagari intentionally has **no implicit global entropy source**—every random
+stream starts from an explicit seed via `Rng::from_seed(u64)`. Equal seeds
+always produce identical sequences (SplitMix64 seed expansion + Xoshiro256++),
+making replays, procedural generation, and tests deterministic.
+
+```kagari
+use std::io::println;
+use std::random::{Rng, shuffle};
+
+fn main() {
+    val rng = Rng::from_seed(42u64);
+    val roll = rng.range_i64(1i64, 7i64); // uniform in [1, 7)
+    val chance = rng.next_f64();          // uniform in [0.0, 1.0)
+    val deck = Vec::[1, 2, 3, 4, 5];
+    shuffle(rng, deck);
+    println("roll={roll}, chance={chance:.3}, deck={deck:?}");
+}
+```
+
+:::caution[Not for cryptography]
+`std::random::Rng` is designed for gameplay, simulation, and reproducible tests,
+not cryptographic keys or tokens. For cryptographic randomness, expose an
+explicit Rust host function.
+:::
+
+`Rng` is a shared object: passing the same `Rng` handle to helper functions
+advances the same stream.
+
+<LibraryExamples owner="Rng" path="library/std/std/random.kgr" methods={['from_seed', 'range_i64']} />
+
+## Further reading
+
+- Next: <a href={page('library/json-log')}>IO, JSON and structured logging</a>
+- Normative specs: <a href={source('docs/spec/builtins.md#numeric-scalar-methods')}>numeric methods</a> and <a href={source('docs/spec/value-semantics.md#explicit-integer-arithmetic')}>integer arithmetic policies</a>

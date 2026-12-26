@@ -1,81 +1,73 @@
 ---
-title: Ownership and scoped access
-description: Separate owned conversions, retained opaque payloads and checked Host access across calls and reentry.
+title: Host objects, scopes and cancellation
+description: Choose between DTO copies, runtime-managed native payloads and scoped host borrows with cooperative cancellation.
 ---
 
 import { page, source } from '@site/links.mjs';
 
-Your application already owns a Player with 60 hp. Should a script receive a copy,
-a runtime-owned object, or access through an adapter while Rust keeps the object?
-Decide who owns the state before choosing a conversion. Kagari's tracing GC manages script reachability;
-it does not scan arbitrary Rust graphs or remove Rust's aliasing requirements.
-The shared-object semantics from <a href={page('language/values')}>types and values</a>
-are not a general license to retain host references.
+Before exposing Rust state to a script, decide **who owns the state**. Kagari's
+GC manages script reachability—it never scans arbitrary Rust memory or bypasses
+Rust's aliasing rules.
 
-## Pick the owner first
+## Choosing the right representation
 
-| Representation | Owner and observable behavior |
-| --- | --- |
-| Owned DTO conversion | Script GC data and Rust DTO data are independent converted values; editing one is not an implicit write through to the other. |
-| `NativeRoot<T>` | Runtime storage owns a registered Rust payload. Owning handles retain its identity; cloning a handle does not clone the payload. |
-| Direct Host handle | Rust keeps external storage. A declared field or method checks the live root and access capability on each operation. |
+| Strategy | Owner | Script sees | Best for |
+| --- | --- | --- | --- |
+| **DTO conversion** (`KagariSchema` / primitives) | Independent copies on each side | Ordinary script values | Requests, configs, events, small return payloads |
+| **Managed native object** (`pub native struct` + `NativeRoot<T>`) | Kagari GC heap | Shared object with declared methods | Script-created entities holding opaque Rust payloads |
+| **Scoped host object** (`pub host struct` + `Runtime::scope_host`) | External Rust owner | Checked handle valid only inside the scope | Lending `&mut World`, game state, or session handles during a call |
 
-`NativeRoot<T>` is not a pointer into external Host storage. Neither representation
-makes arbitrary Rust fields or methods callable: use the explicit
-<a href={page('host/native')}>declaration/binding/installation</a> sequence.
+## Managed native objects and loans
 
-## Observe shared Opaque identity
+With `pub native struct`, Rust allocates an opaque payload on the script heap
+via `actor.root_native(value)`. The returned `NativeRoot<T>` keeps the object
+alive across GC cycles; cloning the handle shares the same object.
 
-Run this example from the repository root:
+Method callbacks (`NativeLoanFn`) borrow the payload via `SharedReceiver<T>` or
+`MutableReceiver<T>` for the duration of the call:
+- Conflicting simultaneous mutable borrows are rejected cleanly at runtime.
+- Loans cannot allocate script objects or reenter script code while held.
 
-```sh
-cargo run -p kagari --example scoped_host
-```
+Try it locally: `cargo run -p kagari --example scoped_host`
+(<a href={source('crates/kagari/examples/scoped_host.rs')}>source</a>).
 
-Read <a href={source('crates/kagari/examples/scoped_host.rs')}>the complete source</a>.
-Script receives a nominal `Player` backed by runtime-owned Opaque storage. Its
-`heal(10)` method takes a short mutable Rust loan and raises hp from 60 to 70.
-`actor.root_native` creates a `NativeRoot<Player>`. The host checks the
-same player's hp with `actor.read_native`, then adds one with `actor.edit_native`.
-Passing `&player` to `inspect` again observes 71. The calls share an object,
-not a copied DTO.
+## Scoped external host access
 
-The `NativeLoanFn` implementations use `MutableReceiver<Player>` for `heal`
-and `SharedReceiver<Player>` for `inspect`. Conflicting loans fail. End the
-loan before allocation or reentry; cleanup does not undo completed writes.
-See the <a href={source('docs/architecture/runtime.md#exact-native-payload-loans')}>payload loan contract</a>.
+When Rust retains ownership of external state, bind a scoped entrypoint with
+`bind_scoped` and lend your Rust value through `Runtime::scope_host`:
 
-## Scope a call with a Host adapter
+- The script receives a checked handle that is **strictly bounded** to that
+  synchronous call.
+- On return, trap, cancellation, or unwind, the capability expires immediately—even
+  if the script stored an alias in a `static` or closure, any later access fails
+  safely.
+- Read-only handles reject writes; direct host fields support reads and plain
+  assignment (`player.hp = ...`), while compound updates (`+=`) should go
+  through an atomic host method.
 
-For external state, bind a scoped function with `bind_scoped` and lend the
-Rust payload through `Runtime::scope_host` under the installed Host schema.
-The checked capability ends on return, trap, cancellation or unwind. Keeping
-a script alias cannot extend the loan. Use a registered durable Host root
-when the application needs access beyond a synchronous scope. See the
-<a href={source('docs/spec/embedding-api.md#scoped-external-host-entry')}>scoped embedding contract</a>.
+## Rooting, reentry, and threading
 
-A readonly handle permits reads, not writes or unique borrows through that handle.
-Changing Rust-owned child state requires a registered method or the child's own
-registered handle. Changing an ordinary GC object returned by a getter does not
-write back into the Host field. See
-<a href={source('docs/spec/host-interop.md#kagari-side-semantics')}>direct Host access</a>.
+- **Roots**: `EntryValue`, `NativeRoot<T>`, and typed script roots keep managed
+  values rooted on their originating actor. Drop roots once you no longer need
+  them so GC can reclaim the objects.
+- **Synchronous reentry**: Inside `HostCtx::reenter`, the outer caller's stack
+  values remain safely rooted; release any Rust payload loans before reentering.
+- **One actor per thread at a time**: Each `Actor` owns its own GC heap. Share
+  one `Program` (via `.into_shared()`) across many actors on different threads,
+  never one actor's mutable heap across threads simultaneously.
 
-## Retain script values across collection and reentry
+## Cooperative cancellation
 
-An `EntryValue` from `actor.run_entry` keeps its managed result rooted on the
-originating actor. A typed call can instead return a typed root. Keep that
-root while using the object; a copied identifier is not a replacement. Dropping
-the last root permits collection, not necessarily immediate destruction.
+Pass a `CancellationToken` to `call_with_cancel` or `run_entry`:
 
-During `HostCtx::reenter`, the suspended caller's values remain protected.
-Release Rust loans first. Cleanup removes the nested call's temporaries on
-success or failure; a callback-local view cannot escape by being returned to
-the host. See the <a href={source('docs/spec/host-interop.md#function-registration')}>reentry contract</a>.
+- Script loops, function calls, and async suspension points poll cancellation
+  automatically and abort cleanly with `KG_RUNTIME_CANCELLED`.
+- Inside long-running native Rust loops, call `cx.check_cancel()` periodically.
+- Cancellation does **not** forcibly interrupt a blocking Rust FFI/syscall or
+  roll back already-completed side effects. Use a fresh `CancellationToken` for
+  subsequent root calls.
 
-## Move a runtime, do not share its heap
+## Further reading
 
-Each actor has one mutable owner. A shared program lets other actors use the
-same code, not the same heap, roots or external Host capabilities. Finish all
-synchronous scopes and loans before transferring control. See the
-<a href={source('docs/spec/embedding-api.md#threading-and-isolates')}>threading contract</a>.
-Next, distinguish these object lifetimes from <a href={page('host/reload')}>code generations across reload</a>.
+- Next: <a href={page('host/reload')}>Hot reload</a>
+- Normative specs: <a href={source('docs/spec/host-interop.md')}>host interop</a> and <a href={source('docs/spec/embedding-api.md')}>embedding API</a>

@@ -1,0 +1,134 @@
+---
+title: 泛型、Trait 与接口
+description: 编写泛型约束、派生标准 Trait、使用关联类型并合理选择动态接口。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 同时支持**编译期多态**（带 Trait 约束的泛型函数与泛型类型）和**运行期多态**（动态接口值）。
+
+## Trait 与泛型约束
+
+用 `trait` 声明共享行为，用 `impl Trait for Type` 为具体类型显式实现，并用内联约束或尾部 `where` 子句约束泛型参数：
+
+```kagari
+use std::io::println;
+
+trait Summary {
+    fn summarize(self) -> String;
+
+    // Trait 可以提供默认方法实现。
+    fn banner(self) -> String {
+        val text = self.summarize();
+        "[{text}]"
+    }
+}
+
+struct Quest {
+    val title: String,
+}
+
+impl Summary for Quest {
+    fn summarize(self) -> String {
+        self.title
+    }
+}
+
+fn announce<T: Summary>(item: T) {
+    println(item.banner());
+}
+
+fn main() {
+    announce(Quest { title: "Find the Ember" });
+}
+```
+
+父 Trait 约束（`trait Detailed: Summary`）要求同时实现父 Trait，实现子 Trait 后可自动访问继承来的方法。
+
+## 派生标准 Trait
+
+在任意脚本 `struct`、`value struct` 或 `enum` 上添加 `#[derive(...)]`，即可自动生成 Core 标准 Trait 实现：
+
+```kagari
+use std::collections::HashMap;
+use std::io::println;
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Key<T> {
+    val server: i32,
+    val id: T,
+}
+
+fn main() {
+    val scores: HashMap<Key<i32>, i32> = HashMap::[];
+    scores.insert(Key { server: 1, id: 7 }, 99);
+    val hit = scores.get(Key { server: 1, id: 7 }).unwrap_or(0);
+    println("Score: {hit}"); // 输出：Score: 99
+}
+```
+
+泛型派生会把约束附加在生成的 `impl` 上（因此即使 `f64` 未实现 `Eq`/`Hash`，`Key<f64>` 依然可以正常构造并用 `PartialEq` 比较）。
+
+:::tip[保持 `PartialEq` 与 `Hash` 一致]
+如果你手写了 `PartialEq` 并刻意忽略了某个字段，请同时手写 `Hash` 忽略同一字段。两者不一致时 `kg lint` 会通过 `derived_hash_with_manual_eq` 发出警告。
+:::
+
+## 关联类型与关联常量
+
+Trait 可以声明**关联输出类型**（`type Item;`）和**标量关联常量**（`const MAX: i32;`），由各个具体实现决定输出类型：
+
+```kagari
+trait Source {
+    type Item;
+    fn read(self) -> Self::Item;
+}
+
+struct Constant {
+    val value: i32,
+}
+
+impl Source for Constant {
+    type Item = i32;
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+fn read_twice<S>(source: S) -> i32
+where
+    S: Source<Item = i32>,
+{
+    source.read() + source.read()
+}
+```
+
+## 使用接口进行动态派发
+
+满足接口兼容规则的 Trait 可以直接当作值类型使用——无需 `dyn` 关键字或 `Box` 包装，只需固定它的关联输出类型：
+
+```kagari
+fn read_any(source: Source<Item = i32>) -> i32 {
+    source.read()
+}
+```
+
+### 静态泛型 vs 动态接口
+
+| 选择 | 写法 | 适用场景与权衡 |
+| --- | --- | --- |
+| **泛型约束** | `fn f<S: Source<Item = i32>>(s: S)` | 静态派发，保留具体类型，支持返回或接收 `Self` 的 Trait（如 `PartialEq`、`Default`）。 |
+| **接口值** | `fn f(s: Source<Item = i32>)` | 异构集合（`Vec<Source<Item = i32>>`），向调用方隐藏具体类型，同时保持底层共享对象同一性。 |
+
+### 哪些 Trait 可以用作接口？
+
+当 Trait 满足以下条件时即可作为接口使用：
+- 所有方法都带有 `self` 接收者；
+- 其他参数与返回值不依赖被隐藏的具体 `Self` 类型（因此 `PartialEq` 与 `Default` 仅限静态泛型使用）；
+- 未声明关联常量或泛型关联类型（GAT）。
+
+与 Rust 不同，**Kagari 允许接口包含泛型方法**——通过接口值调用带类型参数的方法依然享有完整的静态类型检查。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/modules')}>模块、可见性与静态状态</a>
+- 规范文档：<a href={source('docs/spec/traits.md')}>Trait 与接口规范</a>

@@ -1,142 +1,102 @@
 ---
-title: Option, Result and propagation
-description: Represent absence and business errors, propagate with question mark and distinguish traps from values.
+title: Error handling
+description: Propagate Option and Result with ?, chain fallbacks and distinguish traps from recoverable errors.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-A lookup can find nothing without the program being broken. A calculation can
-reject an input while still returning normally. Represent those outcomes as
-`Option<T>` and `Result<T, E>`, then decide where to handle or propagate them.
-This chapter builds on <a href={page('language/patterns')}>enum patterns</a>.
+Kagari separates **expected failures** from **bugs and runtime faults**. There
+are no `try`/`catch` exceptions: recoverable absence and domain errors are
+ordinary values of type `Option<T>` and `Result<T, E>`.
 
-## Start with an explicit decision
+## `Option<T>`: values that may be absent
 
-<SourceExample
-  path="examples/syntax/result-option.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/result-option.kgr"
-  result="main returns 42. kg exits with status 42 without printing the value."
-/>
+`Option<T>` is either `Some(value)` or `None`. Standard collection lookups like
+`Vec.get`, `Vec.pop`, and `HashMap.get` return `Option` instead of trapping:
 
-`lookup(true)` yields `Some(20)`; `lookup(false)` yields `None`. In `compute`, a
-match extracts the number or returns `Err("missing")`. `None` is written without
-parentheses. `Some`, `None`, `Ok` and `Err` are prelude constructors for ordinary
-standard enums, not exceptions.
+```kagari
+use std::io::println;
 
-`compute(true)` adds the extracted `20` to the successful second result, `22`,
-and returns `Ok(42)`. `main` checks the failure cases separately and extracts the
-successful payload with a final match. This is why the program returns `42`.
+fn first_even(items: Vec<i32>) -> Option<i32> {
+    for x in items {
+        if x % 2 == 0 {
+            return Some(x);
+        }
+    }
+    None
+}
 
-Use Option when absence is the entire unsuccessful outcome. Use Result when a
-caller needs an error payload explaining a rejected operation. Type context can
-supply missing constructor arguments: the example annotates `second` as
-`Result<i32, String>` because `Ok(22)` alone does not determine its error type.
-
-## Replace repetitive forwarding with question mark
-
-The postfix `?` evaluates its operand once. On `Some(value)` or `Ok(value)`, its
-expression produces that value. On `None` or `Err(error)`, it returns the failure
-from the nearest function or closure. It does not return from a function that
-merely created the closure.
-
-In `optional`, a failed lookup returns None before addition. A successful lookup
-provides `20`, so the function returns `Some(42)`. In `compute`, `second?` unwraps
-the successful `22`. The enclosing success type need not equal the operand's
-success type; the failure must fit the enclosing carrier's propagation contract.
-
-For standard Option-to-Option and Result-to-Result propagation, `?` tests the
-variant directly. If the types match exactly, it returns the original `None`
-or `Err` on failure. If only the success type changes, it builds a `None` or
-`Err` of the new type without calling a conversion.
-
-When a `Result<T, E>` propagates into a `Result<U, F>` with a different error
-type, `Err(e)` calls the selected `<F as From<E>>::from(e)` once and wraps the
-result in the new `Err`. `Ok` skips conversion. Kagari does not search conversion
-chains or silently convert ordinary assignments. A trap in the conversion is not
-turned into an `Err`.
-See the canonical <a href={source('examples/syntax/error-conversion.kgr')}>error conversion example</a>.
-
-## One useful mistake: mixing standard carriers
-
-Deliberately invalid definition, not a diagnostic transcript:
-
-```text
-fn missing() -> Result<i32, String> {
-    val value: Option<i32> = None;
-    Ok(value?)
+fn main() {
+    val found = first_even(Vec::[1, 3, 8, 9]).unwrap_or(0);
+    println("First even: {found}"); // prints: First even: 8
 }
 ```
 
-Standard Option propagation does not invent a String error for a Result return.
-Match the Option and choose an explicit error, as `compute` does. The reverse
-standard conversion is not automatic either: Result does not discard its error
-to become an Option merely because `?` appears inside an Option-returning function.
+## `Result<T, E>` and the `?` operator
 
-## Custom propagation is an ordinary trait contract
+`Result<T, E>` is either `Ok(value)` or `Err(error)`. Inside a function
+returning `Result` (or `Option`), append `?` to unwrap `Ok`/`Some` or return
+`Err`/`None` early:
 
-`Try` declares associated `Output` and `Residual` types. For a custom `Try` or
-a custom return type accepting a standard **residual** (the failure-side value),
-`?` calls `Try::branch` once. `ControlFlow::Continue(output)` supplies the
-expression's value. On `ControlFlow::Break(residual)`, `?` calls the return
-type's `FromResidual::from_residual` once and returns its result early.
+```kagari
+use std::io::println;
 
-Standard Option and Result pairs satisfy the same checks without those two
-calls. Calling either method explicitly is still an ordinary call: for example,
-`branch` just gives you a `ControlFlow` to inspect.
+fn divide(a: i32, b: i32) -> Result<i32, String> {
+    if b == 0 {
+        return Err("cannot divide by zero");
+    }
+    Ok(a / b)
+}
 
-These names require explicit imports from `core::ops` or `std::ops`. Local
-structs and enums can implement the protocols, and generic functions can declare
-the required bounds. Distinct standard residual types prevent accidental
-cross-carrier propagation; an explicit custom implementation can define its own
-accepted residuals. This is not a general exception-catching facility.
+fn average_pair(a: i32, b: i32, count: i32) -> Result<i32, String> {
+    val total = a + b;
+    val avg = divide(total, count)?;
+    Ok(avg)
+}
 
-A complete advanced example, useful after the
-<a href={page('language/traits')}>traits chapter</a>:
+fn main() {
+    match average_pair(20, 22, 2) {
+        Ok(value) => println("Average: {value}"),
+        Err(msg) => println("Error: {msg}"),
+    }
+}
+```
 
-<SourceExample
-  path="examples/syntax/try-protocols.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/try-protocols.kgr"
-  result="main returns 42 by forwarding Outcome::Value(40) and adding two through ControlFlow. kg exits with status 42 without printing the value."
-/>
+When a called function returns a different error type `E1` than the enclosing
+function's `E2`, `?` automatically converts it whenever `E2: From<E1>` is
+implemented.
 
-## Errors as values are not traps
+## Everyday `Option` and `Result` helpers
 
-`Err("missing")` carries the string, not a source location or stack. Constructing
-or propagating it produces no diagnostic. If `main` returns that `Err` directly,
-the CLI prints `Result::Err: missing` and exits with status 1. An `Err` handled
-inside the script, or nested in `Ok`, does not trigger this entry check.
+| Method | Behavior |
+| --- | --- |
+| `unwrap_or(default)` | Returns the inner value, or an **eagerly evaluated** fallback. |
+| `unwrap_or_else(\|\| ...)` | Computes the fallback **lazily** only on `None` / `Err`. |
+| `map(\|v\| ...)` | Transforms `Some(v)` / `Ok(v)` without unwrapping. |
+| `and_then(\|v\| ...)` | Chains another `Option`- or `Result`-returning step. |
+| `ok_or(err)` / `ok_or_else(\|\| ...)` | Converts `Option<T>` into `Result<T, E>` so you can use `?` in a `Result` function. |
+| `is_some()` / `is_none()` / `is_ok()` / `is_err()` | Checks state without extracting the payload. |
 
-If you need the stack at the point of failure, import `std::debug::Backtrace`
-with Std installed and save `Backtrace::capture()` in your error payload there.
-Later, `as_str()`, `Display` and `Debug` read the same
-<a href={source('docs/spec/error-reporting.md#explicit-script-backtraces')}>saved text</a>.
-Capturing in the caller instead shows the caller's current stack, after the
-function that returned `Err` has already left it.
+Prefer `unwrap_or_else` when building the fallback allocates or performs work;
+prefer `match`, `if val`, or `?` over `.unwrap()` whenever failure is expected.
 
-Checked overflow, bounds errors and invalid handles trap the root call instead.
-Cancellation and resource exhaustion terminate it. Neither matching Result nor
-`?` catches those outcomes.
+## Traps vs recoverable errors
 
-Cleanup releases execution resources; it does not roll back business effects.
-If a function changes a shared vector and later returns Err or traps, completed
-changes remain. For all-or-nothing external work, use an explicitly designed
-host transaction, not an assumption that returning failure undoes earlier work.
-The <a href={source('docs/spec/host-interop.md')}>host interop specification</a>
-owns host access rather than this language-level propagation mechanism.
+Operations that violate a hard invariant **trap** instead of returning `Err`:
 
-For eager and lazy defaults, error conversion and nested return types, see
-<a href={page('library/option-result')}>Option and Result methods</a>.
+- Integer overflow (`i32::MAX + 1`) and division by zero (`1 / 0`)
+- Out-of-bounds array or `Vec` indexing (`items[99]`)
+- Explicit `assert(false)` or `unwrap()` on `None` / `Err`
+- Stack overflow or host cancellation
 
-## Limits and next steps
+:::caution[Traps cannot be caught by `?` and do not roll back state]
+A trap terminates the current script call and delivers a structured runtime
+error with stack trace to the Rust host (or prints to stderr and exits `1` in
+`kg run`). Any mutations completed **before** the trap remain visible on shared
+objects or `static` cells.
+:::
 
-There are no `throw`/`try`/`catch` statements or built-in Error value. Try blocks,
-dynamic-interface propagation and conversion-chain search are outside the current
-contract. Ordinary Option/Result are copied according to their members' semantics,
-so an object inside an error or success payload can still be shared.
+## Further reading
 
-Read <a href={source('docs/spec/builtins.md#option-and-result')}>Option and Result</a>,
-<a href={source('docs/spec/builtins.md#propagation-protocols')}>propagation protocols</a>
-and <a href={source('docs/spec/failure-semantics.md#failure-classes')}>failure classes</a>
-for exact boundaries. Next, express reusable contracts in
-<a href={page('language/traits')}>generics, traits and interfaces</a>.
+- Next: <a href={page('language/traits')}>Generics, traits and interfaces</a>
+- Normative specs: <a href={source('docs/spec/failure-semantics.md')}>failure semantics</a> and <a href={source('docs/spec/error-reporting.md')}>error reporting</a>

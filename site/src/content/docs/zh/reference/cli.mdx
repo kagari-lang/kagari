@@ -1,0 +1,78 @@
+---
+title: CLI、Lint、格式化与调试
+description: 掌握 kg 全命令速查、格式化与 Lint 配置、JSON 诊断输出以及调试器现状。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+`kg` 是 Kagari 的一体化命令行工具，覆盖建项目、类型检查、Lint、格式化、字节码编译与运行。
+
+## 命令速查表
+
+| 任务 | 命令 | 说明 |
+| --- | --- | --- |
+| 新建应用 / 库包 | `kg new app` / `kg new util --lib` | 生成 `Kagari.toml` 与 `src/main.kgr` 或 `src/lib.kgr`。 |
+| 初始化现有目录 | `kg init [PATH]` | 写入 `Kagari.toml` 并保留已有 `.kgr` 源码。 |
+| 静态类型检查 | `kg check [FILE]` | 完整解析与类型检查，不执行代码。 |
+| 仅语法检查 | `kg check --syntax-only FILE` | 仅解析单个文件。 |
+| 代码 Lint | `kg lint [FILE]` | 执行必选检查并附加风格与潜在隐患检查。 |
+| 格式化源码 | `kg fmt [FILE]` | 原地格式化 `.kgr` 并保留注释（CI 中加 `--check`）。 |
+| 编译字节码 | `kg build [FILE] [-o out.kbc]` | 输出经过验证的 `.kbc` 字节码产物，不运行。 |
+| 运行源码或 `.kbc` | `kg run [FILE]` | 从源码、项目或 `.kbc` 产物执行 `fn main()`。 |
+| 反汇编检查产物 | `kg inspect out.kbc --list-functions` | 验证并查看 `.kbc` 字节码函数清单与指令。 |
+| 清理构建缓存 | `kg clean` | 清除托管的 dev / release 构建产物。 |
+
+省略 `FILE` 时会自动定位最近的 `Kagari.toml` 项目；多包工作区可用 `-p NAME` 指定单包或 `--workspace` 覆盖全部成员。支持 `--release`、`--no-incremental`，以及用于 CI 的 `--locked` / `--offline` / `--frozen`。
+
+## 入口函数与退出码
+
+可执行程序在根模块声明无参、非泛型的 `fn main()`：
+
+| `main()` 执行结果 | 退出码 | 输出 |
+| --- | --- | --- |
+| 返回 `()`、`String`、`Option`、`Ok(...)` 等普通非 `i32` 值 | `0` | 无（使用 `std::io::println` 打印） |
+| 直接返回 `i32` | 返回的整数（跨平台便携范围 `0..=255`） | 无 |
+| 返回外层 `Err(e)` | `1` | 错误打印到 stderr |
+| 编译错误、缺少 `main` 或运行时 Trap | `1` | 诊断或调用栈打印到 stderr |
+| 无效 CLI 参数或配置错误 | `2` | 用法错误打印到 stderr |
+
+## 机器可读 JSON 诊断（接入 CI）
+
+`kg check`、`kg lint` 与 `kg build` 支持 `--message-format json`：
+
+```sh
+kg check --workspace --message-format json
+```
+
+输出采用 **逐行 JSON（NDJSON）**：每条诊断独占一行（0-based 行号、UTF-8 字节列号、左闭右开范围），末尾附一条汇总记录：
+
+```json
+{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"exit_code":0}
+```
+
+## Lint 规则与 `Kagari.tools.toml`
+
+直接通过命令行列出并查阅所有 Lint 规则说明：
+
+```sh
+kg lint --list-rules
+kg lint --explain unnecessary_var
+```
+
+可用 `-A RULE`（允许）、`-W RULE`（警告）、`-D RULE`（拒绝）或 `-D warnings` 临时调整单次运行的规则级别；必选编译错误无法被静默。
+
+在项目或工作区根目录添加 `Kagari.tools.toml`，即可持久化团队共享的格式化参数（`indent_width`、`indent_style`、`max_width`、`newline`）与 Lint 级别。`kg fmt` 还支持通过 `--stdin`（或 `-`）从标准输入格式化。
+
+## 原生执行参数（JIT / AOT）
+
+- **JIT**（需 `--features jit`）：`kg run --jit=tiered file.kgr` 以解释器起步并按需编译热点函数；`--jit=eager` 要求入口原生编译。默认为 `--jit=off`。
+- **AOT**（需 `--features aot`，x86_64 Windows MSVC）：`kg build --aot file.kgr -o bundle` 构建受信任原生包，通过 `kg run --aot bundle` 加载执行。
+
+## 调试器现状
+
+Kagari 目前提供宿主侧 `DebugSession` API，支持带 Root 保护的调用帧快照与变量名监视；交互式断点暂停与 DAP 编辑器适配器已在 <a href={source('docs/debugger-design.md')}><code>docs/debugger-design.md</code></a> 完成设计，处于规划落地阶段。当前运行时故障会输出结构化调用栈，脚本也可通过 `std::debug::Backtrace` 主动采集调用栈。
+
+## 延伸阅读
+
+- <a href={zhPage('reference/status')}>当前状态与边界</a>
+- 规范文档：<a href={source('docs/spec/toolchain-tools.md')}>工具链规范</a>、<a href={source('docs/spec/error-reporting.md')}>错误报告规范</a> 与 <a href={source('docs/spec/debugger.md')}>调试器规范</a>

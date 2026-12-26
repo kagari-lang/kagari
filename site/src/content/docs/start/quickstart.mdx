@@ -1,93 +1,150 @@
 ---
 title: Quickstart
-description: Build the source CLI and follow a complete Kagari control-flow example.
+description: Create a Kagari project, run your first program and tour the core syntax in five minutes.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
+import { Steps } from '@astrojs/starlight/components';
 import { page, source } from '@site/links.mjs';
 
-Run a small expression program first. The second example uses Std's `Vec`
-to show how `for` reads a collection. You need Git and a Rust toolchain compatible with the
-repository's <a href={source('Cargo.toml')}>Cargo workspace</a>. The CLI is a source
-build: do **not** use `cargo install kagari-cli`; the published reservation is not
-a functional toolchain distribution.
+By the end of this page you will have built the `kg` CLI, created a runnable
+Kagari project, and written a small typed program using structs, enums,
+pattern matching, and collections.
 
-## Get the source CLI
+:::tip[Want to skip local setup?]
+You can run every snippet on this page directly in your browser using the
+<a href={page('playground')}>Kagari Playground</a>—no Rust toolchain required.
+:::
 
-Clone the repository, then run these commands from its root directory:
+## Create and run your first project
 
-```sh
-git clone https://github.com/kagari-lang/kagari.git
-cd kagari
-cargo build -p kagari-cli --bin kg
-cargo run -p kagari-cli -- check examples/syntax/expressions.kgr
-cargo run -p kagari-cli -- run examples/syntax/expressions.kgr
+If you have not built `kg` yet, follow <a href={page('start/installation')}>Install from source</a> first.
+
+<Steps>
+1. **Create a new application package:**
+
+   ```sh
+   kg new hello
+   cd hello
+   ```
+
+   `kg new` generates a minimal project layout:
+
+   ```text
+   hello/
+   ├── Kagari.toml
+   └── src/
+       └── main.kgr
+   ```
+
+2. **Run it:**
+
+   ```sh
+   kg run
+   ```
+
+   You should see:
+
+   ```text
+   Hello, Kagari!
+   ```
+
+   `kg run` compiles and runs `src/main.kgr`, exiting with status `0`.
+</Steps>
+
+:::note[Running via Cargo]
+If `kg` is not on your `PATH`, replace `kg` with `cargo run --locked -p kagari-cli --bin kg --` from the repository root.
+:::
+
+## A 5-minute tour of Kagari
+
+Open `src/main.kgr` and replace it with the combat log example below. It introduces
+six everyday features at once: `val`/`var`, `struct`, `enum`, `match`, `Vec::[...]`
+literals, and string interpolation.
+
+```kagari
+use std::io::println;
+
+enum Hit {
+    Normal(i32),
+    Critical(i32),
+    Miss,
+}
+
+struct Player {
+    val name: String,
+    var hp: i32,
+}
+
+impl Player {
+    fn take_hit(self, hit: Hit) -> i32 {
+        val damage = match hit {
+            Hit::Normal(amount) => amount,
+            Hit::Critical(amount) => amount * 2,
+            Hit::Miss => 0,
+        };
+        if damage >= self.hp {
+            self.hp = 0;
+        } else {
+            self.hp -= damage;
+        }
+        damage
+    }
+}
+
+fn main() {
+    val hero = Player { name: "Kagari", hp: 50 };
+    val hits = Vec::[Hit::Normal(12), Hit::Critical(15), Hit::Miss, Hit::Normal(20)];
+
+    var total_damage = 0;
+    for hit in hits {
+        val dealt = hero.take_hit(hit);
+        total_damage += dealt;
+        val hp = hero.hp;
+        println("Hit for {dealt} -> remaining HP: {hp}");
+    }
+
+    val name = hero.name;
+    println("{name} absorbed {total_damage} total damage.");
+}
 ```
 
-Cargo builds the `kg` executable from the `kagari-cli` package. `check` analyzes the
-source without running it; `run` compiles and executes it. The first build needs
-to acquire Rust dependencies. Website development uses Node separately; you do not
-need Node to run a Kagari program.
+Run it with `kg run`:
 
-This example deliberately returns `42` from `fn main() -> i32`. Expect
-**exit status 42** and no printed value. Cargo and CI may flag this nonzero
-status. To finish with status 0, return `0` or use `fn main()` with no value.
-Read the <a href={page('reference/cli#entry-and-exit-status')}>exit rules</a>
-before running the examples in a script.
+```text
+Hit for 12 -> remaining HP: 38
+Hit for 30 -> remaining HP: 8
+Hit for 0 -> remaining HP: 8
+Hit for 20 -> remaining HP: 0
+Kagari absorbed 62 total damage.
+```
 
-## Read the complete program
+## What just happened?
 
-<SourceExample
-  path="examples/syntax/expressions.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/expressions.kgr"
-  result="The short-circuit condition skips division by zero and main returns 42."
-/>
+- **`val` vs `var`**: `hero` is declared with `val`, so the variable `hero` cannot be reassigned to a different `Player`. However, `hero.hp` is a `var` field, so `hero.take_hit(...)` can update it in place.
+- **Shared GC objects**: Passing `self` to `take_hit` does not move or consume `hero`—ordinary structs and collections are garbage-collected objects shared by reference.
+- **Exhaustive `match`**: Every `Hit` variant must be handled; forgetting `Hit::Miss` is a compile-time error.
+- **Expression-oriented functions**: `take_hit` returns its final expression (`damage`) without needing a `return` keyword.
+- **String interpolation**: `"{name} absorbed {total_damage}"` formats local bindings directly. Bind field accesses like `val hp = hero.hp` first, then interpolate `{hp}`.
 
-## Read the loop example
+## Check, format, and lint
 
-This second block is read from the repository during the website build.
-Its assertions deliberately trigger checked division by zero if a tested condition
-fails; those compact assertion expressions are not required loop syntax.
+Before committing or embedding a script, `kg` gives you fast feedback without running code:
 
-<SourceExample
-  path="examples/syntax/control-flow.kgr"
-  command="cargo run -p kagari-cli -- check --syntax-only examples/syntax/control-flow.kgr"
-  result="Parses all three loops. The syntax-only check does not execute their assertions."
-/>
+```sh
+kg check
+kg lint
+kg fmt
+```
 
-## Follow the values
+- `kg check` parses and type-checks the entire package without executing anything.
+- `kg lint` runs `check` plus style and correctness lints (unused bindings, unnecessary `var`, naming conventions).
+- `kg fmt` formats `.kgr` files consistently while preserving comments.
 
-1. `index` and `total` are mutable bindings, introduced with `var`. The `while`
-   loop increments `index` from zero through five. At three, `continue` skips the
-   addition, leaving `total` equal to `1 + 2 + 4 + 5`, or `12`.
-2. The following `loop` checks whether `total` is `42` before each addition. It
-   adds ten three times and then `break` exits the loop.
-3. `Vec::from([20, 22])` provides the values for the `for` loop. Adding them yields
-   `42`; the next expression checks that result.
-4. The program also checks early exit from a `for` loop and a value-producing
-   `loop`. `break 42` supplies the latter's value.
-5. The final expression, `total`, is the result of `main`. Its declared result type
-   is `i32`, a signed 32-bit integer; no `return` keyword is needed here.
+## Next steps
 
-`val` prevents rebinding, rather than freezing an object. Notice that `break_items`
-is a `val`, yet `break_items.push(2)` changes the vector it refers to. This is shared
-object behavior, not a Rust move or borrow-checker example.
+- Already know Rust or TypeScript? Read <a href={page('start/coming-from')}>Coming from Rust or TypeScript</a> for a five-minute cheat sheet.
+- Want IDE completion, hover, and live diagnostics? Set up <a href={page('start/editors')}>VS Code or Zed</a>.
+- Ready to learn the language systematically? Start with <a href={page('language/variables')}>Variables and constants</a> and <a href={page('language/values')}>Types, values and shared identity</a>.
+- Embedding Kagari in a Rust application? Jump to <a href={page('host/overview')}>First Rust host</a>.
 
-## Make one change
-
-In a local copy of the loop example, change the `for` input from `[20, 22]` to
-`[21, 21]` and parse it. Both inputs have the same intended sum of `42`; parsing
-does not check the missing provider or execute the assertion. Keep the
-canonical source unchanged when contributing documentation unless you intend to
-change the example and its owning tests too.
-
-## Next and precise rules
-
-Continue with <a href={page('language/variables')}>variables and constants</a>, or
-read <a href={page('start/installation')}>source installation</a> for toolchain details.
-Explore the
-<a href={source('examples/syntax')}>syntax example directory</a>, or read the
-<a href={source('docs/spec/syntax.md')}>syntax specification</a> for exact loop and
-expression rules. The <a href={source('docs/spec/toolchain-tools.md')}>source-tool contract</a>
-describes `check`, formatting, linting and diagnostic output. Those are external
-repository references, not additional generated guide routes.
+You can also browse runnable repository samples under <a href={source('examples/syntax')}><code>examples/syntax/</code></a>.

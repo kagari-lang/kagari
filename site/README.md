@@ -1,8 +1,9 @@
 # Kagari documentation site
 
-This independent npm project builds a static Astro/Starlight language guide:
-27 substantive English guide/tool pages covering getting started, the language,
-standard library, host embedding, references and a local browser Playground. The learning sequence takes inspiration
+This independent npm project builds a static Astro/Starlight bilingual
+(English / 简体中文) language guide: 30 canonical guide/tool pages (60 localized
+routes) covering getting started, the language, standard library, host embedding,
+references and a local browser Playground. The learning sequence takes inspiration
 from the Rust Book while teaching Kagari's shared-value/GC semantics, not Rust's
 moves or borrow checker. [Specifications](../docs/README.md#language-and-execution-specifications)
 remain the semantic authority. Local acceptance is **not** a claim that Pages is
@@ -22,12 +23,12 @@ npm run build:pages
 Install the Rust `wasm32-unknown-unknown` target and the exact wasm-bindgen CLI
 0.2.129 first; see the [product instructions](../crates/kagari-web/README.md#reproducible-products-and-focused-validation).
 `build:pages` explicitly builds both WASM modes and a native artifact fixture, then
-runs the site build and exact 27-route checks. Products use the workspace release
+runs the site build and exact 30-route (60 localized HTML) checks. Products use the workspace release
 profile, default target and parallelism. Every child is bounded; failures/timeouts
 are reported, never replaced with cached success. CI acquires tools separately.
 
 With fresh verified products, `npm run build` performs only the site build;
-`npm run check -- --expected-pages 27` validates without rebuilding or invoking
+`npm run check -- --expected-pages 30` validates without rebuilding or invoking
 Cargo/Rust tools. Astro content rendering never starts Cargo.
 
 `build` runs Astro type/content checking and a clean static build, with each Astro
@@ -57,7 +58,8 @@ Useful focused commands:
 
 ```sh
 npm test
-npm run check -- --expected-pages 27
+npm run check -- --expected-pages 30
+node scripts/check-snippets.mjs path/to/kg
 ```
 
 The optional expected count asserts the current finite manual scope. Update the

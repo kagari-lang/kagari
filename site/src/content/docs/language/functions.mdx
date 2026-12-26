@@ -1,111 +1,122 @@
 ---
 title: Functions and closures
-description: Pass typed arguments, return values and retain lexical state in callable closures.
+description: Define typed functions, pass callables and capture lexical state in closures.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-You want a reusable calculation and a counter that remembers previous calls.
-A named function describes typed inputs and an output. A **closure** is a callable
-value that can retain names from its lexical surroundings. Build on
-<a href={page('language/control-flow')}>block results</a> and
-<a href={page('language/values')}>ordinary value passing</a>.
+Functions are first-class typed values in Kagari. Both named functions and
+closures share the same callable type syntax `fn(Args...) -> Return`.
 
-## Run a retained counter
+## Defining functions
 
-<SourceExample
-  path="examples/syntax/closures.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/closures.kgr"
-  result="main returns 42. kg exits with status 42 without printing the value."
-/>
-
-`make_counter` creates a local `var value = 40` and returns a closure. Its return
-type, `fn() -> i32`, means a callable with no arguments and an integer result.
-The first call increments the retained slot to `41`; the second produces `42`.
-Returning the closure does not invalidate the slot when `make_counter` returns.
-Its retained environment participates in managed reachability.
-
-`make_add(40)` instead captures a non-rebindable parameter. `invoke` accepts that
-callable and an integer, and calls it to obtain `42`. A named function and a
-compatible closure can both be passed as callable values.
-
-## Read the signature from the caller's side
-
-An exact function excerpt from the complete example, not a separate program:
+Parameter types are always explicit; omit the return type when a function
+returns `()`. The final expression in the body is the return value, and
+`return` exits early when needed:
 
 ```kagari
-fn invoke(function: fn(i32) -> i32, argument: i32) -> i32 {
-    function(argument)
-}
-```
+use std::io::println;
 
-Parameters have declared types. `-> i32` states the result type, and the tail
-expression supplies the result without `return`. An explicit `return` also exits
-the current function. Within a closure, it exits that closure, as
-`make_early_return` demonstrates, rather than the function that created it.
-
-Passing a scalar copies its value; passing an object shares its identity. A
-parameter is a non-rebindable local slot, not an exclusive borrow. Consequently,
-a function may mutate a writable field of a shared object received as a parameter
-without replacing the parameter itself.
-
-## Captures preserve the binding's behavior
-
-In `nested_shared`, the nested `add` closure reads `base`. The separate
-`increment` closure assigns that outer `var`. The first read yields `41`, and the
-read after incrementing yields `42`: both closures observe the shared slot.
-A captured `val` number does not turn into a mutable counter merely by capture.
-
-The object cases distinguish two operations. `shared_object_capture` changes an
-element of the vector already held by `values`. `rebound_object_capture` replaces
-the captured `var values` with a new vector. In both examples the later read is
-`42`, for different reasons: shared object contents in the first, a shared
-rebindable slot in the second.
-
-`iteration_captures` stores three callbacks during a `for` loop. Their later reads
-produce `10`, `20` and `12`, not three reads of one final loop slot. Each iteration
-has a fresh binding. Together with the counter and call examples, the final
-arithmetic checks these cases and returns `42`.
-
-## Let a callable type supply context
-
-`invoke(|number| number + 40, 2)` omits the closure parameter's annotation because
-`invoke` supplies `fn(i32) -> i32` as context. Without a contextual callable type,
-write the parameter type, as in `|amount: i32| base + amount`.
-
-The example's private `apply<T>` uses one type parameter for its input, output
-and callable contract. Generic code does not mean dynamically typed arguments:
-each checked call must satisfy the same relationships. The
-<a href={page('language/traits')}>generics chapter</a> adds operation bounds.
-The standard `Fn` protocol also expresses callable contracts; it is not Rust's
-ownership-based `Fn`/`FnMut`/`FnOnce` family.
-
-## One useful mistake: replacing a parameter
-
-Deliberately invalid definition, shown as text rather than a diagnostic transcript:
-
-```text
-fn advance(value: i32) -> i32 {
-    value += 1;
+fn clamp(value: i32, low: i32, high: i32) -> i32 {
+    if value < low {
+        return low;
+    }
+    if value > high {
+        return high;
+    }
     value
 }
+
+fn main() {
+    val result = clamp(150, 0, 100);
+    println("Clamped: {result}"); // prints: Clamped: 100
+}
 ```
 
-The assignment is invalid because parameters cannot be rebound. Return a computed
-expression, or initialize a separate local `var` for an algorithm that needs
-several updates. This restriction does not freeze an object passed as `value`.
+Parameters are non-rebindable (`val`). To modify a numeric input locally, copy
+it into a `var` binding inside the function. Passing a shared object still lets
+the function mutate that object's `var` fields.
 
-## Limits and next steps
+## Passing functions as values
 
-Calls evaluate arguments once, left to right. A return or trap while evaluating
-an earlier argument prevents later arguments and the call itself from running.
-Capturing a script value supplies neither unrestricted host references nor a way
-to evade host borrow scopes. Async producers have additional execution rules;
-ordinary closures alone do not schedule background work.
+Any function or closure matching `fn(i32) -> i32` can be passed to a higher-order
+function:
 
-See <a href={source('docs/spec/syntax.md#functions')}>function declarations</a>,
-<a href={source('docs/spec/syntax.md#closure-capture-semantics')}>capture semantics</a>
-and <a href={source('docs/spec/traits.md#unified-callable-protocol')}>the callable protocol</a>
-for the precise contracts. Next, define the records those functions manipulate in
-<a href={page('language/data-model')}>structs, enums and tuples</a>.
+```kagari
+use std::io::println;
+
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn apply_twice(f: fn(i32) -> i32, x: i32) -> i32 {
+    f(f(x))
+}
+
+fn main() {
+    val a = apply_twice(double, 3);         // named function -> 12
+    val b = apply_twice(|n| n + 10, 3);     // closure with inferred param -> 23
+    println("a={a}, b={b}");
+}
+```
+
+When a closure's parameter types are clear from context (like `apply_twice`),
+you can omit the annotations. When there is no surrounding callable type, write
+them explicitly: `val add = |a: i32, b: i32| a + b;`.
+
+## Closures and lexical capture
+
+Closures can capture local `val` and `var` bindings from enclosing scopes and
+outlive the function that created them—captured slots are managed by the GC.
+
+```kagari
+use std::io::println;
+
+fn make_counter(start: i32) -> fn() -> i32 {
+    var current = start;
+    || {
+        current += 1;
+        current
+    }
+}
+
+fn main() {
+    val next = make_counter(10);
+    val first = next();
+    val second = next();
+    println("first={first}, second={second}"); // prints: first=11, second=12
+}
+```
+
+### Key capture rules
+
+- **Shared `var` slots**: If two closures capture the same outer `var`, updates
+  made by one closure are immediately visible to the other.
+- **Fresh per-iteration bindings**: Capturing a `for`-loop variable inside a
+  closure captures **that iteration's own binding**, not a single mutated slot
+  shared across the loop:
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val callbacks: Vec<fn() -> i32> = Vec::[];
+    for i in 1..=3 {
+        callbacks.push(|| i * 10);
+    }
+    for cb in callbacks {
+        val v = cb();
+        println("{v}"); // prints 10, 20, 30
+    }
+}
+```
+
+- **`return` inside a closure** returns from that closure, not the enclosing
+  function.
+- **No Rust `Fn`/`FnMut`/`FnOnce` split**: Kagari has a single unified callable
+  contract (`fn(...) -> ...` / `Fn` protocol) with no move/borrow ceremony.
+
+## Further reading
+
+- Next: <a href={page('language/data-model')}>Structs, enums, tuples and defaults</a>
+- Normative specs: <a href={source('docs/spec/syntax.md#functions')}>functions</a> and <a href={source('docs/spec/syntax.md#closure-capture-semantics')}>closure capture semantics</a>

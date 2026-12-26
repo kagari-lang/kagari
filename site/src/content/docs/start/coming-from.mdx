@@ -1,0 +1,133 @@
+---
+title: Coming from Rust or TypeScript
+description: Map your existing Rust or TypeScript mental model onto Kagari in five minutes.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import { page } from '@site/links.mjs';
+
+Kagari looks a lot like Rust on the surface and feels closer to TypeScript or
+Kotlin in day-to-day scripting. This cheat sheet highlights the exact places
+where Kagari matches what you already know—and where it deliberately differs.
+
+## Side-by-side overview
+
+| Concept | Rust | TypeScript | Kagari |
+| --- | --- | --- | --- |
+| Immutable / mutable binding | `let` / `let mut` | `const` / `let` | `val` / `var` |
+| Memory management | Ownership & lifetimes | Tracing GC | Generational, incremental GC + `value struct` |
+| Default struct passing | Move (unless `Copy`) | Reference | Shared GC object (`value struct` copies) |
+| Field mutability | Controlled by owner binding | `readonly` per property | `val` / `var` per field |
+| Value vs reference equality | `==` / `std::ptr::eq` | `===` (ref for objects) | `==` (`PartialEq`) / `===` (object identity) |
+| Dynamic dispatch | `&dyn Trait` / `Box<dyn Trait>` | `interface` | Trait name directly: `reader: Reader<Item = i32>` |
+| Missing & fallible values | `Option<T>`, `Result<T, E>`, `?` | `T \| undefined`, `throw` | `Option<T>`, `Result<T, E>`, `?` |
+| Unrecoverable failures | `panic!` | `Error` (catchable) | Trap (unwinds to host; not caught by `?`) |
+| Integer sizes | `i32`, `usize`, ... | `number`, `bigint` | Fixed-width `i8..i64`, `u8..u64` (no `usize`; lengths are `u64`) |
+| Collection literals | `vec![1, 2]` | `[1, 2]` | Array `[1, 2]`, growable `Vec::[1, 2]`, `HashMap::["a": 1]` |
+
+## The 5 biggest mental shifts
+
+### 1. No borrow checker in script code
+
+In Kagari, ordinary `struct`s, arrays, `Vec`, and `HashMap` are garbage-collected
+objects. Passing an object to a function shares it—you can keep using it afterward
+without `.clone()`, lifetimes, or `Rc<RefCell<T>>`.
+
+```kagari
+struct Counter {
+    var count: i32,
+}
+
+fn bump(c: Counter) {
+    c.count += 1;
+}
+
+fn main() {
+    val c = Counter { count: 0 };
+    bump(c);
+    bump(c); // c is still valid and now has count == 2
+}
+```
+
+Want a lightweight, copy-on-assign record like a Rust `Copy` struct? Declare it as
+a `value struct`:
+
+```kagari
+value struct Vec2 {
+    val x: f64,
+    val y: f64,
+}
+```
+
+### 2. `val` locks the binding, not the object
+
+Just like `const` in TypeScript/JavaScript, `val` prevents reassigning the
+variable name, **not** mutating fields of the object it points to. Field
+mutability is declared on the struct (`val` vs `var` per field).
+
+```kagari
+val items = Vec::[1, 2];
+items.push(3);       // OK: mutates the Vec object
+// items = Vec::[4]; // Error: cannot reassign a `val` binding
+```
+
+### 3. `==` is value equality; `===` is object identity
+
+Unlike TypeScript, `==` in Kagari always calls the type's checked `PartialEq`
+implementation (never implicit type coercion). Use `===` / `!==` when you
+specifically want to test whether two object references point to the exact same
+heap instance.
+
+```kagari
+#[derive(PartialEq)]
+struct Boxed {
+    val value: i32,
+}
+
+fn main() {
+    val a = Boxed { value: 10 };
+    val b = Boxed { value: 10 };
+    val same_contents = a == b;  // true (PartialEq)
+    val same_object = a === b;   // false (two distinct instances)
+}
+```
+
+### 4. Interfaces without `dyn`
+
+A compatible trait can be used directly as a dynamic type—no `dyn`, `Box`, or
+lifetimes. Generic bounds (`where T: Reader`) give static dispatch; writing the
+trait type directly (`reader: Reader<Item = i32>`) gives dynamic dispatch.
+
+<Tabs>
+  <TabItem label="Static (generic)">
+```kagari
+fn read_all<R: Reader<Item = i32>>(r: R) -> i32 {
+    r.read()
+}
+```
+  </TabItem>
+  <TabItem label="Dynamic (interface)">
+```kagari
+fn read_any(r: Reader<Item = i32>) -> i32 {
+    r.read()
+}
+```
+  </TabItem>
+</Tabs>
+
+Read-only collection views (`List<T>`, `Map<K, V>`, `Set<T>`) are just standard
+interfaces: they expose live, shallow read access without copying the underlying
+container.
+
+### 5. `Result` + `?` for business errors, traps for bugs
+
+Kagari has no `try`/`catch` exceptions:
+
+- Use `Option<T>` and `Result<T, E>` with `?` for expected failures (missing keys, invalid input, domain rejections).
+- Arithmetic overflow, out-of-bounds indexing, and division by zero **trap**: they abort the current execution cleanly and report a structured error + stack trace to the host, without rolling back already-completed mutations.
+
+## Where to go next
+
+- Dive deeper into value vs object semantics in <a href={page('language/values')}>Types, values and shared identity</a>.
+- Explore generics, `#[derive(...)]`, and interfaces in <a href={page('language/traits')}>Generics, traits and interfaces</a>.
+- Learn how Rust hosts expose APIs safely in <a href={page('host/overview')}>First Rust host</a>.

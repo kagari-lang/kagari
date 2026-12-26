@@ -1,0 +1,103 @@
+---
+title: 编辑器与 LSP 配置
+description: 安装内置 kagari-analyzer 语言服务器的 VS Code 或 Zed 扩展。
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 提供面向 **VS Code** 与 **Zed** 的本地编辑器扩展，均内置 **`kagari-analyzer`** 语言服务器（LSP）。安装扩展后即可同时获得语法高亮、文件图标与完整的语义 IDE 能力，无需额外配置运行环境。
+
+## 开箱即用的 IDE 能力
+
+`kagari-analyzer` 支持单文件、未保存的临时缓冲区以及多包 `Kagari.toml` 工作区：
+
+- **实时诊断**：键入时即时反馈语法、名称解析与类型错误
+- **智能补全**：局部变量、方法、字段、枚举变体、Trait 与自动导入
+- **代码导航**：跳转定义（可直接跳入内置 `core`/`std` 标准库源码）、查找引用、跳转实现与全局符号搜索
+- **悬停与大纲**：解析后的类型与可见性提示、文档大纲、调用层级与类型层级
+- **重构与格式化**：跨模块语义重命名，以及与 `kg fmt` 一致的文档格式化
+- **语义高亮**：由编译器前端驱动的精确语法着色
+
+## 构建本地扩展的环境要求
+
+由于扩展尚未上架公开插件市场，需要先在仓库中本地打包一次。构建依赖 **Node 22.12+**、**npm**、**Python 3**、**Rust/Cargo** 以及原生 C/C++ 编译工具链（Windows 需安装 Visual Studio C++ Build Tools）。
+
+在仓库根目录执行：
+
+```sh
+cd editors
+npm ci
+```
+
+## 安装到你的编辑器
+
+<Tabs>
+  <TabItem label="VS Code">
+<Steps>
+1. **打包本地 VSIX**（在 `editors/` 目录下）：
+
+   ```sh
+   npm run package:vscode
+   ```
+
+   该命令会编译并打包 `kagari-analyzer`、TextMate 语法与 LSP 客户端，生成 `.vsix` 到仓库根目录下的 `target/editors/`。
+
+2. **在 VS Code 中安装：**
+
+   打开命令面板，执行 **Extensions: Install from VSIX...**，选择仓库 `target/editors/` 下生成的 `.vsix` 文件。
+
+3. **打开任意 `.kgr` 文件**，确认右下角状态栏语言模式显示为 **Kagari**。
+</Steps>
+
+调试扩展宿主或调整客户端配置见 <a href={source('editors/vscode/README.md')}>VS Code 扩展指南</a>。
+  </TabItem>
+  <TabItem label="Zed">
+<Steps>
+1. **生成本地开发扩展目录**（在 `editors/` 目录下）：
+
+   ```sh
+   npm run stage:zed
+   ```
+
+   命令会打印出一个 `extensionDirectory` 路径，其中包含打包好的语法、查询与分析器集成。
+
+2. **在 Zed 中加载：**
+
+   执行 **Extensions → Install Dev Extension**，选择上一步打印的 `extensionDirectory`。请**不要**直接选择 `editors/zed/`。
+
+3. **保留该暂存目录**：扩展安装期间需保持该目录存在；更新语法或查询后重新运行 `npm run stage:zed` 即可。
+</Steps>
+
+Zed 需编译真实的 Tree-sitter WASM 语法（依赖 WASI SDK 34），详细平台配置见
+<a href={source('editors/zed/README.md#real-wasm-build')}>Zed WASM 构建指南</a>。
+  </TabItem>
+  <TabItem label="其他 LSP 编辑器">
+将 `kagari-analyzer` 安装到系统 `PATH`：
+
+```sh
+cargo install --locked --path crates/kagari-analyzer
+```
+
+在编辑器的 LSP 配置中为 `.kgr` 文件指定以 **stdio** 方式启动 `kagari-analyzer`（工作区根目录标记为 `Kagari.toml`）。
+
+如需调试或通过 TCP 连接，`kagari-analyzer` 还支持 `--listen 127.0.0.1:0`、`--connect 127.0.0.1:<port>`、`--debounce-ms` 与 `--trace <path|stderr>`。完整参数见 <a href={source('editors/README.md#language-server')}>编辑器工具指南</a>。
+  </TabItem>
+</Tabs>
+
+## 让编辑器识别自定义 Rust 宿主 API
+
+如果你的脚本会调用 Rust 宿主注册的原生函数或宿主类型，可以从宿主引擎导出经过校验的声明文件：
+
+```rust
+engine.export_declarations("target/kagari/declarations")?;
+```
+
+将该声明目录配置给项目或编辑器 profile 后，`kagari-analyzer` 就能为你的业务原生模块提供完整的自动补全、悬停类型与静态检查。详情见
+<a href={zhPage('host/native')}>原生函数与类型</a> 及
+<a href={source('docs/spec/packages.md#editor-declaration-exports')}>声明导出规范</a>。
+
+## 下一步
+
+- 准备好写代码了？前往 <a href={zhPage('start/quickstart')}>快速开始</a>。
+- 需要命令行检查、Lint 或接入 CI 的 JSON 诊断？查看 <a href={zhPage('reference/cli')}>CLI 与诊断</a>。

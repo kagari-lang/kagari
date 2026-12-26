@@ -1,89 +1,90 @@
 ---
-title: Native functions and types
-description: Declare, bind and install native APIs explicitly, with checked conversions and receiver access.
+title: Native functions, types and Serde
+description: Register Rust closures, Serde DTOs, managed native structs and exported declarations for editors.
 ---
 
+import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-The <a href={page('host/overview')}>first host</a> lets a script call
-`application::text::split_once`. Adding a `Player.heal` method follows the same
-rule: declare what the script can call, then install a matching Rust binding.
-A Rust function or trait implementation alone supplies neither declaration.
+Scripts can only call Rust functions and access types that your host **explicitly
+registers** on `Engine::builder()`. There is no reflection backdoor into
+arbitrary Rust code.
 
-## Declare what the script may call
+## Registering Rust closures
 
-The <a href={source('crates/kagari/examples/typed_native.rs')}>typed Native example</a>
-registers a Rust closure under `application::text`. The two string arguments
-are borrowed for the call. The callback copies the parts into owned strings
-before returning. This is a **closed** declaration. Both fields of the
-optional result have a concrete type.
+Use `.module("path::to::mod", |m| ...)` to expose typed closures:
 
 ```rust
 use kagari::Engine;
 
-fn install() -> kagari::Result<Engine> {
-    Engine::builder()
-        .module("application::text", |module| {
-            module.func("split_once", |text: &str, separator: &str| {
-                text.split_once(separator)
-                    .map(|(head, tail)| (head.to_owned(), tail.to_owned()))
-            })
-        })?
-        .build()
-}
+let engine = Engine::builder()
+    .module("application::text", |m| {
+        m.func("split_once", |text: &str, sep: &str| {
+            text.split_once(sep).map(|(a, b)| (a.to_owned(), b.to_owned()))
+        })
+    })?
+    .build()?;
 ```
 
-## Bind the implementation, then install
+- String arguments can be borrowed as `&str` for the duration of the call.
+- Return `Result<T, NativeFault>` when a Rust callback needs to raise a runtime trap; return an ordinary Kagari `Result` DTO for domain errors.
+- Need runtime access (such as cancellation checks `cx.check_cancel()` or explicit stack capture `cx.capture_backtrace()`)? Register with `func_with_ctx` to receive `NativeCtx`.
 
-Building the engine resolves all registered modules. It checks executable
-contracts independently of the client. Source builds also supply the matching
-declarations to analysis. Use `engine.export_declarations(dir)` to publish
-these documents for editor tooling. They grant no callback authority.
+## Transporting structs and enums with Serde (`KagariSchema`)
 
-For lower-level adapters, `func_with_ctx` allows explicit access to
-`NativeCtx`. A `NativeRef` belongs to one call. End text borrows before
-allocating or reentering the runtime. A `NativeFault` reports execution
-failure. A script `Err(e)` is ordinary data.
+Derive `KagariSchema` alongside Serde's `Serialize` and `Deserialize` to pass
+rich Rust structs and enums across the script boundary with full compile-time
+schema validation:
 
-Run `cargo run -p kagari --example typed_native` from the repository root. The
-example links a stripped artifact, calls `split_text` and checks both a match
-(`hello,雪,` becomes `Some(("hello", "雪,"))`) and a missing separator.
+<SourceExample
+  path="crates/kagari/examples/serde_interop.rs"
+  command="cargo run -p kagari --example serde_interop"
+  result="Calls script with Request DTO and receives typed DamageResult variants."
+/>
 
-On potentially unbounded paths outside Script, use `cx.check_cancel()` to
-cooperate with execution cancellation. A finite copy needs no per-byte poll.
-A blocked Rust callback needs its own timeout or cancellation mechanism.
+Calling `m.value_type::<T>()?` registers the schema so Kagari scripts see a
+native type matching your Serde names (including `#[serde(rename = ...)]` and
+`rename_all`).
 
-## Register a type without exposing every Rust operation
+## Managed native structs (`pub native struct`)
 
-The <a href={source('crates/kagari/examples/scoped_host.rs')}>receiver loan example</a>
-uses an <a href={source('crates/kagari/examples/scoped_host/actors.kgr')}>authored API</a>
-with `pub native struct Player;`. Rust defines an edge-free `hp: i32` payload
-with `native_data!` and identifies the exact declaration through `ManagedType`.
-The installation closure binds that storage and each authorized method:
+When you want a Rust struct to live **inside Kagari's GC heap** as a shared
+object—without exposing its internal Rust fields—declare `pub native struct Player;`
+in a declaration file and bind its storage + methods in Rust:
 
 ```rust
 package.bind_native_storage::<Player>(&provider.native_storage[0].declaration)?;
 package.bind_native_loan::<Heal>(&provider.native_declarations[0].declaration)?;
-package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration)
+package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration)?;
 ```
 
-`Heal` and `Inspect` implement `NativeLoanFn`. `MutableReceiver<Player>` permits
-`Heal` to update the checked payload; `SharedReceiver<Player>` lets `Inspect`
-read it. The loan receives a cancellation token, not a context for allocating
-Script objects or calling Script. `actor.root_native` creates the managed
-instance. Changes made through one alias are visible through the others.
+- Implement `NativeLoanFn` with `SharedReceiver<Player>` for read-only methods
+  and `MutableReceiver<Player>` for mutating methods.
+- Create instances from Rust with `actor.root_native(Player { hp: 60 })`, then
+  read or update them via `actor.read_native` / `actor.edit_native`.
+- See the runnable <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code> example</a>.
 
-## Keep schemas, traits and access separate
+## External host structs (`pub host struct`)
 
-Use an explicit DTO for owned conversion. Passing a typed Script object instead
-preserves its identity without granting access to private fields. For example,
-a closed `Vec<i32>` is a Script collection, not a Rust vector or a payload you
-can bind with `bind_native_storage`.
+When Rust—not the script heap—owns the object (such as an ECS world or database
+handle), declare `pub host struct Player;` and bind its schema (`bind_type` /
+`bind_derived`), methods (`bind_host_native`), and optional fields (`bind_field`
+with `HostFieldBinding::new(getter).with_setter(setter)` for `var` fields).
 
-If Rust owns the external state, declare `pub host struct Player;` instead.
-Use `bind_type` or `bind_derived` for its schema, `bind_host_native` for Host
-callbacks and `bind_field` for declared fields. `HostFieldBinding::new(getter)`
-requires `.with_setter(prepare)` exactly for `var` fields. See the
-<a href={source('docs/spec/host-interop.md#host-field-registration')}>field binding contract</a>,
-<a href={source('docs/native-registration.md#closed-declarations-and-typed-calls')}>registration guide</a>
-and <a href={page('host/ownership')}>ownership and scoped access</a>.
+## Exporting declarations for VS Code and Zed
+
+Once your `Engine` is built, export its checked native declarations so
+`kagari-analyzer` provides full autocompletion and type-checking for your custom
+host APIs:
+
+```rust
+engine.export_declarations("target/kagari/declarations")?;
+```
+
+Exported declarations describe types and signatures only—they never grant
+runtime callback authority.
+
+## Further reading
+
+- Next: <a href={page('host/ownership')}>Host objects, scopes and cancellation</a>
+- Normative specs: <a href={source('docs/native-registration.md')}>native registration guide</a> and <a href={source('docs/spec/host-interop.md')}>host interop contract</a>

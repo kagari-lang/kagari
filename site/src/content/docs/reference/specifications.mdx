@@ -1,95 +1,51 @@
 ---
 title: Specifications and sources
-description: Find the authoritative repository rules, current source APIs, and canonical examples without a second copied specification.
+description: Jump directly to the authoritative language, runtime, bytecode and SDK specifications in the repository.
 ---
 
 import { page, source } from '@site/links.mjs';
 
-Use the guide to learn a task; use a specification to answer an exact behavior
-question. **All specification and source links below open the external GitHub
-repository on `main`.** They point to tracked owners, not copied website pages or
-versioned release API docs. Early-development source and contracts can change
-together.
+This site is **The Kagari Book**—a task-focused guide for learning the language
+and embedding it in Rust. When you need exhaustive edge-case rules, binary
+layouts, or exact API contracts, go straight to the authoritative specifications
+in the GitHub repository (`main`).
 
-## Start with your question
+## Language & library specifications
 
-For example, if `readonly.len()` changes after another alias pushes an element,
-the behavior is not an accidental exception to `val`. Read the
-<a href={page('library/collections')}>collections walkthrough</a> for the scenario,
-then the collection contract below for the precise shallow/live access rule.
-Choose the corresponding owner for other questions:
-
-| Question | Authoritative repository reference |
+| Topic | Repository specification |
 | --- | --- |
-| Which declarations, expressions and patterns are legal? | <a href={source('docs/spec/syntax.md')}>Syntax</a> and <a href={source('docs/kagari.ebnf')}>grammar</a> |
-| What is copied or shared? When do equality and hashing apply? | <a href={source('docs/spec/value-semantics.md')}>Value semantics</a> |
-| How do generic bounds, associated types and interface values work? | <a href={source('docs/spec/traits.md')}>Traits and interfaces</a> |
-| Which names and methods are installed or in the prelude? | <a href={source('docs/spec/builtins.md')}>Foundation, prelude and builtin behavior</a> |
-| What can a read-only collection do? What invalidates an iterator? | <a href={source('docs/spec/collection-access.md')}>Collection interfaces and storage</a> and <a href={source('docs/spec/builtins.md#iteration-protocols')}>iteration protocols</a> |
-| How do imports, package selection and dependencies resolve? | <a href={source('docs/spec/modules.md')}>Modules</a>, <a href={source('docs/spec/packages.md')}>packages/workspaces</a> and <a href={source('docs/spec/module-loading.md')}>loading</a> |
-| What survives a failed call, and what does cancellation mean? | <a href={source('docs/spec/failure-semantics.md')}>Failure and effects</a>, <a href={source('docs/spec/execution.md')}>execution</a> and <a href={source('docs/spec/security.md')}>access and execution control</a> |
-| How does `?` propagate an `Err`, and when does it convert the payload? | <a href={source('docs/spec/builtins.md#propagation-protocols')}>Propagation protocols</a> and <a href={source('docs/spec/failure-semantics.md#business-value-propagation')}>business errors</a> |
-| How can a script save the current stack in an error payload? | <a href={source('docs/spec/error-reporting.md#explicit-script-backtraces')}>Explicit capture with `std::debug::Backtrace`</a> |
-| How can a host inspect a returned `Err` or request a script stack? | <a href={source('docs/spec/embedding-api.md#entry-results')}>Typed entry payloads</a> and <a href={source('docs/spec/embedding-api.md#error-and-diagnostic-model')}>explicit Native backtraces</a> |
-| What do format/check/lint write or report? | <a href={source('docs/spec/toolchain-tools.md')}>Source tools and diagnostic output</a> |
+| Syntax, grammar & expressions | <a href={source('docs/spec/syntax.md')}>Syntax</a> · <a href={source('docs/kagari.ebnf')}>EBNF grammar</a> |
+| Value semantics, copying, equality & hashing | <a href={source('docs/spec/value-semantics.md')}>Value semantics</a> |
+| Generics, traits, derives & interfaces | <a href={source('docs/spec/traits.md')}>Traits & interfaces</a> |
+| Core/Alloc/Std builtins, prelude & iterators | <a href={source('docs/spec/builtins.md')}>Builtins & prelude</a> |
+| Collections & read-only views | <a href={source('docs/spec/collection-access.md')}>Collection access</a> |
+| JSON & standard native declarations | <a href={source('docs/spec/json.md')}>JSON</a> · <a href={source('docs/spec/standard-declarations.md')}>Standard declarations</a> |
+| Modules, packages & workspaces | <a href={source('docs/spec/modules.md')}>Modules</a> · <a href={source('docs/spec/packages.md')}>Packages</a> · <a href={source('docs/spec/module-loading.md')}>Loading</a> |
+| Async & structured concurrency | <a href={source('docs/async-execution-design.md')}>Async execution</a> · <a href={source('docs/host-task-scope-design.md')}>Host task scopes</a> |
 
-These references own the exhaustive signatures, bounds and admissible forms.
-This index intentionally does not maintain another trait inventory or repeat a
-specification's rules in full.
+## Runtime, host embedding & execution
 
-## Host integration and reload references
-
-For Rust-host work, use the current repository contracts directly:
-
-- <a href={source('docs/spec/embedding-api.md')}>Embedding</a> describes the SDK
-  boundary and conversion behavior. It is a semantic API specification, not a
-  guarantee that every conceptual name is an exact current Rust identifier.
-- <a href={source('docs/spec/standard-declarations.md')}>Native declarations and library modules</a>
-  defines explicit installation and registration.
-- <a href={source('docs/spec/host-interop.md')}>Host interop</a> defines scoped
-  access, direct field reads and writes, and when to use registered methods.
-- <a href={source('docs/spec/module-activation.md')}>Loading and activation</a>
-  distinguishes retained bodies from ordinary calls that select current implementations.
-- <a href={source('docs/spec/runtime.md')}>Runtime</a> and
-  <a href={source('docs/spec/reflection.md')}>reflection</a> describe the execution
-  and metadata boundaries.
-
-These are external references, not links to unshipped `host/*` tutorial routes.
-For supported versus deferred behavior, consult
-<a href={page('reference/status')}>status and limits</a> before treating a design
-proposal as an implemented API.
-
-## Artifacts, backends and debugger boundaries
-
-- <a href={source('docs/spec/artifacts.md')}>Artifacts</a> and
-  <a href={source('docs/spec/bytecode.md')}>bytecode</a>: executable products and
-  validation, rather than a serialized-source shortcut.
-- <a href={source('docs/spec/codegen-backend.md')}>Backend contract</a>,
-  <a href={source('docs/spec/jit.md')}>JIT</a> and
-  <a href={source('docs/spec/aot.md')}>AOT</a>: current native coverage, selection
-  and trust requirements.
-- <a href={source('docs/spec/debugger.md')}>Debugger</a>: existing hooks and adapter
-  boundary, not a promise of an interactive DAP editor session.
-- <a href={source('docs/spec/language-conformance.md')}>Language conformance</a>:
-  the semantic test organization and contract coverage.
-
-## Find current code and examples
-
-When writing Rust, check the concrete API and a maintained example together:
-
-| Task | Current source owner |
+| Topic | Repository specification |
 | --- | --- |
-| Discover the SDK's public modules and features | <a href={source('crates/kagari/src/lib.rs')}>SDK entrypoint</a> and <a href={source('crates/kagari/Cargo.toml')}>feature definitions</a> |
-| Load a package and call typed public entries from Rust | <a href={source('crates/kagari/examples/package_workspace.rs')}>Package workspace host example</a> |
-| Look up a core definition or an optional std API | <a href={source('library/core/src/lib.rs')}>Packaged core and alloc modules</a> and <a href={source('library/std/src/lib.rs')}>optional std modules</a> |
-| Verify executable names and CLI arguments | <a href={source('crates/kagari-cli/Cargo.toml')}>CLI targets</a> and <a href={source('crates/kagari-cli/src/args.rs')}>argument parser and help</a> |
-| Install editor syntax support | <a href={source('editors/README.md')}>Editor tooling guide</a> |
-| Read complete Kagari programs | <a href={source('examples/syntax')}>Canonical syntax examples</a> and <a href={source('crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr')}>core iterator consumer</a> |
+| Rust embedding SDK | <a href={source('docs/spec/embedding-api.md')}>Embedding API</a> · <a href={source('docs/native-registration.md')}>Native registration guide</a> |
+| Host objects, scoped borrows & fields | <a href={source('docs/spec/host-interop.md')}>Host interop</a> |
+| Hot reload & lazy static activation | <a href={source('docs/spec/module-activation.md')}>Module activation & reload</a> |
+| Failure, traps, cancellation & security | <a href={source('docs/spec/failure-semantics.md')}>Failure semantics</a> · <a href={source('docs/spec/execution.md')}>Execution</a> · <a href={source('docs/spec/security.md')}>Security</a> |
+| Runtime memory & GC boundaries | <a href={source('docs/spec/runtime.md')}>Runtime</a> · <a href={source('docs/architecture/runtime.md')}>Runtime architecture map</a> |
+| Bytecode & artifacts | <a href={source('docs/spec/bytecode.md')}>Compact bytecode</a> · <a href={source('docs/spec/artifacts.md')}>Artifacts</a> |
+| Native backends (JIT & AOT) | <a href={source('docs/spec/codegen-backend.md')}>Backend contract</a> · <a href={source('docs/spec/jit.md')}>JIT</a> · <a href={source('docs/spec/aot.md')}>AOT</a> |
+| CLI tools, error reporting & debugger | <a href={source('docs/spec/toolchain-tools.md')}>Toolchain tools</a> · <a href={source('docs/spec/error-reporting.md')}>Error reporting</a> · <a href={source('docs/spec/debugger.md')}>Debugger</a> |
 
-For the full maintained document list, open the
-<a href={source('docs/README.md')}>repository documentation index</a>.
-<a href={source('docs/project_goal.md')}>Project goals</a> explains direction;
-<a href={source('docs/implementation-roadmap.md')}>the roadmap</a> records pending
-work, not a second set of current language rules. Return to
-<a href={page('start/quickstart')}>the quickstart</a> or
-<a href={page('library/overview')}>the library guide</a> for example-led learning.
+## Maintained source & example entrypoints
+
+| Looking for | Start here |
+| --- | --- |
+| Public Rust SDK crate & feature flags | <a href={source('crates/kagari/src/lib.rs')}><code>crates/kagari/src/lib.rs</code></a> · <a href={source('crates/kagari/Cargo.toml')}><code>Cargo.toml</code></a> |
+| Runnable Rust embedding examples | <a href={source('crates/kagari/examples/typed_native.rs')}><code>typed_native</code></a> · <a href={source('crates/kagari/examples/serde_interop.rs')}><code>serde_interop</code></a> · <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code></a> · <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code></a> · <a href={source('crates/kagari/examples/aot_host.rs')}><code>aot_host</code></a> |
+| Core & Std Kagari sources | <a href={source('library/core/src/lib.rs')}><code>library/core</code></a> · <a href={source('library/std/src/lib.rs')}><code>library/std</code></a> |
+| Runnable Kagari syntax programs | <a href={source('examples/syntax')}><code>examples/syntax/</code></a> · <a href={source('examples/package-workspace')}><code>examples/package-workspace/</code></a> |
+| CLI argument definitions | <a href={source('crates/kagari-cli/src/args.rs')}><code>crates/kagari-cli/src/args.rs</code></a> |
+| Editor & LSP tooling | <a href={source('editors/README.md')}><code>editors/README.md</code></a> |
+| Full repository documentation index | <a href={source('docs/README.md')}><code>docs/README.md</code></a> · <a href={source('docs/implementation-roadmap.md')}><code>docs/implementation-roadmap.md</code></a> |
+
+Return to <a href={page('start/quickstart')}>Quickstart</a> or <a href={page('reference/status')}>Status and limits</a>.

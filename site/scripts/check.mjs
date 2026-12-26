@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { base, page, site, source } from '../src/links.mjs';
-import { pages } from '../src/navigation.mjs';
+import { base, site, source } from '../src/links.mjs';
+import { pages, renderedRoutes } from '../src/navigation.mjs';
 import { readExample, repositoryRoot } from '../src/source-example.mjs';
 import { distRoot, inputDigest, manifestName, outputDigest, siteRoot, walk } from './files.mjs';
 import { codeText, elements, text, validateHtml } from './html.mjs';
@@ -27,7 +27,7 @@ for (const path of await walk(distRoot)) {
   const name = relative(distRoot, path).replaceAll('\\', '/');
   files.set(name, /\.(html|css|xml|js)$/u.test(name) ? await readFile(path, 'utf8') : '');
 }
-const errors = validateHtml(files, { origin: site, base, routes: pages });
+const errors = validateHtml(files, { origin: site, base, routes: renderedRoutes });
 let includes = 0;
 const languages = new Set();
 for (const [name, html] of files) {
@@ -85,12 +85,18 @@ for (const [name, xml] of files) {
     }
   }
 }
-// Ensure every source document is represented; navigation never advertises unwritten pages.
+// Ensure every source document (English root + translated zh pages) is represented in navigation.
 const content = (await walk(join(siteRoot, 'src/content/docs'))).filter((path) => /\.mdx?$/u.test(path));
-assert.equal(content.length, pages.length, 'Content/inventory route counts differ');
-for (const route of pages) {
-  const slug = route.path || 'index';
-  assert(content.some((path) => path === join(siteRoot, `src/content/docs/${slug}.mdx`) || path === join(siteRoot, `src/content/docs/${slug}.md`)), `Missing source for ${page(route.path)}`);
+const expectedSources = [
+  ...pages.map(({ path }) => path || 'index'),
+  ...pages.filter(({ zh }) => Boolean(zh)).map(({ path }) => (path ? `zh/${path}` : 'zh/index')),
+];
+assert.equal(content.length, expectedSources.length, 'Content/inventory route counts differ');
+for (const slug of expectedSources) {
+  assert(
+    content.some((path) => path === join(siteRoot, `src/content/docs/${slug}.mdx`) || path === join(siteRoot, `src/content/docs/${slug}.md`)),
+    `Missing source for ${slug}`,
+  );
 }
 assert.deepEqual(errors, [], errors.join('\n'));
 const tests = (await readdir(join(siteRoot, 'scripts'))).filter((name) => name.endsWith('.test.mjs')).map((name) => join(siteRoot, 'scripts', name));
@@ -99,4 +105,4 @@ assert(!result.error && result.status === 0, `Script tests failed: ${result.erro
 assert.equal(manifest.inputs, await inputDigest(), 'Build inputs changed during validation.');
 assert.equal(manifest.output, await outputDigest(), 'Build output changed during validation.');
 await verifyBrowserAssets(manifest.wasm);
-console.log(`Validated ${pages.length} guide pages, 404, ${includes} source include(s), links/anchors/assets/base, highlighting and fresh output.`);
+console.log(`Validated ${pages.length} canonical pages (${renderedRoutes.length} localized routes), 404, ${includes} source include(s), links/anchors/assets/base, highlighting and fresh output.`);

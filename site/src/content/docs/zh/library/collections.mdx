@@ -1,0 +1,106 @@
+---
+title: 集合与只读视图
+description: 使用数组、Vec、VecDeque、HashMap、HashSet 与实时只读视图 List/Map/Set。
+---
+
+import LibraryExamples from '@components/LibraryExamples.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 将**具体存储结构**（`[T]`、`Vec`、`VecDeque`、`HashMap`、`HashSet`）与**访问接口**（`List`、`MutableList`、`Map`、`MutableMap`、`Set`、`MutableSet`）清晰分离。
+
+## 集合选型表
+
+| 需求 | 选用类型 | 说明 |
+| --- | --- | --- |
+| 定长序列 | 数组 `[T]` | 字面量 `[1, 2, 3]`；元素可修改，长度在创建时固定（不进入类型参数）。 |
+| 可变长有序列表 | `Vec<T>` | 同时实现 `List<T>` 与 `MutableList<T>`。 |
+| 两端高效入队出队 | `VecDeque<T>` | 双端队列。 |
+| 键值查找 | `HashMap<K, V>` | 要求 `K: Eq + Hash`；不保证遍历顺序。 |
+| 去重集合 | `HashSet<T>` | 要求 `T: Eq + Hash`。 |
+| 零拷贝只读视图 | `List<T>`、`Map<K, V>`、`Set<T>` | 指向底层容器的实时接口视图。 |
+
+## 集合字面量
+
+在 `::[` 前写上目标集合类型即可直接构造：
+
+```kagari
+use std::collections::{HashMap, HashSet, VecDeque};
+
+fn main() {
+    val nums = Vec::[10, 20, 30];
+    val zeros = Vec::[0; 4];
+    val queue = VecDeque::[1, 2, 3];
+    val scores = HashMap::["ada": 95, "lin": 88];
+    val tags = HashSet::["fast", "safe", "fast"];
+    val empty: Vec<i32> = Vec::[];
+    assert_eq(nums.len(), 3u64);
+    assert_eq(zeros.len(), 4u64);
+    assert_eq(queue.len(), 3u64);
+    assert_eq(scores.len(), 2u64);
+    assert_eq(tags.len(), 2u64);
+    assert_eq(empty.len(), 0u64);
+}
+```
+
+:::tip[注意 `Vec::[make_obj(); 4]` 的求值次数]
+重复字面量只会求值一次元素表达式，然后把同一结果填入 4 个槽位。如果是共享对象，4 个位置会指向同一个实例；需要 4 个独立对象时请使用 `Vec::from_fn(4, |i| make_obj())`。
+:::
+
+## 实时只读视图
+
+当函数只需要读取集合而不应增删元素时，直接接收 `List<T>`、`Map<K, V>` 或 `Set<T>`：
+
+```kagari
+use std::collections::List;
+use std::io::println;
+
+fn summarize(items: List<i32>) -> i32 {
+    var total = 0;
+    for x in items {
+        total += x;
+    }
+    total
+}
+
+fn main() {
+    val values = Vec::[10, 20];
+    val view: List<i32> = values; // 零拷贝，共享同一个底层 Vec
+    values.push(12);              // 通过可写句柄追加元素
+    val sum = summarize(view);    // 只读视图立即观察到最新全部 3 个元素
+    println("Sum: {sum}");        // 输出：Sum: 42
+}
+```
+
+只读视图是**浅层且实时的**：它禁止通过该视图调用 `push`/`insert`，但不会复制容器，也不会深度冻结其中存储的对象元素。
+
+## 安全查找 vs 越界 Trap
+
+集合长度与索引统一采用 `u64`：
+
+- 预期元素可能缺失时使用 `get(index)` / `get(key)` / `pop()`，返回 `Option`。
+- 直接下标索引 `values[i]` 在越界时会触发 Trap。
+
+## 常用 API 实测示例
+
+展开任意方法签名即可查看直接提取自标准库源码的可运行示例。
+
+### 列表与双端队列
+
+<LibraryExamples owner="Vec" path="library/std/std/collections/sequence/vec.kgr" methods={['from_fn', 'push', 'pop', 'remove']} />
+<LibraryExamples owner="VecDeque" path="library/std/std/collections/sequence/deque.kgr" methods={['push_front', 'pop_back']} />
+
+### 哈希表与集合
+
+<LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
+<LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
+
+## 自定义键与排序
+
+- **自定义哈希键**：在用作 `HashMap`/`HashSet` 键的自定义结构体或枚举上添加 `#[derive(PartialEq, Eq, Hash)]`。键存放在表中期间，请勿修改参与相等性与哈希计算的字段。浮点数（`f32`/`f64`）不实现 `Eq` 与 `Hash`。
+- **排序**：导入 `ListExt` 获取不改原容器的 `sorted` / `sorted_by` / `sorted_by_key`；导入 `MutableListExt` 获取原地排序 `sort` / `sort_by` / `sort_by_key`。具体 `Vec` 还支持原地 `retain` 与 `dedup`。
+- **游标失效**：持有活跃迭代游标期间若通过其他别名对容器执行增删或重排，游标在下次读取时会安全触发 Trap。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('library/strings-iteration')}>字符串、格式化与迭代器</a>
+- 规范文档：<a href={source('docs/spec/collection-access.md')}>集合访问规范</a>

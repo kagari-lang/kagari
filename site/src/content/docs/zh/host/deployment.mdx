@@ -1,0 +1,50 @@
+---
+title: 执行模式、异步驱动与部署
+description: 脱离源码部署 .kbc 字节码、由 Rust 宿主驱动异步任务，以及按需启用 JIT 与 AOT 后端。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+在开发期跑通宿主集成之后，Kagari 还提供了面向生产的无源码部署方案、宿主驱动异步模型以及可选原生加速后端。
+
+## 脱离源码部署字节码（`.kbc`）
+
+生产环境无需打包编译器前端，也无需分发原始 `.kgr` 源码：
+
+1. **构建期**：通过 `kg build` 或 `engine.export_bytes(...)` 编译出可移植的 `.kbc` 字节码；
+2. **运行期宿主**：关闭 `kagari` crate 的 `source` feature，仅用 `engine.load_bytes(&bytes)` 加载字节码。
+
+加载 `.kbc` 时会针对当前宿主已安装的原生模块做**独立字节码验证**——生产二进制完全不链接任何编译器前端 crate（`kagari-syntax`、`kagari-sema`、`kagari-compiler`）。
+
+## 由 Rust 宿主驱动异步脚本
+
+脚本不会私自创建后台线程。运行 `async fn` 入口或提供 `TaskScope` 的标准流程如下：
+
+1. 从 Actor 创建作用域：`let scope = runtime.task_scope();`，并将 `scope.handle(&mut runtime)?` 传入脚本；
+2. 用 `program.bind_async::<Args, Ret>("name")?` 绑定异步入口；
+3. 通过 `runtime.set_task_waker(waker)` 安装标准 Rust `std::task::Waker`，让外部 I/O 完成事件唤醒宿主事件循环；
+4. 调用 `runtime.drive_ready()?` 驱动就绪任务：全部完成时返回 `DriveStatus::Idle`，等待外部宿主 I/O 时返回 `DriveStatus::Waiting`。
+
+完整的无源码异步宿主驱动示例见 <a href={source('crates/kagari/examples/async_tasks/host.rs')}><code>crates/kagari/examples/async_tasks/host.rs</code></a>。
+
+## 执行后端选型
+
+| 模式 | Cargo feature | 特点 | 适用场景 |
+| --- | --- | --- | --- |
+| **字节码解释器** *（默认）* | *（无）* | 全平台与 WASM 通用、启动极快、完整支持热重载与异步。 | 常规脚本、浏览器 WASM、快速迭代 |
+| **Cranelift JIT** *（实验性）* | `jit` | 进程内将热点字节码编译为原生机器码（`--jit=tiered` / `--jit=eager`）；不支持路径自动回退解释器。 | 长驻服务中的计算密集型脚本 |
+| **AOT 原生包** *（实验性）* | `aot` | 构建机将受信任 DLL 与 `.kbc` 一同编译（支持 Cranelift 与 LLVM 后端，x86_64 Windows MSVC）；生产环境零 JIT 编译器开销。 | Windows x64 上对延迟敏感的受信任部署 |
+
+### 加载受信任 AOT 包
+
+在构建机运行 `kg build --aot script.kgr -o bundle` 生成产物，在无编译器宿主中通过 `AotBundle::load` 与 `engine.link_aot(bundle, AotPolicy::RequireEntry, &cancel)` 加载。完整示例见 <a href={source('crates/kagari/examples/aot_host.rs')}><code>aot_host</code></a>。
+
+:::caution[AOT 包属于受信任原生代码]
+请仅加载由你自己构建流水线、使用匹配 Kagari 版本产出的 AOT 包，切勿加载来自不可信第三方的 DLL。
+:::
+
+## 延伸阅读
+
+- <a href={zhPage('reference/cli')}>CLI、Lint、格式化与调试</a>
+- <a href={zhPage('reference/status')}>当前状态与边界</a>
+- 规范文档：<a href={source('docs/spec/artifacts.md')}>可执行产物规范</a>、<a href={source('docs/spec/jit.md')}>JIT 规范</a> 与 <a href={source('docs/spec/aot.md')}>AOT 部署规范</a>

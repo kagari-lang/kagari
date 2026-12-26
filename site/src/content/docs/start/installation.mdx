@@ -1,89 +1,87 @@
 ---
 title: Install from source
-description: Build the kg executable from the Kagari checkout and verify it with a small program.
+description: Build the kg CLI from source and verify your toolchain.
 ---
 
+import { Steps } from '@astrojs/starlight/components';
 import { page, source } from '@site/links.mjs';
 
-Build the command-line tool, then check and run a program. Kagari is in early
-development: there is **no functional published toolchain release**. The registry
-reservation packages are not usable compiler or SDK releases. Use this source
-workflow, not `cargo install kagari-cli`.
+Kagari is currently built directly from its Git repository. Do not use
+`cargo install kagari-cli`—published crates.io reservation packages are not
+functional toolchain releases yet.
 
-## Prepare your machine
+## Prerequisites
 
-You need Git, Cargo and a Rust toolchain that can build this checkout's
-<a href={source('Cargo.toml')}>Rust 2024 workspace</a> and locked dependencies.
-Install Rust through <a href="https://rustup.rs/">rustup</a> if needed. The
-workspace does not currently declare a minimum Rust version; an edition number
-alone is not a promise that every dependency builds on that edition's first compiler.
+- **Git**
+- **Rust & Cargo** supporting the workspace's <a href={source('Cargo.toml')}>Rust 2024 edition</a> (install or update via <a href="https://rustup.rs/">rustup</a>)
+- **Native C/C++ linker**: on Windows with MSVC, install the Visual Studio C++ Build Tools and Windows SDK; on Linux/macOS, standard system linkers work out of the box.
 
-On Windows, use the linker and native build tools required by your Rust target;
-for an MSVC toolchain, install the Visual Studio C++ build tools and Windows SDK.
-Run Cargo from a terminal where that toolchain is available. The commands below
-use forward-slash repository paths, which Cargo accepts on Windows too.
+:::note[Node.js is optional]
+You do **not** need Node.js or npm to build `kg` or run Kagari scripts. Node is only needed when developing this documentation site or packaging editor extensions.
+:::
 
-Node and npm are for developing the website or editor adapters. They are not
-required to build `kg` or run a script.
+## Build and install `kg`
 
-## Build the CLI
+<Steps>
+1. **Clone the repository:**
 
-Clone the repository and enter its root:
+   ```sh
+   git clone https://github.com/kagari-lang/kagari.git
+   cd kagari
+   ```
+
+2. **Build the CLI:**
+
+   ```sh
+   cargo build --release --locked -p kagari-cli --bin kg
+   ```
+
+   Or install `kg` onto your Cargo `PATH` so you can run `kg` from any directory:
+
+   ```sh
+   cargo install --locked --path crates/kagari-cli --bin kg
+   ```
+
+3. **Verify the installation:**
+
+   ```sh
+   kg --help
+   ```
+
+   If you built without installing, invoke it through Cargo:
+
+   ```sh
+   cargo run --locked -p kagari-cli --bin kg -- --help
+   ```
+</Steps>
+
+## Optional native execution features
+
+By default, `kg` builds with the portable bytecode interpreter. You can opt into
+JIT or AOT backends via Cargo features:
 
 ```sh
-git clone https://github.com/kagari-lang/kagari.git
-cd kagari
-cargo build --locked -p kagari-cli --bin kg
+# Enable the Cranelift JIT (--jit=tiered / --jit=eager)
+cargo build --release --locked -p kagari-cli --bin kg --features jit
+
+# Enable AOT bundle building/loading (x86_64 Windows MSVC)
+cargo build --release --locked -p kagari-cli --bin kg --features aot
 ```
 
-The Cargo **package** is `kagari-cli`; its **executable target** is `kg`, not
-`kagari`. `--locked` keeps the checked-in Rust dependency selection. The first
-build can download dependencies and needs network access unless they are already
-available locally.
+See <a href={page('reference/status')}>Status and limits</a> and
+<a href={source('crates/kagari-cli/Cargo.toml')}><code>crates/kagari-cli/Cargo.toml</code></a>
+for backend details and platform support.
 
-Use Cargo to launch the executable without assuming its output directory or
-adding a local build directory to `PATH`:
+## Optional: install the language server standalone
+
+VS Code and Zed packages bundle `kagari-analyzer` automatically. If you use
+another LSP-capable editor (such as Neovim or Helix), install the server directly:
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- --help
+cargo install --locked --path crates/kagari-analyzer
 ```
 
-Arguments after `--` go to `kg`, rather than Cargo. Help prints the available
-commands to stdout and exits successfully. Use `kg help <COMMAND>` or
-`kg <COMMAND> --help` for command-specific options.
+## Next steps
 
-## Check that execution works
-
-From the same repository root:
-
-```sh
-cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/expressions.kgr
-cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/expressions.kgr
-```
-
-`check` enforces language rules without executing the program. `run` compiles it
-and calls its `main`. This example deliberately returns `42`. Expect exit
-status 42 with no printed return value. Cargo may report a nonzero exit. Its
-messages are separate from script output. See <a href={source('examples/syntax/expressions.kgr')}>the expression program</a>
-for its checked arithmetic and short-circuit condition.
-
-If a command fails, distinguish a Rust build/link error from a Kagari source
-diagnostic. Fix a missing Rust toolchain or linker before investigating script
-syntax. For source errors and automation-friendly reports, see
-<a href={page('reference/cli')}>CLI and diagnostics</a>.
-
-## Keep using the checkout
-
-After updating the checkout, rebuild with the same command. Source APIs and
-artifacts may change during early development; regenerate affected build products
-rather than treating an old local binary as a versioned release.
-
-These instructions use the default interpreter path. Optional `jit` and `aot`
-Cargo features are not required for the manual; their native execution limits are
-linked from <a href={page('reference/status')}>status and limits</a>.
-
-Next, set up <a href={page('start/editors')}>editor syntax support</a> or start the
-<a href={page('start/quickstart')}>quickstart</a>. The
-<a href={source('crates/kagari-cli/Cargo.toml')}>CLI target and feature definitions</a>
-and <a href={source('docs/implementation-roadmap.md#toolchain-distribution-and-modes')}>distribution status</a>
-are external repository references.
+- Create and run your first program in the <a href={page('start/quickstart')}>Quickstart</a>.
+- Set up IDE support in <a href={page('start/editors')}>Editor setup</a>.

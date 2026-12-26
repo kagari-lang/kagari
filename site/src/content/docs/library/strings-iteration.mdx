@@ -1,276 +1,102 @@
 ---
-title: Strings and iteration
-description: Build immutable text, use checked UTF-8 byte ranges, and consume ordinary lazy iterators without assuming Rust borrowing.
+title: Strings, formatting and iterators
+description: Format text with string interpolation, slice UTF-8 safely and chain lazy iterators.
 ---
 
 import LibraryExamples from '@components/LibraryExamples.astro';
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-Build a message from values, then process a sequence one item at a time. This
-chapter builds on <a href={page('library/collections')}>collections</a> and
-<a href={page('language/functions')}>functions and closures</a>.
+`String` is an immutable UTF-8 value type owned by `alloc::string`, and lazy
+iterators live in `core::iter`—both work even in minimal hosts without `std`.
 
-## Format a message
+## String interpolation and formatting
 
-<SourceExample
-  path="examples/syntax/string-interpolation.kgr"
-  command="cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/string-interpolation.kgr"
-  result="The program checks its formatted strings. kg exits with status 42 without printing the message or return value."
-/>
+Ordinary double-quoted strings support inline interpolation with `{name}` and
+optional format specifiers after `:`. Bind computed expressions to a local
+variable before interpolating:
 
-Ordinary strings interpolate names without an `f` prefix. Bind computed values
-before using them in a hole:
+```kagari
+use std::io::println;
 
-```kgr
-val name = "Kagari";
-val score = 40 + 2;
-val message = "Hello {name}, score={score}";
-val diagnostic = "name={name:?}";
+fn main() {
+    val name = "Kagari";
+    val id = 42;
+    val price = 3.125;
+    println("Hello {name}! ID={id:04X}, price={price:.2}, debug={name:?}");
+    // Output: Hello Kagari! ID=002A, price=3.12, debug="Kagari"
+}
 ```
 
-`message` is `"Hello Kagari, score=42"`. A hole takes one name and an
-optional static format after `:`. Fields, calls, arithmetic and paths such
-as `{player.name}`, `{compute()}` and `{module::VALUE}` are rejected; bind their
-results first. Names use normal resolution, including parameters, constants,
-accessible statics and imported aliases. Ordinary holes require `Display`, while
-`:?` requires `Debug`: the debug representation of `name` includes quotes.
-Doubled braces, `{{` and `}}`, produce literal braces.
+### Common format specifiers
 
-### Choose a format
-
-| With `id = 255`, `price = 3.125` and `name = "é🙂"` | Result | Rule |
+| Expression | Example output | Meaning |
 | --- | --- | --- |
-| `"{id:#06x}"` | `0x00ff` | Hexadecimal with a prefix. Zero padding follows the prefix. |
-| `"{id:04X}"` | `00FF` | Uppercase hexadecimal. Use `b` for binary and `o` for octal. |
-| `"{price:.2}"` | `3.12` | Two fractional digits. Use `e` or `E` for exponential notation. |
-| `"{name:·^5}"` | `·é🙂··` | Center in five Unicode scalars. The extra fill goes on the right. |
+| `"{val}"` | `Kagari` | Uses `Display` |
+| `"{val:?}"` | `"Kagari"` | Uses `Debug` |
+| `"{id:#06x}"` | `0x002a` | Lowercase hex with `0x` prefix (`X`, `b`, `o` also supported) |
+| `"{price:.2}"` | `3.12` | Fixed decimal precision (`e` / `E` for scientific notation) |
+| `"{name:·^8}"` | `·Kagari·` | Align (`<`, `^`, `>`) and pad in Unicode scalars |
+| `"{{literal}}"` | `{literal}` | Escaped braces |
 
-Width sets a minimum. Use `<` or `>` to align left or right. Plain Display
-text defaults to left alignment and numeric conversions to right alignment.
-Widths and precisions are literal digits. See
-<a href={source('library/core/core/fmt.kgr')}>formatting traits and examples</a>.
+### Raw and multi-line strings
 
-Each occurrence reads its name and formats it before reading the next name.
-Repeated names are not captured once at string entry. For example, in
-`"{first}{STATE}"`, `first`'s formatter may update STATE, and the next hole observes
-that update. Reading a static may initialize it. A trap skips later holes without
-undoing completed effects.
+Use raw strings (`r"..."` or `r#"..."#`) when you want backslashes and braces
+treated literally:
 
-When replacing an old expression hole, do not eagerly compute every argument if
-formatting has effects. Keep the original ordering with an intermediate string:
-
-```kgr
-val first = make_first();
-val rendered = "{first}";
-val second = make_second();
-val message = "{rendered}: {second:?}";
+```kagari
+val path = r"C:\games\kagari";
+val json_template = r#"{"greeting": "Hello {name}"}"#;
 ```
 
-This formats `first` before calling `make_second()`. Keep such bindings inside
-their original branch or argument-evaluation position.
+## UTF-8 byte lengths and string operations
 
-A `String` is an immutable value. Trimming, replacement and slicing produce
-strings rather than exposing a writable character buffer or a borrowed Rust
-`&str`. Assigning a string does not grant mutation of its contents.
+`String.len()` returns the length in **UTF-8 bytes** (`u64`), not characters.
+`slice(start, end)` validates UTF-8 boundaries and traps if an index splits a
+multi-byte character or falls out of bounds.
 
-## Write literal text and multiple lines
-
-Raw strings do not interpret escapes or interpolation. Use `r"..."` when the text
-has no quotes, or add matching hashes around the quotes for JSON and templates:
-
-```kgr
-val path = r"C:\games\Kagari";
-val template = r#"{"message":"Hello {name}","newline":"\n"}"#;
-val braces = "Literal {{name}}";
-```
-
-Here `{name}` and `\n` remain literal text inside `template`. Raw delimiters allow
-zero through 255 hashes. Cooked strings support `\n`, `\r`, `\t`, `\0`, quote and
-backslash escapes, ASCII `\xNN` and Unicode `\u{...}` escapes; for example,
-`"\u{1F_600_}"` produces 😀. A brace produced by `\u{7B}` does not start a hole.
-
-Both cooked and raw strings can span source lines. They retain indentation and
-initial/final newlines, with CRLF normalized to LF and no automatic dedent:
-
-```kgr
-val text = "first
-  second";
-val joined = "left\
-    right";
-```
-
-`text` contains `"first\n  second"`. In a cooked string, a backslash immediately
-before a physical line break removes that break and following ASCII whitespace,
-so `joined` is `"leftright"`. Raw strings retain the backslash and line break;
-a `\n` escape in a cooked string inserts a newline rather than continuing a line.
-See the <a href={source('docs/spec/syntax.md#string-literals')}>literal contract</a>
-for delimiter, escape and literal-only-context rules.
-
-## Construct mutable byte arrays
-
-Use `b'A'` for a single `u8` rather than a Unicode `char`. Cooked `b"..."` and raw
-`br"..."` / `br#"..."#` literals produce fixed-length `[u8]` arrays, not strings:
-
-```kgr
-fn packet() -> [u8] { b"AB\0\xFF" }
-val first = packet();
-val alias = first;
-val second = packet();
-alias[0] = b'Z';
-```
-
-`first` and `alias` now contain Z, B, NUL and FF; `second` still contains A, B,
-NUL and FF. Each evaluation of a byte-string literal creates fresh storage, even
-for `b""` or `br""`. Assigning or returning an existing array shares it.
-Use `first.copy()` to get separate storage with the same elements. Compare contents with `==` and storage identity with `===`: separately
-evaluated empty byte arrays have equal contents but different identities.
-Elements can be replaced, but the array cannot grow. A fresh Core array cursor
-reads the current elements, including replacements made before their turn.
-
-Direct byte-literal text must be ASCII. Cooked forms accept quote/backslash
-escapes, `\n`, `\r`, `\t`, `\0` and `\x00` through `\xFF`, but no `\u{...}`
-escapes. `b"中文"` is rejected instead of silently UTF-8-encoding the text. A
-payload such as `b"\0\xFF"` needs no UTF-8 validity check.
-
-```kgr
-val escaped = b"\xFF";
-val literal = br"\xFF";
-val template = br#"{"name":"{name}"}"#;
-val braces = b"{name}{{}}";
-```
-
-`escaped` contains one byte, FF; `literal` contains four ASCII bytes: backslash,
-x, F, F. Neither cooked nor raw byte strings interpolate or collapse doubled
-braces, so `template` and `braces` need no `name` binding. Raw delimiters use the
-same zero-to-255 matching hashes as raw text strings; the prefix is `br`, not `rb`.
-Both forms retain multiline indentation and normalize source CRLF to LF. Cooked
-backslash-line-break continuations remove the break and following ASCII whitespace;
-raw forms retain the backslash and line break. Standalone CR is rejected outside
-continuation whitespace.
-
-These literals do not add String indexing or implicit text conversion.
-See the <a href={source('docs/spec/syntax.md#byte-literals')}>byte literal contract</a>
-for the exact lexical and typing rules.
-
-<LibraryExamples owner="array" path="library/core/core/array.kgr" methods={['from_fn', 'fill', 'copy', 'copy_within']} />
-
-## Work with UTF-8 bytes deliberately
-
-`alloc::string` owns the `String` type and these methods; Runtime supplies their
-bindings without stdlib. `len()` returns a
-`u64` count of **UTF-8 bytes**, not displayed characters or Unicode scalar values.
-For example, `"é!"` has three bytes: two for `é`, then one for `!`.
-`slice(0, 2)` selects `é` using a half-open range; `slice(0, 1)` traps because its
-end splits a UTF-8 encoding. Reversed or out-of-range slices also trap with
-`IndexOutOfBounds`. A checked slice returns a string value, not a script borrow
-whose lifetime must be tied to the original string.
-
-For searching, `find(pattern)` returns `Option<u64>` containing a **byte**
-offset. `contains`, `starts_with`, `ends_with` and `replace` use literal patterns,
-not regular expressions. `trim` and its one-sided variants remove Unicode
-whitespace. Choose a cursor explicitly: `chars()` yields Unicode scalars,
-`char_indices()` also gives byte offsets, and `bytes()` yields UTF-8 bytes.
-`lines()`, `split(separator)` and `split_whitespace()` yield strings lazily.
-String itself does not implement `Iterable`.
-
-Empty patterns have defined behavior: `find("")` returns `Some(0)`, while empty-pattern
-replacement uses Unicode scalar boundaries, including both ends.
-String indexing, regex and locale APIs are not provided. The
-<a href={source('docs/spec/builtins.md#primitive-operations-and-formatting')}>string contract</a>
-defines the exact surface.
-
-
-### String methods
+- **Inspecting contents**: `char_count()`, `chars()`, `char_indices()`, `bytes()`, `lines()`, `split(sep)`, `split_whitespace()`.
+- **Searching & editing**: `contains`, `starts_with`, `ends_with`, `find`, `replace`, `trim`, `strip_prefix`, `split_once` (all use literal substrings, not regex).
 
 <LibraryExamples owner="String" path="library/core/alloc/string.kgr" methods={['char_count', 'char_indices', 'slice', 'strip_prefix', 'split_once']} />
 
-## Delay work until consumption
+## Lazy iterators
 
-The <a href={source('crates/kagari/tests/fixtures/embedding/installation/bag.kgr')}>script collection</a>
-supplies a cursor for its items. In its
-<a href={source('crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr')}>consumer</a>,
-`bag` holds `2` and `5`. `bag.iter().map(|x| x * 2)` builds an adapter without
-pulling an item. `mapped.next()` then returns `Some(4)`. A `for` loop over that
-same cursor sees only `10`: it does not start again at `4`. Neither module needs stdlib.
+Calling `.iter()` on a collection returns a cursor. Adapters (`map`, `filter`,
+`take`, `skip`, `zip`, `enumerate`) are **lazy**—no work runs until a terminal
+consumer (`collect`, `fold`, `sum`, `find`, `any`, `all`, `count`, or `for`)
+pulls items.
 
-Transformations such as `map`, `filter` and `take` are lazy. Terminal operations
-such as `collect`, `fold`, `sum` and `count` consume items. For `collect`, `sum`
-and `product`, a destination type annotation or explicit method type argument
-must determine the result type. `find`, `any` and `all` can stop early, without
-an extra pull after the answer is known. Core implements numeric `Sum` and
-`Product` with ordinary Script loops. Empty input gives zero for sum and one
-for product. Integer operations use the selected overflow policy.
+```kagari
+use std::io::println;
 
-`take` and `skip` accept `u64` logical counts. `count()` returns `u64`, and
-`enumerate()` pairs each item with a `u64` index. Taking a large prefix
-of a short iterator does not allocate a buffer of that size.
+fn main() {
+    val nums = Vec::[1, 2, 3, 4, 5, 6];
+    val doubled_evens: Vec<i32> = nums
+        .iter()
+        .filter(|x| x % 2 == 0)
+        .map(|x| x * 10)
+        .collect();
+    println("Result: {doubled_evens:?}"); // prints: Result: [20, 40, 60]
+}
+```
 
-`Iterator` supplies `next` and consumers such as `find`. Import `IteratorExt`
-for the adapters and generic consumers if you work without the standard
-prelude. A container starts with `values.iter().map(f)`. A cursor calls
-`map(f)` directly. For example, mapping a `VecIter<i32>` to strings
-produces a `MapIterator<VecIter<i32>, String>`. A map on an erased
-`Iterator<Item = i32>` keeps that interface instead.
-
-`collect`, `sum` and `product` work on cursors implementing only `Iterator`.
-They always give the destination the same cursor at its current position.
-Even if the destination requests another traversal, it resumes where the
-first stopped.
-
-### Build a lazy pipeline
+### Adapters and consumers
 
 <LibraryExamples owner="IteratorExt" path="library/core/core/iter.kgr" methods={['map', 'filter', 'take', 'take_while', 'zip', 'enumerate']} />
-
-### Consume a cursor
-
-Use `find` to keep the matching item, `any` for a yes or no answer, and
-`try_fold` when accumulation can fail. The `find` and `any` examples show where
-the next read starts.
-
 <LibraryExamples owner="IteratorExt" path="library/core/core/iter.kgr" methods={['find', 'any', 'all', 'fold', 'try_fold', 'collect']} />
 
-## Implement ordinary iteration
+### Fixed-array utilities
 
-In your collection's `Iterable` implementation, set `Item` to the element
-type and `Iter` to the cursor type. For example, a collection with
-`type Item = i32;` and `type Iter = Counter;` implements
-`fn iter(self) -> Counter`. The checker requires
-`Counter: Iterator<Item = i32>`. Implement `Iterator::next`
-on the concrete cursor to return `Some(item)` or `None`. If that cursor itself
-should work as a `for` source, give it an explicit `Iterable` implementation or
-convert it to `Iterator<Item = T>` first. The applied interface already implements
-`Iterable` by returning itself without reboxing. The core adapters also explicitly
-implement `Iterable` and preserve their current progress.
+<LibraryExamples owner="array" path="library/core/core/array.kgr" methods={['from_fn', 'fill', 'copy', 'copy_within']} />
 
-Implement `FromIterator` on a destination to let callers collect into it, as the
-script collection does.
+### Implementing your own iterator
 
-A `for` loop evaluates its source once, calls `iter` once, then calls `next`
-until `None`. `continue` asks for the next item; `break` stops without another
-read. This is method dispatch with normal side effects, not a Rust borrow or
-move of each stored object.
+Implement `Iterator` (choosing `type Item` and `fn next(self) -> Option<Self::Item>`)
+on your cursor struct, and `Iterable` (`type Iter = MyCursor; fn iter(self) -> MyCursor`)
+on your container so it works directly in `for` loops and with all `IteratorExt`
+adapters.
 
-## Understand saved progress and mutation
+## Further reading
 
-Aliases of the **same cursor or adapter** share progress. Calling `iter()` on a
-collection can create a fresh traversal. A callback failure does not rewind an
-item already pulled. Core adapters do not reject a nested `next` just because
-it is nested; ordinary traps, cancellation and call-depth limits still apply.
-
-Retaining a Std cursor does not lock its collection against writes. Replacing
-a sequence element can be seen by the next read, but growth, removal or reordering
-changes the structure. Such an edit commits through any writable alias, and the
-existing cursor traps on its next source read. A read-only view does not prevent
-that invalidation. Already completed writes and callback effects remain visible.
-A lazy adapter checks only sources it actually pulls; `take(0)`, for example,
-does not advance its source to discover an otherwise stale cursor.
-
-Custom iterators own their own state and consistency rules. Do not assume every
-iterator resets, is fused after `None`, reports an exact length or can be cloned
-into independent progress. See the external
-<a href={source('docs/spec/builtins.md#iteration-protocols')}>iteration contract</a>
-for all current adapters and consumption rules, and
-<a href={source('docs/spec/collection-access.md')}>collection access</a> for mutation
-boundaries. Continue to <a href={page('reference/specifications')}>the reference index</a>
-when you need a precise rule rather than a walkthrough.
+- Next: <a href={page('library/math-random')}>Numbers, math and random</a>
+- Normative specs: <a href={source('docs/spec/builtins.md#primitive-operations-and-formatting')}>strings & formatting</a> and <a href={source('docs/spec/builtins.md#iteration-protocols')}>iteration protocols</a>

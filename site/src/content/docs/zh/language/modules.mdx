@@ -1,0 +1,87 @@
+---
+title: 模块、可见性与静态状态
+description: 按模块组织代码、控制访问可见性并在惰性 static 中保持运行期状态。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+模块把声明组织成清晰的路径树，并强制访问边界。模块顶层只能包含声明，不能编写脱离函数或静态初始化器的顶层可执行语句。
+
+## 内联模块与文件模块
+
+用 `mod name { ... }` 定义内联子模块，或用 `mod name;` 将其拆分到独立文件：
+
+```text
+src/
+├── main.kgr        // 声明：mod combat;
+├── combat.kgr      // 或 combat/mod.kgr（二者不能同时存在）
+└── combat/
+    └── damage.kgr  // 由 combat.kgr 中的 `mod damage;` 声明
+```
+
+未被 `mod` 声明的 `.kgr` 文件不会被静默编译——编译器只按显式模块树和包依赖收集源码。
+
+## 路径、导入与可见性
+
+| 关键字 | 可访问范围 |
+| --- | --- |
+| *（默认无修饰）* | 当前模块及其子模块 |
+| `pub(super)` | 父模块及其后代模块 |
+| `pub(crate)` | 当前包内任意位置 |
+| `pub` | 任意位置，包括下游依赖包与 Rust 宿主调用方 |
+
+路径支持 `self`、`super`、`crate` 以及依赖别名，`use` 支持重命名（`as`）与分组导入（`{ ... }`）：
+
+```kagari
+use std::io::println;
+
+mod scoring {
+    pub(super) const BASE: i32 = 10;
+
+    pub fn bonus(hits: i32) -> i32 {
+        BASE + hits * 5
+    }
+}
+
+use self::scoring::bonus;
+
+fn main() {
+    val total = bonus(4);
+    println("Total: {total}"); // 输出：Total: 30
+}
+```
+
+使用 `pub use` 可以通过更简洁的门面路径重新导出公开项；重导出保持原有声明的同一性，不会复制函数或类型。
+
+## 惰性持久的 `static` 状态
+
+`const` 表示编译期标量常量；`static` 则声明**运行期模块级存储**，其初始化表达式只在首次实际访问时惰性执行——单纯导入模块或加载程序不会触发它：
+
+```kagari
+use std::io::println;
+
+static var CALL_COUNT: i32 = 0;
+
+fn next_id() -> i32 {
+    CALL_COUNT += 1;
+    CALL_COUNT
+}
+
+fn main() {
+    val a = next_id();
+    val b = next_id();
+    println("IDs: {a}, {b}"); // 输出：IDs: 1, 2
+}
+```
+
+### 使用 `static` 的注意事项
+
+- **必须显式标注类型**：`static val` 与 `static var` 都要求写出完整具体类型与初始化表达式。
+- **按加载实例隔离**：独立加载的两个 `Program` 实例各自拥有独立的 `static` 单元，互不串扰。
+- **兼容热重载时自动保留**：替换函数体时，已有 `static` 值以及尚未触发的初始化配方都会被完整保留（见 <a href={zhPage('host/reload')}>热重载实战</a>）。
+- **仅限同步初始化**：静态初始化器内禁止创建 Future、派生任务或 `await`。若初始化触发 Trap 或循环依赖，该单元会保持失败状态，后续访问不再重试。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/packages')}>项目、包与工作区</a>
+- 规范文档：<a href={source('docs/spec/modules.md')}>模块与可见性规范</a> 与 <a href={source('docs/spec/module-activation.md')}>模块激活规范</a>

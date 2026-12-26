@@ -1,0 +1,84 @@
+---
+title: 异步编程与结构化并发
+description: 编写冷异步函数、用 join 组合 Future 并在宿主 TaskScope 中安全派生并发任务。
+---
+
+import SourceExample from '@components/SourceExample.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 的异步模型围绕**冷 Future（Cold Future）**与**宿主所有的任务作用域（`TaskScope`）**构建结构化并发。脚本本身不会偷偷开启后台操作系统线程——调度、I/O 完成与取消生命周期完全由 Rust 宿主掌控。
+
+## 冷 Future：`async fn`、`async {}` 与 `.await`
+
+调用 `async fn` 会返回一个**冷 `Future<T>`**：此时只捕获参数，尚未执行函数体；直到被 `.await` 或提交到 `TaskScope` 时才开始真正驱动：
+
+```kagari
+async fn fetch_bonus(level: i32) -> i32 {
+    level * 10
+}
+
+async fn compute_reward(level: i32) -> i32 {
+    val future = fetch_bonus(level); // 冷 Future：此时尚未开始执行
+    val bonus = future.await;        // 驱动执行直到完成
+    bonus + 5
+}
+```
+
+你同样可以编写一次性 `async { ... }` 代码块，以及每次调用都产出新 `Future<T>` 的异步闭包 `async |x| ...`：
+
+<SourceExample
+  path="examples/syntax/async.kgr"
+  command="cargo run -p kagari-cli -- check examples/syntax/async.kgr"
+  result="类型检查冷异步函数、异步闭包与嵌套异步块。"
+/>
+
+## 使用 `join` 与 `try_join` 组合并发
+
+从 `std::task`（或 `core::task`）导入 `join` / `try_join`，即可并发驱动两个冷 Future 并等待结果：
+
+```kagari
+use std::task::join;
+
+async fn load_profile() -> String { "Kagari" }
+async fn load_score() -> i32 { 42 }
+
+async fn load_summary() -> (String, i32) {
+    join(load_profile(), load_score()).await
+}
+```
+
+- `join(left, right)` 协作并发执行两个 Future，并按入参顺序返回 `(A, B)`；若其中任意一方触发 Trap 或取消，另一方会被干净关闭。
+- `try_join(left, right)` 面向 `Future<Result<A, E>>` 与 `Future<Result<B, E>>`，任一侧返回 `Err` 时提前返回并取消兄弟分支。
+
+## 基于 `TaskScope` 的结构化任务
+
+要派生独立的并发任务并确保其生命周期严格受控，Rust 宿主会向脚本传入一个 **`TaskScope`** 能力句柄（脚本无法自行伪造 `TaskScope`）：
+
+```kagari
+use std::task::{SpawnError, Task, TaskScope};
+
+async fn background_step(id: i32) -> i32 {
+    id * 2
+}
+
+pub async fn run_job(scope: TaskScope) -> Result<i32, SpawnError> {
+    val task: Task<i32> = scope.spawn(background_step(21))?;
+    Ok(task.await)
+}
+```
+
+### 生命周期保证
+
+- **任务归作用域所有**：丢弃 `Task<T>` 句柄**不会**取消任务；宿主 `TaskScope` 会持续驱动它直到完成或作用域关闭。
+- **准入失败显式返回**：`scope.spawn(...)` 返回 `Result<Task<T>, SpawnError>`（`ScopeClosed`、`CapacityExceeded` 或 `DispatchUnavailable`）。
+- **显式协作式取消**：调用 `task.cancel()` 可请求取消运行中的任务；已完成任务不受影响，取消等待中的任务只解除等待而不会误杀无关依赖。
+- **热重载安全**：已创建的 Future 与已准入的 Task 会保留各自选定的代码版本，而其内部发起的普通辅助函数调用仍会选择最新发布的版本。
+
+## 从 Rust 宿主驱动异步脚本
+
+由于异步调度权归宿主所有，`kg run` 仅直接执行同步 `main()` 入口；异步入口与 `TaskScope` 由 Rust 宿主运行时驱动。详情见 <a href={zhPage('host/deployment')}>执行模式、异步驱动与部署</a> 以及完整的 <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code> 宿主示例</a>。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('library/overview')}>标准库总览与 Prelude</a>
+- 设计与规范：<a href={source('docs/async-execution-design.md')}>异步执行设计</a> 与 <a href={source('docs/host-task-scope-design.md')}>宿主任务作用域设计</a>

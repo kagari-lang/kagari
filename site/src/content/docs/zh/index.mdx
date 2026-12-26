@@ -1,0 +1,136 @@
+---
+title: Kagari
+description: 为 Rust 宿主应用设计的静态类型、GC 托管脚本语言。
+---
+
+import { Card, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import { source, zhPage } from '@site/links.mjs';
+
+**Kagari** 是一门专为 Rust 宿主应用打造的静态类型、带垃圾回收（GC）的脚本语言。它让你用接近 Rust 的清晰语法编写玩法逻辑、业务规则与可扩展插件——无需在脚本层与借用检查器缠斗——同时把 I/O、宿主状态控制与在线热重载牢牢掌握在 Rust 宿主手中。
+
+<div class="kagari-cta-row">
+  <a class="kagari-cta primary" href={zhPage('start/quickstart')}>快速开始 →</a>
+  <a class="kagari-cta secondary" href={zhPage('host/overview')}>嵌入到 Rust 应用</a>
+  <a class="kagari-cta secondary" href={zhPage('playground')}>在线试玩 Playground</a>
+</div>
+
+:::note[早期开发说明]
+Kagari 目前处于早期活跃开发阶段，需从源码构建，尚未发布正式的 crates.io 工具链版本。
+查看 <a href={zhPage('reference/status')}>当前状态与边界</a> 了解已可用能力与路线图。
+:::
+
+## 五秒上手体验
+
+<Tabs>
+  <TabItem label="Kagari 脚本">
+```kagari
+use std::io::println;
+
+enum Hit {
+    Normal(i32),
+    Critical(i32),
+    Miss,
+}
+
+struct Player {
+    val name: String,
+    var hp: i32,
+}
+
+impl Player {
+    fn apply(self, hit: Hit) {
+        val damage = match hit {
+            Hit::Normal(amount) => amount,
+            Hit::Critical(amount) => amount * 2,
+            Hit::Miss => 0,
+        };
+        self.hp -= damage;
+        val name = self.name;
+        val hp = self.hp;
+        println("{name} took {damage} damage (hp={hp})");
+    }
+}
+
+fn main() {
+    val hero = Player { name: "Kagari", hp: 100 };
+    for hit in Vec::[Hit::Normal(15), Hit::Critical(20), Hit::Miss] {
+        hero.apply(hit);
+    }
+}
+```
+  </TabItem>
+  <TabItem label="Rust 宿主嵌入">
+```rust
+use kagari::prelude::*;
+
+fn main() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .module("game::rules", |module| {
+            module.func("clamp", |value: i32, max: i32| value.min(max))
+        })?
+        .build()?;
+
+    let program = engine
+        .compile("pub fn bonus(score: i32) -> i32 { game::rules::clamp(score + 10, 100) }")?
+        .into_shared();
+    let bonus = program.bind::<(i32,), i32>("bonus")?;
+    let mut actor = program.actor();
+
+    assert_eq!(actor.call(bonus, (95,))?, 100);
+
+    // 无需重启宿主，原子热重载新规则。
+    program.reload_source(
+        "pub fn bonus(score: i32) -> i32 { game::rules::clamp(score + 25, 100) }",
+    )?;
+    assert_eq!(actor.call(bonus, (80,))?, 100);
+    Ok(())
+}
+```
+  </TabItem>
+</Tabs>
+
+## 为什么选择 Kagari？
+
+<CardGrid>
+  <Card title="静态类型，零借用检查心智负担" icon="approve-check">
+    完整支持泛型、Trait、接口、模式匹配与 <code>Option</code>/<code>Result</code>（含 <code>?</code>）；底层由分代增量 GC 管理，并提供可选的 <code>value struct</code> 值拷贝语义。
+  </Card>
+  <Card title="显式、安全的 Rust 宿主边界" icon="setting">
+    Rust 状态始终位于脚本堆之外。只有显式声明并绑定的原生函数、字段与作用域宿主对象才能被脚本访问，内置协作式取消机制。
+  </Card>
+  <Card title="原子级在线热重载" icon="rocket">
+    支持在运行中安全替换脚本实现：新调用立即走新代码，正在执行的调用栈、已创建的闭包以及 <code>static</code> 持久状态保持完整安全。
+  </Card>
+  <Card title="开箱即用的工具链与 LSP" icon="laptop">
+    统一命令行工具 <code>kg</code> 涵盖建项目、类型检查、Lint、格式化与字节码构建；内置 <code>kagari-analyzer</code> LSP，VS Code 与 Zed 开箱即享补全、诊断、跳转与重命名。
+  </Card>
+</CardGrid>
+
+## 选择你的阅读路径
+
+<CardGrid>
+  <LinkCard
+    title="学习 Kagari 语言"
+    description="用 kg new 创建项目，五分钟写出并运行你的第一个 Kagari 程序。"
+    href={zhPage('start/quickstart')}
+  />
+  <LinkCard
+    title="熟悉 Rust 或 TypeScript？"
+    description="五分钟对照表，快速理解 val/var、GC 共享对象、value struct 与接口的差异。"
+    href={zhPage('start/coming-from')}
+  />
+  <LinkCard
+    title="将 Kagari 嵌入 Rust 应用"
+    description="编译脚本、注册类型化原生 API、控制宿主访问边界与热重载实战。"
+    href={zhPage('host/overview')}
+  />
+  <LinkCard
+    title="查阅权威规范文档"
+    description="需要编译器、字节码或运行时精确契约？直达仓库中的正式规范索引。"
+    href={zhPage('reference/specifications')}
+  />
+</CardGrid>
+
+想了解整体愿景与底层架构，请参考仓库中的
+<a href={source('docs/project_goal.md')}>项目目标（Project Goals）</a>与
+<a href={source('docs/architecture.md')}>架构总览（Architecture）</a>。

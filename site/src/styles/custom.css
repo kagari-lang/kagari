@@ -1,5 +1,5 @@
 :root {
-  --sl-font: system-ui, sans-serif;
+  --sl-font: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
 .source-example {
@@ -10,4 +10,37 @@
   font-size: var(--sl-text-sm);
   margin-block-end: 0.5rem;
   overflow-wrap: anywhere;
+}
+
+.kagari-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block: 1.25rem 1.75rem;
+}
+
+.kagari-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.6rem 1.15rem;
+  border-radius: 0.5rem;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid var(--sl-color-hairline);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.kagari-cta.primary {
+  background: var(--sl-color-accent);
+  color: var(--sl-color-black);
+  border-color: transparent;
+}
+
+.kagari-cta.primary:hover {
+  opacity: 0.92;
+}
+
+.kagari-cta.secondary:hover {
+  border-color: var(--sl-color-accent);
 }

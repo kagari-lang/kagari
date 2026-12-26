@@ -4,8 +4,8 @@ Start with [project goals](project_goal.md), [architecture](architecture.md) and
 [the pending roadmap](implementation-roadmap.md). Specifications describe current
 behavior; queued designs do not imply implemented APIs.
 
-The [language guide](../site/README.md) provides 25 guide/tool pages, including a
-local browser Playground, and
+The [language guide](../site/README.md) provides the bilingual (English / 简体中文)
+Kagari Book (30 canonical pages, 60 localized routes, including a local browser Playground) and
 local preview/build instructions. It is separate from the normative specifications
 below; the public Pages site has not been activated by this work.
 

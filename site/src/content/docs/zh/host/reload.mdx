@@ -1,0 +1,77 @@
+---
+title: 热重载实战
+description: 原子发布兼容的新脚本版本，同时保留进行中的调用帧与持久化 static 状态。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 支持在共享 `Program` 上进行**原子级在线代码替换**——让你在不重启宿主、不破坏运行中状态的前提下实时更新业务规则、数值公式或玩法逻辑。
+
+## 10 行 Rust 完成热重载
+
+加载程序后调用 `.into_shared()`，保留已绑定的函数句柄，随时通过 `reload_source`、`reload_files`、`reload_package`、`reload_package_from` 或 `reload_bytes` 发布新版本：
+
+```rust
+use kagari::prelude::*;
+
+fn main() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile("pub fn rate() -> i32 { 10 }")?.into_shared();
+    let rate = program.bind::<(), i32>("rate")?;
+    let mut actor = program.actor();
+
+    assert_eq!(actor.call(rate, ())?, 10);
+
+    program.reload_source("pub fn rate() -> i32 { 25 }")?;
+    assert_eq!(actor.call(rate, ())?, 25);
+    Ok(())
+}
+```
+
+## 跨版本的调用选择规则
+
+热重载发布对共享程序而言是**原子**的，绝不会中途篡改正在执行的函数帧；各 Actor 在下一次外层进入时切换至新版本：
+
+| 计算形态 | 热重载后执行哪个版本？ |
+| --- | --- |
+| 通过既有 `Function` 句柄发起的新调用 | **最新发布版本** |
+| 普通直接调用、接口调用与辅助函数调用 | **最新发布版本** |
+| 调用栈上正在执行中的旧帧 | **保留原版本**（但其内部发起的普通调用会走最新版本！） |
+| 已创建的闭包与冷 `Future` | **保留创建时的函数体与类型环境**（内部普通调用走最新版本！） |
+| 已准入 / 排队中的 `Task` | **保留原入口版本**直到结束 |
+
+一旦不再有活跃调用帧、闭包或任务引用旧版本代码，旧代码世代会被自动回收。
+
+## 跨热重载持久保存 `static` 状态
+
+兼容热重载会完整保留现有 `static` 单元及其原始初始化配方：
+
+```kagari
+static var COUNT: i32 = 0;
+static val CALLBACK: fn() -> i32 = || factor() + COUNT;
+static val LATE: i32 = factor();
+fn factor() -> i32 { 10 }
+```
+
+假设 `COUNT` 当前为 `2`、`CALLBACK` 已初始化、而 `LATE` 尚未被读取。此时发布 V2，将 `factor()` 改为返回 `20`：
+
+- 递增 `COUNT` 会继续修改**同一个**单元（`2 -> 3`，不会重置）；
+- 调用 `CALLBACK()` 会执行保留下来的闭包体，但它内部调用的是**新版** `factor()`，结果为 `20 + 3 = 23`；
+- 首次读取 `LATE` 会运行原始初始化配方，并调用**新版** `factor()`，初始化为 `20`；
+- 已经初始化失败的 `static` 仍保持失败状态（热重载不会重试失败的初始化）。
+
+## 哪些变更被允许，哪些会被拒绝？
+
+发布前会在暂存区完成完整校验——不兼容的候选版本会被原子拒绝，绝不污染线上状态：
+
+- **允许**：修改函数/方法/Trait 实现体、在现有模块新增函数/类型/`static`、修改注释与空白。
+- **拒绝**：修改既有公开或被引用函数的签名、改变既有结构体/枚举的内存布局、改变既有 `static` 的类型/可变性/可见性/直接初始化表达式，或删除既有 `static`。
+
+:::note[热重载是代码替换，不是数据迁移]
+兼容热重载不会重写堆上已有对象的布局，不会自动落盘持久化状态，也不会在你修改了已存键的 `Hash`/`PartialEq` 逻辑后自动重哈希已有的 `HashMap`/`HashSet`。
+:::
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('host/deployment')}>执行模式、异步驱动与部署</a>
+- 规范文档：<a href={source('docs/spec/module-activation.md')}>模块激活与热重载规范</a> 与 <a href={source('docs/architecture/runtime/reload.md')}>热重载架构流程图</a>

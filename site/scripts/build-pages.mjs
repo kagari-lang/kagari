@@ -12,7 +12,7 @@ export async function buildPages(run = runCommand) {
   for (const [script, args, timeout] of [
     ['wasm-products.mjs', [], 960_000],
     ['build.mjs', [], 420_000],
-    ['check.mjs', ['--expected-pages', '27'], 180_000],
+    ['check.mjs', ['--expected-pages', '30'], 180_000],
   ]) {
     await run(process.execPath, [join(siteRoot, 'scripts', script), ...args], { timeout, mirror: true });
   }

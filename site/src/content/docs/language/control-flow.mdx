@@ -1,106 +1,125 @@
 ---
 title: Operators and control flow
-description: Compute with checked operators, choose branches and follow while, loop and for execution.
+description: Write expression-oriented branches, loops, ranges and checked arithmetic.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-You want to accumulate numbers, skip one input and stop at a target. Use `while`
-when a condition controls repetition, `for` when a value supplies iteration, and
-`loop` when the exit belongs inside the body. This chapter assumes
-<a href={page('language/variables')}>val and var</a> and the
-<a href={page('language/values')}>shared-value model</a>.
+Most control-flow constructs in Kagari are **expressions**: blocks, `if`/`else`,
+`match`, and even `loop` can produce values directly.
 
-## Follow the three loops
+## Checked arithmetic and operators
 
-<SourceExample
-  path="examples/syntax/control-flow.kgr"
-  command="cargo run -p kagari-cli -- check --syntax-only examples/syntax/control-flow.kgr"
-  result="Parses the example without executing the loops."
-/>
+Standard integer operators (`+`, `-`, `*`, `/`, `%`, compound `+=` etc.) are
+**checked**—overflow and division by zero trap cleanly instead of silently
+wrapping:
 
-Start with `index = 0` and `total = 0`. The `while` body increments the index
-before testing for `3`. At that value, `continue` jumps to the next condition
-check, skipping only the remaining work in that iteration. The additions are
-therefore `1 + 2 + 4 + 5 = 12`.
-
-The following `loop` tests the total before adding ten. Three additions produce
-`42`; the next test takes `break`. A bare `break` exits the nearest loop, not the
-enclosing function. `return` would leave the function instead.
-
-The `for` loop visits `20` and `22`, giving a separate sum of `42`. The early-break
-case then verifies that exiting iteration releases its cursor before a later
-vector mutation. The compact division-by-zero expressions check the example's
-expectations; they are not needed to write a loop.
-
-## Blocks and branches can produce values
-
-A block's final expression, without a semicolon, is its value. The last `total`
-is the `i32` result of `main`. Adding a semicolon would discard that value and
-leave Unit, `()`, at the end instead.
-
-The example also binds the result of `loop { break 42; }`. Here `break` supplies
-the loop expression's value. Use an `if` or `match` expression when a choice must
-produce a value, and ensure normally completing branches have compatible types.
-An explicit surrounding interface type can supply a conversion target, but
-branches do not discover a common interface by themselves.
-
-## Operators do not hide evaluation order
-
-Arithmetic such as `+`, `-`, `*`, `/` and `%` operates under checked typing.
-Integer overflow and invalid division trap in every build mode; they do not
-silently wrap in release builds. Explicit wrapping operations are separate APIs.
-Comparisons and custom arithmetic use their corresponding checked trait contracts.
-
-Operands, call arguments and indexes evaluate left to right, once each. `&&` and
-`||` short-circuit: the right operand runs only if needed. This matters when a
-condition calls a function with side effects. A trap stops later work, but does
-not undo effects already completed.
-
-For compound assignment, the right-hand side runs before the current target value
-is read and the validated replacement commits. If that right-hand side changes
-the same shared object, do not reason as though the old value was saved first.
-The precise <a href={source('docs/spec/value-semantics.md#evaluation-and-assignment')}>assignment contract</a>
-also covers targets that disappear during those effects.
-
-## Choose an iterable, not an implicit array
-
-`for` requires `Iterable`. It evaluates its source once, calls `Iterable::iter`
-once, then calls `next` on the selected cursor until `None`. A
-Script collection can implement this protocol without stdlib. A concrete cursor
-that only implements `Iterator` is not a loop source. The `Iterator<Item = T>`
-interface and core adapters explicitly implement `Iterable`, so looping over one
-of those cursors continues at its current position. Each iteration introduces a
-fresh binding for closure capture.
-
-Arrays and bounded integer ranges implement `Iterable` in Core. For example,
-`0..5` supplies 0 through 4; an unbounded range supplies no cursor. See
-<a href={page('library/strings-iteration')}>strings and iteration</a> for cursors,
-adapters and mutation limits.
-
-## One useful mistake: a numeric condition
-
-Deliberately invalid fragment, not a standalone program or diagnostic transcript:
-
-```text
-if 1 { 42 } else { 0 }
+```kagari
+val sum = 20 + 22;           // 42
+val masked = 0xFFu8 & 0x0Fu8; // bitwise: &, |, ^, <<, >>, !
+val ok = sum > 0 && (100 / sum) == 2; // && and || short-circuit left to right
 ```
 
-A normal condition must be `bool`; there is no integer truthiness. Write the
-comparison that expresses your decision. For an enum test that also extracts a
-payload, use `if val pattern = expression`, introduced in
-<a href={page('language/patterns')}>patterns</a>.
+When you explicitly want wrapping or saturating arithmetic, use the numeric
+methods (`wrapping_add`, `saturating_sub`, `checked_mul`, etc.) covered in
+<a href={page('library/math-random')}>Numbers, math and random</a>.
 
-## Limits and next steps
+:::note[Evaluation order]
+Operands and call arguments always evaluate **left to right, once**. Short-circuiting
+`&&` and `||` skip evaluating the right-hand side once the outcome is determined.
+:::
 
-Loops and calls retain cooperative cancellation. An unbounded loop is not a
-promise that the host must let it finish. Bounds errors and arithmetic traps are
-not ordinary `Result` values that a branch can catch.
+## Blocks and `if` expressions
 
-The exact repository references are
-<a href={source('docs/spec/syntax.md#blocks-and-statements')}>blocks and statements</a>,
-<a href={source('docs/spec/syntax.md#expression-notes')}>ranges and iteration syntax</a>
-and <a href={source('docs/spec/failure-semantics.md#failure-classes')}>failure classes</a>.
-Next, put repeatable work behind
-<a href={page('language/functions')}>functions and closures</a>.
+A block evaluates its statements in order and returns its final expression (omit
+the trailing semicolon to return a value):
+
+```kagari
+use std::io::println;
+
+fn tier(score: i32) -> String {
+    if score >= 90 {
+        "gold"
+    } else if score >= 70 {
+        "silver"
+    } else {
+        "bronze"
+    }
+}
+
+fn main() {
+    val badge = tier(84);
+    println("Badge: {badge}"); // prints: Badge: silver
+}
+```
+
+Conditions must have type `bool`—integers and strings are never implicitly
+truthy.
+
+## Loops: `for`, `while`, and `loop`
+
+### `for ... in` over ranges and collections
+
+Use `..` for an exclusive range (`0..5` yields `0, 1, 2, 3, 4`) and `..=` for an
+inclusive range (`1..=5` yields `1` through `5`):
+
+```kagari
+use std::io::println;
+
+fn main() {
+    var sum = 0;
+    for n in 1..=5 {
+        sum += n;
+    }
+
+    val names = Vec::["Ada", "Lin", "Kai"];
+    for name in names {
+        println("Hello, {name}!");
+    }
+    println("Sum 1..=5 = {sum}");
+}
+```
+
+`for` works on any type implementing `Iterable`, including arrays `[T]`, `Vec`,
+`VecDeque`, `HashMap`, `HashSet`, read-only views (`List`, `Map`, `Set`), and
+custom iterators.
+
+### `while` loops
+
+```kagari
+var attempts = 0;
+var total = 0;
+while attempts < 5 {
+    attempts += 1;
+    if attempts == 3 {
+        continue;
+    }
+    total += attempts;
+}
+```
+
+### `loop` with `break value`
+
+An infinite `loop` can return a value via `break expr`:
+
+```kagari
+use std::io::println;
+
+fn main() {
+    var n = 1;
+    val power = loop {
+        if n >= 100 {
+            break n;
+        }
+        n *= 2;
+    };
+    println("First power of 2 >= 100: {power}"); // prints: 128
+}
+```
+
+Nested loops also support labeled `break` and `continue` (`'outer: for ... { break 'outer; }`).
+
+## Further reading
+
+- Next: <a href={page('language/functions')}>Functions and closures</a>
+- Normative spec: <a href={source('docs/spec/syntax.md#expressions-and-control-flow')}>expressions and control flow</a>

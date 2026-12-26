@@ -1,0 +1,46 @@
+---
+title: 当前状态与边界
+description: 一目了然了解 Kagari 当前已稳定可用、实验性受限与规划中的能力。
+---
+
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 正处于活跃的早期开发阶段，目前通过源码仓库分发。本页诚实列出哪些能力已经可以直接使用、哪些处于实验阶段，以及哪些仍在路线图上。
+
+## 能力现状总览
+
+| 领域 | 状态 | 说明 |
+| --- | --- | --- |
+| 核心语言与类型系统 | **已可用** | `val`/`var`、`struct`、`value struct`、`enum`、泛型、Trait、接口、`#[derive(...)]`、闭包、模式匹配、`Option`/`Result` + `?`、标量 `const`、持久化 `static`。 |
+| 结构化并发（`async`） | **已可用** | `async fn`、`await`、冷 `Future`、`TaskScope`、协作式取消、宿主驱动异步执行。 |
+| 内存管理（GC） | **已可用** | 脚本对象由分代增量追踪式 GC 管理；`value struct` 提供内联值拷贝语义；与 Rust 宿主堆严格隔离。 |
+| 标准库 | **已可用（聚焦核心）** | `core` / `alloc` / `std`：`Vec`、`VecDeque`、`HashMap`、`HashSet`、只读视图 `List`/`Map`/`Set`、字符串与迭代器、`num`/`math`/`random`、`json`、`log`、`io`。 |
+| Rust 宿主 SDK 与热重载 | **已可用** | 类型化闭包、`native struct`、作用域 `host struct`、Serde DTO 互操作、声明导出、原子热重载（保留进行中调用帧与 `static` 状态）。 |
+| CLI、格式化与 Lint | **已可用** | `kg new`、`init`、`check`、`lint`、`fmt`、`build`、`run`、`inspect`、`clean`、项目增量构建、JSON 诊断输出。 |
+| 编辑器与 LSP（`kagari-analyzer`） | **已可用（本地安装）** | 已随本地 VS Code 与 Zed 扩展打包：实时诊断、补全、悬停、跳转定义、引用、重命名、语义高亮、大纲、格式化；尚未上架公开市场。 |
+| Cranelift JIT | **实验性** | 可选 `--features jit`（`--jit=tiered` / `--jit=eager`），同时支持源码与 `.kbc`；未覆盖路径在进入前安全回退到解释器。 |
+| AOT 原生包 | **实验性** | 可选 `--features aot`（Cranelift 与 LLVM 后端），面向 x86_64 Windows MSVC 生成配合 `.kbc` 的受信任 DLL；非通用交叉编译或独立可执行文件打包。 |
+| 交互式调试器 / DAP | **规划中** | 当前 `DebugSession` 支持带 Root 保护的快照与变量监视；交互式断点暂停与 DAP 适配器已完成设计，尚未落地。 |
+| `const fn` 与反射 | **规划中** | 编译期常量目前仅支持标量；运行时反射与接口向下转型位于设计路线图中。 |
+| 包注册表、`kg repl`、`kg test` | **规划中** | 当前包依赖使用本地路径或宿主提供源码；尚未提供远程包仓库、交互式 REPL 与内置测试运行器。 |
+
+## 核心运行时保证与边界
+
+### 共享对象，而非脚本层借用检查
+
+- `val` 只阻止对变量重新绑定，不会冻结它所引用的共享对象。
+- 只读集合视图（`List`、`Map`、`Set`）禁止通过该视图修改容器，但视图是实时的——持有可写别名的代码依然可以修改底层容器。
+- 单个脚本堆同一时刻只在单个宿主线程上驱动，不支持多线程并发直接修改同一脚本堆。
+
+### 失败不会回滚已完成的副作用
+
+`Result` + `?` 用于处理预期内的业务错误。运行时 Trap（算术溢出、索引越界、除零）与取消会干净地中止本次执行并释放运行时资源，但**不会回滚**此前已经发生的业务修改。如果业务需要事务语义，请由宿主显式建模。详见 <a href={source('docs/spec/failure-semantics.md')}>失败语义规范</a>。
+
+### 安全模型
+
+Kagari 主要面向受信任或宿主审核后的脚本。协作式取消与调用深度限制可以防止脚本死循环失控，但并不等同于操作系统级进程沙箱，也无法强行打断一个阻塞中的 Rust 原生回调。运行不可信多租户脚本时，宿主需自行配合超时与进程隔离策略。详见 <a href={source('docs/spec/security.md')}>安全与访问控制规范</a>。
+
+## 延伸阅读
+
+- <a href={zhPage('reference/specifications')}>规范与源码索引</a>——语法、字节码、JIT、AOT 与宿主嵌入的精确契约。
+- <a href={source('docs/project_goal.md')}>项目目标</a> 与 <a href={source('docs/implementation-roadmap.md')}>实施路线图</a>——当前架构计划与里程碑。

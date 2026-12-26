@@ -1,0 +1,82 @@
+---
+title: 从源码安装
+description: 从源码构建 kg 命令行工具并验证开发环境。
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 目前直接从 Git 仓库源码构建。请**不要**运行 `cargo install kagari-cli`——crates.io 上的占位包尚不是可用的工具链版本。
+
+## 环境要求
+
+- **Git**
+- **Rust 与 Cargo**：需支持仓库 <a href={source('Cargo.toml')}><code>Cargo.toml</code></a> 所使用的 Rust 2024 edition（推荐通过 <a href="https://rustup.rs/">rustup</a> 安装或更新）
+- **原生 C/C++ 链接器**：Windows MSVC 工具链需安装 Visual Studio C++ Build Tools 与 Windows SDK；Linux / macOS 使用系统默认链接器即可。
+
+:::note[不需要 Node.js]
+构建 `kg` 和运行 Kagari 脚本**不需要** Node.js 或 npm。只有在开发本文档站或打包编辑器扩展时才需要 Node。
+:::
+
+## 构建与安装 `kg`
+
+<Steps>
+1. **克隆仓库：**
+
+   ```sh
+   git clone https://github.com/kagari-lang/kagari.git
+   cd kagari
+   ```
+
+2. **构建命令行工具：**
+
+   ```sh
+   cargo build --release --locked -p kagari-cli --bin kg
+   ```
+
+   或者直接安装到 Cargo `PATH`，方便在任意目录直接调用 `kg`：
+
+   ```sh
+   cargo install --locked --path crates/kagari-cli --bin kg
+   ```
+
+3. **验证安装结果：**
+
+   ```sh
+   kg --help
+   ```
+
+   如果你只构建了二进制而未全局安装，可通过 Cargo 运行：
+
+   ```sh
+   cargo run --locked -p kagari-cli --bin kg -- --help
+   ```
+</Steps>
+
+## 可选的原生执行后端（JIT / AOT）
+
+默认构建包含可移植字节码解释器。你可以按需通过 Cargo feature 启用 JIT 或 AOT 后端：
+
+```sh
+# 启用 Cranelift JIT（支持 --jit=tiered 与 --jit=eager）
+cargo build --release --locked -p kagari-cli --bin kg --features jit
+
+# 启用 AOT 原生包构建与加载（x86_64 Windows MSVC）
+cargo build --release --locked -p kagari-cli --bin kg --features aot
+```
+
+各后端的平台范围与限制见 <a href={zhPage('reference/status')}>当前状态与边界</a> 与
+<a href={source('crates/kagari-cli/Cargo.toml')}><code>crates/kagari-cli/Cargo.toml</code></a>。
+
+## 可选：单独安装语言服务器
+
+VS Code 与 Zed 扩展会自动内置 `kagari-analyzer`。如果你使用其他支持 LSP 的编辑器（如 Neovim、Helix），可以直接安装服务端二进制：
+
+```sh
+cargo install --locked --path crates/kagari-analyzer
+```
+
+## 下一步
+
+- 前往 <a href={zhPage('start/quickstart')}>快速开始</a> 创建并运行你的第一个项目。
+- 前往 <a href={zhPage('start/editors')}>编辑器与 LSP 配置</a> 开启完整 IDE 体验。

@@ -1,111 +1,110 @@
 ---
-title: Variables and constants
-description: Choose val, var and const, and understand binding scope without freezing shared objects.
+title: Variables, constants and primitives
+description: Declare val and var bindings, scalar constants and fixed-width primitive types.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-You want to name an input, keep a running total and give a fixed limit a name.
-Kagari separates these tasks: `val` keeps a binding fixed, `var` allows assignment,
-and `const` defines a checked compile-time value. Start with the
-<a href={page('start/quickstart')}>quickstart</a> if you have not run the source CLI.
+Kagari is statically typed: every binding has a known type at compile time, and
+local types are usually inferred from their initializers.
 
-## A binding is a slot, not a frozen object
+## `val` and `var` bindings
 
-A **binding** associates a name with a local slot. Rebinding replaces the value in
-that slot. `val` forbids that replacement; `var` allows it. Both are statically
-typed: permitting assignment does not permit changing the slot's type.
-
-Script objects live in a garbage-collected heap. A binding can hold a shared
-reference to an object rather than an independent copy of its contents. Therefore
-`val calls = Vec::from([0])` still allows `calls[0] += 1`. The vector changes;
-the binding still names the same vector. There is no Rust move or lifetime rule
-hidden in `val`.
-
-## Run bindings that work together
-
-This complete example also uses patterns and closures. For now, follow `x`,
-`total`, `step` and `calls`; later chapters explain their surrounding syntax.
-Commands throughout this guide run from the repository root.
-
-<SourceExample
-  path="examples/syntax/binding-patterns.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/binding-patterns.kgr"
-  result="main returns 42. kg exits with status 42 without printing the value."
-/>
-
-The compact failure checks in this and other canonical examples are assertions:
-they return an unexpected value or deliberately trap if a tested rule fails.
-They are not additional declaration syntax.
-
-## Follow scope and assignment
-
-The first `x` is `4`. A later declaration introduces another `x` while extracting
-`alias` from a pair. Its initializer still sees the old `x`, so the new value is
-`5`. This is **shadowing**: a new binding with the same spelling, not assignment
-to the old `val`. All names in that declaration become visible together, after
-the initializer executes once.
-
-`var (total, step) = (x, 2)` gives both leaves writable slots. The closure adds
-`step` to `total`. After `step = 3`, two calls advance `total` from `5` to `11`.
-The final calculation also includes the shared item, another captured binding,
-and the two counted initializer effects, producing `42`.
-
-The outer declaration keyword controls every real leaf of a pattern. `_` creates
-no binding. A `var` leaf extracted from a scalar field is a separate local slot;
-assigning it does not write back to the original field. Object leaves instead
-continue to share the same object.
-
-## Give a compile-time limit a name
-
-Declaration excerpt from the complete example:
+Use `val` for a binding that will not be reassigned, and `var` for one that will:
 
 ```kagari
-const LIMIT: i32 = 100;
+use std::io::println;
+
+fn main() {
+    val name = "Kagari";
+    var score = 10;
+    score += 32;
+    println("{name}: {score}");
+}
 ```
 
-The annotation selects `i32`; the initializer must be const-safe. The supported
-subset is scalar: Unit, booleans and primitive numeric values, with permitted scalar
-operations and references to constants. It is not a place to call a script or
-host function, construct a vector, or store mutable global state.
+Trying to reassign a `val` is a compile-time error:
 
-The example later declares a local named `LIMIT`. In an ordinary declaration,
-a bare name binds even if it shadows a constant or a constructor such as `None`.
-Conditional and match patterns have different name-resolution rules; see
-<a href={page('language/patterns')}>patterns</a> before using them to test a value.
-
-## One useful mistake: assigning to val
-
-Deliberately invalid fragment, not a standalone program or diagnostic transcript:
-
-```text
-val x = 4;
-x = 5;
+```kagari
+val limit = 100;
+// limit = 200; // Error: cannot assign to immutable binding `limit`
 ```
 
-The second line tries to replace a non-rebindable slot. Use `var` if this same
-slot must change; use a new `val` declaration if you mean to introduce a new name
-in scope. Function parameters are also non-rebindable: copy an input into a local
-`var` when an algorithm needs a working counter.
+:::tip[`val` locks the variable, not the object inside]
+If a `val` holds a shared object such as a `Vec` or a struct with `var` fields,
+you can still mutate that object's contents—you just cannot point the variable
+at a different object. See <a href={page('language/values')}>Values, shared objects and memory</a>.
+:::
 
-## Limits and next steps
+All local bindings must be initialized when declared; delayed initialization is
+not supported.
 
-Local declarations require an initializer; delayed initialization is not supported.
-Field `val`/`var` controls assignment to that field, independently of whether the
-binding holding its enclosing object is `val`. Neither spelling supplies deep
-freeze or exclusive access, and neither bypasses checked Host access.
+## Shadowing
 
-A direct Host field supports reads and, if declared `var` and accessed through a
-writable handle, plain assignment. `player.hp += 1` is not supported.
-`player.hp = player.hp + 1` makes two independent accesses; use a registered method
-such as `player.increment_hp()` if the host must make the update atomic. See
-<a href={source('docs/spec/host-interop.md#kagari-side-semantics')}>Host field and method access</a>.
+Declaring a new `val` or `var` with the same name introduces a **new** binding
+in the current scope (potentially with a different type). Its initializer still
+reads the outer binding:
 
-The precise repository rules are
-<a href={source('docs/spec/syntax.md#binding-and-field-writeability')}>binding and field writeability</a>,
-<a href={source('docs/spec/syntax.md#blocks-and-statements')}>declaration scope</a>
-and the scalar constant subset described under
-<a href={source('docs/spec/traits.md#associated-constants')}>associated constants</a>.
-Next, follow what a binding actually holds in
-<a href={page('language/values')}>types, values and shared identity</a>.
+```kagari
+use std::io::println;
+
+fn main() {
+    val x = 5;
+    val x = x * 2;       // shadows the previous `x` with 10
+    val x = "x={x}";     // shadows again with a String
+    println(x);          // prints: x=10
+}
+```
+
+## Compile-time constants (`const`)
+
+Use `const` for fixed compile-time values. Constants require an explicit type
+annotation and currently support scalar values (booleans, integers, floats,
+`char`, `()`) and constant scalar expressions:
+
+```kagari
+const MAX_PLAYERS: i32 = 16;
+const DOUBLE_LIMIT: i32 = MAX_PLAYERS * 2;
+```
+
+For runtime persistent state that initializes lazily on first read, use `static`
+(covered in <a href={page('language/modules')}>Modules, visibility and statics</a>).
+
+## Primitive types
+
+All numeric widths in Kagari are **fixed and platform-independent**. There are
+no `isize` or `usize` types; collection lengths and standard indices use `u64`.
+
+| Category | Types | Default literal | Examples |
+| --- | --- | --- | --- |
+| Signed integers | `i8`, `i16`, `i32`, `i64` | `i32` | `42`, `-7`, `1_000i64`, `0xFFu8` |
+| Unsigned integers | `u8`, `u16`, `u32`, `u64` | `i32` (contextual) | `0u64`, `255u8`, `0b1010u32` |
+| Floating point | `f32`, `f64` | `f64` | `3.14`, `0.5f32`, `1.5e3` |
+| Boolean | `bool` | — | `true`, `false` |
+| Unicode scalar | `char` | — | `'a'`, `'雪'`, `'\n'` |
+| String | `String` | — | `"hello"`, `r"raw {literal}"` |
+| Unit | `()` | — | `()` (the value returned by void functions) |
+
+Unsuffixed integer literals adapt to surrounding type expectations (`val idx: u64 = 0;`
+needs no suffix) and default to `i32` otherwise.
+
+### Explicit numeric conversions
+
+Kagari never silently widens or narrows numbers across types. Use `as` for
+explicit primitive casts, or checked methods when overflow matters:
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val small: i32 = 42;
+    val wide: i64 = small as i64;
+    val ratio: f64 = wide as f64 / 100.0;
+    println("wide={wide}, ratio={ratio}");
+}
+```
+
+## Further reading
+
+- Next: <a href={page('language/values')}>Values, shared objects and memory</a>
+- Normative specs: <a href={source('docs/spec/syntax.md#literals')}>literals</a> and <a href={source('docs/spec/syntax.md#binding-and-field-writeability')}>binding writeability</a>

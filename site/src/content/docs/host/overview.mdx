@@ -1,20 +1,20 @@
 ---
 title: First Rust host
-description: Compile a script, prepare and load its program, and call a typed public entry from Rust.
+description: Build an Engine, compile or load bytecode, and call typed Kagari functions from Rust.
 ---
 
-import { page, source } from '@site/links.mjs';
 import SourceExample from '@components/SourceExample.astro';
+import { page, source } from '@site/links.mjs';
 
-Suppose your Rust application receives a comma-separated message and lets a script
-choose how to split it. Rust supplies the text operation. Kagari supplies a public
-wrapper. Rust receives an optional pair of owned strings. Start with the source checkout
-from <a href={page('start/installation')}>installation</a> and the workspace SDK.
+Embedding Kagari follows a four-step pipeline: **build an `Engine`** with the
+APIs you choose to expose, **compile or load a `Program`**, **bind typed
+entrypoints**, and **execute on an `Actor`**.
 
-## Run a complete small host
+## A complete working host
 
-This canonical example includes every import, registration and execution step.
-Run the command from the repository root.
+This runnable repository example registers a Rust `split_once` callback under
+`application::text`, compiles a script to stripped `.kbc` bytecode, reloads it,
+and calls the script's public `split_text` function with typed Rust values:
 
 <SourceExample
   path="crates/kagari/examples/typed_native.rs"
@@ -22,81 +22,47 @@ Run the command from the repository root.
   result={'Checks and prints Some(("hello", "雪,")) and then None.'}
 />
 
-The Rust callback splits `hello,雪,` at the first comma, leaving the trailing
-comma in the second field. The script wrapper calls that installed function
-once per input. The typed call decodes the owned `Option<(String, String)>`.
-The second input has no separator, so the result is `None`.
+## The four core types
 
-## Follow preparation, loading and execution
+| Type | Role | Threading |
+| --- | --- | --- |
+| **`Engine`** | Owns installed native modules, optional stdlib profile, and compiler/loader setup. | Immutable once built; shareable across programs. |
+| **`Program`** | A verified, linked script installation (call `.into_shared()` for hot reload & multi-actor sharing). | Immutable code image; safe to share across actors. |
+| **`Function<Args, Ret>`** | A statically checked handle returned by `program.bind::<Args, Ret>("name")`. | Reusable across calls and compatible reloads. |
+| **`Actor` / `Runtime`** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
 
-1. **Install providers.** `Engine::builder().module(...)` registers the
-   callback in `application::text`. Building the engine resolves declarations,
-   the package alias and the matching Rust implementation.
-2. **Compile source.** `engine.export_bytes` checks the client and emits a
-   portable artifact with the source text stripped.
-3. **Load the program.** `engine.load_bytes` independently verifies and links
-   the bytes against the installed providers.
-4. **Call explicitly.** `program.bind` checks the public `split_text` signature.
-   `program.actor()` creates an actor with independent mutable state.
-   Reuse the same binding for both inputs.
+## Selecting standard library modules
 
-To run loose source directly, use `engine.compile(text)`. Core and Alloc
-are included. Select optional features and providers separately. For example,
-enable `std-math` and use `with_std_modules([StdModule::Math])` on the builder.
-Enable `stdlib` and use `with_stdlib()` for all six groups.
+`core` and `alloc` are always included. Opt into standard library modules
+explicitly on `Engine::builder()`:
 
-Source compilation requires the SDK's `source` feature. A host loading a verified
-artifact instead needs neither the frontend nor packaged `.kgr` files. It runs
-through the interpreter and still needs a matching provider for a native call
-such as `split_once`. See the
-<a href={source('docs/spec/artifacts.md')}>artifact feature boundaries</a>.
+- Enable Cargo feature `stdlib` and call `.with_stdlib()` for the full standard library.
+- Or enable individual Cargo features (such as `std-math` or `std-json`) and call `.with_std_modules([StdModule::Math])`.
+- Attach `.with_output(...)` for `std::io` and `.with_log_sink(...)` for `std::log`.
 
-## Choose the entry and the argument list
+## Calling conventions and argument tuples
 
-The outer Rust tuple is the argument list. `(text,)` is one string argument;
-`()` means no arguments; `((a, b),)` is one tuple-valued argument. Omitting the
-trailing comma changes the Rust type rather than defining another calling style.
-The call uses the installed closed signature, not runtime source inference.
+`program.bind::<Args, Ret>("name")` takes a **Rust tuple** for the argument list:
 
-Binding by name selects a public export. In particular, `"main"` does not bypass
-visibility. For the separately verified zero-argument `main`, use
-`actor.run_entry(&cancel)`. A normal return gives you an `EntryValue`, even when
-the script returns `Err(e)`.
+- `()` — zero arguments
+- `(String,)` — one argument (note the trailing comma!)
+- `(i32, String)` — two arguments
+- `((i32, i32),)` — one tuple-valued argument
 
-Use `actor.entry_failure(&value)` on the same actor to inspect an outer Core
-`Result::Err`. For `Ok(Some(failure))`, `failure.payload` is the typed `EntryValue`
-for `e`, not formatted text or a stack trace. A heap payload has its own root,
-so you can drop `value` before reading it. For a string, use `string_root()`
-on the payload and `actor.string(&root)` to read the text. `Ok(Err(e))` and
-`None` both yield `Ok(None)` from the inspection. See
-<a href={page('host/ownership')}>ownership and scoped access</a>.
+Calling `program.bind` selects a `pub` function by name. To run a script's
+private or public zero-argument `fn main()`, call `actor.run_entry(&cancel)` and
+inspect an outer `Result::Err` with `actor.entry_failure(&value)`.
 
-## Handle the boundary that failed
+## Handling errors cleanly
 
-The sample uses `unwrap()` to keep the whole workflow visible. An application
-should retain structured errors instead of treating every failure as a bad script:
+Kagari distinguishes compile-time, load-time, and runtime failures:
 
-- Compilation can return `EmbeddingError::Diagnostics` with source-aware records.
-  Fixing a misspelled imported function happens here, before loading or effects.
-- Artifact preparation can fail on cancellation, identity or bytecode validation
-  before entry. An artifact supplies no MIR for native preparation. A missing
-  binding at link time is different from a callback failing during execution.
-- For an `ExecutionError`, inspect `code()` and the optional `location()`. A
-  returned script `Err` is not an `ExecutionError` and captures no diagnostics.
-- A typed signature mismatch fails before entry. A data-dependent result conversion
-  failure can happen after script effects; error handling is not rollback.
+- **Compile errors**: return structured source diagnostics (line/column spans).
+- **Load/link errors**: catch invalid bytecode, missing native providers, or incompatible reload candidates before any script runs.
+- **Execution errors (traps & cancellation)**: inspect `code()` and optional `location()` + script stack trace.
+- **Returned script `Err(e)`**: ordinary data returned by a `Result`-returning script function—not a runtime trap.
 
-A Rust Native callback that needs the current script stack can explicitly call
-`NativeCtx::capture_backtrace`. The callback owns the bounded snapshot. It is
-not attached to a returned `Err` or reconstructed later by `entry_failure`.
+## Further reading
 
-Pass a `CancellationToken` to calls. Cancellation is cooperative; after cancellation,
-use a fresh token for a new root call. Already completed host effects survive
-`KG_RUNTIME_CANCELLED`.
-Hosts still own admission, deadlines and any process isolation they need.
-
-Next, unpack <a href={page('host/native')}>native registration</a>, then learn the
-<a href={page('host/reload')}>reload publication boundary</a>. The
-<a href={source('docs/spec/embedding-api.md')}>embedding contract</a> and
-<a href={source('crates/kagari/src/error.rs')}>current error API</a> own the detailed
-rules; the snippets here do not introduce another host facade.
+- Next: <a href={page('host/native')}>Native functions, types and Serde</a>
+- Normative specs: <a href={source('docs/spec/embedding-api.md')}>embedding API</a> and <a href={source('crates/kagari/src/error.rs')}>Rust error types</a>

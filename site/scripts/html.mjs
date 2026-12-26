@@ -50,9 +50,9 @@ export function validateHtml(files, { origin, base, routes }) {
     let path;
     try { path = decodeURIComponent(url.pathname.slice(base.length + 1)); }
     catch { errors.push(`${from}: invalid URL encoding ${value}`); return; }
-    // Starlight synthesizes /404/ as the error page's canonical, while Pages serves 404.html.
-    // This is not a navigable guide route; never exempt ordinary links to /404/.
-    if (from === '404.html' && kind === 'canonical' && path === '404/') return;
+    // Starlight synthesizes /404/ (and locale alternates like /zh/404/) on the error page,
+    // while Pages serves 404.html. Never exempt ordinary links to /404/.
+    if (from === '404.html' && (kind === 'canonical' || kind === 'alternate') && /^(?:zh\/)?404\/$/u.test(path)) return;
     const target = resolveFile(path);
     if (!target) {
       errors.push(`${from}: missing ${kind} target ${value}`);
@@ -76,7 +76,10 @@ export function validateHtml(files, { origin, base, routes }) {
         seen.add(attrs.id);
       }
       if (tag === 'base') errors.push(`${name}: HTML base elements are not supported`);
-      if (attrs.href !== undefined) validateUrl(attrs.href, name, tag === 'link' && attrs.rel === 'canonical' ? 'canonical' : 'link', tag === 'a');
+      if (attrs.href !== undefined) {
+        const kind = tag === 'link' && (attrs.rel === 'canonical' || attrs.rel === 'alternate') ? attrs.rel : 'link';
+        validateUrl(attrs.href, name, kind, tag === 'a');
+      }
       if (attrs.src !== undefined) validateUrl(attrs.src, name, 'asset');
       if (attrs.poster !== undefined) validateUrl(attrs.poster, name, 'asset');
       if (attrs.srcset && !attrs.srcset.startsWith('data:')) {

@@ -1,0 +1,71 @@
+---
+title: IO、JSON 与结构化日志
+description: 使用宿主输出、精确解析与序列化 JSON，并发送结构化日志事件。
+---
+
+import LibraryExamples from '@components/LibraryExamples.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+所有与外部世界通信的标准库模块（`std::io` 与 `std::log`）都经由宿主显式安装的 Sink 工作（`kg` CLI 默认接入标准输出/错误；Rust 宿主则通过 `Engine::builder()` 自行挂载）。
+
+## 控制台输出（`std::io`）
+
+从 `std::io` 导入 `print` 或 `println`：
+
+```kagari
+use std::io::{print, println};
+
+fn main() {
+    print("Status: ");
+    println("ready");
+}
+```
+
+## 解析与生成 JSON（`std::json`）
+
+嵌入式宿主启用 `std-json` 即可使用（`kg` 默认启用）。`json::parse` 返回 `Result<JsonValue, JsonError>`，并将**精确 64 位整数**与浮点数区分存储：
+
+```kagari
+use std::io::println;
+use std::json;
+use std::json::JsonError;
+
+fn read_count(raw: String) -> Result<Option<u64>, JsonError> {
+    val doc = json::parse(raw)?;
+    Ok(doc.get("count").and_then(|v| v.as_u64()))
+}
+
+fn main() {
+    val ok = read_count(r#"{"count": 42}"#);
+    val missing = read_count(r#"{}"#);
+    println("ok={ok:?}, missing={missing:?}");
+}
+```
+
+### 精确数值提取规则
+
+| JSON 原文 | `as_i64()` | `as_u64()` | `as_f64()` |
+| --- | --- | --- | --- |
+| `-1` | `Some(-1)` | `None` | `None` |
+| `8` | `Some(8)` | `Some(8)` | `None` |
+| `8.0` | `None` | `None` | `Some(8.0)` |
+
+如果允许近似浮点转换，使用 `to_f64_lossy()`；处理不可信输入时，可使用 `parse_with_limits(text, max_depth, max_bytes)` 指定嵌套深度与字节预算。
+
+### JSON API 实测示例
+
+<LibraryExamples owner="std::json" path="library/std/std/json.kgr" methods={['parse', 'stringify', 'stringify_pretty']} />
+<LibraryExamples owner="JsonValue" path="library/std/std/json.kgr" methods={['get', 'get_index', 'is_null', 'as_str', 'as_bool', 'as_i64', 'as_u64', 'as_f64', 'to_f64_lossy', 'as_array', 'as_object']} />
+
+`as_array()` 与 `as_object()` 返回指向底层容器的实时句柄，修改后下次 `stringify` / `stringify_pretty` 会立即生效。
+
+## 结构化日志（`std::log`）
+
+在 Rust 宿主中通过 `Engine::builder().with_log_sink(sink)` 挂载日志目标。脚本可调用 `trace`/`debug`/`info`/`warn`/`error` 发送文本日志，或通过 `write` 附带目标与有序 `Field` 发送结构化事件。构造昂贵日志内容前先调用 `enabled(level, target)` 判断过滤级别。
+
+<LibraryExamples owner="std::log" path="library/std/std/log.kgr" methods={['enabled', 'write', 'info', 'warn', 'error', 'debug', 'trace']} />
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('host/overview')}>第一个 Rust 宿主</a>
+- 规范文档：<a href={source('docs/spec/json.md')}>JSON 规范</a> 与 <a href={source('docs/spec/standard-declarations.md')}>标准声明规范</a>

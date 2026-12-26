@@ -1,0 +1,91 @@
+---
+title: 项目、包与工作区
+description: 组织 Kagari.toml 包清单、在多包工作区共享依赖并配置团队工具规范。
+---
+
+import SourceExample from '@components/SourceExample.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+单个 `.kgr` 文件适合快速实验，实际项目则通过 `Kagari.toml` 组织为**包（Package）**与多包**工作区（Workspace）**。
+
+## 创建包
+
+使用 `kg new` 创建新包，或在已有目录中运行 `kg init`：
+
+```sh
+kg new my-game            # 可执行应用（含 src/main.kgr）
+kg new shared-rules --lib # 库包（含 src/lib.kgr）
+```
+
+最小包清单 `Kagari.toml` 示例：
+
+```toml
+[package]
+name = "my-game"
+version = "0.1.0"
+
+[dependencies]
+rules = { path = "../rules" }
+```
+
+默认情况下，库包入口为 `src/lib.kgr`，应用入口为 `src/main.kgr`。不传文件路径直接执行 `kg check`、`kg build` 或 `kg run` 时，CLI 会自动向上查找最近的 `Kagari.toml`。
+
+## 多包工作区
+
+通过根目录的 `Kagari.toml` 将多个关联包纳入同一工作区，共享同一份 `Kagari.lock` 与工作区级依赖定义：
+
+```toml
+[workspace]
+members = ["gameplay", "rules"]
+
+[workspace.dependencies]
+rules = { path = "rules" }
+```
+
+成员包显式继承工作区依赖：
+
+```toml
+[package]
+name = "gameplay"
+version = "0.1.0"
+
+[dependencies]
+rules = { workspace = true }
+```
+
+:::note[依赖边必须显式声明]
+同属一个工作区并不意味着可以随意导入兄弟包。每个包只能访问其自身 `[dependencies]` 中显式声明的依赖（或经由依赖公开重导出的项）。
+:::
+
+### 仓库中的多包工作区示例
+
+仓库在 <a href={source('examples/package-workspace')}><code>examples/package-workspace/</code></a> 提供了一个完整工作区，其中 `gameplay` 依赖 `rules`：
+
+<SourceExample
+  path="examples/package-workspace/gameplay/src/lib.kgr"
+  command="cargo run -p kagari-cli -- run --manifest-path examples/package-workspace/Kagari.toml -p gameplay"
+  result="跨包调用 rules::damage 与 rules::bonus。"
+/>
+
+检查整个工作区或用 `-p` 选中单个成员包：
+
+```sh
+kg check --workspace
+kg run -p gameplay
+kg build --release -p gameplay
+```
+
+## 项目构建缓存与 Profile
+
+`kg build` 与 `kg run` 在 `target/` 下共享经过验证的编译产物（`dev` 与 `release` 分开存放）。开发模式默认启用增量编译复用；传入 `--no-incremental` 可强制全量重编，执行 `kg clean` 可清理托管构建产物。
+
+CI 场景可使用 `--locked`、`--offline`、`--frozen` 锁定依赖解析。当前包依赖支持本地路径与宿主提供的源码包（暂未提供远程包注册表）。
+
+## 统一代码风格与 Lint 配置（`Kagari.tools.toml`）
+
+在工作区或包根目录放置 `Kagari.tools.toml`，即可为团队统一配置 `kg fmt`（缩进、行宽、换行符）与 `kg lint`（各规则级别）。具体参数见 <a href={zhPage('reference/cli')}>CLI 与诊断</a>。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('language/async')}>异步编程与结构化并发</a>
+- 规范文档：<a href={source('docs/spec/packages.md')}>包与清单规范</a> 与 <a href={source('docs/spec/module-loading.md')}>模块加载规范</a>

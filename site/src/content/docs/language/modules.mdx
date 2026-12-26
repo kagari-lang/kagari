@@ -1,167 +1,101 @@
 ---
-title: Modules and packages
-description: Organize declarations, control visibility and connect source packages through explicit dependencies.
+title: Modules, visibility and statics
+description: Organize code into modules, control visibility and persist runtime state in lazy statics.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-You want to separate a calculation from its caller, then reuse it in another source
-package. A **module** groups declarations under a path. A **package** gives a root
-module and its declared dependencies a source identity. Imports make names
-available; they do not run code. This chapter assumes
-<a href={page('language/functions')}>explicit function calls</a>.
+Modules organize declarations into a tree of paths and enforce clear visibility
+boundaries. Every declaration lives in a module—there are no top-level
+executable statements outside functions or static initializers.
 
-## Start with a child module
+## Inline and file modules
 
-<SourceExample
-  path="examples/syntax/inline-modules.kgr"
-  command="cargo run -p kagari-cli -- run examples/syntax/inline-modules.kgr"
-  result="main returns 42. kg exits with status 42 without printing the value."
-/>
-
-`mod model { ... }` creates a child module in the same physical file.
-`pub(super)` makes `value` accessible to its parent module and descendants.
-`use self::model::*` imports its accessible members into the current module;
-the call in `main`, not the import, executes `value` and yields `42`.
-
-Use named imports for a small explicit dependency surface. Aliases (`as`) and
-grouped import trees are also supported. Local declarations and explicit imports
-take precedence over globs; conflicting glob names are errors rather than a
-rule that whichever file loads last wins.
-
-## Read a path and its access boundary
-
-`self` begins at the current module, `super` at its parent, and `crate` at the
-package root. A dependency alias names a direct dependency of the importing
-package. These are logical paths, not arbitrary filesystem strings.
-
-Unmarked items and fields are private to their module and descendants. `pub`
-permits access from other module trees; `pub(crate)` permits access throughout
-the same package. Every component of a direct path must be accessible. `pub use`
-can expose a public declaration through a private implementation module, but
-cannot make an intrinsically private target public.
-
-Types and values occupy separate name spaces. A named import can bind both
-categories when both exist. A local value named Option does not hide the Option
-type, and a value named like a module does not hide that module in a path prefix.
-This is checked name resolution, not a dynamically mutable module dictionary.
-
-## Choose const or persistent static storage
-
-`const` is a compile-time value evaluated by the restricted const language.
-`static` declares runtime storage: its initializer runs lazily on first executing
-access, not when its module is imported or loaded.
-
-This complete program returns 42 on its first call to `main` in a fresh installation:
-
-```kagari
-const START: i32 = 40;
-static var COUNT: i32 = START;
-
-fn next() -> i32 {
-    COUNT += 1;
-    COUNT
-}
-
-fn main() -> i32 {
-    next();
-    next()
-}
-```
-
-The first `next()` initializes COUNT to 40, then increments it to 41. The second
-call observes the same cell and increments it to 42. Calling `main` again in that
-installation continues from 42; it does not initialize COUNT again.
-
-Use `static val` when the cell must not be rebound and `static var` when it may
-be replaced. As with local bindings, `val` does not freeze a referenced object;
-see <a href={page('language/values#static-val-still-shares-an-object')}>static object identity</a>.
-Both forms require an explicit closed type and an initializer. Statics belong to
-modules, not function locals, traits or impls; there is no generic or thread-local
-static form. They occupy the value namespace and follow ordinary visibility rules.
-An import or re-export aliases the original cell rather than allocating another.
-
-Cells belong to one loaded installation. Independent loads and separate runtimes
-do not share them just because they use the same compiled code. Compatible reload
-preserves the cells and their original initializer recipes, including recipes not
-yet run. Follow <a href={page('host/reload#keep-static-state-and-the-original-initializer-recipe')}>the reload example</a>
-for old/new code sharing state. Persistent here means in-memory continuity, not
-saving state to disk.
-
-Initialization can call synchronous code and fail. A cycle or a failed started
-attempt leaves a Failed cell; later access reports that failure rather than retrying.
-Reload is not a reset. Initializers cannot create Futures, spawn, create async
-scopes or await, including through callbacks. The precise boundaries are
-<a href={source('docs/spec/module-activation.md#lazy-static-activation')}>lazy activation</a>
-and <a href={source('docs/spec/failure-semantics.md#static-initialization-failures')}>initialization failure</a>.
-
-## Move a child into a file
-
-`mod events;` declares a separately loaded child. Exactly one of `events.kgr`
-or `events/mod.kgr` must exist relative to the declaring module's directory.
-Children of either form live beneath `events/`. Undeclared files are not silently
-compiled just because they sit beside the root. Both file candidates existing is
-an ambiguity, not a preference for one spelling.
-
-A package uses `Kagari.toml`; its default root is `src/lib.kgr`. The checked source
-closure includes declared modules and dependencies, including uncalled function
-and static initializer bodies and dependencies used only for trait implementations. Invalid source inside that
-closure cannot be hidden by leaving its functions uncalled.
-
-## Follow a real package dependency
-
-The complete root file below belongs to the canonical workspace's gameplay
-package. Its sibling files are required; it is not a standalone single-file sample.
-Run the command against the manifest, from the repository root.
-
-<SourceExample
-  path="examples/package-workspace/gameplay/src/lib.kgr"
-  command="cargo run -p kagari-cli -- run --manifest-path examples/package-workspace/Kagari.toml -p gameplay"
-  result="main returns 42: on_login contributes damage(20) = 40 and tick contributes bonus(()) = 2. kg exits with status 42 without printing the value."
-/>
-
-The <a href={source('examples/package-workspace/gameplay/Kagari.toml')}>member manifest</a>
-explicitly inherits `rules` from the
-<a href={source('examples/package-workspace/Kagari.toml')}>workspace dependency table</a>.
-The <a href={source('examples/package-workspace/gameplay/src/events.kgr')}>events child</a>
-calls `rules::damage(20)`, while
-<a href={source('examples/package-workspace/rules/src/lib.kgr')}>rules</a> supplies
-both damage and bonus. Public re-exports preserve those declarations' identities;
-they do not duplicate the functions.
-
-Workspace membership alone grants no import access. Dependencies need explicit
-edges, and aliases expose only direct dependencies unless an accessible re-export
-provides another path. Each selected root compiles with its dependency closure
-into one Program. There is no separate package-library binary linker.
-
-## One useful mistake: executing at module scope
-
-Deliberately invalid module contents, not a diagnostic transcript:
+Declare a child module inline with `mod name { ... }`, or split it into a
+separate file with `mod name;`:
 
 ```text
-fn answer() -> i32 { 42 }
-answer();
+src/
+├── main.kgr        // declares: mod combat;
+├── combat.kgr      // or combat/mod.kgr (not both)
+└── combat/
+    └── damage.kgr  // declared by `mod damage;` inside combat.kgr
 ```
 
-A module contains declarations, not top-level executable statements. Put the call
-inside `main` or another explicitly invoked function, or use an initializer when
-declaring a static value. Importing or loading a Program does not run static
-initializers or invoke every declared function.
-The CLI selects a zero-argument, non-generic root `main`; a library needs no main
-merely to be checked or built.
+Undeclared `.kgr` files sitting in a directory are never implicitly compiled—the
+compiler follows only declared `mod` items and package dependencies.
 
-## Limits and next steps
+## Paths, imports, and visibility
 
-Supported package sources are approved local paths or explicitly supplied host
-source packages, not a remote registry or Git dependency syntax. Workspaces use
-a shared Kagari.lock; a lock records selections, not an immutable snapshot of
-mutable checkout contents. Reload is host-managed, and in-flight calls retain
-their pinned program/dependency versions; imports do not retarget old calls.
-See the external <a href={source('docs/spec/module-activation.md')}>activation contract</a>.
+| Keyword | Accessible from |
+| --- | --- |
+| *(default, no keyword)* | Current module and its descendants |
+| `pub(super)` | Parent module and its descendants |
+| `pub(crate)` | Anywhere inside the current package |
+| `pub` | Anywhere, including dependent packages and host callers |
 
-The precise references are <a href={source('docs/spec/modules.md')}>modules and visibility</a>,
-<a href={source('docs/spec/module-loading.md#source-discovery-and-imports')}>file discovery</a>
-and <a href={source('docs/spec/packages.md#manifests')}>packages and manifests</a>.
-For CLI selection, use <a href={page('reference/cli')}>the CLI guide</a>.
-Next, create related records with <a href={page('language/default-updates')}>Default and struct update</a>.
+Use `self`, `super`, `crate`, or a dependency alias to build logical paths, and
+`use` to bring names into scope (with optional `as` aliases or `{ ... }` groups):
+
+```kagari
+use std::io::println;
+
+mod scoring {
+    pub(super) const BASE: i32 = 10;
+
+    pub fn bonus(hits: i32) -> i32 {
+        BASE + hits * 5
+    }
+}
+
+use self::scoring::bonus;
+
+fn main() {
+    val total = bonus(4);
+    println("Total: {total}"); // prints: Total: 30
+}
+```
+
+Use `pub use` to re-export a public item through a cleaner facade path. A
+re-export preserves the original item's identity rather than duplicating it.
+
+## Lazy persistent `static` state
+
+`const` holds compile-time scalars; `static` declares **runtime module-level
+storage** whose initializer runs lazily on first executing access—never merely
+because a module was imported or loaded:
+
+```kagari
+use std::io::println;
+
+static var CALL_COUNT: i32 = 0;
+
+fn next_id() -> i32 {
+    CALL_COUNT += 1;
+    CALL_COUNT
+}
+
+fn main() {
+    val a = next_id();
+    val b = next_id();
+    println("IDs: {a}, {b}"); // prints: IDs: 1, 2
+}
+```
+
+### Rules to remember for `static`
+
+- **Explicit type required**: both `static val` and `static var` require a
+  concrete type annotation and initializer.
+- **Scoped to one installation**: separate loaded `Program` instances have
+  independent static cells.
+- **Survives compatible hot reload**: updating a function body preserves
+  existing static values and unread initializer recipes. See
+  <a href={page('host/reload')}>Hot reload</a>.
+- **Synchronous initializers only**: static initializers cannot create futures,
+  spawn tasks, or `await`. If an initializer traps or recurses cyclically, the
+  cell stays permanently failed.
+
+## Further reading
+
+- Next: <a href={page('language/packages')}>Projects, packages and workspaces</a>
+- Normative specs: <a href={source('docs/spec/modules.md')}>modules and visibility</a> and <a href={source('docs/spec/module-activation.md')}>module activation</a>

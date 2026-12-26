@@ -1,0 +1,42 @@
+---
+title: 在线试玩 Playground
+description: 无需安装任何工具，在浏览器本地编译并运行 Kagari 代码。
+---
+
+import Playground from '@components/Playground.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+无需安装 Rust 或命令行工具，即可直接在浏览器中体验 Kagari。点击 **Run** 会按需加载 WebAssembly 编译器，并在独立的浏览器 Worker 中运行 `fn main()`。你的代码完全在本地编译执行，不会上传到任何服务器。
+
+<Playground />
+
+## 打印输出与查看返回值
+
+试试把下面这段代码粘贴到编辑器中，按下 **Ctrl+Enter**（macOS 为 **Cmd+Enter**）：
+
+```kagari
+use std::io::println;
+
+fn main() -> i32 {
+    val name = "Kagari";
+    println("Hello from {name}!");
+    42
+}
+```
+
+- `std::io::print` 与 `std::io::println` 会在 `main()` 执行结束后显示在 **Output** 面板。
+- `main()` 的返回值会以完整精度显示在 **Result** 面板（包括 `u64` 等 64 位整数，不会受 JavaScript 浮点精度截断）。
+- 遇到编译或运行诊断时，点击诊断条目中的位置按钮可直接定位到对应行列。
+
+## 浏览器沙箱限制
+
+- **Stop** 与 **Reset** 会立即终止并重建 Worker，即使脚本陷入死循环也能立刻打断。
+- **无外部 I/O**：浏览器环境中不提供文件系统、网络或 DOM 访问；离开页面后代码不会持久化保存。
+- **资源上限**：源码上限 **256 KiB** UTF-8；单次运行输出上限 **256 条 / 64 KiB**（单条 **4 KiB**），输出在执行返回后统一刷新。
+
+:::tip[需要编写多文件项目？]
+按照 <a href={zhPage('start/quickstart')}>快速开始</a> 安装本地 `kg` 工具链，即可使用多模块工程、`Kagari.toml` 工作区、格式化与完整 LSP 支持。
+:::
+
+浏览器适配器与 WASM 构建产物契约见
+<a href={source('crates/kagari-web/README.md')}><code>crates/kagari-web/README.md</code></a>。

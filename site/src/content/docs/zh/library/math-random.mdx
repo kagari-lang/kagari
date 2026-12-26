@@ -1,0 +1,98 @@
+---
+title: 数值、数学与随机数
+description: 使用显式溢出整数运算、FloatMath 浮点数学函数与可复现随机流 Rng。
+---
+
+import LibraryExamples from '@components/LibraryExamples.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+Kagari 对数值溢出策略、浮点数学运算以及可复现随机流提供显式控制，避免隐蔽的回绕 bug 或全局隐藏随机状态。
+
+## 显式整数溢出策略
+
+普通算术运算符（`+`、`-`、`*`、`/`）在溢出时会触发 Trap。需要其他策略时，直接在任意整数类型（`i8..i64`、`u8..u64`）上调用对应方法族：
+
+| 方法族 | 溢出行为 | 示例 |
+| --- | --- | --- |
+| `checked_*` | 返回 `Option<T>`（溢出或除零时为 `None`） | `a.checked_add(b)`、`a.checked_mul(b)` |
+| `wrapping_*` | 二进制补码回绕 | `a.wrapping_add(b)`、`a.wrapping_sub(b)` |
+| `saturating_*` | 钳制在 `MIN` 或 `MAX` 边界 | `hp.saturating_sub(damage)` |
+| `overflowing_*` | 返回 `(回绕值, 是否溢出)` 元组 | `a.overflowing_add(b)` |
+
+```kagari
+use std::io::println;
+
+fn main() {
+    val hp: u8 = 10u8;
+    val remaining = hp.saturating_sub(25u8);
+    val wrapped = 250u8.wrapping_add(10u8);
+    val safe = 200u8.checked_add(100u8);
+    println("remaining={remaining}, wrapped={wrapped}, safe={safe:?}");
+    // 输出：remaining=0, wrapped=4, safe=None
+}
+```
+
+### 从文本解析数值
+
+导入 `std::str::FromStr`（或 `core::str::FromStr`），即可将字符串安全解析为 `Result<T, ParseError>`：
+
+```kagari
+use std::io::println;
+use std::str::FromStr;
+
+fn main() {
+    val parsed = i32::from_str("42");
+    println("Parsed: {parsed:?}"); // 输出：Parsed: Ok(42)
+}
+```
+
+## 浮点数学（`std::math`）
+
+基础取整、浮点分类（`is_nan`、`is_finite`）、位转换与 `sqrt` 位于 `core::num`。导入 `std::math::FloatMath`（以及位宽对应的常量模块 `std::math::f32` / `std::math::f64`）即可使用三角、对数、幂函数，以及整数数论函数 `gcd` 与 `lcm`：
+
+```kagari
+use std::io::println;
+use std::math::{FloatMath, gcd, lcm};
+use std::math::f64::PI;
+
+fn main() {
+    val angle = PI / 2.0;
+    val sine = angle.sin();
+    val g = gcd(48i64, 18i64);
+    val l = lcm(12i64, 18i64);
+    println("sin(pi/2)={sine:.4}, gcd={g}, lcm={l}");
+}
+```
+
+浮点定义域错误遵循 IEEE-754 惯例返回 `NaN` 或无穷大，不会触发 Trap。
+
+## 可复现随机数（`std::random`）
+
+Kagari **刻意不提供隐式全局随机源**——每个随机流都必须通过 `Rng::from_seed(u64)` 显式指定种子。相同种子始终产生完全一致的序列（SplitMix64 扩展种子 + Xoshiro256++），非常适合回放、过程式生成与确定性测试：
+
+```kagari
+use std::io::println;
+use std::random::{Rng, shuffle};
+
+fn main() {
+    val rng = Rng::from_seed(42u64);
+    val roll = rng.range_i64(1i64, 7i64); // 均匀采样 [1, 7)
+    val chance = rng.next_f64();          // 均匀采样 [0.0, 1.0)
+    val deck = Vec::[1, 2, 3, 4, 5];
+    shuffle(rng, deck);
+    println("roll={roll}, chance={chance:.3}, deck={deck:?}");
+}
+```
+
+:::caution[请勿用于密码学场景]
+`std::random::Rng` 面向游戏逻辑、仿真与可复现测试，不适用于密钥或安全令牌生成。密码学级随机数请通过 Rust 宿主显式注册原生函数提供。
+:::
+
+`Rng` 是共享对象：把同一个 `Rng` 传给辅助函数会共同推进这条随机流。
+
+<LibraryExamples owner="Rng" path="library/std/std/random.kgr" methods={['from_seed', 'range_i64']} />
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('library/json-log')}>IO、JSON 与结构化日志</a>
+- 规范文档：<a href={source('docs/spec/builtins.md#numeric-scalar-methods')}>数值标量方法</a> 与 <a href={source('docs/spec/value-semantics.md#explicit-integer-arithmetic')}>整数算术策略</a>

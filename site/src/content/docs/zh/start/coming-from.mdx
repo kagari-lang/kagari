@@ -1,0 +1,119 @@
+---
+title: 从 Rust 或 TypeScript 快速上手
+description: 五分钟将 Rust 或 TypeScript 经验映射到 Kagari 的核心模型。
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import { zhPage } from '@site/links.mjs';
+
+Kagari 的表层语法很像 Rust，而日常写脚本的手感更接近 TypeScript 或 Kotlin。本页帮你迅速对齐“哪些直觉可以直接复用、哪些地方有意设计得不一样”。
+
+## 核心概念对照表
+
+| 概念 | Rust | TypeScript | Kagari |
+| --- | --- | --- | --- |
+| 不可变 / 可变绑定 | `let` / `let mut` | `const` / `let` | `val` / `var` |
+| 内存管理 | 所有权与生命周期 | 追踪式 GC | 分代增量 GC + 可选 `value struct` |
+| 结构体默认传递方式 | 移动（除非实现 `Copy`） | 引用传递 | GC 共享对象（`value struct` 按值拷贝） |
+| 字段可变性 | 取决于外层绑定是否 `mut` | 属性级 `readonly` | 字段级 `val` / `var` |
+| 值相等 vs 引用同一性 | `==` / `std::ptr::eq` | `===`（对象比引用） | `==`（`PartialEq`）/ `===`（对象同一性） |
+| 动态派发 | `&dyn Trait` / `Box<dyn Trait>` | `interface` | 直接写 Trait 名：`reader: Reader<Item = i32>` |
+| 缺失值与业务错误 | `Option<T>`、`Result<T, E>`、`?` | `T \| undefined`、`throw` | `Option<T>`、`Result<T, E>`、`?` |
+| 不可恢复错误 | `panic!` | `Error`（可捕获） | Trap（安全中止并返回宿主，不被 `?` 捕获） |
+| 整数宽度 | `i32`、`usize` 等 | `number`、`bigint` | 固定宽度 `i8..i64`、`u8..u64`（无 `usize`，长度统一用 `u64`） |
+| 集合字面量 | `vec![1, 2]` | `[1, 2]` | 定长数组 `[1, 2]`、动态 `Vec::[1, 2]`、`HashMap::["a": 1]` |
+
+## 5 个最关键的心智切换
+
+### 1. 脚本层没有借用检查器
+
+在 Kagari 中，普通 `struct`、数组、`Vec`、`HashMap` 都是由 GC 托管的共享对象。把对象传给函数后可以继续使用，不需要 `.clone()`、生命周期标注或 `Rc<RefCell<T>>`。
+
+```kagari
+struct Counter {
+    var count: i32,
+}
+
+fn bump(c: Counter) {
+    c.count += 1;
+}
+
+fn main() {
+    val c = Counter { count: 0 };
+    bump(c);
+    bump(c); // c 仍然有效，此时 c.count == 2
+}
+```
+
+如果你需要类似 Rust `Copy` 结构体的轻量值类型（赋值和传参时按值拷贝、无对象身份），只需声明为 `value struct`：
+
+```kagari
+value struct Vec2 {
+    val x: f64,
+    val y: f64,
+}
+```
+
+### 2. `val` 锁定的是变量槽位，不是冻结对象
+
+和 TypeScript / JavaScript 里的 `const` 一样，`val` 禁止给变量名重新赋值，但**不禁止**修改它所指向对象的内部可变字段。字段本身能不能改，由结构体定义上的 `val` / `var` 决定。
+
+```kagari
+val items = Vec::[1, 2];
+items.push(3);       // 合法：修改同一个 Vec 对象的内容
+// items = Vec::[4]; // 编译错误：不能给 val 绑定重新赋值
+```
+
+### 3. `==` 比较值相等，`===` 比较对象同一性
+
+与 TypeScript 不同，Kagari 的 `==` 始终调用经过类型检查的 `PartialEq` 实现（绝不做隐式类型转换）。只有在你确实想判断两个引用是否指向**同一个堆对象实例**时，才使用 `===` / `!==`。
+
+```kagari
+#[derive(PartialEq)]
+struct Boxed {
+    val value: i32,
+}
+
+fn main() {
+    val a = Boxed { value: 10 };
+    val b = Boxed { value: 10 };
+    val same_contents = a == b;  // true（PartialEq 按内容比较）
+    val same_object = a === b;   // false（两个不同的堆实例）
+}
+```
+
+### 4. 接口无需 `dyn` 关键字
+
+凡是满足对象安全规则的 Trait，都可以直接作为动态接口类型使用，无需写 `dyn`、`Box` 或生命周期。泛型约束（`where T: Reader`）走静态派发，直接写 Trait 名（`reader: Reader<Item = i32>`）走动态派发。
+
+<Tabs>
+  <TabItem label="静态派发（泛型）">
+```kagari
+fn read_all<R: Reader<Item = i32>>(r: R) -> i32 {
+    r.read()
+}
+```
+  </TabItem>
+  <TabItem label="动态派发（接口）">
+```kagari
+fn read_any(r: Reader<Item = i32>) -> i32 {
+    r.read()
+}
+```
+  </TabItem>
+</Tabs>
+
+标准库中的只读集合视图（`List<T>`、`Map<K, V>`、`Set<T>`）本质上就是普通接口：它们提供实时、浅层的只读访问，而不会复制底层容器。
+
+### 5. `Result` + `?` 处理业务错误，Trap 处理程序缺陷
+
+Kagari 没有 `try`/`catch` 异常机制：
+
+- 预期内的失败（键不存在、输入非法、业务拒绝）使用 `Option<T>` / `Result<T, E>` 配合 `?` 显式传播。
+- 算术溢出、数组越界、除零会触发 **Trap**：干净地中止当前脚本调用并把结构化错误与调用栈返回给宿主，但**不会回滚**此前已经完成的修改。
+
+## 延伸阅读
+
+- 深入理解值语义与共享对象：<a href={zhPage('language/values')}>类型、值语义与对象同一性</a>
+- 掌握泛型、`#[derive(...)]` 与接口：<a href={zhPage('language/traits')}>泛型、Trait 与接口</a>
+- 了解 Rust 宿主如何安全暴露 API：<a href={zhPage('host/overview')}>第一个 Rust 宿主</a>

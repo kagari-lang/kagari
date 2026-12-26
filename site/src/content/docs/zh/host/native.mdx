@@ -1,0 +1,74 @@
+---
+title: 原生函数、类型与 Serde 互操作
+description: 注册 Rust 闭包、Serde DTO、托管 native struct，并为编辑器导出原生声明。
+---
+
+import SourceExample from '@components/SourceExample.astro';
+import { source, zhPage } from '@site/links.mjs';
+
+脚本只能调用在 `Engine::builder()` 上**显式注册**的 Rust 函数与类型，不存在绕过声明随意访问任意 Rust 代码的后门。
+
+## 注册 Rust 闭包
+
+使用 `.module("path::to::mod", |m| ...)` 暴露类型化 Rust 闭包：
+
+```rust
+use kagari::Engine;
+
+let engine = Engine::builder()
+    .module("application::text", |m| {
+        m.func("split_once", |text: &str, sep: &str| {
+            text.split_once(sep).map(|(a, b)| (a.to_owned(), b.to_owned()))
+        })
+    })?
+    .build()?;
+```
+
+- 字符串入参可在回调期间直接借用为 `&str`。
+- 若 Rust 回调需要触发运行时 Trap，请返回 `Result<T, NativeFault>`；业务错误则应返回普通 Kagari `Result` DTO。
+- 需要访问运行时上下文（如轮询取消 `cx.check_cancel()` 或主动采集调用栈 `cx.capture_backtrace()`）时，使用 `func_with_ctx` 接收 `NativeCtx`。
+
+## 用 Serde 与 `KagariSchema` 传递结构体和枚举
+
+在 Rust 结构体/枚举上同时派生 `Serialize`、`Deserialize` 与 `KagariSchema`，即可跨脚本边界无损传递结构化 DTO，并在编译期完成 Schema 校验：
+
+<SourceExample
+  path="crates/kagari/examples/serde_interop.rs"
+  command="cargo run -p kagari --example serde_interop"
+  result="将 Request DTO 传入脚本并接收强类型的 DamageResult 变体。"
+/>
+
+调用 `m.value_type::<T>()?` 会注册对应 Schema，脚本侧自动获得与你的 Serde 重命名规则（包括 `#[serde(rename = ...)]` 和 `rename_all`）一致的类型定义。
+
+## 托管原生结构体（`pub native struct`）
+
+如果希望某个 Rust 结构体**存放在 Kagari GC 堆中**作为共享对象，但不对外暴露内部 Rust 字段，可以在声明文件中写 `pub native struct Player;`，并在 Rust 中绑定存储与方法：
+
+```rust
+package.bind_native_storage::<Player>(&provider.native_storage[0].declaration)?;
+package.bind_native_loan::<Heal>(&provider.native_declarations[0].declaration)?;
+package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration)?;
+```
+
+- 实现 `NativeLoanFn`，只读方法使用 `SharedReceiver<Player>`，可变方法使用 `MutableReceiver<Player>`。
+- 在 Rust 中通过 `actor.root_native(Player { hp: 60 })` 创建托管实例，并通过 `actor.read_native` / `actor.edit_native` 读写。
+- 完整示例见 <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code></a>。
+
+## 外部宿主结构体（`pub host struct`）
+
+如果对象归 Rust 宿主外部所有（如 ECS World 或数据库连接句柄），请声明 `pub host struct Player;`，并按需绑定 Schema（`bind_type` / `bind_derived`）、方法（`bind_host_native`）与字段（`bind_field` 配合 `HostFieldBinding::new(getter).with_setter(setter)`）。
+
+## 为 VS Code 与 Zed 导出原生声明
+
+构建好 `Engine` 后，导出经过校验的声明文件即可让 `kagari-analyzer` 对你的自定义宿主模块提供完整补全和类型检查：
+
+```rust
+engine.export_declarations("target/kagari/declarations")?;
+```
+
+导出文件只包含类型与签名声明，不授予任何运行时回调权限。
+
+## 延伸阅读
+
+- 下一章：<a href={zhPage('host/ownership')}>宿主对象、作用域与协作式取消</a>
+- 规范文档：<a href={source('docs/native-registration.md')}>原生注册指南</a> 与 <a href={source('docs/spec/host-interop.md')}>宿主互操作规范</a>

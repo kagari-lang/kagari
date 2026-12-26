@@ -24,7 +24,12 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Kagari',
-      description: 'The Kagari language guide for script authors and Rust embedders.',
+      description: 'The Kagari Book — a statically typed, GC-backed scripting language for Rust-hosted applications.',
+      defaultLocale: 'root',
+      locales: {
+        root: { label: 'English', lang: 'en' },
+        zh: { label: '简体中文', lang: 'zh-CN' },
+      },
       social: [{ icon: 'github', label: 'Source on GitHub', href: repository }],
       editLink: { baseUrl: `${repository}/edit/main/site/` },
       sidebar,
