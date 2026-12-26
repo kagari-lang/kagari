@@ -4128,7 +4128,9 @@ covers package selections, library sources, editing decisions and the
 [acceptance sequences](lsp-architecture-design.md#editing-sequences).
 See the [release measurements](performance-baseline.md#interactive-editing-and-shared-diagnostics-on-windows)
 for the 300k-line workload, the rotating package control and shared files.
-The remaining editor work adds no gate to step 04.
+The [editor experience audit](#editor-experience-audit) found gaps in
+those samples and records the next decisions below. The remaining
+editor work adds no gate to step 04.
 
 - **Fresh inputs.** Opening or saving during a full refresh can still
   stall a request. Measure discovery separately from preparation and
@@ -4182,6 +4184,15 @@ reached `ready` for `zed-smoke`. The trace is not a raw protocol transcript.
 Both archives passed CRC checks and held the same executable without a
 `VCRUNTIME140.dll` import. Remote workspaces, other platform packages and CI
 remain unverified locally.
+
+Function-keyword completion previously treated even a following declaration
+as part of the signature. The existing template owner now recognizes a sibling
+declaration without consuming it. In an isolated Windows Zed window, typing
+`fn` before `fn other() {}` and confirming replaced only the two typed bytes
+with an empty-name function skeleton. The slot and protocol tests also cover
+existing signatures, trait terminators, CRLF indentation and plain clients.
+A second Zed trace confirmed that typing a name and using Tab twice placed
+subsequent input in the parameter list and then the indented body.
 Workspace Clippy on Rust 1.101.0
 is blocked by `unnecessary_lazy_evaluations` in `kagari-sema/src/program.rs:529`
 (`cargo clippy --workspace --all-targets -- -D warnings`); the Sema owner
@@ -6060,6 +6071,204 @@ require a concrete task; implemented foundations are not prerequisites to replay
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work
+
+### Editor experience audit
+
+**First review complete; remediation not started.** Eight independent
+reviews sampled the packaged Windows analyzer and host-free adapters.
+[Counterexamples, controls and evidence limits](architecture-audit/editor-experience.md)
+separate observed failures from reference features and proposed changes.
+The platform release executable matched both packages and installed Zed;
+the ordinary release executable was older. No GUI launches, builds, installs
+or Rust reference execution. These findings do not reopen unrelated gates.
+
+The [editing architecture proposal](lsp-architecture-design.md#8-proposed-editing-architecture)
+has had six independent design reviews. **Awaiting approval; no implementation
+or host sign-off.** This is a change to the existing LSP owners, not a new
+pipeline. Keep the following order of impact for the
+[existing follow-ups](#toolchain-distribution-and-modes):
+
+1. **Preserve existing source and binding identity.** Independently replayed
+   [F1, G1, A1, C1 and D1](architecture-audit/editor-experience.md#edits-that-can-change-meaning)
+   cross rename admission, physical inputs, replacement spans, member lookup
+   and import resolution. Check both the edited target and unedited consumers.
+   Reject an unsafe edit rather than trusting a clean diagnostic list.
+2. **Restore reliable feedback.** Workspace discovery and publication own
+   G2–G3; the VS Code client and Zed grammar own [H1–H3](architecture-audit/editor-experience.md#editor-adapters).
+   Navigation and fixes own [E1–E3 and F2–F3](architecture-audit/editor-experience.md#reading-repair-and-refresh).
+   Test unchanged neighbors and equivalent inputs, not just successful replies.
+3. **Finish everyday editing.** Review [A2–A3, B1–B3, C2–C3 and D2–D3](architecture-audit/editor-experience.md#completing-a-program)
+   with the sibling and generic cases below. Do not ship the next-line draft
+   as a fix. Separate context recovery, checked destinations and per-item
+   edits. Decide [generic signature help](architecture-audit/editor-experience.md#capability-gaps-and-limits)
+   independently of angle-bracket insertion. Keep larger refactors and
+   postfix rewrites deferred. No implementation or packaging is authorized
+   by review completion.
+
+#### Proposed implementation checkpoints
+
+The impact groups above are not separate patch queues. Build each boundary
+with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)
+as independent oracles, not a fixed count of new tests.
+
+| Checkpoint | Change and handoff | Exit evidence before proceeding |
+| --- | --- | --- |
+| LSP19 | F1: separate proposed-name capture checks from old-name edits. | Apply cross-file rename or confirm refusal. Unedited consumers retain the checked target, including private and shared-owner controls. |
+| LSP20 | G1: prove physical input bindings before changing rename and file-rename publication. | Windows alias and distinct-file controls, open URI, version and lifetime on both protocol paths. No disk work on typing. |
+| LSP21 | A1–A3, B1: replace the unshipped line heuristic with original-range and local syntax decisions. | Empty and partial prefixes preserve neighbors, continuations and malformed diagnostics. Sample `fn`, `val` and `for` as composed edits. |
+| LSP22 | D1–D3 then C1–C3: establish import routes and member identity before moving local and imported rendering to the per-item choice in one buildable migration. | Verify actual targets in snippet and plain clients, callbacks, competing traits, shared owners and import-limit refill. Remove old list flags and the parallel call decision. |
+| LSP23 | G2–G3: route failed observations and distinguish save echoes from real invalidation. | Deterministic ordering controls for repair during capture, late real change, cancellation and closed-file diagnostics. No extra all-root check. |
+| LSP24 | E1–E3 and F2–F3: project checked navigation facts and destination-safe member stubs. H1–H3 are independent adapter changes. | Verify concrete and generic targets, label versus read, impl-level fix grouping, connection ordering and grammar neighbors without a GUI. |
+| LSP25 | B2–B3, generic type application and remaining keyword flows on LSP21–22. | Test nested, aliased and imported types, existing delimiters, no-snippet fallback, pattern slots and subsequent input. Generic signature help remains a separate decision. |
+
+The design review added **counterexamples to test**, not more observed package
+failures: inaccessible inherent capture, same-version reopen, watcher echo
+followed by a real change, a method that becomes a field without snippets,
+a function import that brings a competing trait into scope, and a shadowed
+constant type in a generated impl. The Windows binding proof, import projection
+cost and race ordering require implementation evidence. If a boundary cannot
+meet its controls, revisit that design rather than widening the migration.
+Use the [host budget](#reproduce-and-challenge-findings) across checkpoints.
+No packaging, installation, full local matrix or unrelated compiler work.
+
+#### Establish the comparison
+
+1. Pin both source revisions, dirty files, actual executable identities,
+   editor and adapter versions, settings, client capabilities and workspace.
+   Distinguish the packaged analyzer, a clean checkout build and any local
+   draft. Never infer which binary ran from the checkout or PATH. Compare
+   like gestures on minimal valid Rust and Kagari programs, not identical
+   text. Mark source inspection, executed tests and observed host behavior
+   separately for **each** language.
+2. Use the local [rust-analyzer revision 7a25ec2](https://github.com/rust-lang/rust-analyzer/tree/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c)
+   as a read-only reference. Map its IDE providers, server capabilities,
+   handlers, client commands and tests to [Kagari queries](../crates/kagari-analyzer/src/ide.rs),
+   [handlers](../crates/kagari-analyzer/src/handlers.rs) and [adapters](../editors/README.md).
+   Also work backwards from Kagari's advertised capabilities and user tasks:
+   a missing command, an unreachable action and a wrong result differ.
+   Include working equivalents, intentional differences, Rust-only features
+   and Kagari-only obligations. A missing source file is not a missing feature.
+3. Use the [Kagari contracts](architecture.md#language-server-foundation)
+   and [editing decisions](lsp-architecture-design.md#2-editing-decisions)
+   to judge correctness. Preserve Sema ownership, original source ranges,
+   package-owner agreement and Host visibility. Do not import Rust lifetime,
+   macro, Cargo or borrow-checker requirements. Compare mechanisms only
+   where the user task transfers.
+
+Reference points checked in source, not a claim about a running Rust editor:
+
+- [Context](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/context.rs#L809-L823)
+  uses a marker reparse alongside the original file. Kagari uses retained
+  recovered syntax. Compare what happens at ambiguous boundaries before
+  proposing another parse or more token lookahead.
+- [Expression snippets](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/completions/expr.rs#L362-L397)
+  distinguish conditions, guards, values and statements. The [generic renderer](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/render.rs#L445-L467)
+  checks type position, existing arguments, snippet support, callable
+  configuration and required type parameters on types and aliases. It inserts
+  `Name<$0>`. A stop per type parameter is a Kagari proposal, not Rust parity.
+- [Edit tests](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/tests.rs#L234-L269)
+  apply combined edits to the original text. Compare [generic controls](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/render.rs#L2772-L2819).
+  Kagari must supply applicable imports before resolve. Neither a rendered
+  snippet nor an applied text diff proves the editor's selection or Tab order.
+
+#### Independent review assignments
+
+On authorization, dispatch one read-only reviewer per row in bounded parallel
+batches. Give each the pinned inputs, its row and the evidence format below.
+Start from a realistic task before reading the implementation. Seek a new
+counterexample beyond the known cases, then trace the first divergence to
+its owner. Report negative results and untested surfaces; no finding quota.
+Do not share conclusions until the first pass. No tracked edits, installs,
+shared build changes or GUI automation by reviewers. Use separate disposable
+workspaces under `target/` for focused probes. Send host recipes to the lead.
+
+| ID | User task and boundary to challenge | Reference → Kagari entry points |
+| --- | --- | --- |
+| A | Insert or finish a declaration, binding or control flow among siblings. Distinguish continuation, expression, pattern and recovery; try comments and missing delimiters. | `ide-completion` context, item list, keywords → `ide/completion/context`, `templates`, syntax |
+| B | Write a typed API and instantiate it. Generic aliases, nested and qualified types, records, variants, pattern payloads, inferred destinations and already written punctuation. | `render`, type, record, pattern → `detail`, `expected`, `struct_fields`, `patterns`, Sema |
+| C | Discover a member, complete a call and fill its arguments. Test `.`, `::`, trait methods, closures, callable values, postfix, ranking and active signature through incomplete nested calls. | dot, function rendering, relevance, signature help → `ide/completion.rs`, `ide/signature`, `handlers/completion` |
+| D | Bring a symbol into scope across modules and packages. Filter a short prefix, accept without resolve, check import edits, aliases, re-exports, collisions, private and shared-owner cases. | flyimport, LSP conversion → `ide/imports`, `lexical_index`, import publication |
+| E | Read unfamiliar code. Follow definition, type, implementation and callers; compare hover, docs, hints, lenses, highlights, outlines and symbols with checked identities, including Core and Host declarations. | `ide` navigation and presentation → `ide`, `documentation`, `library` |
+| F | Repair and refactor working code. Apply a fix, rename across files, complete an implementation or format a selection. Check bindings, comments, evaluation order, stale edits, refusal and undo. | `ide-assists`, rename, formatting requests → `ide/code_actions`, `references`, refactoring and formatter |
+| G | Open, edit, break, repair, save and switch packages. Challenge diagnostic clears, stale results, cancellation, watcher changes and input freshness. Separate first-open stalls from repeated work on a warm edit. | main loop, snapshots, diagnostics → `main_loop`, `scheduler`, `state`, `check_runner` |
+| H | Trace activation and natural typing from packaged settings, tests and existing traces, without launching editors. Audit defaults, client filtering, snippet negotiation, pairing, indentation, comments, strings, folding, semantic tokens and setting changes. | LSP capabilities, `ide/typing`, VS Code client → `editors/zed`, `editors/vscode`, protocol and adapter tests |
+
+#### Reproduce and challenge findings
+
+**Default: zero editor launches, including for acceptance.** Treat the
+[editing sequences](lsp-architecture-design.md#editing-sequences) as inputs
+for focused tests, not a GUI checklist. Reviewers never start Zed or VS Code.
+Reuse existing evidence for unchanged behavior. Stop at the lowest layer
+that can distinguish success from failure:
+
+1. At the query owner, compare the prefix, cursor role, order, replacement
+   range and intended identity. For example, a bare `Vec` edit in a field
+   type already establishes the missing snippet. Do not launch either host
+   to reproduce every generic spelling or every following statement.
+2. In the [in-memory LSP harness](../crates/kagari-analyzer/src/tests/harness.rs),
+   replay incremental edits, negotiate snippet and plain clients, inspect
+   stop markers and apply primary and additional edits to the original text.
+   Follow with concrete input at the expected positions and re-query the
+   result. This checks the server contract, not actual editor Tab behavior.
+   Keep detailed cases at their owner; sample only distinct wire behavior.
+3. Use focused [adapter tests](../editors/package.json) without host runners
+   for grammar, configuration and client transformations. Use a bounded
+   stdio process only for real process boundaries. Share a run across related
+   probes with independent documents. Do not rebuild packages or rerun
+   successful suites per finding, agent or patch.
+
+**Host exception.** Only the lead may batch a small final spot check if an
+important question remains that tests and existing traces cannot answer
+(e.g. nested Tab navigation, default filtering or undo grouping). Name the
+question first. Use only the affected host, Zed first if either suffices.
+At most one isolated session per necessary editor for the entire review and
+its acceptance, not per phase. Bound the run, stop on timeout or unexpected
+input, and report the blocker without retries or fallback matrices. No
+installation changes, global keystrokes or user sessions. Verify starting
+text and caret. When needed, use [Zed's relay](../editors/tests/zed/relay.mjs)
+with an operator or [VS Code host commands](../editors/tests/vscode-host/index.cjs).
+Distinguish physical keys from commands and automatic from forced selection.
+Mark unobserved host behavior as such; it does not block a server finding.
+
+Seed observations on Windows (Zed 1.33.0 and VS Code 1.151.1, packaged
+analyzer with the `fn` change): accepting `val` worked in an empty body
+but inserted only `val` before another binding. `Op` in a field inserted
+only `Option`. In VS Code, completing a field then typing `Ve`, accepting
+and entering `i32` produced `Veci32`; manually writing `Vec<i32>` cleared
+the unknown-type error. `fo` before `work();` gave only `for`. Treat the
+unshipped next-line heuristic separately: challenge it with `if async { true }.await {}`
+inside an async function, not just new sibling statements.
+
+For each distinct mechanism, vary one factor against a passing control.
+Include a no-change case. Apply edits and check the intended target and an
+unrelated neighbor, not just diagnostics. Reuse the [ordering controls](lsp-architecture-design.md#ordering-controls)
+for races. Record intermittent outcomes as attempts and observations, not
+causes. Use the [existing workloads](frontend-benchmarks.md) for measured
+latency claims; separate editor, wire and server time. No exhaustive local
+matrix. Have a different reviewer try to disprove high-impact findings using
+a minimized test, alternative explanation or fresh-open replay without a GUI.
+
+#### Deliverable and stopping rule
+
+Return a comparison by task and host, plus one record per distinct failure:
+
+```text
+ID / task / impact / evidence layer / build and settings
+Minimal starting text and caret / steps / control / actual final state
+Expected result and authority / Rust evidence / Kagari evidence (file:line)
+First divergent layer / confirmed cause or hypothesis / owner / missing test
+Independent replay / unresolved combinations / proposed next decision
+```
+
+Classify contract violation, usability gap, intentional difference, missing
+coverage and unresolved observation separately. Prioritize silent wrong edits,
+wrong targets or lost work first, blocked everyday workflows next, then
+avoidable friction. Merge duplicate symptoms by cause while retaining distinct
+host failures. Finish when every row reports scope and limits, each important
+claim has a control and replay or an explicit blocker, and the lead has
+mapped accepted findings to the existing owners in this roadmap. Record
+sampled-out paths and CI-only checks. Review completion is not a fix or
+release sign-off; agree on remediation scope before changing code.
 
 ### Cross-layer audit follow-ups
 

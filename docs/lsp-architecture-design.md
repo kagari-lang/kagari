@@ -1169,6 +1169,12 @@ text the user ends up with. Follow the [fixture rules](testing.md).
 
 ### Editing sequences
 
+These are scenarios, not a list of required editor launches. For the
+[editor experience audit](implementation-roadmap.md#reproduce-and-challenge-findings)
+and its acceptance, default to zero launches. Cover variants with focused
+query, in-memory protocol and adapter tests. Reserve a single batched spot
+check per necessary host for unresolved client behavior only.
+
 1. **Call and import.** In a package with a public `fetch_user` in a
    sibling module, type `fe`, add `t`, accept, enter the argument and
    follow the call to its definition. Check one import and one call,
@@ -1184,6 +1190,29 @@ text the user ends up with. Follow the [fixture rules](testing.md).
    executable, workspace root, initialization options and first exchange.
    Distinguish an inactive server, no request, an empty reply and a
    filtered list. Repeat after correcting an invalid launch path.
+4. **Insert between siblings.** Type `va` and accept `val` in an empty
+   function, then on the line before `val other = 2;`. Enter `count`, Tab,
+   `42` and finish. Compare the resulting `val count = 42;`, caret and
+   unchanged sibling. Repeat the boundary with `fo` before a call and `fn`
+   before another function. Contrast an existing signature, a multiline
+   `if val` condition and `impl Trait for Type`: do not insert a second head
+   or body. Check punctuation already present and undo the accepted edit.
+5. **Compose completions.** In `struct Bag {}` start a field with `val`,
+   name it `items`, move to the type and accept `Ve`. Record whether `i32`
+   can be entered inside the type arguments without manually adding `<` or
+   `>`. Compare with the hand-written `val items: Vec<i32>` and verify the
+   resolved field type. Try `Op` inside `Vec<…>` and track the return to the
+   outer snippet. Contrast a user-defined generic alias, a non-generic type,
+   `Ve` before `<i32>` and `Ve` before `::new()`. Preserve existing arguments,
+   separators and the following field. These are audit probes, not claims
+   about shipped generic snippets.
+
+For any host sample, record what automatic typing offered before requesting
+suggestions explicitly. Distinguish the first visible item from the one
+accepted. Record the initial selection, subsequent input positions, final
+text and current diagnostics. A manually repaired result is a control, not
+a successful completion. Do not infer visible order or actual cursor movement
+from server sort keys or snippet markers.
 
 ### Ordering controls
 
@@ -1201,3 +1230,357 @@ dependency or rebind a manifest alias before the older check returns.
 Verify that old results cannot reappear when a later bucket is cleared.
 For clean edits, require current open analysis from every selected owner
 in addition to observing an empty publication.
+
+## 8. Proposed editing architecture
+
+**Reviewed proposal, not shipped behavior.** The [audit](architecture-audit/editor-experience.md)
+supplies the counterexamples and [roadmap](implementation-roadmap.md#editor-experience-audit)
+owns execution. The unit of correctness is a user operation on a captured
+revision, not a label, a diagnostic count or a successful RPC. For a selected
+symbol the edit must denote the offered target; for a refactor, unrelated
+uses must retain their meaning. Partial input may remain incomplete. A
+snippet does not promise that arbitrary text the user enters will typecheck.
+
+```text
+physical source + overlay + selected owners (one admitted request)
+  -> original syntax: edit range, slot, continuation, existing delimiters
+  -> each owner: checked target, applicable type, allowed spelling and edits
+  -> intersect choices -> render negotiated edit -> publish if still current
+```
+
+This is a dependency order, **not** a new transaction object. Keep
+`SourceSnapshot`, `ProjectView`, `CompletionSite`, the existing semantic
+query owners, `CompletionCandidate`, `ImportSuggestion`, `RenamePlan` and
+`EditPlan`. Do not add a second VFS, resolver, universal symbol record,
+per-candidate speculative typecheck or a persistent completion cache. A
+single request may borrow facts only for the captured owners and revision.
+Existing freshness, visibility, cancellation, checked range conversion,
+allocation and Host editability checks remain mandatory. Sections 5.3 and
+5.7 describe current unversioned rename, import side effects and list-wide
+call suppression. Replace those clauses at their respective checkpoints;
+do not maintain two sets of behavior.
+
+### Source identity and publication
+
+**G1.** Keep client URI spelling, source database key and package selection
+separate. `kagari-source` retains lexical normalization and owns live
+`FileId` and overlay lifetime. The workspace acquisition worker, not a
+request handler, resolves local paths under the existing filesystem policy.
+Use the [approved canonical route](../crates/kagari-package/src/filesystem.rs#L181-L202)
+for existing files. A Windows case alias requires evidence of the same
+entry through **each** parent and the leaf, not just matching basenames or
+canonical strings. Verify the approved route and actual entry identity during
+acquisition. Treat reparse ambiguity as unproven. For absent overlay-only
+files keep exact names. Opaque URIs, library and Host declarations keep
+their own rules.
+Do not use equality of contents or a file ID alone to merge hard links,
+symlinks, two independently edited URIs or different package bindings.
+
+Separate **routing a possible alias** from proving one. Exact membership
+alone misses an external dependency opened after graph commit. On Windows
+index candidate spellings alongside the graph's path and missing-lookup
+membership, including manifest routes. Use conservative case-insensitive
+buckets only for routing; if comparison is uncertain include all plausible
+roots. A bucket hit grants no access or identity. Consider all overlays in
+worker capture and route a new open, close or third-spelling notification to
+every matching root. Gate dependent requests and publication until resolved.
+Include newly opened paths in the race check even on first discovery.
+
+Carry a proven alternate spelling in the discovery delta only where needed.
+Bind the graph to the **open** source's ID and URI, not a disk twin. Use
+that decision for effective reads, base restoration, module/root reservation,
+topology, shared ownership, stale Host checks and edit locations. Preserve
+separate disk observations even with an overlay. Replace bindings with the
+graph, remove obsolete ones on detach and restore the current base on close.
+Check event order and overlay revisions for all involved routes before
+commit. Revalidate observed entry identity on a replacement event even
+when bytes match. No guarantee against unreported filesystem races. For
+conflicting open aliases block dependent edits and report ambiguous input
+until resolved; never silently pick disk or the last writer. No main-loop
+I/O or per-keystroke filesystem work. Test both open orders, shared roots,
+parent-only case differences, distinct case-sensitive entries, same-content
+replacement and close during capture.
+
+For both rename paths change [request admission](../crates/kagari-analyzer/src/main_loop/requests.rs#L597-L637):
+currently **only code actions** capture versions. Replace the version-only
+entry with the captured open URI, epoch and client version for edit requests;
+share this input with code actions. Carry touched targets to the publication
+check rather than re-decoding JSON. Reject changed open lifetimes (including
+closed-to-open), changed owners, ambiguous aliases or stale revisions. Use
+the captured URI, not a reconstructed path. Emit `documentChanges` with the
+captured version when negotiated (`null` for closed files); on a same-text
+version advance never upgrade it to a later version. For `changes` clients
+reject a version mismatch before sending. This cannot guarantee atomic client
+application. File rename admission and rendering must use the same binding
+for old path and destination conflicts; retain same-parent restrictions.
+Test same-text advance, same-version reopen and both client capabilities.
+Do not relax the stricter open-version and capability requirements for
+compiler-backed code actions when sharing the input.
+
+**G2.** `ManifestInputs` already records attempted reads. Return the paths
+on failure as well as success. The root retains only the latest failed
+attempt's paths for notification routing alongside any last committed graph;
+never use them as semantic inputs. On matching manifest/lock repair retry
+that root even outside its directory. Replace on the next admitted failure,
+clear on success or removal, ignore superseded reports. A change racing a
+failed read must not be lost: record the newest path event at **notification
+intake**, not only after successful graph commits. Include the root manifest
+before its first read. Compare each successful or failed attempt's read set
+with events since its capture, including missing inputs. Coalesce a raced
+repair into one new attempt; never install a superseded report. Keep event
+entries only while an older in-flight capture can need them. No retry loop
+without a newer event. Never transfer an old request to the new attempt:
+report failure or supersession under the existing request contract.
+
+**G3.** Preserve event kind through `main_loop/sync.rs`. For a known
+source-only `Changed` that may echo a save, first inspect the affected path
+on the discovery worker. This narrows invalidation, not the set of checks
+required for an actual change. Coalesce by path through the latest observed
+event. Compare approved entry, exact bytes and binding under the **affected
+root's** capture and overlay, never a global generation or file size.
+
+- **Save capture pending:** compare with that capture's new disk observation,
+  not the previous base. Hold its commit for a post-event read if needed.
+  Equality satisfies the event conflict check only for that path, capture
+  and observed event sequence. Recheck newer events before committing:
+  `equal echo -> real change -> commit` must not admit the old capture.
+  Only if still equal finish the original discovery and pending save check.
+- **Committed or check running:** do not withdraw the root on suspicion
+  alone. Gate affected semantic answers and outward publication while the
+  observation is uncertain. Continue normal receipt and run/version checks
+  into the existing diagnostic store, including before `CheckFinished`.
+  Defer only the outward merge for affected files; on equality flush the
+  latest live contributions. No replay, rebinding or second diagnostic store.
+- **Real change, unknown, create/delete or mixed event:** invalidate before
+  releasing the gate, prune obsolete contributions, discover normally and
+  release or fail waiting work. Neither a failed inspection nor cancellation
+  may strand a gate. Discard late probes on supersession, edit, close or
+  removal. Repeated saves still start new runs; never redispatch cancelled
+  workers under the same run and context, run external commands on echoes
+  or revive cancelled checks. Keep `off`, manual and external receipt rules.
+
+A watcher arriving first is ordinary discovery; the later save owns its
+check. Scope pending state to affected roots and the outstanding inspection;
+share immutable bytes. Test both orders, a check finishing while gated,
+cancellation, differing bytes, replacement and independent roots using
+existing gates rather than sleeps.
+
+### Rename admission
+
+**F1.** Keep the old-name search for actual edits. For a real inherent
+constant rename, also use the existing [lexical index](../crates/kagari-analyzer/src/lexical_index.rs#L95-L129)
+for the proposed spelling in all consumer views that can see the receiver,
+including files with no old-name edits. Use its alias closure and conservative
+fallback on incomplete coverage. Check index coverage once for both lookups.
+This second set is **read-only**. Do not reuse the old member's visibility
+filter or `matches.is_empty()` exit: even a private inherent constant can
+block trait lookup. Reject the entire edit if any consumer's unqualified
+trait constant would be shadowed or made inaccessible. Explicit trait
+qualification and provably unrelated receivers remain valid. Reuse Sema's
+receiver and applicability facts; unresolved overlap means refuse, not a
+new solver. Test private and shared-owner conflicts. Keep existing
+variant, visibility, import, scope and cross-owner checks. `prepareRename`
+cannot decide new-name conflicts. No change to trait-member rename support.
+
+### Cursor and syntax ownership
+
+**A1–A3, B1 and keyword seeds.** Compute the original edit range separately
+from the tokens inspected for context. A nonempty left prefix replaces the
+whole touched name, including its suffix. At the start of a right word with
+no prefix, insert at the cursor. Do not consume that word as a convenience.
+The right token remains the first unconsumed token for the grammar and
+separator decision, not just for the LSP range. At `¦inc(1)` and `¦fn`,
+insert `return ` and `pub ` respectively, without an extra space when
+trivia already separates tokens. Do not add one before punctuation. Preserve special
+attribute and literal ranges. Keep one original byte range per list.
+
+Let the owning recovered list distinguish a new sibling, an existing
+continuation and undetermined input. A recognized continuation wins over
+newline layout. For an ambiguous gap inspect balanced children of the smallest enclosing list
+once, with cancellation; share those observations across candidates. Ignore
+recovery ownership caused solely by the word being replaced. Test proposed
+heads against the right fragment: `fo¦` and `for¦` before `work();` both
+permit a new loop even if the parser absorbed `work()` as a pattern. Before
+`x in xs {}` only finish the keyword. Before `name = 1;`, `va¦` continues
+the binding; before `val other = 2;` insert a new one. A semicolon scan or
+a newline cannot decide this. Keep
+an existing signature, `impl Trait for Type`, `if val`, guards, multiline
+calls and `async { ... }.await` intact. A closing token must actually belong
+to every required enclosing operand before offering an outer continuation;
+`next(inner() ¦;` still has an open call. Suppress a
+second `else` even across trivia. On unresolved boundaries prefer a safe
+spelling over manufacturing a body. Delete `next_line_statement`,
+`terminated_line` and the draft unconditional sibling token list. If syntax
+lost a sibling, repair recovery at the narrow owning grammar production:
+for adjacent named fields retain the next unambiguous field after reporting
+a missing comma. Do not consume a call, update tail or closing delimiter.
+Ensure parser progress and preserve rejection of malformed source.
+Do not reparse the whole file for each request. Check spans and diagnostics
+in `kagari-syntax` as well as the surviving field in the analyzer.
+
+For snippet clients use empty stops in the grammar slot, e.g. `fn $1($2)`
+with a body or signature terminator, `val $1 = $2;$0`, `val $1: $2$0` for a
+field, `for $1 in $2` with a body. Mirror `var` where legal. Own a comma or
+semicolon exactly once, adding a missing comma before an existing field.
+Preserve indentation, CRLF, existing delimiters and comments. Apply the same
+boundary rules to existing control-flow templates, including legal expression
+uses, not to keywords inside comments or strings. No global `<` pairing.
+
+### Semantic choices and rendering
+
+**D1–D3.** Classify `use` paths, ordinary paths and literal heads before
+enumeration. `use` follows the HIR import resolver's absolute route including
+`self`, `super`, `crate`, groups and aliases. Share both-namespace leaf
+admission with [import suggestions](../crates/kagari-analyzer/src/ide/imports.rs#L319-L354);
+keep module traversal separate from terminal eligibility. Preserve missing
+versus private or ambiguous categories and the identities of both bindings.
+Ordinary paths retain local shadowing. A parsed struct literal head requires
+Type, not a Value call. A brace alone does not establish a literal. Retain
+valid enum forms. Auto-import may qualify only if that route resolves to the
+intended declaration and cannot alter existing bindings. An introduced
+trait (including the other slot of a function import or an anonymous import)
+can change method resolution without a lexical conflict. For **automatic**
+edits, share this decision between fixes and completions: check new trait
+and package participation against affected receiver uses using existing
+scope and lookup facts. If safety cannot be established, qualify only when
+that qualification itself is safe, otherwise decline. Do not scan all bodies
+per suggestion. Test an already bound `h.read()` alongside a proposed import
+of a function with a same-named trait. An explicit user-authored `use` is
+not a promise that the user wants the old scope preserved.
+
+**C1–C3.** Replace list-wide `bare_value` / `allow_call` with a per-candidate
+insertion choice. Retain the checked type and identity for display and
+resolve. Replace independent optional template and call decisions with one
+choice: plain spelling, structural template, invocation with `CallParameters`,
+or type application with required arity. Suppression means no item. Derive
+ranking from the same choice, not a second call heuristic. Keep parameter
+names and arity in one place, including callable detail when inserting a
+value. Remove the list flag, `ranking_type(bare_value)` and the separate
+imported-call decision together with their consumers. Migrate flag tests to
+assert actual item edits and ranking. Keep shared `ImportSuggestion` free of
+snippet policy; project each agreed import through the same IDE decision.
+
+For the destination, project any known callable constraint from the checked
+call parameter. Compare the offered value and result using Sema's existing
+substitution and bound rules. [Named function inference](../crates/kagari-sema/src/typeck/body/function_values.rs#L33-L85)
+currently also writes type tables and diagnostics. Factor out only the
+side-effect-free calculation needed by both owners if it is not already
+available. Never run that mutating path on hypothetical names. If constraints
+are missing, keep an unknown distinct from a proven match. Test local and
+imported `id<T>(x:T) -> T` against `F: Fn(bool) -> bool` and a failing bound.
+
+| Situation | Decision |
+| --- | --- |
+| Existing call, explicit type arguments, qualifier, assignment place, constant restriction or import | No new call delimiters. Respect grouped calls. Do not offer a field as the callee when method resolution wins. |
+| Direct function value fits a callable destination | Insert the value; use the checked callable constraint for `F: Fn(...)` and closure stops as well as `fn(...)`. |
+| Only the invocation result fits | Offer the call, including a factory method or associated function. Never claim a bare associated function is a function value. |
+| Both fit or type not determined | Prefer a compatible direct value when known. Otherwise retain ordinary invocation behavior where legal. Do not infer a match from arity alone. |
+| Neither fits a known destination | Keep otherwise legal, correctly bound scope items at ordinary rank for continued editing, without an expected-type boost or an invented conversion. This is not missing evidence. |
+| Duplicate member spelling | Use the checked receiver lookup and final syntax, including any trait import. Suppress an alternative that cannot denote its advertised target. Do not try Rust parentheses as a workaround. |
+
+**B2–B3 and generics.** Resolve bounds from the enclosing declaration,
+including aliases and structures, not just `function_at`. For a positional
+pattern with rest, project a known suffix from the end, a prefix from the
+start. Count the proposed empty slot in the completed pattern: `Pair(.., ¦)`
+selects the last payload, `Pair(.., ¦, _)` the penultimate. Do not guess on
+ambiguous, overfull or rest slots. Obtain type parameters from
+the selected type or alias declaration, not its expanded result or label.
+At a terminal type use with no existing arguments, insert `Vec<$1>$0` or
+`Result<$1, $2>$0`. Use the same rule for renamed, qualified, imported and
+nested types. Exclude `use`, `::` continuations, existing lists, constructors,
+inference sites and comparisons. The proposal uses one stop per required
+argument plus an exit stop; it is not Rust's single `$0`. `callableSnippets`
+controls calls, not type arguments. Generic signature help is a separate
+optional decision: recognize a parsed argument list, project the declaration
+parameters and active slot, and only then advertise `<`; no trigger-only fix.
+
+**Agreement and client negotiation.** Apply these steps in order:
+
+1. The label is a search key, not an identity. Keep viable source routes
+   until intersection rather than picking each owner's first path for a
+   `(label, target)` pair. Use the established source-origin comparison for
+   shared declarations, retaining each logical ID for its own view and docs.
+   Compare both namespace slots (including absence), alias, path and actual
+   edits, not the first owner's module copied N times. Do not relax stronger
+   trait-import or non-source identity checks. Distinct targets, different
+   edits or ambiguity within a view cannot be resolved by choosing a winner.
+2. Map negotiated options to a protocol-neutral insertion style. The IDE
+   checks the syntax the user would **actually receive** in every owner.
+   Plain clients get no markers or snippet-only items. A spelling may need
+   further typing, but must not bind a different declaration. If `s.make`
+   is a field and `s.make()` a method returning a callback, do not degrade
+   the method to the field with disabled snippets. With `s.ma¦()` suppress
+   the misleading field instead. Keep the same target, span, spelling,
+   chosen form, import effect and compatible stops across owners. Use
+   anonymous stops on parameter-name disagreement. Do not rescue semantic
+   disagreement with bare text. Rank the negotiated result for in-scope
+   candidates using the weakest agreed relevance.
+3. For imports, intersect structural routes before semantic enrichment.
+   Order by `ImportRank` then stable label, path and target ties **before**
+   projection. Projection affects admission only, never this order. In order,
+   project eligible targets per owner, deduplicate agreed alternatives and
+   stop expensive enrichment at the first qualifying overflow item (currently
+   65 for a limit of 64). A rejected item must not occupy a slot. Keep the
+   existing separate method and module limits. Do not multiply existing
+   index/module scans by the number of import routes. Measure visits, peak
+   retained routes and signature projections on the existing import-limit
+   fixture and an alias-heavy control before accepting the migration.
+4. The protocol renderer only escapes, numbers stops, applies the agreed
+   argument style and adjusts line endings. Preserve `filterText`, refresh,
+   immediate non-overlapping imports, owner and revision checks, and
+   documentation-only resolve. The final initial item must stand alone.
+
+### Shared projections and adapters
+
+- **E1–E3.** Definition selects the unique checked implementation for a
+  concrete receiver with an accessible source body. Use the checked applied
+  interface and `receiver` / `protocol_receiver`, never the first argument
+  of a static call. Prefer a retained chosen target; otherwise reuse Sema's
+  [implementation lookup and authored default mapping](../crates/kagari-sema/src/aggregates/implementations.rs#L610-L656).
+  Keep the contract for generic or dynamic dispatch and the original identity
+  for trait references and hierarchy. Check `MapIterator.next`, static
+  conversions and default methods. Project `pattern_fields` using the same
+  recovered field matching as occurrences, not a positional zip. Distinguish
+  applied reads from **labels**: `field_at` alone cannot imply a read. For
+  constructor and pattern labels apply `FieldOwner` substitution once, then
+  share it between hover and nominal type lookup (including hierarchy). Keep
+  destructured bindings distinct. Test generic and Host field labels.
+- **F2–F3.** Render required members in the destination's scope, including
+  method and impl binders. Use the existing declaration-aware type spelling
+  policy for `String`; qualify only an authorized route or decline. Share
+  missing-member detection between completion and code actions. An E0209
+  action needs an actually absent required constant and a supported stub;
+  do not edit a present but invalid member. Preserve TODO and preference
+  rules. Apply the same destination spelling check to constant stubs: a
+  binder can shadow `i32`. Group missing evidence by checked impl before
+  generating the member set, not once per diagnostic. Check the generated
+  declaration identities and that multiple missing members produce one action.
+- **H1.** VS Code owns settings. Register a client-local static feature before
+  `start()`, not via the global variable assigned afterwards. The bundled
+  language client enters Running **before** sending `initialized`. Use its
+  subsequent feature initialization hook to send the latest snapshot once
+  per connection, including automatic recovery; remove the one-off startup
+  send. Assert notification order, not just a state enum. Scope listeners and queued updates to that client,
+  discard retired work, coalesce changes while disconnected and dispose on
+  failure or replacement. Keep explicit restart and live updates distinct.
+- **H2–H3.** Tree-sitter owns Zed syntax. Match optional function returns
+  and contain malformed interpolation at the surviving quote. Preserve raw
+  strings, escapes and unterminated strings. Test incremental and fresh
+  parses against independent neighboring captures; the damaged interpolation
+  must still be erroneous. Regenerate affected tracked grammar products
+  together; no compiler grammar relaxation.
+
+### Design acceptance
+
+Use the [editing sequences](#editing-sequences) and the [host budget](implementation-roadmap.md#reproduce-and-challenge-findings).
+At the owner, start with a minimized failing witness and a control. For edit
+families apply the actual edits including imports to original text, fill stops
+with concrete values, re-query the changed and unchanged sites and compare
+with independently written valid source. Assert rejected cases produce no
+partial edits. Use in-memory protocol tests for UTF-16, stale versions,
+plain negotiation, owner disagreement and cancellation. Use deterministic
+ordering gates and host-free adapter tests. Do not build a mock editor or
+replay a complete matrix at every layer. Each implementation checkpoint
+must build with its consumers migrated and the repository checks applied.
+Evidence and remaining limits belong in the roadmap; no package upgrade
+is implied.

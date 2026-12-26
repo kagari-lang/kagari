@@ -2410,7 +2410,10 @@ at callable sites. The default is `addParentheses`. The optional
 `fillArguments` mode provides a tab stop per agreed argument. The value
 `none`, an existing argument list, and known function-value or import
 positions keep the bare name. Templates respect the syntax slot and
-surrounding punctuation. Postfix `.await` requires a checked awaitable
+surrounding punctuation. At a declaration boundary, including before another
+declaration, `fn` offers empty name and parameter stops, then the body for a
+definition or a terminator for a signature. An existing name or parameter
+list keeps the keyword alone. Postfix `.await` requires a checked awaitable
 receiver in an async context.
 
 The workspace check lane runs on save, manifest or lock change, and
