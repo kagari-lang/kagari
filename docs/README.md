@@ -202,6 +202,12 @@ work and acceptance criteria.
   `--gc-summary` (with CLI pause histograms), on-demand
   `Runtime::heap_profile(&mut self)`, and non-overlapping
   `Runtime::actor_diagnostics()`.
+- [Generational and incremental GC implementation red-team review](gc-implementation-redteam-review.md):
+  4-way source-level audit of the landed collector (`d104d5099..932662f43`,
+  0 CRITICAL, 6 HIGH, 9 MEDIUM, 3 LOW), recording the `vm::jit::reserve`
+  borrow-provenance fix (`H1`), `gc-stress` ceiling gap (`H2`),
+  `literal_collection_due` threshold (`H3`), pacing/sweep cliffs (`H4`–`H6`),
+  and verified-clean invariants for follow-up remediation.
 - [Check and lint architecture design](check-and-lint-architecture-design.md):
   red-team-hardened standalone plan (`CL1`–`CL5`) unifying streaming
   `kg check` (`correctness`/`unused`) and `kg lint` (6 rule groups), replacing
