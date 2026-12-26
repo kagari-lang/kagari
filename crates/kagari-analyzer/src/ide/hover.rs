@@ -15,7 +15,7 @@ use crate::{
         signature::semantic,
         visibility::{hidden_types, redacted, retain_hidden},
     },
-    snapshot::CursorTarget,
+    snapshot::{CursorTarget, MethodTarget},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -99,7 +99,13 @@ pub fn hover_at(
     let offset = range.start;
     let selected = SelectedBody::at(module, offset, cancel)?;
     let query = selected.as_ref().map(|body| body.queries(cancel));
-    let target = queries.cursor_target(module, query.as_ref(), offset, cancel)?;
+    let target = queries.cursor_target(
+        module,
+        query.as_ref(),
+        offset,
+        MethodTarget::Contract,
+        cancel,
+    )?;
     if let Some(CursorTarget::Derived(declaration, implementation, supplier)) = &target {
         // An inferred receiver can be private even though its method is callable.
         let (TyKind::Struct(owner) | TyKind::ValueStruct(owner) | TyKind::Enum(owner)) =

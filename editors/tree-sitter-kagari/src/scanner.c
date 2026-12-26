@@ -9,8 +9,6 @@ enum TokenType {
   DOC_BLOCK_COMMENT,
   UNTERMINATED_BLOCK_COMMENT,
   STRING_CONTENT,
-
-  STRING_END,
   UNTERMINATED_STRING_END,
   SCANNER_RECOVERY,
   CHAR_BOUNDARY,
@@ -21,6 +19,7 @@ enum TokenType {
   RAW_BYTE_STRING_LITERAL,
   UNTERMINATED_RAW_BYTE_STRING,
   BYTE_STRING_CONTENT,
+  UNCLOSED_HOLE_TAIL,
 };
 
 void *tree_sitter_kagari_external_scanner_create(void) { return NULL; }
@@ -159,30 +158,34 @@ bool tree_sitter_kagari_external_scanner_scan(void *payload, TSLexer *lexer, con
   // during error recovery. The parse stack, not mutable scanner state, owns it.
   if (valid[SCANNER_RECOVERY] || valid[CHAR_BOUNDARY]) return false;
   if (valid[HOLE_NAME]) return hole_name(lexer);
-  if (valid[HOLE_BOUNDARY]) return false;
+  // A colon alone does not prove a format. Defer to the grammar at a real
+  // closer, but keep an unclosed tail inside the string up to its next boundary.
+  bool tail = valid[UNCLOSED_HOLE_TAIL];
+  if (valid[HOLE_BOUNDARY] && (!tail || lexer->lookahead == '}')) return false;
   bool bytes = valid[BYTE_STRING_CONTENT];
-  if (valid[STRING_CONTENT] || bytes) {
-    enum TokenType content = bytes ? BYTE_STRING_CONTENT : STRING_CONTENT;
-    if (lexer->lookahead == '"' && valid[STRING_END]) {
-      advance(lexer);
-      lexer->result_symbol = STRING_END;
-      return true;
-    }
-    if (lexer->eof(lexer) &&
-        valid[UNTERMINATED_STRING_END]) {
+  if (valid[STRING_CONTENT] || bytes || tail) {
+    enum TokenType content = tail ? UNCLOSED_HOLE_TAIL : bytes ? BYTE_STRING_CONTENT : STRING_CONTENT;
+    if (lexer->eof(lexer) && valid[UNTERMINATED_STRING_END]) {
       // Only EOF proves a multiline string is unterminated.
       lexer->result_symbol = UNTERMINATED_STRING_END;
       return true;
     }
     bool consumed = false;
+    bool comment_like = false;
     while (!lexer->eof(lexer) && lexer->lookahead != '"' && lexer->lookahead != '\\') {
       if (bytes && lexer->lookahead > 0x7f) break;
-      if (!bytes && (lexer->lookahead == '{' || lexer->lookahead == '}')) {
+      if (tail && lexer->lookahead == '/') {
+        advance(lexer);
+        // Neither comment opener can occur in a format (a single slash can
+        // be its fill). Backtracking here could let a comment eat the quote.
+        if (lexer->lookahead == '/' || lexer->lookahead == '*') comment_like = true;
+      } else if (!bytes && (lexer->lookahead == '{' || (lexer->lookahead == '}' && !comment_like))) {
         int32_t brace = lexer->lookahead;
         lexer->mark_end(lexer);
         advance(lexer);
         if (lexer->lookahead != brace) {
-          if (!consumed) return false;
+          // A tail before a real closer would silently accept invalid hole syntax.
+          if (!consumed || (tail && brace == '}')) return false;
           lexer->result_symbol = content;
           return true;
         }
@@ -191,7 +194,7 @@ bool tree_sitter_kagari_external_scanner_scan(void *payload, TSLexer *lexer, con
         lexer->mark_end(lexer);
         advance(lexer);
         if (lexer->lookahead != '\n') {
-          if (!consumed) return false;
+          if (!consumed || tail) return false;
           lexer->result_symbol = content;
           return true;
         }
@@ -202,7 +205,7 @@ bool tree_sitter_kagari_external_scanner_scan(void *payload, TSLexer *lexer, con
       consumed = true;
       lexer->mark_end(lexer);
     }
-    if (consumed) {
+    if (consumed && !(tail && lexer->eof(lexer))) {
       lexer->result_symbol = content;
       return true;
     }

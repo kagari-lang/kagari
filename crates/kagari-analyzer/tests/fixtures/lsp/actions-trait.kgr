@@ -1,6 +1,9 @@
 trait Reader<T> {
     type Item;
 
+    const LIMIT: i32;
+    const ENABLED: bool;
+
     fn read(self, value: T) -> T;
 }
 

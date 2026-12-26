@@ -1,7 +1,8 @@
 //! Physical cursor routing over a retained semantic snapshot.
 use crate::{
     declarations::DeclarationQueries,
-    file::{FileQueries, SelectedBody, type_reference_at, type_reference_target_at},
+    file::{FileQueries, SelectedBody, TraitDispatch, type_reference_at, type_reference_target_at},
+    methods::explicit_implementation,
     namespaces::selected_targets,
     navigation::{NavigationIndex, cursor_hits},
     sites::SourceSites,
@@ -22,7 +23,10 @@ use kagari_sema::{
     db::{ModuleView, ProjectView},
     declarations::{Declaration, DeclarationId},
     resolver::resolved::{ResolvedName, ResolvedNames},
-    typeck::table::{ResolvedTypeTarget, TypeReferenceFacts},
+    typeck::{
+        GenericBounds,
+        table::{ResolvedTypeTarget, TypeReferenceFacts},
+    },
 };
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_types::{
@@ -30,6 +34,12 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 use std::{cell::RefCell, collections::HashMap};
+
+#[derive(Clone, Copy)]
+pub(crate) enum MethodTarget {
+    Contract,
+    Definition,
+}
 
 pub(crate) enum CursorTarget<'a> {
     Declaration(Declaration),
@@ -88,7 +98,9 @@ impl<'a> SnapshotQueries<'a> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<Declaration>, AnalysisError> {
-        let Some((module, target)) = self.target_at(file, offset, cancel)? else {
+        let Some((module, target)) =
+            self.target_at(file, offset, MethodTarget::Definition, cancel)?
+        else {
             return Ok(None);
         };
         match target {
@@ -120,20 +132,23 @@ impl<'a> SnapshotQueries<'a> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<FileSpan>, AnalysisError> {
-        Ok(match self.target_at(file, offset, cancel)? {
-            Some((
-                _,
-                CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, ..),
-            )) => declaration.source_location(),
-            Some((_, CursorTarget::Parameter(site))) => Some(site.origin),
-            _ => None,
-        })
+        Ok(
+            match self.target_at(file, offset, MethodTarget::Definition, cancel)? {
+                Some((
+                    _,
+                    CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, ..),
+                )) => declaration.source_location(),
+                Some((_, CursorTarget::Parameter(site))) => Some(site.origin),
+                _ => None,
+            },
+        )
     }
 
     pub(crate) fn target_at(
         &self,
         file: FileId,
         offset: usize,
+        method: MethodTarget,
         cancel: &CancellationToken,
     ) -> Result<Option<(ModuleView<'a>, CursorTarget<'a>)>, AnalysisError> {
         let Some(module) = self.analysis_at(file, offset) else {
@@ -141,7 +156,7 @@ impl<'a> SnapshotQueries<'a> {
         };
         let selected = SelectedBody::at(module, offset, cancel)?;
         let query = selected.as_ref().map(|body| body.queries(cancel));
-        let target = self.cursor_target(module, query.as_ref(), offset, cancel)?;
+        let target = self.cursor_target(module, query.as_ref(), offset, method, cancel)?;
         cancel.check()?;
         Ok(target.map(|target| (module, target)))
     }
@@ -151,16 +166,24 @@ impl<'a> SnapshotQueries<'a> {
         module: ModuleView<'a>,
         query: Option<&FileQueries<'_>>,
         offset: usize,
+        method: MethodTarget,
         cancel: &CancellationToken,
     ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
         if let Some(query) = query {
-            if let Some((declaration, receiver)) = query.definition_with_receiver(offset) {
+            if let Some((declaration, dispatch)) = query.definition_with_receiver(offset) {
                 cancel.check()?;
-                if let Some(receiver) = receiver
-                    && let Some(target) =
-                        self.derived_method(query, offset, declaration, &receiver, cancel)?
-                {
-                    return Ok(Some(target));
+                if let Some(dispatch) = dispatch {
+                    if let Some(target) =
+                        self.derived_method(query, offset, declaration, &dispatch.receiver, cancel)?
+                    {
+                        return Ok(Some(target));
+                    }
+                    if matches!(method, MethodTarget::Definition)
+                        && let DeclarationId::Definition(id) = &declaration.id
+                        && let Some(body) = self.method_body(query, id, &dispatch, cancel)?
+                    {
+                        return Ok(Some(CursorTarget::Declaration(body.clone())));
+                    }
                 }
                 return Ok(Some(CursorTarget::Declaration(declaration.clone())));
             }
@@ -226,6 +249,60 @@ impl<'a> SnapshotQueries<'a> {
         declarations
             .derived_impls_for(declarations.definition(name)?)
             .find(|(_, request)| request.site.start <= offset && offset < request.site.end)
+    }
+
+    /// A trait call retains the applied interface, not a chosen body. Only
+    /// definition navigation refines that contract to a unique source body.
+    fn method_body(
+        &self,
+        query: &FileQueries<'_>,
+        method: &DefinitionId,
+        dispatch: &TraitDispatch,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&'a Declaration>, AnalysisError> {
+        let TraitDispatch {
+            receiver,
+            interface,
+        } = dispatch;
+        if !receiver.is_concrete()
+            || matches!(receiver.kind(), TyKind::Trait(_))
+            || !interface
+                .arguments
+                .iter()
+                .chain(interface.associated_types.values())
+                .all(Ty::is_concrete)
+        {
+            return Ok(None);
+        }
+        let catalog = query.facts().aggregates.scope(cancel)?;
+        let Some(implementation) = explicit_implementation(
+            &catalog,
+            interface,
+            receiver,
+            &GenericBounds::default(),
+            cancel,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(target) = catalog.implementation_method_target(implementation, method) else {
+            return Ok(None);
+        };
+        let authored = catalog
+            .default_method(target)
+            .map_or(target, |(_, default)| &default.id);
+        let Some(owner) = self.analysis.module_by_identity(authored.module()) else {
+            return Ok(None);
+        };
+        let declarations = owner.declarations();
+        let Some(ResolvedName::Function(id)) = declarations.definition_target(authored) else {
+            return Ok(None);
+        };
+        Ok(owner
+            .lowered()
+            .module
+            .function_body(id)
+            .and_then(|_| declarations.target(ResolvedName::Function(id))))
     }
 
     fn derived_method(

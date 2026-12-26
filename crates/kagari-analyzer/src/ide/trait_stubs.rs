@@ -9,10 +9,10 @@ use kagari_sema::{
     db::{ModuleView, ProjectView},
     declarations::{Declaration, DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
+    types::NamedGenericParam,
 };
 use kagari_types::{
     scalar::BuiltinType,
-    surface::builtin_type_spec,
     ty::{Ty, TyKind, substitution::TypeSubstitution},
 };
 
@@ -41,35 +41,33 @@ pub(super) fn missing_members(
     else {
         return Ok(None);
     };
-    let Some(trait_ref) = &item.trait_ref else {
+    let declarations = module.signature_declarations(cancel)?;
+    let Some(id) = declarations.impl_identity(item.id) else {
         return Ok(None);
     };
-    let signatures = module.signatures(cancel)?.signature_facts();
-    let Some(interface) = signatures.constraint(trait_ref.ty) else {
+    let catalog = view.aggregates(cancel)?.scope(cancel)?;
+    let Some(implementation) = catalog.implementation_signature(id) else {
         return Ok(None);
     };
-    let Some(receiver) = item
-        .for_type
-        .and_then(|ty| signatures.type_ref(ty))
-        .map(|entry| &entry.ty)
-    else {
-        return Ok(None);
-    };
-    if interface.is_unresolved() || receiver.is_unresolved() {
+    let interface = &implementation.trait_type;
+    if interface.is_unresolved() || implementation.generic_params.len() != item.generic_params.len()
+    {
         return Ok(None);
     }
-    let catalog = view.aggregates(cancel)?.scope(cancel)?;
     let Some(contract) = catalog.trait_(&interface.declaration) else {
         return Ok(None);
     };
-    let declarations = module.signature_declarations(cancel)?;
+    if contract.generic_params.len() != interface.arguments.len() {
+        return Ok(None);
+    }
     let mut substitute =
         TypeSubstitution::for_owner(interface.declaration.clone(), &interface.arguments);
-    substitute.bind_receiver(&interface.declaration, receiver);
+    substitute.bind_receiver(&interface.declaration, &implementation.for_type);
     let renderer = TypeRenderer {
         view,
         module,
         declarations,
+        parameters: &implementation.generic_params,
         cancel,
     };
     let mut stubs = Vec::new();
@@ -132,6 +130,7 @@ pub(super) fn missing_members(
             });
         }
     }
+    let impl_types = renderer.source(&[]);
     for member in contract.associated_consts.values() {
         cancel.check()?;
         let name = &member.declaration.name;
@@ -143,7 +142,7 @@ pub(super) fn missing_members(
         {
             continue;
         }
-        let Some(source) = constant(name, &member.ty) else {
+        let Some(source) = constant(&impl_types, name, &member.ty) else {
             continue;
         };
         stubs.push(MemberStub {
@@ -158,11 +157,11 @@ pub(super) fn missing_members(
     }))
 }
 
-fn constant(name: &str, ty: &Ty) -> Option<String> {
-    let TyKind::Builtin(ty) = ty.kind() else {
+fn constant(source: &SourceTypes<'_>, name: &str, ty: &Ty) -> Option<String> {
+    let TyKind::Builtin(builtin) = ty.kind() else {
         return None;
     };
-    let value = match ty {
+    let value = match builtin {
         BuiltinType::Unit => "()",
         BuiltinType::Bool => "false",
         BuiltinType::Char => "'x'",
@@ -177,27 +176,20 @@ fn constant(name: &str, ty: &Ty) -> Option<String> {
         | BuiltinType::U64 => "0",
         _ => return None,
     };
-    Some(format!(
-        "const {name}: {} = {value};",
-        builtin_type_spec(*ty)?.name
-    ))
+    Some(format!("const {name}: {} = {value};", source.ty(ty)?))
 }
 
 struct TypeRenderer<'a> {
     view: &'a ProjectView,
     module: ModuleView<'a>,
     declarations: &'a Declarations,
+    parameters: &'a [NamedGenericParam],
     cancel: &'a CancellationToken,
 }
 
 impl TypeRenderer<'_> {
-    fn method(
-        &self,
-        contract: &TraitSignature,
-        method: &MethodSignature,
-        substitute: &TypeSubstitution<'_>,
-    ) -> Option<String> {
-        let source = SourceTypes {
+    fn source<'a>(&'a self, method: &'a [NamedGenericParam]) -> SourceTypes<'a> {
+        SourceTypes {
             levels: self
                 .module
                 .syntax()
@@ -208,9 +200,22 @@ impl TypeRenderer<'_> {
             view: self.view,
             module: self.module,
             declarations: self.declarations,
-            scope: Scope::Method(method),
+            scope: Scope::Impl {
+                parameters: self.parameters,
+                method,
+            },
             cancel: self.cancel,
-        };
+        }
+    }
+
+    fn method(
+        &self,
+        contract: &TraitSignature,
+        method: &MethodSignature,
+        substitute: &TypeSubstitution<'_>,
+    ) -> Option<String> {
+        let method_binders = method.generic_params.get(contract.generic_params.len()..)?;
+        let source = self.source(method_binders);
         let render = |ty| {
             let applied = substitute.apply(ty, self.cancel).ok()?;
             source.ty(&applied)
@@ -231,7 +236,6 @@ impl TypeRenderer<'_> {
                 }
             })
             .collect::<Option<Vec<_>>>()?;
-        let method_binders = method.generic_params.get(contract.generic_params.len()..)?;
         let generics = if method_binders.is_empty() {
             String::new()
         } else {

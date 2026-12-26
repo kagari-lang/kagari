@@ -19,7 +19,7 @@ use lsp_types::{
     request::{CodeActionRequest, CodeActionResolveRequest},
 };
 use serde_json::{from_value, json};
-use std::fs;
+use std::{fs, slice};
 
 const ARGUMENTS: &str = include_str!("../../tests/fixtures/lsp/actions-arguments.kgr");
 const SPEND: &str = include_str!("../../tests/fixtures/lsp/actions-spend.kgr");
@@ -83,19 +83,45 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
     );
 
     client.change(&file, 4, TRAIT);
-    let missing = diagnostic(&mut client, &file, 4, "E0228");
-    let action = quickfix(
-        &mut client,
-        &file,
-        missing,
-        "Implement missing Reader members",
-    );
+    let missing = client.wait_diagnostics(&file, 4).diagnostics;
+    // Even when both members produce the same aggregate edit, the issued
+    // actions must replay their own selected diagnostic.
+    let constants = missing
+        .iter()
+        .filter(|d| code_of(d, "E0209"))
+        .map(|d| {
+            quickfix(
+                &mut client,
+                &file,
+                d.clone(),
+                "Implement missing Reader members",
+            )
+        })
+        .collect::<Vec<_>>();
+    let [first, second] = constants.as_slice() else {
+        panic!("{missing:?}")
+    };
+    assert_ne!(first.data, second.data);
+    let range = missing.iter().find(|d| code_of(d, "E0228")).unwrap().range;
+    let mut offered = actions(&mut client, &file, range, missing, CodeActionKind::QUICKFIX);
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    let action = offered.pop().unwrap();
+    assert_eq!(action.title, "Implement missing Reader members");
+    assert_eq!(action.is_preferred, None);
     let implemented = resolve_and_apply(&mut client, &file, TRAIT, action);
+    for single in constants {
+        assert_eq!(
+            resolve_and_apply(&mut client, &file, TRAIT, single),
+            implemented
+        );
+    }
     assert!(
         implemented
             .contains("type Item = ();\n    fn read(self, value: i32) -> i32 { return loop {}; }"),
         "{implemented}"
     );
+    assert!(implemented.contains("const LIMIT: i32 = 0;"));
+    assert!(implemented.contains("const ENABLED: bool = false;"));
     client.change(&file, 5, &implemented);
     // Choose the user's original function; generated parameter names still encode the contract.
     let lint_position = find_range(&implemented, "value: i32) {}").start;
@@ -302,6 +328,73 @@ fn annotation_rewrites_use_the_selected_binding_and_current_document_version() {
     );
     let erased = find_range(&edited, "erased");
     assert!(actions(&mut client, &file, erased, vec![], CodeActionKind::REFACTOR).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn trait_fixes_admit_only_requested_siblings_before_grouping_and_replay() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/actions-siblings.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "textDocument": { "codeAction": { "resolveSupport": { "properties": ["edit"] }, "dataSupport": true } }
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 1, INPUT);
+    let diagnostics = client.wait_diagnostics(&file, 1).diagnostics;
+    for (code, blocked, supported) in [
+        ("E0209", "`MAX`", "`OK`"),
+        ("E0228", "`Limit.take`", "`Limit.read`"),
+    ] {
+        let member = |name: &str| {
+            diagnostics
+                .iter()
+                .find(|item| code_of(item, code) && item.message.contains(name))
+                .unwrap_or_else(|| panic!("{diagnostics:?}"))
+                .clone()
+        };
+        let blocked = member(blocked);
+        let supported = member(supported);
+        assert_eq!(blocked.range, supported.range);
+        let rejected = actions(
+            &mut client,
+            &file,
+            blocked.range,
+            vec![blocked.clone()],
+            CodeActionKind::QUICKFIX,
+        );
+        assert!(rejected.is_empty(), "{blocked:?}: {rejected:?}");
+        let single = quickfix(
+            &mut client,
+            &file,
+            supported.clone(),
+            "Implement missing Limit members",
+        );
+        assert_eq!(
+            actions(
+                &mut client,
+                &file,
+                supported.range,
+                vec![blocked, supported],
+                CodeActionKind::QUICKFIX
+            ),
+            slice::from_ref(&single)
+        );
+        let edited = resolve_and_apply(&mut client, &file, INPUT, single);
+        assert!(edited.contains("const OK: bool = false;"), "{edited}");
+        assert!(
+            edited.contains("fn read(self) -> bool { return loop {}; }"),
+            "{edited}"
+        );
+        assert_eq!(edited.matches("const MAX").count(), 1);
+        assert_eq!(edited.matches("fn take").count(), 1);
+    }
     client.shutdown();
 }
 

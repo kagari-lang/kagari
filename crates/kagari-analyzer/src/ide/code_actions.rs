@@ -4,8 +4,9 @@ mod bindings;
 mod missing;
 #[cfg(test)]
 mod tests;
-mod trait_members;
+pub mod trait_members;
 
+use self::trait_members::TraitFixes;
 use crate::{
     AnalyzerQueries,
     ide::{
@@ -122,13 +123,15 @@ pub fn semantic_fixes(
                 .into_iter()
                 .collect())
         }
-        DiagnosticKind::TraitMethodMismatch { .. }
-        | DiagnosticKind::InvalidAssociatedType { .. } => {
-            Ok(trait_members::missing(view, source, span, cancel)?
+        _ => {
+            let mut members = TraitFixes::default();
+            members.record(diagnostic);
+            Ok(members
+                .plans(view, source, cancel)?
                 .into_iter()
+                .map(|(_, plan)| plan)
                 .collect())
         }
-        _ => Ok(Vec::new()),
     }
 }
 

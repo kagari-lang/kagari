@@ -8,38 +8,103 @@ use crate::{
         trait_stubs,
     },
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_sema::{analysis::error::AnalysisError, db::ProjectView, declarations::DeclarationId};
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    diagnostic::{Diagnostic, DiagnosticKind},
+    source::SourceFile,
+};
 use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     kind::SyntaxKind,
 };
+use std::collections::{BTreeMap, HashMap};
 
-pub(super) fn missing(
+type Evidence<'a> = HashMap<(DefinitionKind, &'a str), &'a Diagnostic>;
+
+/// Selected diagnostics from one physical file in one project view. Sema
+/// reports missing members on the exact full span of their owning impl.
+#[derive(Default)]
+pub struct TraitFixes<'a> {
+    groups: BTreeMap<(usize, usize), Evidence<'a>>,
+}
+
+impl<'a> TraitFixes<'a> {
+    /// Returns whether this diagnostic belongs to the trait repair family.
+    pub fn record(&mut self, diagnostic: &'a Diagnostic) -> bool {
+        let Some(span) = diagnostic.span else {
+            return false;
+        };
+        let member = match &diagnostic.kind {
+            DiagnosticKind::TraitMethodMismatch { method_name, .. } => {
+                (DefinitionKind::Method, method_name.as_str())
+            }
+            DiagnosticKind::InvalidAssociatedType { name, .. } => {
+                (DefinitionKind::AssociatedType, name.as_str())
+            }
+            DiagnosticKind::InvalidAssociatedConst { name, .. } => {
+                (DefinitionKind::Const, name.as_str())
+            }
+            _ => return false,
+        };
+        self.groups
+            .entry((span.start, span.end))
+            .or_default()
+            .insert(member, diagnostic);
+        true
+    }
+
+    /// Render each checked impl once. Retain a triggering diagnostic whose
+    /// member is actually repaired, so single-trigger resolve can replay it.
+    pub fn plans(
+        self,
+        view: &ProjectView,
+        source: &SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<(&'a Diagnostic, EditPlan)>, AnalysisError> {
+        let mut plans = Vec::new();
+        for ((start, end), evidence) in self.groups {
+            cancel.check()?;
+            if let Some(plan) = missing(view, source, Span::new(start, end), &evidence, cancel)? {
+                plans.push(plan);
+            }
+        }
+        Ok(plans)
+    }
+}
+
+fn missing<'a>(
     view: &ProjectView,
     source: &SourceFile,
     span: Span,
+    evidence: &Evidence<'a>,
     cancel: &CancellationToken,
-) -> Result<Option<EditPlan>, AnalysisError> {
+) -> Result<Option<(&'a Diagnostic, EditPlan)>, AnalysisError> {
     let Some(module) = view.queries().analysis_at(source.id(), span.start) else {
         return Ok(None);
     };
     let Some(missing) = trait_stubs::missing_members(view, module, span, cancel)? else {
         return Ok(None);
     };
-    if missing.stubs.is_empty() {
+    let Some(trigger) = missing.stubs.iter().find_map(|stub| {
+        let DeclarationId::Definition(id) = &stub.declaration.id else {
+            return None;
+        };
+        let diagnostic = *evidence.get(&(id.kind()?, id.name()?))?;
+        if let DiagnosticKind::TraitMethodMismatch { trait_name, .. } = &diagnostic.kind
+            && trait_name.as_str() != missing.contract.name
+        {
+            return None;
+        }
+        Some(diagnostic)
+    }) else {
         return Ok(None);
-    }
+    };
     let syntax = module.syntax();
     let closing = NodeRef::ModuleBody(syntax.body())
         .children()
         .find_map(|node| {
-            let range = node.body_span();
-            if !matches!(node, NodeRef::ImplBlock(_))
-                || range.start < span.start
-                || range.end > span.end
-            {
+            if !matches!(node, NodeRef::ImplBlock(_)) || node.body_span() != span {
                 return None;
             }
             node.elements()
@@ -60,10 +125,15 @@ pub(super) fn missing(
         .into_iter()
         .map(|stub| stub.source)
         .collect::<Vec<_>>();
-    Ok(closing.map(|offset| EditPlan {
-        title: format!("Implement missing {} members", missing.contract.name),
-        target: Some(EditTarget::Declaration(contract, missing.contract.origin)),
-        edits: vec![insert_members(source.text(), span.start, offset, &stubs)],
+    Ok(closing.map(|offset| {
+        (
+            trigger,
+            EditPlan {
+                title: format!("Implement missing {} members", missing.contract.name),
+                target: Some(EditTarget::Declaration(contract, missing.contract.origin)),
+                edits: vec![insert_members(source.text(), span.start, offset, &stubs)],
+            },
+        )
     }))
 }
 

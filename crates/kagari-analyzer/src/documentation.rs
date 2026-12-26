@@ -1,4 +1,4 @@
-use crate::snapshot::{CursorTarget, SnapshotQueries};
+use crate::snapshot::{CursorTarget, MethodTarget, SnapshotQueries};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
@@ -227,13 +227,17 @@ impl SnapshotQueries<'_> {
     ) -> Result<Option<DeclarationDocumentation>, AnalysisError> {
         // The navigation destination of a generated method is its request.
         // Its authored signature and documentation still belong to Core.
-        Ok(match self.target_at(file, offset, cancel)? {
-            Some((_, CursorTarget::Derived(_, _, supplier))) => self.documentation(&supplier.id),
-            Some((_, CursorTarget::Declaration(declaration))) => {
-                self.documentation(&declaration.id)
-            }
-            _ => None,
-        })
+        Ok(
+            match self.target_at(file, offset, MethodTarget::Contract, cancel)? {
+                Some((_, CursorTarget::Derived(_, _, supplier))) => {
+                    self.documentation(&supplier.id)
+                }
+                Some((_, CursorTarget::Declaration(declaration))) => {
+                    self.documentation(&declaration.id)
+                }
+                _ => None,
+            },
+        )
     }
 }
 

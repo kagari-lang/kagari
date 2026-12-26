@@ -1038,6 +1038,19 @@ uses the same access rules for reachable workspace, Core and Std declarations.
        resolve. Zed can request hints before applying a separate import.
        A manual request after acceptance sees the imported function.
 
+#### Navigation and trait fixes
+
+Definition can follow a checked concrete dispatch to its implementation;
+references and hierarchy keep the trait identity. Dynamic and generic
+calls still navigate to the contract. Constructor and pattern labels use
+the field owner's applied arguments for hover and type navigation, while
+reads retain expression types and destructured locals remain separate.
+
+Generate missing trait members in the destination scope, not the trait's
+scope. Require an absent, renderable member for a diagnostic-driven fix,
+then group by implementation. Withhold unsafe spellings, including builtin
+names captured by type parameters.
+
 #### Semantic highlighting
 
 [Token classification](../crates/kagari-analyzer/src/ide/semantic_tokens.rs)

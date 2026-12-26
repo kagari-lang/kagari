@@ -1,0 +1,44 @@
+use core::convert::From;
+use core::iter::Iterator;
+
+struct Count {
+    val n: i32,
+}
+
+impl From<i32> for Count {
+    fn from(value: i32) -> Self {
+        Count { n: value }
+    }
+}
+
+impl From<bool> for Count {
+    fn from(flag: bool) -> Self {
+        Count {
+            n: if flag {
+                1
+            } else {
+                0
+            },
+        }
+    }
+}
+
+fn convert() -> Count {
+    <Count as From<i32>>::from(42)
+}
+
+fn generic_convert<T: From<i32>>() -> T {
+    T::from(42)
+}
+
+fn concrete() {
+    [1, 2].iter().map(|x| x + 1).next();
+}
+
+fn generic<I: Iterator>(source: I) {
+    source.next();
+}
+
+fn dynamic(source: Iterator<Item = i32>) {
+    source.next();
+}

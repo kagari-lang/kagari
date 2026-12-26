@@ -382,7 +382,6 @@ impl Projection<'_> {
         let facts = self.facts;
         let types = facts.typed.type_table();
         let nodes = &facts.lowered.module.nodes;
-        let mut fields = HashMap::new();
         let mut alternatives = AlternativeBindings::default();
         for (id, pattern) in nodes.patterns() {
             cancel.check()?;
@@ -395,8 +394,17 @@ impl Projection<'_> {
                 OccurrenceKind::Read,
             );
             if let Some(ids) = types.pattern_fields(id) {
-                let span = nodes.pattern_span(id);
-                fields.insert((span.start, span.end), ids);
+                for (span, field) in self.sites.pattern_fields(id, ids) {
+                    cancel.check()?;
+                    if let Some(site) = facts.lowered.source.span(span) {
+                        self.occurrences.push_physical(
+                            self.document,
+                            Symbol::definition(field),
+                            site,
+                            OccurrenceKind::Read,
+                        );
+                    }
+                }
             }
         }
         for (span, declaration) in alternatives.sites(nodes, &facts.declarations) {
@@ -419,52 +427,26 @@ impl Projection<'_> {
                 );
             }
         }
-        if aliases.is_empty() && fields.is_empty() {
+        if aliases.is_empty() {
             return cancel.check();
         }
         module.syntax().visit_owned(&mut |node| {
             if cancel.check().is_err() {
                 return false;
             }
-            match node {
-                NodeRef::UseTree(tree) => {
-                    let span = tree.body_span();
-                    if let Some(alias) = tree.alias()
-                        && let Some((leaf, resolution)) = aliases.get(&(span.start, span.end))
-                    {
-                        for target in resolution.targets() {
-                            if let Some(symbol) = self.path_target(target) {
-                                let span = alias.body_span();
-                                self.record_alias(span, symbol.clone(), AliasRoute::Binding(*leaf));
-                                self.push(Some(symbol), Some(span), OccurrenceKind::Text);
-                            }
+            if let NodeRef::UseTree(tree) = node {
+                let span = tree.body_span();
+                if let Some(alias) = tree.alias()
+                    && let Some((leaf, resolution)) = aliases.get(&(span.start, span.end))
+                {
+                    for target in resolution.targets() {
+                        if let Some(symbol) = self.path_target(target) {
+                            let span = alias.body_span();
+                            self.record_alias(span, symbol.clone(), AliasRoute::Binding(*leaf));
+                            self.push(Some(symbol), Some(span), OccurrenceKind::Text);
                         }
                     }
                 }
-                NodeRef::Pattern(pattern) => {
-                    let span = pattern.body_span();
-                    if let Some(ids) = fields.get(&(span.start, span.end)) {
-                        // Only successfully resolved labels have IDs. Recovery
-                        // must not shift a later ID onto an earlier field.
-                        let mut resolved = ids.iter().peekable();
-                        for field in pattern.fields() {
-                            if cancel.check().is_err() {
-                                return false;
-                            }
-                            if let Some(name) = field.name()
-                                && let Some(id) =
-                                    resolved.next_if(|id| id.name() == Some(name.source_text()))
-                            {
-                                self.push(
-                                    Some(Symbol::definition(id)),
-                                    Some(name.body_span()),
-                                    OccurrenceKind::Read,
-                                );
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
             true
         });

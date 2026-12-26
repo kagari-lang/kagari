@@ -6,6 +6,21 @@ const { serverOptions } = require('./transport.cjs');
 // vscode-languageclient advertises only the built-in modifiers. Include
 // the additional one registered for Kagari themes in the extension manifest.
 class KagariLanguageClient extends LanguageClient {
+  // In the pinned 9.0.1 client, a closed connection's `initialized` write can
+  // finish after recovery. These internal hooks still receive its identity;
+  // the static features themselves see only the latest server capabilities.
+  hookFileEvents(connection) {
+    if (connection === this.activeConnection()) super.hookFileEvents(connection);
+  }
+
+  hookConfigurationChanged(connection) {
+    if (connection === this.activeConnection()) super.hookConfigurationChanged(connection);
+  }
+
+  initializeFeatures(connection) {
+    if (connection === this.activeConnection()) super.initializeFeatures(connection);
+  }
+
   fillInitializeParams(params) {
     super.fillInitializeParams(params);
     const tokens = params.capabilities.textDocument?.semanticTokens;
@@ -15,8 +30,8 @@ class KagariLanguageClient extends LanguageClient {
   }
 }
 
-let client;
-let pending = Promise.resolve();
+let active;
+let restartListener;
 
 function schedulerSettings(settings) {
   const mode = settings.get('checkOnSave.mode', 'inProcess');
@@ -46,16 +61,64 @@ function schedulerSettings(settings) {
   };
 }
 
-async function sendSettings() {
-  if (!client?.isRunning()) return;
-  const settings = schedulerSettings(vscode.workspace.getConfiguration('kagari'));
-  await client.sendNotification('workspace/didChangeConfiguration', { settings: { kagari: settings } });
+function settingsFeature(client) {
+  let listener;
+  let retired = false;
+  return {
+    fillClientCapabilities() {},
+    getState: () => ({ kind: 'static' }),
+
+    // In vscode-languageclient 9, Running precedes `initialized`. This hook
+    // follows its write on every connection, including automatic restarts.
+    initialize() {
+      if (retired) return;
+      let pending = Promise.resolve();
+      let queued = false;
+      function update() {
+        if (queued) return;
+        queued = true;
+        pending = pending.then(async () => {
+          queued = false;
+          if (listener !== current) return;
+          const kagari = schedulerSettings(vscode.workspace.getConfiguration('kagari'));
+          await client.sendNotification('workspace/didChangeConfiguration', { settings: { kagari } });
+        }).catch(error => client.error('Sending Kagari settings failed', error, false));
+      }
+      const current = vscode.workspace.onDidChangeConfiguration(change => {
+        if (change.affectsConfiguration('kagari') && !change.affectsConfiguration('kagari.server')) update();
+      });
+      listener = current;
+      update();
+    },
+
+    clear() {
+      listener?.dispose();
+      listener = undefined;
+    },
+
+    dispose() {
+      retired = true;
+      this.clear();
+    },
+  };
 }
 
-async function stopClient() {
-  const active = client;
-  client = undefined;
-  await active?.dispose();
+async function stopClient(session) {
+  if (!session) return;
+  session.settings?.dispose();
+  const client = await session.ready;
+  if (!client) return;
+  // Automatic recovery runs outside session.ready. Join an in-progress
+  // start before disposal: the client cannot stop a starting connection.
+  if (client.needsStop()) {
+    try {
+      await client.start();
+    } catch {
+      // The client reports recovery failures; no connection remains to stop.
+    }
+  }
+  if (client.isRunning()) await client.dispose();
+  else client.diagnostics?.dispose();
 }
 
 // Snippet acceptance bypasses the typing trigger for "(". Install the
@@ -84,8 +147,9 @@ async function resolveCompletionItem(item, token, next) {
   return resolved;
 }
 
-async function startClient(output, files) {
-  await stopClient();
+async function startClient(session, previous, output, files) {
+  await stopClient(previous);
+  if (session !== active) return;
   const options = serverOptions(vscode.workspace.getConfiguration('kagari'));
   const next = new KagariLanguageClient('kagari', 'Kagari', options, {
     documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
@@ -94,20 +158,24 @@ async function startClient(output, files) {
     outputChannel: output,
     revealOutputChannelOn: RevealOutputChannelOn.Never,
   });
+  session.settings = settingsFeature(next);
+  next.registerFeature(session.settings);
   try {
     await next.start();
   } catch (error) {
+    session.settings.dispose();
+    session.settings = undefined;
     // A failed spawn creates diagnostics but has no connection to stop.
     next.diagnostics?.dispose();
     throw error;
   }
-  client = next;
-  await sendSettings();
+  return next;
 }
 
 async function request(method) {
-  await pending;
-  if (!client?.isRunning()) {
+  const session = active;
+  const client = await session?.ready;
+  if (session !== active || !client?.isRunning()) {
     await vscode.window.showWarningMessage('Kagari analyzer is unavailable. See the Kagari Language Server output.');
     return;
   }
@@ -128,25 +196,31 @@ function peekReferences(uri, position, locations) {
 function activate(context) {
   const output = vscode.window.createOutputChannel('Kagari Language Server');
   const files = vscode.workspace.createFileSystemWatcher('**/{*.kgr,Kagari.toml,Kagari.lock}');
-  const update = (restart) => {
-    pending = pending.then(() => restart ? startClient(output, files) : sendSettings()).catch((error) => {
+  const restart = async () => {
+    const previous = active;
+    const session = {};
+    active = session;
+    session.ready = startClient(session, previous, output, files).catch((error) => {
       output.appendLine(`Kagari language server: ${error?.message ?? error}`);
     });
-    return pending;
+    await session.ready;
   };
-  context.subscriptions.push(output, files,
-    vscode.workspace.onDidChangeConfiguration((change) => {
-      if (change.affectsConfiguration('kagari')) void update(change.affectsConfiguration('kagari.server'));
-    }),
+  restartListener = vscode.workspace.onDidChangeConfiguration(change => {
+    if (change.affectsConfiguration('kagari.server')) void restart();
+  });
+  context.subscriptions.push(output, files, restartListener,
     vscode.commands.registerCommand('kagari.refreshDeclarations', () => request('kagari/refreshDeclarations')),
     vscode.commands.registerCommand('kagari.runCheck', () => request('kagari/runCheck')),
     vscode.commands.registerCommand('kagari.peekReferences', peekReferences));
-  return update(true);
+  return restart();
 }
 
 async function deactivate() {
-  await pending;
-  await stopClient();
+  restartListener?.dispose();
+  restartListener = undefined;
+  const previous = active;
+  active = undefined;
+  await stopClient(previous);
 }
 
 module.exports = { activate, deactivate };

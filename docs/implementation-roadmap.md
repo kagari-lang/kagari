@@ -6176,6 +6176,16 @@ separately from LSP behavior; do not treat scoped checks as a strict pass.
   recovery, supersession without transferring requests, and preservation
   of closed E0229 diagnostics. Deterministic protocol checks also covered
   cancellation, replacement and unaffected roots. Unix process cases await CI.
+- **LSP24 / E1–E3, F2–F3, H1–H3:** Focused navigation and code-action
+  checks exercised concrete versus generic calls, applied Host and script
+  fields, destination binders and grouped stubs. Red-team follow-up verified
+  exact member selection for same-range diagnostics, including resolve.
+  In-memory language-client 9.0.1 tests cover automatic and explicit
+  restart plus a late `initialized` write. Recheck its internal connection
+  hooks on dependency upgrades. Native fresh/incremental Tree-sitter tests
+  exercised Zed queries with missing returns and damaged interpolation,
+  including a URL suffix found by independent review. Generated products
+  matched regeneration. No WASM, editor-host or packaging claim.
 
 The impact groups above are not separate patch queues. Build each boundary
 with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)

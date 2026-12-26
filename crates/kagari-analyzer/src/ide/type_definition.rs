@@ -1,9 +1,8 @@
 //! The named type selected by type definition and type hierarchy.
 
 use crate::{
-    file::{FileQueries, SelectedBody},
-    ide::constructors::{FieldOwner, field_type},
-    snapshot::{CursorTarget, SnapshotQueries},
+    file::SelectedBody,
+    snapshot::{CursorTarget, MethodTarget, SnapshotQueries},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -27,7 +26,13 @@ impl SnapshotQueries<'_> {
         };
         let body = SelectedBody::at(module, offset, cancel)?;
         let query = body.as_ref().map(|body| body.queries(cancel));
-        let target = self.cursor_target(module, query.as_ref(), offset, cancel)?;
+        let target = self.cursor_target(
+            module,
+            query.as_ref(),
+            offset,
+            MethodTarget::Contract,
+            cancel,
+        )?;
         cancel.check()?;
         let declaration = match target {
             Some(CursorTarget::Declaration(declaration)) => declaration,
@@ -50,8 +55,9 @@ impl SnapshotQueries<'_> {
                 Some(DefinitionKind::TypeAlias) => {
                     return self.alias_nominal_at(&id, file, offset, cancel);
                 }
-                Some(DefinitionKind::Field) => {
-                    return self.field_nominal(&id, query.as_ref(), offset, cancel);
+                Some(DefinitionKind::Field) if query.is_none() => {
+                    let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
+                    return Ok(catalog.field(&id).and_then(|field| nominal(&field.ty)));
                 }
                 _ => {}
             },
@@ -90,34 +96,6 @@ impl SnapshotQueries<'_> {
                 .and_then(nominal));
         }
         Ok(nominal(&alias.target))
-    }
-
-    fn field_nominal(
-        &self,
-        id: &DefinitionId,
-        query: Option<&FileQueries<'_>>,
-        offset: usize,
-        cancel: &CancellationToken,
-    ) -> Result<Option<DefinitionId>, AnalysisError> {
-        let catalog = self.analysis.aggregates(cancel)?.scope(cancel)?;
-        let Some(field) = catalog.field(id) else {
-            return Ok(None);
-        };
-        let Some(query) = query else {
-            return Ok(nominal(&field.ty));
-        };
-        let applied = query.type_at(offset);
-        if query.field_at(offset).as_ref() == Some(id) {
-            // Reads and assignment places already have their instantiated type.
-            return Ok(applied.as_ref().and_then(nominal));
-        }
-        // A written label instead sits inside the constructor or pattern.
-        let owner = FieldOwner {
-            declaration: &field.owner,
-            applied,
-        };
-        let ty = field_type(&field.ty, owner.substitution().as_ref(), cancel)?;
-        Ok(ty.as_ref().and_then(nominal))
     }
 }
 

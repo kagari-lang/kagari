@@ -255,6 +255,9 @@ fn type_hierarchy_resolves_cross_package_subtraits_and_nominal_implementors() {
         ("local =", handle),
         ("local }", handle),
         ("item: local", handle),
+        ("item: extracted", handle),
+        ("extracted }", handle),
+        ("item;", handle),
         ("Active::color", worker),
     ] {
         let value = location(&fixture.app_file, APP, spelling);

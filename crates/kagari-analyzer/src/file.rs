@@ -11,7 +11,7 @@ use kagari_base::{
 use kagari_hir::{
     hir::{
         expr::ExprKind,
-        ids::{BodyOwner, HirOwner},
+        ids::{BodyOwner, ExprId, HirOwner, PatternId},
         item::Item,
         place::PlaceKind,
     },
@@ -32,8 +32,18 @@ use kagari_sema::{
         statics::ImportedStatics,
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{NominalTy, Ty};
 use std::{cell::OnceCell, collections::HashSet};
+
+pub(crate) struct TraitDispatch {
+    pub(crate) interface: NominalTy,
+    pub(crate) receiver: Ty,
+}
+
+pub(crate) enum LabelOwner {
+    Constructor(ExprId),
+    Pattern(PatternId),
+}
 
 /// A visible lexical declaration paired with its checked type in this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,8 +232,8 @@ impl<'a> FileQueries<'a> {
 
     /// Return the checked field identity selected at a member name.
     ///
-    /// Covers source and external fields in reads and assignment paths. Receiver
-    /// and punctuation positions have no field target. An external schema can
+    /// Covers reads, assignment paths, constructor labels and pattern labels.
+    /// Receiver and punctuation positions have no field target. An external schema can
     /// retain an identity without a source declaration location; the owning shared
     /// type schema supplies its declaration.
     pub fn field_at(&self, offset: usize) -> Option<DefinitionId> {
@@ -255,7 +265,61 @@ impl<'a> FileQueries<'a> {
                 let span = sites.place_member_span(id)?;
                 (span.start <= offset && offset < span.end).then_some(field)
             });
-        expressions.chain(places).next().cloned()
+        expressions
+            .chain(places)
+            .next()
+            .or_else(|| {
+                self.field_label_at(self.owner_at(offset)?, offset)
+                    .map(|(_, field, _)| field)
+            })
+            .cloned()
+    }
+
+    fn owner_at(&self, offset: usize) -> Option<BodyOwner> {
+        self.body_owner().or_else(|| {
+            body_at(self.facts.lowered, offset, &self.cancel)
+                .ok()
+                .flatten()
+        })
+    }
+
+    fn field_label_at(
+        &self,
+        owner: BodyOwner,
+        offset: usize,
+    ) -> Option<(Span, &'a DefinitionId, LabelOwner)> {
+        let facts = self.facts();
+        let nodes = &facts.lowered.module.nodes;
+        let table = facts.typed.type_table();
+        let contains = |span: Span| span.start <= offset && offset < span.end;
+        for (id, span) in nodes.body_expression_sites(owner) {
+            self.cancel.check().ok()?;
+            if contains(span)
+                && let Some(init) = table.struct_init(id)
+                && let Some(spans) = self.sites().ok()?.struct_field_spans(id)
+            {
+                for (span, field) in spans.iter().zip(&init.fields) {
+                    if let (Some(span), Some(field)) = (span, field)
+                        && contains(*span)
+                    {
+                        return Some((*span, field, LabelOwner::Constructor(id)));
+                    }
+                }
+            }
+        }
+        for (id, span) in nodes.body_pattern_sites(owner) {
+            self.cancel.check().ok()?;
+            if contains(span)
+                && let Some(fields) = table.pattern_fields(id)
+            {
+                for (span, field) in self.sites().ok()?.pattern_fields(id, fields) {
+                    if contains(span) {
+                        return Some((span, field, LabelOwner::Pattern(id)));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Projects an identity already selected by lexical resolution or call checking.
@@ -347,10 +411,12 @@ impl<'a> FileQueries<'a> {
     /// Returns the most specific available checked type at a source byte offset.
     pub fn type_at(&self, offset: usize) -> Option<Ty> {
         let facts = self.facts();
-        let owner = match self.body_owner() {
-            Some(owner) => Some(owner),
-            None => body_at(facts.lowered, offset, &self.cancel).ok()?,
-        };
+        let owner = self.owner_at(offset);
+        if let Some(owner) = owner
+            && let Some((_, field, label)) = self.field_label_at(owner, offset)
+        {
+            return self.label_type(field, label, &self.cancel).ok().flatten();
+        }
         type_at_in(facts.lowered, facts.typed.type_table(), owner, offset)
     }
 
@@ -370,7 +436,7 @@ impl<'a> FileQueries<'a> {
     pub(crate) fn definition_with_receiver(
         &self,
         offset: usize,
-    ) -> Option<(&'a Declaration, Option<Ty>)> {
+    ) -> Option<(&'a Declaration, Option<TraitDispatch>)> {
         let facts = self.facts();
         if let Some(declaration) =
             DeclarationQueries::new(facts.lowered, facts.declarations).site_at(offset)
@@ -497,29 +563,10 @@ impl<'a> FileQueries<'a> {
             };
             Some((span, target))
         });
-        let initializer_fields =
-            facts
-                .lowered
-                .module
-                .nodes
-                .expressions()
-                .filter_map(|(id, expr)| {
-                    let ExprKind::StructInit { .. } = &expr.kind else {
-                        return None;
-                    };
-                    let spans = sites.struct_field_spans(id)?;
-                    let resolved = facts.typed.type_table().struct_init(id)?;
-                    spans
-                        .iter()
-                        .zip(&resolved.fields)
-                        .filter_map(|(span, field)| {
-                            let span = (*span)?;
-                            let field = facts.aggregates.field(field.as_ref()?)?;
-                            (span.start <= offset && offset < span.end)
-                                .then_some((span, &field.declaration))
-                        })
-                        .next()
-                });
+        let label = self
+            .owner_at(offset)
+            .and_then(|owner| self.field_label_at(owner, offset))
+            .and_then(|(span, id, _)| Some((span, &facts.aggregates.field(id)?.declaration)));
         let enum_owners = facts
             .lowered
             .module
@@ -546,11 +593,12 @@ impl<'a> FileQueries<'a> {
                 let ExprKind::Call { callee, .. } = &expr.kind else {
                     return None;
                 };
-                let call = facts.typed.type_table().call_resolution(id)?;
                 let callee_span = sites.expr_reference_span(*callee)?;
                 if !(callee_span.start <= offset && offset < callee_span.end) {
                     return None;
                 }
+                let table = facts.typed.type_table();
+                let call = table.call_resolution(id)?;
                 match call.target {
                     CallTarget::Function(function) => Some((
                         callee_span,
@@ -562,12 +610,20 @@ impl<'a> FileQueries<'a> {
                     CallTarget::SourceFunction(function) => {
                         Some((callee_span, self.source_function(&function)?.site, None))
                     }
-                    CallTarget::TraitMethod { method, .. } => Some((
-                        callee_span,
-                        &facts.aggregates.trait_method(&method)?.declaration,
-                        call.signature
-                            .and_then(|signature| signature.params.into_iter().next()),
-                    )),
+                    CallTarget::TraitMethod { method, interface } => {
+                        let receiver = match call.receiver {
+                            Some(expr) => table.expr_type(expr),
+                            None => table.protocol_receiver(id).cloned(),
+                        };
+                        Some((
+                            callee_span,
+                            &facts.aggregates.trait_method(&method)?.declaration,
+                            receiver.map(|receiver| TraitDispatch {
+                                interface,
+                                receiver,
+                            }),
+                        ))
+                    }
                     _ => None,
                 }
             });
@@ -579,7 +635,7 @@ impl<'a> FileQueries<'a> {
         expressions
             .chain(patterns)
             .chain(places)
-            .chain(initializer_fields)
+            .chain(label)
             .chain(enum_owners)
             .map(|(span, target)| (span, target, None))
             .chain(calls)

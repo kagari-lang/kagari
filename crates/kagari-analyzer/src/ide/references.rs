@@ -11,7 +11,7 @@ use crate::{
     file::FileQueries,
     ide::highlight::occurrences::{Occurrences, Symbol},
     lexical_index::LexicalIndex,
-    snapshot::CursorTarget,
+    snapshot::{CursorTarget, MethodTarget},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -221,7 +221,9 @@ impl<'a> WorkspaceQueries<'a> {
                 continue;
             }
             let queries = view.queries();
-            let Some((_, target)) = queries.target_at(file, offset, cancel)? else {
+            let Some((_, target)) =
+                queries.target_at(file, offset, MethodTarget::Contract, cancel)?
+            else {
                 return Ok(None);
             };
             let declaration = match target {

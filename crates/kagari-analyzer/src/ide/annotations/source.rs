@@ -3,9 +3,9 @@
 use crate::ide::imports;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_sema::{
-    aggregates::traits::MethodSignature,
     db::{ModuleView, ProjectView},
     declarations::Declarations,
+    types::NamedGenericParam,
 };
 use kagari_types::{
     language::constructors::NativeTypeConstructor,
@@ -18,7 +18,10 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(in crate::ide) enum Scope<'a> {
-    Method(&'a MethodSignature),
+    Impl {
+        parameters: &'a [NamedGenericParam],
+        method: &'a [NamedGenericParam],
+    },
     Local(&'a HashMap<&'a str, &'a GenericParam>),
 }
 
@@ -40,7 +43,7 @@ impl SourceTypes<'_> {
             ..*self
         };
         match ty.kind() {
-            TyKind::Builtin(BuiltinType::String) if matches!(self.scope, Scope::Local(_)) => {
+            TyKind::Builtin(BuiltinType::String) => {
                 self.path(&NativeTypeConstructor::String.declaration())
             }
             TyKind::Builtin(ty) => {
@@ -118,12 +121,14 @@ impl SourceTypes<'_> {
 
     fn parameter(&self, param: &GenericParam) -> Option<&str> {
         match &self.scope {
-            Scope::Method(method) => method
-                .generic_params
-                .iter()
-                .find(|binder| &binder.identity == param)
-                .map(|binder| binder.name.as_str())
-                .or_else(|| self.declarations.binder_name(param)),
+            Scope::Impl { parameters, method } => {
+                // Trait parameters have already been substituted. Only the new
+                // method's own binders can hide a destination impl parameter.
+                let visible = || method.iter().rev().chain(parameters.iter().rev());
+                let name = &visible().find(|binder| &binder.identity == param)?.name;
+                let selected = visible().find(|binder| &binder.name == name)?;
+                (&selected.identity == param).then_some(name.as_str())
+            }
             Scope::Local(binders) => {
                 let name = self.declarations.binder_name(param)?;
                 (binders.get(name).copied() == Some(param)).then_some(name)
@@ -132,7 +137,13 @@ impl SourceTypes<'_> {
     }
 
     fn shadowed(&self, name: &str) -> bool {
-        matches!(&self.scope, Scope::Local(binders) if binders.contains_key(name))
+        match self.scope {
+            Scope::Impl { parameters, method } => method
+                .iter()
+                .chain(parameters)
+                .any(|binder| binder.name == name),
+            Scope::Local(binders) => binders.contains_key(name),
+        }
     }
 
     fn path(&self, target: &DefinitionId) -> Option<String> {

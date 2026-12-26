@@ -452,6 +452,9 @@ test('ordinary interpolation contains names, not expressions or trivia', () => {
   for (const hole of ['name + 1', 'name.field', 'read()', 'module::VALUE', ' name', 'name ', 'name: ?', 'name:/*c*/?', 'name:q', 'true']) {
     assert.ok(parse('fn main() { "{' + hole + '}"; }').rootNode.hasError, hole);
   }
+  const malformed = parse('fn main() { "{name //text}"; val n = 1; }');
+  assert.ok(malformed.rootNode.hasError);
+  assert.deepEqual(nodes(malformed.rootNode, 'binding_statement').map(node => node.text), ['val n = 1;']);
   for (const literal of ['f"old"', 'fr"old"', '"}"', String.raw`"\x80"`, String.raw`"\u{_41}"`, String.raw`"\u{0000000}"`]) {
     assert.ok(parse('fn main() { ' + literal + '; }').rootNode.hasError, literal);
   }
@@ -482,7 +485,7 @@ test('raw delimiter bounds and multiline ranges retain physical source spelling'
   const extra = parse('fn main() { r#"text"##; }');
   assert.equal(nodes(extra.rootNode, 'raw_string_literal')[0].text, 'r#"text"#');
   assert.ok(extra.rootNode.hasError);
-  for (const literal of ['"bare\rCR"', 'r"bare\rCR"']) {
+  for (const literal of ['"bare\rCR"', 'r"bare\rCR"', '"bare\r"', 'b"bare\r"']) {
     assert.ok(parse('fn main() { ' + literal + '; }').rootNode.hasError);
   }
 });
@@ -520,7 +523,7 @@ test('async methods, typed closures and pattern bars use their owning syntax', (
 test('unsupported Rust syntax and non-ASCII identifiers are not silently accepted', () => {
   for (const source of [
     'fn main() { let x = 1; }', 'fn main() { var mut x = 1; }',
-    'fn main(x: dyn Trait) {}', "fn main(x: &'a T) {}",
+    'fn main(x: dyn Trait) {}', "fn main(x: &'a T) {}", 'fn main(f: fn(i32) ->) {}',
     'fn main() { f"old" }',
     'fn main() { async move { 1 } }', 'fn main() { await value; }',
     'fn 文() {}', 'fn async() {}',
@@ -564,6 +567,7 @@ for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
       ['文🙂"', '文🙂'], ['文🙂', '文🙂"'], ['"文🙂"', '"文🙂 {after}"'],
       ['{after}', '{{after}'], ['{{after}', '{after}'],
       ['{after}', '{after:?}'], ['{after:?}', '{after: ?}'], ['{after: ?}', '{after:?}'],
+      ['{after:?}', '{after:? tail'], [' tail', ' tail}'], [' tail}', '} tail'],
     ]],
     ['binding-pattern', `fn main() {${eol}val (left, Point { x: renamed, .. }) = input;${eol}val after = 42; }`, [
       ['.. }', '. }'], ['. }', '.. }'], ['.. })', '.. )'], ['.. )', '.. })'],

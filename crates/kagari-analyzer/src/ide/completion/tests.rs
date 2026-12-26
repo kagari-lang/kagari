@@ -549,7 +549,7 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
     const QUALIFIED: &str =
         include_str!("../../../tests/fixtures/lsp/completion-participation.kgr");
     let base = include_str!("../../../tests/fixtures/lsp/completion-base.kgr");
-    set_fixture(&mut sources, "base", fixture_module("base", &[]), base);
+    let base_file = set_fixture(&mut sources, "base", fixture_module("base", &[]), base);
     let extension = "impl base::Read<Marker> for base::Handle { fn read(self) {} }";
     for (implementation, imported, safe) in [
         ("", true, true),
@@ -564,7 +564,7 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
         let app = qualified.replace("extension::fetch()", "fet()");
         let offset = app.find("fet()").unwrap() + 3;
         let provider = format!("pub fn fetch() {{}}\npub struct Marker {{}}\n{implementation}");
-        set_fixture(
+        let extension_file = set_fixture(
             &mut sources,
             "extension",
             fixture_module("extension", &[]),
@@ -612,11 +612,12 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
             .definition_location(file, qualified.find("read()").unwrap(), &cancel)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            target.range.start,
-            base.find(if safe { "read:" } else { "read(self)" })
-                .unwrap()
-        );
+        let expected = if safe {
+            (base_file, base.find("read:").unwrap())
+        } else {
+            (extension_file, provider.find("read(self)").unwrap())
+        };
+        assert_eq!((target.file, target.range.start), expected);
     }
 }
 
@@ -777,7 +778,7 @@ fn downstream_named_imports_cannot_redirect_a_field_call() {
                 .start
         };
         let redirected = format!("use crate::api::fetch;\n{draft}");
-        assert_eq!(read(&redirected), redirected.find("fn read").unwrap() + 3);
+        assert_eq!(read(&redirected), redirected.find("read(self) {}").unwrap());
         assert_eq!(read(&draft), draft.find("val read").unwrap() + 4);
         let (file, view) = analyze(&draft);
         let at = draft.rfind("fetch();").unwrap();

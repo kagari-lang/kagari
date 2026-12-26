@@ -1,19 +1,22 @@
 use crate::{
     AnalyzerQueries,
     ide::{
-        code_actions::semantic_fixes,
+        code_actions::{semantic_fixes, trait_members::TraitFixes},
         imports::{self, ImportQuery},
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_core_source::include_foundation;
-use kagari_sema::db::{ProjectView, SemanticDb};
+use kagari_sema::{
+    db::{ProjectView, SemanticDb},
+    declarations::DeclarationId,
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::names::NameNamespace;
+use kagari_types::{language::constructors::NativeTypeConstructor, names::NameNamespace};
 
 const API: &str = include_str!("../../../tests/fixtures/lsp/actions-api.kgr");
 const ROOT: &str = include_str!("../../../tests/fixtures/lsp/actions-completion.kgr");
@@ -155,11 +158,13 @@ fn trait_stub_applies_the_implementation_type_arguments() {
     let (view, id) = analyze(TRAIT, &cancel);
     let input = view.source(id).unwrap();
     let diagnostics = view.diagnostics(id, &cancel).unwrap();
-    let diagnostic = diagnostics.iter().find(|diagnostic| {
-        matches!(&diagnostic.kind, DiagnosticKind::TraitMethodMismatch { method_name, .. } if method_name == "read")
-    }).unwrap_or_else(|| panic!("{diagnostics:?}"));
-    let plans = semantic_fixes(&view, input, diagnostic, Default::default(), &cancel).unwrap();
-    let [plan] = plans.as_slice() else {
+    let mut members = TraitFixes::default();
+    assert_eq!(diagnostics.len(), 4, "{diagnostics:?}");
+    for diagnostic in &diagnostics {
+        assert!(members.record(diagnostic));
+    }
+    let plans = members.plans(&view, input, &cancel).unwrap();
+    let [(_, plan)] = plans.as_slice() else {
         panic!("{plans:?}: {diagnostics:?}")
     };
     let [edit] = plan.edits.as_slice() else {
@@ -170,6 +175,123 @@ fn trait_stub_applies_the_implementation_type_arguments() {
     let (view, id) = analyze(&implemented, &cancel);
     let diagnostics = view.diagnostics(id, &cancel).unwrap();
     assert!(diagnostics.is_empty(), "{implemented}\n{diagnostics:?}");
+}
+
+const DESTINATION: &str = include_str!("../../../tests/fixtures/lsp/actions-destination.kgr");
+const LIMIT: &str = include_str!("../../../tests/fixtures/lsp/actions-limit.kgr");
+
+#[test]
+fn trait_stub_resolves_string_and_both_binder_levels_at_the_destination() {
+    let cancel = CancellationToken::default();
+    let fixed = repair(DESTINATION, "E0228").unwrap();
+    let (view, id) = analyze(&fixed, &cancel);
+    let diagnostics = view.diagnostics(id, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{fixed}\n{diagnostics:?}");
+    let definition = |offset| {
+        view.queries()
+            .definition_at(id, offset, &cancel)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        definition(fixed.rfind("String").unwrap()).id,
+        DeclarationId::Definition(NativeTypeConstructor::String.declaration())
+    );
+    let generated = fixed.rfind("fn take").unwrap();
+    let at = |fragment: &str| {
+        generated + fixed[generated..].find(fragment).unwrap() + fragment.len() - 1
+    };
+    assert_eq!(
+        definition(at("value: V")).origin.range.start,
+        fixed.find("impl<V").unwrap() + 5
+    );
+    assert_eq!(definition(at("other: U")).origin.range.start, at("take<U"));
+}
+
+#[test]
+fn trait_stub_rejects_capture_but_retains_independent_completion() {
+    let cancel = CancellationToken::default();
+    let source = DESTINATION
+        .replace("struct String {}", "use alloc::string::String;")
+        .replace(
+            "impl<V> contracts::Read<V> for Handle<V>",
+            "impl<String> contracts::Read<String> for Handle<String>",
+        )
+        .replace(
+            "take<U>(self, value: T, other: U) -> U",
+            "take<String>(self, value: T, other: String) -> String",
+        );
+    let (view, id) = analyze(&source, &cancel);
+    let diagnostics = view.diagnostics(id, &cancel).unwrap();
+    let captured = diagnostics.iter().find(|diagnostic| {
+        matches!(&diagnostic.kind, DiagnosticKind::TraitMethodMismatch { method_name, .. } if method_name == "take")
+    }).unwrap_or_else(|| panic!("{diagnostics:?}"));
+    let fixes = semantic_fixes(
+        &view,
+        view.source(id).unwrap(),
+        captured,
+        Default::default(),
+        &cancel,
+    )
+    .unwrap();
+    assert!(fixes.is_empty(), "{fixes:?}");
+    let offset = source.rfind('{').unwrap() + 1;
+    let list = view
+        .queries()
+        .completion(id, offset, None, Default::default(), &cancel)
+        .unwrap()
+        .unwrap();
+    let [stub] = list.candidates.as_slice() else {
+        panic!("{list:?}")
+    };
+    assert_eq!(stub.label, "read");
+    let mut applied = source;
+    applied.replace_range(
+        list.replacement.start..list.replacement.end,
+        stub.insertion.as_deref().unwrap(),
+    );
+    let (view, id) = analyze(&applied, &cancel);
+    let result = view
+        .queries()
+        .definition_at(id, applied.rfind("String").unwrap(), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        result.id,
+        DeclarationId::Definition(NativeTypeConstructor::String.declaration())
+    );
+    let remaining = view.diagnostics(id, &cancel).unwrap();
+    assert!(
+        matches!(remaining.as_slice(), [diagnostic] if diagnostic.kind == captured.kind),
+        "{applied}\n{remaining:?}"
+    );
+}
+
+#[test]
+fn trait_stub_requires_a_supported_absent_constant_for_e0209() {
+    let fixed = repair(LIMIT, "E0209").unwrap();
+    assert!(fixed.contains("const MAX: i32 = 0;"));
+    assert_eq!(fixed.matches("const DEFAULT").count(), 1);
+    check_expressions(&fixed, 0);
+    let mixed = LIMIT.replace("const MAX: i32;", "const MAX: i32; fn read(self) -> bool;");
+    let invalid = mixed.replace("Box<T> {}", "Box<T> { const MAX: bool = false; }");
+    assert!(repair(&invalid, "E0209").is_none());
+    let shadowed = mixed.replace("impl<T> Limit for Box<T>", "impl<i32> Limit for Box<i32>");
+    assert!(repair(&shadowed, "E0209").is_none());
+    let offset = shadowed.rfind('{').unwrap() + 1;
+    let cancel = CancellationToken::default();
+    let (view, id) = analyze(&shadowed, &cancel);
+    let list = view
+        .queries()
+        .completion(id, offset, None, Default::default(), &cancel)
+        .unwrap()
+        .unwrap();
+    let labels = list
+        .candidates
+        .iter()
+        .map(|candidate| candidate.label.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["read"]);
 }
 
 #[test]

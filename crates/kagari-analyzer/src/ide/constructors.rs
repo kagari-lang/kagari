@@ -1,7 +1,7 @@
 //! Constructor facts shared by field completion, type navigation and missing-entry actions.
 
 use crate::{
-    file::{FileQueries, VisibleBinding},
+    file::{FileQueries, LabelOwner, VisibleBinding},
     ide::imports,
 };
 use kagari_base::{
@@ -136,6 +136,30 @@ impl FieldOwner<'_> {
                 })
         });
         Ok(fields.chain(payload))
+    }
+}
+
+impl FileQueries<'_> {
+    /// Reads and places already carry the applied field type. Only a label
+    /// needs a substitution from its checked enclosing constructor or pattern.
+    pub(crate) fn label_type(
+        &self,
+        id: &DefinitionId,
+        label: LabelOwner,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Ty>, Cancelled> {
+        let facts = self.facts();
+        let Some(field) = facts.aggregates.field(id) else {
+            return Ok(None);
+        };
+        let owner = match label {
+            LabelOwner::Constructor(expr) => FieldOwner::structure(self, expr, &field.owner),
+            LabelOwner::Pattern(pattern) => FieldOwner {
+                declaration: &field.owner,
+                applied: facts.typed.type_table().pattern_type(pattern).cloned(),
+            },
+        };
+        field_type(&field.ty, owner.substitution().as_ref(), cancel)
     }
 }
 

@@ -1,0 +1,17 @@
+mod contracts {
+    use alloc::string::String;
+
+    pub trait Read<T> {
+        fn read(self) -> String;
+
+        fn take<U>(self, value: T, other: U) -> U;
+    }
+}
+
+struct String {}
+
+struct Handle<V> {
+    val value: V,
+}
+
+impl<V> contracts::Read<V> for Handle<V> {}

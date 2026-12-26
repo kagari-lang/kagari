@@ -5,6 +5,7 @@ pub(crate) mod generics;
 use self::generics::GenericScopes;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
+    identity::definition::DefinitionId,
     span::Span,
 };
 use kagari_hir::{
@@ -48,6 +49,7 @@ pub(crate) struct SourceSites<'a> {
     generic_receivers: HashMap<usize, GenericParamId>,
     types: HashMap<(usize, usize), TypeSite>,
     patterns: HashMap<(usize, usize), Vec<Span>>,
+    pattern_labels: HashMap<(usize, usize), Vec<Span>>,
     range_bounds: HashMap<(usize, usize), [Option<Span>; 2]>,
     pub(crate) imports: Vec<Vec<(usize, Span)>>,
 }
@@ -109,6 +111,7 @@ impl<'a> SourceSites<'a> {
             generic_receivers: HashMap::new(),
             types: HashMap::new(),
             patterns: HashMap::new(),
+            pattern_labels: HashMap::new(),
             range_bounds: HashMap::new(),
             imports: Vec::new(),
         };
@@ -229,9 +232,20 @@ impl<'a> SourceSites<'a> {
                 }
                 NodeRef::Pattern(pattern) => {
                     if let Some(path) = pattern.path() {
-                        sites
-                            .patterns
-                            .insert(key(pattern.body_span()), path_spans(path));
+                        let key = key(pattern.body_span());
+                        sites.patterns.insert(key, path_spans(path));
+                        for field in pattern.fields() {
+                            if cancel.check().is_err() {
+                                return false;
+                            }
+                            if let Some(name) = field.name() {
+                                sites
+                                    .pattern_labels
+                                    .entry(key)
+                                    .or_default()
+                                    .push(name.body_span());
+                            }
+                        }
                     } else if let Some(bounds) = pattern.range_bounds() {
                         // Keep left and right in place even for `0..=MAX` or a missing end.
                         let spans = bounds.map(|bound| match bound {
@@ -348,6 +362,27 @@ impl<'a> SourceSites<'a> {
                 .copied(),
             _ => None,
         }
+    }
+
+    /// Sema omits unknown, absent and duplicate labels. Consume an identity
+    /// only when the next written name matches, never by field position.
+    pub(crate) fn pattern_fields<'s, 'f: 's>(
+        &'s self,
+        id: PatternId,
+        fields: &'f [DefinitionId],
+    ) -> impl Iterator<Item = (Span, &'f DefinitionId)> + 's {
+        let mut resolved = fields.iter().peekable();
+        let text = self.lowered.source.text();
+        self.pattern_labels
+            .get(&key(self.lowered.module.pattern_span(id)))
+            .into_iter()
+            .flatten()
+            .filter_map(move |&span| {
+                let name = &text[span.start..span.end];
+                resolved
+                    .next_if(|id| id.name() == Some(name))
+                    .map(|id| (span, id))
+            })
     }
 
     pub(crate) fn pattern_path_spans(&self, id: PatternId) -> &[Span] {

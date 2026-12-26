@@ -11,7 +11,7 @@ use crate::{
     protocol::source_name,
 };
 use kagari_analyzer::ide::{
-    code_actions::{self, EditPlan, LintFixes},
+    code_actions::{self, EditPlan, LintFixes, trait_members::TraitFixes},
     imports::{self, shared::SharedRoutes},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
@@ -54,6 +54,21 @@ struct ActionQuery {
 struct Trigger {
     range: Range,
     code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    member_message: Option<String>,
+}
+
+impl Trigger {
+    fn new(range: Range, code: String, message: impl FnOnce() -> String) -> Self {
+        // Sibling members share the impl range, but only some may be renderable.
+        // Compare the published message verbatim; never parse it for edit facts.
+        let member_message = matches!(code.as_str(), "E0208" | "E0209" | "E0228").then(message);
+        Self {
+            range,
+            code,
+            member_message,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, Hash, PartialEq, Eq)]
@@ -120,10 +135,7 @@ pub(crate) fn run(
             let Some(NumberOrString::String(code)) = diagnostic.code else {
                 continue;
             };
-            let trigger = Trigger {
-                code,
-                range: diagnostic.range,
-            };
+            let trigger = Trigger::new(diagnostic.range, code, || diagnostic.message);
             match diagnostic.source.as_deref() {
                 Some("kagari") => query.compiler.insert(trigger),
                 Some("kagari-lint") => query.lints.insert(trigger),
@@ -275,26 +287,27 @@ fn fixes(
     cancel: &CancellationToken,
 ) -> Result<Vec<Candidate>, String> {
     let view = &request.views[index];
-    let requested = |triggers: &HashSet<Trigger>, code: &str, span: Span| {
+    let selected = |span: Span| {
         if span.start > selection.end || selection.start > span.end {
             return None;
         }
-        let trigger = Trigger {
-            range: range(input, span)?,
-            code: code.to_owned(),
-        };
-        triggers.contains(&trigger).then_some(trigger)
+        range(input, span)
+    };
+    let requested = |kind: &DiagnosticKind, span| {
+        let trigger = Trigger::new(selected(span)?, kind.code().to_owned(), || kind.to_string());
+        query.compiler.contains(&trigger).then_some(trigger)
     };
     let mut plans = Vec::new();
     if !query.compiler.is_empty() {
         let mut constructors = HashSet::new();
-        for diagnostic in view
+        let diagnostics = view
             .diagnostics(input.id(), cancel)
-            .map_err(|error| error.to_string())?
-        {
+            .map_err(|error| error.to_string())?;
+        let mut members = TraitFixes::default();
+        for diagnostic in &diagnostics {
             poll(cancel)?;
             if let Some(span) = diagnostic.span
-                && let Some(trigger) = requested(&query.compiler, diagnostic.kind.code(), span)
+                && let Some(trigger) = requested(&diagnostic.kind, span)
                 && input.text().get(span.start..span.end).is_some()
             {
                 // E0222 can appear once per missing field on the same literal.
@@ -310,7 +323,7 @@ fn fixes(
                     continue;
                 }
                 if request.client.document_changes {
-                    let record = view.diagnostic_record(input.id(), &diagnostic, |source| {
+                    let record = view.diagnostic_record(input.id(), diagnostic, |source| {
                         if workspace.editable(source.id()) {
                             DiagnosticSource::Editable
                         } else {
@@ -321,11 +334,14 @@ fn fixes(
                         plans.extend(Candidate::suggestions(record, trigger.clone()));
                     }
                 }
+                if members.record(diagnostic) {
+                    continue;
+                }
                 plans.extend(
                     code_actions::semantic_fixes(
                         view,
                         input,
-                        &diagnostic,
+                        diagnostic,
                         imports::Search {
                             lexical: request.lexical,
                             shared: routes.owner(index),
@@ -340,6 +356,16 @@ fn fixes(
                 );
             }
         }
+        for (diagnostic, plan) in members
+            .plans(view, input, cancel)
+            .map_err(|error| error.to_string())?
+        {
+            if let Some(span) = diagnostic.span
+                && let Some(trigger) = requested(&diagnostic.kind, span)
+            {
+                plans.push(Candidate::indexed(input, Selector::Compiler(trigger), plan));
+            }
+        }
     }
     if !query.lints.is_empty() {
         let lints = lint_files(view, [input.id()], cancel)
@@ -349,7 +375,11 @@ fn fixes(
         for record in lints {
             poll(cancel)?;
             let Some(span) = record.span else { continue };
-            if let Some(trigger) = requested(&query.lints, &record.code, span.range)
+            if let Some(range) = selected(span.range)
+                && let Some(trigger) =
+                    query
+                        .lints
+                        .get(&Trigger::new(range, record.code.clone(), || record.message))
                 && span.file == input.id()
                 && span.revision == input.revision()
                 && let Some(lint) = LintId::parse(&record.code)

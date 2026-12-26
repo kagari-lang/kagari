@@ -17,7 +17,7 @@ struct Triple {
 }
 
 fn pick(Side: i32, side: Side, input: Triple) -> i32 {
-    val Triple { : a, middle: b, last: c } = input;
+    val Triple { : a, unknown: _, middle: b, middle: _, last: c } = input;
     val pair = (Side::, Side);
     val other = (Shelf::Shelf::, 1);
     match side {

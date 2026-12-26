@@ -24,7 +24,7 @@
     "virtualWorkspaces": false
   },
   "scripts": {
-    "test": "node --test ../tests/vscode/*.test.mjs",
+    "test": "node --test ../tests/vscode/*.test.mjs settings.test.cjs",
     "package": "node ../scripts/package-vscode.mjs"
   },
   "contributes": {

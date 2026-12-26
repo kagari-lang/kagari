@@ -309,6 +309,15 @@ fn missing_names_never_redirect_renames_to_a_qualifier_or_a_later_field() {
     let physical = sources.snapshot();
     let views = [project(&physical, None, "lib", &cancel)];
     let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    for invalid in ["unknown: _", "middle: _"] {
+        assert_eq!(
+            views[0]
+                .queries()
+                .definition_location(file, INPUT.find(invalid).unwrap(), &cancel)
+                .unwrap(),
+            None
+        );
+    }
     for (key, name, sites) in [
         (
             "Side + b",
@@ -339,6 +348,16 @@ fn missing_names_never_redirect_renames_to_a_qualifier_or_a_later_field() {
             })
             .collect::<Vec<_>>();
         assert_eq!(plan.changes, expected, "{key}");
+        if matches!(name, "middle" | "last") {
+            assert_eq!(
+                views[0]
+                    .queries()
+                    .definition_location(file, offset, &cancel)
+                    .unwrap(),
+                Some(expected[0]),
+                "{key} after a missing label"
+            );
+        }
     }
 }
 

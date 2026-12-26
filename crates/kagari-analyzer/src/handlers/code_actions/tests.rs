@@ -74,6 +74,7 @@ impl Example {
             Trigger {
                 code: "E0204".into(),
                 range: range(&self.input, self.primary.range).unwrap(),
+                member_message: None,
             },
         )
         .collect()

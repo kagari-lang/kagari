@@ -6,10 +6,10 @@ export const languageDirectory = new URL('../../zed/languages/kagari/', import.m
 export function query(name) {
   return new Parser.Query(Kagari, readFileSync(new URL(name, languageDirectory), 'utf8'));
 }
-export function parse(text) {
+export function parse(text, oldTree) {
   const parser = new Parser();
   parser.setLanguage(Kagari);
-  return parser.parse(text);
+  return parser.parse(text, oldTree);
 }
 const highlights = query('highlights.scm');
 export function captures(text) {

@@ -4435,7 +4435,7 @@
     "fields": {},
     "children": {
       "multiple": true,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "array_type",
@@ -4459,6 +4459,10 @@
         },
         {
           "type": "qualified_type",
+          "named": true
+        },
+        {
+          "type": "return_type",
           "named": true
         },
         {
@@ -5168,11 +5172,15 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
           "type": "interpolation_format",
+          "named": true
+        },
+        {
+          "type": "string_content",
           "named": true
         }
       ]

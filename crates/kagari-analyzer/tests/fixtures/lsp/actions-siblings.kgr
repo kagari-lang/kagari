@@ -1,0 +1,14 @@
+trait Limit {
+    const MAX: i32;
+    const OK: bool;
+
+    fn take<i32>(self, value: i32) -> Self;
+
+    fn read(self) -> bool;
+}
+
+struct Box<T> {
+    val x: T,
+}
+
+impl<i32> Limit for Box<i32> {}

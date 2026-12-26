@@ -1,0 +1,10 @@
+trait Limit {
+    const MAX: i32;
+    const DEFAULT: i32 = 1;
+}
+
+struct Box<T> {
+    val value: T,
+}
+
+impl<T> Limit for Box<T> {}

@@ -400,7 +400,7 @@ impl FileQueries<'_> {
     }
 }
 
-fn explicit_implementation<'a>(
+pub(crate) fn explicit_implementation<'a>(
     catalog: &CatalogView<'a>,
     interface: &NominalTy,
     receiver: &Ty,

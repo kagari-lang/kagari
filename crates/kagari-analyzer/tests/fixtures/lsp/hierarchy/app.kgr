@@ -32,7 +32,10 @@ pub fn classify(value: Alias) -> Shade {
             parameter
         }
         val local = echo(value);
-        val _unused = Wrapper { item: local };
+        val wrapped = Wrapper { item: local };
+        val Wrapper { item: extracted } = wrapped;
+        val _read = wrapped.item;
+        val _binding = extracted;
         Active::color()
     }
 }
