@@ -198,6 +198,17 @@ work and acceptance criteria.
   defines when work can disappear. The [workload plan](native-runtime-workloads-plan.md#jit-performance-priorities)
   prioritizes findings from the [boundary review](jit-boundary-and-publication-tables-design.md)
   and [inlining and ABI review](jit-inlining-escape-and-call-abi-design.md).
+- [JIT ABI, universal inlining, and hybrid moving nursery architecture redesign](jit-and-nursery-architecture-redesign.md):
+  two-way red-team-hardened (v2) master architecture redesign (`RS-A1`–`RS-A3`,
+  `RS-B1`–`RS-B4`, `RS-C0`–`RS-C4`) synthesized from the 4-way AWFY autopsy
+  (`9f9559c18`), detailing the three structural walls, five immediate low-level
+  leaks, producer-managed Cranelift 0.139 `UserStackMap` + exit-trampoline
+  FP-chain native ABI, hardened Fast Native Leaf + BX01 `m.method`, universal
+  inlining (with dual-entry reload preservation) + post-inline SSA/`AliasRegionData`
+  pipeline, moving-root migration (`RS-C0`), lazy adaptive moving TLAB
+  Eden/Survivor nursery (interlocked with incremental Major Mark/Remark) +
+  8-consumer compact struct packing, exact per-primitive instruction/GC cost
+  proofs, and legacy workaround deletion ledger.
 - [Runtime and GC diagnostics and observability plan](runtime-observability-design.md):
   red-team-hardened standalone plan (`OB1`–`OB4`) adding zero-hot-path-cost
   `Runtime::gc_stats()`, `Runtime::set_gc_observer()` and CLI `--gc-trace` /
