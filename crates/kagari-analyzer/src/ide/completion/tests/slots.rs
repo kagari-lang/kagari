@@ -114,6 +114,31 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
 fn templates_preserve_existing_declarations_delimiters_and_continuations() {
     for (source, label, expected) in [
         ("pub async f¦", "fn", Some("fn $1($2) {\n    $0\n}")),
+        (
+            "st¦ struct Other {}",
+            "struct",
+            Some("struct $1 {\n    $0\n}"),
+        ),
+        (
+            "en¦ pub enum State {}",
+            "enum",
+            Some("enum $1 {\n    $0\n}"),
+        ),
+        ("tr¦ trait Next {}", "trait", Some("trait $1 {\n    $0\n}")),
+        (
+            "im¦ impl Read for S {}",
+            "impl",
+            Some("impl $1 {\n    $0\n}"),
+        ),
+        (
+            "fn f() { val x = ma¦; }",
+            "match",
+            Some("match $1 {\n    $2 => {\n        $0\n    },\n}"),
+        ),
+        ("fn f() { i¦ check() {} }", "if", None),
+        ("fn f() { ma¦ check() { _ => 1 } }", "match", None),
+        ("fn f() { wh¦ val Some(x) = next() {} }", "while", None),
+        ("fn f() { v¦ name: i32 = 1; }", "var", None),
         ("native async f¦;", "fn", Some("fn $1($2)")),
         ("trait T { ¦ }", "fn", Some("fn $1($2);$0")),
         ("impl S { native ¦ }", "fn", Some("fn $1($2);$0")),
@@ -133,6 +158,11 @@ fn templates_preserve_existing_declarations_delimiters_and_continuations() {
             Some("fn $1($2) {\n    $0\n}"),
         ),
         ("value struct S { pub v¦ }", "val", Some("val $1: $2$0")),
+        (
+            "struct S { ¦val other: bool }",
+            "var",
+            Some("var $1: $2,$0"),
+        ),
         (
             "struct S { pub v¦, val id: i32 }",
             "var",

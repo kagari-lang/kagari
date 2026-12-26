@@ -6,6 +6,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     typeck::{
         constraints,
+        members::projection_bound,
         state::TypeCheckState,
         table::{ResolvedTypeRef, ResolvedTypeTarget, SignatureFacts},
         ty::{self, TypeContext, resolve_path_reference, resolve_type_in},
@@ -29,7 +30,7 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::ty::{NominalTy, Ty, TyKind, refinements::merge};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use smallvec::SmallVec;
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -665,28 +666,7 @@ fn projection_owner(
             .iter()
             .any(|name| name == member)
     });
-    projection_bound(candidates, cancel)
-}
-
-// Header resolution precedes the implementation catalog. Two projected
-// equalities can name the same output through different receivers. Keep
-// the projection symbolic until checked lookup can compare both paths.
-fn projection_bound(candidates: Vec<NominalTy>, cancel: &CancellationToken) -> Option<NominalTy> {
-    let mut merged = merge(candidates, cancel).ok()?;
-    if merged.len() > 1 {
-        for bound in &mut merged {
-            bound
-                .associated_types
-                .retain(|_, ty| !ty.contains_projection());
-        }
-        merged = merge(merged, cancel).ok()?;
-        let [owner] = merged.as_mut_slice() else {
-            return None;
-        };
-        owner.associated_types.clear();
-    }
-    let [owner] = merged.try_into().ok()?;
-    Some(owner)
+    projection_bound(candidates, None, cancel)
 }
 
 // Generic IDs in the parameter vectors identify the declaration owner; names
@@ -792,22 +772,8 @@ pub(super) fn qualified_projection(
         });
     }
     if matches!(receiver.kind(), TyKind::Parameter(_)) {
-        // A qualifier can only refer to equalities already supplied by
-        // this receiver's bounds. Distinct input arguments never combine.
-        let mut available = projection_sources(module, &receiver, context, table, cancel);
-        available.retain(|bound| {
-            bound.declaration == interface.declaration
-                && bound.arguments == interface.arguments
-                && !bound.is_unresolved()
-        });
-        if !interface.associated_types.iter().all(|(member, value)| {
-            available
-                .iter()
-                .any(|bound| bound.associated_types.get(member) == Some(value))
-        }) {
-            return Ty::error();
-        }
-        let Some(bound) = projection_bound(available, cancel) else {
+        let available = projection_sources(module, &receiver, context, table, cancel);
+        let Some(bound) = projection_bound(available, Some(&interface), cancel) else {
             return Ty::error();
         };
         interface = bound;

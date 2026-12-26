@@ -738,6 +738,63 @@ fn shared_alias_limit_counts_targets_not_facades() {
 }
 
 #[test]
+fn type_edits_require_a_shared_declaration_even_for_plain_clients() {
+    let mut sources = SourceDatabase::default();
+    let source = "type A = dep::Par;\ntype B = Par;";
+    for (path, package, text) in [
+        ("/app.kgr", "app", source),
+        ("/left.kgr", "left", "pub type Parcel<T> = T;"),
+        ("/right.kgr", "right", "pub type Parcel<T, U> = T;"),
+    ] {
+        sources
+            .bind_module(path, ModuleIdentity::root(package))
+            .unwrap();
+        sources
+            .set(path, text.into(), SourceLayer::Overlay)
+            .unwrap();
+    }
+    let snapshot = sources.snapshot();
+    let input = snapshot.file(sources.file_id("/app.kgr").unwrap()).unwrap();
+    let owner = |package| analyze(with_alias(&snapshot, package));
+    let left = owner("left");
+    let versions = [ContextVersion(1), ContextVersion(2)];
+    for (other, agreed) in [(owner("left"), true), (owner("right"), false)] {
+        let views = [left.clone(), other];
+        for snippets in [true, false] {
+            let mut input_request = request(&views, &versions);
+            input_request.client.completion_snippets = snippets;
+            for (line, head) in source.lines().enumerate() {
+                let at = Position::new(line as u32, head.find(';').unwrap() as u32);
+                let list: CompletionList = from_value(
+                    complete_request(input, &input_request, at, &Default::default()).unwrap(),
+                )
+                .unwrap();
+                let mut matches = list.items.iter().filter(|item| item.label == "Parcel");
+                if !agreed {
+                    assert!(matches.next().is_none());
+                    continue;
+                }
+                let item = matches.next().unwrap();
+                assert!(matches.next().is_none());
+                let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+                    panic!()
+                };
+                assert_eq!(
+                    edit.new_text,
+                    if snippets { "Parcel<$1>$0" } else { "Parcel" }
+                );
+                assert_eq!(
+                    item.additional_text_edits
+                        .as_ref()
+                        .map(|edits| edits[0].new_text.as_str()),
+                    (line == 1).then_some("use dep::Parcel;\n")
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn shared_routes_intersect_before_selecting_an_alias() {
     let mut sources = SourceDatabase::default();
     let source = "fn run() { fet(); }";

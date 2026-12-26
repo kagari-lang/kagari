@@ -1,5 +1,6 @@
 //! Attached attributes use the shared declaration/value grammar, with bounded nesting.
 
+use super::signature::PathContext;
 use kagari_source::diagnostic::DiagnosticKind;
 
 use crate::{
@@ -130,7 +131,7 @@ impl Parser<'_> {
             let mark = self.begin();
             let hash = self.take();
             let open = self.expect(TokenKind::LBracket, DiagnosticKind::UnexpectedToken);
-            let path = self.parse_path();
+            let path = self.parse_path(PathContext::Prefix);
             let payload = if let Some(equal) = self.eat(TokenKind::Eq) {
                 Some(AttributePayload::Value {
                     equal,
@@ -246,15 +247,9 @@ impl Parser<'_> {
             }
             _ if self.path_starts() => {
                 let mark = self.begin();
-                let path = self.parse_path();
+                let path = self.parse_started_path(PathContext::Prefix);
                 self.end(mark);
-                Built {
-                    node: match path {
-                        Required::Present(path) => Required::Present(AttributeValue::Path(path)),
-                        Required::Missing { at } => Required::Missing { at },
-                    },
-                    depth: self.completed_depth,
-                }
+                Built::present(AttributeValue::Path(path), self.completed_depth)
             }
             _ => {
                 self.error_here(DiagnosticKind::ExpectedExpression);

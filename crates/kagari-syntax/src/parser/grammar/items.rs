@@ -18,8 +18,9 @@ use crate::{
     },
     parser::{
         core::{Built, Parser},
-        grammar::attributes::AttributedItemKind::{
-            Keyword, ModifiedStruct, UnrecognizedPrefixedItem,
+        grammar::{
+            attributes::AttributedItemKind::{Keyword, ModifiedStruct, UnrecognizedPrefixedItem},
+            signature::PathContext,
         },
     },
     token::TokenKind,
@@ -641,14 +642,9 @@ impl Parser<'_> {
         if !self.use_tree_starts() {
             self.error_here(DiagnosticKind::ExpectedUseTree);
         }
-        let prefix = if self.path_starts() {
-            match self.parse_path() {
-                Required::Present(path) => Some(path),
-                Required::Missing { .. } => None,
-            }
-        } else {
-            None
-        };
+        let prefix = self
+            .path_starts()
+            .then(|| self.parse_started_path(PathContext::Prefix));
         let suffix = if self.at(TokenKind::LBrace) {
             if prefix.is_some() {
                 self.error_here(DiagnosticKind::ExpectedUseTree);

@@ -1027,6 +1027,15 @@ uses the same access rules for reachable workspace, Core and Std declarations.
        snippets, in a constant, import or pattern, on an assignment target,
        before `::` or at existing calls, including through parentheses.
        Suppress choices that would denote a different field or method.
+     - At a terminal type use, derive arity from the selected declaration,
+       not its label or the expansion of an alias. Snippet clients receive
+       `Vec<$1>$0` or `Result<$1, $2>$0` independently of callable settings.
+       Keep existing arguments, qualified continuations and plain spelling
+       for clients without snippet support. For associated types use the
+       enclosing declaration's applied bounds. Ambiguous projections require
+       qualification by the declaring trait. For empty and partial positional
+       patterns, validate the whole slot layout and count suffixes after rest
+       from the end, including the proposed slot.
      - [Templates](../crates/kagari-analyzer/src/ide/completion/templates.rs)
        extend legal keyword entries at open slots. Retain surrounding
        punctuation and line endings. Leave base indentation to clients
@@ -1278,11 +1287,11 @@ Verify that old results cannot reappear when a later bucket is cleared.
 For clean edits, require current open analysis from every selected owner
 in addition to observing an empty publication.
 
-## 8. Proposed editing architecture
+## 8. Editing invariants and regression controls
 
-**Reviewed proposal, not shipped behavior.** The [audit](architecture-audit/editor-experience.md)
-supplies the counterexamples and [roadmap](implementation-roadmap.md#editor-experience-audit)
-owns execution. The unit of correctness is a user operation on a captured
+The [audit](architecture-audit/editor-experience.md) supplies the original
+counterexamples. The [roadmap](implementation-roadmap.md#editor-experience-audit)
+records local implementation evidence and limits, not a package release. The unit of correctness is a user operation on a captured
 revision, not a label, a diagnostic count or a successful RPC. For a selected
 symbol the edit must denote the offered target; for a refactor, unrelated
 uses must retain their meaning. Partial input may remain incomplete. A
@@ -1452,8 +1461,8 @@ calls and `async { ... }.await` intact. A closing token must actually belong
 to every required enclosing operand before offering an outer continuation;
 `next(inner() ¦;` still has an open call. Suppress a
 second `else` even across trivia. On unresolved boundaries prefer a safe
-spelling over manufacturing a body. Delete `next_line_statement`,
-`terminated_line` and the draft unconditional sibling token list. If syntax
+spelling over manufacturing a body. Do not infer siblings from a newline,
+a semicolon scan or an unconditional list of following keywords. If syntax
 lost a sibling, repair recovery at the narrow owning grammar production:
 for adjacent named fields retain the next unambiguous field after reporting
 a missing comma. Do not consume a call, update tail or closing delimiter.
@@ -1491,24 +1500,19 @@ per suggestion. Test an already bound `h.read()` alongside a proposed import
 of a function with a same-named trait. An explicit user-authored `use` is
 not a promise that the user wants the old scope preserved.
 
-**C1–C3.** Replace list-wide `bare_value` / `allow_call` with a per-candidate
-insertion choice. Retain the checked type and identity for display and
-resolve. Replace independent optional template and call decisions with one
-choice: plain spelling, structural template, invocation with `CallParameters`,
-or type application with required arity. Suppression means no item. Derive
+**C1–C3.** Retain the checked type and identity for display and resolve.
+Each candidate has one insertion choice: plain spelling, structural template,
+invocation with `CallParameters`, or type application with required arity. Suppression means no item. Derive
 ranking from the same choice, not a second call heuristic. Keep parameter
 names and arity in one place, including callable detail when inserting a
-value. Remove the list flag, `ranking_type(bare_value)` and the separate
-imported-call decision together with their consumers. Migrate flag tests to
-assert actual item edits and ranking. Keep shared `ImportSuggestion` free of
+value. Assert actual item edits and ranking. Keep shared `ImportSuggestion` free of
 snippet policy; project each agreed import through the same IDE decision.
 
 For the destination, project any known callable constraint from the checked
 call parameter. Compare the offered value and result using Sema's existing
-substitution and bound rules. [Named function inference](../crates/kagari-sema/src/typeck/body/function_values.rs#L33-L85)
-currently also writes type tables and diagnostics. Factor out only the
-side-effect-free calculation needed by both owners if it is not already
-available. Never run that mutating path on hypothetical names. If constraints
+substitution and bound rules. [Named function inference](../crates/kagari-sema/src/typeck/body/function_values.rs)
+also writes type tables and diagnostics. Share only the side-effect-free
+calculation; never run the mutating path on hypothetical names. If constraints
 are missing, keep an unknown distinct from a proven match. Test local and
 imported `id<T>(x:T) -> T` against `F: Fn(bool) -> bool` and a failing bound.
 
@@ -1531,7 +1535,7 @@ the selected type or alias declaration, not its expanded result or label.
 At a terminal type use with no existing arguments, insert `Vec<$1>$0` or
 `Result<$1, $2>$0`. Use the same rule for renamed, qualified, imported and
 nested types. Exclude `use`, `::` continuations, existing lists, constructors,
-inference sites and comparisons. The proposal uses one stop per required
+inference sites and comparisons. Kagari uses one stop per required
 argument plus an exit stop; it is not Rust's single `$0`. `callableSnippets`
 controls calls, not type arguments. Generic signature help is a separate
 optional decision: recognize a parsed argument list, project the declaration

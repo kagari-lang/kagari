@@ -411,7 +411,11 @@ impl AliasValidation<'_> {
             if let Some(&bounds) = function_bounds.get(&reference) {
                 self.application(alias, reference, bounds, diagnostics);
             } else {
-                let bounds = self.context_bounds(reference, signatures);
+                let bounds = signatures.declaration_bounds(
+                    self.lowered,
+                    self.declarations,
+                    self.lowered.module.type_ref_span(reference),
+                );
                 self.application(alias, reference, &bounds, diagnostics);
             }
         }
@@ -468,10 +472,18 @@ impl AliasValidation<'_> {
         }
         bounds
     }
+}
 
-    fn context_bounds(&self, reference: TypeRefId, signatures: &ModuleSignatures) -> GenericBounds {
-        let module = &self.lowered.module;
-        let span = module.type_ref_span(reference);
+impl ModuleSignatures {
+    /// Checked assumptions for a non-function header in this lowering. Function
+    /// and method signatures carry their own (including inherited) bounds.
+    pub fn declaration_bounds(
+        &self,
+        lowered: &LoweredModule,
+        declarations: &Declarations,
+        span: Span,
+    ) -> GenericBounds {
+        let module = &lowered.module;
         // Top-level item sites follow the disjoint syntax items. Methods and
         // associated members stay inside their trait or implementation site.
         let before = module
@@ -485,17 +497,16 @@ impl AliasValidation<'_> {
             return GenericBounds::default();
         }
         let type_bounds = |owner| {
-            self.declarations
+            declarations
                 .definition(owner)
-                .and_then(|id| signatures.type_bounds(id))
+                .and_then(|id| self.type_bounds(id))
                 .cloned()
                 .unwrap_or_default()
         };
         match item {
-            Item::TypeAlias(alias) => self
-                .declarations
+            Item::TypeAlias(alias) => declarations
                 .definition(ResolvedName::TypeAlias(alias))
-                .and_then(|id| self.declarations.imported_types().alias(id))
+                .and_then(|id| declarations.imported_types().alias(id))
                 .map(|alias| alias.bounds.clone())
                 .unwrap_or_default(),
             Item::Struct(owner) => type_bounds(ResolvedName::Struct(owner)),
@@ -505,23 +516,42 @@ impl AliasValidation<'_> {
                 let mut bounds = constraints::implementation_bounds(
                     module,
                     item,
-                    self.declarations,
-                    self.table.signature_facts(),
+                    declarations,
+                    self.signature_facts(),
                 );
-                self.member_bounds(&item.associated_types, span, &mut bounds);
+                self.member_bounds(
+                    lowered,
+                    declarations,
+                    &item.associated_types,
+                    span,
+                    &mut bounds,
+                );
                 bounds
             }
             Item::Trait(id) => {
                 let item = &module.headers.traits[id.index()];
                 let mut bounds = type_bounds(ResolvedName::Trait(id));
-                self.member_bounds(&item.associated_types, span, &mut bounds);
+                self.member_bounds(
+                    lowered,
+                    declarations,
+                    &item.associated_types,
+                    span,
+                    &mut bounds,
+                );
                 bounds
             }
             _ => GenericBounds::default(),
         }
     }
 
-    fn member_bounds(&self, members: &[AssociatedType], span: Span, bounds: &mut GenericBounds) {
+    fn member_bounds(
+        &self,
+        lowered: &LoweredModule,
+        declarations: &Declarations,
+        members: &[AssociatedType],
+        span: Span,
+        bounds: &mut GenericBounds,
+    ) {
         for member in members {
             let references = member
                 .ty
@@ -531,20 +561,18 @@ impl AliasValidation<'_> {
                     member
                         .generic_params
                         .iter()
-                        .flat_map(|id| &self.lowered.module.headers.generic_parameter(*id).bounds)
+                        .flat_map(|id| &lowered.module.headers.generic_parameter(*id).bounds)
                         .map(|bound| bound.ty),
                 )
                 .chain(member.parameter_bounds.iter().flat_map(|bound| {
                     iter::once(bound.target_ref).chain(bound.traits.iter().map(|bound| bound.ty))
                 }));
             if references.into_iter().any(|reference| {
-                let owner = self.lowered.module.type_ref_span(reference);
+                let owner = lowered.module.type_ref_span(reference);
                 owner.start <= span.start && span.end <= owner.end
-            }) && let Some(inputs) = associated::member_requirements(
-                member,
-                self.declarations,
-                self.table.signature_facts(),
-            ) {
+            }) && let Some(inputs) =
+                associated::member_requirements(member, declarations, self.signature_facts())
+            {
                 for (subject, requirements) in &inputs.bounds {
                     bounds
                         .entry(subject.clone())

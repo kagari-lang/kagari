@@ -29,9 +29,8 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     callable::CallableSignature,
     db::{ModuleView, ProjectView},
-    declarations::DeclarationId,
+    declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
-    semantic::signatures::TypedFunction,
     typeck::{
         GenericBounds,
         members::{self, MemberQuery},
@@ -47,7 +46,7 @@ use kagari_types::{
     names::NameNamespace,
     scalar::BuiltinType,
     surface::{builtin_type, builtin_types},
-    ty::{NominalTy, Ty, TyKind},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -272,6 +271,21 @@ fn generic_scope<'a, 's>(enclosing: &'s [NodeRef<'a>]) -> &'s [NodeRef<'a>] {
     &enclosing[first..]
 }
 
+fn binder<'a>(
+    module: ModuleView<'a>,
+    span: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<&'a Declaration>, Cancelled> {
+    let lowered = &module.lowered().module;
+    for id in lowered.headers.generic_parameter_ids() {
+        cancel.check()?;
+        if lowered.generic_parameter_site(id).name == Some(span) {
+            return Ok(module.declarations().generic_parameter(id));
+        }
+    }
+    Ok(None)
+}
+
 fn generic_parameters(
     module: ModuleView<'_>,
     enclosing: &[NodeRef<'_>],
@@ -296,10 +310,7 @@ fn generic_parameters(
             cancel.check()?;
             let Some(name) = param.name() else { continue };
             let span = name.body_span();
-            let Some(declaration) = module.declarations().iter().find(|declaration| {
-                matches!(declaration.id, DeclarationId::GenericParameter { .. })
-                    && declaration.origin.range == span
-            }) else {
+            let Some(declaration) = binder(module, span, cancel)? else {
                 continue;
             };
             if shadowed.insert(declaration.name.clone()) {
@@ -342,6 +353,11 @@ pub(super) fn in_path(
     }
 
     let scope = generic_scope(&site.enclosing);
+    // The separator stays in the path even when the proposed member starts
+    // after trailing trivia outside the recovered declaration's range.
+    let anchor = site
+        .previous
+        .map_or(site.replacement.start, |token| token.span().start);
     if namespace.is_some() && segments == ["Self"] {
         if !scope
             .iter()
@@ -349,26 +365,31 @@ pub(super) fn in_path(
         {
             return Ok(Vec::new());
         }
-        return self_items(view, module, namespace, site.replacement.start, cancel);
+        return self_items(view, module, namespace, anchor, cancel);
     }
     if let ([name], Some(namespace)) = (segments, namespace)
-        && scope
+        && let Some(parameter) = scope
             .iter()
             .rev()
             .filter_map(|node| type_parameters(*node))
             .flat_map(|parameters| parameters.params())
-            .any(|parameter| {
-                parameter
-                    .name()
-                    .is_some_and(|token| token.source_text() == *name)
-            })
+            .filter_map(|parameter| parameter.name())
+            .find(|token| token.source_text() == *name)
     {
+        let Some(DeclarationId::GenericParameter { owner, position }) =
+            binder(module, parameter.body_span(), cancel)?.map(|declaration| &declaration.id)
+        else {
+            return Ok(Vec::new());
+        };
         return generic_items(
             view,
             module,
-            name,
+            Ty::parameter(GenericParam {
+                owner: owner.into(),
+                position: *position,
+            }),
             namespace,
-            site.replacement.start,
+            anchor,
             cancel,
         );
     }
@@ -616,29 +637,22 @@ fn self_items(
 fn generic_items(
     view: &ProjectView,
     module: ModuleView<'_>,
-    name: &str,
+    receiver: Ty,
     namespace: NameNamespace,
     offset: usize,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
-    let Some(function) = function_at(module, offset, cancel)? else {
-        return Ok(Vec::new());
-    };
-    let Some(parameter) = function
-        .generic_params
-        .iter()
-        .rev()
-        .find(|parameter| parameter.name == name)
-    else {
-        return Ok(Vec::new());
-    };
-    let receiver = parameter.as_type();
     let aggregates = module.aggregates(cancel)?;
     let catalog = aggregates.scope(cancel)?;
-    let bounds = tooling_members(catalog.expanded_bounds(&function.bounds, cancel))?;
-    let available = tooling_members(members::interfaces(
-        &catalog, &receiver, None, &bounds, None, cancel,
-    ))?;
+    let mut bounds = enclosing_bounds(module, &catalog, offset, cancel)?;
+    // A blanket impl can supply a callable, not a projection source for T.
+    let available = if namespace == NameNamespace::Type {
+        bounds.remove(&receiver).unwrap_or_default()
+    } else {
+        tooling_members(members::interfaces(
+            &catalog, &receiver, None, &bounds, None, cancel,
+        ))?
+    };
     interface_items(
         view,
         module,
@@ -650,11 +664,12 @@ fn generic_items(
     )
 }
 
-fn function_at<'a>(
-    module: ModuleView<'a>,
+fn enclosing_bounds(
+    module: ModuleView<'_>,
+    catalog: &CatalogView<'_>,
     offset: usize,
     cancel: &CancellationToken,
-) -> Result<Option<&'a TypedFunction>, AnalysisError> {
+) -> Result<GenericBounds, AnalysisError> {
     let signatures = module.signatures(cancel)?;
     let lowered = &module.lowered().module;
     let mut enclosing = None;
@@ -668,7 +683,18 @@ fn function_at<'a>(
             }
         }
     }
-    Ok(enclosing.map(|(_, function)| function))
+    let header;
+    let bounds = if let Some((_, function)) = enclosing {
+        &function.bounds
+    } else {
+        header = signatures.declaration_bounds(
+            module.lowered(),
+            module.signature_declarations(cancel)?,
+            Span::new(offset, offset),
+        );
+        &header
+    };
+    tooling_members(catalog.expanded_bounds(bounds, cancel))
 }
 
 fn qualified_items(
@@ -696,22 +722,26 @@ fn qualified_items(
     };
     let aggregates = module.aggregates(cancel)?;
     let catalog = aggregates.scope(cancel)?;
-    let function = function_at(module, receiver.start, cancel)?;
-    let bounds = match function {
-        Some(function) => tooling_members(catalog.expanded_bounds(&function.bounds, cancel))?,
-        None => GenericBounds::default(),
+    let mut bounds = enclosing_bounds(module, &catalog, receiver.start, cancel)?;
+    let projection = namespace == NameNamespace::Type;
+    let available = if projection && matches!(receiver_type.ty.kind(), TyKind::Parameter(_)) {
+        bounds.remove(&receiver_type.ty).unwrap_or_default()
+    } else {
+        tooling_members(members::interfaces(
+            &catalog,
+            &receiver_type.ty,
+            None,
+            &bounds,
+            None,
+            cancel,
+        ))?
     };
-    let available = tooling_members(members::interfaces(
-        &catalog,
-        &receiver_type.ty,
-        None,
-        &bounds,
-        None,
-        cancel,
-    ))?;
+    if projection {
+        return projection_items(view, &catalog, available, Some(interface), cancel);
+    }
     let Some(selected) = available
         .into_iter()
-        .find(|available| available.satisfies(interface))
+        .find(|bound| bound.satisfies(interface))
     else {
         return Ok(Vec::new());
     };
@@ -822,6 +852,49 @@ fn associated_items(
     associated_values(module, Some(owner), &receiver.ty, cancel)
 }
 
+fn projection_items(
+    view: &ProjectView,
+    catalog: &CatalogView<'_>,
+    available: Vec<NominalTy>,
+    qualifier: Option<&NominalTy>,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    // Select applications once per declaring trait. An explicit qualifier
+    // cannot name a member inherited from a different declaration.
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    if let Some(interface) = qualifier {
+        groups.insert(interface.declaration.clone(), available);
+    } else {
+        for bound in available {
+            cancel.check()?;
+            groups
+                .entry(bound.declaration.clone())
+                .or_default()
+                .push(bound);
+        }
+    }
+    let mut by_name = BTreeMap::new();
+    for (owner, bounds) in groups {
+        cancel.check()?;
+        let Some(contract) = catalog.trait_(&owner) else {
+            continue;
+        };
+        let unique = members::projection_bound(bounds, qualifier, cancel).is_some();
+        for id in contract.associated_types.keys() {
+            cancel.check()?;
+            if let Some(declaration) = view.declaration(&DeclarationId::Definition(id.clone())) {
+                let kind = CompletionKind::TypeAlias;
+                // Even an ambiguous application blocks another owner of the same name.
+                by_name
+                    .entry(declaration.name.as_str())
+                    .and_modify(|prior| *prior = None)
+                    .or_insert_with(|| unique.then(|| candidate(declaration, kind)));
+            }
+        }
+    }
+    Ok(by_name.into_values().flatten().collect())
+}
+
 fn interface_items(
     view: &ProjectView,
     module: ModuleView<'_>,
@@ -831,6 +904,9 @@ fn interface_items(
     namespace: Option<NameNamespace>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    if namespace == Some(NameNamespace::Type) {
+        return projection_items(view, catalog, available, None, cancel);
+    }
     let mut by_name = BTreeMap::<_, Option<CompletionCandidate>>::new();
     let mut insert = |item: CompletionCandidate| {
         by_name
@@ -847,50 +923,39 @@ fn interface_items(
         let Some(contract) = catalog.trait_(&interface.declaration) else {
             continue;
         };
-        if namespace != Some(NameNamespace::Value) {
-            for id in contract.associated_types.keys() {
-                cancel.check()?;
-                if let Some(declaration) = view.declaration(&DeclarationId::Definition(id.clone()))
-                {
-                    insert(candidate(declaration, CompletionKind::TypeAlias));
-                }
+        let mut substitution: TypeSubstitution = contract
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(interface.arguments.iter().cloned())
+            .collect();
+        substitution.insert_receiver(contract.id.clone(), receiver.clone());
+        for member in &contract.methods {
+            cancel.check()?;
+            if member
+                .params
+                .first()
+                .is_none_or(|parameter| parameter.name != "self")
+            {
+                let item = candidate(&member.declaration, CompletionKind::Method);
+                let parameters = member
+                    .params
+                    .iter()
+                    .map(|parameter| (parameter.name.as_str(), &parameter.ty));
+                insert(method_detail(
+                    item,
+                    (parameters, &member.return_type),
+                    (&member.generic_params, &member.bounds),
+                    module.declarations(),
+                    &substitution,
+                    Some((&interface, receiver)),
+                    cancel,
+                )?);
             }
         }
-        if namespace != Some(NameNamespace::Type) {
-            let mut substitution: TypeSubstitution = contract
-                .generic_params
-                .iter()
-                .cloned()
-                .zip(interface.arguments.iter().cloned())
-                .collect();
-            substitution.insert_receiver(contract.id.clone(), receiver.clone());
-            for member in &contract.methods {
-                cancel.check()?;
-                if member
-                    .params
-                    .first()
-                    .is_none_or(|parameter| parameter.name != "self")
-                {
-                    let item = candidate(&member.declaration, CompletionKind::Method);
-                    let parameters = member
-                        .params
-                        .iter()
-                        .map(|parameter| (parameter.name.as_str(), &parameter.ty));
-                    insert(method_detail(
-                        item,
-                        (parameters, &member.return_type),
-                        (&member.generic_params, &member.bounds),
-                        module.declarations(),
-                        &substitution,
-                        Some((&interface, receiver)),
-                        cancel,
-                    )?);
-                }
-            }
-            for member in contract.associated_consts.values() {
-                cancel.check()?;
-                insert(candidate(&member.declaration, CompletionKind::Const));
-            }
+        for member in contract.associated_consts.values() {
+            cancel.check()?;
+            insert(candidate(&member.declaration, CompletionKind::Const));
         }
     }
     Ok(by_name.into_values().flatten().collect())

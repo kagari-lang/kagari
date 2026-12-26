@@ -1,0 +1,23 @@
+fn visit(n: i32) {}
+
+fn run(ready: bool) {
+    var count = 1;
+    while ready {
+        visit(count);
+        break;
+    }
+    val next = if ready {
+        count
+    } else {
+        0
+    };
+    match next {
+        number => {
+            visit(number);
+        },
+    }
+    loop {
+        break;
+    }
+    visit(next);
+}

@@ -1,5 +1,6 @@
 //! Structural types and ordered generic arguments; no semantic probing or type inference.
 
+use super::signature::PathContext;
 use kagari_source::diagnostic::DiagnosticKind;
 
 use crate::{
@@ -34,7 +35,7 @@ impl Parser<'_> {
     fn parse_type_inner(&mut self) -> Built<TypeSyntax> {
         if self.type_path_starts() {
             let mark = self.begin();
-            let path = self.parse_started_path(false);
+            let path = self.parse_started_path(PathContext::Type);
             if self.at(TokenKind::Lt) {
                 let (arguments, _) = self.parse_generic_arg_list();
                 let site = self.end(mark);

@@ -1,4 +1,9 @@
-# Editor experience: open findings
+# Editor experience: baseline cases and controls
+
+The observations below describe the audited package, **not** the current
+checkout. Use them as regression inputs. See the [implementation evidence](../implementation-roadmap.md#implementation-evidence)
+for LSP19–LSP25, remaining validation and separate capability decisions.
+Line references and observed results refer to the baseline revision.
 
 The [roadmap](../implementation-roadmap.md#editor-experience-audit) owns
 priorities and acceptance. These are reproducible counterexamples, not a

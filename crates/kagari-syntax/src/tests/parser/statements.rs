@@ -242,6 +242,7 @@ fn binding_patterns_preserve_direct_children_and_whole_initializer() {
         ("val", "1", None, "incoming"),
         ("val", "1..=MAX", None, "incoming"),
         ("val", "Some(item)", None, "incoming"),
+        ("val", "Option::<i32>::Some(item)", None, "incoming"),
     ] {
         let annotation_text = annotation.map(|ty| format!(": {ty}")).unwrap_or_default();
         let text = format!(

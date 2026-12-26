@@ -3,7 +3,8 @@ use kagari_source::diagnostic::DiagnosticKind;
 use crate::{
     ast::{
         item::VisibilityKind,
-        views::{ExprView, ItemView},
+        views::{ExprView, ItemView, TypeView},
+        visit::NodeRef,
     },
     tests::common,
 };
@@ -171,6 +172,48 @@ fn use_tree_combinations_require_paths_and_group_separators() {
         };
         assert_eq!(import.tree().unwrap().source_text(), tree);
         assert_eq!(after.name_text().as_deref(), Some("after"));
+    }
+}
+
+#[test]
+fn missing_type_segment_leaves_the_next_field_intact() {
+    for suffix in ["", "<i32>", "[i32]", "[key: [2, 3], other: 4]"] {
+        let text = format!("struct S<T> {{ val x: T::{suffix}, val keep: bool }}");
+        let parsed = common::parse(&text);
+        let [error] = parsed.diagnostics().as_slice() else {
+            panic!("{text}: {:?}", parsed.diagnostics())
+        };
+        assert_eq!(error.kind, DiagnosticKind::ExpectedPath);
+        assert_eq!(error.span.unwrap().start, text.find("::").unwrap() + 2);
+        let module = parsed.module();
+        let mut fields = common::first_struct(&module).field_list().unwrap().fields();
+        let ty = fields.next().unwrap().ty().unwrap();
+        let path = match ty.view() {
+            TypeView::Applied(applied) if suffix == "<i32>" => {
+                assert_eq!(applied.arguments().source_text(), suffix);
+                assert_eq!(
+                    applied.arguments().args().next().unwrap().source_text(),
+                    "i32"
+                );
+                applied.path().unwrap()
+            }
+            TypeView::Named(path) if suffix != "<i32>" => path,
+            other => panic!("{text}: {other:?}"),
+        };
+        assert!(path.terminal().is_none());
+        if !suffix.starts_with('[') {
+            assert_eq!(path.source_text(), "T::");
+        }
+        let next = fields.next().unwrap();
+        assert_eq!(next.name().unwrap().source_text(), "keep");
+        assert_eq!(
+            common::type_name(next.ty().unwrap()).as_deref(),
+            Some("bool")
+        );
+        assert_eq!(
+            common::grammar_text(NodeRef::ModuleBody(module.body())),
+            text.split_whitespace().collect::<String>()
+        );
     }
 }
 

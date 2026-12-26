@@ -2,6 +2,7 @@
 
 mod brackets;
 
+use super::signature::PathContext;
 use kagari_source::diagnostic::DiagnosticKind;
 
 use crate::{
@@ -623,7 +624,7 @@ impl Parser<'_> {
             );
         }
         let mark = self.begin();
-        let path = self.parse_started_path(true);
+        let path = self.parse_started_path(PathContext::Value);
         let mut cursor = self.cursor();
         let first = self.nth_nontrivia_kind_from(&mut cursor);
         let separator = first == Some(TokenKind::ColonColon);

@@ -1,0 +1,13 @@
+trait Read {
+    type Item<X>;
+}
+
+struct Shelf<T: Read> {
+    val x: T::Item<i32>,
+    val keep: bool,
+}
+
+type Alias<T: Read> = T::Item<i32>;
+type Nested<T> = Option<T::Item<i32>> where T: Read;
+
+fn consume<T: Read>(x: T::Item<i32>, keep: bool) {}

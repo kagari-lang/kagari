@@ -9,6 +9,7 @@ use crate::{
             PathExpr,
         },
         site::{ListEntry, Required},
+        tokens::{LBracket, RBracket, Token},
     },
     parser::core::{Built, Parser},
     token::TokenKind,
@@ -36,6 +37,36 @@ impl Parser<'_> {
     pub(super) fn parse_collection(&mut self, path: Built<PathExpr>) -> Built<Expr> {
         let mark = self.begin_at(self.first(&path, self.cursor()), path.depth);
         let separator = self.take();
+        let (open, contents, close) = self.parse_collection_brackets();
+        let site = self.end(mark);
+        Built::present(
+            Expr::CollectionExpr(Box::new(CollectionExpr {
+                site,
+                path: path.node,
+                separator,
+                open,
+                contents,
+                close,
+            })),
+            self.completed_depth,
+        )
+    }
+
+    pub(in crate::parser::grammar) fn reject_collection_brackets(&mut self) {
+        self.rejected(|parser| {
+            let mark = parser.begin();
+            parser.with_struct_literals(true, Self::parse_collection_brackets);
+            parser.end(mark);
+        });
+    }
+
+    fn parse_collection_brackets(
+        &mut self,
+    ) -> (
+        Token<LBracket>,
+        CollectionContents,
+        Required<Token<RBracket>>,
+    ) {
         let open = self.take();
         let mut first = (!self.at(TokenKind::RBracket)).then(|| self.parse_expr());
         let contents = if self.at(TokenKind::Colon) {
@@ -65,18 +96,7 @@ impl Parser<'_> {
             CollectionContents::Items(items)
         };
         let close = self.expect(TokenKind::RBracket, DiagnosticKind::ExpectedClosingBracket);
-        let site = self.end(mark);
-        Built::present(
-            Expr::CollectionExpr(Box::new(CollectionExpr {
-                site,
-                path: path.node,
-                separator,
-                open,
-                contents,
-                close,
-            })),
-            self.completed_depth,
-        )
+        (open, contents, close)
     }
 
     fn parse_collection_entry(&mut self, key: Built<Expr>) -> Built<CollectionEntry> {

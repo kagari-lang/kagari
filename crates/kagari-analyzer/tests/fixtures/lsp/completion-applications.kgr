@@ -1,0 +1,24 @@
+mod data {
+    pub struct Pair<A, B> {
+        pub val left: A,
+        pub val right: B,
+    }
+
+    pub type Twice<X> = Pair<X, X>;
+    pub type Fixed = Twice<i32>;
+    pub type Pick<X, Y> = X;
+}
+
+use crate::data::Twice as Twin;
+
+struct Bag {
+    val items: Vec<Option<i32>>,
+    var result: Result<i32, bool>,
+    val renamed: Twin<bool>,
+    val nested: data::Pair<data::Twice<bool>, i32>,
+    val last: data::Fixed,
+}
+
+fn read(bag: Bag) -> i32 {
+    bag.last.left
+}

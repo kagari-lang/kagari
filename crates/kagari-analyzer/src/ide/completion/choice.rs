@@ -2,7 +2,7 @@
 
 use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion,
-    InsertionStyle, SiteKind, ValueUse, context, detail,
+    InsertionStyle, NameRole, SiteKind, ValueUse, context, detail,
     expected::{self, Destination},
     variant_of,
 };
@@ -15,10 +15,12 @@ use kagari_sema::{
     aggregates::implementations::ImplementationSearchError,
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
     semantic::signatures::FunctionImplementation,
     typeck::{GenericBounds, members::MemberQuery},
     types::TypeSubstitution,
 };
+use kagari_syntax::token::TokenKind;
 use kagari_types::{
     names::NameNamespace,
     ty::{Ty, TyKind},
@@ -34,6 +36,7 @@ pub(super) struct Decision {
     assumptions: GenericBounds,
     explicit: Option<Vec<Ty>>,
     expression: bool,
+    terminal_type: bool,
     member: bool,
 }
 
@@ -55,6 +58,17 @@ impl Decision {
                 }
                 _ => false,
             };
+        let terminal_type = matches!(
+            site.kind,
+            SiteKind::Names(NameRole::Type | NameRole::Bound)
+                | SiteKind::Path {
+                    role: NameRole::Type | NameRole::Bound,
+                    ..
+                }
+        ) && !matches!(
+            site.following,
+            Some(TokenKind::Lt | TokenKind::ColonColon | TokenKind::LParen)
+        );
         let assumptions = if let Some(file) = file
             && expected.is_some()
         {
@@ -83,6 +97,7 @@ impl Decision {
             expected,
             assumptions,
             expression,
+            terminal_type,
             member,
         })
     }
@@ -145,6 +160,28 @@ impl Decision {
             && variant_of(item, &expected.ty)
         {
             item.ty = Some(expected.ty.clone());
+        }
+        if self.terminal_type
+            && matches!(
+                item.kind,
+                CompletionKind::Struct
+                    | CompletionKind::Enum
+                    | CompletionKind::TypeAlias
+                    | CompletionKind::Trait
+            )
+            && let Some(DeclarationId::Definition(id)) = &item.declaration
+            && let Some(owner) = view.module_by_identity(id.module())
+        {
+            // Alias targets may erase, repeat or reorder the authored binders.
+            let mut arity = 0;
+            for _ in owner.declarations().parameter_names(id) {
+                cancel.check()?;
+                arity += 1;
+            }
+            if arity != 0 {
+                item.choice = Insertion::Apply(arity);
+            }
+            return Ok(());
         }
         let signature = detail::enrich(view, item, cancel)?;
         let method = item.application.take();

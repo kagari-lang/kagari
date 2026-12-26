@@ -2366,8 +2366,11 @@ library files can lead back to callers in consuming projects.
 Definition, references and rename keep declaration identity through aliases
 and alternative patterns. A rename checks affected spellings, including
 unaliased import leaves, glob readers, generic parameters and implicit
-pattern bindings. A single named `use` can introduce both a type and a
-value. Completion and quick fixes share the [conflict checks](../crates/kagari-analyzer/src/ide/imports/conflicts.rs)
+pattern bindings. For an inherent constant, also check whether the new name
+would capture an unedited trait read, even across a visibility boundary.
+Rename edits use the captured open URI and client version when supported;
+a document reopened at the same version has a different lifetime.
+A single named `use` can introduce both a type and a value. Completion and quick fixes share the [conflict checks](../crates/kagari-analyzer/src/ide/imports/conflicts.rs)
 with rename. Where an import could change an existing binding, qualify
 the new reference if that path resolves to the intended target.
 
@@ -2408,9 +2411,12 @@ and owning views before publishing their edits. When supported
 by the client, `kagari.completion.callableSnippets` controls adding parentheses
 at callable sites. The default is `addParentheses`. The optional
 `fillArguments` mode provides a tab stop per agreed argument. The value
-`none`, an existing argument list, and known function-value or import
-positions keep the bare name. Templates respect the syntax slot and
-surrounding punctuation. At a declaration boundary, including before another
+`none`, an existing argument list and import positions suppress added calls.
+Choose per candidate: pass a matching callback by value, but invoke a factory
+that supplies it. Never degrade a method to a same-named field. At a terminal
+type use, snippet-capable clients get one stop per required type argument
+independently of the call setting. Preserve an existing argument list or
+`::` continuation. Templates respect the syntax slot and surrounding punctuation. At a declaration boundary, including before another
 declaration, `fn` offers empty name and parameter stops, then the body for a
 definition or a terminator for a signature. An existing name or parameter
 list keeps the keyword alone. Postfix `.await` requires a checked awaitable

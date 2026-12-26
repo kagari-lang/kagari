@@ -151,6 +151,7 @@ pub(crate) fn run(
                     });
                     Some(template.replace('\n', separator))
                 }
+                Insertion::Apply(arity) => Some(render::type_arguments(spelling, *arity, cancel)?),
                 Insertion::Invoke(parameters) => {
                     Some(render::call(spelling, style, parameters, cancel)?)
                 }

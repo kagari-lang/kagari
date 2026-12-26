@@ -785,23 +785,29 @@ impl Declarations {
         self.body.analysis
     }
 
+    /// Authored parameter names in declaration order, excluding inherited binders.
+    pub fn parameter_names<'a>(&'a self, owner: &'a DefinitionId) -> impl Iterator<Item = &'a str> {
+        // HIR assigns consecutive owner-local positions to authored and rebound binders.
+        (0..).map_while(move |position| {
+            self.get(&DeclarationId::GenericParameter {
+                owner: owner.clone(),
+                position,
+            })
+            .map(|declaration| declaration.name.as_str())
+        })
+    }
+
     /// Parameters declared by this owner, in declaration order. Inherited method
     /// binders keep their original owner and are not included here.
     pub fn parameters_of(&self, owner: &DefinitionId) -> Vec<NamedGenericParam> {
-        // HIR assigns consecutive owner-local positions to authored and rebound binders.
-        (0..)
-            .map_while(|position| {
-                let declaration = self.get(&DeclarationId::GenericParameter {
-                    owner: owner.clone(),
+        self.parameter_names(owner)
+            .enumerate()
+            .map(|(position, name)| NamedGenericParam {
+                identity: GenericParam {
+                    owner: owner.into(),
                     position,
-                })?;
-                Some(NamedGenericParam {
-                    identity: GenericParam {
-                        owner: owner.into(),
-                        position,
-                    },
-                    name: declaration.name.clone(),
-                })
+                },
+                name: name.to_owned(),
             })
             .collect()
     }

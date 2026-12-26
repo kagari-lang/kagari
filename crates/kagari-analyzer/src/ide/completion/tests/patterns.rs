@@ -124,6 +124,71 @@ fn empty_patterns_take_the_type_of_the_selected_slot() {
 }
 
 #[test]
+fn proposed_slots_count_from_the_correct_side_of_rest() {
+    let source = include_str!("../../../../tests/fixtures/lsp/completion-rest.kgr");
+    let start = source.find(".., Some").unwrap();
+    for (marked, expected) in [
+        (".., ¦", Some("Some")),
+        (".., So¦", Some("Some")),
+        (".., ¦, _", Some("Ok")),
+        ("¦, .., _", Some("Some")),
+        ("_, ¦, ..", Some("Ok")),
+        ("_, ¦, .., _", Some("Ok")),
+        ("_, _, ¦", Some("Some")),
+        (".., ¦, _, _, _", None),
+        ("_, _, _, ¦, ..", None),
+        ("¦.., _", None),
+        ("..¦", None),
+        (".., ¦_", None),
+        (".., ¦, ..", None),
+        (".., ¦, , _", None),
+        (".., O¦, _", Some("Ok")),
+        (".., O¦, , _", None),
+        (".., S¦, ..", None),
+        ("_, _, _, .., S¦", None),
+        (".., Option::S¦, ..", None),
+    ] {
+        let mut text = source.replace(".., Some(..)", &marked.replace('¦', ""));
+        let list = variants(&text, start + marked.find('¦').unwrap());
+        let Some(label) = expected else {
+            assert!(list.candidates.is_empty(), "{marked}: {list:?}");
+            continue;
+        };
+        assert_eq!(list.candidates.len(), 2, "{marked}: {list:?}");
+        let item = variant(&list, label);
+        assert_eq!(item.choice, Insertion::Plain);
+        text.replace_range(
+            list.replacement.start..list.replacement.end,
+            item.insertion.as_ref().unwrap_or(&item.label),
+        );
+        if marked == ".., ¦" {
+            assert_eq!(text, source);
+            let (file, view) = analyze_with(&text, with_standard_sources);
+            let target = view
+                .queries()
+                .definition_at(file, text.find("Some").unwrap(), &Default::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(item.declaration.as_ref(), Some(&target.id));
+        }
+    }
+}
+
+#[test]
+fn tuple_slots_ignore_nested_rests_and_trailing_commas() {
+    let source = include_str!("../../../../tests/fixtures/lsp/completion-rest.kgr");
+    let text = source
+        .replace("Packet<Option<bool>>", "(bool, Option<i32>, (bool, bool))")
+        .replace("Packet::Pair(.., Some(..))", "(.., , (_, ..),)");
+    let list = variants(&text, text.find(".., ,").unwrap() + 4);
+    assert_eq!(
+        variant(&list, "Some").insertion.as_deref(),
+        Some("Some(..)")
+    );
+    assert_eq!(variant(&list, "None").choice, Insertion::Plain);
+}
+
+#[test]
 fn replacing_patterns_preserves_delimiters_nested_types_and_shadowing() {
     for (original, marked, name, plain, snippet) in [
         (

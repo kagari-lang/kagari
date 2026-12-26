@@ -18,7 +18,11 @@ use kagari_sema::{
 };
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_syntax::{
-    ast::{borrow::AstNode, visit::NodeRef},
+    ast::{
+        borrow::{Ast, AstNode},
+        expr::{Pattern, PositionalPattern},
+        visit::NodeRef,
+    },
     token::TokenKind,
 };
 use kagari_types::{
@@ -32,8 +36,82 @@ enum Position<'a> {
     Annotation(Span),
     Binding(Span),
     Field { pattern: NodeRef<'a>, name: &'a str },
-    Pattern { span: Span, slot: Option<usize> },
+    Pattern { span: Span, slot: Option<Slot> },
     Arm(Span),
+}
+
+struct Slot {
+    index: usize,
+    count: usize,
+    after_rest: bool,
+}
+
+impl Slot {
+    fn project(&self, arity: usize) -> Option<usize> {
+        let gap = arity.checked_sub(self.count)?;
+        Some(if self.after_rest {
+            self.index + gap
+        } else {
+            self.index
+        })
+    }
+}
+
+// A trailing comma has no child yet; an interior hole has a missing child.
+// Count the proposed child exactly once, but never count `..` as a payload.
+fn positional_slot(
+    leaf: Ast<'_, Pattern>,
+    site: &CompletionSite<'_>,
+    vacant: bool,
+    cancel: &CancellationToken,
+) -> Result<Option<Slot>, Cancelled> {
+    if vacant
+        && !matches!(
+            site.following,
+            None | Some(TokenKind::RParen | TokenKind::Comma | TokenKind::Eof)
+        )
+    {
+        return Ok(None);
+    }
+    let entries = match leaf.data() {
+        Pattern::Tuple(tuple) => &tuple.elements.entries,
+        Pattern::TupleStruct(tuple) => &tuple.elements.entries,
+        _ => return Ok(None),
+    };
+    let mut at = 0;
+    for comma in leaf.positional_commas() {
+        cancel.check()?;
+        if comma.end > site.replacement.start {
+            break;
+        }
+        at += 1;
+    }
+    let mut rest = None;
+    for (i, entry) in entries.iter().enumerate() {
+        cancel.check()?;
+        if entry
+            .separator
+            .as_ref()
+            .is_some_and(|separator| separator.as_ref().is_none())
+        {
+            return Ok(None);
+        }
+        let child = entry.element.as_ref();
+        if child.is_none() != (vacant && i == at) {
+            return Ok(None);
+        }
+        if matches!(child, Some(PositionalPattern::Rest(_)))
+            && (i == at || rest.replace(i).is_some())
+        {
+            return Ok(None);
+        }
+    }
+    let after_rest = rest.is_some_and(|i| i < at);
+    Ok(Some(Slot {
+        index: at - usize::from(after_rest),
+        count: entries.len().max(at + 1) - usize::from(rest.is_some()),
+        after_rest,
+    }))
 }
 
 pub(super) fn complete(
@@ -63,7 +141,7 @@ pub(super) fn complete(
         });
         return Ok(());
     }
-    let (Some(position), Some(owner)) = (position(site), file.body_owner()) else {
+    let (Some(position), Some(owner)) = (position(site, cancel)?, file.body_owner()) else {
         return Ok(());
     };
     let Some((expected, scrutinee)) = destination(file, owner, position, cancel)? else {
@@ -205,7 +283,10 @@ fn shadowed(
         .is_some())
 }
 
-fn position<'a>(site: &CompletionSite<'a>) -> Option<Position<'a>> {
+fn position<'a>(
+    site: &CompletionSite<'a>,
+    cancel: &CancellationToken,
+) -> Result<Option<Position<'a>>, Cancelled> {
     let empty =
         site.replacement.start == site.replacement.end && matches!(site.kind, SiteKind::Names(_));
     let mut target = None;
@@ -214,9 +295,21 @@ fn position<'a>(site: &CompletionSite<'a>) -> Option<Position<'a>> {
     for &node in site.enclosing.iter().rev() {
         match node {
             NodeRef::PatternField(entry) if empty && target.is_none() => {
-                field = Some(entry.name()?.source_text());
+                let Some(name) = entry.name() else {
+                    return Ok(None);
+                };
+                field = Some(name.source_text());
             }
-            NodeRef::Pattern(_) if target.is_some() => nested = true,
+            NodeRef::Pattern(parent) if target.is_some() => {
+                // Lowering omits holes and coalesces a repeated rest. Even a
+                // checked child can therefore have the wrong source position.
+                if (parent.is_tuple() || parent.is_tuple_struct())
+                    && positional_slot(parent, site, false, cancel)?.is_none()
+                {
+                    return Ok(Some(Position::NoVariants));
+                }
+                nested = true;
+            }
             NodeRef::Pattern(leaf) => {
                 let span = leaf.body_span();
                 if !empty {
@@ -233,11 +326,7 @@ fn position<'a>(site: &CompletionSite<'a>) -> Option<Position<'a>> {
                     }
                 } else if leaf.is_or() || leaf.is_grouped() {
                     Position::Pattern { span, slot: None }
-                } else if (leaf.is_tuple_struct() || leaf.is_tuple()) && !leaf.has_rest() {
-                    let slot = leaf
-                        .positional_commas()
-                        .take_while(|span| span.end <= site.replacement.start)
-                        .count();
+                } else if let Some(slot) = positional_slot(leaf, site, true, cancel)? {
                     Position::Pattern {
                         span,
                         slot: Some(slot),
@@ -246,11 +335,11 @@ fn position<'a>(site: &CompletionSite<'a>) -> Option<Position<'a>> {
                     Position::NoVariants
                 });
             }
-            NodeRef::MatchExpr(_) if !nested => return Some(Position::Arm(node.body_span())),
-            NodeRef::ForExpr(_) => return Some(Position::NoVariants),
+            NodeRef::MatchExpr(_) if !nested => return Ok(Some(Position::Arm(node.body_span()))),
+            NodeRef::ForExpr(_) => return Ok(Some(Position::NoVariants)),
             NodeRef::BindingStmt(binding) => {
                 if binding.else_block().is_none() {
-                    return Some(Position::NoVariants);
+                    return Ok(Some(Position::NoVariants));
                 }
                 if target.is_none() {
                     target = binding
@@ -276,7 +365,7 @@ fn position<'a>(site: &CompletionSite<'a>) -> Option<Position<'a>> {
             _ => {}
         }
     }
-    target
+    Ok(target)
 }
 
 fn destination(
@@ -327,13 +416,18 @@ fn destination(
                 };
                 let ty = match (slot, ty.kind()) {
                     (None, _) => Some(ty.clone()),
-                    (Some(slot), TyKind::Tuple(types)) => types.get(slot).cloned(),
+                    (Some(slot), TyKind::Tuple(types)) => slot
+                        .project(types.len())
+                        .and_then(|index| types.get(index))
+                        .cloned(),
                     (Some(slot), TyKind::Enum(owner)) => {
                         let catalog = facts.aggregates.scope(cancel)?;
                         let Some(ty) = table
                             .pattern_variant_target(id)
                             .and_then(|id| catalog.variant(id))
-                            .and_then(|variant| variant.payload.get(slot))
+                            .and_then(|variant| {
+                                variant.payload.get(slot.project(variant.payload.len())?)
+                            })
                         else {
                             return Ok(None);
                         };

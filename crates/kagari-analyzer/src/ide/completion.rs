@@ -147,6 +147,8 @@ pub enum Insertion {
     Plain,
     Template(Cow<'static, str>),
     Invoke(CallParameters),
+    /// Explicit arguments required by the selected type declaration.
+    Apply(usize),
 }
 
 impl Insertion {

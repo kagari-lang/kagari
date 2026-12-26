@@ -36,26 +36,52 @@ pub(super) fn call(
             text.push_str("$1");
         }
     } else {
-        for index in 0..arity {
-            check_cancel(cancel)?;
-            if index != 0 {
-                text.push_str(", ");
-            }
-            if let CallParameters::Named(names) = first
-                && let Some(name) = names.get(index)
-                && !name.is_empty()
-                && name != "_"
-            {
-                write!(text, "${{{}:", index + 1).expect("write to String");
-                escape(&mut text, name);
-                text.push('}');
-            } else {
-                write!(text, "${}", index + 1).expect("write to String");
-            }
-        }
+        let names = match first {
+            CallParameters::Named(names) => names.as_slice(),
+            CallParameters::Positional(_) => &[],
+        };
+        argument_stops(&mut text, arity, names, cancel)?;
     }
     text.push_str(")$0");
     Ok(text)
+}
+
+pub(super) fn type_arguments(
+    spelling: &str,
+    arity: usize,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    let mut text = String::new();
+    escape(&mut text, spelling);
+    text.push('<');
+    argument_stops(&mut text, arity, &[], cancel)?;
+    text.push_str(">$0");
+    Ok(text)
+}
+
+fn argument_stops(
+    text: &mut String,
+    arity: usize,
+    names: &[String],
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    for index in 0..arity {
+        check_cancel(cancel)?;
+        if index != 0 {
+            text.push_str(", ");
+        }
+        if let Some(name) = names.get(index)
+            && !name.is_empty()
+            && name != "_"
+        {
+            write!(text, "${{{}:", index + 1).expect("write to String");
+            escape(text, name);
+            text.push('}');
+        } else {
+            write!(text, "${}", index + 1).expect("write to String");
+        }
+    }
+    Ok(())
 }
 
 fn escape(snippet: &mut String, text: &str) {

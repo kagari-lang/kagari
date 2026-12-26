@@ -139,15 +139,17 @@ pub fn complete(
     deferred |= imports.len() > DISPLAYED_DISCOVERIES;
     imports.truncate(DISPLAYED_DISCOVERIES);
     if !style.calls() {
-        // Only an agreed invocation may become a plain prefix. Never turn a
-        // value/call disagreement into a superficially identical edit.
+        // Check intent and arity before degrading to a plain prefix. Disabling
+        // callable snippets alone does not disable type applications.
         for group in visible
             .iter_mut()
             .chain(imports.iter_mut().map(|(_, group)| group))
         {
             for item in group {
                 cancel.check()?;
-                if matches!(item.choice, Insertion::Invoke(_)) {
+                if matches!(item.choice, Insertion::Invoke(_))
+                    || style == InsertionStyle::Plain && matches!(item.choice, Insertion::Apply(_))
+                {
                     item.choice = Insertion::Plain;
                 }
             }

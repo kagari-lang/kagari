@@ -20,8 +20,50 @@ use kagari_base::{
 use kagari_hir::imports::ModuleImportFacts;
 use kagari_types::{
     language::{Protocol, role::LangRole},
-    ty::{NominalTy, Ty, TyKind, matching::impl_headers_overlap},
+    ty::{NominalTy, Ty, TyKind, matching::impl_headers_overlap, refinements::merge},
 };
+
+/// Selects one applied owner for a projection. Shorthand callers supply only
+/// bounds declaring the member. An explicit qualifier must match both inputs
+/// and supplied equalities, not merely the trait declaration.
+pub fn projection_bound(
+    mut candidates: Vec<NominalTy>,
+    qualifier: Option<&NominalTy>,
+    cancel: &CancellationToken,
+) -> Option<NominalTy> {
+    if let Some(interface) = qualifier {
+        candidates.retain(|bound| {
+            bound.declaration == interface.declaration
+                && bound.arguments == interface.arguments
+                && !bound.is_unresolved()
+        });
+        if !interface.associated_types.iter().all(|(member, value)| {
+            candidates
+                .iter()
+                .any(|bound| bound.associated_types.get(member) == Some(value))
+        }) {
+            return None;
+        }
+    }
+    // Header resolution precedes the implementation catalog. Two projected
+    // equalities can name the same output through different receivers. Keep
+    // the projection symbolic until checked lookup can compare both paths.
+    let mut merged = merge(candidates, cancel).ok()?;
+    if merged.len() > 1 {
+        for bound in &mut merged {
+            bound
+                .associated_types
+                .retain(|_, ty| !ty.contains_projection());
+        }
+        merged = merge(merged, cancel).ok()?;
+        let [owner] = merged.as_mut_slice() else {
+            return None;
+        };
+        owner.associated_types.clear();
+    }
+    let [owner] = merged.try_into().ok()?;
+    Some(owner)
+}
 
 /// Enumerates declared, assumed and intrinsic interfaces for this receiver.
 /// An optional trait restricts candidates for a known constraint. When requested,

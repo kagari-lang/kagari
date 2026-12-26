@@ -20,6 +20,12 @@ use crate::{
     token::TokenKind,
 };
 
+pub(super) enum PathContext {
+    Prefix,
+    Type,
+    Value,
+}
+
 impl Parser<'_> {
     pub(crate) fn parse_name(&mut self, diagnostic: DiagnosticKind) -> Required<Name> {
         if self.at(TokenKind::Ident) {
@@ -43,12 +49,12 @@ impl Parser<'_> {
         ])
     }
 
-    pub(crate) fn parse_path(&mut self) -> Required<Path> {
+    pub(super) fn parse_path(&mut self, context: PathContext) -> Required<Path> {
         if !self.path_starts() {
             self.error_here(DiagnosticKind::ExpectedPath);
             return Required::Missing { at: self.anchor() };
         }
-        Required::Present(self.parse_started_path(false))
+        Required::Present(self.parse_started_path(context))
     }
 
     pub(crate) fn type_path_starts(&self) -> bool {
@@ -63,44 +69,47 @@ impl Parser<'_> {
     }
 
     /// The caller admits the root in its grammar position. `Self` is never a tail segment.
-    pub(crate) fn parse_started_path(&mut self, recover_value_tail: bool) -> Path {
+    pub(super) fn parse_started_path(&mut self, context: PathContext) -> Path {
         let mark = self.begin();
         let first = Name { token: self.take() };
         self.account_depth(1);
         let mut rest = Vec::new();
-        while self.at(TokenKind::ColonColon)
-            && self.continue_parsing()
-            && matches!(
-                self.nth_nontrivia_kind(1),
-                Some(
-                    TokenKind::Ident | TokenKind::CrateKw | TokenKind::SelfKw | TokenKind::SuperKw
-                )
-            )
-        {
-            let separator = self.take();
-            let name = {
-                let name = Name { token: self.take() };
-                self.account_depth(1);
-                Required::Present(name)
+        while self.at(TokenKind::ColonColon) && self.continue_parsing() {
+            let Some(next) = self.nth_nontrivia_kind(1) else {
+                break;
             };
-            rest.push(PathSegment { separator, name });
-        }
-        // After a value or pattern path, :: can still start type arguments
-        // or a collection. Otherwise retain its missing name and leave the
-        // next token to the enclosing grammar. Imports own their own suffixes.
-        if recover_value_tail
-            && self.at(TokenKind::ColonColon)
-            && self.continue_parsing()
-            && self
-                .nth_nontrivia_kind(1)
-                .is_some_and(|next| !matches!(next, TokenKind::Lt | TokenKind::LBracket))
-        {
-            let separator = self.take();
-            self.error_here(DiagnosticKind::ExpectedPath);
-            rest.push(PathSegment {
-                separator,
-                name: Required::Missing { at: self.anchor() },
-            });
+            match (&context, next) {
+                (
+                    _,
+                    TokenKind::Ident | TokenKind::CrateKw | TokenKind::SelfKw | TokenKind::SuperKw,
+                ) => {
+                    let separator = self.take();
+                    let name = Name { token: self.take() };
+                    self.account_depth(1);
+                    rest.push(PathSegment {
+                        separator,
+                        name: Required::Present(name),
+                    });
+                }
+                // Imports own their suffixes. Only values can apply `::<` or `::[`.
+                (PathContext::Prefix, _)
+                | (PathContext::Value, TokenKind::Lt | TokenKind::LBracket) => break,
+                _ => {
+                    let separator = self.take();
+                    self.error_here(DiagnosticKind::ExpectedPath);
+                    rest.push(PathSegment {
+                        separator,
+                        name: Required::Missing { at: self.anchor() },
+                    });
+                    // Leave `<...>` for the type application. A bracketed tail is
+                    // invalid here; keep its internal commas out of the enclosing list.
+                    if self.at(TokenKind::LBracket) {
+                        self.position(1, rest.len());
+                        self.reject_collection_brackets();
+                    }
+                    break;
+                }
+            }
         }
         let site = self.end(mark);
         if rest.is_empty() {
@@ -286,7 +295,7 @@ impl Parser<'_> {
 
     pub(crate) fn parse_trait_ref(&mut self) -> Built<TraitRef> {
         let mark = self.begin();
-        let path = self.parse_path();
+        let path = self.parse_path(PathContext::Type);
         let application = if self.at(TokenKind::Lt) {
             let (arguments, _) = self.parse_generic_arg_list();
             Some(Box::new(TraitApplication::Generic(arguments)))

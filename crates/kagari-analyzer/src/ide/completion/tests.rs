@@ -621,6 +621,7 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
     }
 }
 
+mod applications;
 mod patterns;
 mod postfix;
 mod slots;

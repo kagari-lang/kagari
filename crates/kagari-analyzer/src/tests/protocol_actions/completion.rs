@@ -1,5 +1,7 @@
 //! Apply completion edits and verify the capabilities negotiated by the running LSP.
 
+mod composition;
+
 use super::{API, COMPLETION, apply, code_of, find_range};
 use crate::{
     main_loop::Hooks,

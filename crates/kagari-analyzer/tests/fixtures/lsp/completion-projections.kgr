@@ -1,0 +1,23 @@
+trait Read {
+    type Item;
+}
+
+trait Source: Read {}
+
+trait R<X> {
+    type Item;
+}
+
+struct Shelf<T: Source> {
+    val direct: T::Item,
+    val selected: <T as Read>::Item,
+}
+
+type Extract<T: Read> = T::Item;
+type Project<T> = <T as Read>::Item where T: Read;
+
+enum Row<T: Read> {
+    Data(T::Item),
+}
+
+fn consume<T: Read>(entry: T::Item) {}
