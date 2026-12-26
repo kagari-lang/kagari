@@ -12,6 +12,7 @@ mod module_names;
 mod names;
 mod patterns;
 mod postfix;
+mod qualifiers;
 mod struct_fields;
 mod templates;
 
@@ -20,13 +21,20 @@ mod specialized_tests;
 #[cfg(test)]
 mod tests;
 
-use self::choice::Decision;
-use self::context::{CompletionSite, NameRole, SiteKind, ValueUse};
+use self::{
+    choice::Decision,
+    context::{CompletionSite, NameRole, SiteKind, ValueUse},
+    qualifiers::Suffix,
+};
 use crate::{
     file::{FileQueries, SelectedBody},
-    ide::imports::{
-        self, ImportQuery, ImportRank, ImportSuggestion, TraitImport, leaf::Bindings,
-        shared::Owner, traits::MethodImports,
+    ide::{
+        imports::{
+            self, ImportQuery, ImportRank, ImportSuggestion, Scope as ImportScope, TraitImport,
+            leaf::Bindings, shared::Owner, traits::MethodImports,
+        },
+        signature::semantic,
+        visibility::hidden_types,
     },
     lexical_index::LexicalIndex,
     snapshot::SnapshotQueries,
@@ -242,6 +250,7 @@ pub struct CompletionList {
     pub module_slot: Option<ModuleSlot>,
     /// Structurally checked routes in rank, spelling, path and target order.
     pub imports: Vec<ImportSuggestion>,
+    continuations: qualifiers::Continuations,
     decision: Decision,
     /// Extending the current prefix could reveal new import or module matches.
     pub deferred_matches: bool,
@@ -354,7 +363,12 @@ impl SnapshotQueries<'_> {
                 _ => None,
             });
 
-        let value_use = site.value_use();
+        let suffix = qualifiers::suffix(&site, cancel)?;
+        let value_use = if suffix == Suffix::GenericCall {
+            ValueUse::Callee
+        } else {
+            site.value_use()
+        };
         let mut imports = Vec::new();
         let mut deferred_matches = false;
         let mut module_slot = None;
@@ -384,13 +398,7 @@ impl SnapshotQueries<'_> {
                 if !site.prefix.is_empty()
                     && let Some(namespace) = role.import_namespace()
                 {
-                    let import = ImportQuery {
-                        span: site.replacement,
-                        spelling: site.prefix,
-                        namespace,
-                        exact: false,
-                    };
-                    let occupied = match namespace {
+                    let mut occupied = match namespace {
                         NameNamespace::Value => locals.occupied,
                         NameNamespace::Type => candidates
                             .iter()
@@ -402,6 +410,25 @@ impl SnapshotQueries<'_> {
                             .map(|item| item.label.as_str())
                             .collect(),
                     };
+                    let mut import = ImportQuery {
+                        span: site.replacement,
+                        spelling: site.prefix,
+                        namespace,
+                        exact: false,
+                    };
+                    let scope = if namespace == NameNamespace::Value
+                        && matches!(value_use, ValueUse::Operand | ValueUse::Qualifier)
+                    {
+                        qualifiers::shadowed(&site, &mut occupied, cancel)?;
+                        if value_use == ValueUse::Qualifier {
+                            import.namespace = NameNamespace::Type;
+                            ImportScope::Qualifier(&occupied)
+                        } else {
+                            ImportScope::Expression(&occupied)
+                        }
+                    } else {
+                        ImportScope::Single(&occupied)
+                    };
                     imports = imports::suggestions_at(
                         self.analysis,
                         module,
@@ -411,7 +438,7 @@ impl SnapshotQueries<'_> {
                             lexical,
                             shared: options.shared,
                         },
-                        &occupied,
+                        scope,
                         cancel,
                     )?;
                     if matches!(role, NameRole::Literal) {
@@ -462,8 +489,35 @@ impl SnapshotQueries<'_> {
             },
             SiteKind::Path { role, .. } => {
                 let mut items =
-                    names::in_path(self.analysis, module, &site, query.as_ref(), cancel)?;
+                    names::in_path(self.analysis, module, &site, query.as_ref(), None, cancel)?;
                 items.retain(|item| role.accepts(item.kind));
+                if items.is_empty()
+                    && let Some(head) = qualifiers::missing_head(module, &site, cancel)?
+                {
+                    let locals = query
+                        .as_ref()
+                        .map(|query| query.bindings_in_scope(anchor, before))
+                        .unwrap_or_default();
+                    imports = imports::suggestions_at(
+                        self.analysis,
+                        module,
+                        physical.source(),
+                        ImportQuery {
+                            span: site.replacement,
+                            spelling: head,
+                            namespace: NameNamespace::Type,
+                            exact: true,
+                        },
+                        imports::Search {
+                            lexical,
+                            shared: options.shared,
+                        },
+                        ImportScope::Qualifier(&locals.occupied),
+                        cancel,
+                    )?;
+
+                    deferred_matches = !imports.is_empty() && imports::needs_refresh(site.prefix);
+                }
                 items
             }
             SiteKind::StructField(node) => match &query {
@@ -478,17 +532,11 @@ impl SnapshotQueries<'_> {
         if let SiteKind::Names(role) | SiteKind::Path { role, .. } = site.kind {
             if role == NameRole::Literal {
                 names::literal_heads(module, &site, &mut candidates, cancel)?;
-            } else if role.is_value() && value_use == ValueUse::Callee {
-                candidates.retain(|item| {
-                    !matches!(
-                        item.kind,
-                        CompletionKind::Module
-                            | CompletionKind::Struct
-                            | CompletionKind::Enum
-                            | CompletionKind::Trait
-                            | CompletionKind::TypeAlias
-                    )
-                });
+            } else if role.is_value() {
+                candidates.retain(|item| qualifiers::accepts(value_use, item.kind));
+                if suffix == Suffix::GenericCall {
+                    qualifiers::generic_calls(self.analysis, &site, &mut candidates, &mut imports);
+                }
             }
         }
         if let Some(file) = query.as_ref() {
@@ -510,14 +558,33 @@ impl SnapshotQueries<'_> {
         templates::attach(&site, &mut candidates);
         candidates.sort_by(|a, b| (&a.label, a.kind).cmp(&(&b.label, b.kind)));
         candidates.dedup();
-        let decision = Decision::new(&site, module, query.as_ref(), expected, style, cancel)?;
+        let decision = Decision::new(
+            &site,
+            module,
+            query.as_ref(),
+            expected,
+            style,
+            value_use,
+            cancel,
+        )?;
         decision.select(self.analysis, &mut candidates, &claimed, cancel)?;
+        let replacement = site.replacement;
+        let continuations = qualifiers::check(
+            self.analysis,
+            module,
+            site,
+            suffix,
+            value_use,
+            &mut imports,
+            cancel,
+        )?;
         cancel.check()?;
         Ok(Some(CompletionList {
-            replacement: site.replacement,
+            replacement,
             candidates,
             module_slot,
             imports,
+            continuations,
             decision,
             deferred_matches,
         }))
@@ -558,7 +625,8 @@ impl SnapshotQueries<'_> {
                     let mut item = candidate(&field.declaration, CompletionKind::Field);
                     match substitution.apply(&field.ty, cancel) {
                         Ok(ty) => {
-                            item.detail = Some(file.facts().declarations.display_type(&ty));
+                            let hidden = hidden_types(file.module, [&ty], cancel)?;
+                            item.detail = Some(semantic::display_type(self.analysis, &ty, &hidden));
                             item.ty = Some(ty);
                         }
                         Err(TypeTransformError::Cancelled) => return Err(Cancelled.into()),

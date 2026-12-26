@@ -303,11 +303,11 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             vec![String::from("value")],
         ),
         (
-            "SizedValue<i32>::same",
-            "SizedValue<i32>::",
+            "SizedValue::same::<i32>",
+            "SizedValue::",
             "same",
             CompletionKind::Method,
-            "fn(item: i32) -> i32",
+            "fn(item: T) -> T",
             vec![String::from("item")],
         ),
         (
@@ -624,6 +624,7 @@ fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification
 mod applications;
 mod patterns;
 mod postfix;
+mod qualifiers;
 mod slots;
 
 #[test]

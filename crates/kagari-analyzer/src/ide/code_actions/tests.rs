@@ -1,9 +1,10 @@
 use crate::{
     AnalyzerQueries,
     ide::{
-        code_actions::{semantic_fixes, trait_members::TraitFixes},
-        imports::{self, ImportQuery},
+        code_actions::{EditPlan, EditTarget, semantic_fixes, trait_members::TraitFixes},
+        imports::{self, ImportQuery, shared::SharedRoutes},
     },
+    query_tests::{fixture_module, project_packages, set_fixture, with_standard_sources},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_core_source::include_foundation;
@@ -12,7 +13,7 @@ use kagari_sema::{
     declarations::DeclarationId,
 };
 use kagari_source::{
-    diagnostic::DiagnosticKind,
+    diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
 };
@@ -23,6 +24,19 @@ const ROOT: &str = include_str!("../../../tests/fixtures/lsp/actions-completion.
 const CONFLICT: &str = include_str!("../../../tests/fixtures/lsp/actions-namespace-conflict.kgr");
 const TRAIT: &str = include_str!("../../../tests/fixtures/lsp/actions-trait.kgr");
 
+fn import_plan(view: &ProjectView, file: FileId, diagnostics: &[Diagnostic]) -> EditPlan {
+    let cancel = CancellationToken::default();
+    let input = view.source(file).unwrap();
+    let mut plans = diagnostics
+        .iter()
+        .flat_map(|d| semantic_fixes(view, input, d, Default::default(), &cancel).unwrap());
+    let plan = plans
+        .next()
+        .unwrap_or_else(|| panic!("{}: {diagnostics:?}", input.text()));
+    assert_eq!(plans.next(), None, "{plan:?}");
+    plan
+}
+
 #[test]
 fn auto_import_edits_merge_groups_and_preserve_both_namespaces() {
     let cancel = CancellationToken::default();
@@ -30,17 +44,8 @@ fn auto_import_edits_merge_groups_and_preserve_both_namespaces() {
         .replace("mod api;", "mod api;\n\nuse crate::api::{alpha};")
         .replace("hel()", "helper()");
     let (view, id) = analyze(&grouped, &cancel);
-    let input = view.source(id).unwrap();
     let diagnostics = view.diagnostics(id, &cancel).unwrap();
-    let plans = diagnostics
-        .iter()
-        .flat_map(|diagnostic| {
-            semantic_fixes(&view, input, diagnostic, Default::default(), &cancel).unwrap()
-        })
-        .collect::<Vec<_>>();
-    let [plan] = plans.as_slice() else {
-        panic!("{plans:?}")
-    };
+    let plan = import_plan(&view, id, &diagnostics);
     let [edit] = plan.edits.as_slice() else {
         panic!("{plan:?}")
     };
@@ -76,6 +81,228 @@ fn auto_import_edits_merge_groups_and_preserve_both_namespaces() {
     edited.replace_range(span.start..span.end, &candidate.replacement);
     let (edited, id) = analyze(&edited, &cancel);
     assert!(edited.diagnostics(id, &cancel).unwrap().is_empty());
+}
+
+#[test]
+fn missing_type_heads_preserve_arguments_and_associated_calls() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let mut check = |text: &str| {
+        let file = sources
+            .set("main.kgr", text.into(), SourceLayer::Overlay)
+            .unwrap();
+        let view = db
+            .snapshot(with_standard_sources(sources.snapshot()), &cancel)
+            .unwrap();
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        (view, file, diagnostics)
+    };
+    for source in [
+        "fn f(x: HashMap<i32, bool>) {}",
+        "fn f(x: Option<HashMap<i32, bool>>) {}",
+        "mod api { pub fn HashMap() {} } fn f() { val m = HashMap::new(); m.insert(1, true); }",
+        "fn f() { val m = HashMap /*owner*/ ::new::<i32, bool>(); }",
+    ] {
+        let (view, file, diagnostics) = check(source);
+        let plan = import_plan(&view, file, &diagnostics);
+        assert_eq!(plan.title, "Import std::collections::HashMap");
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        let mut edited = source.to_owned();
+        edited.replace_range(edit.span.start..edit.span.end, &edit.text);
+        assert!(edited.contains(source), "{edited}");
+        let (_, _, errors) = check(&edited);
+        assert!(errors.is_empty(), "{edited}: {errors:?}");
+    }
+}
+
+#[test]
+fn import_qualification_changes_only_the_missing_alias() {
+    let cancel = CancellationToken::default();
+    for (declarations, usage) in [
+        (
+            "pub struct Cell<T> { val x: T } pub type Handle<T> = Cell<T>;",
+            "fn f<T>(x: (Handle /*args*/ <T>, bool)) {}",
+        ),
+        (
+            "pub struct Cell {} impl Cell { pub fn make(x: i32) {} } pub type Handle = Cell;",
+            "fn f() { Handle /*owner*/ ::make(42); }",
+        ),
+        (
+            "pub struct Cell {} impl Cell { pub fn make<T>(x: T) {} } pub use self::Cell as Handle;",
+            "fn f() { Handle::make::<i32>(42); }",
+        ),
+    ] {
+        let source = format!("mod items {{ {declarations} }} fn Handle() {{}} {usage}");
+        let (view, file) = analyze(&source, &cancel);
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        let plan = import_plan(&view, file, &diagnostics);
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        assert_eq!(edit.text, "crate::items::Handle");
+        let start = source.rfind("Handle").unwrap();
+        assert_eq!(edit.span, Span::new(start, start + "Handle".len()));
+        let mut edited = source.clone();
+        edited.replace_range(edit.span.start..edit.span.end, &edit.text);
+        let (view, file) = analyze(&edited, &cancel);
+        let errors = view.diagnostics(file, &cancel).unwrap();
+        assert!(errors.is_empty(), "{edited}: {errors:?}");
+    }
+}
+
+#[test]
+fn import_agreement_includes_the_member_selected_through_a_shared_alias() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let app = "mod api { pub type Handle = dep::Token; } fn f() { Handle::make(); }";
+    let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), app);
+    let packages = ["left", "right"];
+    let providers = packages.map(|package| {
+        set_fixture(
+            &mut sources,
+            package,
+            fixture_module(package, &[]),
+            "pub struct Token {} impl Token { pub fn make() {} }",
+        )
+    });
+    let project = |sources: &SourceDatabase, package| {
+        SemanticDb::default()
+            .snapshot(
+                project_packages(sources.snapshot(), &[("app", "dep", package)]),
+                &cancel,
+            )
+            .unwrap()
+    };
+    let views = packages.map(|package| project(&sources, package));
+    let mut routes = SharedRoutes::new(&views);
+    let [left, right] = [0, 1].map(|index| {
+        let view = &views[index];
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert!(matches!(
+            diagnostic.kind,
+            DiagnosticKind::UnknownName { .. }
+        ));
+        let plans = semantic_fixes(
+            view,
+            view.source(file).unwrap(),
+            diagnostic,
+            imports::Search {
+                lexical: None,
+                shared: routes.owner(index),
+            },
+            &cancel,
+        )
+        .unwrap();
+        let [plan] = plans.try_into().unwrap();
+        assert_eq!(plan.title, "Import crate::api::Handle");
+        plan
+    });
+    assert_eq!(left.edits, right.edits);
+    assert_ne!(left.target, right.target);
+
+    let [edit] = left.edits.as_slice() else {
+        panic!("{left:?}")
+    };
+    let mut edited = app.to_owned();
+    edited.replace_range(edit.span.start..edit.span.end, &edit.text);
+    set_fixture(&mut sources, "app", fixture_module("app", &[]), &edited);
+    for (index, plan) in [left, right].into_iter().enumerate() {
+        let applied = project(&sources, packages[index]);
+        let errors = applied.diagnostics(file, &cancel).unwrap();
+        assert!(errors.is_empty(), "{edited}: {errors:?}");
+        let resolved = applied
+            .queries()
+            .definition_location(file, edited.find("make").unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.file, providers[index]);
+        let Some(EditTarget::Import { member, .. }) = plan.target else {
+            panic!("{plan:?}")
+        };
+        assert_eq!(member, Some(resolved));
+    }
+}
+
+#[test]
+fn import_shorthand_value_preserves_the_field_when_qualification_is_required() {
+    let cancel = CancellationToken::default();
+    for conflict in ["", "struct x {}"] {
+        let source = format!(
+            "mod values {{ pub const x: i32 = 1; }} {conflict} struct Point {{ val x: i32 }} fn f() -> Point {{ Point {{ x }} }}"
+        );
+        let (view, file) = analyze(&source, &cancel);
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        let plan = import_plan(&view, file, &diagnostics);
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        let mut edited = source.clone();
+        edited.replace_range(edit.span.start..edit.span.end, &edit.text);
+        if conflict.is_empty() {
+            assert_eq!(edited, format!("use crate::values::x;\n{source}"));
+        } else {
+            assert_eq!(
+                edited,
+                source.replace("Point { x }", "Point { x: crate::values::x }")
+            );
+        }
+        let (applied, file) = analyze(&edited, &cancel);
+        let errors = applied.diagnostics(file, &cancel).unwrap();
+        assert!(errors.is_empty(), "{edited}: {errors:?}");
+        let value = applied
+            .queries()
+            .definition_location(file, edited.rfind('x').unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.range.start, edited.find("x: i32 = 1").unwrap());
+    }
+}
+
+#[test]
+fn import_does_not_redirect_an_owner_or_guess_a_member() {
+    let cancel = CancellationToken::default();
+    for usage in [
+        "struct Cell {} fn f() { Cell::make(); }",
+        "struct Other {} use self::Other as Cell; fn f() { Cell::make(); }",
+        "fn f<Cell>() { Cell::make(); }",
+        "fn f() { Cell::secret(); }",
+        "fn f() { Cell::missing(); }",
+        "fn f() { Cell::make(1); }",
+        "fn f() { Cell::make::<bool>(); }",
+        "fn f(x: Cell<i32>) {}",
+    ] {
+        let source = format!(
+            "mod items {{ pub struct Cell {{}} impl Cell {{ pub fn make() {{}} fn secret() {{}} }} }} {usage}"
+        );
+        let (view, file) = analyze(&source, &cancel);
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| {
+                d.span
+                    .is_some_and(|s| s.start == source.rfind("Cell").unwrap())
+                    && matches!(
+                        d.kind,
+                        DiagnosticKind::UnknownName { .. } | DiagnosticKind::UnknownType { .. }
+                    )
+            })
+            .unwrap_or_else(|| panic!("{source}: {diagnostics:?}"));
+        let plans = semantic_fixes(
+            &view,
+            view.source(file).unwrap(),
+            diagnostic,
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
+        assert!(plans.is_empty(), "{source}: {plans:?}");
+    }
 }
 
 #[test]

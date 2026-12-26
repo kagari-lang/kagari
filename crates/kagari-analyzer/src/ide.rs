@@ -18,4 +18,4 @@ pub mod structure;
 pub mod symbols;
 mod trait_stubs;
 mod type_definition;
-mod visibility;
+pub(crate) mod visibility;

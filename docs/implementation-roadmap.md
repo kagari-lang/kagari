@@ -4164,9 +4164,8 @@ editor work adds no gate to step 04.
 - **Edits.** Keep conservative qualification or refusal where a strong
   binding can hide a glob, a pattern could change meaning or a static
   receiver shares a name with a generic parameter. Narrow these cases
-  using checked targets. Postfix rewrites such as `.if`, `.for`, `.match`,
-  `.val`, `.var` and `.return`, and extraction of variables or functions,
-  need preserved comments, evaluation order, captures and control flow.
+  using checked targets. [Expression editing and generic help](#expression-editing-and-generic-help)
+  owns the proposed postfix, extraction and inline boundaries.
   Unused-import removal must account for re-exports, method lookup and
   package participation. Nested range formatting and damage before a
   selection require preservation guarantees from the formatter.
@@ -6123,6 +6122,141 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ## Open review and documentation work
 
+### Progressive editing before postfix expansion
+
+**I1–I4 implemented in the checkout; not packaged or installed.** The
+[progressive editing witnesses](architecture-audit/editor-experience.md#progressive-editing-follow-up)
+cover discovery, accepting an edit, incomplete calls, later constraints
+and their removal. Three independent reviews and headless stdio replays
+on installed and debug servers found distinct failures. Prioritize these
+ordinary editing sequences before expanding postfix. Keep LSP26–LSP31
+numbering and approval gates; generic help is independently scoped.
+
+1. **I1–I2: make the path usable.** Completion owns cursor role, whether
+   the suffix needs a qualifier or a generic callable, and the initial edit.
+   Search legal type and value heads together; project one intention per
+   checked target and edit through existing import/owner agreement. Reuse
+   the same path evidence for a missing qualifier and import actions on
+   applied types. Keep accessibility, joint namespace, shadowing, capture,
+   package participation and implementation checks; never rebind a resolved
+   head. Check aliases, a same-name function, a generic parameter, a real
+   `::` continuation, existing delimiters and the next statement. No prelude
+   additions, global incomplete flag or `HashMap` exception.
+2. **I3: recover partial receivers and presentation.** First assert the exact
+   receiver and call facts in Sema at `new`, after `get(1)` and after a later
+   `insert`. Distinguish unknown owner, known nominal with holes and checked
+   applicability. Use Sema's member lookup for accessible general inherent
+   declarations with no known conflict; do not infer specialization, extra
+   bounds, trait imports or a unique dispatch from a hole. Preserve ambiguity,
+   cancellation and the [existing bound controls](../crates/kagari-analyzer/src/methods/tests.rs#L245-L298).
+   Migrate method details, hover, local completions, hints and call signatures
+   to preserve known components. Show a hole in a local type and a declared
+   binder in its own template; never leak binder indices, hidden names or
+   callee parameters into caller facts. No blanket removal of `is_unresolved`,
+   new solver, persistent cache or execution-model change.
+3. **I4: separate independent errors from cascades.** Reproduce projection,
+   nested-key and repeated-inference reports at the Sema owner before changing
+   diagnostics. Distinguish deferred selection from a proven missing member.
+   Require the bool → integer → deleted callback controls, real misspellings,
+   invalid keys and fresh method-local holes. No LSP error-code deduplication,
+   inferred defaults, weakened bounds or code generation from partial facts.
+
+Acceptance for each change: strengthen focused owner tests and sample a
+single versioned in-memory protocol journey, not independent snapshots of
+finished code. Compare initial and refreshed choices, apply actual edits
+before resolve, fill slots, verify definitions and diagnostics, then edit
+backwards. Keep unknown-owner, disagreement and plain-client refusals.
+Require independent challenge and replay. Follow the [host budget](#reproduce-and-challenge-findings);
+no GUI by default.
+
+The [interactive contract](lsp-architecture-design.md#progressive-editing) uses
+Sema's existing body call slot for either a selected operation or a display
+signature. The latter retains method-local arguments without a second IDE
+lookup and is never a dispatch, cache entry or expected-type proof. Independent
+review caught overlapping specializations, competing traits, explicit method
+arguments, independent errors and private or colliding names. Focused controls
+cover these cases, rejection of a template by persistent capture, and [versioned
+client edits](../crates/kagari-analyzer/src/tests/protocol_actions/completion/composition.rs).
+
+Local selection: 62 analyzer library cases (completion, imports, fixes,
+methods and presentation), 8 protocol cases (composition and signature
+retriggering) and 21 Sema cases (inference, receiver selection, recovery,
+body references and persistence) passed. Structure, formatting, workspace
+Clippy and diff checks passed. Windows stdio replay checked the installed
+baseline against a rebuilt debug server. Assertions covered discovery,
+application, specialization and deletion, nested types, diagnostics and
+iterator signatures. No GUI launch or CI matrix. The earlier [navigation
+assertion mismatch](#initial-member-completion-before-a-call) is separate.
+
+Remaining limits: a previously unused dependency may offer its type as a
+first segment but not recover a missing `Token::make` qualifier until the
+package participates in checked lookup. Do not widen implementation search
+to bypass that boundary. An explicitly invalid `HashMap<f32, _>` can still
+repeat real `Eq`/`Hash` failures at multiple sites; retain independent checks
+rather than hiding duplicate codes in the protocol adapter.
+
+### Expression editing and generic help
+
+**Design review, not implementation.** [Editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
+compares the local rust-analyzer `7a25ec2` sources with Kagari `ec2da4203`.
+Keep existing query, semantic, publication and adapter owners. No language,
+runtime, ABI, extension settings or installation changes for this design.
+
+Baseline: both Windows x64 packages installed with identical server bytes
+(`b10c1f8bbe6f5160b7957344776e8f63b1bff60473171e4ac1100a0ebe6784b2`).
+Bounded rootless stdio against that Zed bundle, explicit requests, UTF-16,
+incremental sync, snippets, label offsets and deferred code-action edits:
+
+- `Result<¦>` and even a valid `pair::<i32, ¦bool>(1,true)` returned no
+  signature. `pair(1, ¦true)` selected value parameter 1. Only `(` and `,`
+  were advertised. `¦` marks the cursor, not source text.
+- `ready.i¦` and `ready.if¦` on `bool` had methods but no rewrite. Full
+  keyword recovery emitted syntax errors; hover and definition still found
+  the parameter. Field completion and async `.await` were positive controls.
+- Selecting `a + b` or the read of `sum` in `val sum = a + b; sum * 2`
+  offered no extract or inline. Adding the annotation on `val n = 42;`
+  resolved to `: i32`. These are protocol observations, not UI results.
+
+Four independent reviews challenged argument recovery, client filtering,
+execution semantics and publication. The revised boundaries passed design
+re-review, not implementation acceptance. Two installed-server controls:
+
+- In `fn f(n: i32) -> i32 { { 1i32 } val x = -n; x }`, inline without
+  parentheses changed operator hover from `Neg::neg` to `Sub::sub` with
+  no diagnostic. `(-n)` retained negation. No runtime result was measured.
+- With `enum E { A, B(i32) }`, `match x {}` in a unit function reported
+  E0301 with or without `;`. The explicit missing-arm edit preserved the
+  terminator, replaced E0301 with two unresolved `__todo` diagnostics and
+  required user input. This is not automatic exhaustive code generation.
+
+#### Proposed editing checkpoints
+
+| Phase | Deliverable | Required distinguishing controls |
+| --- | --- | --- |
+| LSP26 | Generic signature help independent of rewrites | `Result`, reordered alias, applied path → call, missing slot/close, comparison, associated binding, label-offset negotiation, stale dependency and owner disagreement. No trigger-only commit. |
+| LSP27 | Original receiver selection and one `.if` completion | Partial versus keyword recovery; both clients' filtering and acceptance, empty dot list, competing field, unrelated suffix, `.await`, escaping, CRLF, effect counter and plain clients. Stop before broader postfix if client viability is unresolved. |
+| LSP28 | `.val`, `.var`, `.return` | Parenthesized operand versus binary subexpression, terminator ownership, shadow-free default, nearest callable, refusal across a later statement. |
+| LSP29 | `.for` and `.match` | Direct `v.for` on `Vec<T>` without `.iter()`, ordinary `for_each` still selectable from the dot list and after `.for`; real iteration contract versus iterator alone, unit variant in scope; enum scaffold then explicit missing-arm action, hidden paths and applied owner disagreement. Check work on unrelated dot requests and a large enum. |
+| LSP30 | Extract a variable, versioned selection only | Checked primitive product, overflow order and scope; reject short circuits, later arguments, captures, places and contextual inference. |
+| LSP31 | Inline one local use | Extract/inline round trip plus independent precedence, joined statement boundaries, contextual float inference, duplicated effects, interpolation, altered URI, stale version, reopen and conflicting-owner cases. |
+
+No empty framework phase. Generic help can land separately; local assists
+reuse the expression site, not the postfix renderer. **Function extraction
+is gated on approval of the observable call boundary**, not included in
+LSP31. Multiline postfix, arbitrary templates, extraction of statement
+regions and multi-use inlining are outside this proposal.
+
+For each approved checkpoint start with an independent expected result,
+apply the actual negotiated edit to original bytes, fill stops, re-query
+new and untouched identities and compare diagnostics with hand-written
+source. For changes to evaluation, also run selected value, trap and effect
+controls; successful type checking alone is insufficient. Keep the
+[host budget](#reproduce-and-challenge-findings), cancellation, current
+owner/epoch/version rejection and no partial edits. Check ordinary warm
+requests for repeated analysis; record work counts before making speed
+claims. Require independent adversarial review and replay of fixes before
+one commit per checkpoint. No editor launch by default, no package refresh.
+
 ### Editor experience audit
 
 The [baseline audit](architecture-audit/editor-experience.md) records the
@@ -6133,6 +6267,29 @@ follow-up on the findings. This is not a release, host sign-off or a clean
 workspace validation result. Generic signature help remains separate from
 type argument insertion. See [remaining work](#toolchain-distribution-and-modes)
 for larger refactors and postfix rewrites.
+
+#### Initial member completion before a call
+
+The installed baseline returned plain `for_each` at `v.iter().¦` before
+`println(...);` but `for_each($1)$0` after typing `f`. Clients could filter
+that first complete list without asking again. For a standalone call with
+a separated, untouched field name, the checkout no longer borrows that
+name's callee role. This also treats `x.¦ /* gap */ work();` as an insertion;
+adjacent names, grouped callees, nested arguments and places keep their
+roles. This does not authorize wider postfix edits across a statement.
+
+The protocol regression applies dot-trigger and `.for` edits, fills the
+callback and checks both bindings. Independent review exposed adjacent
+`.await` and grouped-call regressions in the first fix; both reproduced
+and passed after narrowing. Headless debug stdio verified initial edits
+through `for_each` with and without a following call, existing parentheses,
+plain clients and disabled callable snippets. No editor or package refresh.
+Focused context/postfix tests passed (9); 19 of 20 completion protocol tests
+passed. `cargo test -p kagari-analyzer --bin kagari-analyzer -- negotiated_method_edits_never`
+also fails with the original production code: the LSP24 concrete definition
+selects `impl` line 32, not the older trait assertion at line 27 (zero-based).
+Follow up at the LSP24 navigation / completion integration boundary.
+Structure, formatting and strict workspace Clippy passed for this fix.
 
 #### Implementation evidence
 

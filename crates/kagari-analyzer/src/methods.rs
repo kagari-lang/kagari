@@ -6,6 +6,7 @@ use crate::{
             MethodApplication, callable_detail, candidate,
         },
         imports::traits::MethodImports,
+        visibility::{hidden_types, redacted},
     },
 };
 use kagari_base::{
@@ -15,14 +16,18 @@ use kagari_base::{
 use kagari_hir::hir::item::Item;
 use kagari_sema::{
     aggregates::{
-        CatalogView,
+        CatalogView, InherentMethodSignature,
         implementations::{
             ImplementationSearchError, ImplementationSearchLimits, ImplementationSignature,
         },
     },
     callable::CallableSignature,
+    db::ModuleView,
     declarations::{DeclarationId, Declarations},
-    typeck::{GenericBounds, members},
+    typeck::{
+        GenericBounds,
+        members::{self, MemberQuery},
+    },
     types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
 use kagari_types::ty::{
@@ -34,6 +39,11 @@ use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod tests;
+
+struct Inherent<'a> {
+    method: &'a InherentMethodSignature,
+    substitution: TypeSubstitution,
+}
 
 impl FileQueries<'_> {
     /// In-scope source methods available on a complete or incomplete receiver.
@@ -148,6 +158,54 @@ impl FileQueries<'_> {
         )
     }
 
+    // Keep claimed names even when a bound or a competing specialization
+    // prevents showing an item. A trait method must not take its place.
+    fn inherent_items<'a>(
+        &self,
+        query: &MemberQuery<'a>,
+        original: &MemberQuery<'_>,
+    ) -> Result<HashMap<&'a str, Option<Inherent<'a>>>, ImplementationSearchError> {
+        let mut result = HashMap::new();
+        let importer = self.module.identity();
+        for method in query
+            .aggregates
+            .inherent_methods_for(query.receiver, query.cancel)
+        {
+            let method = method.map_err(|_| ImplementationSearchError::Cancelled)?;
+            let function = &method.function;
+            let label = function.name.as_str();
+
+            let Some(mut substitution) = query.inherent_method_substitution(method, importer)?
+            else {
+                if original.receiver.is_unresolved()
+                    && original.inherent_method_may_apply(method, importer)?
+                {
+                    result.insert(label, None);
+                }
+                continue;
+            };
+            if result.insert(label, None).is_some() {
+                continue;
+            }
+            for parameter in &function.generic_params {
+                substitution
+                    .entry(parameter.identity())
+                    .or_insert_with(Ty::unknown);
+            }
+            if query.bounds_allow(&function.bounds, &substitution, None, true)? {
+                substitution.retain(|_, ty| !ty.is_unresolved());
+                result.insert(
+                    label,
+                    Some(Inherent {
+                        method,
+                        substitution,
+                    }),
+                );
+            }
+        }
+        Ok(result)
+    }
+
     fn collect_methods(
         &self,
         catalog: &CatalogView<'_>,
@@ -156,41 +214,50 @@ impl FileQueries<'_> {
         import: Option<&mut MethodImports<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, ImplementationSearchError> {
-        if receiver.is_unresolved() {
-            return Ok(Vec::new());
-        }
         let facts = self.facts();
         let expanded = self.method_bounds(catalog, offset, cancel)?;
-        let assumptions = &expanded;
-        let query = members::MemberQuery {
+        let original = MemberQuery {
             aggregates: catalog,
             receiver,
-            assumptions,
+            assumptions: &expanded,
             cancel,
         };
-        let mut candidates = Vec::new();
-        let mut inherent_names = HashSet::new();
-        let mut ambiguous = HashSet::new();
-        for method in catalog.inherent_methods_for(receiver, cancel) {
-            let method = method.map_err(|_| ImplementationSearchError::Cancelled)?;
-            let function = &method.function;
-            let Some(mut substitution) = query
-                .inherent_method_substitution(method, facts.lowered.source.module_identity())?
-            else {
-                continue;
+        let mut needs_call = Vec::new();
+        let template;
+        let (query, actual, interfaces) = if receiver.is_unresolved() {
+            let Some(surface) = original.partial_surface()? else {
+                return Ok(Vec::new());
             };
-            if !inherent_names.insert(function.name.as_str()) {
-                ambiguous.insert(function.name.as_str());
-            }
-            for parameter in &function.generic_params {
-                substitution
-                    .entry(parameter.identity())
-                    .or_insert(Ty::unknown());
-            }
-            if !query.bounds_allow(&function.bounds, &substitution, None, true)? {
-                continue;
-            }
-            substitution.retain(|_, ty| !ty.is_unresolved());
+            template = surface;
+            let interfaces = template.interfaces(&original, &mut needs_call)?;
+            (
+                MemberQuery {
+                    receiver: &template.receiver,
+                    assumptions: &template.assumptions,
+                    ..original
+                },
+                Some(&template.actual),
+                interfaces,
+            )
+        } else {
+            let interfaces = members::interfaces(
+                catalog,
+                receiver,
+                None,
+                &expanded,
+                Some(&mut needs_call),
+                cancel,
+            )?;
+            (MemberQuery { ..original }, None, interfaces)
+        };
+        let mut candidates = Vec::new();
+        let inherent = self.inherent_items(&query, &original)?;
+        for Inherent {
+            method,
+            substitution,
+        } in inherent.values().flatten()
+        {
+            let function = &method.function;
             let mut item = candidate(&method.site, CompletionKind::Method);
             item.relevance = CompletionRelevance::Local;
             candidates.push(
@@ -198,16 +265,23 @@ impl FileQueries<'_> {
                     item,
                     (function.parameters().skip(1), function.return_type()),
                     (&function.generic_params, &function.bounds),
-                    facts.declarations,
-                    &substitution,
+                    (self.module, facts.declarations, actual),
+                    substitution,
                     None,
                     cancel,
                 )
                 .map_err(|_| ImplementationSearchError::Cancelled)?,
             );
         }
-        candidates.retain(|item| !ambiguous.contains(item.label.as_str()));
-        self.collect_trait_methods(&query, &inherent_names, import, &mut candidates)?;
+        let routes = if actual.is_some() { None } else { import };
+        self.collect_trait_methods(
+            &query,
+            (interfaces, needs_call),
+            &inherent,
+            routes,
+            actual,
+            &mut candidates,
+        )?;
         let mut identities = HashSet::new();
         candidates.retain(|candidate| {
             identities.insert((
@@ -224,14 +298,16 @@ impl FileQueries<'_> {
 
     fn collect_trait_methods(
         &self,
-        query: &members::MemberQuery<'_>,
-        inherent_names: &HashSet<&str>,
+        query: &MemberQuery<'_>,
+        (interfaces, needs_call): (Vec<NominalTy>, Vec<DefinitionId>),
+        inherent: &HashMap<&str, Option<Inherent<'_>>>,
         mut import: Option<&mut MethodImports<'_>>,
+        actual: Option<&TypeSubstitution>,
         candidates: &mut Vec<CompletionCandidate>,
     ) -> Result<(), ImplementationSearchError> {
         let facts = self.facts();
         let scope = query.method_trait_scope(&facts.names.imports)?;
-        let &members::MemberQuery {
+        let &MemberQuery {
             aggregates: catalog,
             receiver,
             assumptions,
@@ -241,15 +317,7 @@ impl FileQueries<'_> {
         let mut scoped_names = HashSet::new();
         let mut ambiguous = HashSet::new();
         let mut missing_counts = HashMap::new();
-        let mut needs_call = Vec::new();
-        let interfaces = members::interfaces(
-            catalog,
-            receiver,
-            None,
-            assumptions,
-            Some(&mut needs_call),
-            cancel,
-        )?;
+
         let needs_call: HashSet<_> = needs_call.into_iter().collect();
         for id in &needs_call {
             if scope.allows(id)
@@ -287,7 +355,7 @@ impl FileQueries<'_> {
                     .check()
                     .map_err(|_| ImplementationSearchError::Cancelled)?;
                 let name = method.name.as_str();
-                if inherent_names.contains(name)
+                if inherent.contains_key(name)
                     || !method.params.first().is_some_and(|p| p.name == "self")
                 {
                     continue;
@@ -313,8 +381,8 @@ impl FileQueries<'_> {
         }
         if let Some(search) = import.as_deref_mut() {
             search.claimed.extend(
-                inherent_names
-                    .iter()
+                inherent
+                    .keys()
                     .chain(&scoped_names)
                     .map(|name| (*name).to_owned()),
             );
@@ -342,9 +410,12 @@ impl FileQueries<'_> {
                 }
                 routes
             };
-            let implementation =
+            let implementation = if actual.is_none() {
                 explicit_implementation(catalog, &interface, receiver, assumptions, cancel)
-                    .map_err(|_| ImplementationSearchError::Cancelled)?;
+                    .map_err(|_| ImplementationSearchError::Cancelled)?
+            } else {
+                None
+            };
             for (method, rank) in methods {
                 let mut substitution: TypeSubstitution = contract
                     .generic_params
@@ -379,7 +450,7 @@ impl FileQueries<'_> {
                     item,
                     (parameters, &method.return_type),
                     (&method.generic_params, &method.bounds),
-                    facts.declarations,
+                    (self.module, facts.declarations, actual),
                     &substitution,
                     Some((&interface, receiver)),
                     cancel,
@@ -427,27 +498,31 @@ pub(crate) fn method_detail<'a>(
     mut item: CompletionCandidate,
     signature: (impl Iterator<Item = (&'a str, &'a Ty)>, &Ty),
     (generics, bounds): (&[NamedGenericParam], &GenericBounds),
-    declarations: &Declarations,
+    (module, declarations, actual): (ModuleView<'_>, &Declarations, Option<&TypeSubstitution>),
     substitution: &TypeSubstitution,
     interface: Option<(&NominalTy, &Ty)>,
     cancel: &CancellationToken,
 ) -> Result<CompletionCandidate, Cancelled> {
     let render_type = |ty: &Ty| {
         cancel.check()?;
-        let applied = ty.substitute(substitution);
+        let mut applied = ty.substitute(substitution);
         if let Some((interface, receiver)) = interface
             && !interface.associated_types.is_empty()
             && applied.contains_projection()
         {
             match resolve_associated_outputs(&applied, interface, receiver, cancel) {
-                Ok(resolved) => return Ok(resolved),
+                Ok(resolved) => applied = resolved,
                 Err(TypeTransformError::Cancelled) => return Err(Cancelled),
                 Err(TypeTransformError::LimitExceeded | TypeTransformError::InvalidContract) => {}
             }
         }
+        if let Some(actual) = actual {
+            applied = applied.substitute(actual);
+            applied.recover_from(ty);
+        }
         Ok(applied)
     };
-    if !generics.is_empty() {
+    if actual.is_none() && !generics.is_empty() {
         item.application = Some(Box::new(MethodApplication {
             parameters: generics.to_vec(),
             bounds: bounds.clone(),
@@ -459,13 +534,35 @@ pub(crate) fn method_detail<'a>(
         .map(|(name, declared)| render_type(declared).map(|ty| (name, declared, ty)))
         .collect::<Result<Vec<_>, _>>()?;
     let result = render_type(result)?;
+    let types = || parameters.iter().map(|(_, _, ty)| ty).chain([&result]);
+    let hidden = hidden_types(module, types(), cancel)?;
+    let mut caller_names = HashSet::new();
+    if actual.is_some() {
+        for ty in types().filter(|ty| ty.contains_parameter()) {
+            ty.any_component(|part| {
+                if let TyKind::Parameter(p) = part.kind()
+                    && !generics.iter().any(|g| &g.identity == p)
+                    && let Some(name) = declarations.binder_name(p)
+                {
+                    caller_names.insert(name);
+                }
+                false
+            });
+        }
+    }
     let display = |ty: &Ty| {
-        ty.display_with(&|parameter| {
-            generics
+        redacted(ty, &hidden).display_with(&|parameter| {
+            if let Some(generic) = generics
                 .iter()
                 .find(|generic| &generic.identity == parameter)
-                .map(|generic| generic.name.as_str())
-                .or_else(|| declarations.binder_name(parameter))
+            {
+                return Some(if caller_names.contains(generic.name.as_str()) {
+                    "_"
+                } else {
+                    &generic.name
+                });
+            }
+            declarations.binder_name(parameter).or(Some("_"))
         })
     };
     item.detail = Some(callable_detail(
@@ -488,9 +585,12 @@ pub(crate) fn method_detail<'a>(
             .map(|(name, _, _)| (*name).to_owned())
             .collect(),
     ));
-    item.ty = Some(Ty::new(TyKind::Function {
-        params: parameters.into_iter().map(|(_, _, ty)| ty).collect(),
-        result: Box::new(result),
-    }));
+    // A declaration template is not expected-type evidence.
+    if actual.is_none() {
+        item.ty = Some(Ty::new(TyKind::Function {
+            params: parameters.into_iter().map(|(_, _, ty)| ty).collect(),
+            result: Box::new(result),
+        }));
+    }
     Ok(item)
 }

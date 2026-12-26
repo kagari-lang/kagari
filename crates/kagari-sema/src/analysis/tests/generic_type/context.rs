@@ -1,7 +1,12 @@
 use crate::tests::analyze_with_standard;
 use crate::typeck::table::CallTarget;
+use kagari_hir::hir::expr::ExprKind;
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source::SourceFile;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn body_constraints_use_later_arguments_and_local_uses() {
@@ -31,6 +36,55 @@ fn body_constraints_use_later_arguments_and_local_uses() {
             analysis.diagnostics()
         );
         assert!(analysis.into_codegen().is_ok());
+    }
+}
+
+#[test]
+fn map_receiver_keeps_its_owner_and_each_independent_argument() {
+    let int = Ty::builtin(BuiltinType::I32);
+    for (before, arguments) in [
+        ("", [Ty::error(), Ty::error()]),
+        ("m.get(1);", [int.clone(), Ty::error()]),
+        ("m.insert(1, true);", [int, Ty::builtin(BuiltinType::Bool)]),
+    ] {
+        let source = SourceFile::new(
+            "map.kgr",
+            format!(
+                "use std::collections::HashMap; fn f() {{ val m = HashMap::new(); {before} m.; }}"
+            ),
+        );
+        let analysis = analyze_with_standard(&source).unwrap();
+        let facts = analysis.facts();
+        let module = &facts.lowered.module;
+        let table = &facts.typed.type_table;
+        let receiver = module
+            .nodes
+            .expressions()
+            .find_map(|(id, expr)| {
+                if let ExprKind::Field { receiver, .. } = expr.kind
+                    && module.expr_span(id).start == source.text().find("m.;").unwrap()
+                {
+                    table.expr_type(receiver)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let TyKind::Struct(map) = receiver.kind() else {
+            panic!("{receiver:?}")
+        };
+        assert_eq!(map.arguments, arguments);
+        let constructor = module
+            .nodes
+            .expressions()
+            .find_map(|(id, expr)| {
+                (matches!(expr.kind, ExprKind::Call { .. })
+                    && module.expr_span(id).start == source.text().find("HashMap::new").unwrap())
+                .then(|| table.expr_type(id))
+            })
+            .unwrap();
+        assert_eq!(constructor, Some(receiver));
+        assert!(analysis.into_codegen().is_err());
     }
 }
 

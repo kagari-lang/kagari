@@ -26,12 +26,15 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::DeclarationId,
+    types::{NamedGenericParam, TypeSubstitution},
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
+use kagari_syntax::ast::{borrow::Ast, expr::CallExpr};
 use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet, btree_map::Entry},
+    slice,
 };
 
 /// A replacement in the captured physical document, in UTF-8 bytes.
@@ -42,6 +45,8 @@ pub struct SourceEdit {
 }
 
 /// One reachable canonical item and the edits needed to refer to it.
+/// For member completion, `target`, `origin` and `path` identify the imported
+/// owner, while `label`, `rank` and `replacement` refer to the edited member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportSuggestion {
     pub label: String,
@@ -52,6 +57,14 @@ pub struct ImportSuggestion {
     pub import: Option<SourceEdit>,
     pub rank: ImportRank,
     pub bindings: Option<Bindings>,
+}
+
+impl ImportSuggestion {
+    pub(super) fn sort(items: &mut [Self]) {
+        items.sort_unstable_by(|a, b| {
+            (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))
+        });
+    }
 }
 
 /// A method-only import never introduces a type or value binding.
@@ -86,6 +99,13 @@ pub(super) struct ImportMatcher<'a> {
 }
 
 impl<'a> ImportMatcher<'a> {
+    pub(super) fn exact(name: &'a str) -> Self {
+        Self {
+            needle: Cow::Borrowed(name),
+            exact: true,
+        }
+    }
+
     pub(super) fn completion(prefix: &'a str) -> Self {
         Self {
             needle: fold(prefix),
@@ -130,6 +150,56 @@ fn fold(name: &str) -> Cow<'_, str> {
     }
 }
 
+/// A closed list fixes its own arity, even when the other list is still open.
+#[derive(Clone, Copy)]
+pub(super) struct CallArity {
+    values: Option<usize>,
+    types: Option<usize>,
+}
+
+impl CallArity {
+    pub(super) fn of(call: Ast<'_, CallExpr>) -> Self {
+        let values = call
+            .data()
+            .close
+            .as_ref()
+            .map(|_| call.data().arguments.entries.len());
+        let types = call.generic_args().and_then(|args| {
+            args.data()
+                .close
+                .as_ref()
+                .map(|_| args.data().arguments.entries.len())
+        });
+        Self { values, types }
+    }
+
+    pub(super) fn accepts(self, values: usize, types: usize) -> bool {
+        self.values.is_none_or(|n| n == values) && self.types.is_none_or(|n| n != 0 && n == types)
+    }
+
+    pub(super) fn accepts_method(
+        self,
+        values: usize,
+        parameters: &[NamedGenericParam],
+        alias: Option<&TypeSubstitution>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        // Only a concrete alias supplies the impl's owner arguments at this call.
+        let mut types = parameters.len();
+        if self.types.is_some()
+            && let Some(supplied) = alias
+        {
+            for parameter in parameters {
+                cancel.check()?;
+                if supplied.contains_key(parameter) {
+                    types -= 1;
+                }
+            }
+        }
+        Ok(self.accepts(values, types))
+    }
+}
+
 /// The replacement site and namespace selected by the editor query.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportQuery<'a> {
@@ -168,7 +238,24 @@ pub fn suggestions(
                 .occupied
         })
         .unwrap_or_default();
-    suggestions_at(view, importer, source, query, search, &locals, cancel)
+    suggestions_at(
+        view,
+        importer,
+        source,
+        query,
+        search,
+        Scope::Single(&locals),
+        cancel,
+    )
+}
+
+pub(super) enum Scope<'a> {
+    Single(&'a HashSet<&'a str>),
+    /// Prefer the value when one leaf supplies both a value and a qualifier.
+    Expression(&'a HashSet<&'a str>),
+    /// Resolve the owner as an expression path for associated-item lookup.
+    /// An exact qualifier is already written and cannot itself be replaced.
+    Qualifier(&'a HashSet<&'a str>),
 }
 
 pub(super) fn suggestions_at(
@@ -177,14 +264,20 @@ pub(super) fn suggestions_at(
     source: &SourceFile,
     query: ImportQuery<'_>,
     search: Search<'_>,
-    shadowed_names: &HashSet<&str>,
+    scope: Scope<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ImportSuggestion>, AnalysisError> {
+    let shadowed_names = match scope {
+        Scope::Single(names) | Scope::Expression(names) | Scope::Qualifier(names) => names,
+    };
+    let namespaces = if matches!(scope, Scope::Expression(_)) {
+        &[NameNamespace::Value, NameNamespace::Type][..]
+    } else {
+        slice::from_ref(&query.namespace)
+    };
+    let qualifier = matches!(scope, Scope::Qualifier(_));
     let matcher = if query.exact {
-        ImportMatcher {
-            needle: Cow::Borrowed(query.spelling),
-            exact: true,
-        }
+        ImportMatcher::exact(query.spelling)
     } else {
         ImportMatcher::completion(query.spelling)
     };
@@ -192,7 +285,9 @@ pub(super) fn suggestions_at(
         lexical,
         mut shared,
     } = search;
-    let retain_routes = shared.is_some() || query.exact;
+    // Exact matching of a written owner is still a live completion edit.
+    let versioned = query.exact && !qualifier;
+    let retain_routes = shared.is_some() || versioned;
     let shortlist = lexical
         .map(|index| {
             index.matching_files(
@@ -226,12 +321,13 @@ pub(super) fn suggestions_at(
             let Some(rank) = matcher.rank(name) else {
                 continue;
             };
-            if module
-                .names()
-                .items
-                .entry(name, query.namespace)
-                .is_none_or(|entry| entry.strong.is_empty() && entry.globs.is_empty())
-            {
+            if !namespaces.iter().any(|&ns| {
+                module
+                    .names()
+                    .items
+                    .entry(name, ns)
+                    .is_some_and(|entry| !entry.strong.is_empty() || !entry.globs.is_empty())
+            }) {
                 continue;
             }
             if let Some(owner) = shared.take() {
@@ -252,10 +348,11 @@ pub(super) fn suggestions_at(
                 let path = format!("{prefix}::{name}");
                 let Some(ImportTarget {
                     target,
+                    namespace,
                     bindings,
                     trait_id,
                     variant,
-                }) = import_target(view, importer, &path, query.namespace, cancel)?
+                }) = import_target(view, importer, &path, namespaces, cancel)?
                 else {
                     continue;
                 };
@@ -271,17 +368,16 @@ pub(super) fn suggestions_at(
                 };
                 let shadowed = shadowed_names.contains(name);
                 let names = importer.names();
-                let current =
-                    names
-                        .catalog
-                        .lookup_name(&names.items, name, query.namespace, cancel)?;
+                let current = names
+                    .catalog
+                    .lookup_name(&names.items, name, namespace, cancel)?;
                 let already_bound = !shadowed
                     && matches!(&current, LookupResult::Found(hit)
                         if definition(importer, &hit.target) == Some(&target));
                 if already_bound {
                     continue;
                 }
-                let other = other_namespace(query.namespace);
+                let other = other_namespace(namespace);
                 let conflict = shadowed
                     || occupied(&current)
                     || occupied(
@@ -317,13 +413,16 @@ pub(super) fn suggestions_at(
                         .grouped(&path)
                         .or_else(|| layout.standalone(&path))
                         .filter(|edit| {
-                            independent_insertion(edit.span, source, query.span, query.exact)
+                            independent_insertion(edit.span, source, query.span, versioned)
                         })
                 };
+                if qualifier && query.exact && import.is_none() {
+                    continue;
+                }
                 // A written expression path starts in local scope. An absolute
                 // import can still work when that package alias is shadowed.
-                if import.is_none()
-                    && resolve(importer, &path, query.namespace, cancel)?.as_ref() != Some(&target)
+                if (import.is_none() || qualifier)
+                    && resolve(importer, &path, namespace, cancel)?.as_ref() != Some(&target)
                 {
                     continue;
                 }
@@ -360,15 +459,14 @@ pub(super) fn suggestions_at(
     }
 
     let mut suggestions: Vec<_> = retained.into_values().collect();
-    suggestions.sort_unstable_by(|a, b| {
-        (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))
-    });
+    ImportSuggestion::sort(&mut suggestions);
 
     Ok(suggestions)
 }
 
 struct ImportTarget {
     target: DefinitionId,
+    namespace: NameNamespace,
     bindings: Option<Bindings>,
     trait_id: Option<DefinitionId>,
     variant: bool,
@@ -380,7 +478,7 @@ fn import_target(
     view: &ProjectView,
     importer: ModuleView<'_>,
     path: &str,
-    namespace: NameNamespace,
+    namespaces: &[NameNamespace],
     cancel: &CancellationToken,
 ) -> Result<Option<ImportTarget>, Cancelled> {
     let parts: Vec<_> = path.split("::").collect();
@@ -391,7 +489,7 @@ fn import_target(
         leaf.hit(ns)
             .and_then(|hit| definition(importer, &hit.target))
     };
-    let Some(target) = get(namespace) else {
+    let Some((namespace, target)) = namespaces.iter().find_map(|&ns| Some((ns, get(ns)?))) else {
         return Ok(None);
     };
     let variant = NameNamespace::ALL
@@ -403,6 +501,7 @@ fn import_target(
         .cloned();
     Ok(Some(ImportTarget {
         target: target.clone(),
+        namespace,
         bindings: leaf.bindings(view, importer, Visibility::Private),
         trait_id,
         variant,
@@ -486,12 +585,17 @@ fn layout_for<'s, 'a>(
     })
 }
 
-fn independent_insertion(insertion: Span, source: &SourceFile, span: Span, exact: bool) -> bool {
+fn independent_insertion(
+    insertion: Span,
+    source: &SourceFile,
+    span: Span,
+    versioned: bool,
+) -> bool {
     // A client may extend a completion prefix without requerying. A later
     // column on the same line would move. Exact code actions are versioned.
     insertion.end < span.start
         || (span.end < insertion.start
-            && (exact
+            && (versioned
                 || source
                     .text()
                     .get(span.end..insertion.start)

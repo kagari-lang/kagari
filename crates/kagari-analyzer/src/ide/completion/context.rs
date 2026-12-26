@@ -125,15 +125,20 @@ impl<'a> CompletionSite<'a> {
                 return ValueUse::Callee;
             }
             Some(TokenKind::ColonColon) => return ValueUse::Qualifier,
-            // The right-hand token survives a zero-width edit. In `m::¦n::f()`
-            // only the last segment is a callee, not this path continuation.
+            // In `m::¦n::f()` only the last segment is a callee. For
+            // `m::¦f()` keep the actual callee role from the enclosing call.
             Some(TokenKind::Ident)
-                if self.prefix.is_empty() && matches!(self.kind, SiteKind::Path { .. }) =>
+                if matches!(self.kind, SiteKind::Path { .. } | SiteKind::Member(_)) =>
             {
-                return ValueUse::Qualifier;
+                match self.neighbor {
+                    Neighbor::Call => return ValueUse::Operand,
+                    Neighbor::PathContinuation => return ValueUse::Qualifier,
+                    _ => {}
+                }
             }
             _ => {}
         }
+
         // A callee or assignment target can be parenthesized. Stop at the
         // first other expression so an argument or index stays an operand.
         let mut nodes = self.enclosing.iter().rev().copied();

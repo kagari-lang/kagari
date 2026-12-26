@@ -1,4 +1,4 @@
-use super::{CompletionSite, NameRole, PathOwner, SiteKind};
+use super::{CompletionSite, NameRole, PathOwner, SiteKind, ValueUse};
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::source::SourceFile;
 use kagari_syntax::{
@@ -224,6 +224,52 @@ fn insertion_keeps_the_right_word_unconsumed() {
     let site = at(&syntax, "#[derive(");
     assert!(matches!(site.kind, SiteKind::Attribute { .. }));
     assert_eq!(site.replacement, Span::new(9, 14));
+}
+
+#[test]
+fn member_gaps_respect_grouped_calls_and_assignment_targets() {
+    for (text, usage) in [
+        ("fn f() { (x.\n    work)(); }", ValueUse::Callee),
+        ("fn f() { x. value = 1; }", ValueUse::Place),
+        ("fn f() { consume(x. work()); }", ValueUse::Callee),
+        ("fn f() { x. /* gap */ work(); }", ValueUse::Operand),
+        ("fn f() { x.\n    visit(42).is_some(); }", ValueUse::Operand),
+        ("fn f() { x.visit(42).is_some(); }", ValueUse::Callee),
+        ("fn f() { x.\n    m.get(1).is_some(); }", ValueUse::Operand),
+        ("fn f() { x.m.get(1).is_some(); }", ValueUse::Qualifier),
+        ("fn f() { (x. visit(42)).is_some(); }", ValueUse::Callee),
+        ("fn f() { consume(x. visit(42)).done(); }", ValueUse::Callee),
+    ] {
+        let syntax = parsed(text);
+        assert_eq!(at(&syntax, "x.").value_use(), usage, "{text}");
+    }
+}
+
+#[test]
+fn path_gaps_distinguish_following_calls_from_continuations() {
+    for (text, usage) in [
+        ("val m = api::\n    m.insert(1, 2);", ValueUse::Operand),
+        ("val m = api::\n    m.get(1).is_some();", ValueUse::Operand),
+        ("api:: /* gap */ read()[0].finish();", ValueUse::Operand),
+        ("api::m.get(1).is_some();", ValueUse::Qualifier),
+        ("api::read().finish();", ValueUse::Callee),
+        ("api:: m.get(1).is_some(;", ValueUse::Qualifier),
+        ("api:: n::get(1).is_some();", ValueUse::Qualifier),
+        ("(api:: m.get(1)).is_some();", ValueUse::Qualifier),
+        ("consume(api:: m.get(1)).done();", ValueUse::Qualifier),
+        ("table[api:: m.get(1)].done();", ValueUse::Qualifier),
+        ("api:: /* gap */ work();", ValueUse::Operand),
+        ("api::n::work();", ValueUse::Qualifier),
+        ("api::\n    n /* keep */ ::work();", ValueUse::Qualifier),
+        ("api::work();", ValueUse::Callee),
+        ("api:: /* keep */ (42);", ValueUse::Callee),
+        ("consume(api:: m.insert(1, 2));", ValueUse::Qualifier),
+        ("(api::\n    work)();", ValueUse::Callee),
+        ("api:: name = 1;", ValueUse::Place),
+    ] {
+        let syntax = parsed(&format!("fn f() {{ {text} }}"));
+        assert_eq!(at(&syntax, "api::").value_use(), usage, "{text}");
+    }
 }
 
 fn parsed(text: &str) -> ModuleSyntax {

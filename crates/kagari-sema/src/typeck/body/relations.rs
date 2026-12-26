@@ -9,7 +9,7 @@ use crate::{
         trait_solver::BODY_SEARCH_LIMITS,
         ty::{display_type, needs_type_diagnostic, resolve_type_in},
     },
-    types::{NamedGenericParam, TyExt, TypeSubstitution},
+    types::{NamedGenericParam, TyExt, TypeSubstitution, recovery_shape},
 };
 use kagari_hir::hir::ids::TypeRefId;
 use kagari_source::diagnostic::DiagnosticKind;
@@ -155,12 +155,19 @@ impl BodyChecker<'_> {
         let left = self.semantic_type(left);
         let right = self.semantic_type(right);
         if !left.is_unresolved() && !right.is_unresolved() {
-            if left == right {
+            return if left == right {
                 Relation::Equal
             } else {
                 Relation::Distinct
-            }
-        } else if left.conflicts_with(&right) {
+            };
+        }
+        // Candidate filtering during inference must use the original inputs.
+        let conflict = if self.mode.is_solving() {
+            left.conflicts_with(&right)
+        } else {
+            recovery_shape(&left).conflicts_with(&recovery_shape(&right))
+        };
+        if conflict {
             // Recovery in one component does not hide a different sibling.
             Relation::Distinct
         } else if left.has_error() || right.has_error() {

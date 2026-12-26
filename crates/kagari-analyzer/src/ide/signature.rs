@@ -5,6 +5,7 @@ mod syntax;
 #[cfg(test)]
 mod tests;
 
+use self::semantic::Purpose;
 use crate::{
     AnalyzerQueries,
     file::{FileQueries, SelectedBody},
@@ -98,7 +99,7 @@ pub struct Parameter {
     ty: Ty,
 }
 
-/// A checked callable and the syntactically active argument at the cursor.
+/// A callable or unambiguous declaration template and the active argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureInfo {
     /// Signature as shown to the editor, including the return type.
@@ -138,9 +139,17 @@ pub fn signature_help_at(
     let Some(body) = SelectedBody::at(module, call.span.start, cancel)? else {
         return Ok(None);
     };
-    let signature = semantic::at(&body.queries(cancel), call, cancel, |contract| {
-        contract.render(&queries, module, call.parameter, cancel)
-    })?
+    let signature = semantic::at(
+        &body.queries(cancel),
+        call,
+        Purpose::SignatureHelp,
+        cancel,
+        |contract| {
+            contract
+                .presentation(view)
+                .render(&queries, module, call.parameter, cancel)
+        },
+    )?
     .transpose()?;
     cancel.check()?;
     Ok(signature)
@@ -159,7 +168,7 @@ pub(crate) fn argument_at(
     let Some((_, call)) = call else {
         return Ok(None);
     };
-    let argument = semantic::at(file, call, cancel, |contract| {
+    let argument = semantic::at(file, call, Purpose::ArgumentContext, cancel, |contract| {
         contract.argument(call.parameter, file, offset, cancel)
     })?
     .transpose()?;

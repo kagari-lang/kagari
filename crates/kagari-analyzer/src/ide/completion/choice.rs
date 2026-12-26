@@ -47,6 +47,7 @@ impl Decision {
         file: Option<&FileQueries<'_>>,
         expected: Option<Destination>,
         style: InsertionStyle,
+        usage: ValueUse,
         cancel: &CancellationToken,
     ) -> Result<Self, AnalysisError> {
         let member = matches!(site.kind, SiteKind::Member(_));
@@ -93,7 +94,7 @@ impl Decision {
             explicit,
             module: module.identity().clone(),
             style,
-            usage: site.value_use(),
+            usage,
             expected,
             assumptions,
             expression,

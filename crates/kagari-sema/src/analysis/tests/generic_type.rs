@@ -5,6 +5,7 @@ mod collection;
 mod completion;
 mod context;
 mod contracts;
+mod deferred;
 mod joins;
 mod operators;
 mod recovery;

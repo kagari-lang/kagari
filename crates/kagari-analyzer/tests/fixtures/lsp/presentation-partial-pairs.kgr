@@ -1,0 +1,33 @@
+mod model {
+    struct Secret {}
+
+    pub fn make() -> Secret {
+        Secret {}
+    }
+
+    pub fn wrap<T>(x: T) -> (Secret, T) {
+        (Secret {}, x)
+    }
+}
+
+fn pair<A, B>(a: A, b: B) -> (A, B) {
+    (a, b)
+}
+
+fn project<A, B>(a: A, rest: (A, B)) -> (A, B) {
+    rest
+}
+
+fn edit<T>(value: T) {
+    pair();
+    val concrete = pair(1);
+    val generic = pair(value);
+    val hidden = pair(model::make());
+    val unknown = missing;
+    project(1);
+    model::wrap();
+}
+
+fn collision<B>(item: B) {
+    pair(item);
+}

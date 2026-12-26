@@ -72,6 +72,8 @@ struct Unbound {
     rank: u8,
     diverging: bool,
     receiver: bool,
+    /// Final-pass reporting only. Never participates in binding or defaulting.
+    diagnosed: bool,
 }
 
 enum VarSlot {
@@ -141,6 +143,7 @@ impl InferenceTable {
             rank: 0,
             diverging: false,
             receiver: false,
+            diagnosed: false,
         }));
         id
     }
@@ -189,6 +192,7 @@ impl InferenceTable {
         let rank = a.rank.max(b.rank) + u8::from(a.rank == b.rank);
         let diverging = a.diverging || b.diverging;
         let receiver = a.receiver || b.receiver;
+        let diagnosed = a.diagnosed || b.diagnosed;
         if a.rank < b.rank {
             mem::swap(&mut left, &mut right);
         }
@@ -199,9 +203,37 @@ impl InferenceTable {
         root.rank = rank;
         root.diverging = diverging;
         root.receiver = receiver;
+        root.diagnosed = diagnosed;
         self.slots[right.index()] = VarSlot::Link(left);
         self.revision += 1;
         true
+    }
+
+    /// Seal a final result without changing solver evidence. A constructor, its
+    /// receiver methods and an enclosing expression can all share one hole.
+    /// Only the first use reports it; a fresh binder still needs its own error.
+    pub(super) fn seal_inference(&mut self, ty: &Ty) -> (Ty, bool) {
+        if !ty.has_infer() && !ty.has_unknown() {
+            return (ty.clone(), false);
+        }
+        let mut missing = false;
+        let sealed = ty.substitute_once(|part| {
+            if let Some(id) = InferVar::of(part) {
+                let root = self.compress(id);
+                if let VarSlot::Unbound(state) = &mut self.slots[root.index()] {
+                    missing |= !state.diagnosed;
+                    state.diagnosed = true;
+                } else {
+                    missing = true;
+                }
+            } else if matches!(part.kind(), TyKind::Unknown) {
+                missing = true;
+            } else {
+                return None;
+            }
+            Some(Ty::error())
+        });
+        (sealed, missing)
     }
 
     /// Divergence supplies a last-resort default, not an equality with `never`.

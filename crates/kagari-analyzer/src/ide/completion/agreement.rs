@@ -2,7 +2,10 @@
 
 use super::{
     CallParameters, CompletionCandidate, CompletionKind, CompletionList, CompletionOptions,
-    ImportRank, Insertion, InsertionStyle, ModuleSlot, choice::Decision, names,
+    ImportRank, Insertion, InsertionStyle, ModuleSlot,
+    choice::Decision,
+    names,
+    qualifiers::{Continuation, Continuations},
 };
 use crate::{
     AnalyzerQueries,
@@ -50,6 +53,7 @@ pub fn complete(
             candidates: items,
             module_slot: slot,
             imports,
+            continuations,
             decision,
             deferred_matches,
         }) = view.queries().completion(
@@ -88,6 +92,7 @@ pub fn complete(
             view,
             decision,
             imports,
+            continuations,
         });
         let mut unique = BTreeMap::new();
         for item in items {
@@ -169,6 +174,7 @@ struct Owner<'a> {
     view: &'a ProjectView,
     decision: Decision,
     imports: Vec<ImportSuggestion>,
+    continuations: Continuations,
 }
 
 fn key(item: &ImportSuggestion) -> (ImportRank, &str, &str) {
@@ -224,15 +230,33 @@ fn project(
             continue;
         }
         let mut group = Vec::with_capacity(owners.len());
+        let mut written = Vec::new();
         for (owner, route) in owners.iter().zip(&routes) {
             cancel.check()?;
-            let Some(kind) = route.target.kind().and_then(names::kind) else {
-                continue 'route;
+            let mut item = match owner.continuations.get(&route.target) {
+                Some(Continuation::Edited(choices)) => {
+                    let Some((_, member)) = choices.get(&route.label) else {
+                        continue 'route;
+                    };
+                    member.clone()
+                }
+                Some(Continuation::Missing) => continue 'route,
+                continuation => {
+                    if let Some(Continuation::Written(member)) = continuation
+                        && !agree(&mut written, member.as_ref().clone())
+                    {
+                        continue 'route;
+                    }
+                    let Some(kind) = route.target.kind().and_then(names::kind) else {
+                        continue 'route;
+                    };
+                    let mut item = CompletionCandidate::plain(&route.label, kind);
+                    item.declaration = Some(DeclarationId::Definition(route.target.clone()));
+                    item.origin = Some(route.origin);
+                    item
+                }
             };
-            let mut item = CompletionCandidate::plain(&route.label, kind);
             item.insertion = Some(route.replacement.clone());
-            item.declaration = Some(DeclarationId::Definition(route.target.clone()));
-            item.origin = Some(route.origin);
 
             owner
                 .decision
@@ -240,6 +264,9 @@ fn project(
             if !agree(&mut group, item) {
                 continue 'route;
             }
+        }
+        if !written.is_empty() && written.len() != owners.len() {
+            continue;
         }
         result.push((route.clone(), group));
         if result.len() > DISPLAYED_DISCOVERIES {
@@ -252,7 +279,8 @@ fn project(
 
 fn agree(group: &mut Group, item: CompletionCandidate) -> bool {
     if let Some(first) = group.first_mut() {
-        if first.insertion != item.insertion
+        if first.kind != item.kind
+            || first.insertion != item.insertion
             || first.bindings != item.bindings
             || first.trait_import != item.trait_import
             || first.origin != item.origin

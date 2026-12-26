@@ -226,7 +226,7 @@ pub struct BodyCheckResult {
     interface_coercions: HashMap<BodySlot<ExprId>, ResolvedInterfaceCoercion>,
     locals: Dense<Ty>,
     places: Dense<Ty>,
-    calls: HashMap<BodySlot<ExprId>, StoredCall>,
+    calls: HashMap<BodySlot<ExprId>, CallFact>,
     scalars: HashMap<BodySlot<ExprId>, ScalarValue>,
     pattern_scalars: HashMap<BodySlot<PatternId>, ScalarValue>,
     pattern_ranges: HashMap<BodySlot<PatternId>, (ScalarValue, ScalarValue)>,
@@ -318,6 +318,26 @@ pub enum ResolvedInterfaceImplementation {
 
 type StoredCall = ResolvedCall<BodySlot<ExprId>, DefinitionId>;
 
+/// Recovery retains the checked parameter shapes, not a dispatch target.
+/// Only a selected call may be projected into compiler-facing facts.
+#[derive(Debug, Clone, PartialEq)]
+enum CallFact {
+    Selected(StoredCall),
+    Template {
+        method: DefinitionId,
+        signature: AppliedCallSignature,
+    },
+}
+
+impl CallFact {
+    fn selected(&self) -> Option<&StoredCall> {
+        match self {
+            Self::Selected(call) => Some(call),
+            Self::Template { .. } => None,
+        }
+    }
+}
+
 impl TypeTable {
     pub(crate) fn from_signatures(signature: Arc<SignatureFacts>) -> Self {
         Self {
@@ -402,7 +422,7 @@ impl TypeTable {
         fact: &Arc<BodyCheckResult>,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
-        for call in fact.calls.values().chain(
+        for call in fact.calls.values().filter_map(CallFact::selected).chain(
             fact.propagations
                 .values()
                 .flat_map(ResolvedPropagation::calls),
@@ -783,25 +803,47 @@ impl TypeTable {
                 signature: None,
             },
         );
-        self.bodies.get_mut(id).calls.insert(id.relative(), fact);
+        self.bodies
+            .get_mut(id)
+            .calls
+            .insert(id.relative(), CallFact::Selected(fact));
+    }
+
+    pub(super) fn insert_method_template(
+        &mut self,
+        id: ExprId,
+        method: DefinitionId,
+        signature: AppliedCallSignature,
+    ) {
+        self.bodies
+            .get_mut(id)
+            .calls
+            .insert(id.relative(), CallFact::Template { method, signature });
+    }
+
+    /// A unique method declaration on an incomplete receiver and its partial
+    /// signature. For presentation only; this does not resolve the call.
+    pub fn method_template(&self, id: ExprId) -> Option<(&DefinitionId, &AppliedCallSignature)> {
+        match self.bodies.get(id)?.calls.get(&id.relative())? {
+            CallFact::Template { method, signature } => Some((method, signature)),
+            CallFact::Selected(_) => None,
+        }
+    }
+
+    fn selected_call_mut(&mut self, id: ExprId) -> &mut StoredCall {
+        let Some(CallFact::Selected(call)) = self.bodies.get_mut(id).calls.get_mut(&id.relative())
+        else {
+            unreachable!("application requires a selected call")
+        };
+        call
     }
 
     pub(crate) fn insert_type_arguments(&mut self, id: ExprId, arguments: Vec<Ty>) {
-        self.bodies
-            .get_mut(id)
-            .calls
-            .get_mut(&id.relative())
-            .expect("resolved generic call")
-            .type_arguments = arguments;
+        self.selected_call_mut(id).type_arguments = arguments;
     }
 
     pub(crate) fn insert_call_signature(&mut self, id: ExprId, signature: AppliedCallSignature) {
-        self.bodies
-            .get_mut(id)
-            .calls
-            .get_mut(&id.relative())
-            .expect("resolved callable application")
-            .signature = Some(signature);
+        self.selected_call_mut(id).signature = Some(signature);
     }
 
     /// The produced value type includes checked capability and callable conversions.
@@ -1211,21 +1253,22 @@ impl TypeTable {
         self.bodies.get(id)?.places.get(id.index())
     }
 
+    fn selected_call(&self, id: ExprId) -> Option<&StoredCall> {
+        self.bodies.get(id)?.calls.get(&id.relative())?.selected()
+    }
+
     /// A callable field can become a method when a trait enters scope.
     /// Only a direct function binding preempts implicit method selection.
     pub(crate) fn depends_on_method_scope(&self, id: ExprId) -> bool {
         !matches!(
-            self.bodies
-                .get(id)
-                .and_then(|body| body.calls.get(&id.relative()))
-                .map(|call| &call.target),
+            self.selected_call(id).map(|call| &call.target),
             Some(CallTarget::Function(_) | CallTarget::SourceFunction(_))
         )
     }
 
     /// Borrow the selected definition without projecting local slots or cloning substitutions.
     pub(super) fn call_definition(&self, id: ExprId) -> Option<&DefinitionId> {
-        match &self.bodies.get(id)?.calls.get(&id.relative())?.target {
+        match &self.selected_call(id)?.target {
             CallTarget::Function(id) | CallTarget::SourceFunction(id) => Some(id),
             CallTarget::TraitMethod { method, .. } => Some(method),
             CallTarget::Value | CallTarget::TerminatingCallee => None,
@@ -1234,7 +1277,7 @@ impl TypeTable {
 
     /// Returns the recorded selected callable and applied signature, or `None` when no such fact was recorded.
     pub fn call_resolution(&self, id: ExprId) -> Option<ResolvedCall> {
-        Some(self.project_call(id, self.bodies.get(id)?.calls.get(&id.relative())?))
+        Some(self.project_call(id, self.selected_call(id)?))
     }
 }
 

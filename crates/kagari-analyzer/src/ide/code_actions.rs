@@ -1,6 +1,7 @@
 //! Source edits justified by a retained semantic snapshot.
 
 mod bindings;
+mod import_fixes;
 mod missing;
 #[cfg(test)]
 mod tests;
@@ -11,13 +12,12 @@ use crate::{
     AnalyzerQueries,
     ide::{
         annotations,
-        imports::{self, ImportQuery, SourceEdit, leaf::Bindings},
+        imports::{self, SourceEdit, leaf::Bindings},
         references::BindingRenames,
     },
 };
 use kagari_base::{
-    cancellation::CancellationToken, identifier::is_identifier, identity::definition::DefinitionId,
-    span::Span,
+    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
 };
 use kagari_lint::registry::LintId;
 use kagari_sema::{
@@ -42,6 +42,8 @@ pub enum EditTarget {
     Import {
         origin: FileSpan,
         bindings: Option<Bindings>,
+        /// A shared type alias can select a different implementation in each view.
+        member: Option<FileSpan>,
     },
 }
 
@@ -98,26 +100,14 @@ pub fn semantic_fixes(
                 .into_iter()
                 .collect(),
         ),
-        DiagnosticKind::UnknownName { name } => import_fixes(
-            view,
-            source,
-            span,
-            name,
-            NameNamespace::Value,
-            search,
-            cancel,
-        ),
-        DiagnosticKind::UnknownType { type_name, .. }
-        | DiagnosticKind::UnknownTypeAnnotation { type_name }
-        | DiagnosticKind::UnknownConstType { type_name, .. } => import_fixes(
-            view,
-            source,
-            span,
-            type_name,
-            NameNamespace::Type,
-            search,
-            cancel,
-        ),
+        DiagnosticKind::UnknownName { .. } => {
+            import_fixes::plans(view, source, span, NameNamespace::Value, search, cancel)
+        }
+        DiagnosticKind::UnknownType { .. }
+        | DiagnosticKind::UnknownTypeAnnotation { .. }
+        | DiagnosticKind::UnknownConstType { .. } => {
+            import_fixes::plans(view, source, span, NameNamespace::Type, search, cancel)
+        }
         DiagnosticKind::InvalidAssignmentTarget { .. } => {
             Ok(bindings::allow_assignment(view, source, span, cancel)?
                 .into_iter()
@@ -133,50 +123,6 @@ pub fn semantic_fixes(
                 .collect())
         }
     }
-}
-
-fn import_fixes(
-    view: &ProjectView,
-    source: &SourceFile,
-    span: Span,
-    name: &str,
-    namespace: NameNamespace,
-    search: imports::Search<'_>,
-    cancel: &CancellationToken,
-) -> Result<Vec<EditPlan>, AnalysisError> {
-    if !is_identifier(name) || source.text().get(span.start..span.end) != Some(name) {
-        return Ok(Vec::new());
-    }
-    let query = ImportQuery {
-        span,
-        spelling: name,
-        namespace,
-        exact: true,
-    };
-    Ok(imports::suggestions(view, source, query, search, cancel)?
-        .into_iter()
-        .map(|candidate| {
-            let target = Some(EditTarget::Import {
-                origin: candidate.origin,
-                bindings: candidate.bindings,
-            });
-            match candidate.import {
-                Some(edit) => EditPlan {
-                    title: format!("Import {}", candidate.path),
-                    edits: vec![edit],
-                    target,
-                },
-                None => EditPlan {
-                    title: format!("Use {}", candidate.path),
-                    edits: vec![SourceEdit {
-                        span,
-                        text: candidate.replacement,
-                    }],
-                    target,
-                },
-            }
-        })
-        .collect())
 }
 
 /// Plans for one physical document and one of its owning project views.

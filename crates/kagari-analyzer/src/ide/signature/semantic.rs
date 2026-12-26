@@ -22,12 +22,42 @@ use kagari_sema::{
     typeck::{GenericBounds, members::MemberQuery, table::CallTarget},
     types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
-use kagari_types::ty::{Ty, TyKind};
-use std::{collections::HashSet, iter};
+use kagari_types::ty::{GenericParam, Ty, TyKind};
+use std::collections::{HashMap, HashSet};
+
+/// A recovery hole has no label of its own, but does not erase an outer type.
+pub(in crate::ide) fn has_shape(ty: &Ty) -> bool {
+    !matches!(
+        ty.kind(),
+        TyKind::Infer(_) | TyKind::Unknown | TyKind::Error
+    )
+}
+
+pub(in crate::ide) fn display_type(
+    view: &ProjectView,
+    ty: &Ty,
+    hidden: &HashSet<DefinitionId>,
+) -> String {
+    redacted(ty, hidden).display_with(&|p| binder_name(view, p).or(Some("_")))
+}
+
+/// A callable template can mention binders from both sides of a call.
+fn binder_name<'a>(view: &'a ProjectView, parameter: &GenericParam) -> Option<&'a str> {
+    let owner = parameter.owner.authored()?;
+    view.module_by_identity(owner.module())?
+        .declarations()
+        .binder_name(parameter)
+}
+
+pub(super) enum Purpose {
+    SignatureHelp,
+    ArgumentContext,
+}
 
 pub(super) fn at<T>(
     file: &FileQueries<'_>,
     site: ActiveCall,
+    purpose: Purpose,
     cancel: &CancellationToken,
     use_contract: impl FnOnce(&Contract<'_>) -> T,
 ) -> Result<Option<T>, Cancelled> {
@@ -42,6 +72,20 @@ pub(super) fn at<T>(
         if span == site.span
             && let ExprKind::Call { callee, .. } = module.expr(id).kind
         {
+            let facts = file.facts();
+            if matches!(purpose, Purpose::SignatureHelp)
+                && let Some((method, applied)) = facts.typed.type_table().method_template(id)
+            {
+                let mut contract = facts
+                    .aggregates
+                    .inherent_method_by_id(method)
+                    .map(|method| Contract::named(&method.site, &method.function))
+                    .or_else(|| trait_contract(facts, method));
+                return Ok(contract.as_mut().map(|contract| {
+                    contract.apply(Some(applied), 1);
+                    use_contract(contract)
+                }));
+            }
             return with_contract(file, id, callee, cancel, use_contract);
         }
     }
@@ -82,23 +126,7 @@ pub(in crate::ide) fn with_contract<T>(
             });
             return Ok(contract.as_ref().map(use_contract));
         }
-        CallTarget::TraitMethod { method, .. } => {
-            facts
-                .aggregates
-                .trait_method(method)
-                .map(|method| Contract {
-                    declared: Vec::new(),
-                    substitution: TypeSubstitution::default(),
-                    constraint: Some((&method.generic_params, &method.bounds)),
-                    declaration: Some(&method.declaration),
-                    parameters: method
-                        .params
-                        .iter()
-                        .map(|p| (p.name.as_str(), &p.ty))
-                        .collect(),
-                    result: &method.return_type,
-                })
-        }
+        CallTarget::TraitMethod { method, .. } => trait_contract(facts, method),
         CallTarget::Value => {
             let contract = applied.map(|signature| {
                 let mut contract = Contract::value(&signature.params, &signature.return_type);
@@ -130,6 +158,22 @@ pub(in crate::ide) fn with_contract<T>(
         contract.apply(applied, receiver);
         use_contract(contract)
     }))
+}
+
+fn trait_contract<'a>(facts: FileFacts<'a>, id: &DefinitionId) -> Option<Contract<'a>> {
+    let method = facts.aggregates.trait_method(id)?;
+    Some(Contract {
+        applied: None,
+        substitution: TypeSubstitution::default(),
+        constraint: Some((&method.generic_params, &method.bounds)),
+        declaration: Some(&method.declaration),
+        parameters: method
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), &p.ty))
+            .collect(),
+        result: &method.return_type,
+    })
 }
 
 fn with_variant<T>(
@@ -165,7 +209,7 @@ pub(in crate::ide) struct Contract<'a> {
     result: &'a Ty,
     constraint: Option<(&'a [NamedGenericParam], &'a GenericBounds)>,
     substitution: TypeSubstitution,
-    declared: Vec<&'a Ty>,
+    applied: Option<(&'a [Ty], &'a Ty)>,
 }
 
 impl<'a> Contract<'a> {
@@ -176,15 +220,18 @@ impl<'a> Contract<'a> {
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<(Ty, Option<String>)>, Cancelled> {
-        let Some(&(name, ty)) = self.parameters.get(parameter) else {
+        let Some(&(name, original)) = self.parameters.get(parameter) else {
             return Ok(None);
         };
         let name = (!name.is_empty()).then(|| name.to_owned());
-        let Some((generics, original, constraints)) =
-            self.constraint.and_then(|(generics, bounds)| {
-                let original = *self.declared.get(parameter)?;
-                Some((generics, original, bounds.get(original)?))
-            })
+        let ty = self
+            .applied
+            .map(|(params, _)| &params[parameter])
+            .filter(|ty| !ty.is_unresolved())
+            .unwrap_or(original);
+        let Some((generics, constraints)) = self
+            .constraint
+            .and_then(|(generics, bounds)| Some((generics, bounds.get(original)?)))
         else {
             return Ok(Some((ty.clone(), name)));
         };
@@ -235,7 +282,7 @@ impl<'a> Contract<'a> {
                 .bounds()
                 .map(|bounds| (signature.generic_params(), bounds)),
             substitution: TypeSubstitution::default(),
-            declared: Vec::new(),
+            applied: None,
             parameters: signature.parameters().collect(),
             result: signature.return_type(),
         }
@@ -246,39 +293,18 @@ impl<'a> Contract<'a> {
             declaration: None,
             constraint: None,
             substitution: TypeSubstitution::default(),
-            declared: Vec::new(),
+            applied: None,
             parameters: params.iter().map(|ty| ("", ty)).collect(),
             result,
         }
     }
 
     fn apply(&mut self, applied: Option<&'a AppliedCallSignature>, receiver: usize) {
-        if self
-            .constraint
-            .is_some_and(|(_, bounds)| !bounds.is_empty())
-        {
-            self.declared = self
-                .parameters
-                .iter()
-                .skip(receiver)
-                .map(|(_, ty)| *ty)
-                .collect();
-        }
-        if let Some(applied) =
-            applied.filter(|applied| applied.params.len() == self.parameters.len())
-        {
-            for ((_, ty), checked) in self.parameters.iter_mut().zip(&applied.params) {
-                // A missing argument can leave a generic unresolved. Its authored
-                // template is useful; do not replace other, checked substitutions.
-                if !checked.is_unresolved() {
-                    *ty = checked;
-                }
-            }
-            if !applied.return_type.is_unresolved() {
-                self.result = &applied.return_type;
-            }
-        }
-        self.parameters.drain(..receiver.min(self.parameters.len()));
+        let receiver = receiver.min(self.parameters.len());
+        self.applied = applied
+            .filter(|signature| signature.params.len() == self.parameters.len())
+            .map(|signature| (&signature.params[receiver..], &signature.return_type));
+        self.parameters.drain(..receiver);
         // Recovery names are internal markers. Keep the argument slot anonymous.
         for (name, _) in &mut self.parameters {
             if *name != "self" && !is_identifier(name) {
@@ -287,11 +313,77 @@ impl<'a> Contract<'a> {
         }
     }
 
-    pub(in crate::ide) fn types(&self) -> impl Iterator<Item = &'a Ty> + '_ {
+    /// Only the callable's label may fill holes from its declaration. Keep the
+    /// checked application separate for argument context and caller bindings.
+    pub(in crate::ide) fn presentation<'b>(&'b self, view: &'b ProjectView) -> Presentation<'b> {
+        // Reserve checked caller spellings before filling holes from the callee.
+        let mut caller_binders = HashMap::new();
+        if let Some((params, result)) = self.applied
+            && params.iter().chain([result]).any(Ty::is_unresolved)
+        {
+            for ty in params
+                .iter()
+                .chain([result])
+                .filter(|ty| ty.contains_parameter())
+            {
+                ty.any_component(|part| {
+                    if let TyKind::Parameter(p) = part.kind()
+                        && let Some(name) = binder_name(view, p)
+                    {
+                        caller_binders.entry(name).or_insert_with(|| p.clone());
+                    }
+                    false
+                });
+            }
+        }
+        let mut specialized = false;
+        let mut project = |declared: &Ty, checked: Option<&Ty>| {
+            let Some(checked) = checked else {
+                return declared.clone();
+            };
+            let mut ty = checked.clone();
+            if ty.is_unresolved() {
+                ty.recover_from(declared);
+            }
+            specialized |= ty != *declared;
+            ty
+        };
+        let parameters = self
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, &(name, ty))| {
+                (
+                    name,
+                    project(ty, self.applied.map(|(params, _)| &params[index])),
+                )
+            })
+            .collect();
+        let result = project(self.result, self.applied.map(|(_, result)| result));
+        Presentation {
+            declaration: self.declaration,
+            parameters,
+            result,
+            caller_binders,
+            specialized,
+        }
+    }
+}
+
+pub(in crate::ide) struct Presentation<'a> {
+    declaration: Option<&'a Declaration>,
+    parameters: Vec<(&'a str, Ty)>,
+    result: Ty,
+    caller_binders: HashMap<&'a str, GenericParam>,
+    pub(in crate::ide) specialized: bool,
+}
+
+impl Presentation<'_> {
+    pub(in crate::ide) fn types(&self) -> impl Iterator<Item = &Ty> {
         self.parameters
             .iter()
-            .map(|&(_, ty)| ty)
-            .chain(iter::once(self.result))
+            .map(|(_, ty)| ty)
+            .chain([&self.result])
     }
 
     pub(in crate::ide) fn label(
@@ -309,14 +401,14 @@ impl<'a> Contract<'a> {
         mut record: impl FnMut(Span, &Ty),
     ) -> String {
         let display = |ty: &Ty| {
-            redacted(ty, hidden).display_with(&|parameter| {
-                let owner = parameter.owner.authored()?.clone();
-                let id = DeclarationId::GenericParameter {
-                    owner,
-                    position: parameter.position,
-                };
-                view.declaration(&id)
-                    .map(|declaration| declaration.name.as_str())
+            redacted(ty, hidden).display_with(&|p| {
+                binder_name(view, p)
+                    .filter(|name| {
+                        self.caller_binders
+                            .get(name)
+                            .is_none_or(|caller| caller == p)
+                    })
+                    .or(Some("_"))
             })
         };
         let mut label = String::from("fn");
@@ -325,7 +417,7 @@ impl<'a> Contract<'a> {
             label.push_str(&declaration.name);
         }
         label.push('(');
-        for (index, &(name, ty)) in self.parameters.iter().enumerate() {
+        for (index, (name, ty)) in self.parameters.iter().enumerate() {
             if index > 0 {
                 label.push_str(", ");
             }
@@ -338,12 +430,12 @@ impl<'a> Contract<'a> {
             record(Span::new(start, label.len()), ty);
         }
         label.push_str(") -> ");
-        label.push_str(&display(self.result));
+        label.push_str(&display(&self.result));
         label
     }
 
     pub(super) fn render(
-        &self,
+        self,
         queries: &SnapshotQueries<'_>,
         module: ModuleView<'_>,
         active_parameter: usize,
@@ -373,7 +465,7 @@ impl<'a> Contract<'a> {
             active_parameter,
             documentation,
             declaration: self.declaration.and_then(Declaration::source_location),
-            result: self.result.clone(),
+            result: self.result,
         })
     }
 }

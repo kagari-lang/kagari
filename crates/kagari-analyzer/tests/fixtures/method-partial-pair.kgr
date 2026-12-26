@@ -1,0 +1,29 @@
+struct Pair<A, B> {
+    val a: A,
+}
+
+impl<X, Y> Pair<X, Y> {
+    fn pick(self, y: Y) -> X {
+        self.a
+    }
+}
+
+fn collision<B>(v: B) {
+    val b = Pair { a: v };
+    b.pick();
+}
+
+mod model {
+    struct Secret {}
+
+    pub fn make() -> Secret {
+        Secret {}
+    }
+}
+
+fn outside() {
+    val hidden = Pair { a: model::make() };
+    hidden.pick();
+    val resolved = Pair { a: model::make() };
+    resolved.pick(1);
+}

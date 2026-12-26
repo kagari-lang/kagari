@@ -1,9 +1,9 @@
 # Editor experience: baseline cases and controls
 
-The observations below describe the audited package, **not** the current
-checkout. Use them as regression inputs. See the [implementation evidence](../implementation-roadmap.md#implementation-evidence)
-for LSP19–LSP25, remaining validation and separate capability decisions.
-Line references and observed results refer to the baseline revision.
+The original A–H observations describe the audited package, **not** the
+current checkout. See the [implementation evidence](../implementation-roadmap.md#implementation-evidence)
+for LSP19–LSP25. The [progressive editing follow-up](#progressive-editing-follow-up)
+uses a later package and its own comparison controls.
 
 The [roadmap](../implementation-roadmap.md#editor-experience-audit) owns
 priorities and acceptance. These are reproducible counterexamples, not a
@@ -36,6 +36,137 @@ checking the result. A clean diagnostic list does not prove target identity.
   Kagari paths below are relative to [the analyzer](../../crates/kagari-analyzer/src/)
   unless otherwise indicated. Each control describes a regression assertion
   for the named owner. Preserve both success and refusal cases.
+
+## Progressive editing follow-up
+
+**Baseline observations below predate the fixes.** See the [checkout results](../implementation-roadmap.md#progressive-editing-before-postfix-expansion).
+In a rebuilt debug server, `Ha` and `HashMap::ne` both supplied the import.
+`m.` had 13 candidates including `insert`, `get` and `len` before either
+argument was known. `insert(1, ¦)` selected slot 1 and retained `value: V`;
+adding `true` gave `Option<bool>` for `get`. Deleting the constraint restored
+`HashMap<_, _>`. The replay recorded 75 debug states versus 77 baseline states:
+the two invalid applied-owner completions no longer had edits to apply.
+Counts describe this sample, not an acceptance threshold.
+
+Three independent reviews
+covered import discovery, inference recovery and interactive consumers. On
+Windows x64, the lead replayed incremental UTF-16 edits over stdio against
+both the [installed server](../implementation-roadmap.md#expression-editing-and-generic-help)
+(`b10c1f8b…`) and the existing debug binary (`20880c25…`, local dot fix).
+Source review: `9f9559c18` plus local changes, not a clean rebuild. One loose
+file per server, default callable snippets, initial items before resolve,
+explicit requests plus `:` and `.` triggers. Use the same URI, advance
+versions through insertion, replacement and deletion, and inspect the
+corresponding diagnostic publication. Apply primary and import edits against
+the same original bytes. The 77 sampled states agreed on requested edits,
+menus, signatures, hover and actions; three first diagnostic publications
+differed. A focused 13-state replay including those inputs found matching
+errors after allowing 320 ms for follow-up messages. This is not a timing
+guarantee: use the harness's publication controls in tests, not a sleep.
+No editor launch, client filtering, performance or workspace-wide claim.
+
+### I1 — From an empty initializer to a constructor
+
+Start without imports in `fn main() { val m = ¦; m.insert(1, 2); }`.
+Type through `HashMap::new`, requesting completion at each prefix.
+
+- No `HashMap` at `H`, `Ha`, `Has` or the full name. `Has` already returns
+  a complete list. `HashMap::¦` and `HashMap::ne¦` both return zero items
+  even on a fresh request. In contrast `val m: Has¦ = HashMap::new();`
+  offers `HashMap<$1, $2>$0` with `use std::collections::HashMap;`.
+  Applying both edits and filling `i32, bool` gives the expected local
+  type and no errors. `Vec` is a weak import control: it is in the prelude.
+- Add `mod api { pub fn HashMap() {} }`. At `Hash¦::new()` the server
+  offers the function with `use crate::api::HashMap;`. Accepting leaves
+  E0101 on `HashMap::new`. A qualifier needs a target that supports the
+  suffix; `fetch¦::<i32>()` still needs the callable, not a type.
+- If the user already typed the name, the import action exists for
+  `fn f(x: HashMap) {}` but not `fn f(x: HashMap<i32, i32>) {}` or
+  `HashMap::new()`. Distinguish a missing *head* from an inaccessible or
+  absent member of an already resolved type. Do not split diagnostic text.
+
+The baseline restricted expression imports to values, unlike in-scope
+lookup. A missing [path owner](../../crates/kagari-analyzer/src/ide/completion/qualifiers.rs)
+and a [fix for a missing identifier](../../crates/kagari-analyzer/src/ide/code_actions/import_fixes.rs)
+needed separate recovery paths. Compare rust-analyzer's [qualifier and expression filters](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/completions/flyimport.rs#L221-L253).
+Kagari checks both bindings of a `use`; simply appending two result lists
+can create a non-unique [agreement key](../../crates/kagari-analyzer/src/ide/completion/agreement.rs#L174-L213).
+
+### I2 — Apply the first path item, not only the refreshed item
+
+With the standard import, compare `val m = HashMap::¦` and `::n¦` before
+`m.insert(1, 2);` on the next line, without a terminator at the cursor.
+Both lists are complete. The first `new` inserts only `new`, the second
+`new()$0`. Type `;` after acceptance: the first fails E0205, the second
+checks. The local `for_each` fix covers a field, not this path. Preserve
+`m::¦n::f()`, existing arguments and comments. A newline is not proof.
+
+`HashMap<i32, bool>::n¦;` offers `new()` but accepting yields E0205.
+`HashMap::n¦::<i32, bool>();` inserts `new` and checks. Keep valid
+[explicit enum constructors](../spec/syntax.md#L1558-L1562) separate from
+[call arguments](../spec/syntax.md#L867-L875). The unapplied `new` item also
+shows internal `HashMap<#0, #1>` in `detail`; use declaration binder names.
+
+### I3 — Find the method needed to infer the type
+
+Import `HashMap`, write `val m = HashMap::new();` and edit the next line.
+
+| Current text | Wire observation |
+| --- | --- |
+| `m.¦` or `m.ins¦` | Zero candidates; hover just `m`; E0224 for `K` and `V`. |
+| `m.get(1); m.¦` | Only `V` remains uninferred; still zero methods. |
+| `m.get(1); m.insert(¦);` | Signature already knows `key: i32, value: V`. |
+| `m.insert(1, true); m.¦` | 15 candidates; `get` returns `Option<bool>`. |
+| Replace `true` with `2`, then remove the insertion | `Option<i32>` then zero candidates again. No stale specialization observed. |
+
+`Vec::new()` and `Ok(7)` also have empty dot lists. For a user type,
+declare `Cell<T>` with `data: T`, `flag: bool`, `read(self) -> T` and
+`ready(self) -> bool`. Let `wrap<T>(x: T) -> Cell<T>` construct both fields.
+After `val m = wrap(); m.¦` both fields survive, including `flag: bool`, but
+neither method does. Add `1` to `wrap`: both methods return to the list;
+delete it and they disappear. Keep the missing-argument error. `missing.¦`
+has no known owner and is a negative control.
+
+[Inference recovery](../spec/syntax.md#L840-L860) preserves nominal structure;
+[existing assertions](../../crates/kagari-sema/src/analysis/tests/generic_type/recovery.rs#L220-L285)
+check `Cell<Error>` and caller-owned binders, not the exact map receiver.
+[Methods](../../crates/kagari-analyzer/src/methods.rs) and
+[hover](../../crates/kagari-analyzer/src/ide/hover.rs) rejected the
+whole partial type. For `pair<A,B>(a:A,b:B) -> (A,B)`, `pair(1, ¦)` shows
+`a: i32, b: B` but returns `(A, B)` and the local hover is a bare name.
+[Signature substitution](../../crates/kagari-analyzer/src/ide/signature/semantic.rs)
+kept or discarded each parameter and the result as whole types.
+
+Running **rust-analyzer 1.101.0 (4fe83d837)** with local Rust sources and
+`use std::collections::HashMap; let mut m = HashMap::new(); m.¦` in a function
+showed `HashMap<{unknown}, {unknown}>` and included `insert`, `get`, `len`
+and `remove`. Compare its [partial receiver test and caveat](https://github.com/rust-lang/rust-analyzer/blob/7a25ec2e3a7927483fe7a61937c6dbc4c47ed87c/crates/ide-completion/src/completions/dot.rs#L1307-L1330).
+This demonstrates discoverability, not that all conditional methods apply.
+
+### I4 — Diagnose the missing input, not its consequences
+
+Use `fn visit(z: bool) {}` and change the argument of `Vec::[1].iter().map()`
+from absent to `|n| true`, then `|n| n`, then absent again. For each suffix:
+
+- `.¦` has no candidates without the callback, yet manually written
+  `.count(¦)` still has `fn count() -> u64`. Both complete callbacks give
+  `next` with the corresponding `Option<bool>` or `Option<i32>` result.
+- `.next().is_some()` adds E0101 only with the callback missing. Compare
+  `.next().typo()` which fails throughout. `.for_each(visit)` adds E0204
+  for the missing callback and the `i32` case, not the `bool` case. Only
+  the `i32` mismatch is established. `.take(false)` must fail in all states.
+- Independently, `Vec::[HashMap::new()]` reports E0225 for `_` against `Eq`
+  and `Hash`. `new::<i32, bool>()` clears the errors; `new::<f32, bool>()`
+  genuinely violates both bounds. `Ok(7).err().is_some()` gives a known
+  `bool` but three E0224 reports across the chain. Check the origin of the
+  missing argument before treating downstream errors as independent.
+
+Investigate [deferred projections](../../crates/kagari-sema/src/aggregates/implementations/projections.rs#L186-L193),
+[structural conflict checks](../../crates/kagari-sema/src/types.rs#L388-L447)
+and [member selection](../../crates/kagari-sema/src/typeck/members.rs#L162-L181).
+These are candidate causes, not traces of which branch ran. An unresolved
+projection proves neither a match nor a conflict. Preserve independent
+[known bound failures](../spec/syntax.md#L1575-L1583) and reject invalid codegen.
 
 ## Edits that can change meaning
 

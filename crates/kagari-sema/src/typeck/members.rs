@@ -10,18 +10,19 @@ use crate::{
     },
     declarations::Declaration,
     language::semantics::{self as traits, ProtocolSemantics},
-    typeck::{GenericBounds, generic_match, trait_solver::BODY_SEARCH_LIMITS},
-    types::{NamedGenericParam, TyExt, TypeSubstitution},
+    typeck::{GenericBounds, applications, generic_match, trait_solver::BODY_SEARCH_LIMITS},
+    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution, recovery_shape},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_hir::imports::ModuleImportFacts;
+use kagari_hir::{collections::HashSet, imports::ModuleImportFacts};
 use kagari_types::{
     language::{Protocol, role::LangRole},
     ty::{NominalTy, Ty, TyKind, matching::impl_headers_overlap, refinements::merge},
 };
+use std::mem;
 
 /// Selects one applied owner for a projection. Shorthand callers supply only
 /// bounds declaring the member. An explicit qualifier must match both inputs
@@ -150,7 +151,157 @@ enum BoundPolicy {
     PotentialOverlap,
 }
 
+/// A declaration-level view for discovery on a partial nominal receiver.
+/// Its binders are rigid, not inference variables. Never publish this view as
+/// a checked receiver, a selected implementation or a result type.
+pub struct ReceiverTemplate {
+    pub receiver: Ty,
+    pub assumptions: GenericBounds,
+    /// Restore original arguments (including nested shapes) after discovery.
+    pub actual: TypeSubstitution,
+}
+
+impl ReceiverTemplate {
+    /// Enumerate interfaces on the rigid template built from `original`.
+    /// Append trait IDs needing call inputs or a particular filling to `needs_call`.
+    /// They can block a same-named method in scope, never establish a selection.
+    pub fn interfaces(
+        &self,
+        original: &MemberQuery<'_>,
+        needs_call: &mut Vec<DefinitionId>,
+    ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
+        let rigid = interfaces(
+            original.aggregates,
+            &self.receiver,
+            None,
+            &self.assumptions,
+            Some(needs_call),
+            original.cancel,
+        )?;
+        let Some((owner, _)) = self.receiver.nominal_identity() else {
+            return Ok(rigid);
+        };
+        // Compare applications, not just trait names: a different application
+        // of the same trait can still compete on a more specific receiver.
+        let available: HashSet<_> = rigid
+            .iter()
+            .map(|interface| (&interface.declaration, &interface.arguments))
+            .collect();
+        let receiver = recovery_shape(original.receiver);
+        for candidate in original
+            .aggregates
+            .declared_receiver_implementations(owner, original.cancel)
+        {
+            let header = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
+            let mut rigid_args = TypeSubstitution::default();
+            generic_match::infer(
+                &header.for_type,
+                &self.receiver,
+                &header.generic_params,
+                &mut rigid_args,
+                original.cancel,
+                None,
+            )?;
+            if header.for_type.substitute(&rigid_args) == self.receiver {
+                // Receiver-compatible headers with unbound impl parameters
+                // were already reported by declared_interfaces.
+                if header
+                    .generic_params
+                    .iter()
+                    .any(|p| !rigid_args.contains_key(p))
+                {
+                    continue;
+                }
+                let applied = header.trait_type.substitute(&rigid_args);
+                if available.contains(&(&applied.declaration, &applied.arguments)) {
+                    continue;
+                }
+            }
+            if let Some(arguments) =
+                original.possible_receiver(&header.for_type, &header.generic_params, &receiver)?
+                && original.check_bounds(
+                    &header.bounds,
+                    &arguments,
+                    None,
+                    BoundPolicy::PotentialOverlap,
+                )?
+            {
+                needs_call.push(header.trait_type.declaration.clone());
+            }
+        }
+        Ok(rigid)
+    }
+}
+
 impl MemberQuery<'_> {
+    /// Keep known arguments; ask what is available for *every* legal filling
+    /// of the other slots. Only the owner's requirements on its own unknown
+    /// parameters may be assumed. In particular, `Vec<_>` does not prove Ord.
+    pub fn partial_surface(&self) -> Result<Option<ReceiverTemplate>, ImplementationSearchError> {
+        let mut kind = self.receiver.clone().into_kind();
+        let (TyKind::Struct(nominal)
+        | TyKind::ValueStruct(nominal)
+        | TyKind::Enum(nominal)
+        | TyKind::NativeObject(nominal)) = &mut kind
+        else {
+            return Ok(None);
+        };
+        let Some((parameters, bounds)) =
+            applications::application_contract(self.aggregates, self.receiver, nominal)
+        else {
+            return Ok(None);
+        };
+        if nominal.arguments.len() != parameters.len() || !nominal.associated_types.is_empty() {
+            return Ok(None);
+        }
+        let mut substitution = TypeSubstitution::default();
+        let mut assumptions = self.assumptions.clone();
+        for (arg, param) in nominal.arguments.iter().zip(parameters) {
+            self.cancel
+                .check()
+                .map_err(|_| ImplementationSearchError::Cancelled)?;
+            if !arg.is_unresolved() {
+                substitution.insert(param.identity(), arg.clone());
+            } else if !matches!(
+                arg.kind(),
+                TyKind::Error | TyKind::Unknown | TyKind::Projection { .. }
+            ) && bounds
+                .get(&param.as_type())
+                .is_some_and(|requirements| !requirements.is_empty())
+            {
+                // A partially known argument can already violate a bound.
+                return Ok(None);
+            }
+        }
+        let mut actual = TypeSubstitution::default();
+        for (arg, param) in nominal.arguments.iter_mut().zip(parameters) {
+            if arg.is_unresolved() {
+                actual.insert(param.identity(), mem::replace(arg, param.as_type()));
+                if let Some(required) = bounds.get(arg).filter(|bounds| !bounds.is_empty()) {
+                    assumptions
+                        .entry(arg.clone())
+                        .or_default()
+                        .extend(required.iter().map(|bound| bound.substitute(&substitution)));
+                }
+            }
+        }
+        let receiver = Ty::new(kind);
+        let assumptions = self.aggregates.expanded_bounds(&assumptions, self.cancel)?;
+        let query = MemberQuery {
+            assumptions: &assumptions,
+            receiver: &receiver,
+            ..*self
+        };
+        if !query.bounds_allow(bounds, &substitution, None, false)? {
+            return Ok(None);
+        }
+        Ok(Some(ReceiverTemplate {
+            receiver,
+            assumptions,
+            actual,
+        }))
+    }
+
     fn search(&self) -> ImplementationSearchContext<'_> {
         ImplementationSearchContext {
             assumptions: self.assumptions,
@@ -300,6 +451,52 @@ impl MemberQuery<'_> {
         .then_some(substitution))
     }
 
+    /// Does a visible specialization still compete on this incomplete receiver?
+    /// Bind the implementation's own parameters before comparing known slots.
+    /// A possible overlap only blocks selection; it is never evidence for a call.
+    pub fn inherent_method_may_apply(
+        &self,
+        method: &InherentMethodSignature,
+        importer: &ModuleIdentity,
+    ) -> Result<bool, ImplementationSearchError> {
+        if !method
+            .visibility
+            .allows(method.declaration.module(), importer)
+            || !method
+                .function
+                .params
+                .first()
+                .is_some_and(|p| p.name == "self")
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .possible_receiver(
+                &method.owner,
+                &method.function.generic_params,
+                &recovery_shape(self.receiver),
+            )?
+            .is_some())
+    }
+
+    fn possible_receiver(
+        &self,
+        owner: &Ty,
+        parameters: &[NamedGenericParam],
+        receiver: &Ty,
+    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
+        let mut substitution = TypeSubstitution::default();
+        generic_match::infer(
+            owner,
+            receiver,
+            parameters,
+            &mut substitution,
+            self.cancel,
+            None,
+        )?;
+        Ok((!owner.substitute(&substitution).conflicts_with(receiver)).then_some(substitution))
+    }
+
     /// Match an instance method's receiver and visibility at the requesting module.
     /// Method-specific inputs and bounds are checked after candidate selection.
     pub fn inherent_method_substitution(
@@ -322,6 +519,14 @@ impl MemberQuery<'_> {
         let expected = self
             .aggregates
             .normalize_application(&parameter.ty.substitute(&substitution), self.search())?;
+        // An impl header must not solve the receiver through its implicit self
+        // argument. A generic owner already carries the receiver's own variables.
+        if self.receiver.has_infer()
+            && self.receiver.nominal_identity().is_some()
+            && expected != *self.receiver
+        {
+            return Ok(None);
+        }
         Ok(
             (!expected.has_error() && !expected.conflicts_with(self.receiver))
                 .then_some(substitution),

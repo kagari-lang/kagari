@@ -262,8 +262,17 @@ fn evidence_stamp(workspace: &WorkspaceInputs, evidence: &Evidence) -> u64 {
     let document = |span: FileSpan| (site(span), workspace.open.get(&span.file));
     match evidence {
         Evidence::Indexed(target) => STAMPS.hash_one(target.as_ref().map(|target| match target {
-            EditTarget::Declaration(id, origin) => (Some(id), document(*origin), None),
-            EditTarget::Import { origin, bindings } => (None, document(*origin), bindings.as_ref()),
+            EditTarget::Declaration(id, origin) => (Some(id), document(*origin), None, None),
+            EditTarget::Import {
+                origin,
+                bindings,
+                member,
+            } => (
+                None,
+                document(*origin),
+                bindings.as_ref(),
+                member.map(document),
+            ),
         })),
         Evidence::Compiler(record, applicability) => {
             let labels: Vec<_> = record

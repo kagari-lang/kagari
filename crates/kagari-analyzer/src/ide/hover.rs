@@ -31,7 +31,7 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     callable::CallableSignature,
     db::{ModuleView, ProjectView},
-    declarations::{Declaration, DeclarationId},
+    declarations::{Declaration, DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::scalar::ScalarValue,
 };
@@ -134,10 +134,10 @@ pub fn hover_at(
     }
     if let Some(CursorTarget::Parameter(site)) = &target {
         let parameter = site.parameter;
-        let ty = (!parameter.ty.is_unresolved()).then(|| parameter.ty.clone());
+        let ty = semantic::has_shape(&parameter.ty).then(|| parameter.ty.clone());
         let label = if let Some(ty) = &ty {
-            let declarations = module.signature_declarations(cancel)?;
-            format!("{}: {}", parameter.name, declarations.display_type(ty))
+            let label = type_label(module, ty, module.signature_declarations(cancel)?, cancel)?;
+            format!("{}: {label}", parameter.name)
         } else {
             parameter.name.clone()
         };
@@ -218,7 +218,9 @@ pub fn hover_at(
             authored = authored::at(&queries, function.site, module, cancel)?;
         }
         declaration = Some(function.site);
-        authored.get_or_insert_with(|| checked_header(file, function.signature));
+        if authored.is_none() {
+            authored = Some(checked_header(view, module, function.signature, cancel)?);
+        }
     }
     let applied = if let (Some(file), Some(declaration)) = (&query, declaration)
         && (is_callable(declaration)
@@ -238,14 +240,14 @@ pub fn hover_at(
         } else {
             queries.signature_type_at(module, offset, cancel)?
         }
-        .filter(|ty| !ty.is_unresolved());
+        .filter(semantic::has_shape);
         if let Some(declaration) = declaration
             && matches!(declaration.id, DeclarationId::Binding(_))
             && (ty.is_none() || syntax.source().span(range) == Some(declaration.origin))
             && let Some(file) = &query
         {
             binding_type(file, declaration, cancel)?
-                .filter(|ty| !ty.is_unresolved())
+                .filter(semantic::has_shape)
                 .or(ty)
         } else {
             ty
@@ -256,8 +258,7 @@ pub fn hover_at(
             Some(file) => file.facts().declarations,
             None => module.signature_declarations(cancel)?,
         };
-        let hidden = hidden_types(module, [ty], cancel)?;
-        let label = declarations.display_type(&redacted(ty, &hidden));
+        let label = type_label(module, ty, declarations, cancel)?;
         Some(match declaration {
             Some(declaration) if matches!(declaration.id, DeclarationId::Binding(_)) => {
                 format!("{}: {label}", declaration.name)
@@ -373,22 +374,26 @@ fn applied_label(
                 if contract.declaration.is_none_or(|site| site.id != declaration.id) {
                     return Ok(None);
                 }
+                let contract = contract.presentation(view);
                 let mut types = contract.types().cloned().collect::<Vec<_>>();
-                // Without an inferred substitution the authored binder and
-                // its constraints are more informative than a free T.
-                if let DeclarationId::Definition(id) = &declaration.id
-                    && types.iter().any(|ty| ty.any_component(|part| {
-                        matches!(part.kind(), TyKind::Parameter(p) if p.owner.authored() == Some(id))
-                    }))
-                {
-                    return Ok(None);
-                }
                 let receiver = match module.expr(callee).kind {
                     ExprKind::Field { receiver, .. } => file.facts().typed.type_table().expr_type(receiver),
                     _ => None,
                 };
                 types.extend(receiver.iter().cloned());
                 let hidden = hidden_types(file.module, &types, cancel)?;
+                // Keep authored bounds for an unapplied local template. A foreign
+                // header can expose private types even in bounds absent from the label.
+                if !contract.specialized
+                    && let DeclarationId::Definition(id) = &declaration.id
+                    && id.module() == file.module.identity()
+                    && hidden.is_empty()
+                    && contract.types().any(|ty| ty.any_component(|part| {
+                        matches!(part.kind(), TyKind::Parameter(p) if p.owner.authored() == Some(id))
+                    }))
+                {
+                    return Ok(None);
+                }
                 // A foreign impl can carry private bounds. Show only the
                 // visible, substituted receiver of this checked method.
                 let mut label = contract.label(view, &hidden);
@@ -397,9 +402,10 @@ fn applied_label(
                     if text.container.is_none()
                         && let Some(receiver) = receiver
                         && hidden.is_empty()
-                        && !receiver.is_unresolved()
+                        && semantic::has_shape(&receiver)
                     {
-                        text.container = Some(format!("impl {}", file.facts().declarations.display_type(&receiver)));
+                        let ty = receiver.display_with(&|p| file.facts().declarations.binder_name(p).or(Some("_")));
+                        text.container = Some(format!("impl {ty}"));
                     }
                 }
                 Ok(Some((label, types)))
@@ -501,26 +507,43 @@ fn is_callable(declaration: &Declaration) -> bool {
     matches!(&declaration.id, DeclarationId::Definition(id) if matches!(id.kind(), Some(DefinitionKind::Function | DefinitionKind::Method)))
 }
 
+fn type_label(
+    module: ModuleView<'_>,
+    ty: &Ty,
+    declarations: &Declarations,
+    cancel: &CancellationToken,
+) -> Result<String, Cancelled> {
+    let hidden = hidden_types(module, [ty], cancel)?;
+    Ok(redacted(ty, &hidden).display_with(&|p| declarations.binder_name(p).or(Some("_"))))
+}
+
 fn checked_header(
-    file: &FileQueries<'_>,
+    view: &ProjectView,
+    module: ModuleView<'_>,
     signature: &impl CallableSignature,
-) -> authored::DeclarationText {
-    let types = file.facts().declarations;
+    cancel: &CancellationToken,
+) -> Result<authored::DeclarationText, Cancelled> {
+    let types = signature
+        .parameters()
+        .map(|(_, ty)| ty)
+        .chain([signature.return_type()]);
+    let hidden = hidden_types(module, types, cancel)?;
+    let display = |ty| semantic::display_type(view, ty, &hidden);
     let params = signature
         .parameters()
-        .map(|(name, ty)| format!("{name}: {}", types.display_type(ty)))
+        .map(|(name, ty)| format!("{name}: {}", display(ty)))
         .collect::<Vec<_>>()
         .join(", ");
-    authored::DeclarationText {
+    Ok(authored::DeclarationText {
         container: None,
         call_visibility: "",
         header: format!(
             "fn {}({params}) -> {}",
             signature.name(),
-            types.display_type(signature.return_type())
+            display(signature.return_type())
         ),
         docs: String::new(),
-    }
+    })
 }
 
 fn binding_type(

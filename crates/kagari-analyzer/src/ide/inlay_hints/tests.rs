@@ -67,6 +67,47 @@ fn only_visible_inferred_binding_closure_and_chain_sites_get_type_hints() {
 }
 
 #[test]
+fn partial_binding_hints_link_only_known_visible_components_without_edits() {
+    const PAIRS: &str = include_str!("../../../tests/fixtures/lsp/presentation-partial-pairs.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set("pairs.kgr", PAIRS.into(), SourceLayer::Base)
+        .unwrap();
+    let physical = sources.snapshot();
+    let input = physical.file(file).unwrap();
+    let view = SemanticDb::default()
+        .snapshot(
+            include_foundation(physical.clone(), &cancel).unwrap(),
+            &cancel,
+        )
+        .unwrap();
+    let kinds = HintKinds {
+        annotation_edits: true,
+        binding_types: true,
+        closure_parameter_types: false,
+        chained_types: false,
+        parameter_names: false,
+    };
+    let hints = hints(&view, input, Span::new(0, PAIRS.len()), kinds, &cancel).unwrap();
+    assert_eq!(
+        hints
+            .iter()
+            .map(|hint| hint.label.as_str())
+            .collect::<Vec<_>>(),
+        ["(i32, _)", "(T, _)", "(_, _)"]
+    );
+    assert!(hints.iter().all(|hint| hint.annotation.is_none()));
+    assert!(hints[2].links.is_empty());
+    let [link] = hints[1].links.as_slice() else {
+        panic!("only the caller's T should be linked")
+    };
+    assert_eq!(link.range, Span::new(1, 2));
+    let caller = PAIRS.find("edit<T>").unwrap() + "edit<".len();
+    assert_eq!(link.location.range.start, caller);
+}
+
+#[test]
 fn argument_labels_follow_checked_calls_without_shifting_across_missing_arguments() {
     const CALLS: &str = include_str!("../../../tests/fixtures/lsp/presentation-arguments.kgr");
     let options = HintKinds {

@@ -1,6 +1,10 @@
 use super::hover_at;
 use crate::{
     AnalyzerQueries,
+    ide::{
+        inlay_hints::{HintKinds, hints},
+        signature::signature_help_at,
+    },
     query_tests::{fixture_module, set_fixture, with_foundation, with_standard_sources},
 };
 use kagari_base::span::Span;
@@ -212,6 +216,99 @@ fn hover_uses_exact_reference_spans_and_authored_docs() {
     );
     assert!(result.declaration.is_some());
     assert!(view.module(file).unwrap().checked_analysis().is_none());
+}
+
+#[test]
+fn partial_map_presentation_tracks_later_constraints_and_their_removal() {
+    const MAP: &str = include_str!("../../../tests/fixtures/lsp/presentation-partial-map.kgr");
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let cancel = Default::default();
+    let kinds = HintKinds {
+        annotation_edits: true,
+        binding_types: true,
+        closure_parameter_types: false,
+        chained_types: false,
+        parameter_names: false,
+    };
+    let key_only = MAP.replace("    m.insert(1, true);\n", "");
+    let empty = key_only.replace("    m.get(1);\n", "");
+    for (source, local, template) in [
+        (empty.as_str(), "HashMap<_, _>", "HashMap<K, V>"),
+        (key_only.as_str(), "HashMap<i32, _>", "HashMap<i32, V>"),
+        (MAP, "HashMap<i32, bool>", "HashMap<i32, bool>"),
+        (empty.as_str(), "HashMap<_, _>", "HashMap<K, V>"),
+    ] {
+        let file = sources
+            .set("map.kgr", source.into(), SourceLayer::Overlay)
+            .unwrap();
+        let physical = sources.snapshot();
+        let input = physical.file(file).unwrap();
+        let view = db
+            .snapshot(with_standard_sources(physical.clone()), &cancel)
+            .unwrap();
+        let start = source.find("m =").unwrap();
+        for offset in [start, source.rfind("m;").unwrap()] {
+            let hover = hover_at(&view, file, offset, &cancel).unwrap().unwrap();
+            assert_eq!(hover.markdown, format!("```kgr\nm: {local}\n```"));
+        }
+        let hints = hints(&view, input, Span::new(start, start + 2), kinds, &cancel).unwrap();
+        let [hint] = hints.as_slice() else {
+            panic!("expected map hint: {hints:?}")
+        };
+        assert_eq!(hint.label, local);
+        if local.contains('_') {
+            assert!(hint.annotation.is_none());
+        }
+        let cursor = source.find("new(").unwrap() + "new(".len();
+        let signature = signature_help_at(&view, file, cursor, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(signature.label, format!("fn new() -> {template}"));
+        if source == key_only {
+            let constructor = hover_at(&view, file, source.find("new()").unwrap(), &cancel)
+                .unwrap()
+                .unwrap();
+            assert!(
+                constructor.markdown.contains("fn new() -> HashMap<i32, V>"),
+                "{constructor:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn partial_call_hover_distinguishes_the_template_from_caller_bindings() {
+    const PAIRS: &str = include_str!("../../../tests/fixtures/lsp/presentation-partial-pairs.kgr");
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set("pairs.kgr", PAIRS.into(), SourceLayer::Base)
+        .unwrap();
+    let cancel = Default::default();
+    let view = SemanticDb::default()
+        .snapshot(with_foundation(sources.snapshot()), &cancel)
+        .unwrap();
+    let at = |anchor: &str| {
+        hover_at(&view, file, PAIRS.find(anchor).unwrap(), &cancel)
+            .unwrap()
+            .unwrap()
+            .markdown
+    };
+    for (anchor, label) in [
+        ("concrete =", "concrete: (i32, _)"),
+        ("generic =", "generic: (T, _)"),
+        ("hidden =", "hidden: (_, _)"),
+        ("unknown =", "unknown"),
+    ] {
+        assert_eq!(at(anchor), format!("```kgr\n{label}\n```"));
+    }
+    assert!(at("pair()").contains("fn pair<A, B>(a: A, b: B) -> (A, B)"));
+    assert!(at("pair(1)").contains("fn pair(a: i32, b: B) -> (i32, B)"));
+    assert!(at("pair(model").contains("fn pair(a: _, b: B) -> (_, B)"));
+    let wrap = at("wrap()");
+    assert!(!wrap.contains("Secret"), "{wrap}");
+    assert!(wrap.contains("pub fn wrap(x: T) -> (_, T)"), "{wrap}");
+    assert!(at("pair(item)").contains("fn pair(a: B, b: _) -> (B, _)"));
 }
 
 #[test]

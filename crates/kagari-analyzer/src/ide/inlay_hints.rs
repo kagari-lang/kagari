@@ -147,7 +147,7 @@ pub fn hints(
                     let display = redacted(&ty, &hidden);
                     let mut links = Vec::new();
                     let label = display.display_with_names(
-                        &|p| module.declarations().binder_name(p),
+                        &|p| module.declarations().binder_name(p).or(Some("_")),
                         |range, target| {
                             if let Some(location) = location(view, module, target, cancel) {
                                 links.push(TypeLink { range, location });
@@ -218,7 +218,7 @@ fn collect(
                 && subjects.includes_local(span)
                 && facts.names.binding(&ResolvedName::Local(local)).is_some()
                 && let Some(ty) = types.local_type(local)
-                && !ty.is_unresolved()
+                && semantic::has_shape(&ty)
             {
                 output.insert(span.end, Subject::Type(ty, edits.remove(&span.end)));
             }
@@ -232,7 +232,7 @@ fn collect(
         let site = (span.start, span.end);
         if subjects.receivers.contains(&site)
             && let Some(ty) = types.expr_type(expr)
-            && !ty.is_unresolved()
+            && semantic::has_shape(&ty)
         {
             output.insert(span.end, Subject::Type(ty, None));
         }

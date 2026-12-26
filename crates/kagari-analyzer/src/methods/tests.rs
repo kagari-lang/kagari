@@ -1,8 +1,13 @@
 use crate::{
     AnalyzerQueries,
     file::FileQueries,
-    ide::completion::{CallParameters, CompletionCandidate, Insertion},
-    query_tests::{fixture_module, project_packages, set_fixture, with_standard_sources},
+    ide::{
+        completion::{CallParameters, CompletionCandidate, Insertion},
+        signature::signature_help_at,
+    },
+    query_tests::{
+        fixture_module, project_packages, set_fixture, with_foundation, with_standard_sources,
+    },
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_core_source::add_foundation;
@@ -248,52 +253,166 @@ fn inherent_completion_filters_known_bounds_but_retains_method_generics() {
     let id = sources
         .set("bounds.kgr", text.into(), SourceLayer::Base)
         .unwrap();
+    let cancel = Default::default();
     let snapshot = SemanticDb::default()
-        .snapshot(
-            with_standard_sources(sources.snapshot()),
-            &Default::default(),
-        )
+        .snapshot(with_standard_sources(sources.snapshot()), &cancel)
         .unwrap();
-    for (offset, ordered) in [
-        (text.find("value.choose").unwrap() + "value.".len(), true),
-        (text.rfind("value.choose").unwrap() + "value.".len(), false),
-    ] {
-        let methods = snapshot
-            .queries()
-            .completion(id, offset, None, Default::default(), &Default::default())
+    let queries = snapshot.queries();
+    let after = |anchor: &str| text.find(anchor).unwrap() + anchor.len();
+    let completions = |anchor: &str| {
+        queries
+            .completion(id, after(anchor), None, Default::default(), &cancel)
             .unwrap()
             .unwrap()
-            .candidates;
-        assert_eq!(
-            methods.iter().any(|method| method.label == "ordered"),
-            ordered,
-            "{methods:?}"
-        );
+            .candidates
+    };
+
+    let ints = completions("ints.");
+    let real = completions("real.");
+    // The missing map callback leaves the element type unresolved even
+    // when a later call names the specialized implementation.
+    let pending = completions("pending.");
+    for methods in [&ints, &real, &pending] {
         let choose = methods
             .iter()
             .find(|method| method.label == "choose")
             .expect("generic method remains available");
         assert_eq!(choose.choice, Insertion::Plain);
         assert_eq!(choose.detail.as_deref(), Some("fn(value: U) -> U"));
-        // Existing<U> on Box<i32> only becomes a competing interface once
-        // the call supplies U. An import would introduce an ambiguity.
-        if ordered {
-            assert!(method_imports(&methods, "adjust").is_empty());
-        } else {
-            assert_eq!(
-                method_imports(&methods, "adjust"),
-                [Some("crate::extra::Adjust")]
-            );
-        }
-        // Both Read<i32> and Read<f64> apply to Box<f64>. Method bounds
-        // cannot disambiguate the receiver even though only i32 is Ord.
-        if ordered {
-            assert_eq!(
-                method_imports(&methods, "read"),
-                [Some("crate::extra::Read")]
-            );
-        } else {
-            assert!(method_imports(&methods, "read").is_empty());
-        }
+    }
+    for name in ["ordered", "only_i32"] {
+        assert_eq!(method_imports(&ints, name), [None], "{name}");
+        assert!(method_imports(&real, name).is_empty(), "real.{name}");
+        assert!(method_imports(&pending, name).is_empty(), "pending.{name}");
+    }
+    // Existing<U> on Box<i32> only becomes a competing interface once
+    // the call supplies U. An import would introduce an ambiguity.
+    assert!(method_imports(&ints, "adjust").is_empty());
+    assert_eq!(
+        method_imports(&real, "adjust"),
+        [Some("crate::extra::Adjust")]
+    );
+    // Both Read<i32> and Read<f64> apply to Box<f64>. Method bounds
+    // cannot disambiguate the receiver even though only i32 is Ord.
+    assert_eq!(method_imports(&ints, "read"), [Some("crate::extra::Read")]);
+    assert!(method_imports(&real, "read").is_empty());
+    assert!(method_imports(&pending, "read").is_empty());
+    assert!(method_imports(&pending, "adjust").is_empty());
+
+    let empty = completions("Vec::new().");
+    let integers = completions("Vec::[1].");
+    for name in ["sort", "dedup"] {
+        assert_eq!(method_imports(&integers, name), [None], "{name}");
+        assert!(method_imports(&empty, name).is_empty(), "{name}");
+    }
+    assert_eq!(method_imports(&empty, "push"), [None]);
+    assert!(completions("missing.").is_empty());
+
+    for (call, expected) in [
+        ("ints.ordered(", Some("fn ordered() -> i32")),
+        ("ints.only_i32(", Some("fn only_i32() -> i32")),
+        ("real.only_i32(", None),
+        ("real.overlap(", Some("fn overlap() -> bool")),
+        ("ints.overlap(", None),
+        ("pending.overlap(", None),
+        ("pending.choose(", Some("fn choose(value: i32) -> i32")),
+        (
+            "pending.choose::<bool>(",
+            Some("fn choose(value: bool) -> bool"),
+        ),
+        (".map().count(", Some("fn count() -> u64")),
+        ("pending.ordered(", None),
+        ("pending.only_i32(", None),
+        ("Vec::[1].sort(", Some("fn sort() -> ()")),
+        ("Vec::[1].dedup(", Some("fn dedup() -> ()")),
+        ("Vec::new().sort(", None),
+        ("Vec::new().dedup(", None),
+        ("missing.push(", None),
+    ] {
+        let signature = signature_help_at(&snapshot, id, after(call), &cancel).unwrap();
+        assert_eq!(
+            signature.as_ref().map(|info| info.label.as_str()),
+            expected,
+            "{call}"
+        );
+    }
+
+    // Only Box<f64> rules out the competing Box<i32> implementation.
+    assert_eq!(method_imports(&real, "overlap"), [None]);
+    assert!(method_imports(&ints, "overlap").is_empty());
+    assert!(method_imports(&pending, "overlap").is_empty());
+
+    let nested = completions("Vec::[HashMap::new()].");
+    assert_eq!(
+        method_imports(&nested, "push"),
+        [None],
+        "Vec::[HashMap::new()].push"
+    );
+}
+
+fn pair_calls() -> impl Fn(&str) -> (Vec<CompletionCandidate>, Option<String>) {
+    let text = include_str!("../../tests/fixtures/method-partial-pair.kgr");
+    let mut sources = SourceDatabase::default();
+    let id = sources
+        .set("pair.kgr", text.into(), SourceLayer::Base)
+        .unwrap();
+    let cancel = Default::default();
+    let snapshot = SemanticDb::default()
+        .snapshot(with_foundation(sources.snapshot()), &cancel)
+        .unwrap();
+    move |call| {
+        let offset = text.find(call).unwrap() + call.len();
+        let dot = offset - "pick(".len();
+        let members = snapshot
+            .queries()
+            .completion(id, dot, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap()
+            .candidates;
+        let signature = signature_help_at(&snapshot, id, offset, &cancel)
+            .unwrap()
+            .map(|info| info.label);
+        (members, signature)
+    }
+}
+
+fn pair_details(members: &[CompletionCandidate]) -> [Option<&str>; 2] {
+    ["a", "pick"].map(|name| {
+        members
+            .iter()
+            .find(|item| item.label == name)
+            .unwrap_or_else(|| panic!("missing Pair member {name}"))
+            .detail
+            .as_deref()
+    })
+}
+
+#[test]
+fn partial_method_does_not_equate_the_owner_hole_with_a_caller_binder() {
+    let (members, signature) = pair_calls()("b.pick(");
+    let [field, pick] = pair_details(&members);
+    assert_eq!(field, Some("B"));
+    let pick = pick.unwrap();
+    assert!(matches!(pick, "fn(y: Y) -> B" | "fn(y: _) -> B"), "{pick}");
+    let label = signature.expect("general method template");
+    assert_eq!(label, pick.replacen("fn(", "fn pick(", 1));
+}
+
+#[test]
+fn method_and_field_labels_hide_private_receiver_arguments() {
+    let at = pair_calls();
+    let (resolved, signature) = at("resolved.pick(");
+    assert_eq!(signature.as_deref(), Some("fn pick(y: i32) -> _"));
+    let (partial, signature) = at("hidden.pick(");
+    assert_eq!(signature.as_deref(), Some("fn pick(y: Y) -> _"));
+    for (receiver, members) in [("hidden", partial), ("resolved", resolved)] {
+        let details = pair_details(&members);
+        assert!(
+            details
+                .iter()
+                .flatten()
+                .all(|label| !label.contains("Secret")),
+            "{receiver} [a, pick]: {details:?}"
+        );
     }
 }

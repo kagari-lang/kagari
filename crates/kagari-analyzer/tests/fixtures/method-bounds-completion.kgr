@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 struct Box<T> {
-    val value: T,
+    val value: Option<T>,
 }
 
 impl<T> Box<T> {
@@ -9,6 +11,20 @@ impl<T> Box<T> {
 
     fn choose<U>(self, value: U) -> U {
         value
+    }
+
+    fn overlap(self) -> bool {
+        true
+    }
+}
+
+impl Box<i32> {
+    fn only_i32(self) -> i32 {
+        self.value.unwrap()
+    }
+
+    fn overlap(self) -> i32 {
+        1
     }
 }
 
@@ -40,10 +56,35 @@ impl<T> extra::Read<i32> for Box<T> {}
 
 impl extra::Read<f64> for Box<f64> {}
 
-fn integers(value: Box<i32>) {
-    value.choose(1);
+fn integers(ints: Box<i32>) {
+    ints.choose(1);
+    ints.ordered();
+    ints.only_i32();
+    ints.overlap();
 }
 
-fn floats(value: Box<f64>) {
-    value.choose(1);
+fn floats(real: Box<f64>) {
+    real.choose(1);
+    real.only_i32();
+    real.overlap();
+}
+
+fn partial_box() {
+    val pending = Box { value: Vec::[1].iter().map().next() };
+    pending.choose(1);
+    pending.choose::<bool>(true);
+    pending.ordered();
+    pending.only_i32();
+    pending.overlap();
+}
+
+fn vectors() {
+    Vec::new().push();
+    Vec::new().sort();
+    Vec::new().dedup();
+    Vec::[1].sort();
+    Vec::[1].dedup();
+    Vec::[HashMap::new()].push();
+    Vec::[1].iter().map().count();
+    missing.push();
 }

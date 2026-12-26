@@ -1,8 +1,8 @@
 //! Declaration references exposed by checked body projections.
 
 use crate::typeck::table::{
-    BodyCheckResult, CallTarget, EnumConstructor, ResolvedInterfaceImplementation, StoredCall,
-    TypeTable,
+    BodyCheckResult, CallFact, CallTarget, EnumConstructor, ResolvedInterfaceImplementation,
+    StoredCall, TypeTable,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -67,8 +67,15 @@ impl BodyCheckResult {
             refs.record(interface)?;
             refs.definition(method)?;
         }
-        for call in self.calls.values() {
-            refs.call(call)?;
+        for fact in self.calls.values() {
+            match fact {
+                CallFact::Selected(call) => refs.call(call)?,
+                CallFact::Template { method, signature } => {
+                    refs.definition(method)?;
+                    refs.record(&signature.params)?;
+                    refs.record(&signature.return_type)?;
+                }
+            }
         }
         for propagation in self.propagations.values() {
             for call in propagation.calls() {

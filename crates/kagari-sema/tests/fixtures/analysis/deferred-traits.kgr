@@ -1,0 +1,65 @@
+struct Container<T, V> {
+    val marker: V,
+}
+
+trait Always {
+    fn review(self, x: bool) -> bool;
+
+    fn inspect(self) -> bool;
+
+    fn stable(self, n: i32) -> bool;
+}
+
+impl<T, V> Always for Container<T, V> {
+    fn review(self, x: bool) -> bool {
+        x
+    }
+
+    fn inspect(self) -> bool {
+        true
+    }
+
+    fn stable(self, n: i32) -> bool {
+        true
+    }
+}
+
+trait ViaArg<U> {
+    fn review(self, x: U) -> i32;
+}
+
+impl<T, V, U> ViaArg<U> for Container<T, V> {
+    fn review(self, x: U) -> i32 {
+        1
+    }
+}
+
+trait Narrow {
+    fn inspect(self) -> i32;
+
+    fn exclusive(self);
+}
+
+impl<V> Narrow for Container<i32, V> {
+    fn inspect(self) -> i32 {
+        2
+    }
+
+    fn exclusive(self) {}
+}
+
+trait Disjoint {
+    fn stable(self, n: bool);
+}
+
+impl<T> Disjoint for Container<T, bool> {
+    fn stable(self, n: bool) {}
+}
+
+fn main() {
+    val c = Container { marker: 1 };
+    val r: i32 = c.review(1);
+    val i: i32 = c.inspect();
+    c.exclusive();
+    c.stable(false);
+}

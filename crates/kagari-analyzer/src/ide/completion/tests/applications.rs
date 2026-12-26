@@ -6,6 +6,93 @@ const APPLICATIONS: &str =
     include_str!("../../../../tests/fixtures/lsp/completion-applications.kgr");
 
 #[test]
+fn explicit_receiver_arguments_select_variants_not_inherent_calls() {
+    let cancel = Default::default();
+    for (marked, label, detail) in [
+        ("HashMap<i32, bool>::n¦", "new", None),
+        (
+            "HashMap::n¦ /* keep */ ::<i32, bool>()",
+            "new",
+            Some("fn() -> HashMap<K, V>"),
+        ),
+        (
+            "Option<i32>::So¦(1)",
+            "Some",
+            Some("fn(i32) -> Option<i32>"),
+        ),
+    ] {
+        let source = format!("use std::collections::HashMap; fn f() {{ val m = {marked}; }}");
+        let at = source.find('¦').unwrap();
+        let mut draft = source.replace('¦', "");
+        let (file, view) = analyze_with(&draft, with_standard_sources);
+        let list = view
+            .queries()
+            .completion(file, at, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        let item = list.candidates.iter().find(|item| item.label == label);
+        let replacement = if let Some(detail) = detail {
+            let item = item.unwrap_or_else(|| panic!("{marked}"));
+            assert_eq!(item.detail.as_deref(), Some(detail));
+            assert_eq!(item.choice, Insertion::Plain);
+            item.insertion.as_ref().unwrap_or(&item.label).as_str()
+        } else {
+            assert!(item.is_none(), "{marked}");
+            "new()"
+        };
+        draft.replace_range(list.replacement.start..list.replacement.end, replacement);
+        let (file, checked) = analyze_with(&draft, with_standard_sources);
+        let diagnostics = checked.diagnostics(file, &cancel).unwrap();
+        if let Some(item) = item {
+            assert!(diagnostics.is_empty(), "{draft}: {diagnostics:?}");
+            let target = checked
+                .queries()
+                .definition_at(file, list.replacement.start, &cancel)
+                .unwrap()
+                .unwrap();
+            assert_eq!(item.declaration.as_ref(), Some(&target.id));
+        } else {
+            assert!(
+                matches!(diagnostics.as_slice(), [error] if error.kind.code() == "E0205"),
+                "{diagnostics:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn partial_binding_details_are_not_checked_candidate_types() {
+    let source = include_str!("../../../../tests/fixtures/lsp/presentation-partial-pairs.kgr");
+    let (file, view) = analyze(source);
+    let list = view
+        .queries()
+        .completion(
+            file,
+            source.find("project(1)").unwrap(),
+            None,
+            Default::default(),
+            &Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+    for (label, detail) in [
+        ("concrete", Some("(i32, _)")),
+        ("generic", Some("(T, _)")),
+        ("hidden", Some("(_, _)")),
+        ("unknown", None),
+    ] {
+        let item = list
+            .candidates
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap();
+        assert_eq!(item.detail.as_deref(), detail, "{label}");
+        assert!(item.ty.is_none());
+        assert_eq!(item.choice, Insertion::Plain);
+    }
+}
+
+#[test]
 fn projection_members_follow_the_enclosing_binder() {
     let cancel = Default::default();
     let (original, control) = analyze(PROJECTIONS);

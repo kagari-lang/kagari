@@ -7,7 +7,14 @@ use super::{
 };
 use crate::{
     file::{BindingScope, FileQueries, SelectedBody},
-    ide::imports::leaf::{self, Leaf},
+    ide::{
+        imports::{
+            ImportMatcher,
+            leaf::{self, Leaf},
+        },
+        signature::semantic,
+        visibility::hidden_types,
+    },
     methods::method_detail,
     sites::generics::{starts_generic_scope, type_parameters},
 };
@@ -29,7 +36,7 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     callable::CallableSignature,
     db::{ModuleView, ProjectView},
-    declarations::{Declaration, DeclarationId},
+    declarations::{Declaration, DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::{
         GenericBounds,
@@ -90,6 +97,11 @@ pub(super) fn in_scope(
     if matches!(role, NameRole::Type | NameRole::Literal) {
         generic_parameters(module, enclosing, &mut result, &mut shadowed, cancel)?;
     } else if role.is_value() {
+        let hidden = hidden_types(
+            module,
+            locals.visible.iter().map(|binding| &binding.ty),
+            cancel,
+        )?;
         for binding in &locals.visible {
             cancel.check()?;
             let declaration = &binding.declaration;
@@ -104,8 +116,11 @@ pub(super) fn in_scope(
             };
             let mut item = candidate(declaration, kind);
             item.relevance = CompletionRelevance::Local;
+            if semantic::has_shape(&binding.ty) {
+                item.detail = Some(semantic::display_type(view, &binding.ty, &hidden));
+            }
+            // A partially known shape is useful for display, not for ranking or invocation.
             if !binding.ty.is_unresolved() {
-                item.detail = Some(module.declarations().display_type(&binding.ty));
                 item.ty = Some(binding.ty.clone());
             }
             result.push(item);
@@ -328,6 +343,7 @@ pub(super) fn in_path(
     module: ModuleView<'_>,
     site: &CompletionSite<'_>,
     body: Option<&FileQueries<'_>>,
+    matcher: Option<&ImportMatcher<'_>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     let SiteKind::Path {
@@ -359,9 +375,10 @@ pub(super) fn in_path(
         .previous
         .map_or(site.replacement.start, |token| token.span().start);
     if namespace.is_some() && segments == ["Self"] {
-        if !scope
-            .iter()
-            .any(|node| matches!(node, NodeRef::ImplBlock(_) | NodeRef::TraitDef(_)))
+        if owner.is_some()
+            || !scope
+                .iter()
+                .any(|node| matches!(node, NodeRef::ImplBlock(_) | NodeRef::TraitDef(_)))
         {
             return Ok(Vec::new());
         }
@@ -376,6 +393,9 @@ pub(super) fn in_path(
             .filter_map(|parameter| parameter.name())
             .find(|token| token.source_text() == *name)
     {
+        if owner.is_some() {
+            return Ok(Vec::new());
+        }
         let Some(DeclarationId::GenericParameter { owner, position }) =
             binder(module, parameter.body_span(), cancel)?.map(|declaration| &declaration.id)
         else {
@@ -404,11 +424,22 @@ pub(super) fn in_path(
         .lookup_name(&names.items, &written, NameNamespace::Type, cancel)?;
     let hit = match outcome {
         LookupResult::Found(hit) => hit,
-        LookupResult::Missing if namespace == Some(NameNamespace::Value) && segments.len() == 1 => {
+        LookupResult::Missing
+            if owner.is_none()
+                && namespace == Some(NameNamespace::Value)
+                && segments.len() == 1 =>
+        {
             let Some(spec) = builtin_types().iter().find(|spec| spec.name == segments[0]) else {
                 return Ok(Vec::new());
             };
-            return associated_values(module, None, &Ty::builtin(spec.ty), cancel);
+            return associated_values(
+                module,
+                None,
+                &Ty::builtin(spec.ty),
+                Some(module.declarations()),
+                matcher,
+                cancel,
+            );
         }
         _ => return Ok(Vec::new()),
     };
@@ -418,6 +449,9 @@ pub(super) fn in_path(
     {
         for spelling in names.catalog.member_spellings(&owner) {
             cancel.check()?;
+            if matcher.is_some_and(|filter| filter.rank(spelling).is_none()) {
+                continue;
+            }
             for category in NameNamespace::ALL {
                 if namespace == Some(NameNamespace::Type) && category != NameNamespace::Type {
                     continue;
@@ -467,12 +501,24 @@ pub(super) fn in_path(
                     }
                 }
             }
-            result.extend(associated_values(module, definition, &receiver.ty, cancel)?);
+            // `Type<T>::member(...)` selects an explicit enum constructor.
+            // Constants still use the applied receiver; inherent calls put
+            // their arguments after the member, as in `Type::make::<T>()`.
+            result.extend(associated_values(
+                module,
+                definition,
+                &receiver.ty,
+                None,
+                matcher,
+                cancel,
+            )?);
         }
     } else if namespace.is_some()
         && let Some(id) = definition
     {
-        result.extend(associated_items(view, module, id, namespace, cancel)?);
+        result.extend(associated_items(
+            view, module, id, namespace, matcher, cancel,
+        )?);
     }
     Ok(result)
 }
@@ -587,7 +633,7 @@ fn self_items(
                 .declarations()
                 .definition(ResolvedName::Trait(item.id))
         {
-            return associated_items(view, module, owner, namespace, cancel);
+            return associated_items(view, module, owner, namespace, None, cancel);
         }
     }
     for item in &lowered.headers.impls {
@@ -603,7 +649,14 @@ fn self_items(
             return Ok(Vec::new());
         };
         let mut result = if namespace == Some(NameNamespace::Value) {
-            associated_values(module, None, &receiver.ty, cancel)?
+            associated_values(
+                module,
+                None,
+                &receiver.ty,
+                Some(module.declarations()),
+                None,
+                cancel,
+            )?
         } else {
             Vec::new()
         };
@@ -813,6 +866,7 @@ fn associated_items(
     module: ModuleView<'_>,
     owner: &DefinitionId,
     namespace: Option<NameNamespace>,
+    matcher: Option<&ImportMatcher<'_>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     if owner.kind() == Some(DefinitionKind::Trait) {
@@ -832,9 +886,10 @@ fn associated_items(
         };
         let receiver = Ty::self_type(owner.clone());
         let available = tooling_members(catalog.trait_closure(&interface, &receiver, cancel))?;
-        return interface_items(
-            view, module, &catalog, &receiver, available, namespace, cancel,
-        );
+        if namespace == Some(NameNamespace::Type) {
+            return projection_items(view, &catalog, available, None, cancel);
+        }
+        return interface_values(module, &catalog, &receiver, available, matcher, cancel);
     }
     if namespace == Some(NameNamespace::Type) {
         return Ok(Vec::new());
@@ -849,7 +904,20 @@ fn associated_items(
     let Some(receiver) = types.by_declaration(owner) else {
         return Ok(Vec::new());
     };
-    associated_values(module, Some(owner), &receiver.ty, cancel)
+    // The open receiver carries the type declaration's binders, not the
+    // importing module's or the impl's own generic parameter identities.
+    let binders = view
+        .module_by_identity(owner.module())
+        .unwrap_or(module)
+        .declarations();
+    associated_values(
+        module,
+        Some(owner),
+        &receiver.ty,
+        Some(binders),
+        matcher,
+        cancel,
+    )
 }
 
 fn projection_items(
@@ -907,6 +975,17 @@ fn interface_items(
     if namespace == Some(NameNamespace::Type) {
         return projection_items(view, catalog, available, None, cancel);
     }
+    interface_values(module, catalog, receiver, available, None, cancel)
+}
+
+fn interface_values(
+    module: ModuleView<'_>,
+    catalog: &CatalogView<'_>,
+    receiver: &Ty,
+    available: Vec<NominalTy>,
+    matcher: Option<&ImportMatcher<'_>>,
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     let mut by_name = BTreeMap::<_, Option<CompletionCandidate>>::new();
     let mut insert = |item: CompletionCandidate| {
         by_name
@@ -932,6 +1011,9 @@ fn interface_items(
         substitution.insert_receiver(contract.id.clone(), receiver.clone());
         for member in &contract.methods {
             cancel.check()?;
+            if matcher.is_some_and(|filter| filter.rank(&member.declaration.name).is_none()) {
+                continue;
+            }
             if member
                 .params
                 .first()
@@ -946,7 +1028,7 @@ fn interface_items(
                     item,
                     (parameters, &member.return_type),
                     (&member.generic_params, &member.bounds),
-                    module.declarations(),
+                    (module, module.declarations(), None),
                     &substitution,
                     Some((&interface, receiver)),
                     cancel,
@@ -955,7 +1037,9 @@ fn interface_items(
         }
         for member in contract.associated_consts.values() {
             cancel.check()?;
-            insert(candidate(&member.declaration, CompletionKind::Const));
+            if matcher.is_none_or(|filter| filter.rank(&member.declaration.name).is_some()) {
+                insert(candidate(&member.declaration, CompletionKind::Const));
+            }
         }
     }
     Ok(by_name.into_values().flatten().collect())
@@ -965,6 +1049,8 @@ fn associated_values(
     module: ModuleView<'_>,
     path: Option<&DefinitionId>,
     receiver: &Ty,
+    method_binders: Option<&Declarations>,
+    matcher: Option<&ImportMatcher<'_>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
     if receiver.is_unresolved() {
@@ -987,35 +1073,43 @@ fn associated_values(
     {
         for variant in &owner.variants {
             cancel.check()?;
-            if is_identifier(&variant.name) {
+            if is_identifier(&variant.name)
+                && matcher.is_none_or(|filter| filter.rank(&variant.name).is_some())
+            {
                 let mut item = candidate(&variant.declaration, CompletionKind::Variant);
                 item.ty = Some(receiver.clone());
                 result.push(item);
             }
         }
     }
-    for method in catalog.inherent_methods_for(receiver, cancel) {
-        let method = method?;
-        let Some(substitution) =
-            tooling_members(query.inherent_associated_substitution(method, module.identity()))?
-        else {
-            continue;
-        };
-        let function = &method.function;
-        result.push(method_detail(
-            candidate(&method.site, CompletionKind::Method),
-            (function.parameters(), function.return_type()),
-            (&function.generic_params, &function.bounds),
-            module.declarations(),
-            &substitution,
-            None,
-            cancel,
-        )?);
+    if let Some(binders) = method_binders {
+        for method in catalog.inherent_methods_for(receiver, cancel) {
+            let method = method?;
+            if matcher.is_some_and(|filter| filter.rank(&method.function.name).is_none()) {
+                continue;
+            }
+            let Some(substitution) =
+                tooling_members(query.inherent_associated_substitution(method, module.identity()))?
+            else {
+                continue;
+            };
+            let function = &method.function;
+            result.push(method_detail(
+                candidate(&method.site, CompletionKind::Method),
+                (function.parameters(), function.return_type()),
+                (&function.generic_params, &function.bounds),
+                (module, binders, None),
+                &substitution,
+                None,
+                cancel,
+            )?);
+        }
     }
     match query.inherent_constant_sites(module.identity()) {
         Ok(constants) => result.extend(
             constants
                 .into_iter()
+                .filter(|site| matcher.is_none_or(|filter| filter.rank(&site.name).is_some()))
                 .map(|site| candidate(site, CompletionKind::Const)),
         ),
         Err(ImplementationSearchError::LimitExceeded) => {}

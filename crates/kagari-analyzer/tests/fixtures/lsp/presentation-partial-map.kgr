@@ -1,0 +1,8 @@
+use std::collections::HashMap;
+
+fn edit() {
+    val m = HashMap::new();
+    m.get(1);
+    m.insert(1, true);
+    m;
+}

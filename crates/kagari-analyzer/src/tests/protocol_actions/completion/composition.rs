@@ -1,14 +1,14 @@
 use super::{
-    Hooks, Scratch, TestLspClient, apply_completion, check_primary, file_uri, find_range,
+    Hooks, Scratch, TestLspClient, apply_completion, check_primary, code_of, file_uri, find_range,
     from_value, items, json,
 };
 use lsp_types::{
-    CompletionContext, CompletionParams, CompletionResponse, CompletionTextEdit,
-    CompletionTriggerKind, DidChangeConfigurationParams, DocumentSymbolParams,
-    DocumentSymbolResponse, InsertTextFormat, Range, TextDocumentIdentifier,
-    TextDocumentPositionParams, Uri,
+    CompletionContext, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
+    CompletionTriggerKind, DiagnosticSeverity, DidChangeConfigurationParams, DocumentSymbolParams,
+    DocumentSymbolResponse, InsertTextFormat, Position, Range, SignatureHelpParams,
+    TextDocumentIdentifier, TextDocumentPositionParams, Uri,
     notification::DidChangeConfiguration,
-    request::{Completion, DocumentSymbolRequest},
+    request::{Completion, DocumentSymbolRequest, SignatureHelpRequest},
 };
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/lsp/completion-applications.kgr");
@@ -59,25 +59,7 @@ fn colon_trigger_completes_a_type_family_before_the_next_field() {
                 ("keep", find_range(&draft, "keep"))
             ]
         );
-        let result = client
-            .roundtrip::<Completion>(CompletionParams {
-                text_document_position: TextDocumentPositionParams::new(
-                    TextDocumentIdentifier::new(file.clone()),
-                    at,
-                ),
-                context: Some(CompletionContext {
-                    trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
-                    trigger_character: Some(":".into()),
-                }),
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-            })
-            .unwrap();
-        let Some(CompletionResponse::List(list)) = result else {
-            panic!("{result:?}")
-        };
-        let item = list
-            .items
+        let item = triggered_items(&mut client, &file, at, ":")
             .into_iter()
             .find(|item| item.label == "Item")
             .unwrap();
@@ -103,6 +85,237 @@ fn colon_trigger_completes_a_type_family_before_the_next_field() {
         );
         client.shutdown();
     }
+}
+
+fn triggered_items(
+    client: &mut TestLspClient,
+    file: &Uri,
+    at: Position,
+    trigger: &str,
+) -> Vec<CompletionItem> {
+    let result = client
+        .roundtrip::<Completion>(CompletionParams {
+            text_document_position: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(file.clone()),
+                at,
+            ),
+            context: Some(CompletionContext {
+                trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
+                trigger_character: Some(trigger.into()),
+            }),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap();
+    let Some(CompletionResponse::List(list)) = result else {
+        panic!("{result:?}")
+    };
+    list.items
+}
+
+#[test]
+fn initial_dot_and_typed_prefix_insert_the_same_call_before_another_call() {
+    let source = include_str!("../../../../tests/fixtures/lsp/completion-iterator.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("iterator", source);
+    let file = file_uri(&root.join("root.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    let draft = source.replace("for_each(visit);", "");
+    client.open(&file, 1, &draft);
+    let dot = find_range(&draft, "v.iter().").end;
+    let select = |items: Vec<CompletionItem>, end| {
+        let mut choices = items.into_iter().filter(|item| item.label == "for_each");
+        let item = choices.next().unwrap();
+        assert!(choices.next().is_none());
+        check_primary(&item, true, "for_each($1)$0", "for_each");
+        let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+            unreachable!()
+        };
+        assert_eq!(edit.range, Range::new(dot, end));
+        item
+    };
+    let initial = select(triggered_items(&mut client, &file, dot, "."), dot);
+    let typed = source.replace("for_each(visit);", "for");
+    client.change(&file, 2, &typed);
+    let end = find_range(&typed, "v.iter().for").end;
+    let refreshed = select(items(&mut client, &file, end), end);
+    let accepted = apply_completion(&draft, initial);
+    assert_eq!(accepted, apply_completion(&typed, refreshed));
+    let applied = accepted.replace("$1", "visit").replace("$0", ";");
+    assert_eq!(applied, source);
+    client.change(&file, 3, &applied);
+    let target = client
+        .definition(&file, find_range(source, "visit(n").start)
+        .unwrap();
+    for site in ["visit);", "visit(42)"] {
+        assert_eq!(
+            client.definition(&file, find_range(&applied, site).start),
+            Some(target.clone())
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
+fn initial_path_and_typed_prefix_insert_the_same_constructor_before_a_method_call() {
+    let source = include_str!("../../../../tests/fixtures/lsp/presentation-partial-map.kgr")
+        .replace("    m.get(1);\n", "")
+        .replace("    m;", "    val sentinel: bool = 1;");
+    let scratch = Scratch::new();
+    let root = scratch.package("constructor", &source);
+    let file = file_uri(&root.join("root.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    let draft = source.replace("new();", "");
+    let typed = source.replace("new();", "n");
+    let at = find_range(&draft, "HashMap::").end;
+    let select = |items: Vec<CompletionItem>, end| {
+        let mut choices = items.into_iter().filter(|item| item.label == "new");
+        let item = choices.next().unwrap();
+        assert!(choices.next().is_none());
+        check_primary(&item, true, "new()$0", "new");
+        assert_eq!(item.detail.as_deref(), Some("fn() -> HashMap<K, V>"));
+        let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+            unreachable!()
+        };
+        assert_eq!(edit.range, Range::new(at, end));
+        item
+    };
+    client.open(&file, 1, &draft);
+    let initial = select(triggered_items(&mut client, &file, at, ":"), at);
+    client.change(&file, 2, &typed);
+    let end = find_range(&typed, "HashMap::n").end;
+    let refreshed = select(items(&mut client, &file, end), end);
+    let accepted = apply_completion(&draft, initial);
+    assert_eq!(accepted, apply_completion(&typed, refreshed));
+    let applied = accepted.replace("$0", ";");
+    assert_eq!(applied, source);
+    client.change(&file, 3, &applied);
+    let binding = client
+        .definition(&file, find_range(&applied, "m.insert").start)
+        .unwrap();
+    assert_eq!(binding.range.start, find_range(&applied, "m =").start);
+    // Keep one independent error so the publication cannot be an empty clear.
+    let checked = client.wait_diagnostics(&file, 3);
+    let errors = checked
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .collect::<Vec<_>>();
+    let sentinel = find_range(&applied, "sentinel").start.line;
+    assert!(
+        matches!(errors.as_slice(), [error] if code_of(error, "E0218") && error.range.start.line == sentinel),
+        "{errors:?}"
+    );
+    client.change(&file, 4, &draft);
+    let repeated = select(triggered_items(&mut client, &file, at, ":"), at);
+    assert_eq!(accepted, apply_completion(&draft, repeated));
+    client.shutdown();
+}
+
+#[test]
+fn discover_constructor_then_supply_and_remove_the_first_insert() {
+    let source = include_str!("../../../../tests/fixtures/lsp/presentation-partial-map.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("progress", source);
+    let file = file_uri(&root.join("root.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    let (_, body) = source.split_once("\n\n").unwrap();
+    let (prefix, _) = body.split_once("HashMap::new()").unwrap();
+    let draft = format!("{prefix}Ha;\n}}\n");
+    client.open(&file, 1, &draft);
+    let head = accept(
+        &mut client,
+        &file,
+        &draft,
+        "m = Ha",
+        "HashMap",
+        "",
+        ["", ""],
+    );
+    assert!(head.starts_with("use std::collections::HashMap;"), "{head}");
+    let path = head.replace("= HashMap;", "= HashMap::;");
+    client.change(&file, 2, &path);
+    let constructed = accept(
+        &mut client,
+        &file,
+        &path,
+        "HashMap::",
+        "new",
+        "new()$0",
+        ["", ""],
+    );
+    let dot = constructed.replace("new();", "new();\n    m.;");
+    let insert = |client: &mut TestLspClient, text: &str, detail: &str| {
+        let at = find_range(text, "m.;").start;
+        let at = Position::new(at.line, at.character + 2);
+        let menu = triggered_items(client, &file, at, ".");
+        let mut choices = menu.into_iter().filter(|item| item.label == "insert");
+        let item = choices.next().unwrap_or_else(|| panic!("{text}"));
+        assert!(choices.next().is_none());
+        assert_eq!(item.detail.as_deref(), Some(detail));
+        check_primary(&item, true, "insert($1)$0", "insert");
+        item
+    };
+    client.change(&file, 3, &dot);
+    let initial = insert(&mut client, &dot, "fn(key: K, value: V) -> Option<V>");
+    let call = apply_completion(&dot, initial.clone()).replace("$0", "");
+    for (version, input, slot, key) in [(4, "", 0, "K"), (5, "1, ", 1, "i32")] {
+        let text = call.replace("$1", input);
+        client.change(&file, version, &text);
+        let cursor = find_range(&text, &format!("insert({input}")).end;
+        let help = client
+            .roundtrip::<SignatureHelpRequest>(SignatureHelpParams {
+                text_document_position_params: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(file.clone()),
+                    cursor,
+                ),
+                work_done_progress_params: Default::default(),
+                context: None,
+            })
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing signature in {text}"));
+        assert_eq!(help.active_parameter, Some(slot));
+        assert_eq!(
+            help.signatures[0].label,
+            format!("fn insert(key: {key}, value: V) -> Option<V>")
+        );
+    }
+    let partial = dot.replace("m.;", "m.get(1);\n    m.;");
+    client.change(&file, 6, &partial);
+    let item = insert(&mut client, &partial, "fn(key: i32, value: V) -> Option<V>");
+    let edited = apply_completion(&partial, item)
+        .replace("$1", "1, true")
+        .replace("$0", "");
+    let complete = edited.replace("insert(1, true);", "insert(1, true);\n    m.;");
+    client.change(&file, 7, &complete);
+    insert(
+        &mut client,
+        &complete,
+        "fn(key: i32, value: bool) -> Option<bool>",
+    );
+    let target = client
+        .definition(&file, find_range(&complete, "insert(").start)
+        .unwrap();
+    assert_ne!(target.uri, file);
+    client.change(&file, 8, &dot);
+    let again = insert(&mut client, &dot, "fn(key: K, value: V) -> Option<V>");
+    assert_eq!(again.text_edit, initial.text_edit);
+    client.shutdown();
 }
 
 fn accept(

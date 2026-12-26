@@ -1,0 +1,48 @@
+struct Box<T> {
+    val x: i32,
+}
+
+impl<T> Box<T> {
+    fn pick<U: Ord>(self, a: U, n: i32) where T: Ord {}
+
+    fn choose(self) -> bool {
+        true
+    }
+}
+
+impl Box<i32> {
+    fn special<U>(self, v: U) -> U {
+        v
+    }
+
+    fn choose(self) -> i32 {
+        1
+    }
+}
+
+trait Inspect<U> {
+    fn inspect(self, n: i32) -> U;
+}
+
+impl<T> Inspect<Box<T>> for Box<T> {
+    fn inspect(self, n: i32) -> Box<T> {
+        self
+    }
+}
+
+fn main() {
+    val b = Box { x: 1 };
+    b.pick(1.0f32, false);
+    b.pick::<bool>(true, 1);
+    b.pick::<f64>(true, 1);
+    b.pick(1);
+    val n: i32 = b.choose();
+    b.special::<bool>(true);
+    b.special::<bool, i32>(true);
+    b.inspect(false);
+    b.typo();
+
+    val concrete: Box<i32> = Box { x: 2 };
+    concrete.choose();
+    concrete.inspect(1);
+}

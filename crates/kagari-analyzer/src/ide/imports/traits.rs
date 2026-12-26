@@ -136,7 +136,7 @@ fn visible_paths<'a>(
             cancel.check()?;
             let path = format!("{prefix}::{spelling}");
             if let Some(resolved) =
-                import_target(view, importer, &path, NameNamespace::Type, cancel)?
+                import_target(view, importer, &path, &[NameNamespace::Type], cancel)?
                 && &resolved.target == target
                 && let Some(bindings) = resolved.bindings
             {

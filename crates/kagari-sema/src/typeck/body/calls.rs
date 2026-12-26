@@ -20,7 +20,7 @@ use crate::{
         ty::{TypeContext, resolve_path_reference},
     },
     typed_imports::{functions::SourceFunction, types::aliases::resolved_alias},
-    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
+    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution, recovery_shape},
 };
 use kagari_hir::hir::{
     expr::{ExprKind, ExprList},
@@ -480,11 +480,11 @@ impl<'a> BodyChecker<'a> {
     ) -> AppliedCallSignature {
         let parameters = function.parameters();
         if parameters.len() != arg_tys.len() {
-            let implicit = usize::from(
-                self.type_table
-                    .call_resolution(call)
-                    .is_some_and(|call| call.receiver.is_some()),
-            );
+            // A recovered method has an implicit receiver but no dispatch target.
+            let implicit = usize::from(matches!(
+                self.lowered.module.expr(callee).kind,
+                ExprKind::Field { .. }
+            ));
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
                     function_name: function.name().to_owned(),
@@ -640,8 +640,20 @@ impl<'a> BodyChecker<'a> {
                 self.require_inference();
                 return None;
             }
-            let unknown = inferred.is_some_and(Ty::contains_unknown);
-            if !self.mode.is_solving() && (unknown || (inferred.is_none() && !suppress_missing)) {
+            let (argument, missing) = match inferred {
+                Some(ty) if self.mode.is_solving() => (ty.clone(), false),
+                Some(ty) => {
+                    let (mut sealed, missing) = self.inference.seal_inference(ty);
+                    // Solver slots can still name an associated output after its
+                    // input failed. Diagnose the hole before erasing that projection.
+                    if sealed.has_error() && sealed.contains_projection() {
+                        sealed = recovery_shape(&sealed);
+                    }
+                    (sealed, missing)
+                }
+                None => (Ty::error(), !self.mode.is_solving() && !suppress_missing),
+            };
+            if missing {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
                         function_name: name.to_string(),
@@ -650,15 +662,7 @@ impl<'a> BodyChecker<'a> {
                     .with_span(self.lowered.module.expr_span(site)),
                 );
             }
-            let argument = inferred
-                .map(|ty| {
-                    if self.mode.is_solving() {
-                        ty.clone()
-                    } else {
-                        ty.diagnose_unknowns()
-                    }
-                })
-                .unwrap_or(Ty::error());
+
             // Result facts and subsequent member/argument checks consume exactly
             // the same recovery substitution, including previously absent binders.
             substitution.insert(parameter.clone(), argument.clone());

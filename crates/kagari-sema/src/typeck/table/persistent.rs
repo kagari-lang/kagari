@@ -11,8 +11,8 @@ use self::{
     dictionary::{Decoder, Dictionary, Encoder, Name, Type},
 };
 use super::{
-    BodyCheckResult, CallTarget, EnumConstructor, ResolvedEnumConstructor, ResolvedTypeRef,
-    ResolvedTypeTarget,
+    BodyCheckResult, CallFact, CallTarget, EnumConstructor, ResolvedEnumConstructor,
+    ResolvedTypeRef, ResolvedTypeTarget,
 };
 use crate::{
     aggregates::CatalogView,
@@ -218,7 +218,7 @@ impl<'a> Body<'a> {
             expressions.push(Expression {
                 ty: project(facts.exprs.get(expr.index()), |ty| out.ty(ty))?,
                 call: project(facts.calls.get(&slot), |call| {
-                    Call::capture(call, &mut out).map(Box::new)
+                    Call::capture(call.selected()?, &mut out).map(Box::new)
                 })?,
                 protocol_receiver: project(facts.protocol_receivers.get(&slot), |ty| out.ty(ty))?,
                 field: project(facts.expr_fields.get(&slot), |id| out.name(id))?,
@@ -316,7 +316,7 @@ impl<'a> Body<'a> {
                 ExprKind::Call { callee, .. }
                     if !facts.enum_constructors.contains_key(&expr.relative()) =>
                 {
-                    let call = facts.calls.get(&expr.relative())?;
+                    let call = facts.calls.get(&expr.relative())?.selected()?;
                     if let ExprKind::Field { receiver, name } = module.expr(callee).kind {
                         let method = match &call.target {
                             CallTarget::Function(id) | CallTarget::SourceFunction(id) => id,
@@ -410,7 +410,9 @@ impl<'a> Body<'a> {
                 facts.scalars.insert(slot, value);
             }
             if let Some(call) = &row.call {
-                facts.calls.insert(slot, call.bind(&input, &sites)?);
+                facts
+                    .calls
+                    .insert(slot, CallFact::Selected(call.bind(&input, &sites)?));
             }
             if let Some(ty) = row.protocol_receiver {
                 facts.protocol_receivers.insert(slot, input.ty(ty)?);
@@ -530,6 +532,7 @@ mod tests {
             facts
                 .calls
                 .values()
+                .filter_map(CallFact::selected)
                 .filter(|call| matches!(call.target, CallTarget::TraitMethod { .. }))
                 .count(),
             2
@@ -574,9 +577,15 @@ mod tests {
         assert_eq!(facts.pattern_variants.len(), 2);
         assert!(facts.pattern_slots.values().any(Vec::is_empty));
         assert_eq!(facts.place_fields.len(), 1);
-        assert!(facts.calls.values().any(|call| {
-            matches!(&call.target, CallTarget::Function(id) if id.name() == Some("deposit"))
-        }));
+        assert!(
+            facts
+                .calls
+                .values()
+                .filter_map(CallFact::selected)
+                .any(|call| {
+                    matches!(&call.target, CallTarget::Function(id) if id.name() == Some("deposit"))
+                })
+        );
         let cancel = CancellationToken::default();
         let bytes = encode(
             facts,
@@ -658,16 +667,38 @@ mod tests {
                     .declarations
                     .definition(ResolvedName::Function(other))
                     .unwrap();
-                let selected = wrong
+                let slot = *wrong
                     .calls
-                    .values_mut()
-                    .find(|call| matches!(call.target, CallTarget::Function(_)))
-                    .unwrap();
+                    .iter()
+                    .find(|(_, fact)| {
+                        matches!(
+                            fact.selected().map(|call| &call.target),
+                            Some(CallTarget::Function(_))
+                        )
+                    })
+                    .unwrap()
+                    .0;
+                let CallFact::Selected(selected) = wrong.calls.get_mut(&slot).unwrap() else {
+                    unreachable!()
+                };
                 selected.target = CallTarget::Function(target.clone());
+                let signature = selected.signature.clone().unwrap();
                 let redirected = encode(&wrong, &before.lowered, owner, &original, &cancel)
                     .unwrap()
                     .unwrap();
                 assert!(read(&redirected).unwrap().is_none());
+                wrong.calls.insert(
+                    slot,
+                    CallFact::Template {
+                        method: target.clone(),
+                        signature,
+                    },
+                );
+                assert!(
+                    encode(&wrong, &before.lowered, owner, &original, &cancel)
+                        .unwrap()
+                        .is_none()
+                );
                 cancel.cancel();
                 assert!(matches!(read(&bytes), Err(Cancelled)));
             }

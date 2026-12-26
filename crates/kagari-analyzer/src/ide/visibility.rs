@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 /// Replace inaccessible components only for display. The original type still
 /// participates in cross-project comparisons.
-pub(super) fn redacted(ty: &Ty, hidden: &HashSet<DefinitionId>) -> Ty {
+pub(crate) fn redacted(ty: &Ty, hidden: &HashSet<DefinitionId>) -> Ty {
     if hidden.is_empty() {
         return ty.clone();
     }
@@ -24,7 +24,7 @@ pub(super) fn redacted(ty: &Ty, hidden: &HashSet<DefinitionId>) -> Ty {
 
 /// Check all displayed types together. A public re-export can make a type
 /// accessible even when its original module path cannot be written here.
-pub(super) fn hidden_types<'a>(
+pub(crate) fn hidden_types<'a>(
     module: ModuleView<'_>,
     types: impl IntoIterator<Item = &'a Ty>,
     cancel: &CancellationToken,

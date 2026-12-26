@@ -75,7 +75,7 @@ fn compute<Generic>(parameter: Generic, number: i32) -> Option<i32> {
     val generated = ROM_F;
     val float = f64::from_bits(0);
     val capacity = SizedValue<i32>::MAX_SIZE;
-    val sized = SizedValue<i32>::same(number);
+    val sized = SizedValue::same::<i32>(number);
     val absolute = crate::math::twice(5);
     val array = core::array::from_fn;
     val vector: vec = number;

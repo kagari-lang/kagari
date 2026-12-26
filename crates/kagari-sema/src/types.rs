@@ -11,6 +11,17 @@ use kagari_hir::collections::HashMap;
 use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind};
 use std::ops::{Deref, DerefMut};
 
+/// Only the output of an unresolved projection is opaque. Keep its siblings
+/// and enclosing shape for diagnostics, never use this view for trait proof.
+pub(crate) fn recovery_shape(ty: &Ty) -> Ty {
+    if !ty.contains_projection() || !ty.is_unresolved() {
+        return ty.clone();
+    }
+    ty.substitute_once(|part| {
+        (matches!(part.kind(), TyKind::Projection { .. }) && part.is_unresolved()).then(Ty::error)
+    })
+}
+
 /// Generic binder and owner-specific `Self` substitutions.
 ///
 /// `parameters` maps `(owner, position)` binders to semantic types. `receivers`
@@ -207,8 +218,6 @@ pub trait TyExt {
 
     fn diagnose_unknowns(&self) -> Ty;
 
-    fn contains_unknown(&self) -> bool;
-
     fn recover_from(&mut self, other: &Ty);
 
     fn conflicts_with(&self, other: &Ty) -> bool;
@@ -348,36 +357,6 @@ impl TyExt for Ty {
         self.substitute_once(|ty| {
             matches!((ty).kind(), TyKind::Unknown | TyKind::Infer(_)).then(Ty::error)
         })
-    }
-
-    /// Unknown inference holes still need a diagnostic; Error already has one.
-    fn contains_unknown(&self) -> bool {
-        if !self.has_infer() && !self.has_unknown() {
-            return false;
-        }
-        let mut pending = vec![self];
-        while let Some(ty) = pending.pop() {
-            match ty.kind() {
-                TyKind::Infer(_) | TyKind::Unknown => return true,
-                TyKind::Tuple(items) => pending.extend(items),
-                TyKind::NativeObject(ty)
-                | TyKind::Struct(ty)
-                | TyKind::ValueStruct(ty)
-                | TyKind::Enum(ty)
-                | TyKind::Trait(ty) => {
-                    pending.extend(&ty.arguments);
-                    pending.extend(ty.associated_types.values())
-                }
-                TyKind::Array(element) | TyKind::Range(element, _) => pending.push(element),
-
-                TyKind::Function { params, result } => {
-                    pending.extend(params);
-                    pending.push(result);
-                }
-                _ => {}
-            }
-        }
-        false
     }
 
     /// Fill recovery holes from another checked expression, preserving known facts.

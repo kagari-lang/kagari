@@ -134,6 +134,10 @@ fn await_obeys_the_nearest_callable_and_member_role() {
             false,
         ),
         ("async fn f(x:core::task::Task<i32>) { x.aw¦(); }", false),
+        (
+            "async fn f(x:core::task::Task<i32>) { x.¦cancel(); }",
+            false,
+        ),
         ("async fn f(x:core::task::Task<fn()>) { x.aw¦(); }", true),
     ] {
         let list = complete(source);

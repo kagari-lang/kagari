@@ -7,7 +7,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_syntax::{
-    ast::{views::ExprView, visit::NodeRef},
+    ast::{borrow::AstNode, views::ExprView, visit::NodeRef},
     token::TokenKind,
 };
 
@@ -19,12 +19,13 @@ pub(super) enum Neighbor {
     OperandWithBody,
     Assignment,
     Call,
+    PathContinuation,
 }
 
 impl CompletionSite<'_> {
     pub(in crate::ide::completion) fn sibling(&self, head: &str) -> bool {
         match self.neighbor {
-            Neighbor::Unknown => false,
+            Neighbor::Unknown | Neighbor::PathContinuation => false,
             // A bare assignment can supply the rest of a binding, and a
             // parenthesized argument list can already be a signature.
             Neighbor::Assignment => !matches!(head, "val" | "var"),
@@ -44,7 +45,21 @@ pub(super) fn classify(
     focus: Option<Span>,
     cancel: &CancellationToken,
 ) -> Result<Neighbor, Cancelled> {
-    let (SiteKind::Names(role), Some(focus)) = (kind, focus) else {
+    let Some(focus) = focus else {
+        return Ok(Neighbor::Unknown);
+    };
+    if matches!(
+        kind,
+        SiteKind::Path {
+            role: NameRole::Expression,
+            ..
+        } | SiteKind::Member(_)
+    ) && cursor.replacement.start == cursor.replacement.end
+        && cursor.following == Some(TokenKind::Ident)
+    {
+        return postfix_neighbor(kind, right, focus, cursor.replacement.end, cancel);
+    }
+    let SiteKind::Names(role) = kind else {
         return Ok(Neighbor::Unknown);
     };
     let statement = matches!(role, NameRole::Statement | NameRole::AfterIf);
@@ -148,6 +163,73 @@ pub(super) fn classify(
         _ => Neighbor::Unknown,
     };
     Ok(neighbor)
+}
+
+/// Recovery can absorb the next statement's first name into `Map::¦ m.get(1)`
+/// or `v.iter().¦ visit(42)`. Only a separated name can start another statement.
+fn postfix_neighbor(
+    kind: &SiteKind<'_>,
+    right: &[NodeRef<'_>],
+    focus: Span,
+    end: usize,
+    cancel: &CancellationToken,
+) -> Result<Neighbor, Cancelled> {
+    let mut nodes = right.iter().rev().copied().peekable();
+    let Some(leaf) = nodes.find(|node| node.expression().is_some()) else {
+        return Ok(Neighbor::Unknown);
+    };
+    let mut span = leaf.body_span();
+    match (kind, leaf) {
+        (SiteKind::Path { .. }, NodeRef::PathExpr(_)) if span.end == focus.end => {}
+        (SiteKind::Path { .. }, _) => return Ok(Neighbor::PathContinuation),
+        (SiteKind::Member(_), NodeRef::FieldExpr(field))
+            if field.name().is_some_and(|name| name.body_span() == focus) => {}
+        _ => return Ok(Neighbor::Unknown),
+    }
+    let fallback = if matches!(nodes.peek(), Some(NodeRef::FieldExpr(_))) {
+        Neighbor::PathContinuation
+    } else {
+        Neighbor::Unknown
+    };
+    if focus.start <= end {
+        return Ok(fallback);
+    }
+
+    // Follow only the receiver edge of the chain. An enclosing call or index
+    // can instead own this expression as an argument, not as its receiver.
+    let mut called = false;
+    for parent in nodes {
+        cancel.check()?;
+        match parent {
+            // Preserve `name::<T>()` at the gap. An application on a later
+            // member of the chain does not belong to the edited segment.
+            NodeRef::CallExpr(call)
+                if call.data().close.as_ref().is_some()
+                    && (span.end != focus.end || call.generic_args().is_none())
+                    && call
+                        .callee()
+                        .is_some_and(|callee| callee.body_span() == span) =>
+            {
+                called = true;
+            }
+            NodeRef::IndexExpr(index)
+                if index.data().close.as_ref().is_some()
+                    && index
+                        .receiver()
+                        .is_some_and(|receiver| receiver.body_span() == span) => {}
+            NodeRef::FieldExpr(field) if field.name().is_some() => {}
+            NodeRef::AwaitExpr(_) | NodeRef::PropagateExpr(_) => {}
+            NodeRef::BindingStmt(_) | NodeRef::ExprStmt(_) if called => return Ok(Neighbor::Call),
+            NodeRef::AssignStmt(stmt)
+                if called && stmt.value().is_some_and(|value| value.body_span() == span) =>
+            {
+                return Ok(Neighbor::Call);
+            }
+            _ => break,
+        }
+        span = parent.body_span();
+    }
+    Ok(fallback)
 }
 
 /// A condition disables struct literals through undelimited operands. Follow

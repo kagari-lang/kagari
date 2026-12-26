@@ -111,23 +111,34 @@ impl BodyChecker<'_> {
         parameters: &[NamedGenericParam],
         substitution: &mut TypeSubstitution,
     ) {
-        let Some(arguments) = self.explicit_arguments.get(&site) else {
-            return;
-        };
+        if let Some(arguments) = self.checked_explicit_arguments(site, Some(parameters.len())) {
+            substitution.extend(parameters.iter().cloned().zip(arguments.iter().cloned()));
+        }
+    }
+
+    /// A deferred method accepts type syntax without selecting a substitution.
+    /// Only diagnose arity when the remaining candidates agree on it.
+    pub(super) fn checked_explicit_arguments(
+        &mut self,
+        site: ExprId,
+        arity: Option<usize>,
+    ) -> Option<&[Ty]> {
+        let arguments = self.explicit_arguments.get(&site)?;
         self.used_explicit_arguments.insert(site);
-        if arguments.is_empty() || arguments.len() != parameters.len() {
+        if let Some(expected) = arity
+            && (arguments.is_empty() || arguments.len() != expected)
+        {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidCallTarget {
                     type_name: format!(
-                        "expected {} type arguments, found {}",
-                        parameters.len(),
+                        "expected {expected} type arguments, found {}",
                         arguments.len()
                     ),
                 })
                 .with_span(self.lowered.module.expr_span(site)),
             );
         }
-        substitution.extend(parameters.iter().cloned().zip(arguments.iter().cloned()));
+        Some(arguments)
     }
 
     pub(super) fn check_call_type_arguments_used(&mut self, site: ExprId) {
@@ -439,7 +450,11 @@ impl BodyChecker<'_> {
             self.constrain_types(expected, &ty);
         }
         let resolved = self.inference.deep_resolve(&ty);
-        if !self.mode.is_solving() && resolved.has_infer() {
+        if self.mode.is_solving() || !resolved.has_infer() {
+            return resolved;
+        }
+        let (sealed, missing) = self.inference.seal_inference(&resolved);
+        if missing {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
                     function_name: "expression".into(),
@@ -447,9 +462,8 @@ impl BodyChecker<'_> {
                 })
                 .with_span(self.lowered.module.expr_span(site)),
             );
-            return resolved.diagnose_unknowns();
         }
-        resolved
+        sealed
     }
 }
 

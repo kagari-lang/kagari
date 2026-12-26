@@ -4,6 +4,7 @@
 
 use crate::{
     aggregates::implementations::ImplementationSearchError,
+    callable::AppliedCallSignature,
     typeck::{
         BodyTypeEnv, GenericBounds, applications,
         associated_consts::{self, SelectionError},
@@ -17,7 +18,7 @@ use crate::{
         trait_solver::BODY_SEARCH_LIMITS,
     },
     typed_imports::types::aliases::resolved_alias,
-    types::{TyExt, TypeSubstitution},
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_hir::hir::{
@@ -247,34 +248,46 @@ impl<'a> BodyChecker<'a> {
         ) {
             return None;
         }
-        let candidates = self
+        let mut methods = self
             .queries()
             .inherent_methods(&receiver_ty, self.cancel)
             .filter_map(Result::ok)
             .filter(|method| method.function.name == name)
+            .peekable();
+        methods.peek()?;
+        let mut query = self.member_query(&receiver_ty);
+        let surface;
+        let recovered = !self.mode.is_solving() && receiver_ty.has_error();
+        if recovered {
+            // Only the rigid template, never the holes, may select a signature.
+            surface = self.checked_query(query.partial_surface()).ok()??;
+            query.receiver = &surface.receiver;
+            query.assumptions = &surface.assumptions;
+        }
+        let importer = self.lowered.source.module_identity();
+        let mut deferred = Vec::new();
+        let candidates = methods
             .filter_map(|method| {
-                let function = method.function.clone();
                 let substitution = self
-                    .checked_query(
-                        self.member_query(&receiver_ty)
-                            .inherent_method_substitution(
-                                method,
-                                self.lowered.source.module_identity(),
-                            ),
-                    )
-                    .ok()??;
-                let target = if method.id.unit.matches(self.lowered, &self.names.catalog) {
-                    CallTarget::Function(method.id.function().expect("function target"))
-                } else {
-                    CallTarget::SourceFunction(method.declaration.clone())
-                };
-                Some((function, substitution, target))
+                    .checked_query(query.inherent_method_substitution(method, importer))
+                    .ok()?;
+                if (recovered
+                    || (receiver_ty.has_infer() && receiver_ty.nominal_identity().is_some()))
+                    && substitution.is_none()
+                    && self
+                        .checked_query(
+                            self.member_query(&receiver_ty)
+                                .inherent_method_may_apply(method, importer),
+                        )
+                        .ok()?
+                {
+                    deferred.push(method);
+                }
+                Some((method, substitution?))
             })
             .collect::<Vec<_>>();
-        if candidates.is_empty() {
-            return None;
-        }
-        if candidates.len() != 1 {
+
+        if candidates.len() > 1 {
             self.infer_call_args(args.iter(), env);
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::AmbiguousMethod {
@@ -284,14 +297,52 @@ impl<'a> BodyChecker<'a> {
             );
             return Some(Ty::error());
         }
-        let (function, mut substitution, target) =
-            candidates.into_iter().next().expect("one method");
+        if !deferred.is_empty() {
+            // Even a universal match could become ambiguous after filling a hole.
+            let arities = deferred
+                .into_iter()
+                .chain(candidates.iter().map(|(method, _)| *method))
+                .map(|method| {
+                    method
+                        .function
+                        .generic_params
+                        .iter()
+                        .filter(|p| p.owner.authored() == Some(&method.declaration))
+                        .count()
+                });
+            return Some(self.defer_method_call(callee, args, env, arities));
+        }
+        let (method, mut substitution) = candidates.into_iter().next()?;
+        let function = &method.function;
         let explicit_parameters = function
             .generic_params
             .iter()
             .filter(|parameter| !substitution.contains_key(*parameter))
             .cloned()
             .collect::<Vec<_>>();
+        let mut receiver_bounds_proven = true;
+        if recovered {
+            // Start afresh: even a nested rigid binder must not escape lookup.
+            let mut actual = TypeSubstitution::default();
+            self.infer_substitution(
+                &method.owner,
+                &receiver_ty,
+                &function.generic_params,
+                &mut actual,
+            )
+            .ok()?;
+            if function.bounds.values().any(|bounds| !bounds.is_empty()) {
+                for parameter in &explicit_parameters {
+                    substitution.insert(parameter.identity(), Ty::unknown());
+                }
+                // A unique signature still constrains its own inputs even when
+                // the receiver cannot establish an extra requirement.
+                receiver_bounds_proven = self
+                    .checked_query(query.bounds_allow(&function.bounds, &substitution, None, true))
+                    .ok()?;
+            }
+            substitution = actual;
+        }
         self.seed_callable_context(
             callee,
             &function.generic_params,
@@ -299,7 +350,8 @@ impl<'a> BodyChecker<'a> {
             &mut substitution,
         );
         self.seed_explicit_arguments(callee, &explicit_parameters, &mut substitution);
-        if let Some(expected) = expected
+        if receiver_bounds_proven
+            && let Some(expected) = expected
             && self
                 .infer_substitution(
                     &function.return_type,
@@ -311,8 +363,15 @@ impl<'a> BodyChecker<'a> {
         {
             return Some(Ty::unknown());
         }
-        self.type_table
-            .insert_call(call_expr, target, Some(receiver));
+        if !recovered {
+            let target = if method.id.unit.matches(self.lowered, &self.names.catalog) {
+                CallTarget::Function(method.id.function().expect("function target"))
+            } else {
+                CallTarget::SourceFunction(method.declaration.clone())
+            };
+            self.type_table
+                .insert_call(call_expr, target, Some(receiver));
+        }
         let (arg_tys, terminates) = self.infer_bounded_args(
             args.iter(),
             function
@@ -338,15 +397,61 @@ impl<'a> BodyChecker<'a> {
         ) else {
             return Some(Ty::unknown());
         };
-        self.type_table
-            .insert_type_arguments(call_expr, type_arguments);
-        self.check_generic_call_bounds(&function.bounds, &substitution, callee);
+        if receiver_bounds_proven {
+            self.check_generic_call_bounds(&function.bounds, &substitution, callee);
+        } else {
+            self.check_known_method_bounds(substitution.apply_bounds(&function.bounds), callee);
+        }
         let mut all_args = Vec::with_capacity(arg_tys.len() + 1);
         all_args.push((receiver, receiver_ty));
         all_args.extend(arg_tys);
         let signature =
-            self.check_function_arguments(&function, &substitution, call_expr, callee, &all_args);
+            self.check_function_arguments(function, &substitution, call_expr, callee, &all_args);
+        if !receiver_bounds_proven {
+            return Some(Ty::error());
+        }
+        if recovered {
+            let result = signature.return_type.clone();
+            self.type_table.insert_method_template(
+                call_expr,
+                method.declaration.clone(),
+                signature,
+            );
+            return Some(result);
+        }
+        self.type_table
+            .insert_type_arguments(call_expr, type_arguments);
         Some(self.record_applied_signature(call_expr, signature))
+    }
+
+    fn defer_method_call(
+        &mut self,
+        callee: ExprId,
+        args: ExprList<'_>,
+        env: &mut BodyTypeEnv,
+        mut arities: impl Iterator<Item = usize>,
+    ) -> Ty {
+        if self.explicit_arguments.contains_key(&callee) {
+            let common = arities.next().filter(|first| arities.all(|n| n == *first));
+            self.checked_explicit_arguments(callee, common);
+        }
+        self.infer_call_args(args.iter(), env);
+        Ty::error()
+    }
+
+    /// Check independent obligations and report whether none had to be deferred.
+    fn check_known_method_bounds(&mut self, mut applied: GenericBounds, callee: ExprId) -> bool {
+        let mut complete = true;
+        applied.retain(|target, bounds| {
+            bounds.retain(|bound| {
+                let known = !target.is_unresolved() && !bound.is_unresolved();
+                complete &= known;
+                known
+            });
+            !bounds.is_empty()
+        });
+        self.check_generic_call_bounds(&applied, &TypeSubstitution::default(), callee);
+        complete
     }
 
     pub(super) fn infer_associated_const(&mut self, expr: ExprId, env: &BodyTypeEnv) -> Option<Ty> {
@@ -546,6 +651,17 @@ impl<'a> BodyChecker<'a> {
         }
         let receiver = site.receiver;
         let name = &site.name;
+        let recovered = receiver.is_some()
+            && !self.mode.is_solving()
+            && site.receiver_type.has_error()
+            && matches!(
+                site.receiver_type.kind(),
+                TyKind::Struct(_)
+                    | TyKind::ValueStruct(_)
+                    | TyKind::Enum(_)
+                    | TyKind::NativeObject(_)
+            );
+        let mut deferred = Vec::new();
         let (mut trait_types, scope) = if let Some(requested) = &site.interface {
             (vec![requested.clone()], None)
         } else {
@@ -555,7 +671,34 @@ impl<'a> BodyChecker<'a> {
                         .method_trait_scope(&self.names.imports),
                 )
                 .ok()?;
-            let available = self.implicit_method_interfaces(&site, args, expected, callee, &scope);
+            let available = if recovered {
+                let query = self.member_query(&site.receiver_type);
+                let surface = self.checked_query(query.partial_surface()).ok()??;
+                let mut needs_call = Vec::new();
+                let interfaces = self
+                    .checked_query(surface.interfaces(&query, &mut needs_call))
+                    .ok()?;
+                for id in needs_call {
+                    if scope.allows(&id)
+                        && let Some(contract) = self.queries().trait_signature(&id)
+                        && let Some(method) = contract.methods.iter().find(|method| {
+                            method.name == *name
+                                && method.params.first().is_some_and(|p| p.name == "self")
+                        })
+                    {
+                        deferred.push(method.generic_params.len() - contract.generic_params.len());
+                    }
+                }
+                // Rebind even nested interface arguments before checking inputs.
+                // The rigid declaration parameters belong only to discovery.
+                interfaces
+                    .into_iter()
+                    .filter(|interface| scope.allows(&interface.declaration))
+                    .map(|interface| interface.substitute(&surface.actual))
+                    .collect()
+            } else {
+                self.implicit_method_interfaces(&site, args, expected, callee, &scope)
+            };
             (available, Some(scope))
         };
         let receiver_ty = site.receiver_type;
@@ -621,7 +764,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
-        if candidates.is_empty() {
+        if candidates.is_empty() && deferred.is_empty() {
             return None;
         }
         // Applied standard protocols can select a unique RHS implementation.
@@ -649,6 +792,19 @@ impl<'a> BodyChecker<'a> {
                 candidates = applicable;
             }
         }
+        if candidates.len() <= 1 && !deferred.is_empty() {
+            if let Some((id, _)) = candidates.first() {
+                let method = self.queries().trait_method(id).expect("catalog method");
+                deferred.push(
+                    method
+                        .generic_params
+                        .iter()
+                        .filter(|p| p.owner.authored() == Some(id))
+                        .count(),
+                );
+            }
+            return Some(self.defer_method_call(callee, args, env, deferred.into_iter()));
+        }
         if candidates.len() != 1 {
             self.infer_call_args(args.iter(), env);
             self.diagnostics.push(
@@ -674,7 +830,7 @@ impl<'a> BodyChecker<'a> {
                 false
             }
         } else {
-            true
+            !recovered
         };
         let interface = &interface;
         let trait_contract = self
@@ -702,7 +858,8 @@ impl<'a> BodyChecker<'a> {
         let return_pattern = pattern(&method.return_type);
         self.seed_callable_context(callee, method_generics, &method.bounds, &mut substitution);
         self.seed_explicit_arguments(callee, method_generics, &mut substitution);
-        if let Some(expected) = expected
+        if !recovered
+            && let Some(expected) = expected
             && self
                 .infer_substitution(
                     &return_pattern,
@@ -788,7 +945,14 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
-        self.check_generic_call_bounds(&method_bounds, &TypeSubstitution::default(), callee);
+        let result_available = if recovered {
+            // Keep the known outer result (e.g. Iterator::next's Option)
+            // without recording a protocol application on an incomplete receiver.
+            self.check_known_method_bounds(method_bounds, callee)
+        } else {
+            self.check_generic_call_bounds(&method_bounds, &TypeSubstitution::default(), callee);
+            proven || self.mode.is_solving()
+        };
         if param_types.len() != arg_tys.len() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
@@ -799,11 +963,15 @@ impl<'a> BodyChecker<'a> {
                 .with_span(self.lowered.module.expr_span(callee)),
             );
         }
+        let mut template = (recovered && result_available).then(|| vec![self_ty.clone()]);
         for (index, (ordinal, param)) in params.enumerate() {
             if self.interrupted() {
                 return Some(Ty::unknown());
             }
             let parameter = self.semantic_type(&apply(&param.ty));
+            if let Some(types) = &mut template {
+                types.push(parameter.clone());
+            }
             self.check_arg_type(
                 name,
                 &param.name,
@@ -817,14 +985,22 @@ impl<'a> BodyChecker<'a> {
             );
         }
 
+        if !result_available {
+            return Some(Ty::error());
+        }
         let return_type = self.semantic_type(&apply(&method.return_type));
         if proven {
             self.record_protocol_application(call_expr, &self_ty, return_type.clone());
+        } else if let Some(params) = template {
+            self.type_table.insert_method_template(
+                call_expr,
+                method.id.clone(),
+                AppliedCallSignature {
+                    params,
+                    return_type: return_type.clone(),
+                },
+            );
         }
-        Some(if proven || self.mode.is_solving() {
-            return_type
-        } else {
-            Ty::error()
-        })
+        Some(return_type)
     }
 }

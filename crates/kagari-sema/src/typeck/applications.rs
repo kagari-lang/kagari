@@ -267,9 +267,11 @@ pub(super) fn validate_requirements(
                 .map_err(|_| ImplementationSearchError::Cancelled)?;
             // Recovery holes cannot authorize an implementation, but should not
             // duplicate the unresolved-type diagnostic from their owning position.
-            if matches!((actual).kind(), TyKind::Unknown | TyKind::Error)
-                || actual.is_unresolved()
-                    && Protocol::from_definition(&constraint.declaration).is_none()
+            if matches!(
+                actual.kind(),
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error
+            ) || actual.is_unresolved()
+                && Protocol::from_definition(&constraint.declaration).is_none()
             {
                 continue;
             }
@@ -397,7 +399,7 @@ fn validate_outputs(
     Ok(())
 }
 
-fn application_contract<'a>(
+pub(super) fn application_contract<'a>(
     catalog: &CatalogView<'a>,
     ty: &Ty,
     instance: &NominalTy,

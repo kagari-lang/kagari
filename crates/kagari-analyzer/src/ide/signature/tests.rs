@@ -37,6 +37,28 @@ fn open_generic_call_uses_the_declared_contract_without_inferred_arguments() {
 }
 
 #[test]
+fn partial_calls_keep_checked_components_and_fill_only_template_holes() {
+    const PAIRS: &str = include_str!("../../../tests/fixtures/lsp/presentation-partial-pairs.kgr");
+    let source = PAIRS
+        .replace("pair(1)", "pair(1, )")
+        .replace("project(1)", "project(1, )");
+    let at = signatures(&source);
+    let call = |anchor: &str| at(source.find(anchor).unwrap() + anchor.len()).unwrap();
+    let pair = call("pair(1, ");
+    assert_eq!(pair.active_parameter, 1);
+    assert_eq!(pair.label, "fn pair(a: i32, b: B) -> (i32, B)");
+    assert_eq!(call("pair(value").label, "fn pair(a: T, b: B) -> (T, B)");
+    assert_eq!(call("pair(item").label, "fn pair(a: B, b: _) -> (B, _)");
+    assert_eq!(
+        call("pair(model::make()").label,
+        "fn pair(a: _, b: B) -> (_, B)"
+    );
+    let project = call("project(1, ");
+    let range = project.parameters[project.active_parameter].label;
+    assert_eq!(&project.label[range.start..range.end], "rest: (i32, B)");
+}
+
+#[test]
 fn nested_commas_and_trailing_trivia_select_the_outer_argument_slot() {
     let call = SOURCE.find("outer(inner(a, b), true)").unwrap();
     let outer_slot = call + "outer(inner(a, b), ".len();
