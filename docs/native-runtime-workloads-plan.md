@@ -29,13 +29,17 @@ JB2, JI3, NI08 with W5 and JI2, then JI4, in that order. See
 [integration](#post-gc-integration) for the combined change on one
 Mac. The Windows measurements below predate W6.
 
-The intermediate target for each case is a warmed JIT / HotSpot time
-ratio below 2.0 on unchanged full AWFY. Report the median of paired ratios
-here. The [final scorecard](native-execution-architecture-design.md#scorecard)
-uses ratios of median process medians and keeps its group requirements.
-Both engines ran with ordinary GC on Windows. The last column comes from
-a separate Kagari collector timer over seven invocations per actor, four
-fresh processes, CPU 6. Keep that diagnostic separate from paired ratios.
+Each case must stay below 2.0× warmed JIT / HotSpot time on unchanged
+full AWFY. Use the median of paired ratios for this independent check.
+The [scorecard](native-execution-architecture-design.md#scorecard) uses
+ratios of median process medians for the groups and suite. Target
+1.30× overall now and 1.20× longer term. Follow the [individual
+diagnoses](#individual-awfy-diagnoses) for current evidence on arm64.
+
+**Earlier Windows baseline.** Both engines ran with ordinary GC. The
+last column comes from a separate Kagari collector timer over seven
+invocations per actor, four fresh processes, CPU 6. Keep that diagnostic
+separate from paired ratios.
 
 | Workload | JIT ms | HotSpot ms | Paired ratio | Kagari collection share |
 | --- | ---: | ---: | ---: | ---: |
@@ -645,11 +649,9 @@ the last round, without continuous sampling. Times in ms.
 
 The [scorecard](native-execution-architecture-design.md#scorecard)
 geometric means are 1.616× micro, 1.979× macro and 1.738× overall.
-All three exceed NA07 (1.30× / 1.80× / 1.50×). NA09 remains open.
-Using paired medians, six cases still exceed the intermediate 2×
-target. Storage and Havlak have the largest gaps. Recheck remaining
-allocation and traversal work after the value layout changes. CD and
-DeltaBlue crossed 2× in individual pairs.
+All three exceed NA07 (1.30× / 1.80× / 1.30×). NA09 remains open.
+Six cases miss the independent per-case target. CD, DeltaBlue and
+Bounce had individual pairs on both sides of 2×.
 
 **VM screen.** Use the same W6 and current workers, four alternating
 pairs, one warmup and three checked samples per process. Load 3.22–5.13,
@@ -706,10 +708,550 @@ and a tier change. Structure, formatting, workspace Clippy and diff checks
 passed. Actual Windows DLL execution, other target ABIs, full workspace
 tests and the remaining feature and backend matrix belong to CI.
 
+### Individual AWFY diagnoses
+
+On `dda6749e2`, the 14 [warmed comparisons](#post-gc-integration)
+have a median paired ratio of 1.705× across cases, from 0.577×
+(Richards) to 5.836× (Storage). Five cases exceeded 2× in at least
+five of the six pairs. CD straddled the threshold. Bounce crossed it
+once. The other seven never did. Include Mandelbrot as a compute control.
+
+| Case | Paired median | Pairs ≥2× | Worker samples, ordinary / mapped | GC %, ordinary / mapped | Generated code %, mapped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Storage | 5.836× | 6/6 | 4,011 / 4,015 | 17.95 / 15.04 | 31.73 |
+| Havlak | 4.985× | 6/6 | 3,853 / 3,831 | 30.83 / 32.39 | 43.23 |
+| JSON | 2.467× | 6/6 | 4,045 / 3,994 | 4.08 / 4.68 | 29.02 |
+| DeltaBlue | 2.140× | 5/6 | 4,076 / 3,968 | 23.06 / 24.22 | 66.56 |
+| Queens | 2.066× | 6/6 | 4,098 / 4,088 | 0.02 / 0.15 | 83.46 |
+| CD | 2.016× | 3/6 | 4,105 / 4,069 | 4.95 / 4.40 | 78.86 |
+| Bounce | 1.938× | 1/6 | 4,095 / 4,063 | 0.32 / 0.34 | 97.69 |
+| Mandelbrot | 1.021× | 0/6 | 4,094 / 4,052 | 0 / 0 | 99.98 |
+
+**Attribution.** Use the [same Mac and release settings](#post-gc-comparisons)
+and Cranelift 0.139.1. Run `kagari-bench --overflow-checks=on awfy profile-jit CASE`
+with the [macOS sampler](../benchmarks/tools/macos.py) for five seconds
+at 1 ms during the ten-second execution loop. Sample the ordinary binary
+and a separate build with `--features kagari-codegen-cranelift/jit-dump`
+and `KAGARI_JIT_DUMP` to map PCs through `perf.map` and projected body
+IDs. Load at launch was 3.58–16.74. Count each worker sample once.
+Identify generated code by the leaf PC. Group Runtime stacks by
+collection or sweep, allocation helpers, frame publication or return,
+then remaining Native calls. These shares locate work within Kagari.
+They cannot measure how much of the gap to Java that work explains.
+At fixed Java times, Storage and Havlak would need 65.7% and 59.9%
+less elapsed time respectively just to reach 2×. Collection alone
+accounts for a much smaller share in both profiles.
+
+**Controls.** Count operations in a separate warmed invocation with
+the JIT metrics above and temporary helper counters. Time the ordinary
+worker without probes. Compile temporary variants and their unchanged
+controls with `kg compile --single-file --strip-debug --overflow-checks on`.
+Check results and full-native execution. Use six alternating pairs
+or all six orders for triples, three warmups and seven samples per
+process (load 2.87–3.56, Storage 13.46–15.33, overflow policy
+5.03–5.38). For matched Java splits and JVM flag controls use four
+alternating pairs, 30 warmups and 11 samples (load 3.19–5.03 and
+8.31–13.46 respectively). Report median paired changes and ranges.
+Keep these experiments out of the score. Splits can change lifetimes,
+inlining and collection timing. Their times cannot be added.
+
+1. **Storage — array construction and recursive calls.** The
+   [JI3 controls](jit-inlining-escape-and-call-abi-design.md#decision-on-w6)
+   took 111.14 ms for full construction, 48.93 ms for isolated repeats
+   and 29.36 ms for recursion with preallocated arrays. The [matched
+   controls below](#storage-versus-hotspot-on-arm64) separate which
+   arrays are fresh, where recursion survives and how often the
+   collector sees the graph under construction.
+
+2. **Havlak — costs within each traversal.** Keep the graph and 1,500
+   dummy iterations fixed. With 1, 25 and 50 discarded recognition
+   passes, JIT took 15.98, 82.10 and 153.49 ms against 3.99, 18.41 and
+   33.07 ms on Java. Each additional pass allocates 112,166 objects.
+   At 50 passes there are 6,123,522 allocations, 2,009,480 Buffer
+   attempts and 8,049,610 traced slots. Java vectors start with null
+   storage. Giving the path, pool and work vectors a shared empty
+   backing until first growth removed 986,811 allocations and saved
+   5.60% (3.90–7.32%). Check temporary vector growth, union-find
+   traffic and retained edges separately. Any shared implementation
+   must preserve observable identity and heap limits.
+
+3. **JSON — string slices and caller state.** Of 241,854 Native calls,
+   240,800 take the [slice fallback](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs#L194).
+   There are 583,102 frame publications. Publication and return account
+   for 36.0 / 36.2% of samples, remaining Native calls 24.5 / 25.4%.
+   Slice a 16-byte ASCII string 50,003 times at offsets `i & 7`, checking
+   the length sum. Widths 1, 2 and 8 took 0.20, 11.60 and 11.51 ms.
+   With four extra recursive callers checking length on return they
+   took 0.83, 28.41 and 28.30 ms. Width one avoided allocation and
+   publication. Both wider inputs allocated 50,003 strings and went
+   from 50,003 to 250,015 publications. Preventing Java inlining of
+   `JsonPureStringParser` methods `read`, `readChar` and `readDigit`
+   cost 8.59% (5.37–9.11%). Isolate allocation from transfer and
+   recovery before optimizing the copy itself.
+
+4. **DeltaBlue — projection.** At size 12,000, chain alone was 1.454×
+   (1.412–1.519) and projection 3.104× (3.032–3.127). Registering
+   constraint endpoints in order without the `variables` callback
+   removed 24,004 allocations and 84,008 private calls in projection
+   and saved 10.06% (4.82–15.41%). The full case lost 36,006 allocations
+   and 120,012 calls but elapsed time changed only −1.97% (−4.62 to
+   +0.44%). Trace fan-out through scale and offset, and the live graph
+   across the transition from chain to projection.
+
+5. **Queens — generated recursive body.** `place_queen` took 82.9% of
+   mapped samples. The accessors were already inlined. Expanding them
+   in source and keeping the arrays in locals saved 8.57% (7.62–9.08%)
+   with the same 40,005 allocations and 1,141,001 private calls.
+   Adding only the locals after expansion changed time by −0.21%
+   (−2.76 to +0.20%) even as unsigned branch sites fell from ten to
+   eight. The three bodies occupied 2,516, 1,884 and 2,012 bytes in
+   original, expanded and expanded-with-locals order. Disabling Java
+   inlining of `Queens::placeQueen` cost 8.71% (7.81–10.45%). Compare
+   joins, loads and trap paths after inlining before moving any checks.
+
+6. **CD — temporary tree insertion result.** Generated `tree_insert`
+   and `put` bodies took 15.3% and 11.0% of mapped samples, with
+   `is_in_voxel` at 13.7%. Consuming the inserted node or replaced
+   value directly inside `put` removed one private call and one
+   `InsertResult` per insertion attempt. This saved 526,722 calls,
+   526,722 objects and 8,427,552 charged bytes. Time fell from 52.01
+   to 46.96 ms (−10.04%, −11.03 to −8.60%). Separate the result
+   carrier from the call itself before changing either shared path.
+
+7. **Bounce — control flow in the update loop.** The 7.5 million
+   updates use two tests per axis. After the upper clamp the second
+   test reloads the committed field at a join. Using `else if` for
+   these disjoint cases kept values in registers. Time fell from
+   21.22 to 17.28 ms (−18.48%, −20.60 to −16.22%) with unchanged
+   153,000 objects and 153,001 private calls. Separate branch layout
+   from redundant loads. A wrapping arithmetic control changed Bounce
+   by −11.22% and Queens by −4.63%. Keep required overflow traps,
+   effect order and cancellation in every candidate.
+
+#### Storage versus HotSpot on arm64
+
+**Reproduction.** Use the [post-GC build](#post-gc-comparisons) at
+`dda6749e2` and Zulu 17.0.7+7 with `-Xss16m`, default G1, compressed
+references and warm artifacts. Alternate fresh processes, no affinity.
+Run `kagari-bench --overflow-checks=on awfy jit full 30 11 0 true storage 0 FILE`
+and `java -Xss16m -cp CLASSES AwfyRunner Storage 1000 30 11 0 0` on the
+unchanged full inputs. Compare execution only. Six pairs (load 3.15–4.21)
+gave 5.660× (4.636–5.787), consistent with the earlier 5.836× median.
+For each process also run a fresh control with one sample after the
+same 30 warmups. Reverse long and short order on alternate rounds.
+Subtract the two `/usr/bin/time -l` instruction totals and divide by
+ten. This estimates incremental process work including collector
+threads. RSS includes startup and all memory outside the managed heap.
+
+| Engine | Median ms (range) | Million instructions per run (range) | Peak process RSS MiB |
+| --- | ---: | ---: | ---: |
+| Kagari | 106.74 (106.18–107.83) | 1,364 (1,364–1,365) | 24.5 |
+| HotSpot | 18.83 (18.55–22.93) | 366 (364–368) | 580.7 |
+
+The same subtraction estimates 340 vs 61 million cycles per run
+(330–358 vs 52–69). The instruction ratio is 3.73×. Differences in
+cycles per instruction also matter. These counters cover the process
+and cannot assign stalls to a specific instruction or thread.
+
+**Same graph, different representation.** Both [Kagari](../benchmarks/suites/awfy/micro/storage.kgr)
+and [Java](../benchmarks/upstream/awfy/java/Storage.java) build 1,000
+depth-seven trees and verify 5,461 visits per tree. Replaying the seed
+gives 4,096 leaves of length 1–10, 22,420 leaf slots and 1,365 four-way
+parents per tree. The result drops after each tree. Both allocate the
+arrays. Java's 16-byte headers, four-byte references and eight-byte
+alignment predict 207.088 MB of arrays. Add 273,000 surviving 24-byte
+lambdas and 1,000 each of Random and boxed count for exactly 213.672 MB,
+confirmed separately with `ThreadMXBean.getThreadAllocatedBytes`.
+Kagari charges 346.432 MB including 79.688 MB of padding. The
+[classes](../crates/kagari-runtime/src/heap/page.rs#L17) round lengths
+8–10 from 72–88 to 128 bytes, accounting for 59.032 MB of padding alone.
+Charge influences pacing. The padding does not require initialization.
+
+**Which body runs.** Map a one-second `sample PID 1 1` window to C2
+address ranges from `-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation`.
+Print `Storage::benchmark`, `Storage::buildTreeDepth` and
+`java.util.Arrays::setAll` with `-XX:CompileCommand=print,CLASS::METHOD`
+and decode arm64 words with `llvm-mc`. In the default trace, 733 of
+747 worker samples landed in compiled `Arrays.setAll`. C2 inlined the
+root into `benchmark`. Each physical `setAll` covers two further levels
+through the lambda. Following the emitted calls gives 1 + 16 + 256
+physical `setAll` entries per tree. All 4,096 leaves execute inside
+their parent's loop. See the [JDK 17.0.7 recursive inline limit](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/bytecodeInfo.cpp#L400-L427).
+
+Kagari has 5,460 recursive calls per tree. Its private arm saves the
+parent, stores two arguments, clears five [root slots and records the
+PC](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs#L914).
+The five clears alone imply 27.3 million word stores on the normal
+path. This is repeated traffic to a small window. Only 83,641 frames
+were actually published in the measured invocation. A cold allocation
+can still collect and expose these roots.
+
+**One leaf.** On a hit C2 advances a [thread-local allocation
+pointer](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp#L1062-L1082),
+emits the header and clears aligned words in place. The observed
+[G1 barrier](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/g1/c2/g1BarrierSetC2.cpp#L410-L427)
+still tests the child store. Kagari inlines the fixed parent reservation.
+For a dynamic leaf it checks the [callback and Host state](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L76)
+then enters [Runtime](../crates/kagari-runtime/src/vm/jit.rs#L847)
+4,096,000 times. The helper checks count and value, selects a class,
+[charges within credit](../crates/kagari-runtime/src/heap.rs#L431),
+consumes a bitmap bit, computes the slot address, writes the header,
+[fills](../crates/kagari-runtime/src/heap/storage/arrays.rs#L185)
+eight-byte slots with the immediate 1 and renews the heap pointer.
+Only 19,205 repeats (0.47%) needed rooted replay. The helper itself
+took 41.1 / 42.8% of worker samples, the mapped tree body 31.7%.
+
+Counting successful paths in these dumps, weighted by the actual
+length histogram, gives roughly 208 Kagari instructions per leaf
+iteration against 68 in C2. Include loop, call, result and same-region
+or young-parent store, exclude refill, frame recovery and collection.
+Kagari contributes 44.5 instructions in the parent, 74 in the child
+and 89 in the helper. The helper includes about 31 for entry, admission
+and return, 9 for class selection, 22 for reservation and 27 for
+header and fill. The C2 size check through initialization takes about
+34. These are path estimates. Instruction counts do not price stalls
+or establish a removable time budget.
+
+**Separate allocation and tracing.** Keep the checked recursion,
+child stores, seed and visit checks. Switch two fields to reuse one
+leaf per length or one parent per depth in diagnostic copies. The
+four generated recursive bodies matched byte for byte. Eight balanced
+rotations, three warmups and seven samples, load 4.04–4.32. Count
+and time GC separately using the [diagnostic worker](#post-gc-comparisons).
+Use the final invocation for counts and the median of the last four
+invocations for GC time. Reuse changes identity, lifetimes and barriers.
+
+| Fresh arrays | Execution ms (range) | GC ms | Collections | Traced edge slots |
+| --- | ---: | ---: | ---: | ---: |
+| Both | 108.76 (108.34–109.23) | 18.69 | 186 | 4,879,978 |
+| Parents only | 34.30 (34.17–34.79) | 0.81 | 36 | 195,861 |
+| Leaves only | 83.81 (83.20–84.47) | 1.00 | 150 | 8,435 |
+| Neither | 29.94 (29.88–30.72) | 0 | 0 | 0 |
+
+On the original input the diagnostic worker measured 18.25 ms of GC
+and 4,885,013 traced edge slots. In the controls, fresh leaves cost
+an additional 53.70 ms with shared parents and
+74.45 ms with fresh parents. The 20.66 ms interaction (19.84–21.68)
+includes the cost of tracing partially built trees. The initial young
+budget is 2 MiB. A separate G1 trace (`-Xlog:gc,gc+tlab=debug`) showed
+29 young pauses across 41 runs, typically 304 to 4 MiB, averaging
+0.39 ms of pause per run. A separate wrapping control on unchanged
+Kagari source saved 3.52% (1.18–6.28%) without changing allocations.
+Retain checked arithmetic.
+
+**Length order.** Replay the same 4,096 lengths from an array in both
+a tree and a flat length-sum loop. Eight rotations each (3/7, load
+4.05–5.37), matching machine bodies within each family. In original
+order these took 97.25 and 42.30 ms. Stable grouping by slot class
+gave 91.55 and 44.40 ms. Sorting within those groups gave 72.93 and
+33.17 ms. The last pair of flat loops had identical class sequences,
+4,096,000 repeats, 32,482 replays, 150 collections and zero traced
+edges. Their instruction totals differed by less than 0.1% but sorting
+saved 25.30% (24.83–25.92%). Variable fill lengths affect throughput
+independently of tracing. Branch misses and cache effects remain
+unseparated. Grouping alone increased flat replays from 11,046.
+
+**Java counterexamples.** Use 30/11 and fresh processes throughout.
+Replacing `Arrays.setAll` with an explicit indexed loop kept the tree
+and reduced measured allocation to 207.120 MB. Move zero, one or two
+outer levels into `benchmark` in source. C2 inlined two more levels
+at a time. In all six permutations (load 2.93–3.48) the three medians
+were 79.81, 45.40 and 80.00 ms with identical allocation. Only the
+middle shape inlined leaves into their parent. Its paired saving was
+43.48% (27.19–49.39%). The effect includes layout and register use.
+
+Eight JVM flag rotations (load 2.27–3.99) gave 18.49 ms default, 42.52
+without compressed references (319.184 MB), 75.00 blocking tree inlining
+and 90.63 without escape analysis. In eight separate source rotations
+(load 3.58–6.52) the unchanged default ranged from 18.24 to 38.59 ms.
+The three fastest processes peaked near 580 MiB RSS. The five slower
+ones peaked at 347–452 MiB with similar instruction totals. Java
+`Arrays.fill(leaf, this)` took 98.87 ms and introduced managed stores
+absent from both originals. A fixed pre-touched 64 MiB G1 heap still
+gave 19.21–39.81 ms default across four processes. Keep JVM variability
+visible. These changes affect several mechanisms and cannot divide
+the gap into independent percentages. The largest confirmed differences
+are the surviving leaf calls, dynamic reservation and fill, and live
+graph tracing. Keep object identity, precise roots, quota and recovery
+semantics in any subsequent investigation.
+
+The [frame and root publication review](jit-inlining-escape-and-call-abi-design.md#frame-and-root-publication-review)
+keeps the pending PC chain and shared scanner. First distinguish
+redundant outgoing clears on a miss from the much more frequent local
+initialization on entry. Test deferring the latter only on paths that
+can return before observation. Keep the existing ABI until its
+initialization guarantee can be replaced and measured independently.
+No performance credit for either proposal yet.
+
+#### Allocation routes on the W6 heap
+
+This is a second reading of the unchanged `dda6749e2` arm64 runs
+[above](#individual-awfy-diagnoses). Use the final warm full invocation
+of each diagnostic worker. Sum [linked bitmap hits](../crates/kagari-runtime/src/jit_metrics.rs#L183)
+across all classes. Subtract null results from `reserve` calls and
+separately from `repeat_ref` and `new_buffer` attempts. Count the actual
+allocation once, including on replay. Other covers every remaining
+allocation, including ordinary effects and individually owned blocks.
+Page attaches and collections are separate events.
+
+| Workload | Objects | Inline bitmap | Fixed helper hits | Repeat or Buffer hits / attempts | Other | Dynamic helper / GC samples |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Storage | 5,462,001 | 1,328,417 | 32,802 | 4,076,795 / 4,096,000 | 23,987 | 41.93% / 17.95% |
+| Havlak | 6,123,522 | 3,982,743 | 112,516 | 2,001,790 / 2,009,480 | 26,473 | 7.73% / 30.83% |
+| CD | 2,511,577 | 2,252,305 | 43,072 | 208,282 / 211,398 | 7,918 | 2.22% / 4.95% |
+| DeltaBlue | 780,388 | 654,591 | 14,854 | 107,653 / 108,247 | 3,290 | 2.33% / 23.06% |
+| JSON | 1,606,100 | 1,149,417 | 25,481 | 172,646 / 173,700 | 258,556 | 0.62% / 4.08% |
+| Bounce | 153,000 | 147,791 | 3,700 | 0 / 0 | 1,509 | 0% / 0.32% |
+| Queens | 40,005 | 1 | 0 | 0 / 0 | 40,004 | 0% / 0.02% |
+
+The last column uses separate ordinary-worker profiles (4,011, 3,853,
+4,105, 4,076, 4,045, 4,095 and 4,098 samples respectively). Count
+stacks under the helper, including callees. For example, 1,648 samples
+in `repeat_ref` itself plus 34 in page advancement give 1,682 in Storage.
+These include useful work. Inline allocation belongs to generated code.
+Only Storage uses the repeat leaf here. Queens takes 40,000 scalar
+repeat effects. JSON includes 241,000 individual allocations. Neither
+workload can be explained by the dynamic leaf alone.
+
+**Shapes visible to codegen.** Inspect optimized CLIF in the matching
+mapped workers. Select calls through the linked `JitVmCtx.new_buffer`
+field with signature `(pointer, i16, u64) -> pointer`. All 61 calls
+pass a constant physical kind. The final count operand is a literal
+zero at 7 of 29 Havlak sites, 5 of 15 CD, 2 of 11 DeltaBlue and 2 of
+6 JSON. These are static counts. The [paired experiment](#allocation-experiments-after-the-review)
+below measures the executed sites while preserving distinct identities.
+
+**Fill versus class selection.** On the [same Storage input](#storage-versus-hotspot-on-arm64)
+the Rust arm64 leaf already folds the layout into length comparisons.
+It processes blocks of eight reference words with paired vector stores,
+then writes the remainder one word per loop iteration. Recount the
+grouped and sorted flat streams above. Adjacent lengths change 2,243
+versus 9 times per 4,096 inputs, with the same sequence of classes,
+1,223 vector cases and 8,976 taken scalar loop back edges in the
+all-hit path model. Sorting within each class while preserving the
+original interleaved class sequence instead changed 42.30 to 41.52 ms.
+The 25.30% grouped-to-sorted difference depends on order. No fixed
+speedup from changing the fill, class selection or callback follows.
+
+**Separate physical size from work.** Decimal MB for arrays alone,
+replaying the same lengths. Each tree has 5,461 headers, 27,880
+reference slots and 2,048 odd-length arrays. The current charges and
+the compressed HotSpot array total agree with the full-run accounting
+above after adding each engine's non-array allocations.
+
+| Layout | Headers | Element bytes | Rounding | Array bytes |
+| --- | ---: | ---: | ---: | ---: |
+| HotSpot 17 compressed references | 87.376 | 111.520 | 8.192 | 207.088 |
+| Kagari current | 43.688 | 223.040 | 79.688 | 346.416 |
+| Model with a midpoint in each doubling above 64 B | 43.688 | 223.040 | 40.552 | 307.280 |
+| Model with 16 B steps through 128 B and midpoints above | 43.688 | 223.040 | 27.304 | 294.032 |
+
+For example, an eight-element leaf needs 72 B and consumes a 128 B
+slot. Only the header and eight words are initialized. A 96 B slot
+would fit 41 objects per page instead of 31. All of the first model's
+39.136 MB reduction comes from 1,223,000 arrays of length 8–10.
+Both alternatives are arithmetic only. They omit changes in page
+occupancy, per-actor class state, branch layout, GC cadence, retention
+and allocation failures. Neither predicts RSS or execution time.
+Follow the [allocation review](native-execution-architecture-design.md#object-and-array-allocation)
+for decisions and rejection criteria.
+
+#### Allocation experiments after the review
+
+Use the [post-GC protocol](#post-gc-comparisons) on the same machine and
+toolchain at `dda6749e2`. Compare ordinary release workers with identical
+stripped checked inputs. Unless specified, use six fresh process pairs,
+alternating order, or all six permutations for three workers.
+Negative changes mean shorter execution. Use the public tree and the
+[matched controls](#storage-versus-hotspot-on-arm64). For additional
+controls, replace the flat stream with 1,024 lengths, load each dynamically
+and check the sum on every pass. Shuffle equal repetitions of 0–15,
+0–63, then 0/1/2/3/4/7/8/15/16/31/32/62/63/64/65/129, then a constant
+12, then four repetitions of 128/512/1024/2048 with one Python
+`random.Random(155)` in that order. Run 1,000 passes. These controls
+check length and allocation work. Runtime tests check the stored words.
+
+**Fill only.** With the same reference leaf, classes and collector,
+compare full typed words in overlapping groups of four with the original
+slice fill. Load 2.35–3.51. Peak process RSS 26.14/25.97/26.81 MiB
+for original, pointer loop and safe slices. Inspect the release
+`repeat_ref` with `nm` and `xcrun llvm-objdump -d`. In this comparison
+the arm64 symbol grew from 165 to 197 instructions including cold code
+in either version.
+The scalar remainder loop disappeared. The safe version writes the
+last group and fills complete groups starting before it. Only slots
+inside the initialized length are touched.
+
+| Control | Pointer loop | Safe slices |
+| --- | ---: | ---: |
+| Storage | −2.54% | −1.66% |
+| Repeat only | −10.03% | −10.20% |
+| Recursion only | +0.27% | −0.11% |
+| Grouped / ordered | −25.94 / −20.35% | −22.89 / −20.26% |
+| 0–15 / 0–63 | −17.06 / −3.50% | −14.85 / +3.30% |
+| Class cuts / constant / long | −2.31 / −11.70 / +0.36% | −1.75 / −13.15 / +1.57% |
+
+The isolated repeat gain held in every pair for both forms. The safe
+version ranged from −13.89 to −8.02% there, −2.89 to +2.38% on the full
+tree and +2.92 to +4.12% on 0–63. Compare each subsequent experiment
+independently against this same safe fill unless noted.
+
+**Constant empty Buffers.** A first version emitted its own bitmap join
+and fell back to `new_buffer` for the last bit. Load 4.15–7.55. Havlak
+changed −4.71% (−13.11 to +2.33%) and DeltaBlue +2.02%. Remove the
+extra path. Instead link the empty shape once per installed operation
+and use the same fixed reservation as ordinary constructors, including
+the last bit. No extra generated branch tests the capacity. A dynamic
+zero still uses the ordinary leaf.
+
+With the same safe fill, eight alternating pairs on load 7.18–27.35
+gave Havlak −3.59% (−13.58 to −2.65%), CD −1.15% (−6.37 to −0.11%),
+DeltaBlue +0.22%, JSON −0.27% and Bounce −0.03%. Storage changed +6.11%
+(+2.68 to +10.38%) despite no Buffer construction, unchanged process
+instruction count and identical 7,436 diagnostic JIT bytes by size.
+Keep this result visible when evaluating the combined build. Peak RSS
+across these controls was 52.53/52.73 MiB.
+
+A separate diagnostic replay increased bitmap hits by 1,236,900 in
+Havlak, 102,656 in CD, 84,692 in JSON, 12 in DeltaBlue and none in
+Storage. Object counts, charged bytes and page attachments were
+unchanged. Havlak added 35,401 fixed reservation calls and 713 misses.
+Its diagnostic machine code grew from 165,292 to 166,580 bytes.
+Use these counts only for routing. The ordinary Havlak processes
+retired 4.72% fewer instructions including setup and compilation.
+
+**Host exclusion.** Let the verified destination element type discharge
+the no-Host guard for opaque references only. The Storage builder lost
+12 bytes in the diagnostic image. On load 7.16–10.88, full Storage
+changed −1.09% (−2.87 to +1.34%), repeat alone −0.59% (−4.37 to +2.69%),
+grouped −2.72% and 0–15 −5.94%. Leave the leaf contract alone. The
+short-stream gain did not carry over reliably to the complete workload.
+
+**Generated dynamic reservation.** Select a linked stride and active word
+by the full unsigned length, use the same bitmap and ceiling, keep the
+original leaf for the last bit and large requests and emit a private
+four-word fill. On load 6.54–11.67, Storage changed −7.69% (−7.99 to
+−5.78%), isolated repeat −23.08% and 0–15 −24.58%. But 0–63 took
++2.26% (+1.17 to +4.40%) and the class cuts +2.01% (+1.27 to +5.77%).
+The whole 0–63 process retired 9.66% more instructions. Recursion alone
+changed −0.02%. The matching diagnostic Storage invocation increased
+inline hits from 1,328,417 to 5,311,194, with identical charges, 23,659
+page attaches, 186 collections and 4,885,013 edge slots. The diagnostic
+builder grew from 1,768 to 2,272 bytes with the same stack adjustment.
+Drop the per-site selector, linked shape list and second initializer.
+The small-size win gives a reason to revisit a cheaper shared leaf.
+
+**Density.** Add 96, 192 and 384 B classes, including the counters.
+On load 4.33–10.07, Storage charged 307,296,016 instead of 346,432,016 B
+for the same 5,462,001 objects. Page attaches fell from 23,659 to 20,047,
+collections from 186 to 166, peak retained bytes from 5,050,368 to
+4,739,072 and edge slots from 4,885,013 to 4,382,098. Havlak peak retained
+bytes fell from 25,078,952 to 24,051,448 but peak slack rose from
+6,040,464 to 6,692,880. Across these controls peak RSS fell from 52.64 to
+50.09 MiB. Storage changed −2.45% (−6.62 to −1.81%), 0–63 −11.22%,
+Havlak −2.29% (−11.13 to +8.57%), CD −0.52%, JSON +0.49%, DeltaBlue
++0.66%, Bounce −0.20% and Queens −0.14%. Isolated repeat took +17.45%
+(+11.93 to +18.27%) and 0–15 +2.52%. The release leaf gained three
+class branches. This does not isolate a single cause of the slowdown.
+
+Reject this geometry before changing quotas or actor layout. A 32-word
+field tail now charged 384 B and a 400-byte string still charged 512 B.
+This broke the same-class premise of the interrupted string test. Using
+48 words in the experiment restored the intended last-slot assertion.
+Keep the original test with the original geometry.
+
+**Class lookup alone.** Restore seven classes. Compare the first fit
+against counting smaller strides with the same table, safe fill and
+fixed empty Buffer path. The latter compiled to arm64 vector comparisons,
+constant loads and a horizontal sum. In six pairs on load 5.95–12.47 it
+increased Storage +3.42%, repeat +6.19% and 0–63 +17.95%. The complete
+repeat process retired 7.17% more instructions. Keep the linear search.
+
+**Integration cut.** Run all 14 AWFY cases and six controls in all
+six orders of original, pointer fill and pointer fill plus the shared
+empty Buffer reservation. The pointer fill writes complete leading
+groups before the final group. It also improved 0–63 in the isolated
+comparison, where the safe variant regressed. Load 2.95–10.84, 360
+processes, peak RSS 53.14/52.72/51.09 MiB. Relative to the original,
+the pointer version changed Storage −1.32% (−3.15 to −0.53%), repeat
+−8.03%, 0–15 −17.39% and 0–63 −4.23%. Relative to that version,
+adding the empty Buffer path changed Havlak −2.87%, CD −0.86%, Storage
++3.09% and isolated repeat +16.48% (+10.04 to +19.84%). The last two
+controls execute no Buffer constructors. The binaries differ in code
+placement. This does not price the Buffer path on those inputs. Keep
+the existing Buffer implementation. The isolated benefit is too narrow
+for the additional linked layout, codegen path and build sensitivity.
+
+**VM check.** Run the flat length controls through the same worker
+with `awfy vm full 2 5 0 true`, six alternating pairs. On load 2.66–4.05,
+the pointer version changed 0–15 and 0–63 by −5.14% and −5.59%, but
+the long stream took +12.51% (+10.87 to +13.20%). Peak RSS was 19.91
+and 20.27 MiB. The ordinary arm64 repeat now called a separate helper
+in place of an inline vector loop. Even lengths divisible by 32 left
+seven four-word iterations and a final group in that helper. Reuse the
+existing individual allocation flag to keep the original slice fill
+for those objects. The page path gets the bounded word loop. Neither
+classes nor admission change.
+
+**Retained implementation.** On the same VM controls, load 14.22–20.22,
+peak RSS 19.64/19.70 MiB, the page-only change gave 0–15 −5.18%,
+0–63 −5.12%, class cuts −1.56%, constant −0.78% and long +0.19%
+(−0.34 to +5.00%). The ordinary repeat again has inline vector stores
+for individual allocations. No new length threshold is needed.
+
+Final JIT results on load 4.54–14.22. Six alternating pairs per row,
+240 processes, peak RSS 50.95/52.98 MiB. Times are medians of process
+medians. Compute the median percentage and range from paired times
+before rounding. This compares two Kagari workers, with no new
+HotSpot measurement or claim about tail latency.
+
+| Input | Original ms | Page fill ms | Paired change | Pair range |
+| --- | ---: | ---: | ---: | ---: |
+| Storage | 106.818 | 103.181 | -3.08% | -3.98 to -1.32% |
+| Havlak | 154.357 | 156.094 | +1.12% | -1.25 to +13.97% |
+| JSON | 138.059 | 138.389 | +0.14% | -4.15 to +3.43% |
+| DeltaBlue | 22.710 | 22.759 | +0.37% | -1.28 to +8.39% |
+| Queens | 23.111 | 22.994 | -0.48% | -3.27 to +0.06% |
+| CD | 51.809 | 51.940 | -0.44% | -1.34 to +1.07% |
+| Bounce | 21.513 | 21.628 | +0.90% | -3.85 to +3.02% |
+| List | 25.577 | 25.662 | +0.35% | -0.15 to +1.77% |
+| Towers | 25.828 | 25.845 | +0.20% | -0.27 to +0.97% |
+| NBody | 20.772 | 20.752 | -0.04% | -0.73 to +1.16% |
+| Permute | 19.829 | 19.855 | +0.16% | -1.06 to +1.50% |
+| Mandelbrot | 39.037 | 39.130 | +0.07% | -0.34 to +1.35% |
+| Sieve | 29.345 | 29.353 | -0.12% | -2.40 to +0.38% |
+| Richards | 42.348 | 42.479 | +0.13% | -0.62 to +0.92% |
+| Repeat only | 47.317 | 43.688 | -7.65% | -8.31 to -4.53% |
+| Recursion only | 29.045 | 29.041 | -0.08% | -0.38 to +0.19% |
+| 0–15 | 9.816 | 8.134 | -17.22% | -18.12 to -16.42% |
+| 0–63 | 17.061 | 16.316 | -4.14% | -4.66 to -2.02% |
+| Class cuts | 33.891 | 33.101 | -2.50% | -4.89 to -2.00% |
+| Long | 4.244 | 4.262 | +0.32% | -2.30 to +3.57% |
+
+The largest positive medians in AWFY were Havlak and Bounce. Recheck
+those two and Storage in another six alternating pairs on load
+3.71–4.59. Peak RSS was 50.91/50.53 MiB. Havlak changed +0.00%
+(−0.91 to +3.83%), Bounce +0.38% (−1.49 to +4.21%) and Storage −3.43%
+(−5.71 to −2.62%). The two runs agree on a modest Storage gain.
+The larger isolated gains do not explain the remaining HotSpot gap.
+Keep the next investigation on dynamic reservation and call work.
+Do not repeat the per-site expansion without a simpler shared design.
+
+**Local verification.** Two filtered Runtime library selections (22
+cases) covered the guarded range, typed tails and cards, failed polls,
+quota and retry, page reuse, collection, live roots, Native reentry,
+Host rejection and AOT fallback after patching. Two SDK library and
+seven Compact JIT cases sampled eager and tiered cards, pending roots,
+bulk construction, identity, publication and failures. Three of the
+JIT cases also passed with cancellation enabled. Structure, formatting,
+workspace all-target Clippy and diff checks passed. Native LLVM and
+Windows AOT execution, cross-target code generation and the full test
+matrix remain for CI.
+
 ### Java controls and attribution
 
-The numbers below explain why the work is split. In two fresh processes
-per option, use the same full input, JVM and stack as the baseline,
+These earlier Windows controls explain why the work is split. In two
+fresh processes per option, use the same full input, JVM and stack as the baseline,
 30 warmups and seven single samples. Reverse option order for the second
 round. Read [thread allocation](https://docs.oracle.com/en/java/javase/17/docs/api/jdk.management/com/sun/management/ThreadMXBean.html)
 outside the timed batch. Compare the default with `-XX:-DoEscapeAnalysis`,
@@ -1288,7 +1830,7 @@ keep some empty pages backed by live demand. [G3](#g3-pressure-write-costs-and-a
 added bounded reuse across Minors. [G6](#actor-local-pages) measured
 contention and removed the seven-page Engine pool. The comparisons
 below describe the earlier synchronous heap.
-Use the [existing allocation study](native-execution-architecture-design.md#deferred-review-of-shared-small-allocations)
+Use the [existing allocation study](native-execution-architecture-design.md#object-and-array-allocation)
 for the HotSpot TLAB comparison. Keep Kagari's slot and lifetime rules.
 
 Historical Storage sensitivity at `5b6a5236d`, same machine and profiles as
@@ -1318,7 +1860,7 @@ dynamic repeats and actual collections. [Cranelift](../crates/kagari-codegen-cra
 deliberately shares the helper for expanded constructors after the
 [Bounce regression](native-execution-architecture-design.md#na04-consuming-the-linked-bitmap).
 Compare code placement and the shared leaf at identical source. Feed
-remaining costs to the [existing allocation review](native-execution-architecture-design.md#deferred-review-of-shared-small-allocations).
+remaining costs to the [existing allocation review](native-execution-architecture-design.md#object-and-array-allocation).
 A contiguous per-class cursor is conditional on residual cost and must
 satisfy the [reservation contract](native-execution-architecture-design.md#allocation-on-the-existing-heap).
 

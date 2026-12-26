@@ -3438,7 +3438,7 @@ At 63 words, 10,000→1,446 effects took .595 (.583–.617) of baseline.
 At 64 the allocator actually switches to individual blocks. Both builds
 took about 1,330 µs, vs 1,110→660 for 63. Both collect 20 times. This
 leaves a material transition cost in addition to individual allocation
-and sweeping. Keep the [shared allocation review](native-execution-architecture-design.md#deferred-review-of-shared-small-allocations)
+and sweeping. Keep the [shared allocation review](native-execution-architecture-design.md#object-and-array-allocation)
 responsible for that residual. Failure of an actual block allocation
 must never replay as a reservation miss. The large-object mark bit,
 charge, cancellation and fault origin must all survive any replacement.

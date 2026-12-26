@@ -244,12 +244,148 @@ uses inverse tables to serve many classes. The [comparison](native-runtime-workl
 rejected that extra dependency for Kagari. No new allocation policy.
 
 The recursive arm stores two root arguments, clears the other five
-locals, records one PC and passes the next pending depth. Preserve
-all initialization. A failed repeat can collect before an early
+locals, records one PC and passes the next pending depth. The current
+ABI requires all five clears. A failed repeat can collect before an early
 return. A private pending return takes the register directly. Once
 published, the caller and the C adapter use the verified terminal PC
 and the associated physical root. Removing the store unconditionally
 would expose an old destination on those paths.
+
+### Frame and root publication review
+
+**Decision for the next experiment, no ABI change yet.** Keep the
+[shared physical call plan](../crates/kagari-codegen/src/compact/physical/call.rs),
+one root bank and delayed publication. Distinguish the native activation,
+the words that another operation may read and the Runtime frame. A call
+can need the first two without ever constructing the third.
+
+| Boundary | Work owned there | Why it survives |
+| --- | --- | --- |
+| Entry | Use the selected body, checked receiver, actual captures and evaluated arguments. [Admit machine space and physical storage](spec/execution.md#optimized-synchronous-calls) before effects. | A terminal leaf can omit the pending frame. A descendant of a framed call can expose every parent. Reentry and reload can change the next admission. |
+| Private execution | Use [SSA or bank placement](../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs#L161). Synchronize live, writable SSA homes before exposure. Keep staged arguments independently. | A clear cancellation flag, a certified reservation hit and a noncollecting barrier need no GC walk. A leaf borrowing real arguments still needs those words. |
+| Stateful transfer or fault | Preserve the original PC per pending edge. [Publish](../crates/kagari-runtime/src/vm/jit/direct.rs#L35) oldest first, resolve the saved closure receiver before retiring it, fill gaps and commit initialized extents before observation. | The operation determines the child, bases, destination and fault origin. A failure after a committed effect cannot restart the call. |
+| Collection | [Retire dead homes](../crates/kagari-runtime/src/vm/roots.rs#L49) once per publication using the exact code lease. Retain protected outputs, partial arguments and independent Host roots. | A second allocation in the same operation can need a newly installed root absent from its input mask. |
+| Continuation | Private success transfers the result directly. Published success validates the selected exit, commits once and renews bases and live results. Propagate sticky failure and clean up on the original path. | A nonmoving heap keeps a rooted object's address stable. Scratch can grow, a result can replace a local and a borrow can expire. Interior pointers cannot cross the transfer. |
+
+**Why keep the PC words?** [HotSpot 17.0.7 C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L100-L124)
+uses physical locations after register allocation and excludes leaf
+calls from ordinary safepoint maps. It separately emits
+[recovery scopes](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/output.cpp#L963-L1090).
+[Go 1.23](https://github.com/golang/go/blob/go1.23.0/src/runtime/stkframe.go#L148-L218)
+selects local and argument maps with the continuation PC in an already
+walkable frame. Kagari's [return-site lookup](../crates/kagari-exec/src/jit/origins.rs#L113)
+can decode a known machine PC given the exact linked image. It cannot
+enumerate suspended callers or recover their dynamic values. Standalone
+entries need not have these ranges.
+
+Cranelift 0.139.1 [user stack maps](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/ir/user_stack_maps.rs#L15-L45)
+describe explicit stack locations relative to SP. The optional
+[frontend pass](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/frontend/src/frontend.rs#L545-L566)
+spills and reloads declared values live across
+[safepoints](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/ir/instructions.rs#L315-L321),
+including non-tail calls to our noncollecting helpers. Manual placement
+is possible. Either approach still needs a walker, as illustrated by
+[Wasmtime's entry and exit anchors](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/crates/wasmtime/src/runtime/vm/traphandlers/backtrace.rs#L1-L30)
+across nested Host calls. Keep the existing spare PC words and the
+same VM, JIT and AOT scanner. Avoid a second root representation,
+platform unwind dependencies and general virtual frame recovery.
+
+**What the current maps prove.** In the [arm64 Storage run](native-runtime-workloads-plan.md#storage-versus-hotspot-on-arm64)
+at `dda6749e2`, the recursive call at word 46 suspends with slots
+0, 1 and 3 live (receiver, Random and parent array). Slot 2 joins
+them on success. The caller must save the parent across a collecting
+child even if that child usually returns immediately. Those bits say
+nothing about initialization of the *child's* seven locals. Stale
+sibling words can be dead references or spare, unwritten capacity.
+[Rust length publication](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.set_len)
+requires initialized elements even if the collector would skip them.
+Never apply the GC mask early as a general initializer.
+
+**Direct subtraction.** On the allocation miss at word 35,
+[recovery](../crates/kagari-codegen-cranelift/src/jit/compact/lower/payload.rs#L22)
+zeros four outgoing words. [Argument reconstruction](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L218)
+immediately overwrites all four with tagged values before the callback.
+The emitted arm64 stores at offsets 844–856 and 864–876 have identical
+destinations. The latter writes alone initialize this range. Use only
+the existing [complete deferred argument proof](../crates/kagari-exec/src/jit.rs#L875)
+when sources are disjoint, no read or transfer can intervene and the
+writes cover the entire uninitialized suffix. Document this as one
+initialization step in the private call rules. Keep the existing order
+for gaps, joins and sparse staging. A capacity miss at word 46 restores
+only two of four words. Leave that case alone. This saves at most
+4 × 4,782 = 19,128 zero stores in the measured invocation. Drop the
+idea if it needs a separate analysis or another runtime branch.
+
+**First experiment requiring a contract change.** Move responsibility
+for the contiguous non-input local suffix of a fresh, private framed
+call from [caller setup](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs#L927)
+to the callee only when it can return without observing that suffix.
+The callee knows which branch runs. Reuse the physical handoff decision
+for all callers of the same core. Keep full capacity admission, argument
+and capture placement, parent root synchronization and PC recording
+unchanged. Decide eligibility at compile time, without a new entry
+variant or a per-call test.
+
+1. Start with a single-entry region ending in a return or a boundary.
+   Keep the whole suffix untouched until then. A private success can
+   leave it unused, apart from the existing terminal result write.
+   A noncollecting helper is eligible only if it cannot observe the
+   range, including on failure. Keep public and observed entries fully
+   initialized. Prove that a shared core cannot erase a public value.
+2. On every other edge, complete initialization **before** the first
+   read, partial write, live spill, argument reconstruction, borrowing
+   operation, publishing descendant, cancellation hook, fault exposure
+   or stateful callback. Normalize before loops and ambiguous joins.
+   A terminal join can share the final store when no other access
+   remains. Never repeat initialization on resume or a tail restart.
+   If any proof is missing, keep eager caller setup for that target.
+3. For example, a repeat hit can reach the return with both input
+   homes intact. A miss must complete the suffix before exposing word
+   18. The count and random seed have already changed. Resume at the
+   original operation with evaluated operands, never rerun the prefix.
+   Initialize the recursive branch once before its first such boundary.
+
+This changes the [JIT contract](spec/jit.md#runtime-abi-and-safepoints)
+and [private call invariant](architecture/runtime/calls.md#same-image-machine-calls).
+Specify the new producer guarantee and audit every unsafe consumer
+before implementation. Preserve full initialization at Runtime
+publication. Reject per-frame initialization bits, a second graph walk
+at collection or replicated cold clears that outweigh the deletion.
+Leave VM and unconverted native entries on the current contract.
+
+Of 5,463,001 direct entries, 23,987 chains published 83,641 frames.
+The recursive edges alone execute about 27.3 million local clears.
+Skipping five on all 4,096,000 − 19,205 repeat hits would remove at
+most 20,383,975 stores, roughly 1.5% of the estimated process instruction
+count. This estimates work only. C2 also removes
+physical leaf calls. Keep call elimination and allocation cost separate.
+
+**Leave other changes out.** The parent array is saved on each loop
+iteration even when unchanged. Moving that save requires proof that
+the home stays current across every incoming path, including publication.
+Do not add runtime dirty bits. The [return store](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L1064)
+serves both the [C adapter](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs#L246)
+and [published completion](../crates/kagari-runtime/src/vm/jit/direct.rs#L186).
+Keep it unless private success is already isolated without adding a hot
+branch. Do not widen clears, globally suppress reloads or duplicate
+the body to optimize a single return.
+
+**Checks before adoption.** Reuse the [wide sibling and trap](../crates/kagari-codegen-cranelift/src/jit/compact/tests/origins.rs#L406),
+[root window](../crates/kagari-runtime/src/vm/tests/jit_roots.rs#L133)
+and [partial result](../crates/kagari-runtime/src/vm/tests/jit/groups.rs#L249)
+cases. Force a collecting miss at first exposure with stale sibling
+words and fresh spare capacity. Keep the sole live alias in a suspended
+parent and verify it by mutation after return. Compare observable
+identity, exactly-once effects, fault PC, cleanup and immediate retry
+with the VM. The [heap oracle](../crates/kagari-runtime/src/heap/verify.rs)
+checks the graph from supplied roots and cannot detect every omitted
+root on its own.
+Exercise cancellation, a published grandchild, Host reentry with bank
+growth, retained closures, public returns and an affected AOT route.
+Inspect final stores, spills and code size. Pair uninstrumented runs of
+isolated recursion, repeat alone, the combination and unrelated call
+workloads under the [existing protocol](native-runtime-workloads-plan.md#jit-measurement-protocol).
+Discard the migration if it only moves work or the benefit is unstable.
 
 ## JI4. Determine which nested calls need recoverable state
 

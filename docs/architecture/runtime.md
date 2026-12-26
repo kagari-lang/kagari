@@ -717,6 +717,13 @@ charges an attached slot only below the collection threshold. A miss leaves
 the instruction uncommitted. The ordinary effect publishes live operands,
 including staged arguments, and owns any collection or diagnostic.
 
+Both routes use the [heap initializer](../../crates/kagari-runtime/src/heap/storage/arrays.rs#L156).
+Individual reference arrays retain the standard slice fill. For a new
+page-backed array, equal full-word stores may overlap while it is private.
+For example, a five-slot repeat writes slots 0–3 and 1–4. It never writes
+padding or card bytes. Filling from a callback still requires the private
+root and the barrier on each later mutation.
+
 For a direct length result, [Native linking](../../crates/kagari-runtime/src/native/binding.rs)
 selects the scalar adapter after checking the array receiver and u64
 result. An adapted result keeps its declared conversion. Both read the

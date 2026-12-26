@@ -7815,38 +7815,170 @@ passed. Structure, formatting, workspace Clippy and diff checks passed.
 The full CI matrix, LLVM execution and other AWFY cases were outside this
 focused check. No speedup was measured for per-element callbacks.
 
-#### Deferred review of shared small allocations
+#### Object and array allocation
 
-Revisit if profiles show material cost in allocation callbacks or class
-selection. This review does not block NA05 or NA06. The Storage comparison
-above changed the source as well as the allocation path, so it cannot predict
-the benefit of removing the remaining callback.
+**Review on W6, `dda6749e2`.** Keep one actor-local allocator. Start
+with the work on a successful allocation. The [route counts and size
+model](native-runtime-workloads-plan.md#allocation-routes-on-the-w6-heap)
+show why refill, request shape, reservation and initialization need
+separate controls. This review changes no shipped contract.
 
-Objects, arrays and Buffer already draw from the same actor heap.
-[Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
-can consume a linked bitmap directly for eligible fixed layouts. Dynamic
-reference repeats and Buffer creation use [Runtime helpers](../crates/kagari-runtime/src/heap/arrays.rs).
-[LLVM](../crates/kagari-codegen-llvm/src/function.rs) still routes constructors
-and repeats through ordinary effects.
+**What HotSpot buys with a TLAB.** In [OpenJDK 17.0.7 C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp#L1062-L1135)
+a thread already owns a contiguous range. On the measured arm64
+array path, check length, compute aligned bytes, compare the proposed
+top with the end and advance top. Emit mark, class and length, initialize
+the payload and order publication. [C2 completes missing stores](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp#L1573-L1621).
+[Refill and outside allocation](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/memAllocator.cpp#L246-L328)
+absorb shared heap work. The observed G1 path still guards later
+reference stores. Its four-byte compressed references and zero-filled
+Java leaf differ from a Kagari eight-byte tagged value. A zero word
+in a Kagari reference Buffer is vacant. Filling an array with that
+word instead of the requested enum would change semantics.
 
-1. Evaluate extending the existing allocation description to cover a checked
-   runtime count, element width and initialization policy. Preserve the
-   distinction between a complete fixed array and vacant Buffer slots.
-2. Let each backend lower the same reservation rules using target-linked
-   layout data. Keep process-local offsets out of portable artifacts.
-   Check Host eligibility, quota and GC pressure before committing. Fully
-   initialize and publish before any safepoint. On a miss, leave the heap
-   unchanged and resume the original operation at its PC.
-3. Compare against today's helpers at identical source and optimization
-   settings. Measure callback counts, code size, time and heap charges on
-   Storage, Bounce, CD and Havlak. [NA04](#na04-consuming-the-linked-bitmap)
-   found that duplicating the sequence in expanded calls could slow Bounce.
+A bump pointer can serve a contiguous run in a nonmoving heap.
+Kagari must also reuse holes left around stable
+survivors. Like [Go 1.23](https://github.com/golang/go/blob/go1.23.0/src/runtime/malloc.go#L862-L886),
+it consumes a cached free word in a size class. The exclusive owner is
+the actor, with no allocator lock on the slot path. Each [4 KiB page](../crates/kagari-runtime/src/heap/page.rs#L14)
+serves one stride. The active word supplies a base and free bits.
+Select the lowest bit, clear it, compute the address and update the
+live-byte total. The marker recovers the slot from the page and stride.
+[Collection](../crates/kagari-runtime/src/heap/collection.rs#L378)
+commits outstanding words. A Minor sweeps touched pages. During
+incremental sweep the [frozen prefix](../crates/kagari-runtime/src/heap/page.rs#L352)
+cannot serve allocations until swept. Do not maintain another cursor
+over these same holes or introduce a second nursery.
 
-Defer a variable-size thread-local allocation buffer (TLAB). OpenJDK 25
-[C2 advances a thread-local cursor](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/gc/shared/c2/barrierSetC2.cpp#L704-L750).
-Kagari relies on page strides for marking and sweeping. If allocation still
-dominates, first evaluate the [per-class cursor](#allocation-on-the-existing-heap)
-with its rollback, reentry and quota rules.
+**Work at the review baseline.**
+
+| Path | Preparation | Successful allocation and remaining boundary |
+| --- | --- | --- |
+| Fixed small objects | [Link](../crates/kagari-runtime/src/code/compiled.rs#L615) compact structs, boxed variants, eligible closures, full-word reference and wide arrays to the heap's [header and class](../crates/kagari-runtime/src/heap/storage.rs#L206). | Cranelift can [consume the bitmap](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L143) and emit the final stores. Rust handles an empty or last bit, unavailable inline placement and closure registration. Only a miss requiring an ordinary effect exposes the pending chain. |
+| Dynamic reference repeat | [Generated code](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L76) checks callback and Host state, passes one live element and a u64 count. | [Rust](../crates/kagari-runtime/src/heap/arrays.rs#L107) checks length and non-vacancy, selects the class, charges and takes a slot, writes header and repeated words once. The ordinary effect preserves partially staged arguments. |
+| Buffer creation | The [installed operation](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs#L428) already knows the physical kind. | The callback dispatches on that kind again for layout and initialization. Preserve a fresh identity, initialized scalars, vacant reference or enum slots and separate product occupancy where applicable. Products stay on the ordinary route. |
+| Other construction | [VM](../crates/kagari-runtime/src/vm/arrays.rs#L224), unconverted JIT cases and [LLVM](../crates/kagari-codegen-llvm/src/function.rs#L193) use ordinary effects. These include scalar array literals and [general repeats](../crates/kagari-codegen/src/compact/physical/access.rs#L158). | Keep original operand checks and polls, typed initialization and result publication. A managed allocation may still use the same small page. Oversized or over-aligned objects need individual storage. Only individual reference arrays add [card bytes](../crates/kagari-runtime/src/heap/storage/arrays.rs#L129). |
+
+A fixed bitmap hit skips call entry, runtime class selection and heap
+borrow renewal. The dynamic leaf preserves the pending frames. Rust
+can advance the exhausted word inside this call. It cannot attach a
+page or collect. [Returning from Rust](../crates/kagari-runtime/src/vm/jit.rs#L924)
+renews the raw heap projection even on a miss and preserves panic
+handling. The measured repeat leaf's roughly 89 instructions include
+31 for entry, admission and return. Only part of those 31 can disappear.
+For reference repeats the generic source layout and initializer
+dispatch already fold away. Keep the non-vacancy check unless the
+caller contract covers every carrier, including zero-length requests.
+On the same input the parent allocation uses the bitmap for 1,327,423
+of 1,365,000 48-byte arrays. Optimizing refill alone leaves almost
+all dynamic calls and all successful element writes.
+
+**Invariants at the boundary.** Before consuming anything, prove
+current admission, exact layout, storable operands and room for all
+required metadata. An inline hit needs checked addition within the
+[shared inclusive ceiling](../crates/kagari-runtime/src/heap.rs#L411).
+Reaching the exact Host limit can be legal while reaching a GC wakeup
+requires a poll. Preserve revocation on dirty log failure, quarantine,
+stress, reentry and renewed credit after a rooted transfer. A reservation
+miss leaves the slot, metadata and charge untouched. Replay only the
+original operation at its PC, with its evaluated operands. A panic
+stops execution. After successful reservation, only infallible work
+may precede complete initialization and rooting. Preserve length,
+quota and Host error order at each original instruction.
+
+New young objects filled without intervening collection need no
+post-store log. [Array::from_fn](../crates/kagari-runtime/src/vm/native/array_access.rs#L222)
+can reenter and promote a partially filled array. Keep vacant slots,
+a private root and the ordinary barrier on later writes. Also preserve
+struct origin overflow, closure binding and lease lifetime, Future
+registration, Native finalization and quarantine. A [page string](../crates/kagari-runtime/src/heap/strings.rs#L19)
+can fail while filling and consumes its slot only after success.
+These cases cannot inherit the infallible reservation contract.
+
+**Measured decisions.** The [allocation experiments](native-runtime-workloads-plan.md#allocation-experiments-after-the-review)
+keep the [reservation contract](spec/jit.md#non-collecting-reservation).
+For page-backed repeats the shared initializer writes whole reference
+words in groups of four with an overlapping last group. Individual
+objects keep the slice fill. The empty case writes nothing.
+Lengths one through three use first, middle and last. The independent
+[range test](../crates/kagari-runtime/src/heap/storage/arrays.rs#L874)
+checks both neighbors of every length through 65. Keep Host exclusion,
+one dynamic repeat leaf, the existing Buffer constructor, the original
+seven classes and first-fit search.
+The per-site selector duplicated the fill and increased work on mixed
+sizes. Denser classes changed quota boundaries and hurt short-lived
+allocation.
+
+**Order and rejection criteria for the trials.**
+
+1. **Isolate the repeated fill first.** Keep the callback, bitmap,
+   classes and charge identical. Compare the existing scalar remainder
+   with a bounded word fill using exact in-range first and last stores
+   for short tails. [HotSpot arm64](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/aarch64/macroAssembler_aarch64.cpp#L4639-L4689)
+   groups repeated words. [glibc 2.41](https://github.com/bminor/glibc/blob/glibc-2.41/sysdeps/aarch64/memset.S#L37-L57)
+   overlaps equal stores within the requested byte range. Kagari must
+   copy complete typed words with their provenance. Handle zero and
+   one element explicitly. Never byte-broadcast a tagged word or touch
+   the class slack. Reject a larger implementation if extra stores or
+   code size erase the benefit across lengths and orders.
+2. **Use facts already available.** A proven constant count and
+   physical kind can select a fixed layout, including a zero-length
+   Buffer. Reuse the existing linked layout and bitmap where profitable.
+   Keep the installed call's poll, authority, fresh identity, initialization
+   and miss path. Do not duplicate the sequence into every expansion.
+   Separately, reference [literals](../crates/kagari-bytecode/src/native/jit/managed.rs#L132)
+   can already exclude Host proxies and transparent tuples by type.
+   Repeats currently require an entire activation without Host handles.
+   Reuse that [type proof](../crates/kagari-exec/src/abi/representation.rs#L95)
+   only for the exact verified carrier after substitution. This needs
+   a change to the [leaf contract](../crates/kagari-exec/src/jit.rs#L1657)
+   and its producers. Keep the general guard and all capture checks.
+3. **Measure the remaining callback boundary separately.** If still
+   material, compare one generated dynamic reservation using the same
+   active words. Let the heap derive class bounds, offsets and strides
+   from its existing layout. For example, on this target an unsigned
+   u64 reference count at most 63 proves both u32 fit and page fit.
+   Derive that bound from header, width and maximum stride. Compare
+   before narrowing. A larger count goes to ordinary allocation, where
+   lengths above u32 still fail at the original instruction. Keep
+   exceptional kinds and zero-width layouts out of this calculation.
+   Share the existing last-bit and miss handling. Do not add a second
+   allocator, a per-site class cache or a public ABI table. Preserve
+   backend fallback and keep process offsets out of portable products.
+   Reject the experiment if class selection, spills, fill or code
+   duplication dominate the avoided call.
+4. **Evaluate density independently.** More classes reduce rounding
+   but can keep more partially used pages per actor, change exact
+   admission, shift linked offsets and increase dispatch work. Recheck
+   all class-indexed counters, geometry, string charges, sparse reuse,
+   frozen pages, many actors and long-lived RSS. Keep the seven classes
+   pending that evidence. The [inverse table and wider clears](native-runtime-workloads-plan.md#post-gc-comparisons)
+   already regressed controls. Keep the [cursor](#allocation-on-the-existing-heap)
+   deferred unless slot selection itself dominates.
+
+A separate source-level candidate is [fresh full-array copy](../crates/kagari-runtime/src/vm/native/array_access.rs#L194).
+It initializes storage, then uses the general checked copy. A single
+initialization from the rooted source could remove the first fill and
+the old-destination barrier path. Prove complete coverage including
+layout metadata and cards, and no fallible work after taking the slot.
+Keep the [Buffer prefix](../crates/kagari-runtime/src/vm/native/buffer.rs#L240)
+vacancy and cancellation checks. Do not generalize this to a callback,
+partial copy or overlapping edit. No measured AWFY priority for this.
+
+**Acceptance for any change.** Use the [paired protocol](native-runtime-workloads-plan.md#post-gc-comparisons)
+with unchanged public inputs, repeat-only and recursion-only controls,
+mixed, sorted and constant lengths and fixed-object controls. Inspect
+final code, spills, bytes, attempts, misses, page attaches, traced edges,
+pauses and retained memory separately. Cover Storage, Havlak, CD,
+DeltaBlue, JSON, Bounce and scalar repeats. Sample VM, actual JIT,
+affected AOT, old images and Host reentry. Exercise zero, each class
+cut, last free bit, holes, individual arrays, u64 overflow, exact and
+short quotas, emergency collection and immediate retry. Reuse the
+[heap tests](../crates/kagari-runtime/src/heap/tests.rs#L222),
+[dirty log failure](../crates/kagari-runtime/src/vm/jit.rs#L1120),
+[publication failures](../crates/kagari-runtime/src/vm/tests/mutations.rs#L214)
+and [Host rejection](../crates/kagari-runtime/src/vm/tests/host.rs#L562).
+Check returned contents and identity, terminal PC, unchanged destination,
+charge and cleanup independently of the collector's reachability check.
 
 ### NA05 shared optimization and interpreter acceptance
 
@@ -8059,7 +8191,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
     controls](#na05-e-string-costs) before changing string representation.
     Recount necessary allocations, slow reservations, collections, page
     reuse and retained bytes after elimination. Include the 512→520 B
-    transition to individual blocks. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
+    transition to individual blocks. Apply the [shared allocation review](#object-and-array-allocation)
     before changing constructors. Keep W3 settings until matched evidence
     justifies a change. [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
     now precedes these optimization studies. Reuse its collector evidence in NA07.
@@ -9202,7 +9334,7 @@ isolate the cost of a surviving handoff. The two screens alone do
 not establish how much of the difference comes from those calls.
 
 The 2.010 / 2.208 / 2.079 JIT-to-Java ratios exceed the respective
-NA07 micro, macro and overall targets of 1.30 / 1.80 / 1.50.
+then-current NA07 micro, macro and overall targets of 1.30 / 1.80 / 1.50.
 These numbers establish the pre-Route B baseline. The largest
 Java gaps here are Storage and Havlak. The largest Go gap is JSON.
 The three implementations differ in representation and allocation.
@@ -11845,7 +11977,7 @@ controls and E for the measured selector decision.
   and class-based heap reservation. Go 1.24 [nextFreeFast](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L881-L906)
   also consumes available slots from a bitmap. Kagari owns actor quotas,
   initialization and publication. Reference repeats and Buffer already
-  share `try_array`. Use the [allocation review](#deferred-review-of-shared-small-allocations)
+  share `try_array`. Use the [allocation review](#object-and-array-allocation)
   before adding more constructor callbacks.
 
 **Method.** Same machine and release configuration as the Towers control
@@ -15752,9 +15884,18 @@ cannot establish an absolute theoretical ceiling.
 | Comparison | Required result |
 | --- | --- |
 | Production JIT vs equivalent hand-written Cranelift | Geometric mean ≤1.10×. Compute ≤1.05×, branches and proven fields ≤1.10×, arrays ≤1.15×, surviving calls ≤1.25× and recursion ≤1.30×. Match widths, work, checks and call shape. List unmatched managed costs separately. |
-| Full checked AWFY vs warmed HotSpot | NA07 micro / macro / overall ≤1.30× / 1.80× / 1.50×. Track ≤1.30× overall on the way to **NA09 ≤1.20× overall across all 14 cases**. Retain the group bounds. Parity remains the ambition. |
+| Full checked AWFY vs warmed HotSpot | **NA07 ≤1.30× overall**, micro ≤1.30× and macro ≤1.80×. **NA09 ≤1.20× overall** with the group bounds retained. Both stages also require every case below 2× under the paired comparison below. |
 | Stability | Keep unrelated hot routes stable across 16, 32 and 128 boundaries with cold and rare arms. Unused Host registration ≤1.10× its matched control. Apply the separate [reload budgets](#hot-reload-acceptance). Investigate repeatable interpreter increases above 3% overall or 5% individually. |
 | Go controls | Run the [14-case Go controls](../benchmarks/suites/awfy/go/README.md#comparison-protocol) and document representation and arithmetic differences. Keep the [historical nine-case comparison](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) separate. Score [LLVM performance](llvm-aot-design.md#performance-objectives) independently under LA. |
+
+**Per-case consistency.** For each of the 14 cases, take the median
+of within-round JIT / Java time ratios. Apply the 2× limit independently
+to each case. A fast case cannot offset another case missing this limit.
+Show the range, number of pairs at or above 2×, worst case and median
+across cases alongside the aggregate. Investigate borderline results in
+fresh balanced runs. Aim to narrow the gaps by removing work from the
+slow cases. Keep ratios below one in the score. See the [individual
+diagnoses](native-runtime-workloads-plan.md#individual-awfy-diagnoses).
 
 Score the ordinary release JIT with normal collection and supported
 reload semantics, using the declared script overflow policy. Record any

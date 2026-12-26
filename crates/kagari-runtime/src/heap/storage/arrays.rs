@@ -180,7 +180,9 @@ impl ArrayLayout {
                 Some(ArrayInit::Refs(values)) => {
                     ptr::copy_nonoverlapping(values.as_ptr(), data.cast(), len)
                 }
-                Some(ArrayInit::RepeatRef(value, _)) => fill(data, len, value),
+                // Keep the vectorized slice fill for individual allocations.
+                Some(ArrayInit::RepeatRef(value, _)) if large => fill(data, len, value),
+                Some(ArrayInit::RepeatRef(value, _)) => repeat_page_refs(data.cast(), len, value),
                 Some(ArrayInit::Wide(pairs)) => {
                     let elements = data.cast::<WideElement>();
                     for (index, &pair) in pairs.iter().enumerate() {
@@ -201,6 +203,32 @@ impl ArrayLayout {
                 }
             }
         }
+    }
+}
+
+// The caller owns an aligned, possibly uninitialized tail of `len` reference slots.
+// Equal stores may overlap while the array is private. Always write whole
+// slots so the fill preserves reference provenance and tagged immediates.
+#[inline]
+unsafe fn repeat_page_refs(data: *mut GcSlot, len: usize, value: GcSlot) {
+    // SAFETY: first, middle and last cover lengths 1–3. For longer tails
+    // every group starts at or before len - 4. The last one ends exactly
+    // at len, including when it overlaps the preceding group.
+    unsafe {
+        if len < 4 {
+            if len != 0 {
+                data.write(value);
+                data.add(len / 2).write(value);
+                data.add(len - 1).write(value);
+            }
+            return;
+        }
+        let mut offset = 0;
+        while offset < len - 4 {
+            data.add(offset).cast::<[GcSlot; 4]>().write([value; 4]);
+            offset += 4;
+        }
+        data.add(len - 4).cast::<[GcSlot; 4]>().write([value; 4]);
     }
 }
 
@@ -839,5 +867,20 @@ impl Array {
             // denotes a vacancy at every inline enum width.
             unsafe { self.data().add(start * width).write_bytes(0, count * width) };
         }
+    }
+}
+
+#[test]
+fn repeated_references_fill_only_the_requested_slots() {
+    let mut heap = GcHeap::new();
+    let value = heap.alloc_leaf(0, &[37]).unwrap();
+    for len in 0..=65 {
+        // Include both neighbors, even for an empty or partial group.
+        let mut slots = [GcSlot::NULL; 67];
+        let mut expected = slots;
+        expected[1..1 + len].fill(value);
+        // SAFETY: the entire range is private, aligned and writable.
+        unsafe { repeat_page_refs(slots.as_mut_ptr().add(1), len, value) };
+        assert_eq!(slots, expected, "reference count {len}");
     }
 }

@@ -27,10 +27,12 @@ array construction, result flow and nested calls. Keep the remaining
 [step 24 work](#value-layout-and-allocation) on escaping and erased
 values, then remeasure retained storage and page demand at 25–26.
 Revisit [general non-leaf expansion](jit-inlining-escape-and-call-abi-design.md#design-required-before-general-non-leaf-expansion)
-only with a concrete recovery design. The Mac JIT / HotSpot result
-is 1.738× overall. Storage and Havlak have the largest gaps. All
-three NA07 group targets remain open. Retain the Windows and cross-ABI
-controls before accepting the full scorecard.
+only with a concrete recovery design. The [AWFY scorecard](native-execution-architecture-design.md#scorecard)
+requires ≤1.30× overall now, ≤1.20× longer term and every case below
+2× in both stages. The Mac result is 1.738× overall with six misses.
+Follow the [individual diagnoses](native-runtime-workloads-plan.md#individual-awfy-diagnoses)
+to isolate each cause before changing shared code. Retain Windows and
+cross-ABI controls before accepting the full scorecard.
 
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
