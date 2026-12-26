@@ -30,111 +30,90 @@ use crate::{
 };
 
 use super::{
-    GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool,
+    GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout,
     callables::{Callable, CallerSlot},
+    collection::Collection,
     storage::{NativeTail, ShortLiteral},
     strings::StringLiteralPool,
 };
 
-#[cfg(feature = "gc-stress")]
-#[test]
-#[should_panic(expected = "GC stress: missing published root")]
-fn stress_detects_missing_root_occupancy() {
-    let mut heap = GcHeap::new();
-    let slot = heap.alloc_leaf(0, &[1]).unwrap();
-    let published = [slot.ptr().unwrap().addr()];
-    // SAFETY: simulate a missing root using only its numeric address after sweep.
-    unsafe { heap.collect(&[]) }.unwrap();
-    heap.check_occupancy(&published);
-}
+pub(in crate::heap) mod generations;
 
-#[cfg(not(debug_assertions))]
 #[test]
-#[ignore = "private release-only compact heap stress timing probe"]
+#[ignore = "repeated half-live chain stress"]
 fn heap_stress() {
-    use std::{
-        hint::black_box,
-        time::{Duration, Instant},
-    };
-
     const ROUNDS: usize = 100;
     const NODES: usize = 4096;
     let mut heap = GcHeap::new();
-    let mut allocation = Duration::ZERO;
-    let mut collection = Duration::ZERO;
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         let mut head = GcSlot::NULL;
         let mut survivor = GcSlot::NULL;
-        let start = Instant::now();
         for index in 0..NODES {
             // SAFETY: head is a same-heap edge, and allocating cannot collect.
-            head = unsafe { heap.alloc(0, &[head], black_box(&[index as u64])) }.unwrap();
+            head = unsafe { heap.alloc(0, &[head], &[index as u64]) }.unwrap();
             if index == NODES / 2 - 1 {
                 survivor = head;
             }
         }
-        allocation += start.elapsed();
-        let start = Instant::now();
-        // SAFETY: a live half-chain survives; all other nodes may be reclaimed.
-        unsafe { heap.collect(&[survivor]) }.unwrap();
-        collection += start.elapsed();
+        // SAFETY: a live half-chain survives. A full trace every fourth
+        // round also checks old garbage from the preceding Minor stops.
+        unsafe {
+            if round % 4 == 3 {
+                heap.collect(&[survivor]).unwrap();
+            } else {
+                heap.minor(&[survivor]).unwrap();
+                if round % 4 == 0 {
+                    heap.start_mark(&[survivor], 512).unwrap();
+                } else {
+                    heap.advance_mark(&[survivor], 0, 768).unwrap();
+                }
+                assert_eq!(heap.phase.marking(), round % 4 != 2);
+            }
+        }
         assert_eq!(
             unsafe { heap.scalars(survivor) }.unwrap(),
             [(NODES / 2 - 1) as u64]
         );
     }
-    let start = Instant::now();
     // SAFETY: no earlier roots are used after this final sweep.
     unsafe { heap.collect(&[]) }.unwrap();
-    let cleanup = start.elapsed();
     assert_eq!(heap.live_bytes, 0);
-    println!(
-        "heap: rounds={ROUNDS} nodes_per_round={NODES} surviving_nodes_per_round={} alloc_ns={} collect_ns={} final_collect_ns={}",
-        NODES / 2,
-        allocation.as_nanos(),
-        collection.as_nanos(),
-        cleanup.as_nanos()
-    );
 }
 
 #[test]
-fn page_string_reservation_survives_collection_and_rolls_back() {
+fn page_string_polls_before_fill_and_charges_only_complete_text() {
     let mut heap = GcHeap::with_limit(16);
-    let class = heap.page_string_class(8).unwrap();
-    assert_eq!(class.bytes, 16);
-    assert!(heap.page_string_class(505).is_none());
-    assert!(heap.page_string_class(72).is_none());
+    for (len, size) in [(505, 516), (72, 80)] {
+        let denied = heap.build_string(
+            len,
+            |heap, bytes| {
+                assert_eq!(bytes, size);
+                heap.check_allocation(bytes)
+            },
+            |_, _| unreachable!(),
+        );
+        assert_eq!(denied, Err(GcError::LimitExceeded));
+    }
     heap.fail_object_allocation = true;
-    // SAFETY: the callback keeps the heap untouched.
-    let failed = unsafe { heap.build_page_string(class, |_, _| Ok::<_, GcError>(())) };
+    let failed = heap.build_string(8, |_, _| Ok::<_, GcError>(()), |_, _| unreachable!());
     assert_eq!(failed, Err(GcError::AllocationFailure));
 
-    let mut released = None;
-    // SAFETY: the callback keeps the heap in place. The private reservation
-    // is the only occupied slot, so collection does not need other roots.
-    let interrupted = unsafe {
-        heap.build_page_string(class, |heap, writer| {
-            writer.push("κ");
-            released = heap.reserved_string;
-            heap.collect(&[])?;
-            assert_eq!(heap.live_bytes, 0);
-            Err(GcError::InvalidSlot)
-        })
-    };
-    assert_eq!(interrupted, Err(GcError::InvalidSlot));
-    assert!(heap.reserved_string.is_none());
-
-    // SAFETY: the same empty-root collection contract applies on reuse.
-    let slot = unsafe {
-        heap.build_page_string(class, |heap, writer| {
-            assert_eq!(heap.reserved_string, released);
-            writer.push("κ");
-            heap.collect(&[])?;
-            writer.push("agari!");
-            Ok::<_, GcError>(())
-        })
-    }
-    .unwrap();
+    let slot = heap
+        .build_string(
+            8,
+            |heap, bytes| {
+                assert_eq!(bytes, 16);
+                // SAFETY: the heap is empty at this allocation poll.
+                unsafe { heap.collect(&[]) }
+            },
+            |heap, mut out| {
+                out.push("κ");
+                assert_eq!(heap.live_bytes(), 0);
+                out.push("agari!");
+                Ok(())
+            },
+        )
+        .unwrap();
     assert_eq!(heap.live_bytes, 16);
     assert_eq!(heap.check_allocation(1), Err(GcError::LimitExceeded));
     assert!(heap.individual.is_empty());
@@ -149,45 +128,52 @@ fn page_string_reservation_survives_collection_and_rolls_back() {
 }
 
 #[test]
-fn string_rollback_keeps_later_same_class_allocations_live() {
-    // The nested allocation can stay in the word, advance one word
-    // within the page, or start a different page.
+fn interrupted_string_leaves_the_next_slot_free_across_word_and_page_cuts() {
+    // Next allocation in the same word, at the last bit or at the last slot.
     for (filled, length, words, stride, same_page) in [
-        (0, 400, 32, 512, true),
+        (1, 400, 32, 512, true),
         (63, 8, 1, 16, true),
         (6, 400, 32, 512, false),
     ] {
         let mut heap = GcHeap::new();
-        let class = heap.page_string_class(length).unwrap();
-        assert_eq!(class.bytes, stride);
-        for _ in 0..filled {
+        for _ in 1..filled {
             heap.alloc_leaf(0, &[11; 32][..words]).unwrap();
         }
-        let mut reserved = 0;
-        let mut peer = None;
-        // SAFETY: the nested allocation leaves the heap in place and
-        // cannot observe or claim the reserved string's private slot.
-        let result = unsafe {
-            heap.build_page_string(class, |heap, _| {
-                reserved = heap.reserved_string.unwrap().0.addr();
-                peer = Some(heap.alloc_leaf(0, &[71; 32][..words])?);
-                Err(GcError::InvalidSlot)
-            })
+        let peer = heap.alloc_leaf(0, &[71; 32][..words]).unwrap();
+        let fill = |heap: &mut GcHeap, unwind: bool| {
+            heap.build_string(
+                length,
+                |_, bytes| {
+                    assert_eq!(bytes, stride);
+                    Ok(())
+                },
+                |_, mut out| {
+                    out.push("κ");
+                    if unwind {
+                        panic!("interrupted copy");
+                    }
+                    Err(GcError::InvalidSlot)
+                },
+            )
         };
-        assert_eq!(result, Err(GcError::InvalidSlot));
-        assert_eq!(heap.live_bytes, (filled + 1) * class.bytes);
-        let peer = peer.unwrap();
-        assert_eq!(page_of(address(peer)) == page_of(reserved), same_page);
+        assert_eq!(fill(&mut heap, false), Err(GcError::InvalidSlot));
+        let panic = catch_unwind(AssertUnwindSafe(|| fill(&mut heap, true))).unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"interrupted copy"));
+        assert_eq!(heap.live_bytes, filled * stride);
         let reused = heap.alloc_leaf(0, &[23; 32][..words]).unwrap();
-        assert_eq!(address(reused), reserved);
+        assert_eq!(address(reused), address(peer) + stride);
         let next = heap.alloc_leaf(0, &[37; 32][..words]).unwrap();
-        assert_eq!(address(next), address(peer) + stride);
-        // SAFETY: both successful leaves are still live and explicitly
-        // rooted for this collection. The earlier filler slots are dead.
-        unsafe { heap.collect(&[peer, reused]) }.unwrap();
-        assert_eq!(heap.live_bytes, 2 * class.bytes);
-        // SAFETY: the peer survived in the same heap.
-        assert_eq!(unsafe { heap.scalars(peer) }.unwrap(), &[71; 32][..words]);
+        assert_eq!(page_of(address(next)) == page_of(address(peer)), same_page);
+        if same_page {
+            assert_eq!(address(next), address(reused) + stride);
+        }
+        // SAFETY: retain the two initialized leaves through the collection.
+        unsafe {
+            heap.collect(&[peer, reused]).unwrap();
+            assert_eq!(heap.live_bytes, 2 * stride);
+            assert_eq!(heap.scalars(peer).unwrap(), &[71; 32][..words]);
+            assert_eq!(heap.scalars(reused).unwrap(), &[23; 32][..words]);
+        }
     }
 }
 
@@ -240,13 +226,13 @@ fn native_reservation_preserves_the_canonical_failure_and_collection_point() {
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.alloc_leaf(0, &[7]), Err(GcError::AllocationFailure));
     // The next charge equals both limits. Pressure must win here.
-    heap.set_min_gc_threshold(32);
+    heap.set_young_budget(32);
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.live_bytes, 16);
     // SAFETY: the rooted leaf has survived every collection.
     unsafe { heap.collect(&[first]).unwrap() };
     // The same charge at the hard limit alone must succeed.
-    heap.set_min_gc_threshold(64);
+    heap.set_young_budget(64);
     let layout = ObjectLayout::new(0, 1).unwrap();
     let ptr = heap.reserve_existing(0).unwrap();
     // SAFETY: this exclusive 16-byte slot fits the one-word leaf.
@@ -302,7 +288,6 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
         // SAFETY: all supplied roots are still live; the omitted slot is never dereferenced again.
         unsafe { heap.collect(&surviving).unwrap() };
         assert_eq!(heap.live_bytes, count * stride);
-        assert!(heap.pool.is_none(), "standalone heaps do not create a pool");
         let replacement = (0..count)
             .find_map(|_| {
                 let slot = heap.alloc_leaf(4, &scalars).unwrap();
@@ -316,9 +301,7 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
 
 #[test]
 fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
-    let pool = PagePool::default();
-    let mut heap = GcHeap::with_page_pool(pool.clone());
-    let mut peer = GcHeap::with_page_pool(pool);
+    let mut heap = GcHeap::new();
     let stride = SLOT_SIZES[2];
     let count = (PAGE_BYTES - DATA_OFFSET) / stride;
     let words = [42; 4];
@@ -332,7 +315,7 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
         }
         page_of(address(first))
     };
-    let idle = fill_page(&mut heap, &[0; 2], SLOT_SIZES[1]);
+    fill_page(&mut heap, &[0; 2], SLOT_SIZES[1]);
     let old = [(); 4].map(|()| fill_page(&mut heap, &words, stride));
     let prefix = PAGE_BYTES.div_ceil(stride) - count;
     roots.extend((0..prefix).map(|_| heap.alloc_leaf(2, &words).unwrap()));
@@ -343,11 +326,10 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     // SAFETY: all roots are live in this heap. Old addresses are integers only.
     unsafe { heap.collect(&roots).unwrap() };
     assert_eq!(heap.live_bytes(), charge);
-    // One excess page, the idle page and one new block, in any order.
-    let mut acquire = || [(); 3].map(|()| fill_page(&mut peer, &words, stride));
-    let shared = acquire();
-    assert!(shared.contains(&idle));
-    assert_eq!(shared.iter().filter(|base| old.contains(base)).count(), 1);
+    // Two live pages in the 48 B class plus three spares, and three
+    // pages of 16 B slots. The idle class and fourth spare detached.
+    assert_eq!(heap.classes.work_pages(Collection::Full), 8);
+    assert!(heap.reserve_existing(1).is_none());
 
     let fill_holes = |heap: &mut GcHeap| {
         for i in prefix..count {
@@ -363,7 +345,6 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     let fresh = GcSlot::from_ptr(ptr);
     let recycled = page_of(address(fresh));
     assert!(old.contains(&recycled));
-    assert!(!shared.contains(&recycled));
     assert_eq!(address(fresh), recycled + DATA_OFFSET);
 
     // Removing two untouched spares brings both surviving pages forward.
@@ -373,9 +354,7 @@ fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     assert_eq!(heap.live_bytes(), charge);
     fill_holes(&mut heap);
     assert!(heap.reserve_existing(2).is_none());
-    let returned = acquire();
-    assert!(returned.contains(&recycled));
-    assert!(returned.iter().all(|base| old.contains(base)));
+    assert_eq!(heap.classes.work_pages(Collection::Full), 5);
 }
 
 #[test]
@@ -469,7 +448,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     drop(lease);
     assert!(code.upgrade().is_some());
     // SAFETY: only the anchor is retained. Sweep must drop all weak owners.
-    unsafe { heap.collect(&[anchor]) }.unwrap();
+    unsafe { heap.minor(&[anchor]) }.unwrap();
     assert_eq!(heap.live_bytes(), stride);
     assert!(code.upgrade().is_none());
 }
@@ -512,7 +491,8 @@ fn reused_closure_tag_does_not_merge_live_selections() {
         assert_eq!(heap.layout_tag(new), Ok(0));
         assert!(heap.generated_target(old, selected.image_id()).is_none());
         assert!(heap.generated_target(new, unit.image_id()).is_none());
-        heap.collect(&[new]).unwrap();
+        heap.minor(&[new]).unwrap();
+        heap.start_mark(&[new], 1).unwrap();
         let again = allocate(&mut heap, &selected);
         assert_eq!(heap.layout_tag(again), Ok(1));
         for slot in [new, again] {
@@ -587,16 +567,17 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     let wrapper = unsafe { heap.alloc(1, &[large], &[]) }.unwrap();
     assert_eq!(code.strong_count(), 3);
     // SAFETY: the two closures are reached directly and through the wrapper.
-    unsafe { heap.collect(&[small, wrapper, collider]) }.unwrap();
+    unsafe { heap.minor(&[small, wrapper, collider]) }.unwrap();
     assert_eq!(code.strong_count(), 3);
 
     heap.fail_mark_growth = true;
     // SAFETY: neither interrupted collection reclaims storage.
     unsafe {
         assert_eq!(
-            heap.collect(&[small, wrapper, collider]),
+            heap.start_mark(&[small, wrapper, collider], 1),
             Err(GcError::AllocationFailure)
         );
+        assert!(!heap.phase.marking());
     }
     let failure = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: all objects are still allocated. Stop before any sweep.
@@ -617,14 +598,28 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
         heap.collect(&[collider]).unwrap();
     }
     assert_eq!(code.strong_count(), 1);
+    // SAFETY: only the rooted collider remains. The next closure is
+    // constructed and promoted during an unrelated old tail scan.
+    unsafe {
+        let pair = heap.alloc(0, &[collider, collider], &[]).unwrap();
+        heap.minor(&[pair]).unwrap();
+        heap.start_mark(&[pair], 1).unwrap();
+    }
     let again = reserve(&mut heap).unwrap();
     let mut other = GcHeap::new();
     let independent = allocate(&mut other, first, &[]).unwrap();
     drop(lease);
     // SAFETY: each actor roots only its own instance of the same target.
     unsafe {
-        heap.collect(&[again]).unwrap();
+        heap.minor(&[again]).unwrap();
+        heap.advance_mark(&[again], 0, 1).unwrap();
+        assert!(!heap.phase.marking());
         assert_eq!(code.strong_count(), 2);
+        let (id, owner) = heap
+            .generated_target(again, code.upgrade().unwrap().image_id())
+            .unwrap();
+        assert_eq!(id, first);
+        assert!(Arc::ptr_eq(owner, &code.upgrade().unwrap()));
         heap.collect(&[]).unwrap();
         assert_eq!(code.strong_count(), 1);
         other.collect(&[independent]).unwrap();
@@ -706,20 +701,22 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
 fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
     let budget = GcHeap::with_limit(4096);
     let child_bytes = budget.upcoming_tail_bytes(0, 1).unwrap();
-    let future_bytes = budget.upcoming_future_bytes(1, 1).unwrap();
+    let future_bytes = budget.upcoming_future_bytes(2, 1).unwrap();
     let mut heap = GcHeap::with_limit(child_bytes + future_bytes);
     let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let child = heap.alloc_leaf(0, &[23]).unwrap();
     // SAFETY: allocation does not collect and the child is from this heap.
-    let future = unsafe { heap.alloc_script_future(lease, body, &[child], &[71]) }.unwrap();
+    let future = unsafe { heap.alloc_script_future(lease, body, &[child, child], &[71]) }.unwrap();
     assert_eq!(heap.live_bytes(), child_bytes + future_bytes);
     let alias = future;
     // SAFETY: the Future and child remain live through the first collection.
     // The simulated VM roots the copied capture before claiming. After the
     // second collection the child is only examined before the final sweep.
     unsafe {
-        heap.collect(&[future]).unwrap();
+        heap.minor(&[future]).unwrap();
+        heap.start_mark(&[future], 1).unwrap();
+        assert!(heap.phase.marking());
         assert!(heap.is_future(alias));
         let (selected, selected_body) = heap.script_future(future).unwrap();
         assert_eq!(selected_body, body);
@@ -743,7 +740,9 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
         drop(selected);
         assert!(old_code.upgrade().is_none());
 
-        heap.collect(&vm_roots).unwrap();
+        // Resume a slice after claim discarded the unvisited capture.
+        heap.advance_mark(&vm_roots, 0, 1).unwrap();
+        assert!(!heap.phase.marking());
         assert_eq!(heap.scalars(capture), Ok(&[23][..]));
         heap.collect_with_weak(&[alias], |marked| assert!(!marked.is_marked(capture)))
             .unwrap();
@@ -852,7 +851,10 @@ fn wide_tail_counts_preserve_parked_references_and_mixed_scalars() {
     // live across the collection solely by its aggregate.
     unsafe {
         let parked = heap.alloc_parked_refs(&bank).unwrap();
-        heap.collect(&[parked]).unwrap();
+        heap.minor(&[parked]).unwrap();
+        heap.start_mark(&[parked], bank.len() - 1).unwrap();
+        assert!(!child.ptr().unwrap().is_marked());
+        heap.advance_mark(&[parked], 0, 1).unwrap();
         let refs = heap.refs(parked).unwrap();
         assert_eq!(refs.len(), bank.len());
         assert_eq!(refs.last(), Some(&child));
@@ -915,7 +917,20 @@ fn leased_literals_are_marked_without_joining_the_heap() {
     let literals = StringLiteralPool::default();
     let literal = literals.intern("κ").unwrap();
     let mut heap = GcHeap::new();
+    heap.lease_literals(&Arc::from([literal.clone()])).unwrap();
     assert!(ShortLiteral::lookup("κ").is_none());
+    let escaped = literal.slot();
+    // SAFETY: the source table is gone. A clean old holder is the
+    // only script path to the escaped string across both Minor stops.
+    unsafe {
+        let holder = heap.alloc(0, &[GcSlot::NULL, escaped], &[]).unwrap();
+        heap.minor(&[holder]).unwrap();
+        heap.start_mark(&[holder], 1).unwrap();
+        heap.minor(&[holder]).unwrap();
+        heap.advance_mark(&[holder], 0, 1).unwrap();
+        assert!(heap.literals.owns(escaped.ptr().unwrap()));
+        assert_eq!(heap.string(heap.refs(holder).unwrap()[1]), Ok("κ"));
+    }
     for (text, slot) in [
         ("κ", literal.slot()),
         ("", ShortLiteral::lookup("").unwrap().slot()),
@@ -933,23 +948,21 @@ fn leased_literals_are_marked_without_joining_the_heap() {
             assert_eq!(heap.host_handle(slot), None);
         }
     }
+    assert!(!heap.literals.owns(escaped.ptr().unwrap()));
     assert!(heap.individual.is_empty());
     assert_eq!(heap.live_bytes, 0);
 }
 
 #[test]
-fn nullable_slots_and_cross_heap_page_pool_reuse() {
+fn nullable_slots_are_empty_roots_and_invalid_objects() {
     assert_eq!(size_of::<GcSlot>(), size_of::<usize>());
     // SAFETY: the transparent slot word represents null with a zero raw pointer.
     assert_eq!(unsafe { std::mem::zeroed::<GcSlot>() }, GcSlot::NULL);
     assert!(GcSlot::NULL.is_null());
     assert!(!GcSlot::NULL.is_inline());
     assert!(GcSlot::NULL.ptr().is_none());
-    let pool = PagePool::default();
-    let mut heap = GcHeap::with_page_pool(pool.clone());
-    let mut other = GcHeap::with_page_pool(pool);
-    let slot = heap.alloc_leaf(1, &[3]).unwrap();
-    let old_page = page_of(address(slot));
+    let mut heap = GcHeap::new();
+    heap.alloc_leaf(1, &[3]).unwrap();
     // SAFETY: NULL is valid as a root-bank entry and does not dereference anything.
     unsafe {
         assert_eq!(heap.layout_tag(GcSlot::NULL), Err(GcError::InvalidSlot));
@@ -960,10 +973,7 @@ fn nullable_slots_and_cross_heap_page_pool_reuse() {
         heap.collect(&[GcSlot::NULL]).unwrap();
     }
     assert_eq!(heap.live_bytes, 0);
-    let new = other.alloc_leaf(2, &[9; 31]).unwrap();
-    assert_eq!(page_of(address(new)), old_page);
-    // SAFETY: this pointer was minted by the new owner after recycling the page.
-    assert_eq!(unsafe { other.scalars(new) }, Ok(&[9; 31][..]));
+    assert_eq!(heap.classes.work_pages(Collection::Full), 0);
 }
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -1052,7 +1062,14 @@ fn weak_processing_precedes_reclamation_and_panics_do_not_leave_marks() {
     let mut heap = GcHeap::new();
     let live = heap.alloc_leaf(1, &[]).unwrap();
     let dead = heap.alloc_leaf(2, &[42; 64]).unwrap();
-    let weak_only = heap.alloc_leaf(3, &[0; 3]).unwrap();
+    // SAFETY: both entries point to this live individually owned object.
+    let weak_only = unsafe { heap.alloc(3, &[dead, dead], &[]) }.unwrap();
+    // SAFETY: all weak keys survive. A fresh full trace must forget live.
+    unsafe {
+        heap.minor(&[live, weak_only]).unwrap();
+        heap.start_mark(&[live, weak_only], 1).unwrap();
+        assert!(heap.phase.marking());
+    }
     let mut weak = HashMap::from([(live, 1), (dead, 2), (weak_only, 3)]);
     let before = heap.live_bytes;
     let failure = catch_unwind(AssertUnwindSafe(|| {
@@ -1061,15 +1078,21 @@ fn weak_processing_precedes_reclamation_and_panics_do_not_leave_marks() {
             heap.collect_with_weak(&[dead, weak_only], |marked| {
                 assert!(marked.is_marked(dead));
                 assert!(marked.is_marked(weak_only));
+                assert!(!marked.is_marked(live));
                 panic!("interrupted weak processing");
             })
             .unwrap();
         }
     }));
-    assert!(failure.is_err());
+    let error = failure.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<&str>(),
+        Some(&"interrupted weak processing")
+    );
     assert_eq!(heap.live_bytes, before);
+    assert!(!heap.phase.marking());
 
-    // SAFETY: no sweep has yet completed, and this callback removes every unmarked key.
+    // SAFETY: every registered key is still live and this callback prunes dead keys.
     unsafe {
         heap.collect_with_weak(&[live], |marked| {
             weak.retain(|&slot, &mut tag| {
@@ -1155,7 +1178,7 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
         Err(GcError::LayoutOverflow)
     ));
     let mut heap = GcHeap::new();
-    heap.set_min_gc_threshold(16);
+    heap.set_young_budget(16);
     let first = heap.alloc_leaf(1, &[55]).unwrap();
     assert!(heap.collection_due());
     let second = heap.alloc_leaf(2, &[66]).unwrap();
@@ -1172,23 +1195,42 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
 }
 
 #[test]
-fn only_unlimited_heaps_keep_a_nearby_collection_target() {
-    for (limit, after_one_drop) in [(usize::MAX, 224), (256, 192)] {
-        let mut heap = GcHeap::with_limit(limit);
-        heap.set_min_gc_threshold(32);
-        let roots = [(); 7].map(|()| heap.alloc_leaf(1, &[7]).unwrap());
-
-        // One lost leaf fits the 32-byte margin. Two exceed that cap.
-        // After 2 -> 1 even a 32-byte margin exceeds the live set.
-        for (count, target) in [(7, 224), (6, after_one_drop), (5, 160), (2, 64), (1, 32)] {
-            // SAFETY: each retained prefix is a subset of the last live roots.
-            unsafe { heap.collect(&roots[..count]).unwrap() };
-            assert_eq!(heap.live_bytes(), 16 * count);
-            let room = target - heap.live_bytes();
-            assert!(!heap.collection_due_for(room - 1));
-            assert!(heap.collection_due_for(room));
-        }
+fn pressure_is_relative_to_each_committed_live_set() {
+    let mut heap = GcHeap::with_limit(128);
+    heap.set_young_budget(32);
+    let roots = [(); 7].map(|()| heap.alloc_leaf(1, &[7]).unwrap());
+    for (count, first_due) in [(7, 17), (6, 32), (1, 32)] {
+        // SAFETY: each retained prefix is a subset of the last live roots.
+        unsafe { heap.collect(&roots[..count]).unwrap() };
+        assert_eq!(heap.live_bytes(), 16 * count);
+        // Hard pressure only on overflow. Young pressure at exact fill.
+        assert!(!heap.collection_due_for(first_due - 1));
+        assert!(heap.collection_due_for(first_due));
+        assert_eq!(
+            heap.reservation_ceiling(),
+            heap.live_bytes() + first_due - 1
+        );
     }
+
+    // A fully surviving interval extends the next one past the hard
+    // limit. Both poll paths must still allow exact fit and no more.
+    let a = heap.alloc_leaf(0, &[1]).unwrap();
+    let b = heap.alloc_leaf(0, &[2]).unwrap();
+    let retained = [roots[0], a, b];
+    // SAFETY: the old leaf and both new leaves are live.
+    unsafe { heap.minor(&retained).unwrap() };
+    assert_eq!(heap.reservation_ceiling(), 128);
+    assert!(!heap.collection_due_for(80));
+    assert!(heap.collection_due_for(81));
+    for _ in 0..5 {
+        heap.alloc_leaf(0, &[3]).unwrap();
+    }
+    // SAFETY: no new slot survives. Cumulative survival is now 32/112.
+    unsafe { heap.minor(&retained).unwrap() };
+    assert_eq!(heap.live_bytes(), 48);
+    assert!(!heap.collection_due_for(31));
+    assert!(heap.collection_due_for(32));
+    assert_eq!(heap.reservation_ceiling(), 79);
 }
 
 #[test]

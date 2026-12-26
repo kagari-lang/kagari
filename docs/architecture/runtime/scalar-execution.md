@@ -243,9 +243,11 @@ address is serialized, stored in a frame or trusted from a script.
   reject tuples and immutable headers. Arrays
   check the entire unsigned index against the u32 length, physical
   kind and stored carrier. A vacant reference cannot complete a read.
-  With no Host registry, ordinary verified reference writes have no
-  Host retention work. New collector write barriers would also need
-  to cover these writes before enabling such a collector.
+  Direct reference stores require both Host clearance and unchanged
+  [collector metadata](../../gc-implementation-design.md#arrays-and-generated-stores).
+  Return to Rust **before** the store for the first registration of
+  an old parent or the first write to a clean card. A later store
+  to the same dirty card can complete in the segment.
 - The leaf cannot grow a bank, allocate, collect, enter Rust, park or
   change frames. All backward transfers requiring cancellation return
   to Rust before the edge, including an offset-zero loop. No internal

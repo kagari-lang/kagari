@@ -12,17 +12,14 @@ use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
 use crate::{
     code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError},
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
-    heap::page::PagePool,
 };
 
 use super::program::Program;
 
-/// One immutable provider installation and a pool of vacant pages, not an actor
-/// or a source compilation session. Linked programs may outlive the engine.
+/// Immutable provider installation. Linked programs may outlive the engine.
 #[derive(Default)]
 pub struct Engine {
     linker: ModuleLinker,
-    pages: PagePool,
     jit: JitPreparationConfig,
     require_patch: bool,
 }
@@ -31,7 +28,6 @@ impl Engine {
     pub(crate) fn new(bindings: Bindings) -> Self {
         Self {
             linker: ModuleLinker { bindings },
-            pages: PagePool::default(),
             jit: JitPreparationConfig::default(),
             require_patch: false,
         }
@@ -69,7 +65,7 @@ impl Engine {
         cancel: &CancellationToken,
     ) -> Result<Program, LinkError> {
         let linked = self.link_verified(product, cancel)?;
-        Ok(Program::new(linked, self.pages.clone()))
+        Ok(Program::new(linked))
     }
 
     /// Reject installations that cannot accept independent patches.
@@ -133,7 +129,7 @@ impl Engine {
         if self.require_patch {
             linked.directory()?;
         }
-        Ok(Program::new(linked, self.pages.clone()))
+        Ok(Program::new(linked))
     }
 }
 

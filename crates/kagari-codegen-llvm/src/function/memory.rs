@@ -11,9 +11,9 @@ use kagari_codegen::{
 };
 use kagari_exec::{
     abi::native_call::JIT_STATUS_INVALID_RUNTIME,
-    jit::{CallArgs, JitBody, JitSlot, ScalarOperand},
+    jit::{CallArgs, JitBody, JitSlot, JitVmCtx, ScalarOperand},
 };
-use std::fmt::Write;
+use std::{fmt::Write, mem::offset_of};
 
 fn metadata(area: Area) -> &'static str {
     match area {
@@ -141,6 +141,25 @@ impl Memory for Function<'_> {
             metadata(area)
         )
         .unwrap();
+    }
+
+    fn when(&mut self, condition: Reg, _: bool, emit: impl FnOnce(&mut Self)) {
+        let n = self.label();
+        writeln!(
+            self.ir,
+            "  br i1 {condition}, label %write{n}, label %done_write{n}\nwrite{n}:"
+        )
+        .unwrap();
+        emit(self);
+        writeln!(self.ir, "  br label %done_write{n}\ndone_write{n}:").unwrap();
+    }
+
+    fn remember(&mut self, parent: Reg) {
+        let offset = offset_of!(JitVmCtx, remember);
+        let slot = self.tmp(0, format_args!("getelementptr i8, ptr %ctx, i64 {offset}"));
+        let callback = self.tmp(0, format_args!("load ptr, ptr {slot}"));
+        let ptr = self.pointer(parent, 0);
+        writeln!(self.ir, "  call void {callback}(ptr %runtime, ptr {ptr})").unwrap();
     }
 
     fn load_or(&mut self, condition: Reg, ptr: Reg, load: Load, other: Reg) -> Reg {

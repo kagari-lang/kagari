@@ -193,12 +193,7 @@ fn switch_chain_keeps_each_predecessors_arguments_and_first_match() {
         (low + 4, trap, UNWRITTEN, usize::MAX),
         (low & u64::from(u32::MAX), trap, UNWRITTEN, usize::MAX),
     ] {
-        let mut ctx = JitVmCtx::new(
-            ptr::null_mut(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::null_mut());
         let mut out = UNWRITTEN;
         // SAFETY: the image and both words outlive this scalar-only invocation.
         let actual = unsafe { entry.invoke(&mut ctx, &key, &mut out) };

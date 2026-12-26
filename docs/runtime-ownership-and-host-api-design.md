@@ -116,12 +116,13 @@ Three internal boundaries are required during this migration:
    once-only evaluation, atomic commit boundaries and temporary protection across
    safepoints. Mutable traced slots are not exposed to arbitrary callers.
 
-The current stop-the-world collector needs no generational or incremental write
-barrier. Establish the write boundary now without implementing a second collector,
-a configurable GC framework or speculative barrier state. A later collector can
-attach its required barrier at that boundary; the boundary itself is not proof
-that a particular future barrier protocol is correct. Safepoints remain coordinated
-with execution, and no collection/reentry occurs while incompatible storage or
+Young collection and incremental marking share one
+[post-store barrier](gc-implementation-design.md#one-write-barrier).
+It records old destinations, including affected cards of large reference
+arrays. Root changes follow the [root publication rules](gc-implementation-design.md#root-coverage).
+For example, a handle created during marking enters the root slab's
+insertion interval even when it reuses a position already scanned.
+Safepoints exclude collection and reentry while incompatible storage or
 payload leases are active.
 
 | Later change | Expected affected boundary and remaining work |
@@ -129,24 +130,20 @@ payload leases are active.
 | Ordinary library function or registered struct/enum | Registration/object operations and existing layout traversal; no collector algorithm change |
 | Managed payload with script references | Registered traced storage and checked mutation adapters; no collector algorithm change |
 | Collection threshold or trigger policy | Accounting and collection driver |
-| Generational or incremental collection | Collector, barriers at all reference/root writes, initialization and safepoint protocols; validate metadata-store edges too |
 | Moving or compacting storage | ID-to-storage lookup, relocation and borrow/address-stability rules; Rust payloads may require separately allocated or pinned storage |
 | Concurrent collection | A separate synchronization and execution design; Runtime being Send supplies no concurrent-collector guarantee |
 
-Object IDs identify stable logical objects, not stable payload addresses. Slot
-generations detect stale IDs; they are unrelated to object age in a generational
-collector. Public handles and prepared bindings must retain checked identities,
-not cached payload pointers. Incremental, generational, moving and concurrent
-collectors remain outside the current collector; these contracts establish the boundaries
-needed to evaluate them later without promising a cost-free algorithm replacement.
+Object IDs identify stable logical objects. Slot generations detect stale
+IDs independently of object age. Public handles and prepared bindings must
+retain checked identities and must never cache payload pointers. The
+nonmoving collector stops one actor at each step.
 
 ## Reachability and reclamation
 
-Keep the current mark-sweep algorithm and safepoint scheduling. Its root inputs
-become explicit runtime records: active installation state, active frames and
-sessions, native temporaries, debugger retention, staged initialization state,
-prepared mutations and externally retained handles. Arbitrary Rust stacks and
-host object graphs are not scanned.
+The runtime records roots explicitly. These include active installation
+state, active frames and sessions, native temporaries, debugger retention,
+staged initialization state, prepared mutations and externally retained
+handles. Arbitrary Rust stacks and host object graphs are not scanned.
 
 The collector walks typed edges with an explicit worklist and visited sets:
 

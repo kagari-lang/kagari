@@ -454,6 +454,14 @@ leave the caller's bank unchanged. Use the current root to read the
 payload. Aliased mutation remains visible and reference stores retain
 their carrier and Host restrictions.
 
+The [store barrier](codegen-backend.md#managed-reference-stores) can call
+the noncollecting `remember` leaf even below a pending private call or
+from retained code. The leaf preserves both bank bases, roots, values
+and pending frames. It may grow the actor's dirty log, refresh the heap
+borrow and close the reservation ceiling. Generated allocation must
+observe that ceiling. No callback, safepoint, unwind or retry of the
+committed store is permitted.
+
 For a fixed array, verification fixes the element layout and publication
 requires every slot initialized. A reference read may return an inline
 enum but never a vacant slot. An installed Buffer adapter fixes the same

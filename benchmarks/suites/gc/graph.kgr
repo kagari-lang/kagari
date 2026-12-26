@@ -1,0 +1,95 @@
+use core::cmp::PartialOrd;
+
+struct Node {
+    val serial: u64,
+}
+
+struct Link {
+    var target: Node,
+}
+
+static var GRAPH: [Node] = [];
+static var RING: [Node] = [];
+static var LINKS: [Link] = [];
+
+pub fn setup(nodes: u64, entries: u64, links: u64) {
+    val first = Node { serial: 0u64 };
+    val graph = [first; nodes];
+    var i = 0u64;
+    while i < nodes {
+        graph[i] = Node { serial: i };
+        i += 1u64;
+    }
+    GRAPH = graph;
+    RING = [first; entries];
+    val parents = [Link { target: first }; links];
+    i = 0u64;
+    while i < links {
+        parents[i] = Link { target: first };
+        i += 1u64;
+    }
+    LINKS = parents;
+}
+
+// Force each node to escape through an observable reference slot. A ring
+// crossing a collection retains the last distinct value in every slot.
+pub fn churn(start: u64, count: u64) -> u64 {
+    val ring = RING;
+    val width = ring.len();
+    var i = start;
+    val end = start + count;
+    while i < end {
+        ring[i % width] = Node { serial: i };
+        i += 1u64;
+    }
+    ring[(end - 1u64) % width].serial
+}
+
+pub fn mutate(start: u64, count: u64) -> u64 {
+    val links = LINKS;
+    val graph = GRAPH;
+    val parents = links.len();
+    val nodes = graph.len();
+    var i = start;
+    val end = start + count;
+    while i < end {
+        links[i % parents].target = graph[i % nodes];
+        i += 1u64;
+    }
+    links[(end - 1u64) % parents].target.serial
+}
+
+pub fn check(written: u64, changed: u64) -> bool {
+    var i = 0u64;
+    val graph = GRAPH;
+    while i < graph.len() {
+        if graph[i].serial != i {
+            return false;
+        }
+        i += 1u64;
+    }
+    val ring = RING;
+    i = 0u64;
+    while i < ring.len() {
+        var expected = 0u64;
+        if i < written {
+            expected = i + (written - i - 1u64) / ring.len() * ring.len();
+        }
+        if ring[i].serial != expected {
+            return false;
+        }
+        i += 1u64;
+    }
+    val links = LINKS;
+    i = 0u64;
+    while i < links.len() {
+        if i < changed {
+            val last = i + (changed - i - 1u64) / links.len() * links.len();
+            if !(links[i].target === graph[last % graph.len()]) {
+                return false;
+            }
+        }
+        i += 1u64;
+    }
+    true
+}

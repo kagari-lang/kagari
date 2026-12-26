@@ -2,6 +2,8 @@
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
+#[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+use std::time::Instant;
 use std::{
     alloc::{Layout, alloc, dealloc},
     mem::offset_of,
@@ -16,7 +18,10 @@ use crate::{
     host::HostHandle,
 };
 use kagari_exec::{
-    heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT},
+    heap::{
+        self, ArrayKind, BARRIER, HAS_PAYLOAD, LARGE as GC_LARGE, OLD, PAYLOAD_SHIFT, REMEMBERED,
+        TAG_SHIFT,
+    },
     jit::AllocationLayout,
     layout::storage::PackedEnum,
 };
@@ -31,9 +36,7 @@ type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
 
 // Ordinary enum and struct tags can have the same numeric value.
 const SHARED_CLOSURE: u8 = 1 << 6;
-const GC_MARKED: u8 = 1 << 0;
-// Bit 1 is reserved for the optional generational collector's GC_OLD.
-const GC_LARGE: u8 = 1 << 2;
+pub(super) const GC_MARKED: u8 = 1 << 7;
 const GC_IMMORTAL: u8 = heap::IMMORTAL;
 // Semantic flag, independent of collector state and physical tail kind.
 const TUPLE_VALUE: u8 = heap::TUPLE;
@@ -43,8 +46,8 @@ const INTERFACE_SCALAR: u16 = heap::INTERFACE_SCALAR;
 #[derive(Debug)]
 pub(super) struct Block(NonNull<u8>, Layout);
 
-// SAFETY: moving an owning allocation token does not dereference its contents.
-// Only empty pages enter the shared pool; old slot bytes are never read on reuse.
+// SAFETY: moving the unique allocation owner leaves the bytes in place.
+// Heap payloads require Send, and any thread can free the allocation.
 unsafe impl Send for Block {}
 
 impl Block {
@@ -77,8 +80,12 @@ impl Block {
 
 impl Drop for Block {
     fn drop(&mut self) {
+        #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+        let start = Instant::now();
         // SAFETY: this is the original allocation pointer and its exact layout.
         unsafe { dealloc(self.base(), self.1) };
+        #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+        jit_metrics::deallocated(start, self.size());
     }
 }
 
@@ -123,10 +130,13 @@ impl ObjHeader {
         }
     }
 
-    fn first_visit(&self, callables: &mut CallableTable) -> bool {
+    #[inline(always)]
+    fn first_visit(&self, callables: Option<&mut CallableTable>) -> bool {
         // Even a zero-capture closure must retain its code on first visit.
-        if self.gc_color & SHARED_CLOSURE != 0 {
-            callables.mark(self.layout_tag);
+        if self.gc_color & SHARED_CLOSURE != 0
+            && let Some(table) = callables
+        {
+            table.mark(self.layout_tag);
         }
         match self.kind {
             ObjKind::Native => self.aux != 0,
@@ -220,12 +230,12 @@ impl GcHeap {
                 }
                 let len = (scalars / 2).try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Wide, len).ok()?;
-                (shape.complete, shape.header(false))
+                (shape.payload, shape.header(false))
             }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
-                (shape.complete, shape.header(false))
+                (shape.payload, shape.header(false))
             }
         };
         if !matches!(tail, NativeTail::WideArray)
@@ -398,6 +408,17 @@ unsafe impl Send for SlotWord {}
 const _: () = assert!(align_of::<ObjHeader>() >= 2);
 const INLINE: usize = heap::INLINE;
 const _: () = {
+    assert!(
+        GC_MARKED
+            | BARRIER
+            | GC_LARGE
+            | GC_IMMORTAL
+            | TUPLE_VALUE
+            | heap::STRUCT
+            | SHARED_CLOSURE
+            | REMEMBERED
+            == u8::MAX
+    );
     assert!(HEADER_SIZE == heap::HEADER as usize);
     if cfg!(target_pointer_width = "64") {
         assert!(DIRECT_REFS == HEADER_SIZE && DIRECT_SCALARS == HEADER_SIZE);
@@ -625,22 +646,25 @@ impl GcPtr {
     /// shared immutable leaves may be visited without exclusive heap access.
     // Keep the discovery check inside the edge walk.
     #[inline(always)]
-    pub(super) unsafe fn mark(self, callables: &mut CallableTable) -> bool {
+    pub(super) unsafe fn mark(self, callables: Option<&mut CallableTable>) -> bool {
         // SAFETY: the caller already handled shared immutable leaves.
-        let header = unsafe { &*self.0.as_ptr() };
-        debug_assert_eq!(header.gc_color & GC_IMMORTAL, 0);
-        if header.gc_color & GC_LARGE != 0 {
+        let flags = unsafe { self.flags() };
+        debug_assert_eq!(flags & GC_IMMORTAL, 0);
+        if flags & GC_LARGE != 0 {
+            if flags & GC_MARKED != 0 {
+                return false;
+            }
             // SAFETY: individually owned objects keep the mark in their header.
-            let header = unsafe { &mut *self.0.as_ptr() };
-            let was_marked = header.gc_color & GC_MARKED != 0;
-            header.gc_color |= GC_MARKED;
-            return !was_marked && header.first_visit(callables);
+            unsafe { (*self.0.as_ptr()).gc_color = flags | GC_MARKED };
+        } else {
+            let (page, offset) = self.page();
+            // SAFETY: provenance is from the owning page. Its header is disjoint
+            // from all object bytes, and collection has exclusive access.
+            if !unsafe { (&mut *page).mark(offset) } {
+                return false;
+            }
         }
-        let (page, offset) = self.page();
-        // SAFETY: provenance is from the owning page. Its header is disjoint
-        // from all object bytes, and collection has exclusive access.
-        let first_visit = unsafe { (&mut *page).mark(offset) };
-        first_visit && header.first_visit(callables)
+        unsafe { &*self.0.as_ptr() }.first_visit(callables)
     }
 
     /// Query an initialized object while the owning heap is paused before sweep.
@@ -655,26 +679,75 @@ impl GcPtr {
         unsafe { (&*page).is_marked(offset) }
     }
 
-    pub(super) unsafe fn sweep_individual(self) -> bool {
+    /// The operand must be the base of a live managed parent, never an immediate.
+    pub(super) unsafe fn from_parent(ptr: *mut u8) -> Self {
+        unsafe { Self(NonNull::new_unchecked(ptr.cast())) }
+    }
+
+    /// Read the flag byte of a live initialized object.
+    #[inline]
+    pub(super) unsafe fn flags(self) -> u8 {
+        unsafe { (*self.0.as_ptr()).gc_color }
+    }
+
+    #[inline]
+    pub(super) unsafe fn is_old(self) -> bool {
+        unsafe { self.flags() & OLD != 0 }
+    }
+
+    /// Only a stopped commit may publish this initialized page survivor.
+    #[inline]
+    pub(super) unsafe fn promote(self) {
+        unsafe { (*self.0.as_ptr()).gc_color |= BARRIER };
+    }
+
+    /// An ordinary parent needs no further recording until commit.
+    pub(super) unsafe fn remember(self) {
+        // SAFETY: a live old parent owns its layout throughout registration.
+        unsafe {
+            let carded = self.card_bytes().is_some();
+            let flags = &mut (*self.0.as_ptr()).gc_color;
+            *flags |= REMEMBERED;
+            if !carded {
+                *flags &= !BARRIER;
+            }
+        }
+    }
+
+    /// Consume one registered parent while its storage is still pinned.
+    pub(super) unsafe fn forget(self) {
+        let flags = unsafe { &mut (*self.0.as_ptr()).gc_color };
+        *flags = (*flags & !REMEMBERED) | BARRIER;
+    }
+
+    /// Return the card bytes cleared on a survivor, or None for dead storage.
+    pub(super) unsafe fn sweep_individual(self, reset_cards: bool, marking: bool) -> Option<usize> {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         let color = unsafe { &mut (*self.0.as_ptr()).gc_color };
         debug_assert_eq!(*color & (GC_IMMORTAL | GC_LARGE), GC_LARGE);
-        let keep = *color & GC_MARKED != 0;
-        *color &= !GC_MARKED;
-        keep
+        if *color & GC_MARKED == 0 {
+            return None;
+        }
+        if marking {
+            // Only young blocks participate in an interleaved Minor.
+            debug_assert_eq!(*color & heap::OLD, 0);
+            *color |= BARRIER;
+            return Some(0);
+        }
+        let remembered = *color & REMEMBERED != 0;
+        *color = (*color & !(GC_MARKED | REMEMBERED)) | BARRIER;
+        // SAFETY: a failed append can leave unlogged card writes.
+        // Only survivors need a clean card table on resumption.
+        Some(if remembered || reset_cards {
+            unsafe { self.clear_cards() }
+        } else {
+            0
+        })
     }
 
     pub(super) unsafe fn clear_individual_mark(self) {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         unsafe { (*self.0.as_ptr()).gc_color &= !GC_MARKED };
-    }
-
-    /// The caller owns a reserved, unpublished slot on a live page.
-    pub(super) unsafe fn keep_reserved_page_slot(self) {
-        let (page, offset) = self.page();
-        // SAFETY: a reservation has an occupied bit even before its object
-        // header exists. Collection exclusively owns the page bitmap.
-        unsafe { (&mut *page).mark(offset) };
     }
 
     /// Seal a fresh one-field allocation without changing its tail layout.
@@ -756,28 +829,73 @@ impl GcPtr {
         unsafe { slice::from_raw_parts(self.at(offset), count) }
     }
 
-    // Project the next object's edges in the gray stack loop.
+    // Decode the physical reference bank separately from first_visit,
+    // ref_shape and the production edge scanner. Native layout belongs to
+    // its provider, whose immutable projection is the only way to read it.
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) unsafe fn physical_edges(self) -> Result<Vec<GcSlot>, GcError> {
+        // SAFETY: the oracle verified occupancy before lending this object.
+        let header = unsafe { self.0.as_ref() };
+        let (offset, count) = match header.kind {
+            ObjKind::Native => {
+                let mut slots = Vec::new();
+                unsafe {
+                    self.visit_native_edges(&mut |run| {
+                        slots.extend_from_slice(run);
+                        Ok(())
+                    })?
+                };
+                return Ok(slots);
+            }
+            ObjKind::Fields => (DIRECT_REFS, header.aux as u16 as usize),
+            ObjKind::WithTailHeader | ObjKind::Future => (EXTENDED_REFS, header.aux as usize),
+            ObjKind::Array if header.layout_tag == ArrayKind::Ref as u16 => {
+                (DIRECT_REFS, header.aux as usize)
+            }
+            ObjKind::Interface if header.layout_tag != INTERFACE_SCALAR => (DIRECT_REFS, 1),
+            ObjKind::RetiredNative => panic!("reachable detached payload"),
+            ObjKind::Interface | ObjKind::Array | ObjKind::String | ObjKind::HostHandle => {
+                return Ok(Vec::new());
+            }
+        };
+        // SAFETY: these are initialized reference slots of the corresponding layout.
+        Ok(unsafe { slice::from_raw_parts(self.at::<GcSlot>(offset), count) }.to_vec())
+    }
+
+    // The caller keeps the object live and its edges stable. Hosts
+    // and dirty cardless owners consume the whole physical projection.
     #[inline(always)]
     pub(super) unsafe fn visit_edges(
         self,
         visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,
     ) -> Result<(), GcError> {
-        // SAFETY: the caller keeps the object live and never mutates its edges
-        // during the walk. Do not hold a header borrow across visitor calls:
-        // the marker can encounter a back edge and update this header's mark.
-        let kind = unsafe { (*self.0.as_ptr()).kind };
-        if matches!(kind, ObjKind::Native) {
-            // SAFETY: only fully initialized objects have this kind.
-            unsafe { self.visit_native_edges(visit) }
-        } else {
-            // SAFETY: this lends only the tail, not the header or the page bitmap.
-            let edges = unsafe { self.refs() };
-            if edges.is_empty() {
-                Ok(())
-            } else {
-                visit(edges)
-            }
+        unsafe { self.visit_slice(0, usize::MAX, visit) }.map(|_| ())
+    }
+
+    // The next index is meaningful only for this nonmoving owner.
+    // Never retain a header borrow across the visitor, which may mark
+    // this very object through a self edge.
+    #[inline(always)]
+    pub(super) unsafe fn visit_slice(
+        self,
+        start: usize,
+        limit: usize,
+        visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,
+    ) -> Result<Option<usize>, GcError> {
+        // SAFETY: a Native trace is indivisible. It can report many spans.
+        if matches!(unsafe { (*self.0.as_ptr()).kind }, ObjKind::Native) {
+            unsafe { self.visit_native_edges(visit)? };
+            return Ok(None);
         }
+        // SAFETY: only the reference tail is borrowed. Claiming a Future
+        // may have cleared its entire bank since the preceding step.
+        let edges = unsafe { self.refs() };
+        if start >= edges.len() {
+            return Ok(None);
+        }
+        let end = start.saturating_add(limit).min(edges.len());
+        visit(&edges[start..end])?;
+        Ok((end < edges.len()).then_some(end))
     }
 
     pub(super) unsafe fn scalars<'a>(self) -> &'a [u64] {
@@ -931,6 +1049,17 @@ pub(crate) struct ShortLiteral {
 
 const _: () = assert!(offset_of!(ShortLiteral, byte) == HEADER_SIZE);
 
+static EMPTY_TEXT: ShortLiteral = ShortLiteral::new(0, 0);
+static SINGLE_BYTE: [ShortLiteral; 128] = {
+    let mut entries = [const { ShortLiteral::new(0, 1) }; 128];
+    let mut i = 0;
+    while i < entries.len() {
+        entries[i] = ShortLiteral::new(i as u8, 1);
+        i += 1;
+    }
+    entries
+};
+
 impl ShortLiteral {
     const fn new(byte: u8, len: u32) -> Self {
         Self {
@@ -944,20 +1073,16 @@ impl ShortLiteral {
         }
     }
 
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn owns(ptr: GcPtr) -> bool {
+        let slot = GcSlot::from_ptr(ptr);
+        EMPTY_TEXT.slot() == slot || SINGLE_BYTE.iter().any(|literal| literal.slot() == slot)
+    }
+
     pub(crate) fn lookup(text: &str) -> Option<&'static Self> {
-        static EMPTY: ShortLiteral = ShortLiteral::new(0, 0);
-        static SINGLE: [ShortLiteral; 128] = {
-            let mut entries = [const { ShortLiteral::new(0, 1) }; 128];
-            let mut i = 0;
-            while i < entries.len() {
-                entries[i] = ShortLiteral::new(i as u8, 1);
-                i += 1;
-            }
-            entries
-        };
         match text.as_bytes() {
-            [] => Some(&EMPTY),
-            [byte] => SINGLE.get(usize::from(*byte)),
+            [] => Some(&EMPTY_TEXT),
+            [byte] => SINGLE_BYTE.get(usize::from(*byte)),
             _ => None,
         }
     }
@@ -991,9 +1116,13 @@ impl StringBuilder {
         Ok(Self { block, writer })
     }
 
+    pub(crate) fn output(&mut self) -> StringOutput<'_> {
+        // SAFETY: the builder owns this allocation for the duration of the borrow.
+        unsafe { self.writer.output(self.block.object_ptr()) }
+    }
+
     pub(crate) fn push(&mut self, text: &str) {
-        // SAFETY: the block owns this writer's unpublished slot.
-        unsafe { self.writer.push(self.block.object_ptr(), text) };
+        self.output().push(text);
     }
 
     pub(super) fn finish(self, immortal: bool) -> Block {
@@ -1025,21 +1154,9 @@ impl StringWriter {
         Self { len, written: 0 }
     }
 
-    /// The writer must have exclusive access to this unpublished allocation.
-    pub(super) unsafe fn push(&mut self, ptr: GcPtr, text: &str) {
-        assert!(text.len() <= (self.len - self.written) as usize);
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::record(|c| c.copied_bytes += text.len());
-        // SAFETY: the end is bounded by the checked allocation. The pending
-        // block has no external aliases, and each input is valid UTF-8.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                text.as_ptr(),
-                ptr.at(HEADER_SIZE + self.written as usize),
-                text.len(),
-            );
-        }
-        self.written += text.len() as u32;
+    /// The slot must match this writer and stay exclusive for the borrow.
+    pub(super) unsafe fn output(&mut self, ptr: GcPtr) -> StringOutput<'_> {
+        StringOutput { ptr, writer: self }
     }
 
     /// The writer must still own its slot. Flags describe the allocation owner.
@@ -1057,8 +1174,34 @@ impl StringWriter {
 
     /// The slot must be exclusively reserved from a live page.
     pub(super) unsafe fn finish_page(&self, ptr: GcPtr) {
-        // SAFETY: the page reservation owns this slot and retains no GC flags.
+        // SAFETY: the writer owns the next free slot, with no GC flags.
         unsafe { self.finish(ptr, 0) };
+    }
+}
+
+/// Exclusive copy destination. The owner retains the length and progress
+/// so a fill cannot substitute a different allocation at publication.
+pub(crate) struct StringOutput<'a> {
+    ptr: GcPtr,
+    writer: &'a mut StringWriter,
+}
+
+impl StringOutput<'_> {
+    pub(crate) fn push(&mut self, text: &str) {
+        let writer = &mut self.writer;
+        assert!(text.len() <= (writer.len - writer.written) as usize);
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.copied_bytes += text.len());
+        // SAFETY: the end is bounded by the checked allocation. The pending
+        // block has no external aliases, and each input is valid UTF-8.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                text.as_ptr(),
+                self.ptr.at(HEADER_SIZE + writer.written as usize),
+                text.len(),
+            );
+        }
+        writer.written += text.len() as u32;
     }
 }
 

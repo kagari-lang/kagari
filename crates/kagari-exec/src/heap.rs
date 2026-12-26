@@ -21,10 +21,19 @@ pub const STRING: u8 = 4;
 pub const INTERFACE: u8 = 5;
 pub const INTERFACE_SCALAR: u16 = 1;
 pub const TEXT_BATCH_BYTES: usize = 4096;
+/// Every queued old parent has this bit until the consuming stop.
+pub const REMEMBERED: u8 = 1 << 0;
+/// Writes still need work on a clean old parent or a queued carded array.
+pub const BARRIER: u8 = 1 << 1;
+/// Either bit denotes an old object. Fresh slots have neither.
+pub const OLD: u8 = BARRIER | REMEMBERED;
+pub const LARGE: u8 = 1 << 2;
 pub const IMMORTAL: u8 = 1 << 3;
 pub const TUPLE: u8 = 1 << 4;
 /// A struct's tag records its allocation epoch, independent of field layout.
 pub const STRUCT: u8 = 1 << 5;
+/// Large reference arrays append one byte per 64 physical slots.
+pub const CARD_SHIFT: u32 = 6;
 pub const INLINE: usize = 1;
 pub const HAS_PAYLOAD: usize = 1 << 1;
 pub const TAG_SHIFT: u32 = 2;

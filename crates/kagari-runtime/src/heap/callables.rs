@@ -1,14 +1,20 @@
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, mem, sync::Arc};
 
 use kagari_exec::{
     ids::FunctionRef,
     jit::{JitBanks, JitClosureRow},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::FxBuildHasher;
 
 use crate::code::{BodyIndex, CodeLease};
 
-use super::{GcError, GcHeap, GcSlot};
+#[cfg(any(test, feature = "gc-stress"))]
+use super::verify::{Occupied, Owner, Owners};
+use super::{
+    GcError, GcHeap, GcSlot,
+    collection::Collection,
+    weak::{Releases, Retirement, WeakTable},
+};
 
 /// An actor-local callable capability. Named slots select the active image;
 /// a generated closure selects its exact image, including zero-capture bodies.
@@ -76,7 +82,7 @@ struct Binding {
 /// holds one-based rows for this actor and zero for absent tags.
 #[derive(Default)]
 pub(super) struct CallableTable {
-    untagged: FxHashMap<GcSlot, Generated>,
+    untagged: WeakTable<Generated, FxBuildHasher>,
     index: Vec<JitClosureRow>,
     shared: Vec<Binding>,
 }
@@ -137,6 +143,46 @@ impl GcHeap {
     }
 }
 
+#[cfg(any(test, feature = "gc-stress"))]
+impl CallableTable {
+    pub(super) fn check_owners(&self, owners: &mut Owners, occupied: &Occupied, marking: bool) {
+        self.untagged.check_keys(occupied);
+        for (&slot, target) in &self.untagged.entries {
+            let id = Owner::Closure(Arc::as_ptr(&target.lease).addr(), target.body.index());
+            assert!(owners.insert(slot, id).is_none());
+        }
+        for (row, entry) in self
+            .index
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.row != 0)
+        {
+            let binding = &self.shared[usize::from(entry.row) - 1];
+            assert_eq!(usize::from(binding.tag), row);
+            assert_eq!(entry.image, binding.target.lease.image_id());
+        }
+        for (row, binding) in self.shared.iter().enumerate() {
+            assert_eq!(self.row(binding.tag), Some(row));
+            assert!(marking || !binding.marked, "binding mark outside trace");
+        }
+    }
+
+    pub(super) fn shared_count(&self) -> usize {
+        self.shared.len()
+    }
+
+    pub(super) fn check_shared(&self, tag: u16) -> Option<(usize, u32)> {
+        if tag == 0 {
+            return None;
+        }
+        let binding = &self.shared[self.row(tag).expect("lost shared closure binding")];
+        Some((
+            Arc::as_ptr(&binding.target.lease).addr(),
+            binding.target.body.index(),
+        ))
+    }
+}
+
 impl CallableTable {
     fn row(&self, tag: u16) -> Option<usize> {
         usize::from(self.index.get(usize::from(tag))?.row).checked_sub(1)
@@ -156,7 +202,7 @@ impl CallableTable {
         // SAFETY: the receiver has an initialized object header.
         let tag = unsafe { slot.ptr()?.shared_tag() };
         if tag == 0 {
-            return self.untagged.get(&slot);
+            return self.untagged.entries.get(&slot);
         }
         Some(&self.shared[self.row(tag)?].target)
     }
@@ -164,7 +210,7 @@ impl CallableTable {
     // After reserving a page slot, registration must not need to grow.
     pub(super) fn has_space(&self, tag: u16) -> bool {
         if tag == 0 {
-            self.untagged.len() < self.untagged.capacity()
+            self.untagged.has_space()
         } else {
             usize::from(tag) < self.index.len() && self.shared.len() < self.shared.capacity()
         }
@@ -173,10 +219,7 @@ impl CallableTable {
     // Grow metadata before allocation without pinning a new target.
     pub(super) fn reserve(&mut self, tag: u16) -> Result<(), GcError> {
         if tag == 0 {
-            return self
-                .untagged
-                .try_reserve(1)
-                .map_err(|_| GcError::AllocationFailure);
+            return self.untagged.reserve();
         }
         let len = usize::from(tag) + 1;
         if len > self.index.len() {
@@ -202,8 +245,7 @@ impl CallableTable {
         let image = lease.image_id();
         let target = Generated::new(lease, body);
         if tag == 0 {
-            let old = self.untagged.insert(slot, target);
-            debug_assert!(old.is_none(), "sweep must release the prior occupant");
+            self.untagged.insert_new(slot, target);
         } else {
             self.shared.push(Binding {
                 tag,
@@ -217,7 +259,7 @@ impl CallableTable {
         }
     }
 
-    pub(super) fn begin_mark(&mut self) {
+    pub(super) fn clear_marks(&mut self) {
         for binding in &mut self.shared {
             binding.marked = false;
         }
@@ -236,24 +278,47 @@ impl CallableTable {
         Some(Callable::Generated { lease, body: *body })
     }
 
-    /// Call only after complete marking and before reclaiming any allocation.
-    pub(super) unsafe fn prune_marked(&mut self) {
-        // SAFETY: all keys were registered live in this heap and every sweep
-        // prunes them before addresses become eligible for reuse.
+    pub(super) fn retire_bound(&self, collection: Collection) -> Result<usize, GcError> {
+        let shared = if collection == Collection::Full {
+            self.shared.len()
+        } else {
+            0
+        };
         self.untagged
-            .retain(|&slot, _| unsafe { slot.ptr().expect("callable allocation").is_marked() });
-        // A last lease may drop backend-owned code and unwind. Repair both
-        // indices before release. Any row moved down was already visited.
+            .bound(collection)
+            .checked_add(shared)
+            .ok_or(GcError::AllocationFailure)
+    }
+
+    // Prune only the marked generation, before any slot can be recycled.
+    pub(super) unsafe fn prune(&mut self, collection: Collection, retired: &mut Retirement) {
+        unsafe {
+            self.untagged
+                .prune(collection, |target| retired.leases.push(target.lease))
+        };
+        if collection == Collection::Minor {
+            return;
+        }
+        // Repair both indices. A row moved down was already visited.
         for row in (0..self.shared.len()).rev() {
-            if self.shared[row].marked {
+            if mem::take(&mut self.shared[row].marked) {
                 continue;
             }
-            let retired = self.shared.swap_remove(row);
-            self.index[usize::from(retired.tag)] = JitClosureRow::default();
+            let binding = self.shared.swap_remove(row);
+            self.index[usize::from(binding.tag)] = JitClosureRow::default();
             if let Some(moved) = self.shared.get(row) {
                 self.index[usize::from(moved.tag)].row = (row + 1) as u16;
             }
-            drop(retired);
+            retired.leases.push(binding.target.lease);
+        }
+    }
+
+    pub(super) fn shutdown(&mut self, drops: &mut Releases) {
+        for (_, target) in self.untagged.entries.drain() {
+            drops.release(target.lease);
+        }
+        for binding in self.shared.drain(..) {
+            drops.release(binding.target.lease);
         }
     }
 }

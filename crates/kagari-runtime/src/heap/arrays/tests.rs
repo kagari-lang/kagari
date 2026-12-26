@@ -297,6 +297,27 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
             assert_eq!(heap.live_bytes(), 512 + width.max(4) as usize);
         }
     }
+    #[cfg(target_pointer_width = "64")]
+    // SAFETY: vacant reference Buffers have no outgoing edges.
+    unsafe {
+        for (slots, charge) in [(63, 512), (64, 528)] {
+            let mut short = GcHeap::with_limit(charge - 1);
+            assert_eq!(
+                short.alloc_array(ArrayKind::Ref, slots, admit),
+                Err(GcError::LimitExceeded)
+            );
+            assert_eq!(short.live_bytes(), 0);
+            let mut heap = GcHeap::with_limit(charge);
+            let array = heap.alloc_array(ArrayKind::Ref, slots, admit).unwrap();
+            assert_eq!(heap.live_bytes(), charge);
+            assert_eq!(
+                array.ptr().unwrap().card_bytes(),
+                (slots == 64).then_some([0].as_slice())
+            );
+            heap.collect(&[]).unwrap();
+            assert_eq!(heap.live_bytes(), 0);
+        }
+    }
 }
 
 #[test]
@@ -338,7 +359,7 @@ fn wide_boundary_preserves_vacancy_and_unaligned_payloads_through_moves() {
         let hole = Err(GcError::InvalidSlot);
         // A tag that would wrap to the vacant code must fail before memmove.
         assert_eq!(
-            dst.array().unwrap().insert(0, 3, ArrayValue::Wide(255, 0)),
+            heap.array_shift_right(dst, 0, 3, ArrayValue::Wide(255, 0)),
             Err(GcError::InvalidSlot)
         );
         assert_eq!(dst.array().unwrap().scalar(0), Err(GcError::InvalidSlot));
@@ -492,10 +513,12 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
         heap.collect(&[source]).unwrap();
         assert_eq!(heap.live_bytes(), baseline);
 
-        let bytes = 8 + 1025 * size_of::<GcSlot>();
-        heap.set_min_gc_threshold(baseline + bytes);
+        // 1,025 slots need 17 card bytes before rounding to pointer alignment.
+        let bytes = (8 + 1025 * size_of::<GcSlot>() + 17).next_multiple_of(align_of::<GcSlot>());
+        heap.set_young_budget(bytes);
         let rejected = heap.init_array(init, |heap, upcoming| {
             assert_eq!(upcoming, bytes);
+            assert!(!heap.collection_due_for(upcoming - 1));
             assert!(heap.collection_due_for(upcoming));
             heap.collect(&[source])?;
             Err(Fault::Cancelled)
@@ -538,5 +561,77 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
         heap.scoped_truncate(base);
         heap.collect(&[]).unwrap();
         assert_eq!(heap.live_bytes(), 0);
+    }
+}
+
+#[test]
+fn committed_reference_ranges_survive_log_and_mark_failure() {
+    let mut heap = GcHeap::with_limit(2048);
+    // SAFETY: the private Buffer is the only incoming root. Each child
+    // used after a stop has a committed edge in that Buffer.
+    unsafe {
+        let buffer = heap.alloc_array(ArrayKind::Ref, 129, admit).unwrap();
+        let ptr = buffer.ptr().unwrap();
+        let cards = || <[u8; 3]>::try_from(ptr.card_bytes().unwrap()).unwrap();
+        let child = heap.alloc_leaf(0, &[73]).unwrap();
+        heap.array_set_value(buffer, 0, ArrayValue::Ref(child))
+            .unwrap();
+        assert_eq!(cards(), [0; 3]);
+        heap.collect(&[buffer]).unwrap();
+        heap.array_copy(buffer, 129, buffer, 129, 0).unwrap();
+        assert_eq!(
+            heap.array_copy(buffer, 1, buffer, 128, 2),
+            Err(GcError::InvalidIndex)
+        );
+        assert!(heap.dirty.parents.is_empty());
+
+        heap.array_swap(buffer, 0, 128).unwrap();
+        assert_eq!(cards(), [1, 0, 1]);
+        assert_eq!(heap.dirty.parents.len(), 1);
+        heap.minor(&[buffer]).unwrap();
+        heap.array_shift_right(buffer, 63, 1, ArrayValue::Ref(child))
+            .unwrap();
+        assert_eq!(cards(), [1, 1, 0]);
+        heap.minor(&[buffer]).unwrap();
+        heap.array_copy(buffer, 126, buffer, 127, 2).unwrap();
+        assert_eq!(cards(), [0, 1, 1]);
+        heap.minor(&[buffer]).unwrap();
+        heap.array_shift_left(buffer, 63, 2, false).unwrap();
+        assert_eq!(cards(), [1, 1, 0]);
+        let next = heap.alloc_leaf(0, &[95]).unwrap();
+        heap.array_fill(buffer, ArrayValue::Ref(next)).unwrap();
+        assert_eq!(cards(), [1; 3]);
+        assert_eq!(heap.dirty.parents.len(), 1);
+        heap.collect(&[buffer]).unwrap();
+
+        let last = heap.alloc_leaf(0, &[29]).unwrap();
+        heap.fail_next_dirty_append();
+        heap.array_set_ref(buffer, 64, last).unwrap();
+        heap.array_set_ref(buffer, 128, last).unwrap();
+        assert!(heap.dirty.full_required);
+        assert_eq!(heap.reservation_ceiling(), 0);
+        assert!(heap.dirty.parents.is_empty());
+        assert_eq!(cards(), [0, 1, 1]);
+        heap.fail_mark_growth = true;
+        // Even an empty heap could not admit this request. Keep the log
+        // failure latched until the next admissible rooted poll.
+        assert!(matches!(
+            poll_heap(&mut heap, &[buffer], 2049),
+            Err(Fault::Heap(GcError::LimitExceeded))
+        ));
+        assert!(matches!(
+            poll_heap(&mut heap, &[buffer], 0),
+            Err(Fault::Heap(GcError::AllocationFailure))
+        ));
+        assert!(heap.dirty.full_required);
+        assert_eq!(cards(), [0, 1, 1]);
+        let before = heap.live_bytes();
+        poll_heap(&mut heap, &[buffer], 0).unwrap();
+        assert_eq!(heap.live_bytes(), before);
+        assert!(!heap.dirty.full_required);
+        assert_eq!(cards(), [0; 3]);
+        assert_eq!(heap.array_ref(buffer, 64).unwrap(), last);
+        assert_eq!(heap.scalars(last).unwrap(), &[29]);
+        assert_eq!(heap.array_ref(buffer, 127).unwrap(), next);
     }
 }

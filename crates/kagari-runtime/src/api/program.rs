@@ -22,9 +22,8 @@ use crate::{
         reflection::{FunctionMetadata, ReflectedStruct, TypeMetadata, TypeMetadataError},
     },
     compact::jit::TieredStats,
-    heap::page::PagePool,
     host::{HostFault, HostSchema},
-    vm::{ExecutionError, RuntimeLimits, publication::SharedProgram as Publication},
+    vm::{ExecutionError, RuntimeLimits, Vm, publication::SharedProgram as Publication},
 };
 
 use crate::compact::patch::PatchBase;
@@ -43,7 +42,6 @@ use super::{
 /// publication subscription. Conversion to shared mode preserves the lineage.
 pub struct Program {
     linked: StagedProgram,
-    pages: PagePool,
 }
 
 /// A shared publication with one canonical current image. Each runtime still
@@ -51,7 +49,6 @@ pub struct Program {
 #[derive(Clone)]
 pub struct SharedProgram {
     publication: Arc<Publication>,
-    pages: PagePool,
 }
 
 /// A prepared successor authorized for one exact base, not a new installation.
@@ -136,8 +133,8 @@ impl Program {
         Some(self.linked.directory().ok()?.predecessor())
     }
 
-    pub(super) fn new(linked: StagedProgram, pages: PagePool) -> Self {
-        Self { linked, pages }
+    pub(super) fn new(linked: StagedProgram) -> Self {
+        Self { linked }
     }
 
     /// Return the runtime integer overflow policy recorded in this artifact.
@@ -147,7 +144,7 @@ impl Program {
 
     /// Create an isolated actor on this exact image with its own heap and limits.
     pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
-        Runtime::dedicated(self.linked.image.clone(), limits, self.pages.clone())
+        Runtime::new(Vm::dedicated(self.linked.image.clone(), limits))
     }
 
     /// Size in bytes of compiled body text for this image, excluding allocation overhead.
@@ -164,7 +161,6 @@ impl Program {
     pub fn into_shared(self) -> SharedProgram {
         SharedProgram {
             publication: Arc::new(Publication::new(self.linked)),
-            pages: self.pages,
         }
     }
 
@@ -272,7 +268,7 @@ impl SharedProgram {
 
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
     pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
-        Runtime::actor(self.publication.clone(), limits, self.pages.clone())
+        Runtime::new(Vm::actor(self.publication.clone(), limits))
     }
 
     /// Resolve the entry and its signature in one committed publication.

@@ -149,14 +149,17 @@ fn product(
     let mir = lower_program(&input, &Default::default()).unwrap();
     let valid =
         VerifiedCompactProgram::new(compact_emit::emit(&mir, cancel).unwrap(), cancel).unwrap();
-    let bytes = CompactArtifact::from_verified(valid, cancel)
+    let packages = CompactArtifact::from_verified(valid, cancel)
         .unwrap()
-        .to_bytes(cancel)
+        .to_packages(cancel)
         .unwrap();
     drop(checked);
-    let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
-        .unwrap()
-        .into_parts();
+    let (root, rest) = packages.split_first().unwrap();
+    let dependencies: Vec<_> = rest.iter().map(|file| file.bytes.as_slice()).collect();
+    let (product, source) =
+        CompactArtifact::from_bytes_with_dependencies(&root.bytes, &dependencies, cancel)
+            .unwrap()
+            .into_parts();
     assert!(source.is_none());
     product
 }

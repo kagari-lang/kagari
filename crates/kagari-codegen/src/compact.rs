@@ -36,6 +36,10 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// array length can survive through `BindArrayLength`. An exact extent
 /// or proven index applies only to that use. Always obtain the current
 /// base and preserve the element's storage and validation rules.
+/// After a mutable reference store to an old parent dirty the written
+/// cards of a large reference array and call the context's `remember`
+/// leaf for a clean old parent before any exit or transfer. This also
+/// applies inside pending and retained calls. Never replay the store.
 /// Reservations require the enabled callback and any Host proof. Pass
 /// the exact linked request or consume the linked bitmap between helpers.
 /// For a bitmap, check the full charge against overflow and the current

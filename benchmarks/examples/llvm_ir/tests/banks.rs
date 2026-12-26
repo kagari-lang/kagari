@@ -1,7 +1,7 @@
 //! Exercise the checked bank protocol with replacement storage at every handoff.
 mod fields;
 
-use super::{UNTOUCHED, unexpected_effect, windows};
+use super::{UNTOUCHED, unexpected_effect, unexpected_remember, windows};
 use kagari::engine::source::{self, SourceSession};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
@@ -19,6 +19,7 @@ use kagari_exec::{
         EnumOp, EnumPayload, JitBanks, JitBody, JitEntryFn, JitInstruction, JitSlot, JitTrap,
         JitVmCtx,
     },
+    layout::transport::GroupLayout,
     native_bundle::symbol,
 };
 use kagari_source::source::SourceFile;
@@ -41,6 +42,15 @@ impl Storage {
 
     // The caller supplies the verified entry and all live objects.
     unsafe fn run_leaf(&mut self, entry: JitEntryFn) -> (i32, [u64; 4], usize) {
+        unsafe { self.run_with_barrier(entry, unexpected_remember) }
+    }
+
+    // The callback must neither unwind nor collect.
+    unsafe fn run_with_barrier(
+        &mut self,
+        entry: JitEntryFn,
+        remember: unsafe extern "C" fn(*mut c_void, *mut u8),
+    ) -> (i32, [u64; 4], usize) {
         let mut banks = JitBanks {
             roots: self.roots.as_mut_ptr(),
             scalars: self.scalars.as_mut_ptr(),
@@ -51,6 +61,7 @@ impl Storage {
             unexpected_effect,
             unexpected_call,
             unexpected_effect,
+            remember,
         );
         let mut out = [UNTOUCHED; 4];
         // SAFETY: both banks live through this synchronous leaf call.
@@ -275,6 +286,7 @@ fn rooted_calls_refresh_both_banks() {
             unexpected_effect,
             child,
             unexpected_effect,
+            unexpected_remember,
         );
         let mut out = UNTOUCHED;
         // SAFETY: adjust only moves opaque roots and calls child. The
@@ -325,6 +337,23 @@ struct Row {
     count: i64,
 }
 
+#[repr(C)]
+struct Rows {
+    array: Array<*mut Row, 64>,
+    cards: [u8; 8],
+}
+
+unsafe extern "C" fn remember_old(_: *mut c_void, parent: *mut u8) {
+    // SAFETY: checked_heap_access supplies writable, live old parents.
+    unsafe {
+        if *parent & heap::LARGE != 0 {
+            *parent |= heap::REMEMBERED;
+        } else {
+            *parent ^= heap::OLD;
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
@@ -349,7 +378,10 @@ fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
     let Operands::Abc { a, c, .. } = repeat.operands else {
         panic!("repeat lanes")
     };
-    let Some(Action::WideArray { home }) = parts.groups[&FunctionRef::new(wire)].action(ordinal)
+    let Some(Action::ArrayGroup {
+        home,
+        layout: GroupLayout::Enum(_),
+    }) = parts.groups[&FunctionRef::new(wire)].action(ordinal)
     else {
         panic!("expected a grouped repeat")
     };
@@ -384,6 +416,7 @@ fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
         unexpected_effect,
         unexpected_call,
         effect,
+        unexpected_remember,
     );
     let mut out = UNTOUCHED;
     // SAFETY: the replacement banks and initialized tail outlive this call.
@@ -438,7 +471,7 @@ fn checked_heap_access() {
     for (alias, index) in [(false, 1u64), (true, 1), (false, 1 + (1 << 32))] {
         let mut a = Array::new(ArrayKind::I16, [8i16, 9]);
         let mut b = Array::new(ArrayKind::I16, [11i16, 12]);
-        let header = (1u64 << 48) | (1u64 << 32) | u64::from(heap::STRUCT);
+        let header = (1u64 << 48) | (1u64 << 32) | u64::from(heap::STRUCT | heap::BARRIER);
         let mut old = Row {
             header,
             samples: &raw mut a,
@@ -451,17 +484,26 @@ fn checked_heap_access() {
         };
         let replacement = if alias { &raw mut old } else { &raw mut other };
         let expected_samples = if alias { &raw mut a } else { &raw mut b };
-        let mut rows = Array::new(ArrayKind::Ref, [&raw mut old]);
+        let mut rows = Rows {
+            array: Array::new(ArrayKind::Ref, [&raw mut old; 64]),
+            cards: [0; 8],
+        };
+        rows.array.header |= u64::from(heap::BARRIER | heap::LARGE);
         let mut storage = Storage::new(body);
         storage.roots[0] = ptr::from_mut(&mut rows).cast();
         storage.roots[1] = replacement.cast();
         storage.scalars[0] = index;
         storage.scalars[1] = (-300i16) as u64;
         // SAFETY: update uses only the initialized objects above.
-        let (status, [out, ..], return_pc) = unsafe { storage.run_leaf(entry) };
+        let (status, [out, ..], return_pc) =
+            unsafe { storage.run_with_barrier(entry, remember_old) };
         assert_eq!(old.count, -6);
         assert_eq!(other.count, 20);
-        assert_eq!(rows.elements[0], replacement);
+        assert_eq!(rows.array.elements[0], replacement);
+        assert_eq!(rows.cards, [1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_ne!(rows.array.header as u8 & heap::REMEMBERED, 0);
+        assert_eq!(old.header, header ^ u64::from(heap::OLD));
+        assert_eq!(other.header, header);
         assert_eq!(old.samples, expected_samples);
         if index == 1 {
             let expected = if alias { -306i32 } else { -280 };
@@ -682,6 +724,7 @@ fn effects_renew_local_results_and_constructor_arguments() {
             unexpected_effect,
             unexpected_call,
             effect,
+            unexpected_remember,
         );
         let mut out = UNTOUCHED;
         // SAFETY: the test keeps all banks and the populated array live.
@@ -874,6 +917,7 @@ fn nested_window(library: &Library, verified: &VerifiedCompactProgram, bodies: &
         unexpected_effect,
         unexpected_call,
         effect,
+        unexpected_remember,
     );
     let mut out = [UNTOUCHED; 4];
     // SAFETY: the verified entry passes Mark::Empty and Layer::Painted(Empty)
@@ -1153,6 +1197,7 @@ fn linked_control_flow_uses_the_original_try_and_residual_entries() {
             unexpected_effect,
             flow_call,
             unexpected_effect,
+            unexpected_remember,
         );
         let mut out = [UNTOUCHED; 4];
         // SAFETY: relay takes two scalar words, and all child entries and

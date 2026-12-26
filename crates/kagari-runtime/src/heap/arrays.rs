@@ -3,6 +3,8 @@
 //! containment. A physical kind alone cannot distinguish two managed types.
 //! No operation lends a tail or roots a returned slot across a safepoint.
 
+use std::alloc::Layout;
+
 use crate::scalar::Scalar;
 use kagari_exec::{
     heap::ArrayKind,
@@ -119,7 +121,7 @@ impl GcHeap {
         init: Option<ArrayInit<'_>>,
     ) -> Option<*mut u8> {
         let layout = ArrayLayout::new(kind, count).ok()?;
-        let class = Classes::class_for(layout.complete)?;
+        let class = Classes::class_for(layout.payload)?;
         let ptr = self.reserve_existing(class)?;
         let slot = ptr.uninitialized();
         // SAFETY: initialization cannot fail after the reservation commits.
@@ -198,16 +200,16 @@ impl GcHeap {
         kind: ArrayKind,
         count: u32,
     ) -> Result<usize, GcError> {
-        Ok(self.array_pressure(&ArrayLayout::new(kind, count)?))
+        Ok(self.array_pressure(ArrayLayout::new(kind, count)?.allocation()?))
     }
 
-    fn array_pressure(&self, layout: &ArrayLayout) -> usize {
+    fn array_pressure(&self, layout: Layout) -> usize {
         // Large blocks contribute pressure even on unbounded heaps.
-        let size = layout.complete.size();
+        let size = layout.size();
         if size > SLOT_SIZES[SLOT_SIZES.len() - 1] {
             size
         } else {
-            self.upcoming_object_bytes(layout.complete)
+            self.upcoming_object_bytes(layout)
         }
     }
 
@@ -219,12 +221,13 @@ impl GcHeap {
         poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
         // Preserve the pre-allocation safepoint even on target layout overflow.
+        let layout = layout.and_then(|shape| Ok((shape.allocation()?, shape)));
         let upcoming = layout
             .as_ref()
-            .map_or(0, |layout| self.array_pressure(layout));
+            .map_or(0, |(layout, _)| self.array_pressure(*layout));
         poll(self, upcoming)?;
-        let layout = layout?;
-        let (ptr, large) = self.reserve_object_storage(layout.complete)?;
+        let (storage, layout) = layout?;
+        let (ptr, large) = self.reserve_object_storage(storage)?;
         // SAFETY: the reservation fits this exact tail. Initialization cannot
         // fail, collect or reenter after the collector has taken ownership.
         unsafe { layout.initialize(ptr, large, init) };
@@ -350,7 +353,10 @@ impl GcHeap {
         index: usize,
         bits: u64,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, ArrayValue::Scalar(bits)) }
+        unsafe {
+            slot.array()?
+                .insert(index, 0, ArrayValue::Scalar(bits), &mut self.dirty)
+        }
     }
 
     /// # Safety
@@ -363,7 +369,10 @@ impl GcHeap {
         index: usize,
         value: [u64; 2],
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, ArrayValue::wide(value)?) }
+        unsafe {
+            slot.array()?
+                .insert(index, 0, ArrayValue::wide(value)?, &mut self.dirty)
+        }
     }
 
     /// # Safety
@@ -376,7 +385,10 @@ impl GcHeap {
         index: usize,
         child: GcSlot,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, ArrayValue::Ref(child)) }
+        unsafe {
+            slot.array()?
+                .insert(index, 0, ArrayValue::Ref(child), &mut self.dirty)
+        }
     }
 
     /// # Safety
@@ -408,7 +420,7 @@ impl GcHeap {
         index: usize,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(index, 0, value) }
+        unsafe { slot.array()?.insert(index, 0, value, &mut self.dirty) }
     }
 
     /// # Safety
@@ -419,7 +431,7 @@ impl GcHeap {
         slot: GcSlot,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.fill(value) }
+        unsafe { slot.array()?.fill(value, &mut self.dirty) }
     }
 
     /// Copy physical slots, including holes. Both ranges are checked before mutation.
@@ -435,7 +447,10 @@ impl GcHeap {
         to: usize,
         count: usize,
     ) -> Result<(), GcError> {
-        unsafe { src.array()?.copy_to(from, dst.array()?, to, count) }
+        unsafe {
+            src.array()?
+                .copy_to(from, dst.array()?, to, count, &mut self.dirty)
+        }
     }
 
     /// Exchange physical slots, including holes, without exposing either as a value.
@@ -447,7 +462,7 @@ impl GcHeap {
         left: usize,
         right: usize,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.swap(left, right) }
+        unsafe { slot.array()?.swap(left, right, &mut self.dirty) }
     }
 
     /// Shift `count` slots right and replace `start` in a single commit.
@@ -461,7 +476,7 @@ impl GcHeap {
         count: usize,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.insert(start, count, value) }
+        unsafe { slot.array()?.insert(start, count, value, &mut self.dirty) }
     }
 
     /// Remove `start`, shifting `count` successors left and vacating the last
@@ -475,7 +490,10 @@ impl GcHeap {
         count: usize,
         packed_enum: bool,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.remove(start, count, packed_enum) }
+        unsafe {
+            slot.array()?
+                .remove(start, count, packed_enum, &mut self.dirty)
+        }
     }
 
     /// Vacate managed slots, products and inline enums. Ordinary scalars retain their bits.

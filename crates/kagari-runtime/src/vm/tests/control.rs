@@ -172,7 +172,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
             };
             let mut scratch = Scratch::default();
             let mut heap = GcHeap::new();
-            heap.set_min_gc_threshold(1);
+            heap.set_young_budget(1);
             heap.alloc_leaf(0, &[0]).unwrap();
             let with_ballast = heap.live_bytes();
             assert!(heap.collection_due_for(0));

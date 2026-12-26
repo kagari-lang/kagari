@@ -21,7 +21,7 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
         &cancel,
     );
     let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
-    vm.heap.set_min_gc_threshold(usize::MAX);
+    vm.heap.set_young_budget(usize::MAX);
     let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let value = run_root(&mut vm, &input, &[Argument::Scalar(3)], &cancel);
     let result_key = vm.heap.root_slot(value.root()).unwrap();

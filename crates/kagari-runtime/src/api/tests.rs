@@ -157,7 +157,10 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let render = shared
         .bind::<(StringRoot, StringRoot), StringRoot>("render")
         .unwrap();
-    let mut first = shared.runtime(RuntimeLimits::default());
+    let mut first = shared.runtime(RuntimeLimits {
+        max_heap_bytes: 48 * 1024,
+        ..RuntimeLimits::default()
+    });
     let mut sibling = shared.runtime(RuntimeLimits::default());
     let dynamic = shared.function("render").unwrap();
     let mut bounded = shared
@@ -195,15 +198,16 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     assert!(
         matches!(first.call_dynamic(&dynamic, &short).unwrap(), Value::String(s) if s == "«a|b|a»")
     );
-    // Preparing the second input crosses the collection threshold. The first
-    // input remains leased until execution, and the result survives later GC.
+    // Only the second input needs the space occupied by this dropped
+    // value. Admission must collect while the first argument is leased.
+    drop(first.root_string(&" ".repeat(32 * 1024), &cancel).unwrap());
     let keep = shared
         .bind::<(String, String), Root<String>>("render")
         .unwrap();
     let reuse = shared
         .bind::<(Root<String>, String), String>("render")
         .unwrap();
-    let large = "x".repeat(512 * 1024);
+    let large = "x".repeat(16 * 1024);
     let kept = first.call(keep, ("first".into(), large.clone())).unwrap();
     let expected = format!("«first|{large}|first»");
     assert_eq!(first.read_root(&kept).unwrap(), expected);
@@ -238,9 +242,10 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
         .unwrap();
     drop((left, right));
 
-    // Host allocation crosses the minimum threshold before copying. The
-    // returned String is live through its external lease alone.
-    drop(first.root_string(&" ".repeat(512 * 1024), &cancel).unwrap());
+    // The kept result (16 KiB), left input (4 KiB), new result (8 KiB)
+    // and request exceed 48 KiB. Reclaim left and retain both results.
+    drop(first.root_string(&" ".repeat(22 * 1024), &cancel).unwrap());
+    assert_eq!(first.read_root(&kept).unwrap(), expected);
     assert_eq!(first.string(&result).unwrap(), format!("«{text}|κ|{text}»"));
     let other = sibling.root_string("sibling", &cancel).unwrap();
     assert!(matches!(

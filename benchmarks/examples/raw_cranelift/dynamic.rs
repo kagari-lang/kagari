@@ -163,6 +163,10 @@ pub(super) fn define<const LATCH: bool>(
     ids.insert(CASE.0, entry);
 }
 
+unsafe extern "C" fn unexpected_remember(_: *mut c_void, _: *mut u8) {
+    unreachable!("this fixture has no mutable old objects")
+}
+
 unsafe extern "C" fn unused_effect(_: *mut c_void, _: usize) -> i32 {
     JIT_STATUS_INVALID_RUNTIME
 }
@@ -192,7 +196,13 @@ pub(super) fn run(module: &JITModule, ids: &HashMap<&'static str, FuncId>, check
     slots[11].signature = SIGNATURE;
     // The admitted tag range fits entirely in the root's direct prefix.
     let pages = [slots.as_ptr().cast(), slots[PAGE_SIZE..].as_ptr().cast()];
-    let mut ctx = JitVmCtx::new(ptr::null_mut(), unused_effect, unused_call, unused_effect);
+    let mut ctx = JitVmCtx::new(
+        ptr::null_mut(),
+        unused_effect,
+        unused_call,
+        unused_effect,
+        unexpected_remember,
+    );
     ctx.closures = pages.as_ptr();
     ctx.capacity = JitCapacity::available(0, 1, [0, 0]);
     ctx.closure_count = 91;

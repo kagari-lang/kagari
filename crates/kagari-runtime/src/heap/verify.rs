@@ -1,0 +1,464 @@
+//! Independent stopped-heap oracle for tests and scheduled GC stress.
+//! Follow strong roots and physical edges independently of production
+//! decisions. Also verify closure of the conservatively retained graph.
+
+use kagari_exec::heap::{BARRIER, REMEMBERED};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+use super::{
+    GcError, GcHeap, GcSlot,
+    collection::Collection,
+    storage::{GC_MARKED, GcPtr},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Owner {
+    Closure(usize, u32),
+    Script {
+        lease: usize,
+        body: u32,
+        queued: bool,
+    },
+    Pending(usize),
+    Pair(usize),
+    Task(usize),
+    Scope(usize, u64),
+    Origin(u64),
+    Finalizer,
+}
+
+pub(super) type Owners = HashMap<GcSlot, Owner>;
+// All initialized addresses and their precommit ages. Age is an independent
+// preservation obligation, never a condition for walking an edge.
+pub(super) type Occupied = HashMap<GcPtr, bool>;
+
+#[derive(Default)]
+pub(super) struct Inventory {
+    // Detached storage still contributes to both charges but must
+    // never be traced, handed to a callback or used as a weak key.
+    live: Occupied,
+    frozen: HashMap<GcPtr, bool>,
+}
+
+impl Inventory {
+    pub(super) fn record(&mut self, ptr: GcPtr, old: bool, frozen: Option<bool>) {
+        if let Some(survives) = frozen {
+            assert!(old);
+            assert!(self.frozen.insert(ptr, survives).is_none());
+            if !survives {
+                return;
+            }
+        }
+        assert!(self.live.insert(ptr, old).is_none());
+    }
+}
+
+struct Object {
+    ptr: GcPtr,
+    tag: u16,
+    edges: Vec<GcSlot>,
+    shared: Option<(usize, u32)>,
+}
+
+pub(super) struct Graph {
+    kind: Collection,
+    exact: bool,
+    occupied: Occupied,
+    frozen: HashMap<GcPtr, bool>,
+    log: Vec<(GcPtr, u8, Vec<u8>)>,
+    full_required: bool,
+    objects: Vec<Object>,
+    literals: HashSet<GcPtr>,
+    handles: Vec<(usize, usize, GcSlot)>,
+    recent: Range<usize>,
+    owners: Owners,
+}
+
+impl GcHeap {
+    fn occupancy(&self) -> Inventory {
+        self.roots.check_handles();
+        let marking = self.phase.marking();
+        if !marking {
+            self.literals.check_unmarked();
+        }
+        let mut inventory = Inventory::default();
+        let (mut bytes, mut old_bytes) = self.classes.check_occupancy(&mut inventory, marking);
+        #[cfg(feature = "jit-dump")]
+        let page_bytes = bytes;
+        let frozen = self.phase.frozen_blocks();
+        assert_eq!(
+            self.phase.sweeping(),
+            self.classes.has_unswept() || frozen > 0
+        );
+        assert!(frozen <= self.old_individual);
+        assert!(self.old_individual <= self.individual.len());
+        for (i, block) in self.individual.iter().enumerate() {
+            let ptr = block.object_ptr();
+            // SAFETY: this vector owns initialized individual storage.
+            let old = unsafe { ptr.is_old() };
+            assert_eq!(old, i < self.old_individual);
+            let marked = unsafe { ptr.is_marked() };
+            assert!(!marked || (marking && old) || i < frozen);
+            inventory.record(ptr, old, (i < frozen).then_some(marked));
+            bytes += block.size();
+            if old {
+                old_bytes += block.size();
+            }
+        }
+        #[cfg(feature = "jit-dump")]
+        assert_eq!(bytes - page_bytes, self.block_bytes);
+        assert_eq!(old_bytes, self.baseline, "GC stress: allocation baseline");
+        assert_eq!(bytes, self.live_bytes, "GC stress: occupied bytes");
+        assert!(self.major_retained <= self.baseline);
+        inventory
+    }
+
+    fn owners(&self, occupied: &Occupied) -> Owners {
+        let mut owners = Owners::new();
+        self.callables
+            .check_owners(&mut owners, occupied, self.phase.marking());
+        self.futures.check_owners(&mut owners, occupied);
+        self.structure_origins.check_owners(&mut owners, occupied);
+        assert!(self.old_finalizers <= self.finalizers.len());
+        for (i, &ptr) in self.finalizers.iter().enumerate() {
+            assert_eq!(occupied.get(&ptr), Some(&(i < self.old_finalizers)));
+            assert!(
+                owners
+                    .insert(GcSlot::from_ptr(ptr), Owner::Finalizer)
+                    .is_none()
+            );
+        }
+        for slot in owners.keys() {
+            assert!(
+                occupied.contains_key(&slot.ptr().unwrap()),
+                "dangling weak key"
+            );
+        }
+        owners
+    }
+
+    /// # Safety
+    /// Publish allocation words first. Drain root releases before a new
+    /// trace. Pure sweep leaves the root table untouched. All input slots
+    /// must have the same provenance and validity as for a full trace.
+    pub(super) unsafe fn snapshot(
+        &self,
+        vm: &[GcSlot],
+        kind: Collection,
+    ) -> Result<Option<Graph>, GcError> {
+        #[cfg(all(feature = "gc-stress", not(test)))]
+        if self.stress.is_none() {
+            return Ok(None);
+        }
+        let Inventory {
+            live: occupied,
+            frozen,
+        } = self.occupancy();
+        let owners = self.owners(&occupied);
+        let handles: Vec<_> = self.roots.live_handles().collect();
+        let recent = self.roots.recent();
+        // Use every handle in the independent walk, even when a second
+        // alias would hide a missed registration from the liveness check.
+        for &(index, _, slot) in &handles {
+            if let Some(ptr) = slot.ptr()
+                && occupied.get(&ptr) == Some(&false)
+            {
+                assert!(recent.contains(&index), "unrecorded young root");
+            }
+        }
+        let mut pending: Vec<_> = vm
+            .iter()
+            .chain(&self.static_roots)
+            .chain(&self.scoped)
+            .copied()
+            .chain(handles.iter().map(|entry| entry.2))
+            .filter_map(GcSlot::ptr)
+            .collect();
+        let mut objects = Vec::new();
+        let mut literals = HashSet::new();
+        let mut seen = HashSet::new();
+        // Always exhaust current roots first. A Minor also preserves all
+        // old owners. A saved cursor can still read a tail after its last
+        // root disappears. At Major commit every floating survivor must
+        // retain its outgoing edges, literals and code selection too.
+        let mut retained = occupied.iter().filter_map(|(&ptr, &old)| {
+            let keep = match kind {
+                Collection::Minor => old,
+                // SAFETY: only inspect initialized, still attached owners.
+                Collection::Full => self.phase.marking() && unsafe { ptr.is_marked() },
+            };
+            keep.then_some(ptr)
+        });
+        while let Some(ptr) = pending.pop().or_else(|| retained.next()) {
+            if !seen.insert(ptr) {
+                continue;
+            }
+            if !occupied.contains_key(&ptr) {
+                assert!(
+                    self.literals.owns(ptr),
+                    "GC stress: missing object or literal"
+                );
+                literals.insert(ptr);
+                continue;
+            }
+            // SAFETY: this initialized slot was just located in this heap.
+            let (tag, edges, shared) =
+                unsafe { (ptr.tag(), ptr.physical_edges()?, ptr.shared_tag()) };
+            pending.extend(edges.iter().copied().filter_map(GcSlot::ptr));
+            objects.push(Object {
+                ptr,
+                tag,
+                edges,
+                shared: self.callables.check_shared(shared),
+            });
+        }
+        // Derive reachability first. A broken barrier must not change the oracle.
+        let queued: HashSet<_> = self.dirty.parents.iter().copied().collect();
+        assert_eq!(
+            queued.len(),
+            self.dirty.parents.len(),
+            "duplicate dirty parent"
+        );
+        let mut log = Vec::new();
+        for &ptr in &self.dirty.parents {
+            assert!(occupied.contains_key(&ptr));
+            // SAFETY: this is an initialized managed slot in the stopped heap.
+            unsafe {
+                assert_ne!(ptr.flags() & REMEMBERED, 0);
+                assert_eq!(ptr.flags() & BARRIER != 0, ptr.card_bytes().is_some());
+                log.push((
+                    ptr,
+                    ptr.flags(),
+                    ptr.card_bytes().unwrap_or_default().to_vec(),
+                ));
+            }
+        }
+        for object in &objects {
+            // SAFETY: the walk checked this object and every target by address.
+            unsafe {
+                let ptr = object.ptr;
+                let logged = queued.contains(&ptr);
+                assert_eq!(ptr.flags() & REMEMBERED != 0, logged);
+                if self.dirty.full_required || !ptr.is_old() {
+                    continue;
+                }
+                let cards = ptr.card_bytes();
+                for (index, edge) in object.edges.iter().enumerate() {
+                    if let Some(child) = edge.ptr()
+                        && !literals.contains(&child)
+                        && !child.is_old()
+                    {
+                        assert!(logged, "missing old-to-young record");
+                        if let Some(cards) = cards {
+                            assert_eq!(cards[index / 64], 1, "missing dirty card");
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Some(Graph {
+            kind,
+            exact: kind == Collection::Full && !self.phase.marking(),
+            occupied,
+            frozen,
+            log,
+            full_required: self.dirty.full_required,
+            objects,
+            literals,
+            handles,
+            recent,
+            owners,
+        }))
+    }
+}
+
+impl Graph {
+    /// # Safety
+    /// All snapshot owners are still attached and no storage has been reused.
+    pub(super) unsafe fn check_decision(&self) {
+        for object in &self.objects {
+            if self.kind == Collection::Full || !self.occupied[&object.ptr] {
+                // SAFETY: read the selected marks while even dead Native
+                // payloads are still initialized. Check reclamation separately.
+                assert!(
+                    unsafe { object.ptr.is_marked() },
+                    "unmarked reachable object"
+                );
+            }
+        }
+    }
+
+    fn check_unchanged(&self, heap: &GcHeap) -> Inventory {
+        let inventory = heap.occupancy();
+        assert_eq!(inventory.live, self.occupied);
+        assert_eq!(heap.owners(&inventory.live), self.owners);
+        assert!(heap.roots.live_handles().eq(self.handles.iter().copied()));
+        assert_eq!(heap.roots.recent(), self.recent);
+        assert_eq!(heap.dirty.full_required, self.full_required);
+        assert_eq!(heap.dirty.parents.len(), self.log.len());
+        for (ptr, (before, flags, cards)) in heap.dirty.parents.iter().zip(&self.log) {
+            assert_eq!(ptr, before);
+            // SAFETY: the complete allocation set and queue identity agree.
+            // Frozen marks are checked by owner below.
+            unsafe {
+                assert_eq!(ptr.flags() & !GC_MARKED, *flags & !GC_MARKED);
+                assert_eq!(ptr.card_bytes().unwrap_or_default(), cards);
+            }
+        }
+        inventory
+    }
+
+    pub(super) fn check_rollback(&self, heap: &GcHeap) {
+        assert_eq!(self.check_unchanged(heap).frozen, self.frozen);
+    }
+
+    /// # Safety
+    /// No allocation or mutator access since the snapshot.
+    pub(super) unsafe fn check_sweep(self, heap: &GcHeap) {
+        let inventory = self.check_unchanged(heap);
+        for (ptr, survives) in inventory.frozen {
+            assert_eq!(self.frozen.get(&ptr), Some(&survives));
+        }
+        // SAFETY: no live address or owner changed during the slice.
+        unsafe { self.check_edges(heap, false) };
+    }
+
+    /// # Safety
+    /// Use the same stopped heap. No intervening allocation may have
+    /// reused a snapshot address, including a released or pooled page.
+    pub(super) unsafe fn check(mut self, heap: &GcHeap) {
+        let Inventory {
+            live: occupied,
+            frozen,
+        } = heap.occupancy();
+        assert_eq!(heap.baseline, heap.live_bytes);
+        assert!(occupied.values().all(|&old| old));
+        if heap.quarantined {
+            assert!(!heap.phase.marking() && !heap.phase.sweeping());
+            assert!(frozen.is_empty());
+        } else if self.kind == Collection::Minor {
+            assert_eq!(frozen, self.frozen);
+        }
+        assert!(!heap.dirty.full_required);
+        assert!(heap.roots.recent().is_empty());
+        assert!(heap.dirty.parents.is_empty());
+        for (ptr, _, _) in &self.log {
+            if occupied.contains_key(ptr) {
+                // SAFETY: even a conservatively retained parent is still
+                // allocated. The stop cannot reuse a dead object's address.
+                unsafe {
+                    assert_eq!(ptr.flags() & REMEMBERED, 0);
+                    assert!(ptr.card_bytes().unwrap_or_default().iter().all(|&v| v == 0));
+                }
+            }
+        }
+        let owners = heap.owners(&occupied);
+        assert!(
+            heap.roots.live_handles().eq(self.handles.iter().copied()),
+            "changed root handle"
+        );
+        for object in &self.objects {
+            assert!(
+                occupied.contains_key(&object.ptr),
+                "GC stress: lost reachable object"
+            );
+        }
+        if self.exact {
+            assert_eq!(
+                occupied.len(),
+                self.objects.len(),
+                "full collection left garbage"
+            );
+            let tags: HashSet<_> = self
+                .objects
+                .iter()
+                .filter(|o| o.shared.is_some())
+                .map(|o| o.tag)
+                .collect();
+            assert_eq!(
+                heap.callables.shared_count(),
+                tags.len(),
+                "unused code binding"
+            );
+        }
+        // Conservative survivors must retain their metadata too. Compare
+        // by address before reading any payload, including dangling keys.
+        self.owners
+            .retain(|slot, _| occupied.contains_key(&slot.ptr().unwrap()));
+        assert_eq!(owners, self.owners, "lost or changed weak owner");
+        // SAFETY: every reachable address is still valid.
+        unsafe { self.check_edges(heap, true) };
+    }
+
+    unsafe fn check_edges(self, heap: &GcHeap, committed: bool) {
+        for ptr in self.literals {
+            assert!(heap.literals.owns(ptr), "lost literal lease");
+        }
+        for Object {
+            ptr,
+            tag,
+            edges,
+            shared,
+        } in self.objects
+        {
+            // SAFETY: all reachable objects and edges were checked by address
+            // before rereading any payload. Only live Native payloads may trace.
+            unsafe {
+                if committed {
+                    assert!(ptr.is_old());
+                    assert_eq!(ptr.flags() & REMEMBERED, 0);
+                    if let Some(cards) = ptr.card_bytes() {
+                        assert!(cards.iter().all(|&b| b == 0));
+                    }
+                }
+                assert_eq!(ptr.tag(), tag);
+                assert_eq!(ptr.physical_edges().unwrap(), edges);
+                assert_eq!(heap.callables.check_shared(ptr.shared_tag()), shared);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "missing old-to-young record")]
+    fn detects_lost_write_in_an_unrooted_continuation() {
+        let mut heap = GcHeap::new();
+        // SAFETY: only simulate the lost recording. No reclamation
+        // occurs after the invalid state is introduced.
+        unsafe {
+            let owner = heap.alloc(0, &[GcSlot::NULL; 2], &[]).unwrap();
+            heap.minor(&[owner]).unwrap();
+            heap.start_mark(&[owner], 1).unwrap();
+            let child = heap.alloc_leaf(0, &[37]).unwrap();
+            heap.set_ref(owner, 1, child).unwrap();
+            heap.dirty.parents.pop().unwrap().forget();
+            heap.classes.commit_allocations();
+            // No script root remains. The old cursor can still read slot 1.
+            heap.snapshot(&[], Collection::Minor).unwrap();
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "GC stress: lost reachable object")]
+    fn detects_lost_transitive_edge_before_rereading_it() {
+        let mut heap = GcHeap::new();
+        let child = heap.alloc_leaf(0, &[1]).unwrap();
+        // SAFETY: child and parent are both live at snapshot time. Remove the
+        // edge and collect without retaining a dereferenceable child borrow.
+        unsafe {
+            let parent = heap.alloc_edge(1, child).unwrap();
+            heap.classes.commit_allocations();
+            let graph = heap.snapshot(&[parent], Collection::Full).unwrap().unwrap();
+            heap.set_ref(parent, 0, GcSlot::NULL).unwrap();
+            heap.collect(&[parent]).unwrap();
+            graph.check(&heap);
+        }
+    }
+}

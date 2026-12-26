@@ -6,87 +6,55 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+#[cfg(any(test, feature = "gc-stress"))]
+use super::storage::ShortLiteral;
 use super::{
     GcError, GcHeap, GcSlot,
     page::{Classes, SLOT_SIZES},
-    storage::{Block, GcPtr, StringBuilder, StringWriter},
+    storage::{Block, GcPtr, StringBuilder, StringOutput, StringWriter},
 };
 
 impl GcHeap {
-    pub(crate) fn page_string_class(&self, len: u32) -> Option<PageStringClass> {
+    fn page_string_class(&self, len: u32) -> Option<usize> {
         let layout = StringWriter::layout(len).ok()?;
         let class = Classes::class_for(layout)?;
-        let bytes = SLOT_SIZES[class];
-        // Keep bounded actors' existing admission at exact-layout limits.
-        (self.max_live_bytes == usize::MAX || bytes == layout.size()).then_some(PageStringClass {
-            index: class,
-            bytes,
-            len,
-        })
+        // Preserve exact layout charges at finite Host limits.
+        (self.max_live_bytes == usize::MAX || SLOT_SIZES[class] == layout.size()).then_some(class)
     }
 
-    /// The caller performs the allocation poll before starting the reservation.
-    ///
-    /// # Safety
-    /// The fill callback must keep this heap and its reservation in place.
-    pub(crate) unsafe fn build_page_string<E: From<GcError>>(
+    /// Poll with the exact charge, then copy from rooted or Rust-owned text.
+    /// A shared heap borrow excludes collection and allocation during the fill.
+    pub(crate) fn build_string<E: From<GcError>>(
         &mut self,
-        class: PageStringClass,
-        fill: impl FnOnce(&mut Self, &mut PageStringWriter) -> Result<(), E>,
+        len: u32,
+        poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
+        fill: impl FnOnce(&Self, StringOutput<'_>) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
+        let Some(class) = self.page_string_class(len) else {
+            let mut builder = StringBuilder::new_with_poll(len, |bytes| poll(self, bytes))?;
+            fill(self, builder.output())?;
+            return Ok(self.finish_string(builder)?);
+        };
+        let bytes = SLOT_SIZES[class];
+        poll(self, bytes)?;
         self.check_quarantine()?;
-        assert!(self.reserved_string.is_none());
         #[cfg(test)]
         if mem::take(&mut self.fail_object_allocation) {
             return Err(GcError::AllocationFailure.into());
         }
-        let ptr = self.classes.allocate(class.index, self.pool.as_ref())?;
-        self.reserved_string = Some((ptr, class.index));
-        let reservation = StringReservation(self);
-        let mut writer = PageStringWriter {
-            ptr,
-            writer: StringWriter::new(class.len),
-        };
-        fill(reservation.0, &mut writer)?;
-        reservation.0.check_quarantine()?;
-        let live_bytes = reservation.0.admit_bytes(class.bytes)?;
-        // SAFETY: the reservation kept this slot exclusively through every poll.
-        unsafe { writer.writer.finish_page(ptr) };
-        reservation.0.reserved_string = None;
-        reservation.0.live_bytes = live_bytes;
+        let ptr = self.classes.next_slot(class)?;
+        let mut writer = StringWriter::new(len);
+        // SAFETY: the free slot has no readers. Only this callback can
+        // write it, and neither error nor unwind consumes the slot.
+        fill(self, unsafe { writer.output(ptr) })?;
+        let live = self.admit_bytes(bytes)?;
+        // SAFETY: no change to the active word since selecting this slot.
+        unsafe { writer.finish_page(ptr) };
+        self.classes.consume_slot(class);
+        self.live_bytes = live;
         #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(class.bytes, false);
+        jit_metrics::allocation(bytes, false);
         Ok(GcSlot::from_ptr(ptr))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PageStringClass {
-    index: usize,
-    len: u32,
-    pub(crate) bytes: usize,
-}
-
-struct StringReservation<'a>(&'a mut GcHeap);
-
-impl Drop for StringReservation<'_> {
-    fn drop(&mut self) {
-        if let Some((ptr, class)) = self.0.reserved_string.take() {
-            self.0.classes.release(class, ptr);
-        }
-    }
-}
-
-pub(crate) struct PageStringWriter {
-    ptr: GcPtr,
-    writer: StringWriter,
-}
-
-impl PageStringWriter {
-    pub(crate) fn push(&mut self, text: &str) {
-        // SAFETY: a fill callback only borrows the writer while its private
-        // reservation is alive, and cannot access the slot through the heap.
-        unsafe { self.writer.push(self.ptr, text) };
     }
 }
 
@@ -169,15 +137,17 @@ pub(super) struct LoadedLiterals {
     tables: HashMap<usize, Weak<[Literal]>>,
     leaves: HashMap<GcPtr, (Literal, bool)>,
     // Literal-only edits can grow actor backing without allocating script
-    // objects. Pace adoption with the existing threshold, outside heap quota.
+    // objects. Pace adoption with young pressure, outside heap quota.
     growth: usize,
 }
 
 impl GcHeap {
     pub(crate) fn literal_collection_due(&self) -> bool {
-        self.literals.growth >= self.next_threshold
+        self.literals.growth >= self.young_threshold()
     }
 
+    /// Attach the table before publishing its slots to this heap. A literal
+    /// that escapes the image needs an actor-owned lease across collections.
     pub(crate) fn lease_literals(&mut self, literals: &Arc<[Literal]>) -> Result<(), GcError> {
         let LoadedLiterals {
             tables,
@@ -213,6 +183,19 @@ impl GcHeap {
 }
 
 impl LoadedLiterals {
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn check_unmarked(&self) {
+        assert!(self.leaves.values().all(|(_, marked)| !*marked));
+    }
+
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) fn owns(&self, ptr: GcPtr) -> bool {
+        self.leaves
+            .get(&ptr)
+            .is_some_and(|(literal, _)| literal.slot() == GcSlot::from_ptr(ptr))
+            || ShortLiteral::owns(ptr)
+    }
+
     pub(super) fn clear_marks(&mut self) {
         for (_, marked) in self.leaves.values_mut() {
             *marked = false;

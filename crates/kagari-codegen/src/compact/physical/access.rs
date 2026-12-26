@@ -1,7 +1,7 @@
 //! Lower one checked access at a time. Bounds precede vacancy. A store
 //! contains no callback or guard between its first and last physical write.
 use super::{
-    Bin, enumeration,
+    Bin, Math, enumeration,
     memory::{
         Area, Effect, Load, Memory, Receiver, Recovery, add, bin, bits, cmp, scalar_arg, write,
     },
@@ -104,6 +104,7 @@ pub fn field<B: Memory>(
         Transfer::WriteRoot(src) => {
             let word = b.root(src)?;
             b.store(ptr, offset, Area::Field, word);
+            barrier(b, ptr, None);
         }
         Transfer::ReadScalar(dst) => {
             let value = if variant && miss.is_none() && layout.refs == 0 && layout.scalars == 1 {
@@ -356,20 +357,26 @@ pub fn store_wide<B: Memory>(b: &mut B, base: B::V, offset: i32, tag: B::V, payl
     b.store(base, offset + 8, Area::Elements, byte);
 }
 
+struct CheckedIndex<V> {
+    ptr: V,
+    position: V,
+    limit: Option<V>,
+}
+
 fn checked_index<B: Memory>(
     b: &mut B,
     pc: usize,
     receiver: Receiver,
     position: u32,
     miss: Option<B::Miss>,
-) -> Result<(B::V, B::V), BackendCompileError> {
+) -> Result<CheckedIndex<B::V>, BackendCompileError> {
     let ptr = match receiver {
         Receiver::Local(id) => b.root(id)?,
         Receiver::Window(args) => b.root_arg(args, 0)?,
     };
     let position = bits(b, position)?;
     let bounds = b.guards().bounds(pc);
-    if bounds != ArrayBounds::InRange {
+    let limit = if bounds != ArrayBounds::InRange {
         let limit = if let ArrayBounds::Exact(n) = bounds {
             b.int(64, i64::from(n))
         } else if let Some(count) = b.bound_length(receiver)? {
@@ -379,8 +386,15 @@ fn checked_index<B: Memory>(
         };
         let outside = b.cmp(Comparison::Ge, false, position, limit);
         check(b, pc, outside, JitTrap::ArrayIndexOutOfBounds, miss)?;
-    }
-    Ok((ptr, position))
+        Some(limit)
+    } else {
+        None
+    };
+    Ok(CheckedIndex {
+        ptr,
+        position,
+        limit,
+    })
 }
 
 /// The complete product lives in SSA. A single checked address serves every
@@ -417,7 +431,8 @@ pub fn product<B: Memory>(
         .scalar_fields()
         .filter(|fields| fields.len() == ids.len())
         .ok_or_else(|| invalid("invalid scalar product transfer"))?;
-    let (ptr, position) = checked_index(b, pc, Receiver::Local(receiver), index, None)?;
+    let CheckedIndex { ptr, position, .. } =
+        checked_index(b, pc, Receiver::Local(receiver), index, None)?;
     let base = b.address(pc, ptr, heap::PRODUCT_DATA, position, layout.stride());
     for ((offset, kind), &id) in fields.zip(ids) {
         let offset = i32::try_from(offset).map_err(|_| invalid("product field offset"))?;
@@ -445,6 +460,51 @@ pub fn product<B: Memory>(
     Ok(())
 }
 
+// Both backends have already admitted and committed the exact destination.
+// A second store to a queued array can touch a different card. No child
+// dereference is needed, including for an inline enum or a literal.
+fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>>) {
+    let flags = b.load(
+        parent,
+        Load {
+            area: Area::Header,
+            offset: heap::FLAGS as i32,
+            bits: 8,
+        },
+    );
+    let zero = b.int(8, 0);
+    let test = |b: &mut B, flag: u8, op| {
+        let mask = b.int(8, i64::from(flag));
+        let bit = b.bin(Bin::And, flags, mask);
+        b.cmp(op, false, bit, zero)
+    };
+    let needs_work = test(b, heap::BARRIER, Comparison::NotEq);
+    let Some(index) = index else {
+        b.when(needs_work, true, |b| b.remember(parent));
+        return;
+    };
+    b.when(needs_work, false, |b| {
+        let carded = test(b, heap::LARGE, Comparison::NotEq);
+        b.when(carded, false, |b| {
+            let count = index.limit.unwrap_or_else(|| length(b, parent));
+            let bytes = bin(b, Bin::Shl, count, 3);
+            let data = add(b, parent, i64::from(heap::HEADER));
+            let tail = b.bin(Bin::Arithmetic(Math::Add), data, bytes);
+            let card = bin(
+                b,
+                Bin::Shr { signed: false },
+                index.position,
+                i64::from(heap::CARD_SHIFT),
+            );
+            let byte = b.bin(Bin::Arithmetic(Math::Add), tail, card);
+            let one = b.int(8, 1);
+            b.store(byte, 0, Area::Header, one);
+        });
+        let first = test(b, heap::REMEMBERED, Comparison::Eq);
+        b.when(first, true, |b| b.remember(parent));
+    });
+}
+
 fn indexed<B: Memory>(
     b: &mut B,
     access: Index<B::V>,
@@ -458,7 +518,8 @@ fn indexed<B: Memory>(
         packed,
         action,
     } = access;
-    let (ptr, position) = checked_index(b, pc, receiver, position, miss)?;
+    let access = checked_index(b, pc, receiver, position, miss)?;
+    let CheckedIndex { ptr, position, .. } = access;
     // The full-width comparison also guards zero-size accesses.
     if kind == ArrayKind::Unit {
         if let Move::Read(JitSlot::Scalar(dst)) = action {
@@ -485,6 +546,9 @@ fn indexed<B: Memory>(
             };
             let raw = b.resize(word, width, false);
             b.store(base, 0, area, raw);
+            if kind == ArrayKind::Ref {
+                barrier(b, ptr, Some(&access));
+            }
         }
         Move::Read(JitSlot::Group(ScalarGroup::Two([tag, payload]), None)) => {
             let raw = b.load(

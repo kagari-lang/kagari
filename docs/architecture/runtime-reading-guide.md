@@ -68,7 +68,7 @@ Host FFI, and the entire runtime reduces to **five core pieces**:
 
   [4. Heap & GC]         GcHeap (4 KiB size-classed pages + large `individual` blocks)
                          ├─ [8 B ObjHeader] + storage selected by object kind
-                         └─ Stop-the-world Mark-Sweep starting from `Scratch.refs` & roots
+                         └─ Nonmoving Minor collections and incremental Major work
 ```
 
 Hold those five names in your head—`PreparedFunc`, `drive_until_boundary`,
@@ -77,7 +77,7 @@ onto one of them.
 
 ---
 
-## 3. Three-Stage Reading Path (8 Core Files)
+## 3. Three-Stage Reading Path
 
 Read in **data-flow order**, not alphabetical directory order.
 
@@ -124,21 +124,24 @@ Read in **data-flow order**, not alphabetical directory order.
    - Read `ObjKind`, `ObjHeader` (8 bytes including `gc_color`, `kind`,
      `layout_tag` and `aux`), `FieldCounts`, `TailHeader` (second length
      for wide tails and Futures), and `GcPtr`.
-5. **[`heap/page.rs`](../../crates/kagari-runtime/src/heap/page.rs#L12-L87)**
-   - Read `SLOT_SIZES` (`[16, 32, 48, 64, 128, 256, 512]`), `PageHeader`
-     (`occupied` and `marked` bitmaps), `Page::allocate`
-     ([L153-L168](../../crates/kagari-runtime/src/heap/page.rs#L153-L168)), and
-     `Page::sweep` ([L192-L209](../../crates/kagari-runtime/src/heap/page.rs#L192-L209)).
-   - Notice `slot_bit` ([L65-L74](../../crates/kagari-runtime/src/heap/page.rs#L65-L74))
-     — this is where the review flagged integer division in the inner GC mark
-     loop.
-6. **[`heap.rs`](../../crates/kagari-runtime/src/heap.rs#L687-L887)**
-   - Read `GcHeap::collect` ([L687-L727](../../crates/kagari-runtime/src/heap.rs#L687-L727)),
-     `GcHeap::sweep` ([L729-L747](../../crates/kagari-runtime/src/heap.rs#L729-L747)),
-     and `MarkCycle::mark` ([L800-L834](../../crates/kagari-runtime/src/heap.rs#L800-L834)).
-   - Notice how GC never triggers inside `alloc*` directly; instead, the VM
-     calls `poll_heap` at explicit safepoints when `&scratch.refs` is
-     consistent.
+5. **[`heap/page.rs`](../../crates/kagari-runtime/src/heap/page.rs)**
+   - Follow a slot through `Classes::allocate`, `PageHeader::mark` and
+     `Page::sweep`. The occupied, marked and old bitmaps distinguish
+     allocation, discovery and generation. A surviving young object
+     becomes old at the same address.
+   - Store a new child in that old parent. Follow
+     [`Remembered::store`](../../crates/kagari-runtime/src/heap/barrier.rs)
+     to see how Minor and Major share one log of changed parents.
+     Large reference arrays also record the affected cards.
+6. **[`heap/collection.rs`](../../crates/kagari-runtime/src/heap/collection.rs)**
+   - Start at [`poll_with`](../../crates/kagari-runtime/src/vm.rs).
+     An allocating caller publishes roots before `GcHeap::collect_due`.
+     Follow `run_stop` through [discovery](../../crates/kagari-runtime/src/heap/collection/trace.rs)
+     and [reclamation](../../crates/kagari-runtime/src/heap/collection/sweep.rs).
+   - A Minor traces the young child through the logged parent even if
+     Major has yet to scan that parent. Only old marking work can remain
+     queued when the actor resumes. Compare the synchronous full trace
+     in `GcHeap::collect`.
 
 ### Stage 3: Rust Interop & Cranelift JIT Boundary
 
@@ -236,9 +239,11 @@ page path, the 24-byte layout fits a 32-byte slot. Publication puts the
 pointer into r0 before retiring the outgoing references. Scalar staging
 bits may remain. Verification requires fresh writes before reuse.
 
-When a collection sees this Point in the reference bank, it marks the
-object. There are no child references to put on the gray stack. During
-`sum`, both main's local and the argument can keep that same Point alive.
+If a Minor sees this new Point in the reference bank, it marks the
+object and promotes it on commit. There are no child references to
+enqueue. During `sum`, both main's local and the argument can keep
+that same Point alive. A later Minor skips the old Point. Major
+can reclaim it once it is unreachable.
 
 ### Borrow the callee's window
 

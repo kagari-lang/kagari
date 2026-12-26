@@ -235,12 +235,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             staged: storage.as_mut_ptr().wrapping_add(slots.len()),
             ..JitBanks::default()
         };
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
         ctx.finish = Some(finish);
         let mut out = UNWRITTEN;
@@ -636,6 +631,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
             unexpected_poll,
             unexpected_call,
             trace_effect,
+            unexpected_remember,
         );
         let outcome = invoke_native(entry, &args, context);
         assert_eq!(old[..2], args);
@@ -770,6 +766,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
         unexpected_poll,
         unexpected_call,
         trace_effect,
+        unexpected_remember,
     );
     ctx.capacity = JitCapacity::available(1, 1, [1, 2]);
     ctx.finish = Some(finish);
@@ -1078,6 +1075,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             back,
             trace_banked_call,
             consume,
+            unexpected_remember,
         );
         context.cancel_flag = &REQUESTED;
         let mut out = UNWRITTEN;

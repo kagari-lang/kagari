@@ -376,7 +376,7 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
         );
     }
 
-    vm.heap.set_min_gc_threshold(1);
+    vm.heap.set_young_budget(1);
     assert!(matches!(
         vm.run_named(&roundtrip, &[], &cancel).unwrap(),
         Value::Scalar(17)

@@ -274,19 +274,23 @@ timing columns from this worker.
 * `JIT_INLINE` counts successful inline reservations by slot stride in
   increasing order (16, 32, 48, 64, 128, 256 and 512 bytes). The
   callback handles word exhaustion and closure registration.
-* `JIT_GC` includes successful collections, lengths of the VM root
-  slices, traced objects and scanned reference-tail slots including
+* `JIT_GC` counts commits, lengths of the VM root slices, traced
+  objects and scanned reference-tail slots including
   holes. Root length includes nulls and immediate values. Mark time
   includes root release and page preparation. Sweep time excludes the
-  intervening weak pass. Total and maximum pause include all three.
-  Counting affects durations, especially on small collections.
-* `JIT_SPACE` samples each collecting heap after sweep, in bytes.
-  The last sample reports charged live storage, unpublished string
+  intervening weak pass. Total and maximum duration include all three
+  and cover each transaction separately. Use [GC_POLL](../../README.md)
+  for pauses spanning contiguous transactions. Counting affects durations,
+  especially on small collections.
+* `JIT_SPACE` samples each collecting heap at commit and after each
+  sweep step, in bytes. The last sample reports managed charge including
+  frozen storage awaiting reclamation, unpublished string
   reservations and retained backing (attached pages plus individual
   blocks). Slack is retained minus live and reserved, including page
   headers, free slots and page tails. Slot rounding is charged to live
   objects. Peaks are independent maxima over these samples, excluding
-  the shared pool and side tables. No collection means no sample.
+  the shared pool and side tables. A pure sweep updates the sample
+  without adding to the commit count.
 
 The [window diagnostic](../../tools/storage_windows.py) runs a checked
 `run(200)` perturbation separately. It expands the dynamic `Tree::Empty`

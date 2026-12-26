@@ -813,7 +813,7 @@ impl Execution<'_> {
                 }
                 Ok(self.heap.root_slot(root.root())?)
             }
-            NativeValue::String(text) => self.native_string(&text),
+            NativeValue::String(text) => self.copy_string(&text),
             NativeValue::FlatString(NativeString::Built(builder)) => {
                 Ok(self.heap.finish_string(builder)?)
             }
@@ -911,14 +911,6 @@ impl Execution<'_> {
             None => self.enum_leaf(variant, None, false),
             Some(outer) => self.wrapped_enum_leaf(outer, variant, None),
         }
-    }
-
-    // Caller-owned Rust text is an input, not actor scratch. Admit only its
-    // managed copy; bundled text kernels instead fill the allocation directly.
-    pub(super) fn native_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
-        let mut builder = self.admit_native_string(text.len())?;
-        builder.push(text);
-        Ok(self.heap.finish_string(builder)?)
     }
 
     fn admit_native_string(&mut self, len: usize) -> Result<StringBuilder, Fault> {

@@ -11,7 +11,7 @@ use kagari_types::ty::Ty;
 use crate::{
     api::{runtime::diagnostics::ConversionStage, value::future_type},
     code::{BodyIndex, CodeLease, PreparedFunc},
-    heap::{GcError, GcSlot, storage::StringBuilder},
+    heap::GcSlot,
     native::binding::NativeFault,
     task::{
         Completion, FutureWait, PendingFuture, PendingOutcome,
@@ -27,8 +27,6 @@ use super::{
     driver::join::owned::{ColdPair, OwnedJoin},
     poll_heap,
 };
-
-const STRING_COPY_BYTES: usize = 4096;
 
 pub(super) enum Await {
     Ready,
@@ -324,7 +322,7 @@ impl Execution<'_> {
             (ResultSlot::Unit, PendingOutcome::Unit) => Returned::Unit,
             (ResultSlot::Scalar(_), PendingOutcome::Scalar(bits)) => Returned::Scalar(bits),
             (ResultSlot::Ref(_), PendingOutcome::String(text)) => {
-                Returned::Ref(self.materialize_pending_string(&text)?)
+                Returned::Ref(self.snapshot_string(&text)?)
             }
             (ResultSlot::Ref(_), PendingOutcome::Owned(reply)) => {
                 root = self.materialize_pending_owned(pending, reply)?;
@@ -363,28 +361,6 @@ impl Execution<'_> {
             return Err(output_failure(Fault::InvalidAggregateLayout));
         }
         Ok(root)
-    }
-
-    pub(super) fn materialize_pending_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
-        let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
-        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
-            // SAFETY: the running (possibly just restored) banks hold all live
-            // frame edges. The Rust text and builder do not borrow the heap.
-            unsafe { self.poll_heap(upcoming_bytes) }
-        })
-        .map_err(|fault| match fault {
-            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
-            fault => fault,
-        })?;
-        let mut offset = 0;
-        while offset < text.len() {
-            self.check_cancel()?;
-            let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
-            builder.push(&text[offset..end]);
-            offset = end;
-        }
-        self.check_cancel()?;
-        Ok(self.heap.finish_string(builder)?)
     }
 }
 

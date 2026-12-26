@@ -8083,7 +8083,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
     reuse and retained bytes after elimination. Include the 512→520 B
     transition to individual blocks. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
     before changing constructors. Keep W3 settings until matched evidence
-    justifies a change. W6 remains an NA07 generational GC study.
+    justifies a change. [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+    now precedes these optimization studies. Reuse its collector evidence in NA07.
 16. **Integrated scale follow-up.** Reuse the [P2b-S inputs](#large-project-acceptance).
     NA07 checks JIT isolation and NA09 checks sustained execution and
     live publication. Capacity fixes and initial scale validation belong

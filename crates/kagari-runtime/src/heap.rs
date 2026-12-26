@@ -10,10 +10,6 @@ use crate::compact::gc_stress::Stress;
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use core::{error::Error, fmt};
-#[cfg(feature = "gc-stress")]
-use std::collections::HashSet;
-#[cfg(feature = "jit-dump")]
-use std::time::Instant;
 use std::{alloc::Layout, slice, sync::Arc};
 
 use crate::{code::CodeLease, host::HostHandle};
@@ -22,27 +18,37 @@ use crate::{code::CodeLease, host::HostHandle};
 use std::mem;
 
 use self::{
+    barrier::Remembered,
     callables::{Callable, CallableTable, NAMED_CALLABLE_TAG, read_named},
+    collection::Phase,
     futures::FutureTable,
-    page::{Classes, PagePool, SLOT_SIZES},
+    page::{Classes, SLOT_SIZES},
     roots::{Root, RootSlab},
     storage::{Block, GcPtr, HOST_PROXY_LAYOUT, ObjectLayout, StringBuilder},
     structure_origins::StructureOrigins,
+    weak::Releases,
 };
 
 pub(super) mod arrays;
+mod barrier;
 pub(super) mod callables;
+mod collection;
 mod futures;
-pub(super) mod page;
+#[cfg(feature = "gc-stats")]
+mod metrics;
+mod page;
 pub(super) mod roots;
 pub(super) mod storage;
 pub(super) mod strings;
 mod structure_origins;
+#[cfg(any(test, feature = "gc-stress"))]
+mod verify;
+mod weak;
 
 #[cfg(test)]
 mod tests;
 
-const MIN_THRESHOLD: usize = 256 * 1024;
+const YOUNG_BUDGET: usize = 2048 * 1024;
 
 fn object_storage_bytes(layout: Layout, class: Option<usize>) -> usize {
     class.map_or(layout.size(), |index| SLOT_SIZES[index])
@@ -104,27 +110,41 @@ impl Error for GcError {}
 /// Owns object storage, external roots, and any active handle scopes. VM roots
 /// are supplied as a borrowed slice at each safepoint, not registered here.
 pub(super) struct GcHeap {
+    #[cfg(feature = "gc-stats")]
+    metrics: metrics::Metrics,
+    #[cfg(feature = "gc-stats")]
+    poll: metrics::Poll,
     literals: strings::LoadedLiterals,
     callables: CallableTable,
     futures: FutureTable,
     structure_origins: StructureOrigins,
     classes: Classes,
-    reserved_string: Option<(GcPtr, usize)>,
+    dirty: Remembered,
+    phase: Phase,
     individual: Vec<Block>,
-    pool: Option<PagePool>,
+    old_individual: usize,
+    #[cfg(feature = "jit-dump")]
+    block_bytes: usize,
     roots: RootSlab,
     scoped: Vec<GcSlot>,
     static_roots: Vec<GcSlot>,
     finalizers: Vec<GcPtr>,
+    old_finalizers: usize,
     quarantined: bool,
     live_bytes: usize,
     max_live_bytes: usize,
-    min_threshold: usize,
+    young_budget: usize,
     next_threshold: usize,
+    // Post-collection managed charges. No allocation-side debt updates.
+    baseline: usize,
+    major_retained: usize,
+    since_major: usize,
     #[cfg(feature = "gc-stress")]
     pub(super) stress: Option<Stress>,
     #[cfg(test)]
     pub(super) fail_mark_growth: bool,
+    #[cfg(test)]
+    fail_retirement: bool,
     #[cfg(test)]
     pub(super) fail_object_allocation: bool,
     #[cfg(test)]
@@ -140,27 +160,40 @@ impl Default for GcHeap {
 impl GcHeap {
     pub(super) fn with_limit(max_live_bytes: usize) -> Self {
         Self {
+            #[cfg(feature = "gc-stats")]
+            metrics: Default::default(),
+            #[cfg(feature = "gc-stats")]
+            poll: Default::default(),
             literals: Default::default(),
             callables: CallableTable::default(),
             futures: FutureTable::default(),
             structure_origins: StructureOrigins::default(),
             classes: Classes::default(),
-            reserved_string: None,
+            dirty: Remembered::default(),
+            phase: Phase::Idle,
             individual: Vec::new(),
-            pool: None,
+            old_individual: 0,
+            #[cfg(feature = "jit-dump")]
+            block_bytes: 0,
             roots: RootSlab::default(),
             scoped: Vec::new(),
             static_roots: Vec::new(),
             finalizers: Vec::new(),
+            old_finalizers: 0,
             quarantined: false,
             live_bytes: 0,
             max_live_bytes,
-            min_threshold: MIN_THRESHOLD,
-            next_threshold: MIN_THRESHOLD,
+            young_budget: YOUNG_BUDGET,
+            next_threshold: YOUNG_BUDGET,
+            baseline: 0,
+            major_retained: 0,
+            since_major: 0,
             #[cfg(feature = "gc-stress")]
             stress: None,
             #[cfg(test)]
             fail_mark_growth: false,
+            #[cfg(test)]
+            fail_retirement: false,
             #[cfg(test)]
             fail_object_allocation: false,
             #[cfg(test)]
@@ -176,18 +209,6 @@ impl GcHeap {
     #[cfg(test)]
     pub(super) fn live_bytes(&self) -> usize {
         self.live_bytes
-    }
-
-    pub(super) fn use_page_pool(&mut self, pool: PagePool) {
-        debug_assert_eq!(self.live_bytes, 0);
-        self.pool = Some(pool);
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_page_pool(pool: PagePool) -> Self {
-        let mut heap = Self::new();
-        heap.use_page_pool(pool);
-        heap
     }
 
     /// Allocate an unrooted leaf. Allocation never runs GC.
@@ -385,13 +406,14 @@ impl GcHeap {
     }
 
     // Slot charges are positive. Zero rejects all of them even on an
-    // empty heap. Only a stateful transfer can change this limit.
+    // empty heap. A failed post-store append revokes this limit even
+    // in a leaf. Only a rooted transfer can restore it.
     pub(super) fn reservation_ceiling(&self) -> usize {
         #[cfg(test)]
         if self.fail_object_allocation {
             return 0;
         }
-        if self.quarantined {
+        if self.quarantined || self.dirty.full_required {
             return 0;
         }
         self.max_live_bytes
@@ -431,7 +453,7 @@ impl GcHeap {
         let bytes = object_storage_bytes(layout, class);
         let live_bytes = self.admit_bytes(bytes)?;
         let (ptr, large) = if let Some(class) = class {
-            (self.classes.allocate(class, self.pool.as_ref())?, false)
+            (self.classes.allocate(class)?, false)
         } else {
             self.individual
                 .try_reserve(1)
@@ -443,7 +465,12 @@ impl GcHeap {
         };
         self.live_bytes = live_bytes;
         #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(bytes, large);
+        {
+            if large {
+                self.block_bytes += bytes;
+            }
+            jit_metrics::allocation(bytes, large);
+        }
         Ok((ptr, large))
     }
 
@@ -458,7 +485,10 @@ impl GcHeap {
             .map_err(|_| GcError::AllocationFailure)?;
         let slot = GcSlot::from_ptr(block.object_ptr());
         #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(block.size(), true);
+        {
+            self.block_bytes += block.size();
+            jit_metrics::allocation(block.size(), true);
+        }
         self.individual.push(block);
         self.live_bytes = live_bytes;
         Ok(slot)
@@ -600,7 +630,7 @@ impl GcHeap {
         unsafe { self.scalars(slot) }
     }
 
-    /// Replace one traced edge. The STW collector needs no write barrier.
+    /// Replace one traced edge and record its owner before the next safepoint.
     ///
     /// # Safety
     /// A parent object must be live and owned by this heap. A child must meet
@@ -613,7 +643,11 @@ impl GcHeap {
     ) -> Result<(), GcError> {
         let ptr = parent.ptr().ok_or(GcError::InvalidSlot)?;
         // SAFETY: caller established ownership/liveness; the heap borrow is exclusive.
-        unsafe { ptr.set_ref(index, child) }
+        unsafe {
+            ptr.set_ref(index, child)?;
+            self.dirty.store(ptr, None);
+        }
+        Ok(())
     }
 
     /// # Safety
@@ -747,9 +781,8 @@ impl GcHeap {
     }
 
     #[cfg(test)]
-    pub(super) fn set_min_gc_threshold(&mut self, threshold: usize) {
-        self.min_threshold = threshold;
-        self.next_threshold = threshold;
+    pub(super) fn set_young_budget(&mut self, threshold: usize) {
+        self.young_budget = threshold;
         self.update_threshold();
     }
 
@@ -772,7 +805,8 @@ impl GcHeap {
         if upcoming_bytes > self.max_live_bytes {
             return false;
         }
-        self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
+        self.dirty.full_required
+            || self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
             || upcoming_bytes > self.max_live_bytes - self.live_bytes
     }
 
@@ -784,144 +818,17 @@ impl GcHeap {
             .is_some_and(|stress| stress.poll(admissible))
     }
 
-    /// # Safety
-    /// Each VM object root must point to its original live object in this heap
-    /// or a leased immutable literal. The slice must cover all VM refs needed after
-    /// this safepoint unless they are reachable through another root. Inactive
-    /// or uninitialized bank entries must not be part of the slice. Call
-    /// `collect_with_weak` instead if raw weak keys will be used after this GC.
-    pub(super) unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
-        // SAFETY: same safepoint contract as collect_with_weak.
-        unsafe { self.collect_with_weak(vm_roots, |_| {}) }
-    }
-
-    /// Trace roots, then process weak entries while even unmarked objects are
-    /// still readable. Only after the callback returns may storage be recycled.
-    /// A finalizer panic is reported after sweep and quarantines the heap.
-    ///
-    /// # Safety
-    /// `vm_roots` must satisfy `collect`'s safepoint contract. When invoked, the
-    /// callback must prune all unmarked raw keys, even if collection ultimately
-    /// reports a finalizer error. Every key must have been live when registered
-    /// and survived every intervening sweep.
-    pub(super) unsafe fn collect_with_weak(
-        &mut self,
-        vm_roots: &[GcSlot],
-        prune: impl FnOnce(&Marked<'_>),
-    ) -> Result<(), GcError> {
-        self.check_quarantine()?;
-        #[cfg(feature = "jit-dump")]
-        let start = Instant::now();
-        self.roots.drain_releases();
-        self.classes.commit_allocations();
-        #[cfg(feature = "gc-stress")]
-        let published = self.stress.as_ref().map(|_| {
-            let roots: Vec<_> = vm_roots
-                .iter()
-                .chain(&self.scoped)
-                .chain(&self.static_roots)
-                .copied()
-                .chain(self.roots.slots())
-                .filter_map(GcSlot::ptr)
-                // SAFETY: all published headers are readable before marking.
-                .filter(|ptr| !unsafe { ptr.is_immortal() })
-                .map(GcPtr::addr)
-                .collect();
-            self.check_occupancy(&roots);
-            (roots, self.roots.live_handles().collect::<Vec<_>>())
-        });
-        let mut cycle = MarkCycle {
-            heap: self,
-            finished: false,
+    fn young_threshold(&self) -> usize {
+        // Between Major commits only promotions increase the old charge.
+        // When more than a third survives, give short-lived references
+        // longer to expire. Keep the Major triggers and spare cap fixed.
+        let promoted = self.baseline - self.major_retained;
+        let interval = if promoted > self.since_major / 3 {
+            self.young_budget.saturating_mul(3)
+        } else {
+            self.young_budget
         };
-        // SAFETY: VM roots are validated by the caller and other root sources
-        // are established by their registration contracts.
-        unsafe { cycle.mark(vm_roots)? };
-        #[cfg(feature = "jit-dump")]
-        let end_mark = Instant::now();
-        let mut marked = Marked { heap: cycle.heap };
-        prune(&marked);
-        // SAFETY: marking completed and no allocations have been reclaimed.
-        // Keep this after the external callback so a panic there cannot delete
-        // diagnostic records on a cycle which never sweeps.
-        unsafe { marked.prune_weak() };
-        // A destructor failure is reported after reclamation, not as an
-        // aborted mark: weak entries are already pruned and Drop is irreversible.
-        cycle.heap.quarantined = cycle.heap.finalize_native(false);
-        #[cfg(feature = "jit-dump")]
-        let sweep = Instant::now();
-        cycle.heap.sweep();
-        cycle.heap.literals.sweep();
-        cycle.finished = true;
-        #[cfg(feature = "gc-stress")]
-        if let Some((roots, handles)) = published {
-            cycle.heap.check_occupancy(&roots);
-            assert!(
-                cycle.heap.roots.live_handles().eq(handles),
-                "GC stress: changed root handle"
-            );
-        }
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::collected(start, end_mark, sweep, vm_roots.len());
-        cycle.heap.check_quarantine()
-    }
-
-    /// Compare addresses only. Lost roots must never be dereferenced after sweep.
-    #[cfg(feature = "gc-stress")]
-    fn check_occupancy(&self, published: &[usize]) {
-        self.roots.check_handles();
-        let mut occupied = HashSet::new();
-        let mut bytes = self.classes.check_occupancy(&mut occupied);
-        if let Some((ptr, class)) = self.reserved_string {
-            assert!(occupied.remove(&ptr.addr()));
-            bytes -= SLOT_SIZES[class];
-        }
-        for block in &self.individual {
-            assert!(occupied.insert(block.object_ptr().addr()));
-            bytes += block.size();
-        }
-        assert_eq!(bytes, self.live_bytes, "GC stress: occupied bytes");
-        for addr in published {
-            assert!(occupied.contains(addr), "GC stress: missing published root");
-        }
-    }
-
-    fn sweep(&mut self) {
-        let reserved_bytes = self.reserved_string.map_or(0, |(ptr, class)| {
-            // SAFETY: the private string scope still owns this page slot.
-            unsafe { ptr.keep_reserved_page_slot() };
-            SLOT_SIZES[class]
-        });
-        let small_bytes = self.classes.sweep(self.pool.as_ref()) - reserved_bytes;
-        let mut individual_bytes = 0;
-        self.individual.retain(|block| {
-            // SAFETY: this entry owns an initialized individual object.
-            let keep = unsafe { block.object_ptr().sweep_individual() };
-            if keep {
-                individual_bytes += block.size();
-            }
-            keep
-        });
-        self.live_bytes = small_bytes + individual_bytes;
-        self.update_threshold();
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::retained(
-            self.live_bytes,
-            reserved_bytes,
-            self.classes.attached_bytes() + individual_bytes,
-        );
-    }
-
-    fn update_threshold(&mut self) {
-        let twice = self.live_bytes.saturating_mul(2);
-        let target = twice.max(self.min_threshold);
-        // On an unlimited heap, avoid shrinking immediately after a modest
-        // fall in live data. Keep at most one extra live set, capped at the
-        // minimum heap target. A larger fall resets the target in one sweep.
-        let upper = twice.saturating_add(self.live_bytes.min(self.min_threshold));
-        if self.max_live_bytes != usize::MAX || !(target..=upper).contains(&self.next_threshold) {
-            self.next_threshold = target;
-        }
+        self.baseline.saturating_add(interval)
     }
 }
 
@@ -931,16 +838,6 @@ pub(super) struct Marked<'a> {
 }
 
 impl Marked<'_> {
-    /// # Safety
-    /// All live objects have been marked, and no allocation has been reclaimed.
-    unsafe fn prune_weak(&mut self) {
-        unsafe {
-            self.heap.callables.prune_marked();
-            self.heap.futures.prune_marked();
-            self.heap.structure_origins.prune_marked();
-        }
-    }
-
     /// # Safety
     /// Object slots must designate original objects in this heap, still
     /// allocated at this callback (not necessarily marked), or leased literals.
@@ -961,93 +858,19 @@ impl Marked<'_> {
     }
 }
 
-struct MarkCycle<'a> {
-    heap: &'a mut GcHeap,
-    finished: bool,
-}
-
-impl MarkCycle<'_> {
-    unsafe fn mark(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
-        let mut gray = Vec::new();
-        // A failed mark or panicking weak callback left all owners intact.
-        let callables = &mut self.heap.callables;
-        callables.begin_mark();
-        let literals = &mut self.heap.literals;
-        #[cfg(test)]
-        let fail_mark_growth = mem::take(&mut self.heap.fail_mark_growth);
-        let roots = vm_roots
-            .iter()
-            .chain(&self.heap.scoped)
-            .chain(&self.heap.static_roots)
-            .copied()
-            .chain(self.heap.roots.slots());
-        for ptr in roots.filter_map(GcSlot::ptr) {
-            // SAFETY: explicit and registered roots are live in this heap.
-            unsafe { Self::visit(&mut gray, callables, literals, ptr)? };
-            #[cfg(test)]
-            if fail_mark_growth && !gray.is_empty() {
-                return Err(GcError::AllocationFailure);
-            }
-        }
-        #[cfg(feature = "jit-dump")]
-        let (mut traced, mut slots) = (0, 0);
-        while let Some(ptr) = gray.pop() {
-            #[cfg(feature = "jit-dump")]
-            {
-                traced += 1;
-            }
-            // SAFETY: gray objects live through tracing and all reported edges
-            // were admitted to this heap. Marking only touches disjoint headers
-            // and bitmaps, not the tails or payload lent to the visitor.
-            unsafe {
-                ptr.visit_edges(&mut |edges| {
-                    #[cfg(feature = "jit-dump")]
-                    {
-                        slots += edges.len();
-                    }
-                    // Inline enums and vacant slots have no tracing work.
-                    for edge in edges.iter().copied().filter_map(GcSlot::ptr) {
-                        Self::visit(&mut gray, callables, literals, edge)?;
-                    }
-                    Ok(())
-                })?;
-            }
-        }
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::traced(traced, slots);
-        Ok(())
-    }
-
-    #[inline(always)]
-    unsafe fn visit(
-        gray: &mut Vec<GcPtr>,
-        callables: &mut CallableTable,
-        literals: &mut strings::LoadedLiterals,
-        ptr: GcPtr,
-    ) -> Result<(), GcError> {
-        // SAFETY: the object is live in the paused heap or an immutable lease.
-        if unsafe { ptr.is_immortal() } {
-            literals.mark(ptr);
-        } else if unsafe { ptr.mark(callables) } {
-            gray.try_reserve(1)
-                .map_err(|_| GcError::AllocationFailure)?;
-            gray.push(ptr);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for MarkCycle<'_> {
+impl Drop for GcHeap {
     fn drop(&mut self) {
-        if !self.finished {
-            // On allocation failure or a panicking weak callback, no object was freed.
-            self.heap.classes.clear_marks();
-            self.heap.literals.clear_marks();
-            for block in &self.heap.individual {
-                // SAFETY: this entry still owns its initialized individual object.
-                unsafe { block.object_ptr().clear_individual_mark() };
-            }
+        #[cfg(feature = "gc-stats")]
+        self.record_end();
+        // No reentry on shutdown. Ignore tentative marks, detach Native
+        // storage first, then drain all code and provider owners, even on unwind.
+        self.finalize_native(None);
+        let mut drops = Releases::default();
+        self.callables.shutdown(&mut drops);
+        for (_, future) in self.futures.entries.drain() {
+            drops.release(future);
         }
+        drops.finish();
     }
 }
 

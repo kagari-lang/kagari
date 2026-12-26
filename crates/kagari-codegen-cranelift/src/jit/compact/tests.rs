@@ -136,12 +136,26 @@ unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _:
     JIT_STATUS_ENGINE_FAULT
 }
 
+unsafe extern "C" fn unexpected_remember(_: *mut c_void, _: *mut u8) {
+    unreachable!("this fixture has no mutable old objects")
+}
+
 unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize) -> i32 {
     JIT_STATUS_ENGINE_FAULT
 }
 
 unsafe extern "C" fn unexpected_poll(_: *mut c_void, _: usize) -> i32 {
     JIT_STATUS_ENGINE_FAULT
+}
+
+fn isolated_context(runtime: *mut c_void) -> JitVmCtx {
+    JitVmCtx::new(
+        runtime,
+        unexpected_poll,
+        unexpected_call,
+        unexpected_effect,
+        unexpected_remember,
+    )
 }
 
 fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64, Vec<usize>) {
@@ -154,6 +168,7 @@ fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64,
         trace_poll,
         unexpected_call,
         unexpected_effect,
+        unexpected_remember,
     );
     context.cancel_flag = &REQUESTED;
     let (status, out) = invoke_native(entry, args, context);
@@ -267,6 +282,7 @@ fn invoke_with_capacity(
         trace_call_poll,
         trace_call,
         unexpected_effect,
+        unexpected_remember,
     );
     context.cancel_flag = &REQUESTED;
     context.capacity = capacity;
@@ -447,12 +463,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         (entries[1], 29, args[0]),
         (entries[2], 43, UNWRITTEN),
     ] {
-        let mut context = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut context = isolated_context(ptr::from_mut(&mut banks).cast());
         assert_eq!(context.return_pc, usize::MAX);
         let mut out = UNWRITTEN;
         // SAFETY: the activated bank covers the reference body. The input
@@ -795,12 +806,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     let args = [(-2i64) as u64, 1];
     // Even with polling compiled in, an uncancelled token must not call
     // the cold callback on either taken transfer.
-    let quiet = JitVmCtx::new(
-        ptr::null_mut(),
-        unexpected_poll,
-        unexpected_call,
-        unexpected_effect,
-    );
+    let quiet = isolated_context(ptr::null_mut());
     assert_eq!(invoke_native(counted, &args, quiet), (JIT_STATUS_OK, 1));
     let back = PollSite::ForLoopBackEdge(4).encode().unwrap();
     let returned = instruction(6);
@@ -1031,6 +1037,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
             trace_poll,
             unexpected_call,
             unexpected_effect,
+            unexpected_remember,
         );
         context.cancel_flag = &REQUESTED;
         assert_eq!(context.return_pc, usize::MAX);

@@ -627,7 +627,7 @@ impl Conversion<'_, '_> {
     }
 
     pub(super) fn make_string(&mut self, text: &str) -> Result<DtoValue, Fault> {
-        let slot = self.execution.native_string(text)?;
+        let slot = self.execution.copy_string(text)?;
         // SAFETY: this fresh String has not crossed a collecting operation.
         let root = unsafe { self.execution.heap.root(slot) }?;
         Ok(DtoValue::from_root(TypedRoot {

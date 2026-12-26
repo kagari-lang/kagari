@@ -186,7 +186,7 @@ fn signed_remainder_and_product_stop_before_an_overlapping_overflow() {
 }
 
 #[test]
-fn host_checks_stop_at_each_reference_store_after_the_scalar_prefix() {
+fn managed_stores_stop_before_retention_or_new_barrier_work() {
     let cancel = CancellationToken::default();
     let product = verify(authored(
         "compact-kernel-host-segment.kgr",
@@ -197,58 +197,76 @@ fn host_checks_stop_at_each_reference_store_after_the_scalar_prefix() {
     let image = StagedProgram::link(product, &cancel).unwrap();
     let body = image.image.function(entry).unwrap();
 
-    for needs_host_checks in [true, false] {
+    // The large receiver already has a record for its final card. The
+    // write to slot zero must still stop before committing on a clean card.
+    for (needs_host_checks, old, count) in [
+        (true, false, 1),
+        (false, false, 1),
+        (false, true, 1),
+        (false, true, 129),
+    ] {
         let mut heap = GcHeap::new();
-        let mut empty = || {
+        let empty = |heap: &mut GcHeap| {
             heap.alloc_array(ArrayKind::I32, 0, |_, _| Ok::<_, GcError>(()))
                 .unwrap()
         };
-        let original = empty();
-        let next = empty();
-        // SAFETY: both [i32] values stay live in this heap. No allocation
-        // poll collects, and the segment cannot collect or reenter.
-        let entries =
-            unsafe { heap.init_array(ArrayInit::Refs(&[original]), |_, _| Ok::<_, GcError>(())) }
+        let original = empty(&mut heap);
+        // SAFETY: both parents retain the original value. The segment has
+        // complete banks and cannot collect or reenter. No observer runs.
+        unsafe {
+            let entries = heap
+                .init_array(ArrayInit::RepeatRef(original, count), |_, _| {
+                    Ok::<_, GcError>(())
+                })
                 .unwrap();
-        let holder = unsafe { heap.alloc_struct(image.image.epoch(), &[original], &[0]) }.unwrap();
-        let [refs, scalars] = body.bank_extents;
-        let mut registers = Registers {
-            refs: &mut vec![GcSlot::NULL; refs],
-            scalars: &mut vec![0; scalars],
-        };
-        registers.refs[..3].copy_from_slice(&[holder, entries, next]);
-
-        // SAFETY: the banks hold the exact verified parameters and full
-        // frame. There are no observers or actual Host proxies here.
-        let mut rest = unsafe {
-            advance(
-                body,
-                body.suffix(body.entry_pc),
-                &mut registers,
-                &mut heap,
-                needs_host_checks,
-            )
-        };
-        if needs_host_checks {
-            assert_eq!(rest[0].opcode(), Opcode::ArraySetRef);
-            // SAFETY: the live mutable array still has its original element.
-            // Emulate Rust admitting the store and resume at its successor.
-            unsafe {
-                assert_eq!(heap.scalars(holder).unwrap(), &[1]);
+            let holder = heap
+                .alloc_struct(image.image.epoch(), &[original], &[0])
+                .unwrap();
+            if old {
+                heap.collect(&[holder, entries]).unwrap();
+                if count > 1 {
+                    heap.array_set_ref(entries, 128, original).unwrap();
+                }
+            }
+            let next = empty(&mut heap);
+            let [refs, scalars] = body.bank_extents;
+            let mut registers = Registers {
+                refs: &mut vec![GcSlot::NULL; refs],
+                scalars: &mut vec![0; scalars],
+            };
+            registers.refs[..3].copy_from_slice(&[holder, entries, next]);
+            let start = body.suffix(body.entry_pc);
+            let mut rest = advance(body, start, &mut registers, &mut heap, needs_host_checks);
+            assert_eq!(heap.scalars(holder).unwrap(), &[1]);
+            if needs_host_checks || old {
+                assert_eq!(rest[0].opcode(), Opcode::ArraySetRef);
                 assert_eq!(heap.array_ref(entries, 0).unwrap(), original);
                 heap.array_set_ref(entries, 0, next).unwrap();
-                rest = advance(body, &rest[1..], &mut registers, &mut heap, true);
+                rest = advance(
+                    body,
+                    &rest[1..],
+                    &mut registers,
+                    &mut heap,
+                    needs_host_checks,
+                );
+                assert_eq!(rest[0].opcode(), Opcode::SetStructFieldRef);
+                assert_eq!(heap.refs(holder).unwrap(), &[original]);
+                heap.set_ref(holder, 0, next).unwrap();
+            } else {
+                assert_eq!(rest[0].opcode(), Opcode::ReturnUnit);
             }
-            assert_eq!(rest[0].opcode(), Opcode::SetStructFieldRef);
-        } else {
-            assert_eq!(rest[0].opcode(), Opcode::ReturnUnit);
-        }
-        // SAFETY: both destinations remain live in this noncollecting scope.
-        unsafe {
-            assert_eq!(heap.scalars(holder).unwrap(), &[1]);
             assert_eq!(heap.array_ref(entries, 0).unwrap(), next);
-            let expected = if needs_host_checks { original } else { next };
-            assert_eq!(heap.refs(holder).unwrap(), &[expected]);
+            assert_eq!(heap.refs(holder).unwrap(), &[next]);
+            if old {
+                let child = empty(&mut heap);
+                registers.refs[..3].copy_from_slice(&[holder, entries, child]);
+                let rest = advance(body, start, &mut registers, &mut heap, false);
+                assert_eq!(rest[0].opcode(), Opcode::ReturnUnit);
+                assert_eq!(heap.scalars(holder).unwrap(), &[2]);
+                heap.collect(&[entries, holder]).unwrap();
+                assert_eq!(heap.array_ref(entries, 0).unwrap(), child);
+                assert_eq!(heap.refs(holder).unwrap(), &[child]);
+            }
         }
     }
 }

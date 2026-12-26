@@ -247,7 +247,7 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
             ..Default::default()
         },
     );
-    actor.heap.set_min_gc_threshold(1);
+    actor.heap.set_young_budget(1);
     actor.heap.fail_literal_attachment = true;
     assert!(matches!(
         actor.run_named(&read, &[], &cancel),

@@ -3,15 +3,16 @@
 use std::{
     alloc::Layout,
     any::TypeId,
-    mem::{self, needs_drop},
+    mem::needs_drop,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::{self, NonNull},
     slice,
 };
 
 use crate::{
-    heap::{GcError, GcHeap, GcSlot, HandleScope, roots::Root},
+    heap::{GcError, GcHeap, GcSlot, HandleScope, collection::Collection, roots::Root},
     native::payload::NativeData,
+    task::discard_panic,
 };
 
 use super::{EdgeVisitor, GC_IMMORTAL, GC_LARGE, GcPtr, ObjHeader, ObjKind};
@@ -146,11 +147,7 @@ impl GcPtr {
         let Err(panic) = catch_unwind(AssertUnwindSafe(|| unsafe { drop(self) })) else {
             return false;
         };
-        // The panic payload is arbitrary Rust data too. Do not let its Drop
-        // stop the drain; forget only a secondary panic payload.
-        if let Err(nested) = catch_unwind(AssertUnwindSafe(|| mem::drop(panic))) {
-            mem::forget(nested);
-        }
+        discard_panic(panic);
         true
     }
 }
@@ -245,7 +242,7 @@ impl GcHeap {
     ) -> Result<&T, GcError> {
         // SAFETY: the caller provides liveness. The shared heap loan excludes
         // mutation and collection after the exact, edge-free type check.
-        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.as_ref()) }
+        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.1.as_ref()) }
     }
 
     /// # Safety
@@ -257,14 +254,14 @@ impl GcHeap {
     ) -> Result<&mut T, GcError> {
         // SAFETY: the caller provides liveness. The exclusive heap loan
         // protects the checked, edge-free payload for the whole borrow.
-        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.as_mut()) }
+        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.1.as_mut()) }
     }
 
     fn checked_traced_native<T: NativePayload>(
         &self,
         owner: &Root,
         tag: u16,
-    ) -> Result<NonNull<T>, GcError> {
+    ) -> Result<(GcPtr, NonNull<T>), GcError> {
         let slot = self.root_slot(owner)?;
         // SAFETY: resolving the lease keeps any object header readable.
         unsafe { self.checked_native_slot(slot, tag, true) }
@@ -278,7 +275,7 @@ impl GcHeap {
         slot: GcSlot,
         tag: u16,
         traced: bool,
-    ) -> Result<NonNull<T>, GcError> {
+    ) -> Result<(GcPtr, NonNull<T>), GcError> {
         self.check_quarantine()?;
         let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
         // SAFETY: check kind before reading beyond the live header.
@@ -294,20 +291,26 @@ impl GcHeap {
         let object = ptr.0.cast::<NativeObject<T>>().as_ptr();
         // SAFETY: the exact T is now established. Project only the payload,
         // so no payload loan grants access to the header or page bitmap.
-        Ok(unsafe { NonNull::new_unchecked(&raw mut (*object).payload) })
+        Ok((ptr, unsafe {
+            NonNull::new_unchecked(&raw mut (*object).payload)
+        }))
     }
 
-    pub(in crate::heap) fn finalize_native(&mut self, shutdown: bool) -> bool {
+    // None means actor shutdown, including while already unwinding.
+    pub(in crate::heap) fn finalize_native(&mut self, collection: Option<Collection>) -> bool {
         // Partition in place: all dead payloads become untraceable before the
         // first Drop. Keep their slots occupied until the entire drain finishes.
-        let mut live = 0;
-
-        for index in 0..self.finalizers.len() {
+        let start = match collection {
+            Some(Collection::Minor) => self.old_finalizers,
+            _ => 0,
+        };
+        let mut live = start;
+        for index in start..self.finalizers.len() {
             let ptr = self.finalizers[index];
             // SAFETY: registrations name initialized, exclusively owned slots
             // that have not been reclaimed. During shutdown ignore mark bits.
             unsafe {
-                if !shutdown && ptr.is_marked() {
+                if collection.is_some() && ptr.is_marked() {
                     self.finalizers.swap(live, index);
                     live += 1;
                 } else {
@@ -321,6 +324,7 @@ impl GcHeap {
             // their backing storage until this method returns.
             panicked |= unsafe { ptr.finalize_retired_native() };
         }
+        self.old_finalizers = live;
         panicked
     }
 }
@@ -334,7 +338,7 @@ impl HandleScope<'_> {
         index: usize,
     ) -> Result<Root, GcError> {
         let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
-        let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
+        let (_, mut payload) = self.heap.checked_traced_native::<T>(owner, tag)?;
         // SAFETY: the exclusive scope borrow protects the exact live payload.
         // Copy its edge and end the payload loan before rooting it.
         let slot = (edges.field)(unsafe { payload.as_mut() }, index)
@@ -396,7 +400,7 @@ impl HandleScope<'_> {
         protect: impl FnOnce(&mut Self, GcSlot) -> Result<R, GcError>,
     ) -> Result<R, GcError> {
         let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
-        let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
+        let (parent, mut payload) = self.heap.checked_traced_native::<T>(owner, tag)?;
         let next = if let Some(root) = replacement {
             let slot = self.heap.root_slot(root)?;
             // SAFETY: the root keeps any object header readable. An edge could
@@ -417,15 +421,11 @@ impl HandleScope<'_> {
         // during this loan, and a reservation failure leaves the edge intact.
         let old = protect(self, field.0)?;
         field.0 = next;
+        if replacement.is_some() {
+            // SAFETY: the field loan ended and the owner is still rooted.
+            unsafe { self.heap.dirty.store(parent, None) };
+        }
         Ok(old)
-    }
-}
-
-impl Drop for GcHeap {
-    fn drop(&mut self) {
-        // No caller can recover a dying heap. Still finish every finalizer
-        // before fields release storage, including when already unwinding.
-        self.finalize_native(true);
     }
 }
 
@@ -439,7 +439,9 @@ mod tests {
         },
     };
 
-    use crate::heap::{PagePool, page::PAGE_BYTES, strings::StringLiteralPool};
+    use crate::heap::{
+        page::PAGE_BYTES, strings::StringLiteralPool, tests::generations::unpublished_producer,
+    };
 
     use super::*;
 
@@ -510,6 +512,7 @@ mod tests {
             // keys are still live at this callback, before reclamation. The
             // exclusive payload loan ended in with_traced_mut, before GC.
             unsafe {
+                scope.heap.minor(&[]).unwrap();
                 scope
                     .collect_with_weak(&[], |marked| {
                         assert!(
@@ -683,6 +686,81 @@ mod tests {
         const EDGES: Option<NativeEdges<Self>> = None;
     }
 
+    #[repr(align(32))]
+    struct FallibleTrace {
+        child: NativeEdge,
+        fail: Arc<AtomicUsize>,
+        _count: CountDrop,
+    }
+
+    // SAFETY: the only edge is visited before any unwind and stays in place.
+    unsafe impl NativePayload for FallibleTrace {
+        const EDGES: Option<NativeEdges<Self>> = Some(NativeEdges {
+            trace: |payload, visit| {
+                visit(&payload.child)?;
+                let countdown =
+                    payload
+                        .fail
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                assert!(countdown != Ok(1), "trace unwind");
+                Ok(())
+            },
+            field: |payload, index| (index == 0).then_some(&mut payload.child),
+        });
+    }
+
+    #[test]
+    fn unrooted_old_native_trace_unwind_keeps_dirty_work_and_finalizers() {
+        let mut heap = GcHeap::new();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(AtomicUsize::new(0));
+        let payload = || FallibleTrace {
+            child: NativeEdge::EMPTY,
+            fail: fail.clone(),
+            _count: CountDrop(drops.clone()),
+        };
+        let owner = heap.alloc_native(5, payload()).unwrap();
+        let small = heap.alloc_native(6, CountDrop(drops.clone())).unwrap();
+        // SAFETY: both owners are fresh. Only the registered root is used
+        // after the first stop. No slots are read after their reclamation.
+        unsafe {
+            let root = heap.root(owner).unwrap();
+            let pair = heap.alloc(0, &[small, small], &[]).unwrap();
+            heap.minor(&[pair]).unwrap();
+            heap.start_mark(&[pair], 1).unwrap();
+            assert!(heap.phase.marking());
+            let child = heap.alloc_leaf(0, &[7]).unwrap();
+            let child_root = heap.root(child).unwrap();
+            heap.with_scope(|scope| {
+                scope
+                    .with_traced_mut::<FallibleTrace>(&root, 5, 0, Some(&child_root))
+                    .unwrap();
+            });
+            drop((root, child_root));
+            let retained = heap.live_bytes();
+            heap.alloc_native(5, payload()).unwrap();
+            heap.alloc_native(6, CountDrop(drops.clone())).unwrap();
+            let before = heap.live_bytes();
+            // During Mark interrupt the production dirty scan after it
+            // discovered the child. Interrupt the independent walk on retry.
+            for visit in [2, 1] {
+                fail.store(visit, Ordering::Relaxed);
+                let error = catch_unwind(AssertUnwindSafe(|| heap.minor(&[]))).unwrap_err();
+                assert_eq!(error.downcast_ref::<&str>(), Some(&"trace unwind"));
+                assert!(!heap.phase.marking());
+                assert_eq!(heap.live_bytes(), before);
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
+            }
+            heap.minor(&[]).unwrap();
+            assert_eq!(heap.live_bytes(), retained);
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+            heap.collect(&[]).unwrap();
+            assert_eq!(heap.live_bytes(), 0);
+        }
+        drop(heap);
+        assert_eq!(drops.load(Ordering::Relaxed), 4);
+    }
+
     #[test]
     fn failed_native_reservation_drops_only_the_unpublished_value() {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -705,7 +783,6 @@ mod tests {
     }
 
     struct SweepProbe {
-        pool: PagePool,
         observations: Arc<AtomicUsize>,
         panics: bool,
     }
@@ -713,7 +790,7 @@ mod tests {
     impl Drop for SweepProbe {
         fn drop(&mut self) {
             let retired = RETIRING.get().unwrap();
-            let mut sibling = GcHeap::with_page_pool(self.pool.clone());
+            let mut sibling = GcHeap::new();
             let replacement_page = probe_page(&mut sibling);
             if retired.iter().all(|p| {
                 page_addr(*p) != replacement_page
@@ -746,14 +823,12 @@ mod tests {
 
     #[test]
     fn collection_detaches_before_drop_and_quarantines_after_draining() {
-        let pool = PagePool::default();
-        let mut heap = GcHeap::with_page_pool(pool.clone());
+        let mut heap = GcHeap::new();
         let observations = Arc::new(AtomicUsize::new(0));
         let dead = [true, false].map(|panics| {
             heap.alloc_native(
                 0,
                 SweepProbe {
-                    pool: pool.clone(),
                     observations: observations.clone(),
                     panics,
                 },
@@ -762,7 +837,8 @@ mod tests {
             .ptr()
             .unwrap()
         });
-        let dead_page = page_addr(dead[0]);
+        // SAFETY: both probes are fresh. Drop their only roots after promotion.
+        unsafe { heap.minor(&dead.map(GcSlot::from_ptr)) }.unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
         let survivor = heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
         // SAFETY: the survivor is freshly allocated in this heap.
@@ -795,9 +871,9 @@ mod tests {
             unsafe { heap.collect(&[]) },
             Err(GcError::NativeFinalizerPanicked)
         );
-        // This page becomes available to another heap only after the full drain.
-        let mut sibling = GcHeap::with_page_pool(pool);
-        assert_eq!(probe_page(&mut sibling), dead_page);
+        // Only the leaf page remains after draining both retired payloads.
+        // The over-aligned survivor owns an individual block.
+        assert_eq!(heap.classes.work_pages(Collection::Full), 1);
         drop(heap);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
@@ -818,17 +894,145 @@ mod tests {
     }
 
     #[test]
-    fn actor_destruction_finishes_finalizers_during_unwind() {
+    fn young_finalizer_panic_commits_survivors_before_quarantine() {
+        let mut heap = GcHeap::with_limit(4096);
         let drops = Arc::new(AtomicUsize::new(0));
-        let result = catch_unwind(|| {
-            let mut heap = GcHeap::new();
-            heap.alloc_native(
-                0,
-                PanicDrop {
+        let page = heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
+        let block = heap
+            .alloc_native(
+                5,
+                FallibleTrace {
+                    child: NativeEdge::EMPTY,
+                    fail: Arc::default(),
                     _count: CountDrop(drops.clone()),
                 },
             )
             .unwrap();
+        // SAFETY: both fresh payloads become unreachable at Major start.
+        unsafe {
+            heap.minor(&[page, block]).unwrap();
+            heap.start_mark(&[], 1).unwrap();
+        }
+        assert!(heap.phase.sweeping());
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert!(heap.live_bytes() > 0);
+        heap.alloc_native(
+            0,
+            PanicDrop {
+                _count: CountDrop(drops.clone()),
+            },
+        )
+        .unwrap();
+        let keep = heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
+        heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
+        // SAFETY: only the fresh middle slot remains rooted.
+        assert_eq!(
+            unsafe { heap.minor(&[keep]) },
+            Err(GcError::NativeFinalizerPanicked)
+        );
+        assert!(!heap.phase.sweeping());
+        assert_eq!(heap.live_bytes(), heap.upcoming_native_bytes::<CountDrop>());
+        assert_eq!(drops.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            heap.alloc_leaf(0, &[]),
+            Err(GcError::NativeFinalizerPanicked)
+        );
+        drop(heap);
+        assert_eq!(drops.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn major_quarantine_drains_frozen_storage_before_a_verifier_unwind() {
+        for earlier_failure in [false, true] {
+            let mut heap = GcHeap::new();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let fail = Arc::new(AtomicUsize::new(0));
+            let retain = heap
+                .alloc_native(
+                    5,
+                    FallibleTrace {
+                        child: NativeEdge::EMPTY,
+                        fail: fail.clone(),
+                        _count: CountDrop(drops.clone()),
+                    },
+                )
+                .unwrap();
+            let charge = heap.live_bytes();
+            let owner = heap
+                .alloc_native(
+                    0,
+                    PanicDrop {
+                        _count: CountDrop(drops.clone()),
+                    },
+                )
+                .unwrap();
+            let block = heap.alloc_leaf(0, &[0; 80]).unwrap();
+            let released = Arc::new(AtomicUsize::new(0));
+            let mut roots = vec![retain, owner, block];
+            if earlier_failure {
+                roots.push(
+                    heap.alloc_pending_future(unpublished_producer(&released))
+                        .unwrap(),
+                );
+            }
+            // SAFETY: promote every owner, then keep only the first.
+            // No young destructor can cause the failure during the Minor.
+            unsafe {
+                heap.minor(&roots).unwrap();
+                // Visit once during marking, once in the precommit snapshot
+                // and fail during independent reinspection of the survivor.
+                fail.store(3, Ordering::Relaxed);
+                let error =
+                    catch_unwind(AssertUnwindSafe(|| heap.start_mark(&[retain], 1))).unwrap_err();
+                if earlier_failure {
+                    assert_eq!(
+                        error.downcast_ref::<String>().map(String::as_str),
+                        Some("cold producer drop 0")
+                    );
+                } else {
+                    assert_eq!(error.downcast_ref::<&str>(), Some(&"trace unwind"));
+                }
+                assert_eq!(fail.load(Ordering::Relaxed), 0);
+                assert_eq!(
+                    released.load(Ordering::Relaxed),
+                    usize::from(earlier_failure)
+                );
+            }
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert!(!heap.phase.sweeping());
+            assert_eq!(heap.live_bytes(), charge);
+            assert_eq!(heap.major_retained, charge);
+            assert_eq!(heap.baseline, charge);
+            assert_eq!(
+                heap.alloc_leaf(0, &[]),
+                Err(GcError::NativeFinalizerPanicked)
+            );
+            drop(heap);
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+        }
+    }
+
+    #[test]
+    fn actor_destruction_finishes_finalizers_during_unwind() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let result = catch_unwind(|| {
+            let mut heap = GcHeap::new();
+            let old = heap
+                .alloc_native(
+                    0,
+                    PanicDrop {
+                        _count: CountDrop(drops.clone()),
+                    },
+                )
+                .unwrap();
+            let dead = heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
+            // SAFETY: keep the panicking owner alive in frozen storage.
+            unsafe {
+                heap.minor(&[old, dead]).unwrap();
+                heap.start_mark(&[old], 1).unwrap();
+            }
+            assert!(heap.phase.sweeping());
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
             heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
             panic!("outer panic");
         });
@@ -836,6 +1040,6 @@ mod tests {
             result.unwrap_err().downcast_ref::<&str>(),
             Some(&"outer panic")
         );
-        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
     }
 }

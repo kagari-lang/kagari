@@ -8,6 +8,7 @@ mod cost_breakdown;
 mod diagnostics;
 mod execution_controls;
 mod forms;
+mod gc;
 mod jit_calls;
 mod micro_ops;
 mod numeric;
@@ -28,6 +29,10 @@ use workloads::{WORKLOADS, Workload};
 
 fn main() {
     let (overflow_checks, args) = cli::arguments();
+    if args.first().is_some_and(|arg| arg == "gc") {
+        assert!(overflow_checks, "GC controls use checked arithmetic");
+        return gc::run(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "jit-calls") {
         return jit_calls::run(overflow_checks, &args[1..]);
     }

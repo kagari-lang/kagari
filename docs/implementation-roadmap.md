@@ -7,6 +7,14 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
+[W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+passed local G0–G6 acceptance ahead of W3 and W5. Validate Windows
+x64 DLL execution, the full workspace and the remaining platform,
+feature and backend matrix in CI. Keep the [pressure results](native-runtime-workloads-plan.md#limits-large-replacements-and-external-roots)
+and [AWFY regressions](native-runtime-workloads-plan.md#awfy-and-other-execution-paths)
+as controls when revisiting allocation or tracing. Independent Native
+calls, value representation and scalar replacement remain deferred.
+
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
 The [05 build profile](scale-audit/d-pipeline.md#step-05--windows-build-only-sample)
@@ -3250,7 +3258,7 @@ build time, steady execution, retained callers and publication results separate.
 | Step | Work and evidence | Existing owner |
 | --- | --- | --- |
 | **27 · Interpreter and shared execution** | With JIT off, isolate frame transfers, calls, collection operations, JSON, field loops and cancellation costs. Recheck retained bindings, actual work, code size and matched VM timings. Preserve required polls and report individual regressions. | [NA05](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance), [W4](native-runtime-workloads-plan.md#w4-separate-cancellation-from-collection-and-dispatch) |
-| **28 · Synchronous JIT** | Isolate current and retained calls, closure and interface dispatch, and actual native coverage. Compare matched hand-written Cranelift and warmed HotSpot controls. Include sustained ticks, tiered publication and reload latency. Evaluate young collections separately using 26. | [NA07 scorecard](native-execution-architecture-design.md#scorecard), [JIT stability and P0](native-runtime-workloads-plan.md#step-28-jit-performance-stability), [W6 study](native-runtime-workloads-plan.md#w6-evaluate-young-collections-in-na07) |
+| **28 · Synchronous JIT** | Isolate current and retained calls, closure and interface dispatch, and actual native coverage. Compare matched hand-written Cranelift and warmed HotSpot controls. Include sustained ticks, tiered publication and reload latency. Reuse the earlier W6 collector comparison. | [NA07 scorecard](native-execution-architecture-design.md#scorecard), [JIT stability and P0](native-runtime-workloads-plan.md#step-28-jit-performance-stability), [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc) |
 | **29 · Async JIT** | Deliver shared continuations and compiled entry and resume. Observe native execution through real suspension, GC, cancellation, traps and reload on stripped bytecode. Keep synchronous calls free of suspension bookkeeping. | [NA08](native-execution-architecture-design.md#async-native-lowering) |
 | **30 · Integrated acceptance** | Combine interpreter and native results, recheck affected scale cases from 20–23, run the sustained server and retained-update scenarios, and require independent review and platform CI. Keep misses visible by workload and platform. | [NA09](native-execution-architecture-design.md#closing-the-plan), [reload](native-execution-architecture-design.md#hot-reload-acceptance) |
 
@@ -7372,18 +7380,19 @@ The [actor heap](spec/runtime.md#gc-heap) and
 [Runtime architecture](architecture/runtime.md) own the implemented paged
 collector, tracing, Host capability and allocation boundaries. Historical GC
 measurements refer to the previous standalone collector and keep that scope.
-The current collector's allocation, pressure and page reuse measurements use
-its own workload and denominators.
+The [W6 comparisons](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+isolate allocation, reference stores, Minor, marking and physical reclamation.
+The [collector design](gc-implementation-design.md#state-and-ownership)
+defines the one-survival promotion rule, common mutation log and closing
+proof. The actor can interleave old marking and sweep with young collection.
+Explicit requests still obtain a fresh synchronous trace.
 
 [Typed GC buffers](architecture/runtime.md#arrays-buffers-and-guards) back
 [Script collections](spec/collection-access.md). Their elements use the array
-tracer, not an application-defined Native layout.
-An arbitrary Rust payload holding traced
-edges remains deferred as a separate unsafe-provider contract, not an extension
-of `NativeData`. Its authoring review needs explicit tracing, source protection,
-accounting and unwind evidence. Remaining collector characterization includes
-sparse and mixed pages, destructor tails and sustained pressure with equivalent
-roots.
+tracer. An arbitrary Rust payload holding traced edges remains deferred
+as a separate unsafe-provider contract. Its authoring review needs explicit
+tracing, source protection, accounting and unwind evidence. Keep that work
+outside `NativeData`.
 
 ## Compact Runtime follow-ups
 

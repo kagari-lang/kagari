@@ -464,12 +464,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         (0, JitTrap::Trap.status(23).unwrap(), usize::MAX),
         (1, JIT_STATUS_OK, 19),
     ] {
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.constants = table.as_ptr().cast();
         ctx.constant_owner = 42;
         let mut out = UNWRITTEN;
@@ -503,6 +498,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             unexpected_poll,
             unexpected_call,
             reject_literal,
+            unexpected_remember,
         );
         ctx.capacity = JitCapacity::available(depth, machine, [refs, slots]);
         ctx.constants = table.as_ptr().cast();
@@ -623,12 +619,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             scalars: scalars.as_mut_ptr(),
             ..JitBanks::default()
         };
-        let mut context = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut context = isolated_context(ptr::from_mut(&mut banks).cast());
         context.capacity = if current {
             JitCapacity::available(0, 0, [0, 0])
         } else {
@@ -741,12 +732,7 @@ fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
             scalars: scalars.as_mut_ptr(),
             ..JitBanks::default()
         };
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
         let mut out = UNWRITTEN;
         // SAFETY: the Buffer, two input roots and complete banks remain live.
@@ -875,6 +861,7 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
             unexpected_poll,
             replay,
             unexpected_effect,
+            unexpected_remember,
         );
         ctx.capacity = if current {
             JitCapacity::available(0, 0, [0, 0])
@@ -907,10 +894,33 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
     }
 }
 
+unsafe extern "C" fn remember_buffer(runtime: *mut c_void, parent: *mut u8) {
+    // SAFETY: this test installs a single Buffer. Its unused reservation
+    // ceiling counts cold entries and its first byte owns the log bit.
+    unsafe {
+        (*runtime.cast::<JitBanks>()).ceiling += 1;
+        *parent |= heap::REMEMBERED;
+    }
+}
+
 #[test]
 fn installed_buffer_checks_retention_before_committing_a_reference() {
     let mut owner = host_module();
     let element = Ty::array(Box::new(Ty::builtin(BuiltinType::String)));
+    let write = |pc, first| Primitive {
+        pc,
+        kind: InstalledOp::Write(ArrayKind::Ref),
+        args: CallArgs {
+            deferred: true,
+            ref_base: 2,
+            roots: 2,
+            scalars: ScalarSnapshot {
+                base: 2,
+                first,
+                count: 1,
+            },
+        },
+    };
     let [entry] = compile(
         &mut owner,
         [JitBody {
@@ -918,13 +928,13 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             scalar_receiver: false,
             export_leaf: None,
             ssa: NativeSsa {
-                homes: Box::new([Scalar(0), Root(0), Root(1)]),
-                operands: Box::new([0, 1, 2]),
+                homes: Box::new([Scalar(0), Scalar(1), Root(0), Root(1)]),
+                operands: Box::new([0, 2, 3, 1, 2, 3]),
                 ..NativeSsa::default()
             },
             overflow: Default::default(),
-            slots: vec![U64],
-            param_count: 1,
+            slots: vec![U64, U64],
+            param_count: 2,
             ref_count: 2,
             refs: Box::new([
                 SlotType::Value(buffer(element.clone())),
@@ -935,23 +945,10 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             blocks: vec![JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
-                instructions: vec![Primitive {
-                    pc: 3,
-                    kind: InstalledOp::Write(ArrayKind::Ref),
-                    args: CallArgs {
-                        deferred: true,
-                        ref_base: 2,
-                        roots: 2,
-                        scalars: ScalarSnapshot {
-                            base: 1,
-                            first: 0,
-                            count: 1,
-                        },
-                    },
-                }],
+                instructions: vec![write(3, 0), write(5, 3)],
                 terminator: Return {
-                    pc: 5,
-                    value: JitSlot::Scalar(0),
+                    pc: 7,
+                    value: JitSlot::Scalar(1),
                 },
             }],
         }],
@@ -960,34 +957,48 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let mut empty = header;
     let child = ptr::from_mut(&mut empty).cast::<c_void>();
     for clear in [false, true] {
-        let mut object = [header | (1u64 << 32), 0];
+        let mut object = [0u64; 131];
+        object[0] = header | (129u64 << 32) | u64::from(heap::BARRIER | heap::LARGE);
+        let initial = object[0];
         let receiver = object.as_mut_ptr().cast();
         let mut roots = [receiver, child, ptr::null_mut(), ptr::null_mut()];
-        let mut scalars = [0, UNWRITTEN];
+        let mut scalars = [0, 0, UNWRITTEN];
         let mut banks = JitBanks {
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
             ..JitBanks::default()
         };
-        let mut context = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
-        context.capacity = JitCapacity::available(0, 0, [0, 0]);
-        context.no_host_handles = u8::from(clear);
-        let result = invoke_native(entry, &[0], context);
+        let context = |banks: &mut JitBanks| {
+            let mut context = JitVmCtx::new(
+                ptr::from_mut(banks).cast(),
+                unexpected_poll,
+                unexpected_call,
+                unexpected_effect,
+                remember_buffer,
+            );
+            context.capacity = JitCapacity::available(0, 0, [0, 0]);
+            context.no_host_handles = u8::from(clear);
+            context
+        };
+        let result = invoke_native(entry, &[0, 128], context(&mut banks));
         if clear {
-            assert_eq!(result, (JIT_STATUS_OK, 0));
+            assert_eq!(result, (JIT_STATUS_OK, 128));
             assert_eq!(object[1], child.addr() as u64);
             assert_eq!(roots[2..], [ptr::null_mut(); 2]);
+            assert_eq!(object[0], initial | u64::from(heap::REMEMBERED));
+            // Both stores are in one block. The first append suppresses a
+            // second callback but cannot cover the other destination card.
+            assert_eq!(object[129], child.addr() as u64);
+            assert_eq!(object[130], 0x01_00_01);
+            assert_eq!(banks.ceiling, 1);
         } else {
             // Even on a hit for all other guards the canonical adapter must
             // see both original inputs and an unchanged destination.
             assert_eq!(result, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN));
-            assert_eq!(object[1], 0);
-            assert_eq!(scalars[1], 0);
+            assert_eq!(object[0], initial);
+            assert_eq!(object[1..], [0; 130]);
+            assert_eq!(banks.ceiling, 0);
+            assert_eq!(scalars[2], 0);
             assert_eq!(roots[2..], [receiver, child]);
         }
     }
@@ -1106,12 +1117,7 @@ fn nested_projection_checks_the_parent_and_preserves_a_staged_child() {
             roots: roots.as_mut_ptr(),
             ..JitBanks::default()
         };
-        let ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         let result = invoke_native(entry, &[], ctx);
         assert_eq!(roots[0], parent);
         if parent == empty {
@@ -1196,12 +1202,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             roots: ptr::from_mut(&mut root),
             ..JitBanks::default()
         };
-        let ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
-            unexpected_poll,
-            unexpected_call,
-            unexpected_effect,
-        );
+        let ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         assert_eq!(invoke_native(entry, &[], ctx), (JIT_STATUS_OK, ordinal));
     }
 }

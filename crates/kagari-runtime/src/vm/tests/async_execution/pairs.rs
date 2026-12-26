@@ -111,7 +111,7 @@ fn try_join_releases_an_earlier_success_when_the_other_branch_fails() {
     let cancel = CancellationToken::default();
     let (mut vm, [make_box, left, right, inspect]) =
         setup(["make_box", "left", "right", "inspect"], &cancel);
-    vm.heap.set_min_gc_threshold(usize::MAX);
+    vm.heap.set_young_budget(usize::MAX);
     let effects = make_value(&mut vm, &make_box, 0, &cancel);
     let payload = make_value(&mut vm, &make_box, 37, &cancel);
     let payload_slot = vm.heap.root_slot(payload.root()).unwrap();

@@ -1,6 +1,9 @@
 //! External root leases. Last-drop release can happen off the heap thread.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    ops::Range,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use super::{GcError, GcSlot};
 
@@ -58,10 +61,13 @@ pub(super) struct RootSlab {
     free: Option<usize>,
     release: Option<Arc<ReleaseQueue>>,
     leases: usize,
+    // A live handle never changes target. A conservative interval of
+    // insertions covers every new edge since the last successful trace.
+    recent: Range<usize>,
 }
 
 impl RootSlab {
-    #[cfg(feature = "gc-stress")]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn live_handles(&self) -> impl Iterator<Item = (usize, usize, GcSlot)> + '_ {
         self.entries
             .iter()
@@ -72,16 +78,9 @@ impl RootSlab {
             })
     }
 
-    #[cfg(feature = "gc-stress")]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn check_handles(&self) {
-        assert_eq!(self.leases, self.slots().count());
-        if let Some(release) = &self.release {
-            for id in release.lock().iter() {
-                let entry = &self.entries[id.index];
-                assert_eq!(entry.generation, id.generation);
-                assert!(matches!(entry.state, State::Live(_)));
-            }
-        }
+        assert_eq!(self.leases, self.live_handles().count());
         let mut free = self.free;
         let mut remaining = self.entries.len() - self.leases;
         while let Some(index) = free {
@@ -99,6 +98,15 @@ impl RootSlab {
                 .filter(|entry| matches!(entry.state, State::Retired))
                 .count()
         );
+        if let Some(release) = &self.release {
+            let pending = release.lock();
+            assert!(pending.capacity() >= self.entries.len() - remaining);
+            for id in pending.iter() {
+                let entry = &self.entries[id.index];
+                assert_eq!(entry.generation, id.generation);
+                assert!(matches!(entry.state, State::Live(_)));
+            }
+        }
     }
 
     pub(super) fn insert(&mut self, slot: GcSlot) -> Result<Root, GcError> {
@@ -107,21 +115,7 @@ impl RootSlab {
             .leases
             .checked_add(1)
             .ok_or(GcError::AllocationFailure)?;
-        if self.free.is_none() {
-            self.entries
-                .try_reserve(1)
-                .map_err(|_| GcError::AllocationFailure)?;
-        }
         let release = self.release.get_or_insert_with(Arc::default);
-        {
-            // Reserve for every outstanding lease; simultaneous last drops
-            // cannot allocate on releasing threads.
-            let mut pending = release.lock();
-            let extra = leases - pending.len();
-            pending
-                .try_reserve(extra)
-                .map_err(|_| GcError::AllocationFailure)?;
-        }
         let id = if let Some(index) = self.free {
             let entry = &mut self.entries[index];
             let State::Free(next) = entry.state else {
@@ -134,6 +128,17 @@ impl RootSlab {
                 generation: entry.generation,
             }
         } else {
+            self.entries
+                .try_reserve(1)
+                .map_err(|_| GcError::AllocationFailure)?;
+            // The queue never shrinks. Only appending can increase the
+            // number of live plus reusable slots. Reserve for all of them
+            // so even simultaneous last drops cannot allocate.
+            let mut pending = release.lock();
+            let extra = leases - pending.len();
+            pending
+                .try_reserve(extra)
+                .map_err(|_| GcError::AllocationFailure)?;
             let index = self.entries.len();
             self.entries.push(Entry {
                 generation: 0,
@@ -145,6 +150,13 @@ impl RootSlab {
             }
         };
         self.leases = leases;
+        let end = id.index + 1;
+        if self.recent.is_empty() {
+            self.recent = id.index..end;
+        } else {
+            self.recent.start = self.recent.start.min(id.index);
+            self.recent.end = self.recent.end.max(end);
+        }
         Ok(Root(Arc::new(Lease {
             id,
             release: Arc::clone(release),
@@ -189,10 +201,31 @@ impl RootSlab {
         }
     }
 
-    pub(super) fn slots(&self) -> impl Iterator<Item = GcSlot> + '_ {
-        self.entries.iter().filter_map(|entry| match entry.state {
-            State::Live(slot) => Some(slot),
-            State::Free(_) | State::Retired => None,
-        })
+    pub(super) fn committed(&mut self) {
+        self.recent = 0..0;
+    }
+
+    pub(super) fn recent(&self) -> Range<usize> {
+        self.recent.clone()
+    }
+
+    pub(super) fn extent(&self) -> Range<usize> {
+        0..if self.leases == 0 {
+            0
+        } else {
+            self.entries.len()
+        }
+    }
+
+    pub(super) fn slots(&self, indices: Range<usize>) -> impl Iterator<Item = GcSlot> + '_ {
+        // Released entries may form a long vacant suffix. The slab owns
+        // the live count until the next registration or release drain.
+        self.entries[indices]
+            .iter()
+            .filter_map(|entry| match entry.state {
+                State::Live(slot) => Some(slot),
+                State::Free(_) | State::Retired => None,
+            })
+            .take(self.leases)
     }
 }

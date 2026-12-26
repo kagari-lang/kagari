@@ -16,6 +16,12 @@ pub struct Statistics {
     pub requested: u64,
     pub deferred: u64,
     pub completed: u64,
+    /// Committed young collections, including stops below a Major trigger.
+    pub minors: u64,
+    /// Young commits sharing an active old trace, including closing checks.
+    pub interleaved_minors: u64,
+    /// Young commits while a prior Major still owns frozen storage.
+    pub sweeping_minors: u64,
     /// Rolling digest of realized stress collection opportunity ordinals.
     pub decisions: u64,
 }
@@ -54,6 +60,12 @@ impl Stress {
         self.pending = false;
         self.statistics.completed += 1;
         self.statistics.decisions = mix(self.statistics.decisions ^ self.statistics.opportunities);
+    }
+
+    pub(crate) fn committed_minor(&mut self, marking: bool, sweeping: bool) {
+        self.statistics.interleaved_minors += u64::from(marking);
+        self.statistics.sweeping_minors += u64::from(sweeping);
+        self.statistics.minors += 1;
     }
 
     pub(crate) fn statistics(&self) -> Statistics {

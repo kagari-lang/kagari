@@ -37,6 +37,7 @@ pub(crate) struct Counters {
     pub(crate) copied_bytes: usize,
     pub(crate) leaves: usize,
     pub(crate) pages: usize,
+    pub(crate) remembered: usize,
     sites: BTreeMap<(u64, u32, usize), (Opcode, usize)>,
     objects: usize,
     bytes: usize,
@@ -49,8 +50,9 @@ pub(crate) struct Counters {
     sweep_ns: u128,
     pause_ns: u128,
     longest_ns: u128,
-    last_live: usize,
-    last_reserved: usize,
+    #[cfg(feature = "gc-stats")]
+    frees: Frees,
+    last_live: Option<usize>,
     last_retained: usize,
     peak_retained: usize,
     peak_slack: usize,
@@ -104,7 +106,7 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>)
             native_calls: c.native_calls,
             copied_bytes: c.copied_bytes,
             leaves: c.leaves,
-            last_live: (c.collections > 0).then_some(c.last_live),
+            last_live: c.last_live,
             allocations: c.objects,
             allocated_bytes: c.bytes,
             collections: c.collections,
@@ -195,22 +197,46 @@ pub(crate) fn traced(objects: usize, edges: usize) {
     });
 }
 
-/// Sample the collecting heap after sweep. Exclude the shared page pool.
-pub(crate) fn retained(live: usize, reserved: usize, backing: usize) {
+#[cfg(feature = "gc-stats")]
+#[derive(Default)]
+struct Frees {
+    count: usize,
+    total_ns: u128,
+    max_ns: u128,
+    max_bytes: usize,
+}
+
+#[cfg(feature = "gc-stats")]
+pub(crate) fn deallocated(start: Instant, bytes: usize) {
+    let elapsed = start.elapsed().as_nanos();
     record(|c| {
-        c.last_live = live;
-        c.last_reserved = reserved;
-        c.last_retained = backing;
-        c.peak_retained = c.peak_retained.max(backing);
-        c.peak_slack = c.peak_slack.max(backing - live - reserved);
+        let f = &mut c.frees;
+        f.count += 1;
+        f.total_ns += elapsed;
+        if elapsed > f.max_ns {
+            f.max_ns = elapsed;
+            f.max_bytes = bytes;
+        }
     });
 }
 
-pub(crate) fn collected(start: Instant, marked: Instant, sweep: Instant, roots: usize) {
+/// Sample charged and attached storage at commit and after each
+/// reclamation step.
+pub(crate) fn retained(committed: bool, live: usize, backing: usize) {
+    record(|c| {
+        c.collections += usize::from(committed);
+        c.last_live = Some(live);
+        c.last_retained = backing;
+        c.peak_retained = c.peak_retained.max(backing);
+        c.peak_slack = c.peak_slack.max(backing - live);
+    });
+}
+
+pub(crate) fn gc_stop(start: Instant, commit: Option<(Instant, Instant)>, roots: usize) {
     let end = Instant::now();
+    let (marked, sweep) = commit.unwrap_or((end, end));
     record(|c| {
         let elapsed = (end - start).as_nanos();
-        c.collections += 1;
         c.roots += roots;
         c.mark_ns += (marked - start).as_nanos();
         c.sweep_ns += (end - sweep).as_nanos();
@@ -228,6 +254,7 @@ impl Drop for Scope {
             return;
         }
         let mut out = io::stderr().lock();
+        let _ = writeln!(out, "JIT_REMEMBERED,{}", c.remembered);
         let _ = writeln!(out, "JIT_INLINE,{:?}", c.hits);
         let _ = writeln!(
             out,
@@ -251,11 +278,20 @@ impl Drop for Scope {
             c.pause_ns,
             c.longest_ns
         );
-        if c.collections != 0 {
+        #[cfg(feature = "gc-stats")]
+        if c.frees.count != 0 {
+            let f = c.frees;
             let _ = writeln!(
                 out,
-                "JIT_SPACE,live={},reserved={},retained={},peak_retained={},peak_slack={}",
-                c.last_live, c.last_reserved, c.last_retained, c.peak_retained, c.peak_slack
+                "JIT_RELEASE,count={},total_ns={},max_ns={},size_at_max={}",
+                f.count, f.total_ns, f.max_ns, f.max_bytes
+            );
+        }
+        if let Some(live) = c.last_live {
+            let _ = writeln!(
+                out,
+                "JIT_SPACE,live={},retained={},peak_retained={},peak_slack={}",
+                live, c.last_retained, c.peak_retained, c.peak_slack
             );
         }
         if let Some(site) = c.direct_site {

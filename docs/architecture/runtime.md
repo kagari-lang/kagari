@@ -84,8 +84,54 @@ eight-byte header precedes the one reference and both scalars. Runtime
 owns allocation and tracing. [Direct code](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
 borrows addresses only between callbacks. It shares the rooted Scratch
 windows and the [Host storage rule](../../crates/kagari-runtime/src/vm/host.rs).
-A new GC barrier or a new transparent carrier would require reviewing
-the edge-store projection at this boundary.
+[Shared lowering](../../crates/kagari-codegen/src/compact/physical/access.rs)
+emits the same post-store barrier for JIT and offline bodies. ARM64
+dispatch can commit a managed write when it needs no Host check and no
+metadata change. For a queued large array this requires the destination
+card to be dirty. Otherwise dispatch stops before the write and the Rust
+interpreter performs the checked operation once.
+
+A successful reference update in an old object belongs to the
+[heap log](../../crates/kagari-runtime/src/heap/barrier.rs) before any
+transfer. This includes a captured cell, a cached result and a traced
+Native payload. A new object starts young. Initial writes that cannot
+span a collection need no log entry. A constructor that calls script,
+such as `Array::from_fn`, uses the ordinary setter after each return.
+Moving a root or clearing a capture introduces no managed edge in an
+old object. There is no root log.
+
+The [stopped collector](../../crates/kagari-runtime/src/heap/collection.rs)
+shares root discovery, edge tracing, retirement and storage commit across
+both generations. In a young collection the roots and remembered parents
+seed the young graph. For an old array of 129 references, a write to slot
+128 selects a one-element final card. A successful stop promotes every
+survivor in place. Only [activated pages](../../crates/kagari-runtime/src/heap/page.rs)
+and newly allocated blocks need young sweep. A full trace ignores ages
+and processes current roots afresh, including escaped literal ownership
+and closure binding selection.
+
+During [incremental marking](../gc-implementation-design.md#incremental-major)
+an old object's mark means discovered. The
+[tracer](../../crates/kagari-runtime/src/heap/collection/trace.rs)
+visits up to 1,024 slots at a time from a reference tail. Run newly
+discovered children before taking another chunk. A million one-edge
+records in one array can otherwise all accumulate in the worklist.
+Only unfinished tails need both an owner and a next physical index.
+Borrow the current tail again on resume. A Future may
+have lost every capture since that index was saved. A Minor reads
+all dirty parents, even undiscovered ones. It submits old targets
+and preserves marks on promotions before clearing the log. Moving
+the only edge from slot 128 into an already scanned slot 1 records
+both cards. A closing Minor sees the moved edge even if no earlier
+young collection was due. Fresh full collection abandons tentative
+marks, including per-binding and per-literal marks.
+
+[Raw weak keys](../../crates/kagari-runtime/src/heap/weak.rs) remain valid
+until internal detachment. Each table reserves young registration space
+with the entry. A Future claim can remove the value earlier. Native Drop
+finishes before any affected slot can be reused. Awaitable and code lease
+destruction runs after all raw indices and storage agree, even if a
+previous release unwound.
 
 A [value struct](../architecture.md#value-struct-layout-and-execution)
 can occupy several scalar words behind one logical field. Prepared field
@@ -246,23 +292,65 @@ Policy changes checks, not context layouts: fields remain present in both modes.
 GC is separate: an allocating owner supplies complete roots before managed
 allocation or backing growth and ends conflicting loans before calling
 [`poll_heap`](../../crates/kagari-runtime/src/vm.rs). Low-level allocation and
-root registration never collect. Unlimited quota retains the zero upcoming-byte
-estimate, but the boundary still calls `collection_due_for(0)`. Non-allocating
+root registration never collect. With unlimited quota, small allocations can
+use a zero upcoming-byte estimate. The boundary still calls
+`collection_due_for(0)`. Arrays larger than the last page class supply their
+actual size, including cards and padding, even without a quota. Non-allocating
 loops, calls, copies and `Return*` never query heap pressure. Return has no automatic
 cancellation check either. Garbage left after the final allocation can persist
 until a later allocating boundary collects or the heap is dropped; pure computation
 promises no prompt Native finalization.
 
-After sweep the [actor heap](../../crates/kagari-runtime/src/heap.rs)
-sets its next pressure threshold from the live charge `L` and floor
-`M` (256 KiB). The ordinary target is `max(M, 2L)`. Only for unlimited
-heaps, keep the prior threshold if it lies between that target and
-`2L + min(L, M)`, inclusive. Arithmetic saturates. For example, after a
-drop from 256 to 192 KiB, an unlimited heap keeps a 512 KiB threshold
-while a finite heap resets to 384 KiB. This avoids chasing small
-fluctuations at the cost of potentially retaining more garbage at idle.
-The threshold governs when to collect. Every allocation still passes
-[quota admission](../spec/runtime.md#collection-pressure-and-failure).
+After a successful collection the [actor heap](../../crates/kagari-runtime/src/heap.rs)
+adds a 2 MiB base budget to the committed charge. If more than a third
+of the allocation volume since the last Major was promoted, extend
+the next young interval to 6 MiB. Only promotions grow the old charge
+between Majors. Reuse that difference without any per-object counter.
+The next collecting poll tests the current charge plus its
+estimate for reaching or crossing this threshold. A zero estimate
+can defer collection until the next poll after the allocation.
+Before a known allocation the
+[hard limit](../spec/runtime.md#collection-pressure-and-failure)
+allows exact fit. Drain any committed sweep under hard pressure.
+In Idle, if the request fits alongside all old storage and a Major
+cannot be due even at complete young survival, try one Minor. Check
+the resulting charge. If more space is needed, run a fresh full trace
+before rejecting a request that could fit after reclamation. Missing
+write records always require that fresh trace.
+The live charge includes direct JIT allocations. Only successful stops
+advance the baseline. No allocator maintains a separate generation counter.
+
+The [collector](../native-runtime-workloads-plan.md#g6-pacing-integration-and-activation)
+starts a Major after a committed Minor when either old growth reaches
+half the previous retained charge or total allocation reaches four
+times that charge. Each trigger has a 16 MiB minimum. Volume pressure
+also collects a dropped old graph when no young object survives.
+Trigger arithmetic saturates. Admission stays checked. Adoption tests
+literal growth separately against the young threshold.
+
+During Mark and Sweep the next wakeup is the earlier of young pressure
+and a step allowance. Each 256 KiB of normal allocation schedules up to
+49,152 old slots or 2,048 storage owners. Each examined page or individual
+block uses one unit of sweep work regardless of survival.
+Run the first sweep slice when marking finishes. A sweep earns at most
+one byte of allocation per four bytes examined. For example, examining
+2,048 individual 16-byte blocks earns 8 KiB. Using the full 256 KiB
+would let a stream of tiny objects outgrow the sweep.
+
+A large request can cross several wakeups. Repay only committed excess
+at one old slot per 16 bytes in whole steps. For example, after a Mark
+step grants 256 KiB, a 1 MiB allocation leaves 768 KiB of excess. The
+next poll runs two steps together. Carry any unpaid balance in the
+next wakeup, shared by the VM, inline reservations and native helpers.
+Mutable roots, finalizers and each Native trace are indivisible. A second
+closing pass with fresh discoveries or a first one with less than
+256 KiB of headroom drains all remaining marking work synchronously.
+
+[Reclamation](../../crates/kagari-runtime/src/heap/collection/sweep.rs)
+subtracts the same released charge from usage, the last young baseline
+and the frozen Major charge. For example, freeze 100 KiB and then promote
+8 KiB. Reclaiming 24 KiB leaves an 84 KiB baseline and a 76 KiB Major
+charge. The next growth check still sees all 8 KiB of promotion.
 
 `Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
 mode neutral. JIT/AOT write the actual Return PC directly into the fixed-layout
@@ -296,27 +384,52 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
+An external lease cannot change target. Each successful insertion
+extends one interval in the [root slab](../../crates/kagari-runtime/src/heap/roots.rs).
+Minor reads the current entries in that interval and clears it on
+commit. Major also visits the initial slab range in steps, using the
+same slot budget as old edges. Reuse behind the cursor and growth
+past the original end are both insertions. See the
+[coverage argument](../gc-implementation-design.md#root-coverage).
+VM banks, scopes and statics are always scanned together.
+
 Only the last available page of a class accepts new slots. Its current
 free word records all holes, including those left by the preceding sweep.
 Each allocation clears one bit. Publish the complementary occupied bits
-within the valid slots when advancing to the next word, before marking
-and before a string rollback can change the active page. No other reader
-can inspect that word in the meantime. For example, if a string takes the
-last slot of page A, filling it may allocate a peer on page B. Abandoning
-the string must publish B's occupancy before making A active again.
-Byte charges, initialization and root publication keep their own timing.
+within the valid slots when advancing to the next word, before a trace
+and before a sweep step can change the active page. A string copy that
+fails at the last slot leaves the bit set and the same page active.
 
 At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
 partitions its pages into vacant, partially occupied and full pages.
-Allocate from the end of the available prefix so existing holes come
-first. Keep a newly vacant page only if it was full, this class has
-already shown at least 4 KiB of surviving slots, and the actor has
-another 4 KiB of surviving small slots to cover it. Count each stride
-once, including a protected unpublished string slot if present.
-Subtract the protected reservation from the live charge as usual.
-A spare that did not fill and has no remaining objects goes back to
-the pool or allocator at the next sweep. A retained page stays in its
-original class. No dead payload is read or charged. Initialization,
+During incremental sweep the
+[frozen prefix](../gc-implementation-design.md#page-and-block-ownership)
+is excluded even if it has holes. Freeze clears direct allocation masks.
+Each slice removes owners from the end of the frozen prefix. Rebuild
+the active word after rotating the available and touched boundaries.
+Discard empty frozen pages. Individual blocks use the same frozen cut
+inside the old prefix. Removing a dead block moves the last old owner
+into its position before closing the gap with the last young owner.
+
+Allocate from the end of the available range. Minor classifies the
+holes it can already use ahead of its new empty spares. Holes made
+available later by a sweep step join the other end of this range.
+Only the active page can contain young objects and still have space.
+It and the adjacent run of newly full pages form the Minor scan range.
+Only a previously full page can become an empty spare.
+During Minor, reuse at most one young interval's charged bytes up to
+one base budget across all classes. Count every untouched available page
+against that allowance, including partial pages, from the existing
+partition boundaries. Add no spares ahead of untouched holes. Excess
+old spares can stay until the next full sweep, when they compete for
+space again. A synchronous full sweep requires at least 4 KiB of surviving slots
+in the class and charges each new spare against a separate 4 KiB of
+surviving small slots across the actor. Count each stride once.
+A spare that did not fill and has no remaining objects returns to the
+allocator when next swept. A retained page stays in its original class.
+No page changes actors or passes through an Engine lock.
+Dead storage stays charged until reclaimed. Sweep needs
+only allocation metadata and never reads a detached payload. Initialization,
 root publication and the first allocation failure keep their usual order.
 
 An ordinary aggregate with at most 65,535 entries in each bank has
@@ -432,12 +545,20 @@ Scalar slots contain initialized Rust words. Their old bits need no clearing bec
 no GC edges and verification requires fresh writes before reuse. Bank growth
 still initializes new storage. Debugger watches and parked snapshots use locals.
 
-Small string joins check allocation pressure with their inputs rooted before
-reserving a page slot. Filling the reserved slot does not collect. Internal
-copy checks in the current implementation are not GC pressure queries.
-Publication initializes the header and charges the page stride. A bounded actor
-keeps individual allocation when that stride would change checked quota admission.
-Errors release the reservation.
+[String construction](../../crates/kagari-runtime/src/vm/strings.rs)
+uses one placement decision for Rust text, formatter results and joins.
+Check pressure with the inputs rooted before selecting a small page
+slot. The writer can read the heap but cannot allocate or collect.
+A Host or pending-result snapshot checks
+cancellation before publication. Already prepared Native and formatter
+text can be copied in one operation. Publication initializes the header,
+consumes the free bit and charges the page stride. An error or unwind
+during the fill leaves the slot free.
+A bounded actor keeps individual allocation when the stride would
+change quota admission. With an eight-byte header, a nine-byte string
+requires 20 aligned bytes and the next slot would charge 32. A Native
+builder that outlives its fill call retains private block ownership
+until the VM receives and publishes the result.
 
 Explicit roots cover live/parked bank prefixes, host-visible managed roots,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
@@ -548,6 +669,15 @@ recognizes the canonical Buffer declaration, not an arbitrary opaque payload
 with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
+
+Individually allocated physical reference tails carry one zeroed byte
+per 64 slots after the final element. On 64-bit hosts 63 slots fit a
+512-byte page class, and 64 cost 528 bytes including card and padding.
+Moves log the destination, even if it aliases the source. A swap marks
+both cards. For example, writing slot 0 then slot 128 registers the
+parent once and dirties cards 0 and 2. A failed append leaves the write
+committed and requires full collection, including clearing unlogged
+cards in surviving arrays. Page arrays and scalar tails have no cards.
 
 On 64-bit targets fixed arrays and Buffers whose enum elements have
 empty cases and at most one bool, char or recursively compact enum
