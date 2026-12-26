@@ -1,6 +1,6 @@
 //! Append to a checked braced constructor or match without touching written entries.
 
-use super::EditPlan;
+use super::{EditPlan, EditTarget};
 use crate::{
     AnalyzerQueries,
     file::{FileQueries, SelectedBody},
@@ -387,6 +387,6 @@ fn append(
     Some(EditPlan {
         title: title.into(),
         edits,
-        target: Some((id.clone(), target.origin)),
+        target: Some(EditTarget::Declaration(id.clone(), target.origin)),
     })
 }

@@ -1,6 +1,6 @@
 //! Candidate spellings for one request. The catalog still validates each path.
 
-use super::{definition, module_prefixes};
+use super::{definition, module_prefixes, shared::Prefixes};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -23,7 +23,8 @@ type Alias<'a> = (&'a ModuleIdentity, &'a str);
 /// Read that facade's type bindings only once, on the first failed direct path.
 #[derive(Default)]
 pub(super) struct Reexports<'a> {
-    prefixes: HashMap<ModuleIdentity, Vec<String>>,
+    pub(super) shared: Option<&'a Prefixes>,
+    prefixes: Prefixes,
     owners: HashSet<ModuleIdentity>,
     readers: HashSet<&'a ModuleIdentity>,
     traits: HashMap<&'a DefinitionId, Vec<Alias<'a>>>,
@@ -50,6 +51,9 @@ impl<'a> Reexports<'a> {
         active: &CatalogView<'_>,
         cancel: &CancellationToken,
     ) -> Result<&[String], Cancelled> {
+        if let Some(paths) = self.shared {
+            return Ok(paths.get(target).map_or(&[], Vec::as_slice));
+        }
         if !self.prefixes.contains_key(target) {
             let paths = self.find_paths(view, importer, target, Some(active), cancel)?;
             self.prefixes.insert(target.clone(), paths);
@@ -65,6 +69,9 @@ impl<'a> Reexports<'a> {
         active: Option<&CatalogView<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, Cancelled> {
+        if let Some(paths) = self.shared {
+            return Ok(paths.get(target).cloned().unwrap_or_default());
+        }
         let names = importer.names();
         let Some(unit) = names.items.source_unit() else {
             return Ok(Vec::new());
@@ -75,11 +82,15 @@ impl<'a> Reexports<'a> {
                 if matches!(hit.target, ResolvedTarget::Namespace(ns)
                     if names.catalog.module_for_namespace(&ns) == Some(owner)))
         };
-        let mut seen = HashSet::from([target.clone()]);
-        let mut pending = VecDeque::from([(target.clone(), String::new())]);
-        while let Some((module, suffix)) = pending.pop_front() {
+        let mut found = Vec::new();
+        let mut roots = Vec::new();
+        let mut suffixes = HashMap::from([(target.clone(), String::new())]);
+        let mut next = HashMap::new();
+        let mut alternatives = HashMap::<_, Vec<String>>::new();
+        let mut pending = VecDeque::from([target.clone()]);
+        while let Some(module) = pending.pop_front() {
             cancel.check()?;
-            let mut paths = module_prefixes(view, importer.identity(), &module);
+            let paths = module_prefixes(view, importer.identity(), &module);
             for path in &paths {
                 let parts: Vec<_> = path.split("::").collect();
                 if module.is_root()
@@ -90,16 +101,13 @@ impl<'a> Reexports<'a> {
                         &module,
                     )
                 {
-                    for path in &mut paths {
-                        path.push_str(&suffix);
-                    }
-                    return Ok(paths);
+                    roots.push((module.clone(), path.clone()));
                 }
             }
             // Walk backwards through visible module bindings. A public
             // parent alias can expose this module without renaming it.
-            // Each edge must select this exact child, so another route to
-            // the same parent cannot improve the remaining lookup.
+            // Keep distinct aliases to the same child. Expand each module only
+            // once so cycles cannot manufacture unbounded routes.
             self.collect(view, &module, active, cancel)?;
             let parent = module.parent();
             let direct = parent.as_ref().zip(module.last_segment());
@@ -115,9 +123,7 @@ impl<'a> Reexports<'a> {
             edges.dedup();
             for (reader, name) in edges {
                 cancel.check()?;
-                if seen.contains(reader) {
-                    continue;
-                }
+
                 let Some(unit) = names.catalog.source_unit(reader) else {
                     continue;
                 };
@@ -129,12 +135,40 @@ impl<'a> Reexports<'a> {
                     cancel,
                 )?;
                 if reaches(edge, &module) {
-                    seen.insert(reader.clone());
-                    pending.push_back((reader.clone(), format!("::{name}{suffix}")));
+                    let suffix = format!("::{name}{}", suffixes[&module]);
+                    if !suffixes.contains_key(reader) {
+                        suffixes.insert(reader.clone(), suffix);
+                        next.insert(reader.clone(), module.clone());
+                        pending.push_back(reader.clone());
+                    } else if reader != target {
+                        alternatives.entry(reader.clone()).or_default().push(suffix);
+                    }
                 }
             }
         }
-        Ok(Vec::new())
+        // Replay each alternate edge through the reachable prefix of its
+        // reader. The physical path to that reader may be private. Walk only
+        // the BFS tree, never the Cartesian product of sibling aliases.
+        for (root, prefix) in roots {
+            cancel.check()?;
+            let path = format!("{prefix}{}", suffixes[&root]);
+            let mut reader = &root;
+            while let Some(child) = next.get(reader) {
+                cancel.check()?;
+                if let Some(routes) = alternatives.get(reader) {
+                    let prefix = &path[..path.len() - suffixes[reader].len()];
+                    for suffix in routes {
+                        cancel.check()?;
+                        found.push(format!("{prefix}{suffix}"));
+                    }
+                }
+                reader = child;
+            }
+            found.push(path);
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
     }
 
     fn collect(
@@ -171,7 +205,8 @@ impl<'a> Reexports<'a> {
                     let Some(resolved) = binding.resolution.target() else {
                         continue;
                     };
-                    if let ResolvedTarget::Namespace(NamespaceId::Module(unit)) = resolved
+                    if self.shared.is_none()
+                        && let ResolvedTarget::Namespace(NamespaceId::Module(unit)) = resolved
                         && let Some(owner) = names.catalog.module_for_unit(unit)
                     {
                         self.modules

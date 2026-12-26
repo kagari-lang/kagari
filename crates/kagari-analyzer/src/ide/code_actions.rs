@@ -10,10 +10,9 @@ use crate::{
     AnalyzerQueries,
     ide::{
         annotations,
-        imports::{self, ImportQuery, SourceEdit},
+        imports::{self, ImportQuery, SourceEdit, leaf::Bindings},
         references::BindingRenames,
     },
-    lexical_index::LexicalIndex,
 };
 use kagari_base::{
     cancellation::CancellationToken, identifier::is_identifier, identity::definition::DefinitionId,
@@ -36,12 +35,21 @@ use kagari_syntax::{
 use kagari_types::names::NameNamespace;
 use std::collections::{HashMap, hash_map::Entry};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditTarget {
+    Declaration(DefinitionId, FileSpan),
+    Import {
+        origin: FileSpan,
+        bindings: Option<Bindings>,
+    },
+}
+
 /// A titled edit plan in the captured physical document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditPlan {
     pub title: String,
     pub edits: Vec<SourceEdit>,
-    pub target: Option<(DefinitionId, FileSpan)>,
+    pub target: Option<EditTarget>,
 }
 
 /// Add or remove an annotation only for a binding with independent inference.
@@ -70,7 +78,7 @@ pub fn semantic_fixes(
     view: &ProjectView,
     source: &SourceFile,
     diagnostic: &Diagnostic,
-    lexical: Option<&LexicalIndex>,
+    search: imports::Search<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<EditPlan>, AnalysisError> {
     let Some(span) = diagnostic.span else {
@@ -95,7 +103,7 @@ pub fn semantic_fixes(
             span,
             name,
             NameNamespace::Value,
-            lexical,
+            search,
             cancel,
         ),
         DiagnosticKind::UnknownType { type_name, .. }
@@ -106,7 +114,7 @@ pub fn semantic_fixes(
             span,
             type_name,
             NameNamespace::Type,
-            lexical,
+            search,
             cancel,
         ),
         DiagnosticKind::InvalidAssignmentTarget { .. } => {
@@ -130,7 +138,7 @@ fn import_fixes(
     span: Span,
     name: &str,
     namespace: NameNamespace,
-    lexical: Option<&LexicalIndex>,
+    search: imports::Search<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<EditPlan>, AnalysisError> {
     if !is_identifier(name) || source.text().get(span.start..span.end) != Some(name) {
@@ -142,10 +150,13 @@ fn import_fixes(
         namespace,
         exact: true,
     };
-    Ok(imports::suggestions(view, source, query, lexical, cancel)?
+    Ok(imports::suggestions(view, source, query, search, cancel)?
         .into_iter()
         .map(|candidate| {
-            let target = Some((candidate.target, candidate.origin));
+            let target = Some(EditTarget::Import {
+                origin: candidate.origin,
+                bindings: candidate.bindings,
+            });
             match candidate.import {
                 Some(edit) => EditPlan {
                     title: format!("Import {}", candidate.path),

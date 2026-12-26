@@ -1,0 +1,9 @@
+mod hidden {
+    pub mod gateway {
+        pub use provider::service as a;
+        pub use provider::service as z;
+    }
+}
+
+pub use crate::hidden::gateway as a;
+pub use crate::hidden::gateway;

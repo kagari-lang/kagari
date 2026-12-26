@@ -958,9 +958,12 @@ uses the same access rules for reachable workspace, Core and Std declarations.
      `fetch_user`. A shortlist must cover every possible match, including
      aliases, re-exports and visible foundation modules. Search uncovered
      sources conservatively. Keep exact repairs and resolution case-sensitive.
-   - Check access, deduplicate and require agreement across owners before
-     ranking and displaying up to 64 auto-imports. Use stable label and
-     path ties. Larger projects remain valid. Set `isIncomplete` on truncation
+   - Resolve explicit `use` paths from the import root, not ordinary local
+     scope. Check both namespace slots, including absence. Retain common
+     routes across owners before selecting a spelling. Order agreed routes
+     by import rank with stable label, path and target ties. Project in
+     order; rejected items do not count toward the 64 auto-imports. Stop
+     at the first qualifying overflow. Larger projects remain valid. Set `isIncomplete` on truncation
      and for eligible prefixes shorter than three characters, including an
      empty list at `fu`. Extending the query to `fus` can reveal new names.
      An empty prefix still defers named imports. Keep a selected import on
@@ -976,10 +979,10 @@ uses the same access rules for reachable workspace, Core and Std declarations.
      traits as separate choices and require agreement on method, trait,
      path and edit before display. Limit the trait and every intermediary
      package to the caller's current participation scope. A new package
-     can change the set of implementations. A name import only requires
-     an accessible path and can introduce a new package. Method selection
-     covers the completion site. Check other calls through ordinary analysis
-     of the resulting module.
+     can change the set of implementations. For automatic imports and
+     fixes, check effects on existing receiver uses, including the trait
+     introduced alongside a value. Qualify only through an independently
+     verified route, or decline when preservation cannot be established.
    - [Import layout](../crates/kagari-analyzer/src/ide/imports/layout.rs)
      is local to one request and logical owner. Capture usable groups and
      fallback line once at the first needed insertion. Keep existing
@@ -1006,10 +1009,13 @@ uses the same access rules for reachable workspace, Core and Std declarations.
        constructors insert `foo()$0` for no explicit arguments and
        `foo($1)$0` otherwise. `fillArguments` requires agreed arity and
        supplies a tab stop per argument. Use escaped, agreed parameter names
-       or anonymous slots. Drop an implicit receiver. Keep bare spellings in
-       `none` mode, without snippet support, at a function-value destination,
-       in a constant, import or pattern, on an assignment target, before
-       `::` or when a call already exists, including through parentheses.
+       or anonymous slots. Drop an implicit receiver. Choose insertion and
+       rank per candidate using the negotiated syntax and checked destination.
+       A compatible callback value stays bare; a factory returning that
+       callback needs a call. Do not add calls in `none` mode, without
+       snippets, in a constant, import or pattern, on an assignment target,
+       before `::` or at existing calls, including through parentheses.
+       Suppress choices that would denote a different field or method.
      - [Templates](../crates/kagari-analyzer/src/ide/completion/templates.rs)
        extend legal keyword entries at open slots. Retain surrounding
        punctuation and line endings. Leave base indentation to clients

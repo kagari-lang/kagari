@@ -160,8 +160,9 @@ pub(crate) fn argument_at(
         return Ok(None);
     };
     let argument = semantic::at(file, call, cancel, |contract| {
-        contract.argument(call.parameter)
-    })?;
+        contract.argument(call.parameter, file, offset, cancel)
+    })?
+    .transpose()?;
     cancel.check()?;
     Ok(argument.flatten())
 }

@@ -1,7 +1,7 @@
 use crate::{
     AnalyzerQueries,
     file::FileQueries,
-    ide::completion::{CallParameters, CompletionCandidate},
+    ide::completion::{CallParameters, CompletionCandidate, Insertion},
     query_tests::{fixture_module, project_packages, set_fixture, with_standard_sources},
 };
 use kagari_base::identity::DefinitionKind;
@@ -60,7 +60,7 @@ fn extension_completion_requires_a_trait_import() {
         );
         let list = snapshot
             .queries()
-            .completion(app.id(), offset, None, &cancel)
+            .completion(app.id(), offset, None, Default::default(), &cancel)
             .unwrap()
             .unwrap();
         let imports = |name: &str| method_imports(&list.candidates, name);
@@ -73,9 +73,19 @@ fn extension_completion_requires_a_trait_import() {
         } else {
             assert_eq!(
                 imports("sin"),
-                [Some("crate::extra::Trig"), Some("std::math::FloatMath")]
+                [
+                    Some("crate::extra::Trig"),
+                    Some("std::math::FloatMath"),
+                    Some("std::prelude::FloatMath")
+                ]
             );
-            assert_eq!(imports("cos"), [Some("std::math::FloatMath")]);
+            assert_eq!(
+                imports("cos"),
+                [
+                    Some("std::math::FloatMath"),
+                    Some("std::prelude::FloatMath")
+                ]
+            );
         }
     }
 }
@@ -114,7 +124,13 @@ fn an_import_route_must_preserve_the_checked_set_of_implementations() {
             .unwrap();
         let list = snapshot
             .queries()
-            .completion(file, text.find("mea").unwrap() + 3, None, &cancel)
+            .completion(
+                file,
+                text.find("mea").unwrap() + 3,
+                None,
+                Default::default(),
+                &cancel,
+            )
             .unwrap()
             .unwrap();
         assert!(list.candidates.iter().any(|item| item.label == "length"));
@@ -175,8 +191,8 @@ fn generic<T: Read>(value: T) { value. }
         assert_eq!(matching.len(), 1, "{name}: {candidates:?}");
         let candidate = matching[0];
         assert_eq!(
-            candidate.parameters,
-            Some(CallParameters::Named(Vec::new()))
+            candidate.choice,
+            Insertion::Invoke(CallParameters::Named(Vec::new()))
         );
         assert_eq!(candidate.detail.as_deref(), Some("fn() -> i32"));
         let DeclarationId::Definition(identity) = candidate.declaration.as_ref().unwrap() else {
@@ -244,7 +260,7 @@ fn inherent_completion_filters_known_bounds_but_retains_method_generics() {
     ] {
         let methods = snapshot
             .queries()
-            .completion(id, offset, None, &Default::default())
+            .completion(id, offset, None, Default::default(), &Default::default())
             .unwrap()
             .unwrap()
             .candidates;
@@ -257,10 +273,7 @@ fn inherent_completion_filters_known_bounds_but_retains_method_generics() {
             .iter()
             .find(|method| method.label == "choose")
             .expect("generic method remains available");
-        assert_eq!(
-            choose.parameters,
-            Some(CallParameters::Named(vec!["value".into()]))
-        );
+        assert_eq!(choose.choice, Insertion::Plain);
         assert_eq!(choose.detail.as_deref(), Some("fn(value: U) -> U"));
         // Existing<U> on Box<i32> only becomes a competing interface once
         // the call supplies U. An import would introduce an ambiguity.

@@ -1,0 +1,35 @@
+pub struct Handle {}
+
+trait Current {
+    fn read(self) -> i32 {
+        1
+    }
+}
+
+impl Current for Handle {}
+
+mod api {
+    pub trait fetch {
+        fn read(self) -> i32 {
+            2
+        }
+
+        fn extra(self) -> i32 {
+            3
+        }
+    }
+
+    pub fn fetch() -> i32 {
+        4
+    }
+}
+
+impl api::fetch for Handle {}
+
+fn unchanged(h: Handle) -> i32 {
+    h.read()
+}
+
+fn run(h: Handle) -> i32 {
+    api::fetch()
+}

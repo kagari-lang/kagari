@@ -11,7 +11,7 @@ use crate::{
     declarations::Declaration,
     language::semantics::{self as traits, ProtocolSemantics},
     typeck::{GenericBounds, generic_match, trait_solver::BODY_SEARCH_LIMITS},
-    types::{TyExt, TypeSubstitution},
+    types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -136,6 +136,43 @@ impl MemberQuery<'_> {
             .aggregates
             .normalize_application(&method.owner.substitute(&substitution), self.search())?;
         Ok((!owner.has_error() && !owner.conflicts_with(self.receiver)).then_some(substitution))
+    }
+
+    /// Match a callable value or result against the destination (`receiver`).
+    /// Start with checked owner or explicit arguments; inference may fill only
+    /// missing binders. The final type and all obligations must agree.
+    pub fn application_matches(
+        &self,
+        template: &Ty,
+        parameters: &[NamedGenericParam],
+        bounds: &GenericBounds,
+        mut substitution: TypeSubstitution,
+    ) -> Result<bool, ImplementationSearchError> {
+        let expected = self.receiver;
+        if expected.is_unresolved() {
+            return Ok(false);
+        }
+        generic_match::infer(
+            template,
+            expected,
+            parameters,
+            &mut substitution,
+            self.cancel,
+            Some(generic_match::Context {
+                aggregates: self.aggregates,
+                assumptions: self.assumptions,
+            }),
+        )?;
+        if parameters
+            .iter()
+            .any(|parameter| substitution.get(parameter).is_none_or(Ty::is_unresolved))
+        {
+            return Ok(false);
+        }
+        let actual = self
+            .aggregates
+            .normalize_application(&template.substitute(&substitution), self.search())?;
+        Ok(actual == *expected && self.bounds_allow(bounds, &substitution, None, false)?)
     }
 
     /// Check the authored visibility and owner of a method selected through a type path.

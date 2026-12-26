@@ -5,8 +5,8 @@ use crate::{
     handlers::{RequestInput, refactoring::WorkspaceInputs},
     language::range,
 };
-use kagari_analyzer::ide::code_actions::EditPlan;
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_analyzer::ide::code_actions::{EditPlan, EditTarget};
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{
     identity::{FileId, FileSpan, Revision},
     presentation::{Applicability, DiagnosticRecord, TextEdit as SourceEdit},
@@ -27,7 +27,7 @@ static STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 #[derive(PartialEq, Eq)]
 enum Evidence {
-    Indexed(Option<(DefinitionId, FileSpan)>),
+    Indexed(Option<EditTarget>),
     Compiler(Arc<DiagnosticRecord>, Applicability),
 }
 
@@ -261,9 +261,10 @@ fn site(span: FileSpan) -> (FileId, Revision, usize, usize) {
 fn evidence_stamp(workspace: &WorkspaceInputs, evidence: &Evidence) -> u64 {
     let document = |span: FileSpan| (site(span), workspace.open.get(&span.file));
     match evidence {
-        Evidence::Indexed(target) => {
-            STAMPS.hash_one(target.as_ref().map(|(id, origin)| (id, document(*origin))))
-        }
+        Evidence::Indexed(target) => STAMPS.hash_one(target.as_ref().map(|target| match target {
+            EditTarget::Declaration(id, origin) => (Some(id), document(*origin), None),
+            EditTarget::Import { origin, bindings } => (None, document(*origin), bindings.as_ref()),
+        })),
         Evidence::Compiler(record, applicability) => {
             let labels: Vec<_> = record
                 .labels

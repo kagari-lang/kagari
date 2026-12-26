@@ -8,7 +8,7 @@ use kagari_hir::{
         writeability::Writeability,
     },
 };
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use smallvec::SmallVec;
 
 /// Checked function records with eight inline slots before heap allocation.
@@ -38,6 +38,14 @@ pub struct TypedFunction {
 }
 
 impl TypedFunction {
+    /// Unapplied function type, with the declaration's original binders.
+    pub fn function_type(&self) -> Ty {
+        Ty::new(TyKind::Function {
+            params: self.params.iter().map(|p| p.ty.clone()).collect(),
+            result: Box::new(self.return_type.clone()),
+        })
+    }
+
     pub(crate) fn has_unresolved_types(&self) -> bool {
         self.return_type.is_unresolved()
             || self.params.iter().any(|param| param.ty.is_unresolved())

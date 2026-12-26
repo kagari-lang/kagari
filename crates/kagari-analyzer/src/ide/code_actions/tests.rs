@@ -31,7 +31,9 @@ fn auto_import_edits_merge_groups_and_preserve_both_namespaces() {
     let diagnostics = view.diagnostics(id, &cancel).unwrap();
     let plans = diagnostics
         .iter()
-        .flat_map(|diagnostic| semantic_fixes(&view, input, diagnostic, None, &cancel).unwrap())
+        .flat_map(|diagnostic| {
+            semantic_fixes(&view, input, diagnostic, Default::default(), &cancel).unwrap()
+        })
         .collect::<Vec<_>>();
     let [plan] = plans.as_slice() else {
         panic!("{plans:?}")
@@ -58,7 +60,7 @@ fn auto_import_edits_merge_groups_and_preserve_both_namespaces() {
             namespace: NameNamespace::Type,
             exact: false,
         },
-        None,
+        Default::default(),
         &cancel,
     )
     .unwrap();
@@ -92,7 +94,7 @@ fn a_named_import_must_not_turn_a_pattern_binding_into_a_variant_test() {
             (index, &diagnostic.kind),
             (0, DiagnosticKind::UnknownName { .. }) | (1, DiagnosticKind::UnknownType { .. })
         ));
-        let plans = semantic_fixes(&view, input, diagnostic, None, &cancel).unwrap();
+        let plans = semantic_fixes(&view, input, diagnostic, Default::default(), &cancel).unwrap();
         let [plan] = plans.as_slice() else {
             panic!("{plans:?}");
         };
@@ -105,7 +107,7 @@ fn a_named_import_must_not_turn_a_pattern_binding_into_a_variant_test() {
 
         let list = view
             .queries()
-            .completion(id, start + 3, None, &cancel)
+            .completion(id, start + 3, None, Default::default(), &cancel)
             .unwrap()
             .unwrap();
         let candidate = list
@@ -131,7 +133,13 @@ fn a_named_import_must_not_turn_a_pattern_binding_into_a_variant_test() {
     let (view, id) = analyze(&safe, &cancel);
     let list = view
         .queries()
-        .completion(id, safe.rfind("_active").unwrap() + 3, None, &cancel)
+        .completion(
+            id,
+            safe.rfind("_active").unwrap() + 3,
+            None,
+            Default::default(),
+            &cancel,
+        )
         .unwrap()
         .unwrap();
     assert!(
@@ -150,7 +158,7 @@ fn trait_stub_applies_the_implementation_type_arguments() {
     let diagnostic = diagnostics.iter().find(|diagnostic| {
         matches!(&diagnostic.kind, DiagnosticKind::TraitMethodMismatch { method_name, .. } if method_name == "read")
     }).unwrap_or_else(|| panic!("{diagnostics:?}"));
-    let plans = semantic_fixes(&view, input, diagnostic, None, &cancel).unwrap();
+    let plans = semantic_fixes(&view, input, diagnostic, Default::default(), &cancel).unwrap();
     let [plan] = plans.as_slice() else {
         panic!("{plans:?}: {diagnostics:?}")
     };
@@ -188,8 +196,14 @@ fn making_a_local_writable_requires_safe_writes_and_unchanged_capture_semantics(
                     && error.span == Some(Span::new(start, start + "current".len()))
             })
             .unwrap_or_else(|| panic!("{source}: {errors:?}"));
-        let fixes =
-            semantic_fixes(&view, view.source(file).unwrap(), assignment, None, &cancel).unwrap();
+        let fixes = semantic_fixes(
+            &view,
+            view.source(file).unwrap(),
+            assignment,
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
         if !expected {
             assert!(fixes.is_empty(), "{source}: {fixes:?}");
             continue;
@@ -221,7 +235,14 @@ fn repair(source: &str, code: &str) -> Option<String> {
         .iter()
         .find(|d| d.kind.code() == code)
         .unwrap_or_else(|| panic!("{source}\n{diagnostics:?}"));
-    let plans = semantic_fixes(&view, view.source(id).unwrap(), item, None, &cancel).unwrap();
+    let plans = semantic_fixes(
+        &view,
+        view.source(id).unwrap(),
+        item,
+        Default::default(),
+        &cancel,
+    )
+    .unwrap();
     let [plan] = plans.as_slice() else {
         assert!(plans.is_empty(), "{plans:?}");
         return None;

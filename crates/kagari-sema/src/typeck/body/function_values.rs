@@ -49,10 +49,7 @@ impl BodyChecker<'_> {
         if function.implementation != FunctionImplementation::Script {
             return None;
         }
-        let template = Ty::new(TyKind::Function {
-            params: function.params.iter().map(|p| p.ty.clone()).collect(),
-            result: Box::new(function.return_type.clone()),
-        });
+        let template = function.function_type();
         let mut substitution = TypeSubstitution::default();
         self.seed_explicit_arguments(site, &function.generic_params, &mut substitution);
         if let Some(expected) = expected {

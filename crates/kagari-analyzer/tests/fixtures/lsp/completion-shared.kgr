@@ -1,0 +1,11 @@
+mod bridge {
+    pub use dep::*;
+
+    pub fn fetch() {}
+}
+
+use crate::bridge::fetch;
+
+fn run() {
+    fetch();
+}

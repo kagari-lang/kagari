@@ -2,13 +2,16 @@ use crate::{
     file::FileQueries,
     ide::{
         completion::{
-            CallParameters, CompletionCandidate, CompletionKind, CompletionRelevance,
-            callable_detail, candidate,
+            CallParameters, CompletionCandidate, CompletionKind, CompletionRelevance, Insertion,
+            MethodApplication, callable_detail, candidate,
         },
         imports::traits::MethodImports,
     },
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::definition::DefinitionId,
+};
 use kagari_hir::hir::item::Item;
 use kagari_sema::{
     aggregates::{
@@ -66,7 +69,37 @@ impl FileQueries<'_> {
         }
     }
 
-    fn method_bounds(
+    pub(crate) fn trait_may_apply(
+        &self,
+        catalog: &CatalogView<'_>,
+        receiver: &Ty,
+        target: &DefinitionId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        if receiver.is_unresolved() {
+            return Ok(true);
+        }
+        let mut pending = Vec::new();
+        match self
+            .method_bounds(catalog, offset, cancel)
+            .and_then(|bounds| {
+                members::interfaces(
+                    catalog,
+                    receiver,
+                    Some(target),
+                    &bounds,
+                    Some(&mut pending),
+                    cancel,
+                )
+            }) {
+            Ok(hits) => Ok(!hits.is_empty() || !pending.is_empty()),
+            Err(ImplementationSearchError::LimitExceeded) => Ok(true),
+            Err(ImplementationSearchError::Cancelled) => Err(Cancelled),
+        }
+    }
+
+    pub(crate) fn method_bounds(
         &self,
         catalog: &CatalogView<'_>,
         offset: usize,
@@ -137,6 +170,7 @@ impl FileQueries<'_> {
         };
         let mut candidates = Vec::new();
         let mut inherent_names = HashSet::new();
+        let mut ambiguous = HashSet::new();
         for method in catalog.inherent_methods_for(receiver, cancel) {
             let method = method.map_err(|_| ImplementationSearchError::Cancelled)?;
             let function = &method.function;
@@ -145,7 +179,9 @@ impl FileQueries<'_> {
             else {
                 continue;
             };
-            inherent_names.insert(function.name.as_str());
+            if !inherent_names.insert(function.name.as_str()) {
+                ambiguous.insert(function.name.as_str());
+            }
             for parameter in &function.generic_params {
                 substitution
                     .entry(parameter.identity())
@@ -161,7 +197,7 @@ impl FileQueries<'_> {
                 method_detail(
                     item,
                     (function.parameters().skip(1), function.return_type()),
-                    &function.generic_params,
+                    (&function.generic_params, &function.bounds),
                     facts.declarations,
                     &substitution,
                     None,
@@ -170,9 +206,18 @@ impl FileQueries<'_> {
                 .map_err(|_| ImplementationSearchError::Cancelled)?,
             );
         }
+        candidates.retain(|item| !ambiguous.contains(item.label.as_str()));
         self.collect_trait_methods(&query, &inherent_names, import, &mut candidates)?;
         let mut identities = HashSet::new();
-        candidates.retain(|candidate| identities.insert(candidate.declaration.clone()));
+        candidates.retain(|candidate| {
+            identities.insert((
+                candidate.declaration.clone(),
+                candidate
+                    .trait_import
+                    .as_ref()
+                    .map(|(route, _)| route.path.clone()),
+            ))
+        });
         candidates.sort_by(|a, b| a.label.cmp(&b.label));
         Ok(candidates)
     }
@@ -194,6 +239,7 @@ impl FileQueries<'_> {
         } = query;
         let mut surfaces = Vec::new();
         let mut scoped_names = HashSet::new();
+        let mut ambiguous = HashSet::new();
         let mut missing_counts = HashMap::new();
         let mut needs_call = Vec::new();
         let interfaces = members::interfaces(
@@ -219,6 +265,7 @@ impl FileQueries<'_> {
                         .is_some_and(|param| param.name == "self")
                     {
                         scoped_names.insert(method.name.as_str());
+                        ambiguous.insert(method.name.as_str());
                     }
                 }
             }
@@ -246,7 +293,9 @@ impl FileQueries<'_> {
                     continue;
                 }
                 let rank = if in_scope {
-                    scoped_names.insert(name);
+                    if !scoped_names.insert(name) {
+                        ambiguous.insert(name);
+                    }
                     None
                 } else {
                     let Some(rank) = import.as_deref_mut().and_then(|search| search.rank(name))
@@ -262,9 +311,18 @@ impl FileQueries<'_> {
                 surfaces.push((interface, contract, in_scope, methods));
             }
         }
+        if let Some(search) = import.as_deref_mut() {
+            search.claimed.extend(
+                inherent_names
+                    .iter()
+                    .chain(&scoped_names)
+                    .map(|name| (*name).to_owned()),
+            );
+        }
         for (interface, contract, in_scope, mut methods) in surfaces {
-            let trait_import = if in_scope {
-                None
+            let routes = if in_scope {
+                methods.retain(|(method, _)| !ambiguous.contains(method.name.as_str()));
+                Vec::new()
             } else {
                 methods.retain(|(method, _)| {
                     let name = method.name.as_str();
@@ -276,13 +334,13 @@ impl FileQueries<'_> {
                 let Some(search) = import.as_deref_mut() else {
                     continue;
                 };
-                let Some(edit) = search
+                let routes = search
                     .find(catalog, &contract.id, cancel)
-                    .map_err(|_| ImplementationSearchError::Cancelled)?
-                else {
+                    .map_err(|_| ImplementationSearchError::Cancelled)?;
+                if routes.is_empty() {
                     continue;
-                };
-                Some(edit)
+                }
+                routes
             };
             let implementation =
                 explicit_implementation(catalog, &interface, receiver, assumptions, cancel)
@@ -305,7 +363,7 @@ impl FileQueries<'_> {
                 }
                 substitution.retain(|_, ty| !ty.is_unresolved());
                 let mut item = candidate(&method.declaration, CompletionKind::Method);
-                item.trait_import = trait_import.clone().zip(rank);
+
                 if let Some(target) =
                     implementation.and_then(|implementation| implementation.methods.get(&method.id))
                 {
@@ -317,18 +375,25 @@ impl FileQueries<'_> {
                     .iter()
                     .skip(1)
                     .map(|parameter| (parameter.name.as_str(), &parameter.ty));
-                candidates.push(
-                    method_detail(
-                        item,
-                        (parameters, &method.return_type),
-                        &method.generic_params,
-                        facts.declarations,
-                        &substitution,
-                        Some((&interface, receiver)),
-                        cancel,
-                    )
-                    .map_err(|_| ImplementationSearchError::Cancelled)?,
-                );
+                let item = method_detail(
+                    item,
+                    (parameters, &method.return_type),
+                    (&method.generic_params, &method.bounds),
+                    facts.declarations,
+                    &substitution,
+                    Some((&interface, receiver)),
+                    cancel,
+                )
+                .map_err(|_| ImplementationSearchError::Cancelled)?;
+                if let Some(rank) = rank {
+                    for route in &routes {
+                        let mut item = item.clone();
+                        item.trait_import = Some((route.clone(), rank));
+                        candidates.push(item);
+                    }
+                } else {
+                    candidates.push(item)
+                }
             }
         }
         Ok(())
@@ -361,7 +426,7 @@ fn explicit_implementation<'a>(
 pub(crate) fn method_detail<'a>(
     mut item: CompletionCandidate,
     signature: (impl Iterator<Item = (&'a str, &'a Ty)>, &Ty),
-    generics: &[NamedGenericParam],
+    (generics, bounds): (&[NamedGenericParam], &GenericBounds),
     declarations: &Declarations,
     substitution: &TypeSubstitution,
     interface: Option<(&NominalTy, &Ty)>,
@@ -382,6 +447,13 @@ pub(crate) fn method_detail<'a>(
         }
         Ok(applied)
     };
+    if !generics.is_empty() {
+        item.application = Some(Box::new(MethodApplication {
+            parameters: generics.to_vec(),
+            bounds: bounds.clone(),
+            receiver: substitution.clone(),
+        }));
+    }
     let (parameters, result) = signature;
     let parameters = parameters
         .map(|(name, declared)| render_type(declared).map(|ty| (name, declared, ty)))
@@ -410,7 +482,7 @@ pub(crate) fn method_detail<'a>(
         }),
         &result,
     ));
-    item.parameters = Some(CallParameters::Named(
+    item.choice = Insertion::Invoke(CallParameters::Named(
         parameters
             .iter()
             .map(|(name, _, _)| (*name).to_owned())

@@ -15,19 +15,21 @@ use kagari_syntax::{
         borrow::AstNode,
         expr::BinaryOp,
         stmt::AssignmentOp,
-        views::{ConditionView, ExprView},
+        views::{ConditionView, ExprView, TypeView},
         visit::NodeRef,
     },
     token::TokenKind,
 };
 use kagari_types::{
     scalar::BuiltinType,
+    surface::builtin_type,
     ty::{Ty, TyKind},
 };
 
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Destination {
     pub(super) ty: Ty,
     pub(super) name: Option<String>,
@@ -359,6 +361,58 @@ fn assignment_type(
 
 fn same_expression(expression: Option<ExprView<'_>>, value: Option<Span>) -> bool {
     expression.map(|expression| expression.body_span()) == value
+}
+
+/// Only the edited function's own list constrains its value. An application
+/// on a qualifier (e.g. `Box<T>::make`) belongs to receiver lookup instead.
+pub(super) fn explicit_arguments(
+    module: ModuleView<'_>,
+    site: &CompletionSite<'_>,
+    body: Option<&FileQueries<'_>>,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<Ty>>, AnalysisError> {
+    let Some(NodeRef::PathExpr(path)) = site
+        .enclosing
+        .iter()
+        .rev()
+        .copied()
+        .find(|node| node.expression().is_some())
+    else {
+        return Ok(None);
+    };
+    let Some(list) = path.generic_args().filter(|_| path.name().is_none()) else {
+        return Ok(None);
+    };
+    let mut types = Vec::new();
+    for arg in list.args() {
+        cancel.check()?;
+        // An unresolved partial function name may have no checked application.
+        // Scalar spellings other than String are reserved by type lookup.
+        let scalar = match arg.view() {
+            TypeView::Named(path) => {
+                let mut parts = path.segments();
+                parts
+                    .next()
+                    .filter(|_| parts.next().is_none())
+                    .and_then(|token| builtin_type(token.source_text()))
+                    .filter(|ty| *ty != BuiltinType::String)
+            }
+            _ => None,
+        };
+        let ty = if let Some(scalar) = scalar {
+            Ty::builtin(scalar)
+        } else if let Some(checked) = annotation_type(module, body, Some(arg.body_span()), cancel)?
+        {
+            checked.ty
+        } else {
+            return Ok(Some(Vec::new()));
+        };
+        types.push(ty);
+    }
+    if types.len() != list.data().arguments.entries.len() {
+        types.clear();
+    }
+    Ok(Some(types))
 }
 
 pub(super) fn annotation_type(

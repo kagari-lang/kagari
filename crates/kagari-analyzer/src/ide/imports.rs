@@ -1,31 +1,37 @@
 //! Verified import suggestions over the retained namespace catalog and syntax.
 
 pub(super) mod conflicts;
+mod effects;
 mod layout;
+pub mod leaf;
 mod paths;
+pub mod shared;
 pub(crate) mod traits;
 
-use self::{conflicts::PrivateImports, layout::Layout, paths::Reexports};
+use self::{
+    conflicts::PrivateImports,
+    effects::Effects,
+    layout::Layout,
+    leaf::{Bindings, Leaf},
+    paths::Reexports,
+};
 use crate::{AnalyzerQueries, file::SelectedBody, lexical_index::LexicalIndex};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::imports::{
-    ResolvedTarget,
-    catalog::{LookupContext, LookupResult},
-};
+use kagari_hir::imports::{ResolvedTarget, catalog::LookupResult};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::DeclarationId,
 };
 use kagari_source::{identity::FileSpan, source::SourceFile};
-use kagari_types::names::NameNamespace;
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, btree_map::Entry},
 };
 
 /// A replacement in the captured physical document, in UTF-8 bytes.
@@ -45,6 +51,7 @@ pub struct ImportSuggestion {
     pub replacement: String,
     pub import: Option<SourceEdit>,
     pub rank: ImportRank,
+    pub bindings: Option<Bindings>,
 }
 
 /// A method-only import never introduces a type or value binding.
@@ -53,6 +60,7 @@ pub struct TraitImport {
     pub target: DefinitionId,
     pub path: String,
     pub edit: SourceEdit,
+    bindings: Bindings,
 }
 
 /// Ordered match classes for auto-imports after semantic agreement.
@@ -131,6 +139,13 @@ pub struct ImportQuery<'a> {
     pub exact: bool,
 }
 
+/// Discovery inputs for a single owner, including its shared route search.
+#[derive(Default)]
+pub struct Search<'a> {
+    pub lexical: Option<&'a LexicalIndex>,
+    pub shared: Option<shared::Owner<'a>>,
+}
+
 /// Finds items offered through access-checked paths in this exact project view.
 /// A lexical shortlist narrows discovery to matching authored files. Semantic
 /// identity and access are always determined by the requesting module's catalog.
@@ -138,7 +153,7 @@ pub fn suggestions(
     view: &ProjectView,
     source: &SourceFile,
     query: ImportQuery<'_>,
-    lexical: Option<&LexicalIndex>,
+    search: Search<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ImportSuggestion>, AnalysisError> {
     let Some(importer) = view.queries().analysis_at(source.id(), query.span.start) else {
@@ -153,7 +168,7 @@ pub fn suggestions(
                 .occupied
         })
         .unwrap_or_default();
-    suggestions_at(view, importer, source, query, lexical, &locals, cancel)
+    suggestions_at(view, importer, source, query, search, &locals, cancel)
 }
 
 pub(super) fn suggestions_at(
@@ -161,7 +176,7 @@ pub(super) fn suggestions_at(
     importer: ModuleView<'_>,
     source: &SourceFile,
     query: ImportQuery<'_>,
-    lexical: Option<&LexicalIndex>,
+    search: Search<'_>,
     shadowed_names: &HashSet<&str>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ImportSuggestion>, AnalysisError> {
@@ -173,6 +188,11 @@ pub(super) fn suggestions_at(
     } else {
         ImportMatcher::completion(query.spelling)
     };
+    let Search {
+        lexical,
+        mut shared,
+    } = search;
+    let retain_routes = shared.is_some() || query.exact;
     let shortlist = lexical
         .map(|index| {
             index.matching_files(
@@ -184,7 +204,9 @@ pub(super) fn suggestions_at(
         .transpose()?;
     let mut layout = None;
     let mut private_imports = None;
-    let mut suggestions = BTreeMap::new();
+    let mut retained = BTreeMap::<_, ImportSuggestion>::new();
+    let mut effects = Effects::new(view, importer, query.span);
+
     let mut exports = Reexports::default();
     for module in view.modules() {
         cancel.check()?;
@@ -212,6 +234,10 @@ pub(super) fn suggestions_at(
             {
                 continue;
             }
+            if let Some(owner) = shared.take() {
+                exports.shared =
+                    Some(owner.prefixes(source.id(), query.span.start, false, cancel)?);
+            }
             let paths = match &mut prefixes {
                 Some(paths) => paths,
                 None => prefixes.insert(exports.find_paths(
@@ -226,14 +252,15 @@ pub(super) fn suggestions_at(
                 let path = format!("{prefix}::{name}");
                 let Some(ImportTarget {
                     target,
-                    importable,
+                    bindings,
+                    trait_id,
                     variant,
-                }) = import_target(importer, &path, query.namespace, cancel)?
+                }) = import_target(view, importer, &path, query.namespace, cancel)?
                 else {
                     continue;
                 };
                 let label = name.to_owned();
-                if suggestions.contains_key(&(label.clone(), target.clone())) {
+                if !effects.package_safe(&path, module.identity(), cancel)? {
                     continue;
                 }
                 let Some(origin) = view
@@ -262,7 +289,7 @@ pub(super) fn suggestions_at(
                             .catalog
                             .lookup_name(&names.items, name, other, cancel)?,
                     );
-                let can_insert = if conflict || !importable {
+                let can_insert = if conflict || bindings.is_none() {
                     false
                 } else {
                     let checks = match &mut private_imports {
@@ -272,6 +299,15 @@ pub(super) fn suggestions_at(
                         }
                     };
                     !checks.captures(name, variant, cancel)?
+                        && match trait_id {
+                            Some(id) => effects.trait_safe(
+                                &id,
+                                &view.aggregates(cancel)?.scope(cancel)?,
+                                checks.scopes().unwrap_or_default(),
+                                cancel,
+                            )?,
+                            None => true,
+                        }
                 };
                 let import = if !can_insert {
                     None
@@ -292,64 +328,83 @@ pub(super) fn suggestions_at(
                     continue;
                 }
                 let replacement = if import.is_some() { &label } else { &path }.clone();
-                suggestions.insert(
-                    (label.clone(), target.clone()),
-                    ImportSuggestion {
-                        label,
-                        path,
-                        target,
-                        origin,
-                        replacement,
-                        import,
-                        rank,
-                    },
+                // A single view is already an intersection. All routes for
+                // this identity project the same signature; retain its first
+                // stable path without keeping every facade alive.
+                let key = (
+                    label.clone(),
+                    target.clone(),
+                    retain_routes.then(|| path.clone()),
                 );
+                let suggestion = ImportSuggestion {
+                    label,
+                    path,
+                    target,
+                    origin,
+                    replacement,
+                    bindings: import.as_ref().and(bindings),
+                    import,
+                    rank,
+                };
+                match retained.entry(key) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(suggestion);
+                    }
+                    Entry::Occupied(mut slot) if suggestion.path < slot.get().path => {
+                        slot.insert(suggestion);
+                    }
+                    Entry::Occupied(_) => {}
+                }
             }
         }
     }
-    Ok(suggestions.into_values().collect())
+
+    let mut suggestions: Vec<_> = retained.into_values().collect();
+    suggestions.sort_unstable_by(|a, b| {
+        (a.rank, &a.label, &a.path, &a.target).cmp(&(b.rank, &b.label, &b.path, &b.target))
+    });
+
+    Ok(suggestions)
 }
 
 struct ImportTarget {
     target: DefinitionId,
-    importable: bool,
+    bindings: Option<Bindings>,
+    trait_id: Option<DefinitionId>,
     variant: bool,
 }
 
 /// A use leaf checks both namespaces, including for an anonymous alias.
 /// An inaccessible sibling can forbid importing an otherwise visible target.
 fn import_target(
+    view: &ProjectView,
     importer: ModuleView<'_>,
     path: &str,
     namespace: NameNamespace,
     cancel: &CancellationToken,
 ) -> Result<Option<ImportTarget>, Cancelled> {
-    let names = importer.names();
-    let Some(unit) = names.items.source_unit() else {
-        return Ok(None);
-    };
     let parts: Vec<_> = path.split("::").collect();
-    let lookup = |ns| {
-        names
-            .catalog
-            .absolute(&LookupContext::new(unit), &parts, ns, cancel)
-    };
-    let Some(target) = lookup(namespace)?
-        .hit()
-        .and_then(|hit| definition(importer, &hit.target).cloned())
-    else {
+    let Some(leaf) = Leaf::lookup(importer, &parts, None, cancel)? else {
         return Ok(None);
     };
-    let other = lookup(other_namespace(namespace))?;
-    let importable = matches!(other, LookupResult::Found(_) | LookupResult::Missing);
-    let variant = target.kind() == Some(DefinitionKind::Variant)
-        || other
-            .hit()
+    let get = |ns| {
+        leaf.hit(ns)
             .and_then(|hit| definition(importer, &hit.target))
-            .is_some_and(|id| id.kind() == Some(DefinitionKind::Variant));
+    };
+    let Some(target) = get(namespace) else {
+        return Ok(None);
+    };
+    let variant = NameNamespace::ALL
+        .into_iter()
+        .filter_map(get)
+        .any(|id| id.kind() == Some(DefinitionKind::Variant));
+    let trait_id = get(NameNamespace::Type)
+        .filter(|id| id.kind() == Some(DefinitionKind::Trait))
+        .cloned();
     Ok(Some(ImportTarget {
-        target,
-        importable,
+        target: target.clone(),
+        bindings: leaf.bindings(view, importer, Visibility::Private),
+        trait_id,
         variant,
     }))
 }

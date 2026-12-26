@@ -1,4 +1,4 @@
-use super::{CompletionKind, analyze, analyze_with};
+use super::{CompletionKind, Insertion, analyze, analyze_with};
 use crate::{
     AnalyzerQueries,
     ide::completion::{CompletionList, CompletionRelevance},
@@ -10,7 +10,7 @@ fn complete(marked: &str) -> CompletionList {
     let cursor = marked.find('¦').unwrap();
     let (file, view) = analyze(&marked.replace('¦', ""));
     view.queries()
-        .completion(file, cursor, None, &Default::default())
+        .completion(file, cursor, None, Default::default(), &Default::default())
         .unwrap()
         .unwrap()
 }
@@ -62,12 +62,17 @@ fn calls_preserve_existing_syntax_and_function_values_through_grouping() {
     ] {
         let list = complete(source);
         assert!(
-            list.candidates
-                .iter()
-                .any(|item| item.label == label && item.parameters.is_some()),
+            list.candidates.iter().any(|item| item.label == label
+                && item.detail.as_deref().is_some_and(|s| s.starts_with("fn"))),
             "{source}"
         );
-        assert_eq!(list.allow_call, allow, "{source}");
+        assert_eq!(
+            list.candidates
+                .iter()
+                .any(|item| item.label == label && matches!(item.choice, Insertion::Invoke(_))),
+            allow,
+            "{source}"
+        );
     }
 }
 
@@ -152,7 +157,7 @@ fn a_lookalike_receiver_is_not_awaitable_without_the_core_interface() {
     let cursor = source.find("x.").unwrap() + 2;
     let list = view
         .queries()
-        .completion(file, cursor, None, &Default::default())
+        .completion(file, cursor, None, Default::default(), &Default::default())
         .unwrap()
         .unwrap();
     assert!(list.candidates.iter().any(|item| item.label == "value"));

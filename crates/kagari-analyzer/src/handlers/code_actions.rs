@@ -12,11 +12,11 @@ use crate::{
 };
 use kagari_analyzer::ide::{
     code_actions::{self, EditPlan, LintFixes},
-    imports,
+    imports::{self, shared::SharedRoutes},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_lint::{lint_files, policy::Policy, registry::LintId};
-use kagari_sema::db::ProjectView;
+
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::{FileId, Revision},
@@ -211,15 +211,16 @@ fn collect(
         .filter(|end| at <= *end)
         .ok_or("invalid code action selection end")?;
     let mut agreed = None;
-    for view in request.views {
+    let mut routes = SharedRoutes::new(request.views.iter().map(AsRef::as_ref));
+    for (index, view) in request.views.iter().enumerate() {
         poll(cancel)?;
         let mut next = Vec::new();
         if !query.compiler.is_empty() || !query.lints.is_empty() {
             next.extend(fixes(
                 input,
-                view,
                 request,
                 workspace,
+                (&mut routes, index),
                 query,
                 Span::new(at, end),
                 cancel,
@@ -266,13 +267,14 @@ fn collect(
 
 fn fixes(
     input: &SourceFile,
-    view: &ProjectView,
     request: &RequestInput<'_>,
     workspace: &WorkspaceInputs,
+    (routes, index): (&mut SharedRoutes<'_>, usize),
     query: &ActionQuery,
     selection: Span,
     cancel: &CancellationToken,
 ) -> Result<Vec<Candidate>, String> {
+    let view = &request.views[index];
     let requested = |triggers: &HashSet<Trigger>, code: &str, span: Span| {
         if span.start > selection.end || selection.start > span.end {
             return None;
@@ -320,12 +322,21 @@ fn fixes(
                     }
                 }
                 plans.extend(
-                    code_actions::semantic_fixes(view, input, &diagnostic, request.lexical, cancel)
-                        .map_err(|error| error.to_string())?
-                        .into_iter()
-                        .map(|plan| {
-                            Candidate::indexed(input, Selector::Compiler(trigger.clone()), plan)
-                        }),
+                    code_actions::semantic_fixes(
+                        view,
+                        input,
+                        &diagnostic,
+                        imports::Search {
+                            lexical: request.lexical,
+                            shared: routes.owner(index),
+                        },
+                        cancel,
+                    )
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|plan| {
+                        Candidate::indexed(input, Selector::Compiler(trigger.clone()), plan)
+                    }),
                 );
             }
         }

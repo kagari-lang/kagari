@@ -1,4 +1,4 @@
-use super::{CompletionKind, analyze_with};
+use super::{CompletionKind, Insertion, analyze_with};
 use crate::{
     AnalyzerQueries,
     ide::completion::{CallParameters, CompletionCandidate, CompletionList, CompletionRelevance},
@@ -10,7 +10,7 @@ const SOURCE: &str = include_str!("../../../../tests/fixtures/lsp/completion-pat
 fn complete(text: &str, at: usize) -> CompletionList {
     let (file, view) = analyze_with(text, with_standard_sources);
     view.queries()
-        .completion(file, at, None, &Default::default())
+        .completion(file, at, None, Default::default(), &Default::default())
         .unwrap()
         .unwrap()
 }
@@ -31,6 +31,20 @@ fn variant<'a>(list: &'a CompletionList, label: &str) -> &'a CompletionCandidate
 
 #[test]
 fn alias_members_keep_constructor_identity_and_require_an_application() {
+    let braced = SOURCE.replacen("V::Pair(1, true)", "V::Hit { score: 1 }", 1);
+    let named = variants(&braced, braced.find("Hit { score").unwrap() + 2);
+    assert_eq!(named.candidates.len(), 1, "{named:?}");
+    assert_eq!(variant(&named, "Hit").choice, Insertion::Plain);
+    let bare = braced.replace("V::Hit { score", "Hi { score");
+    for (declaration, visible) in [("trait Hit {}", false), ("", true)] {
+        let draft = bare.replace("struct Hit {}", declaration);
+        let list = variants(&draft, draft.find("Hi { score").unwrap() + 2);
+        assert_eq!(
+            list.candidates.iter().any(|item| item.label == "Hit"),
+            visible,
+            "{declaration}"
+        );
+    }
     for name in ["V", "Open<i32>", "data::E<i32>", "Open"] {
         let prefix = format!("{name}::Pai");
         let text = SOURCE.replacen("V::Pair(1, true)", &prefix, 1);
@@ -40,9 +54,12 @@ fn alias_members_keep_constructor_identity_and_require_an_application() {
             assert!(list.candidates.is_empty(), "{list:?}");
             continue;
         }
-        assert!(list.allow_call);
+
         let pair = variant(&list, "Pair");
-        assert_eq!(pair.parameters, Some(CallParameters::Positional(2)));
+        assert_eq!(
+            pair.choice,
+            Insertion::Invoke(CallParameters::Positional(2))
+        );
         assert_eq!(
             pair.detail.as_deref(),
             Some("fn(i32, bool) -> E<i32>"),
@@ -51,8 +68,8 @@ fn alias_members_keep_constructor_identity_and_require_an_application() {
         assert!(pair.insertion.is_none());
         let site = pair.origin.unwrap().range;
         assert_eq!(&text[site.start..site.end], "Pair");
-        assert!(variant(&list, "Done").parameters.is_none());
-        assert!(variant(&list, "Hit").parameters.is_none());
+        assert!(variant(&list, "Done").choice == Insertion::Plain);
+        assert!(variant(&list, "Hit").choice == Insertion::Plain);
     }
 }
 
@@ -63,14 +80,18 @@ fn vacant_arm_uses_checked_partial_payload_and_guard_coverage() {
     let mut text = SOURCE.to_owned();
     text.replace_range(at..end, "");
     let list = variants(&text, at);
-    assert!(!list.allow_call);
+    assert!(
+        list.candidates
+            .iter()
+            .all(|item| !matches!(item.choice, Insertion::Invoke(_)))
+    );
     assert_eq!(list.candidates.len(), 2, "{list:?}");
     let mut inserted = Vec::new();
     for (label, spelling) in [("Pair", "V::Pair(..)"), ("Hit", "V::Hit { .. }")] {
         let item = variant(&list, label);
         assert_eq!(item.relevance, CompletionRelevance::Expected);
         assert_eq!(item.insertion.as_deref(), Some(spelling));
-        let snippet = item.snippet.as_deref().unwrap();
+        let snippet = item.choice.template().unwrap();
         assert_eq!(snippet, format!("{spelling} => $0,"));
         inserted.push(snippet.replace("$0", "2"));
     }
@@ -98,7 +119,7 @@ fn empty_patterns_take_the_type_of_the_selected_slot() {
         assert_eq!(list.candidates.len(), 3, "{body}: {list:?}");
         let pair = variant(&list, "Pair");
         assert_eq!(pair.insertion.as_deref(), Some("V::Pair(..)"), "{body}");
-        assert!(pair.snippet.is_none(), "{body}");
+        assert!(pair.choice.template().is_none(), "{body}");
     }
 }
 
@@ -162,8 +183,12 @@ fn replacing_patterns_preserves_delimiters_nested_types_and_shadowing() {
             plain,
             "{marked}"
         );
-        assert_eq!(item.snippet.as_deref(), snippet, "{marked}");
-        assert!(!list.allow_call);
+        assert_eq!(item.choice.template(), snippet, "{marked}");
+        assert!(
+            list.candidates
+                .iter()
+                .all(|item| !matches!(item.choice, Insertion::Invoke(_)))
+        );
     }
     let text = SOURCE.replacen("V::Pair(..) => 3,", "Text::Pai => 3,", 1);
     let list = variants(&text, text.find("Text::Pai").unwrap() + "Text::Pai".len());

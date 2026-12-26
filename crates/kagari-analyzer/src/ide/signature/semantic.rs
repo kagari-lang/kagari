@@ -12,13 +12,15 @@ use kagari_base::{
 };
 use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
 use kagari_sema::{
+    aggregates::implementations::ImplementationSearchError,
     analysis::error::AnalysisError,
     callable::{AppliedCallSignature, CallableSignature},
     db::{ModuleView, ProjectView},
     declarations::{Declaration, DeclarationId},
     language::semantics::callable_signature,
     resolver::resolved::ResolvedName,
-    typeck::table::CallTarget,
+    typeck::{GenericBounds, members::MemberQuery, table::CallTarget},
+    types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
 use kagari_types::ty::{Ty, TyKind};
 use std::{collections::HashSet, iter};
@@ -85,6 +87,9 @@ pub(in crate::ide) fn with_contract<T>(
                 .aggregates
                 .trait_method(method)
                 .map(|method| Contract {
+                    declared: Vec::new(),
+                    substitution: TypeSubstitution::default(),
+                    constraint: Some((&method.generic_params, &method.bounds)),
                     declaration: Some(&method.declaration),
                     parameters: method
                         .params
@@ -108,6 +113,20 @@ pub(in crate::ide) fn with_contract<T>(
         CallTarget::TerminatingCallee => None,
     };
     Ok(contract.as_mut().map(|contract| {
+        if let Some((generics, _)) = contract.constraint {
+            contract.substitution = generics
+                .iter()
+                .cloned()
+                .zip(call.type_arguments.iter().cloned())
+                .collect();
+            if let CallTarget::TraitMethod { interface, .. } = &call.target
+                && let Some(owner) = facts.aggregates.trait_(&interface.declaration)
+            {
+                for (param, ty) in owner.generic_params.iter().zip(&interface.arguments) {
+                    contract.substitution.insert(param.clone(), ty.clone());
+                }
+            }
+        }
         contract.apply(applied, receiver);
         use_contract(contract)
     }))
@@ -144,17 +163,79 @@ pub(in crate::ide) struct Contract<'a> {
     pub(in crate::ide) declaration: Option<&'a Declaration>,
     pub(in crate::ide) parameters: Vec<(&'a str, &'a Ty)>,
     result: &'a Ty,
+    constraint: Option<(&'a [NamedGenericParam], &'a GenericBounds)>,
+    substitution: TypeSubstitution,
+    declared: Vec<&'a Ty>,
 }
 
 impl<'a> Contract<'a> {
-    pub(super) fn argument(&self, parameter: usize) -> Option<(Ty, Option<String>)> {
-        let &(name, ty) = self.parameters.get(parameter)?;
-        Some((ty.clone(), (!name.is_empty()).then(|| name.to_owned())))
+    pub(super) fn argument(
+        &self,
+        parameter: usize,
+        file: &FileQueries<'_>,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Ty, Option<String>)>, Cancelled> {
+        let Some(&(name, ty)) = self.parameters.get(parameter) else {
+            return Ok(None);
+        };
+        let name = (!name.is_empty()).then(|| name.to_owned());
+        let Some((generics, original, constraints)) =
+            self.constraint.and_then(|(generics, bounds)| {
+                let original = *self.declared.get(parameter)?;
+                Some((generics, original, bounds.get(original)?))
+            })
+        else {
+            return Ok(Some((ty.clone(), name)));
+        };
+        let Some((index, template)) = constraints
+            .iter()
+            .enumerate()
+            .find_map(|(index, bound)| callable_signature(bound).map(|ty| (index, ty)))
+        else {
+            return Ok(Some((ty.clone(), name)));
+        };
+        let callable = template.argument_context(&self.substitution, generics);
+        if constraints.len() > 1 {
+            // Fn supplies a shape, not evidence for the parameter's remaining
+            // obligations. Test the proposed callable instead of the old argument.
+            let mut remaining = constraints.clone();
+            remaining.remove(index);
+            let bounds = GenericBounds::from_iter([(original.clone(), remaining)]);
+            let mut substitution = self.substitution.clone();
+            let TyKind::Parameter(binder) = original.kind() else {
+                return Ok(None);
+            };
+            substitution.insert(binder.clone(), callable.clone());
+            let catalog = file.facts().aggregates.scope(cancel)?;
+            let proof = file
+                .method_bounds(&catalog, offset, cancel)
+                .and_then(|assumptions| {
+                    MemberQuery {
+                        aggregates: &catalog,
+                        receiver: &callable,
+                        assumptions: &assumptions,
+                        cancel,
+                    }
+                    .bounds_allow(&bounds, &substitution, None, false)
+                });
+            match proof {
+                Ok(true) => {}
+                Ok(false) | Err(ImplementationSearchError::LimitExceeded) => return Ok(None),
+                Err(ImplementationSearchError::Cancelled) => return Err(Cancelled),
+            }
+        }
+        Ok(Some((callable, name)))
     }
 
     fn named(declaration: &'a Declaration, signature: &'a impl CallableSignature) -> Self {
         Self {
             declaration: Some(declaration),
+            constraint: signature
+                .bounds()
+                .map(|bounds| (signature.generic_params(), bounds)),
+            substitution: TypeSubstitution::default(),
+            declared: Vec::new(),
             parameters: signature.parameters().collect(),
             result: signature.return_type(),
         }
@@ -163,12 +244,26 @@ impl<'a> Contract<'a> {
     fn value(params: &'a [Ty], result: &'a Ty) -> Self {
         Self {
             declaration: None,
+            constraint: None,
+            substitution: TypeSubstitution::default(),
+            declared: Vec::new(),
             parameters: params.iter().map(|ty| ("", ty)).collect(),
             result,
         }
     }
 
     fn apply(&mut self, applied: Option<&'a AppliedCallSignature>, receiver: usize) {
+        if self
+            .constraint
+            .is_some_and(|(_, bounds)| !bounds.is_empty())
+        {
+            self.declared = self
+                .parameters
+                .iter()
+                .skip(receiver)
+                .map(|(_, ty)| *ty)
+                .collect();
+        }
         if let Some(applied) =
             applied.filter(|applied| applied.params.len() == self.parameters.len())
         {

@@ -1,0 +1,31 @@
+trait Gate {}
+
+fn take<T, F: Fn (T) -> T>(input: T, cb: F) -> T {
+    cb(input)
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn blocked<T: Gate>(x: T) -> T {
+    x
+}
+
+fn wrong(x: bool) -> i32 {
+    0
+}
+
+mod api {
+    pub fn identity<T>(x: T) -> T {
+        x
+    }
+
+    pub fn constrained<T: super::Gate>(x: T) -> T {
+        x
+    }
+}
+
+fn run() -> bool {
+    take(true, id)
+}

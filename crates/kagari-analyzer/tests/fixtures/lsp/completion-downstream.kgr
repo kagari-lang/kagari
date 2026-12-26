@@ -1,0 +1,27 @@
+pub struct H {
+    pub val read: fn(),
+}
+
+mod api {
+    pub fn fetch() {}
+
+    pub trait fetch {
+        fn read(self);
+    }
+}
+
+impl api::fetch for H {
+    fn read(self) {}
+}
+
+mod child {
+    use super::fetch as Other;
+
+    fn keep(h: super::H) {
+        h.read();
+    }
+}
+
+fn run() {
+    crate::api::fetch();
+}

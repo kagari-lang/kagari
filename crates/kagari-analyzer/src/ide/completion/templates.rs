@@ -1,7 +1,7 @@
 //! Structural edits for keywords and closures. The protocol layer renders relative
 //! indentation and line breaks, and keeps the ordinary spelling for plain text.
 
-use super::{CompletionCandidate, CompletionKind, CompletionSite, NameRole, SiteKind};
+use super::{CompletionCandidate, CompletionKind, CompletionSite, Insertion, NameRole, SiteKind};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::{borrow::AstNode, visit::NodeRef},
@@ -77,8 +77,9 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
             "trait" if end || sibling => "trait $1 {\n    $0\n}",
             "impl" if end || sibling => "impl $1 {\n    $0\n}",
             "val" | "var" => {
-                item.snippet =
-                    binding(site, role, item.label == "var", end, sibling).map(Into::into);
+                if let Some(template) = binding(site, role, item.label == "var", end, sibling) {
+                    item.choice = Insertion::Template(template.into());
+                }
                 continue;
             }
             // A match guard and an impl's 'for' only continue the existing head.
@@ -92,12 +93,12 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
             "match" if expression => "match $1 {\n    $2 => {\n        $0\n    },\n}",
             _ => continue,
         };
-        item.snippet = Some(template.into());
+        item.choice = Insertion::Template(template.into());
     }
     for (label, snippet) in [("async fn", async_fn), ("if else", if_else)] {
         if let Some(snippet) = snippet {
             let mut item = CompletionCandidate::plain(label, CompletionKind::Snippet);
-            item.snippet = Some(snippet.into());
+            item.choice = Insertion::Template(snippet.into());
             candidates.push(item);
         }
     }

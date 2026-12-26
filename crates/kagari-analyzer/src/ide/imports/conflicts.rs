@@ -6,7 +6,7 @@ use kagari_base::{
 };
 use kagari_hir::{
     hir::pattern::PatternKind,
-    imports::{ImportKind, NamespaceId, ResolvedTarget},
+    imports::{ImportKind, NamespaceId, ResolvedTarget, catalog::LookupContext},
 };
 use kagari_sema::db::{ModuleView, ProjectView};
 use kagari_types::{names::NameNamespace, visibility::Visibility};
@@ -123,6 +123,7 @@ pub(in crate::ide) fn pattern_names<'a, 'c>(
 pub(super) struct PrivateImports<'a> {
     scopes: Option<Vec<ModuleView<'a>>>,
     patterns: Option<HashSet<&'a str>>,
+    named_reads: HashSet<&'a str>,
 }
 
 impl<'a> PrivateImports<'a> {
@@ -136,10 +137,60 @@ impl<'a> PrivateImports<'a> {
             visibility: Visibility::Private,
             enumeration: None,
         };
+        let scopes = destinations(view, vec![root], cancel)?;
+        let mut named_reads = HashSet::new();
+        if let Some(scopes) = &scopes {
+            // A missing leaf has no binding yet. Its syntactic dependencies
+            // still include the parent. Once filled, even `as _` may put a
+            // trait into scope. Qualify rather than rewriting that import graph.
+            let owners: HashSet<_> = scopes.iter().map(ModuleView::identity).collect();
+            let mut visited = HashSet::new();
+            for owner in &owners {
+                for &file in view.module_graph().dependents(owner).unwrap_or_default() {
+                    cancel.check()?;
+                    if !visited.insert(file) {
+                        continue;
+                    }
+                    let Some(reader) = view.module(file) else {
+                        continue;
+                    };
+                    let names = reader.names();
+                    for directive in &names.imports.directives {
+                        cancel.check()?;
+                        if !matches!(directive.kind, ImportKind::Named { .. }) {
+                            continue;
+                        }
+                        let segments = directive.path.segments();
+                        let Some((name, parent)) = segments.split_last() else {
+                            continue;
+                        };
+                        let context = LookupContext::new(&directive.id.unit)
+                            .excluding(directive.id, NameNamespace::Type);
+                        if let Some(hit) = names
+                            .catalog
+                            .absolute(&context, parent, NameNamespace::Type, cancel)?
+                            .hit()
+                            && let ResolvedTarget::Namespace(ns) = hit.target
+                            && names
+                                .catalog
+                                .module_for_namespace(&ns)
+                                .is_some_and(|id| owners.contains(id))
+                        {
+                            named_reads.insert(*name);
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self {
-            scopes: destinations(view, vec![root], cancel)?,
+            scopes,
             patterns: None,
+            named_reads,
         })
+    }
+
+    pub(super) fn scopes(&self) -> Option<&[ModuleView<'a>]> {
+        self.scopes.as_deref()
     }
 
     pub(super) fn captures(
@@ -151,6 +202,9 @@ impl<'a> PrivateImports<'a> {
         let Some(scopes) = &self.scopes else {
             return Ok(true);
         };
+        if self.named_reads.contains(name) {
+            return Ok(true);
+        }
         // The caller has already checked lookup in the importing module.
         for &module in scopes.iter().skip(1) {
             cancel.check()?;

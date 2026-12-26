@@ -1,0 +1,30 @@
+struct S {}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn factory<T>() -> fn(T) -> T {
+    id
+}
+
+impl S {
+    fn get<T>(self) -> fn(T) -> T {
+        id
+    }
+
+    fn other<T>() -> fn(T) -> T {
+        id
+    }
+}
+
+fn take<F: Fn (bool) -> bool>(cb: F) -> bool {
+    cb(true)
+}
+
+fn run(s: S) {
+    take(id::<bool>);
+    take(factory());
+    take(s.get());
+    take(S::other());
+}

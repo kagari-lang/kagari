@@ -103,7 +103,7 @@ fn derived_methods_follow_the_request_across_revisions_and_keep_the_supplier_dis
             );
         }
         let methods = queries
-            .completion(client, call + 1, None, &cancel)
+            .completion(client, call + 1, None, Default::default(), &cancel)
             .unwrap()
             .unwrap();
         let hash = methods
@@ -114,7 +114,7 @@ fn derived_methods_follow_the_request_across_revisions_and_keep_the_supplier_dis
         assert_eq!(hash.declaration.as_ref(), Some(&target.id));
         assert_eq!(hash.origin, Some(site));
         let attributes = queries
-            .completion(model, start + 1, None, &cancel)
+            .completion(model, start + 1, None, Default::default(), &cancel)
             .unwrap()
             .unwrap();
         assert_eq!(

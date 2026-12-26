@@ -1,0 +1,12 @@
+mod data {
+    pub struct Token {}
+
+    pub fn Token() -> bool {
+        true
+    }
+}
+
+fn run() {
+    val value = data::Token {};
+    val active = data::Token();
+}

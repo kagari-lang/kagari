@@ -1,0 +1,11 @@
+mod api {
+    pub fn fetch() -> bool {
+        true
+    }
+}
+
+use api::{fetch as load};
+
+fn run() -> i32 {
+    load()
+}

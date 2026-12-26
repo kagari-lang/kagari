@@ -8,7 +8,7 @@ fn complete(marked: &str) -> Option<CompletionList> {
     let text = marked.replacen('¦', "", 1);
     let (file, view) = analyze(&text);
     view.queries()
-        .completion(file, offset, None, &Default::default())
+        .completion(file, offset, None, Default::default(), &Default::default())
         .unwrap()
 }
 
@@ -96,7 +96,7 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
         for item in &list.candidates {
             if matches!(item.label.as_str(), "async fn" | "if else") {
                 assert_eq!(item.kind, CompletionKind::Snippet, "{source}");
-                assert!(item.snippet.is_some(), "{source}");
+                assert!(item.choice.template().is_some(), "{source}");
             } else {
                 assert_eq!(item.kind, CompletionKind::Keyword, "{source}");
             }
@@ -244,7 +244,7 @@ fn templates_preserve_existing_declarations_delimiters_and_continuations() {
         let item = items
             .next()
             .unwrap_or_else(|| panic!("missing {label} at {source}"));
-        assert_eq!(item.snippet.as_deref(), expected, "{source}");
+        assert_eq!(item.choice.template(), expected, "{source}");
         assert!(items.next().is_none(), "duplicate {label} at {source}");
     }
 }
@@ -279,7 +279,7 @@ fn conditional_heads_keep_the_existing_operand_and_body() {
     ] {
         let list = complete(source).unwrap();
         let item = list.candidates.iter().find(|it| it.label == label).unwrap();
-        assert_eq!(item.snippet, None, "{source}");
+        assert_eq!(item.choice.template(), None, "{source}");
         assert!(
             !list.candidates.iter().any(|it| it.label == "if else"),
             "{source}"
@@ -339,7 +339,7 @@ fn closure_templates_require_a_contextual_function_value() {
             "{source}"
         );
         assert_eq!(
-            closure.and_then(|item| item.snippet.as_deref()),
+            closure.and_then(|item| item.choice.template()),
             template,
             "{source}"
         );
@@ -374,12 +374,12 @@ fn structural_choices_follow_the_replaced_words_grammar_slot() {
         let templates: Vec<_> = list
             .candidates
             .iter()
-            .filter(|item| item.snippet.is_some())
+            .filter(|item| item.choice.template().is_some())
             .map(|item| item.label.as_str())
             .collect();
         assert_eq!(templates, expected, "{source}");
         for item in &list.candidates {
-            if let Some(snippet) = &item.snippet {
+            if let Some(snippet) = item.choice.template() {
                 assert!(!snippet.contains("${"), "{source}: {snippet}");
             }
         }
@@ -497,7 +497,12 @@ fn a_qualifier_preserves_the_required_kind_of_name() {
         ),
     ] {
         let list = complete(source).unwrap();
-        assert!(!list.allow_call, "{source}");
+        assert!(
+            list.candidates
+                .iter()
+                .all(|item| !matches!(item.choice, super::Insertion::Invoke(_))),
+            "{source}"
+        );
         assert!(
             list.candidates.iter().any(|it| it.label == present),
             "{source}"

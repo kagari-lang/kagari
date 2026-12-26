@@ -1,8 +1,7 @@
 //! Render agreed semantic candidates using the editor's insertion contract.
 
 use super::check_cancel;
-use crate::state::CallableSnippets;
-use kagari_analyzer::ide::completion::CallParameters;
+use kagari_analyzer::ide::completion::{CallParameters, InsertionStyle};
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use lsp_types::{
@@ -22,31 +21,17 @@ pub(super) fn primary_edit(
     (CompletionTextEdit::Edit(TextEdit::new(range, text)), format)
 }
 
-pub(super) fn call<'a>(
+pub(super) fn call(
     spelling: &str,
-    mode: CallableSnippets,
-    mut owners: impl Iterator<Item = Option<&'a CallParameters>> + Clone,
+    style: InsertionStyle,
+    first: &CallParameters,
     cancel: &CancellationToken,
-) -> Result<Option<String>, String> {
-    if mode == CallableSnippets::None {
-        return Ok(None);
-    }
-    let Some(Some(first)) = owners.next() else {
-        return Ok(None);
-    };
+) -> Result<String, String> {
     let arity = first.arity();
-    let agrees = |params: &CallParameters| match mode {
-        CallableSnippets::AddParentheses => (params.arity() == 0) == (arity == 0),
-        CallableSnippets::FillArguments => params.arity() == arity,
-        CallableSnippets::None => false,
-    };
-    if !owners.clone().all(|owner| owner.is_some_and(agrees)) {
-        return Ok(None);
-    }
     let mut text = String::new();
     escape(&mut text, spelling);
     text.push('(');
-    if mode == CallableSnippets::AddParentheses {
+    if style == InsertionStyle::Parentheses {
         if arity > 0 {
             text.push_str("$1");
         }
@@ -56,11 +41,10 @@ pub(super) fn call<'a>(
             if index != 0 {
                 text.push_str(", ");
             }
-            // A disagreement about names need not lose a shared tab stop.
             if let CallParameters::Named(names) = first
                 && let Some(name) = names.get(index)
-                && !name.is_empty() && name != "_"
-                && owners.clone().all(|other| matches!(other, Some(CallParameters::Named(args)) if &args[index] == name))
+                && !name.is_empty()
+                && name != "_"
             {
                 write!(text, "${{{}:", index + 1).expect("write to String");
                 escape(&mut text, name);
@@ -71,7 +55,7 @@ pub(super) fn call<'a>(
         }
     }
     text.push_str(")$0");
-    Ok(Some(text))
+    Ok(text)
 }
 
 fn escape(snippet: &mut String, text: &str) {
@@ -108,26 +92,20 @@ pub(super) fn line_break(input: &SourceFile, offset: usize, adjusts_indentation:
 
 #[cfg(test)]
 mod tests {
-    use super::{CallParameters, CallableSnippets::FillArguments, call};
+    use super::{CallParameters, InsertionStyle, call};
 
     #[test]
-    fn argument_edits_require_agreed_arity_and_escape_only_shared_names() {
-        let render = |second: Option<CallParameters>| {
-            let first = CallParameters::Named(vec![r"value$}\".into(), "ready".into()]);
+    fn escape_shared_names_and_leave_anonymous_stops_empty() {
+        let names = CallParameters::Named(vec![r"value$}\".into(), String::new()]);
+        assert_eq!(
             call(
                 "pair",
-                FillArguments,
-                [Some(&first), second.as_ref()].into_iter(),
-                &Default::default(),
+                InsertionStyle::Arguments,
+                &names,
+                &Default::default()
             )
-            .unwrap()
-        };
-        let other = CallParameters::Named(vec![r"value$}\".into(), "flag".into()]);
-        assert_eq!(
-            render(Some(other)).as_deref(),
-            Some(r"pair(${1:value\$\}\\}, $2)$0")
+            .unwrap(),
+            r"pair(${1:value\$\}\\}, $2)$0"
         );
-        assert_eq!(render(Some(CallParameters::Positional(1))), None);
-        assert_eq!(render(None), None);
     }
 }

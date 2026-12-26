@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     file::{BindingScope, FileQueries, SelectedBody},
+    ide::imports::leaf::{self, Leaf},
     methods::method_detail,
     sites::generics::{starts_generic_scope, type_parameters},
 };
@@ -38,12 +39,16 @@ use kagari_sema::{
     },
     types::TypeSubstitution,
 };
-use kagari_syntax::ast::{borrow::Ast, ty::QualifiedType, visit::NodeRef};
+use kagari_syntax::{
+    ast::{borrow::Ast, ty::QualifiedType, visit::NodeRef},
+    token::TokenKind,
+};
 use kagari_types::{
     names::NameNamespace,
     scalar::BuiltinType,
     surface::{builtin_type, builtin_types},
     ty::{NominalTy, Ty, TyKind},
+    visibility::Visibility,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +56,10 @@ impl NameRole {
     /// Qualified leaves obey the same grammar as unqualified names.
     pub(super) fn accepts(self, kind: CompletionKind) -> bool {
         match self {
+            Self::Literal => matches!(
+                kind,
+                CompletionKind::Struct | CompletionKind::TypeAlias | CompletionKind::Variant
+            ),
             Self::Bound => matches!(kind, CompletionKind::Trait | CompletionKind::Module),
             Self::Pattern => matches!(
                 kind,
@@ -79,7 +88,7 @@ pub(super) fn in_scope(
     }
     let mut result = Vec::new();
     let mut shadowed = BTreeSet::new();
-    if role == NameRole::Type {
+    if matches!(role, NameRole::Type | NameRole::Literal) {
         generic_parameters(module, enclosing, &mut result, &mut shadowed, cancel)?;
     } else if role.is_value() {
         for binding in &locals.visible {
@@ -123,12 +132,19 @@ pub(super) fn in_scope(
             let outcome = names
                 .catalog
                 .lookup_name(&names.items, spelling, category, cancel)?;
+            // The Type lookup wins even when its result cannot be constructed.
+            let type_claimed = role == NameRole::Literal
+                && category == NameNamespace::Type
+                && !matches!(outcome, LookupResult::Missing);
             if let Some(item) = outcome
                 .hit()
                 .and_then(|hit| target(view, module, spelling, hit))
                 && role.accepts(item.kind)
             {
                 result.push(item);
+            }
+            if type_claimed {
+                break;
             }
         }
     }
@@ -142,7 +158,8 @@ pub(super) fn in_scope(
             }
         }
     }
-    if role == NameRole::Interpolation {
+    // Keep generic binders until auto-import checks have accounted for shadowing.
+    if matches!(role, NameRole::Literal | NameRole::Interpolation) {
         return Ok(result);
     }
     if role == NameRole::Pattern {
@@ -162,6 +179,44 @@ pub(super) fn in_scope(
         }
     }
     Ok(result)
+}
+
+/// A braced head selects a type before a same-named variant. Positional and
+/// unit variants cannot consume the existing field list.
+pub(super) fn literal_heads(
+    module: ModuleView<'_>,
+    site: &CompletionSite<'_>,
+    items: &mut Vec<CompletionCandidate>,
+    cancel: &CancellationToken,
+) -> Result<(), AnalysisError> {
+    let aggregates = module.aggregates(cancel)?;
+    let catalog = aggregates.scope(cancel)?;
+
+    items.retain(|item| match item.kind {
+        CompletionKind::TypeParameter => item.label == "Self",
+        CompletionKind::Variant => {
+            let Some(DeclarationId::Definition(id)) = &item.declaration else {
+                return false;
+            };
+            catalog
+                .variant(id)
+                .is_some_and(|v| v.shape.labels().is_some())
+        }
+        _ => NameRole::Literal.accepts(item.kind),
+    });
+    // An identifier followed by a block can recover as a literal. Keep
+    // keywords that can consume that block without adding another body.
+    if matches!(site.kind, SiteKind::Names(_)) && site.following == Some(TokenKind::LBrace) {
+        let mut keywords = Vec::new();
+        value_keywords(NameRole::Expression, &site.enclosing, &mut keywords);
+        items.extend(
+            keywords.into_iter().filter(|item| {
+                matches!(item.label.as_str(), "loop" | "return" | "async" | "break")
+            }),
+        );
+    }
+    cancel.check()?;
+    Ok(())
 }
 
 fn keyword(word: &str) -> CompletionCandidate {
@@ -274,24 +329,18 @@ pub(super) fn in_path(
         unreachable!("completion path selected by the cursor classifier");
     };
     let segments = segments.as_slice();
+    if *role == NameRole::Import {
+        return import_items(view, module, site, segments, cancel);
+    }
     let namespace = match role {
-        NameRole::Import => None,
+        NameRole::Import => unreachable!("imports have their own absolute route"),
         NameRole::Type | NameRole::Bound => Some(NameNamespace::Type),
         _ => Some(NameNamespace::Value),
     };
     if let (Some(PathOwner::Qualified(qualified)), Some(namespace)) = (*owner, namespace) {
         return qualified_items(view, module, qualified, namespace, body, cancel);
     }
-    if segments.is_empty() {
-        return in_scope(
-            view,
-            module,
-            NameRole::Import,
-            &[],
-            &BindingScope::default(),
-            cancel,
-        );
-    }
+
     let scope = generic_scope(&site.enclosing);
     if namespace.is_some() && segments == ["Self"] {
         if !scope
@@ -355,6 +404,9 @@ pub(super) fn in_path(
                 let outcome = names
                     .catalog
                     .lookup_member(&context, &owner, spelling, category, cancel)?;
+                let type_claimed = *role == NameRole::Literal
+                    && category == NameNamespace::Type
+                    && !matches!(outcome, LookupResult::Missing);
                 if let Some(item) = outcome
                     .hit()
                     .and_then(|hit| target(view, module, spelling, hit))
@@ -371,6 +423,9 @@ pub(super) fn in_path(
                         ))
                 {
                     result.push(item);
+                }
+                if type_claimed {
+                    break;
                 }
             }
         }
@@ -397,6 +452,97 @@ pub(super) fn in_path(
         && let Some(id) = definition
     {
         result.extend(associated_items(view, module, id, namespace, cancel)?);
+    }
+    Ok(result)
+}
+
+fn import_items(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    site: &CompletionSite<'_>,
+    segments: &[&str],
+    cancel: &CancellationToken,
+) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+    let names = module.names();
+    let Some(unit) = names.items.source_unit() else {
+        return Ok(Vec::new());
+    };
+    let directive = leaf::editing(module, site.replacement);
+    let editing = directive.map(|d| d.id);
+    let visibility = directive.map_or(Visibility::Private, |d| d.visibility);
+    let alias = site.enclosing.iter().rev().find_map(|node| match node {
+        NodeRef::UseTree(tree) => tree.alias().map(|name| name.source_text()),
+        _ => None,
+    });
+    let mut context = LookupContext::new(unit);
+    if let Some(id) = editing {
+        context = context.excluding(id, NameNamespace::Type)
+    }
+    let mut spellings = BTreeSet::new();
+    if segments.is_empty() {
+        spellings.extend([
+            "crate",
+            "self",
+            "super",
+            module.identity().package().as_str(),
+        ]);
+        if let Some(scope) = view
+            .physical_sources()
+            .packages()
+            .scope(module.identity().package())
+        {
+            spellings.extend(
+                scope
+                    .dependency_aliases
+                    .iter()
+                    .map(|(name, _)| name.as_str()),
+            );
+        }
+    } else if let Some(hit) = names
+        .catalog
+        .absolute(&context, segments, NameNamespace::Type, cancel)?
+        .hit()
+        && let NamespaceResult::Found(owner) =
+            names.catalog.namespace_of(&context, &hit.target, cancel)?
+    {
+        for name in names.catalog.member_spellings(&owner) {
+            cancel.check()?;
+            spellings.insert(name);
+        }
+    }
+    let mut result = Vec::new();
+    let mut path = segments.to_vec();
+    for spelling in spellings {
+        cancel.check()?;
+        path.push(spelling);
+        let Some(leaf) = Leaf::lookup(module, &path, editing, cancel)? else {
+            break;
+        };
+        path.pop();
+        let traversal = site.following == Some(TokenKind::ColonColon);
+        let bindings = leaf.bindings(view, module, visibility);
+        let terminal = !traversal
+            && bindings.is_some()
+            && !leaf.conflicts(module, alias.unwrap_or(spelling), editing);
+        for ns in NameNamespace::ALL {
+            let Some(hit) = leaf.hit(ns) else { continue };
+            if !terminal
+                && (ns != NameNamespace::Type
+                    || (!traversal && !segments.is_empty())
+                    || !matches!(
+                        names.catalog.namespace_of(&context, &hit.target, cancel)?,
+                        NamespaceResult::Found(_)
+                    ))
+            {
+                continue;
+            }
+            if let Some(mut item) = target(view, module, spelling, hit.clone())
+                && item.kind != CompletionKind::Method
+            {
+                item.bindings = terminal.then(|| bindings.clone()).flatten();
+                result.push(item);
+            }
+        }
     }
     Ok(result)
 }
@@ -733,7 +879,7 @@ fn interface_items(
                     insert(method_detail(
                         item,
                         (parameters, &member.return_type),
-                        &member.generic_params,
+                        (&member.generic_params, &member.bounds),
                         module.declarations(),
                         &substitution,
                         Some((&interface, receiver)),
@@ -794,7 +940,7 @@ fn associated_values(
         result.push(method_detail(
             candidate(&method.site, CompletionKind::Method),
             (function.parameters(), function.return_type()),
-            &function.generic_params,
+            (&function.generic_params, &function.bounds),
             module.declarations(),
             &substitution,
             None,

@@ -88,7 +88,13 @@ fn public_derive_headers_link_to_the_request_and_hide_private_types() {
 
     let candidates = snapshot
         .queries()
-        .completion(root, text.find("hash()").unwrap(), None, &cancel)
+        .completion(
+            root,
+            text.find("hash()").unwrap(),
+            None,
+            Default::default(),
+            &cancel,
+        )
         .unwrap()
         .unwrap();
     let eq = candidates

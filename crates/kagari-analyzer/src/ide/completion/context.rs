@@ -69,6 +69,7 @@ pub(super) enum PathOwner<'a> {
 pub(super) enum NameRole {
     Keywords(&'static [&'static str]),
     Import,
+    Literal,
     Statement,
     AfterIf,
     Expression,
@@ -98,7 +99,7 @@ impl NameRole {
 
     pub(super) fn import_namespace(self) -> Option<NameNamespace> {
         match self {
-            Self::Type | Self::Bound => Some(NameNamespace::Type),
+            Self::Type | Self::Bound | Self::Literal => Some(NameNamespace::Type),
             Self::Statement | Self::AfterIf | Self::Expression | Self::Condition => {
                 Some(NameNamespace::Value)
             }
@@ -108,7 +109,7 @@ impl NameRole {
 }
 
 /// Uses of the edited name that constrain adding invocation syntax.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ValueUse {
     Operand,
     Callee,
@@ -120,18 +121,37 @@ impl<'a> CompletionSite<'a> {
     pub(super) fn value_use(&self) -> ValueUse {
         match self.following {
             Some(TokenKind::LParen) => return ValueUse::Callee,
+            Some(TokenKind::ColonColon) if matches!(self.kind, SiteKind::Member(_)) => {
+                return ValueUse::Callee;
+            }
             Some(TokenKind::ColonColon) => return ValueUse::Qualifier,
+            // The right-hand token survives a zero-width edit. In `m::¦n::f()`
+            // only the last segment is a callee, not this path continuation.
+            Some(TokenKind::Ident)
+                if self.prefix.is_empty() && matches!(self.kind, SiteKind::Path { .. }) =>
+            {
+                return ValueUse::Qualifier;
+            }
             _ => {}
         }
         // A callee or assignment target can be parenthesized. Stop at the
         // first other expression so an argument or index stays an operand.
         let mut nodes = self.enclosing.iter().rev().copied();
-        let Some(leaf @ (NodeRef::PathExpr(_) | NodeRef::FieldExpr(_))) =
-            nodes.find(|node| node.expression().is_some())
-        else {
-            return ValueUse::Operand;
+        let mut span = match nodes.find(|node| node.expression().is_some()) {
+            Some(leaf @ (NodeRef::PathExpr(_) | NodeRef::FieldExpr(_))) => leaf.body_span(),
+            // Before insertion `()` is an empty tuple. A single new expression
+            // without a comma makes it a parenthesized callee instead.
+            Some(NodeRef::TupleExpr(tuple))
+                if tuple.data().elements.entries.is_empty()
+                    && self
+                        .previous
+                        .is_some_and(|token| token.lexical_kind() == TokenKind::LParen)
+                    && self.following == Some(TokenKind::RParen) =>
+            {
+                tuple.body_span()
+            }
+            _ => return ValueUse::Operand,
         };
-        let mut span = leaf.body_span();
         for parent in nodes {
             match parent {
                 NodeRef::ParenExpr(_) => span = parent.body_span(),
@@ -251,9 +271,26 @@ impl<'a> CompletionSite<'a> {
             offset,
             following: following.map(LexicalToken::lexical_kind),
         };
-        let Some(kind) = classify(&cursor, &enclosing, before, cancel)? else {
+        let Some(mut kind) = classify(&cursor, &enclosing, before, cancel)? else {
             return Ok(None);
         };
+        // A recovered `el { ... }` after an if is still a keyword site.
+        if let SiteKind::Names(role) | SiteKind::Path { role, .. } = &mut kind
+            && role.is_value()
+            && *role != NameRole::AfterIf
+            && cursor.following != Some(TokenKind::ColonColon)
+            && enclosing.iter().rev().any(|node| {
+                let NodeRef::StructExpr(expr) = node else {
+                    return false;
+                };
+                expr.path().is_some_and(|path| {
+                    let span = path.body_span();
+                    span.start <= replacement.start && replacement.end <= span.end
+                })
+            })
+        {
+            *role = NameRole::Literal;
+        }
         if word.is_none() {
             grammar::leave_completed(&mut enclosing, &kind, replacement.start);
         }

@@ -1,0 +1,9 @@
+use base::{Handle, Read};
+
+fn keep(h: Handle) {
+    h.read();
+}
+
+fn run() {
+    extension::fetch();
+}

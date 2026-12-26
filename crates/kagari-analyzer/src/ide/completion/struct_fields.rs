@@ -1,6 +1,8 @@
 //! Visible labels of a checked braced constructor or pattern at the cursor.
 
-use super::{CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, candidate};
+use super::{
+    CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion, candidate,
+};
 use crate::{
     file::FileQueries,
     ide::constructors::{FieldOwner, as_struct, field_type, shorthand_values},
@@ -146,7 +148,7 @@ pub(super) fn candidates(
         if needs_value && !shorthand {
             candidate.insertion = Some(format!("{}: ", field.name));
             if needs_comma {
-                candidate.snippet = Some(format!("{}: $0,", field.name).into());
+                candidate.choice = Insertion::Template(format!("{}: $0,", field.name).into());
             }
         } else if bound.contains(field.name)
             || check_variant

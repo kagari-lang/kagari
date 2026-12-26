@@ -1,0 +1,43 @@
+struct Worker {
+    val make: fn(),
+}
+
+impl Worker {
+    fn make(self) -> fn() {
+        work
+    }
+
+    fn factory() -> fn() {
+        work
+    }
+}
+
+fn work() {}
+
+fn take<F: Fn ()>(cb: F) {
+    cb();
+}
+
+fn direct(cb: fn()) {
+    cb();
+}
+
+mod tools {
+    pub trait Build {
+        fn build(self) -> fn();
+    }
+}
+
+impl tools::Build for Worker {
+    fn build(self) -> fn() {
+        work
+    }
+}
+
+fn run(worker: Worker) {
+    take(work);
+    direct(Worker::factory());
+    direct(worker.make());
+    direct(worker.make);
+    (worker.make)();
+}

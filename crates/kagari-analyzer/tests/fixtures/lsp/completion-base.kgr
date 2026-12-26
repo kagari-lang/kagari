@@ -1,0 +1,7 @@
+pub struct Handle {
+    pub val read: fn(),
+}
+
+pub trait Read<T> {
+    fn read(self);
+}

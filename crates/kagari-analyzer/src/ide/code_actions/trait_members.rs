@@ -2,7 +2,11 @@
 
 use crate::{
     AnalyzerQueries,
-    ide::{code_actions::EditPlan, imports::SourceEdit, trait_stubs},
+    ide::{
+        code_actions::{EditPlan, EditTarget},
+        imports::SourceEdit,
+        trait_stubs,
+    },
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::{analysis::error::AnalysisError, db::ProjectView, declarations::DeclarationId};
@@ -58,7 +62,7 @@ pub(super) fn missing(
         .collect::<Vec<_>>();
     Ok(closing.map(|offset| EditPlan {
         title: format!("Implement missing {} members", missing.contract.name),
-        target: Some((contract, missing.contract.origin)),
+        target: Some(EditTarget::Declaration(contract, missing.contract.origin)),
         edits: vec![insert_members(source.text(), span.start, offset, &stubs)],
     }))
 }

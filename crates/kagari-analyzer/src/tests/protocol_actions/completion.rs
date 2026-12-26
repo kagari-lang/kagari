@@ -7,8 +7,8 @@ use crate::{
 };
 use lsp_server::ErrorCode;
 use lsp_types::{
-    ClientCapabilities, CompletionItem, CompletionList, CompletionParams, CompletionResponse,
-    CompletionTextEdit, DiagnosticSeverity, DidChangeConfigurationParams,
+    ClientCapabilities, CompletionItem, CompletionItemKind, CompletionList, CompletionParams,
+    CompletionResponse, CompletionTextEdit, DiagnosticSeverity, DidChangeConfigurationParams,
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, Documentation, InsertTextFormat,
     Location, MarkupContent, MarkupKind, Position, Range, TextDocumentContentChangeEvent,
     TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
@@ -787,4 +787,398 @@ fn apply_completion(text: &str, item: CompletionItem) -> String {
     let mut edits = item.additional_text_edits.unwrap_or_default();
     edits.push(edit);
     apply(text, edits)
+}
+
+#[test]
+fn import_leaf_follows_the_absolute_route_but_expressions_keep_local_shadowing() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-route.kgr");
+    let scratch = Scratch::new();
+    let provider = "pub fn fetch() -> i32 { 7 }";
+    let lib = scratch.package("provider", provider);
+    let app = scratch.package("app", SOURCE);
+    let manifest = app.join("Kagari.toml");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest).unwrap()
+            + "[dependencies]\napi={package='provider',path='../provider'}\n",
+    )
+    .unwrap();
+    let file = file_uri(&app.join("root.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&app], Hooks::default());
+    let draft = SOURCE.replace("{fetch as", "{fe as");
+    client.open(&file, 1, &draft);
+    let select = |client: &mut TestLspClient, text: &str, marker: &str| {
+        items(client, &file, find_range(text, marker).end)
+            .into_iter()
+            .find(|i| i.label == "fetch")
+            .unwrap()
+    };
+    let item = select(&mut client, &draft, "::{fe");
+    assert_eq!(item.detail.as_deref(), Some("fn() -> i32"));
+    let edited = apply_completion(&draft, item);
+    assert_eq!(edited, SOURCE);
+    client.change(&file, 2, &edited);
+    for marker in ["fetch as", "load()"] {
+        assert_eq!(
+            client.definition(&file, find_range(&edited, marker).start),
+            Some(Location::new(
+                file_uri(&lib.join("root.kgr")),
+                find_range(provider, "fetch")
+            ))
+        );
+    }
+    let local = SOURCE
+        .replace("use api", "use self::api")
+        .replace("-> i32", "-> bool")
+        .replace("load()", "api::fetch()");
+    client.change(&file, 3, &local);
+    for marker in ["::{fe", "api::fe"] {
+        let item = select(&mut client, &local, marker);
+        assert_eq!(item.detail.as_deref(), Some("fn() -> bool"));
+        assert_eq!(apply_completion(&local, item), local);
+    }
+    client.shutdown();
+}
+
+#[test]
+fn negotiated_method_edits_never_turn_into_field_reads_or_the_reverse() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-choices.kgr");
+    for support in [true, false] {
+        let scratch = Scratch::new();
+        let draft = SOURCE.replacen("direct(worker.make());", "direct(worker.ma);", 1);
+        let app = scratch.package("choices", &draft);
+        let file = file_uri(&app.join("root.kgr"));
+        let caps = from_value(
+            json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":support}}}}),
+        )
+        .unwrap();
+        let mut client =
+            TestLspClient::start_with_capabilities(&scratch.0, &[&app], Hooks::default(), caps);
+        client.open(&file, 1, &draft);
+        let find = |client: &mut TestLspClient, source: &str, marker: &str, label: &str| {
+            items(client, &file, find_range(source, marker).end)
+                .into_iter()
+                .filter(|i| i.label == label)
+                .collect::<Vec<_>>()
+        };
+        let menu = find(&mut client, &draft, "direct(worker.ma", "make");
+        let field = menu
+            .iter()
+            .find(|item| item.kind == Some(CompletionItemKind::FIELD))
+            .unwrap();
+        check_primary(field, false, "", "make");
+        let method = menu
+            .iter()
+            .find(|item| item.kind == Some(CompletionItemKind::METHOD));
+        assert_eq!(method.is_some(), support);
+        let grouped = SOURCE.replace("(worker.make)();", "(worker.ma)();");
+        client.change(&file, 2, &grouped);
+        let [only] = find(&mut client, &grouped, "    (worker.ma", "make")
+            .try_into()
+            .unwrap();
+        assert_eq!(only.kind, Some(CompletionItemKind::METHOD));
+        check_primary(&only, false, "", "make");
+        assert_eq!(apply_completion(&grouped, only), SOURCE);
+        let accepted = if let Some(method) = method {
+            check_primary(method, true, "make()$0", "");
+            assert!(method.sort_text.as_deref().unwrap().starts_with("0_3"));
+            apply_completion(&draft, method.clone()).replace("$0", "")
+        } else {
+            apply_completion(&draft, field.clone())
+        };
+        assert_eq!(
+            accepted,
+            if support {
+                SOURCE.to_owned()
+            } else {
+                SOURCE.replace("direct(worker.make());", "direct(worker.make);")
+            }
+        );
+        client.change(&file, 3, &accepted);
+        let mut at = find_range(&accepted, "direct(worker.ma").end;
+        at.character -= 1;
+        let mut declaration = find_range(&accepted, if support { "fn make" } else { "val make" });
+        declaration.start.character = declaration.end.character - 4;
+        assert_eq!(
+            client.definition(&file, at),
+            Some(Location::new(file.clone(), declaration))
+        );
+        if support {
+            let existing = find(&mut client, &accepted, "direct(worker.ma", "make");
+            assert_eq!(existing.len(), 1);
+            check_primary(&existing[0], false, "", "make");
+            let [work] = find(&mut client, &accepted, "take(wo", "work")
+                .try_into()
+                .unwrap();
+            check_primary(&work, false, "", "work");
+            assert!(work.sort_text.as_deref().unwrap().starts_with("0_"));
+            let factories = SOURCE
+                .replace("Worker::factory()", "Worker::fa")
+                .replace("direct(worker.make());", "direct(worker.bu);");
+            client.change(&file, 4, &factories);
+            let [factory] = find(&mut client, &factories, "Worker::fa", "factory")
+                .try_into()
+                .unwrap();
+            check_primary(&factory, true, "factory()$0", "");
+            let [build] = find(&mut client, &factories, "worker.bu", "build")
+                .try_into()
+                .unwrap();
+            check_primary(&build, true, "build()$0", "");
+            let accepted = apply_completion(&factories, build).replace("$0", "");
+            assert!(accepted.contains("use crate::tools::Build as _;"));
+            client.change(&file, 5, &accepted);
+            let [factory] = find(&mut client, &accepted, "Worker::fa", "factory")
+                .try_into()
+                .unwrap();
+            let complete = apply_completion(&accepted, factory).replace("$0", "");
+            assert_eq!(
+                complete,
+                format!(
+                    "use crate::tools::Build as _;\n{}",
+                    SOURCE.replace("direct(worker.make());", "direct(worker.build());")
+                )
+            );
+            client.change(&file, 6, &complete);
+            let build = client
+                .definition(&file, find_range(&complete, "build()").start)
+                .unwrap();
+            assert_eq!(
+                build.range.start.line,
+                find_range(&complete, "fn build(self) -> fn();").start.line
+            );
+            client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+                settings: json!({"kagari":{"completion":{"callableSnippets":"none"}}}),
+            });
+            client.change(&file, 7, &draft);
+            let [plain] = find(&mut client, &draft, "direct(worker.ma", "make")
+                .try_into()
+                .unwrap();
+            assert_eq!(plain.kind, Some(CompletionItemKind::FIELD));
+            check_primary(&plain, false, "", "make");
+            client.change(&file, 8, &factories);
+            let [factory] = find(&mut client, &factories, "Worker::fa", "factory")
+                .try_into()
+                .unwrap();
+            check_primary(&factory, false, "", "factory");
+            assert!(!factory.sort_text.as_deref().unwrap().starts_with("0_"));
+        }
+        client.shutdown();
+    }
+}
+
+#[test]
+fn existing_grouped_calls_and_recovered_keyword_heads_preserve_their_suffix() {
+    let scratch = Scratch::new();
+    let root = scratch.package("groups", "");
+    let file = file_uri(&root.join("root.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    client.open(&file, 1, "");
+    for (index, (marked, label, expected)) in [
+        ("(¦)();", "work", "(work)();"),
+        ("((¦))();", "work", "((work))();"),
+        ("lo¦ { break; }", "loop", "loop { break; }"),
+        ("ret¦ { work(); }", "return", "return { work(); }"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let wrap = |body: &str| format!("fn work() {{}} fn run() {{ {body} }}");
+        let draft = wrap(&marked.replace('¦', ""));
+        let position = Position::new(0, wrap(marked).find('¦').unwrap() as u32);
+        let version = 2 + index as i32 * 2;
+        client.change(&file, version, &draft);
+        let item = items(&mut client, &file, position)
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap_or_else(|| panic!("{marked}"));
+        let edited = apply_completion(&draft, item);
+        assert_eq!(edited, wrap(expected));
+        client.change(&file, version + 1, &edited);
+        let publication =
+            client.wait_publication(|p| p.uri == file && p.version == Some(version + 1));
+        assert!(
+            !publication
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+            "{publication:?}"
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
+fn generic_factories_rank_only_compatible_applications() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-factories.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("factory", SOURCE);
+    let file = file_uri(&root.join("root.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    client.open(&file, 1, SOURCE);
+    for (index, (call, draft, marker, label)) in [
+        ("take(factory())", "take(fa)", "take(fa", "factory"),
+        ("take(s.get())", "take(s.ge)", "take(s.ge", "get"),
+        ("take(S::other())", "take(S::ot)", "take(S::ot", "other"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let draft = SOURCE.replace(call, draft);
+        client.change(&file, 2 + index as i32, &draft);
+        let item = items(&mut client, &file, find_range(&draft, marker).end)
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap();
+        assert!(
+            item.sort_text.as_deref().unwrap().starts_with("0_3"),
+            "{item:?}"
+        );
+        assert_eq!(apply_completion(&draft, item).replace("$0", ""), SOURCE);
+    }
+    client.change(&file, 5, SOURCE);
+    let publication = client.wait_publication(|p| p.uri == file && p.version == Some(5));
+    assert!(
+        !publication
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+        "{publication:?}"
+    );
+    for (version, ty, fits) in [(6, "bool", true), (8, "i32", false)] {
+        let draft = SOURCE.replace("id::<bool>", &format!("i::<{ty}>"));
+        client.change(&file, version, &draft);
+        let item = items(&mut client, &file, find_range(&draft, "take(i").end)
+            .into_iter()
+            .find(|i| i.label == "id")
+            .unwrap();
+        check_primary(&item, false, "", "id");
+        assert_eq!(
+            item.sort_text.as_deref().unwrap().starts_with("0_"),
+            fits,
+            "{ty}: {item:?}"
+        );
+        let accepted = apply_completion(&draft, item);
+        assert_eq!(accepted, SOURCE.replace("::<bool>", &format!("::<{ty}>")));
+        client.change(&file, version + 1, &accepted);
+        let publication =
+            client.wait_publication(|p| p.uri == file && p.version == Some(version + 1));
+        assert_eq!(
+            publication
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+            !fits,
+            "{publication:?}"
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
+fn generic_callback_imports_use_checked_substitution_and_bounds() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-constraints.kgr");
+    let scratch = Scratch::new();
+    let app = scratch.package("constraints", SOURCE);
+    let file = file_uri(&app.join("root.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&app], Hooks::default(), caps);
+    client.open(&file, 1, SOURCE);
+    let menu = items(&mut client, &file, find_range(SOURCE, "take(true, id").end);
+    let get = |label| {
+        menu.iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    for label in ["id", "identity"] {
+        check_primary(get(label), false, "", label);
+    }
+    assert!(get("id").sort_text.as_deref().unwrap().starts_with("0_"));
+    assert_eq!(
+        get("identity").detail.as_deref(),
+        Some("fn(x: T) -> T (from crate::api::identity)")
+    );
+    check_primary(get("closure"), true, "|${1:arg}| { $0 }", "");
+    for label in ["blocked", "wrong"] {
+        check_primary(get(label), true, &format!("{label}($1)$0"), "");
+        assert!(!get(label).sort_text.as_deref().unwrap().starts_with("0_"));
+    }
+    let accepted = apply_completion(SOURCE, get("identity").clone());
+    assert_eq!(
+        accepted,
+        format!(
+            "use crate::api::identity;\n{}",
+            SOURCE.replace("true, id)", "true, identity)")
+        )
+    );
+    client.change(&file, 2, &accepted);
+    let target = client
+        .definition(&file, find_range(&accepted, "identity)").start)
+        .unwrap();
+    assert_eq!(
+        target.range.start.line,
+        find_range(&accepted, "fn identity").start.line
+    );
+    let checked = client.wait_diagnostics(&file, 2);
+    assert!(
+        !checked
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+        "{checked:?}"
+    );
+    let draft = SOURCE.replace("true, id)", "true, cons)");
+    client.change(&file, 3, &draft);
+    let blocked = items(&mut client, &file, find_range(&draft, "true, cons").end)
+        .into_iter()
+        .find(|i| i.label == "constrained")
+        .unwrap();
+    check_primary(&blocked, true, "constrained($1)$0", "");
+    let gated = SOURCE.replace("Fn (T) -> T>", "Fn (T) -> T + Gate>");
+    assert_ne!(gated, SOURCE);
+    client.change(&file, 4, &gated);
+    let menu = items(&mut client, &file, find_range(&gated, "take(true, id").end);
+    let id = menu.iter().find(|i| i.label == "id").unwrap();
+    assert!(
+        !id.sort_text.as_deref().unwrap().starts_with("0_"),
+        "{id:?}"
+    );
+    assert!(!menu.iter().any(|i| i.label == "closure"));
+    let errors = client.wait_diagnostics(&file, 4);
+    assert!(
+        errors.diagnostics.iter().any(|d| code_of(d, "E0225")),
+        "{errors:?}"
+    );
+    let permitted = format!("{gated}\nimpl Gate for fn(bool) -> bool {{}}\n");
+    client.change(&file, 5, &permitted);
+    let menu = items(
+        &mut client,
+        &file,
+        find_range(&permitted, "take(true, id").end,
+    );
+    let id = menu.iter().find(|i| i.label == "id").unwrap();
+    check_primary(id, false, "", "id");
+    assert!(id.sort_text.as_deref().unwrap().starts_with("0_"), "{id:?}");
+    let checked = client.wait_publication(|p| p.uri == file && p.version == Some(5));
+    assert!(
+        !checked
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+        "{checked:?}"
+    );
+    client.shutdown();
 }

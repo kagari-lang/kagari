@@ -1,8 +1,12 @@
-use super::{CallParameters, CompletionKind};
+use super::{CompletionKind, Insertion};
 use crate::{
     AnalyzerQueries,
+    ide::code_actions::semantic_fixes,
     lexical_index::LexicalIndex,
-    query_tests::{standard_documents, with_foundation, with_standard_sources},
+    query_tests::{
+        fixture_module, project_packages, set_fixture, standard_documents, with_foundation,
+        with_standard_sources,
+    },
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_core_source::add_foundation;
@@ -26,7 +30,13 @@ fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
     let queries = view.queries();
     let modifier = ITEMS.find("value struct").unwrap() + "value".len();
     let module = queries
-        .completion(file, modifier, None, &Default::default())
+        .completion(
+            file,
+            modifier,
+            None,
+            Default::default(),
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     let keyword = module
@@ -43,7 +53,7 @@ fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
 
     let cursor = ITEMS.find("container.items.").unwrap() + "container.items.".len();
     let list = queries
-        .completion(file, cursor, None, &Default::default())
+        .completion(file, cursor, None, Default::default(), &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(list.replacement, Span::new(cursor, cursor));
@@ -74,7 +84,7 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
     let queries = view.queries();
     let start = SCOPE.find("candidate;").unwrap();
     let list = queries
-        .completion(file, start, None, &Default::default())
+        .completion(file, start, None, Default::default(), &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -90,7 +100,13 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
     assert!(!list.candidates.iter().any(|it| it.label == "later"));
 
     let list = queries
-        .completion(file, start + 4, None, &Default::default())
+        .completion(
+            file,
+            start + 4,
+            None,
+            Default::default(),
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -110,14 +126,14 @@ fn lexical_completion_uses_shadowing_prefix_and_cursor_context() {
     let cursor = SCOPE.find("// candidate.").unwrap() + "// candidate.".len();
     assert!(
         queries
-            .completion(file, cursor, None, &Default::default())
+            .completion(file, cursor, None, Default::default(), &Default::default())
             .unwrap()
             .is_none()
     );
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        queries.completion(file, cursor, None, &cancel),
+        queries.completion(file, cursor, None, Default::default(), &cancel),
         Err(AnalysisError::Cancelled)
     );
 }
@@ -151,7 +167,7 @@ fn recovered_scopes_keep_the_declaration_visible_before_the_edit() {
         let (file, view) = analyze_with(&source, with_standard_sources);
         let list = view
             .queries()
-            .completion(file, cursor, None, &Default::default())
+            .completion(file, cursor, None, Default::default(), &Default::default())
             .unwrap()
             .unwrap();
         let bindings: Vec<_> = list
@@ -190,7 +206,7 @@ fn auto_import_qualifies_shadowed_names_and_unstable_edit_positions() {
         let (file, view) = analyze(&marked.replace('¦', ""));
         let list = view
             .queries()
-            .completion(file, offset, None, &Default::default())
+            .completion(file, offset, None, Default::default(), &Default::default())
             .unwrap()
             .unwrap();
         let import = list
@@ -215,7 +231,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
     let complete = |anchor: &str, delta| {
         let offset = SCOPES.find(anchor).unwrap() + delta;
         queries
-            .completion(file, offset, None, &cancel)
+            .completion(file, offset, None, Default::default(), &cancel)
             .unwrap()
             .unwrap()
     };
@@ -271,7 +287,12 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             .iter()
             .any(|item| item.label == "hidden")
     );
-    assert!(!qualifier.allow_call);
+    assert!(
+        qualifier
+            .candidates
+            .iter()
+            .all(|item| item.choice == Insertion::Plain)
+    );
     for (anchor, head, label, kind, detail, arguments) in [
         (
             "local = identity",
@@ -279,7 +300,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "identity",
             CompletionKind::Function,
             "fn(value: i32) -> i32",
-            vec!["value".into()],
+            vec![String::from("value")],
         ),
         (
             "SizedValue<i32>::same",
@@ -287,7 +308,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
             "same",
             CompletionKind::Method,
             "fn(item: i32) -> i32",
-            vec!["item".into()],
+            vec![String::from("item")],
         ),
         (
             "<Reader as Read>::fallback",
@@ -312,8 +333,14 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
         );
         assert_eq!(candidate.detail.as_deref(), Some(detail), "{anchor}");
         assert_eq!(
-            candidate.parameters,
-            Some(CallParameters::Named(arguments)),
+            candidate.ty.as_ref().and_then(|ty| {
+                if let kagari_types::ty::TyKind::Function { params, .. } = ty.kind() {
+                    Some(params.len())
+                } else {
+                    None
+                }
+            }),
+            Some(arguments.len()),
             "{anchor}"
         );
     }
@@ -381,11 +408,11 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
         LexicalIndex::update(None, &SourceSnapshot::single_file(source.clone()), &cancel).unwrap();
     let offset = SCOPES.find("ROM_F").unwrap() + "ROM_F".len();
     let unfiltered = queries
-        .completion(file, offset, None, &cancel)
+        .completion(file, offset, None, Default::default(), &cancel)
         .unwrap()
         .unwrap();
     let indexed = queries
-        .completion(file, offset, Some(&index), &cancel)
+        .completion(file, offset, Some(&index), Default::default(), &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(indexed.imports, unfiltered.imports);
@@ -422,7 +449,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
         let find_imports = |lexical| {
             standard
                 .queries()
-                .completion(std_file, offset, lexical, &cancel)
+                .completion(std_file, offset, lexical, Default::default(), &cancel)
                 .unwrap()
                 .unwrap()
                 .imports
@@ -439,7 +466,7 @@ fn module_names_binders_and_qualified_members_use_their_own_namespace() {
         assert!(
             !foundation
                 .queries()
-                .completion(core_file, offset, None, &cancel)
+                .completion(core_file, offset, None, Default::default(), &cancel)
                 .unwrap()
                 .unwrap()
                 .imports
@@ -484,7 +511,7 @@ fn source_revision_controls_import_exclusion() {
     let byte = ROOT.find("hel()").unwrap() + "hel".len();
     let imports = |lexical| {
         view.queries()
-            .completion(file, byte, lexical, &cancel)
+            .completion(file, byte, lexical, Default::default(), &cancel)
             .unwrap()
             .unwrap()
             .imports
@@ -515,6 +542,349 @@ fn analyze_with(
     (file, view)
 }
 
+#[test]
+fn a_new_package_cannot_change_an_unedited_field_call_even_through_qualification() {
+    let cancel = Default::default();
+    let mut sources = SourceDatabase::default();
+    const QUALIFIED: &str =
+        include_str!("../../../tests/fixtures/lsp/completion-participation.kgr");
+    let base = include_str!("../../../tests/fixtures/lsp/completion-base.kgr");
+    set_fixture(&mut sources, "base", fixture_module("base", &[]), base);
+    let extension = "impl base::Read<Marker> for base::Handle { fn read(self) {} }";
+    for (implementation, imported, safe) in [
+        ("", true, true),
+        (extension, true, false),
+        (extension, false, true),
+    ] {
+        let qualified = if imported {
+            QUALIFIED.to_owned()
+        } else {
+            QUALIFIED.replace("{Handle, Read}", "Handle")
+        };
+        let app = qualified.replace("extension::fetch()", "fet()");
+        let offset = app.find("fet()").unwrap() + 3;
+        let provider = format!("pub fn fetch() {{}}\npub struct Marker {{}}\n{implementation}");
+        set_fixture(
+            &mut sources,
+            "extension",
+            fixture_module("extension", &[]),
+            &provider,
+        );
+        let mut snapshot = |text: &str| {
+            let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), text);
+            let view = SemanticDb::default()
+                .snapshot(
+                    project_packages(
+                        sources.snapshot(),
+                        &[
+                            ("app", "base", "base"),
+                            ("app", "extension", "extension"),
+                            ("extension", "base", "base"),
+                        ],
+                    ),
+                    &cancel,
+                )
+                .unwrap();
+            (file, view)
+        };
+        let (file, view) = snapshot(&app);
+        let menu = view
+            .queries()
+            .completion(file, offset, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            menu.imports.iter().any(|route| route.label == "fetch"),
+            safe
+        );
+        assert_eq!(
+            view.queries()
+                .definition_location(file, app.find("read()").unwrap(), &cancel)
+                .unwrap()
+                .unwrap()
+                .range
+                .start,
+            base.find("read:").unwrap()
+        );
+        let (file, view) = snapshot(&qualified);
+        let target = view
+            .queries()
+            .definition_location(file, qualified.find("read()").unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            target.range.start,
+            base.find(if safe { "read:" } else { "read(self)" })
+                .unwrap()
+        );
+    }
+}
+
 mod patterns;
 mod postfix;
 mod slots;
+
+#[test]
+fn literal_heads_and_joint_leaves_obey_distinct_namespace_rules() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-joint.kgr");
+    let cancel = Default::default();
+    let (file, view) = analyze(SOURCE);
+    for (form, kind) in [
+        ("Token {}", CompletionKind::Struct),
+        ("Token()", CompletionKind::Function),
+    ] {
+        let menu = view
+            .queries()
+            .completion(
+                file,
+                SOURCE.rfind(form).unwrap() + 2,
+                None,
+                Default::default(),
+                &cancel,
+            )
+            .unwrap()
+            .unwrap();
+        let kinds = menu
+            .candidates
+            .iter()
+            .filter(|item| item.label == "Token")
+            .map(|item| item.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, [kind], "{form}");
+    }
+    for (function, leaf, qualified) in [
+        ("pub fn Token", true, false),
+        ("fn Token", false, true),
+        ("pub(crate) fn Token", true, false),
+        ("fn other", true, false),
+    ] {
+        let source = SOURCE
+            .replace("pub fn Token", function)
+            .replace("data::Token()", "true");
+        let draft = source.replace("data::Token {}", "To {}");
+        let (file, view) = analyze(&draft);
+        let offset = draft.find("To {}").unwrap() + 2;
+        let menu = view
+            .queries()
+            .completion(file, offset, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        let [route] = menu
+            .imports
+            .iter()
+            .filter(|item| item.label == "Token")
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(route.import.is_none(), qualified);
+        if function == "pub fn Token" {
+            let generic = draft.replace("fn run()", "fn run<Token>()");
+            let (file, view) = analyze(&generic);
+            let menu = view
+                .queries()
+                .completion(
+                    file,
+                    generic.find("To {}").unwrap() + 2,
+                    None,
+                    Default::default(),
+                    &cancel,
+                )
+                .unwrap()
+                .unwrap();
+            let route = menu
+                .imports
+                .iter()
+                .find(|item| item.label == "Token")
+                .unwrap();
+            assert_eq!(route.replacement, "crate::data::Token");
+            assert!(route.import.is_none());
+        }
+        let mut applied = draft.clone();
+        applied.replace_range(
+            menu.replacement.start..menu.replacement.end,
+            &route.replacement,
+        );
+        if let Some(edit) = &route.import {
+            applied.replace_range(edit.span.start..edit.span.end, &edit.text);
+        }
+        let (file, view) = analyze(&applied);
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{applied}: {diagnostics:?}");
+        let target = view
+            .queries()
+            .definition_location(file, applied.rfind("Token {}").unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            target.range.start,
+            applied.find("struct Token").unwrap() + 7
+        );
+        let explicit = format!("use crate::data::{{To as Item}};\n{source}");
+        let (file, view) = analyze(&explicit);
+        let menu = view
+            .queries()
+            .completion(
+                file,
+                explicit.find("To as").unwrap() + 2,
+                None,
+                Default::default(),
+                &cancel,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            menu.candidates.iter().any(|item| item.label == "Token"),
+            leaf,
+            "{explicit}"
+        );
+        if leaf {
+            let exported = format!("pub {explicit}");
+            let (file, view) = analyze(&exported);
+            let menu = view
+                .queries()
+                .completion(
+                    file,
+                    exported.find("To as").unwrap() + 2,
+                    None,
+                    Default::default(),
+                    &cancel,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                menu.candidates.iter().any(|item| item.label == "Token"),
+                !function.starts_with("pub(crate)"),
+                "{exported}"
+            );
+        }
+    }
+}
+
+#[test]
+fn downstream_named_imports_cannot_redirect_a_field_call() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-downstream.kgr");
+    let cancel = Default::default();
+    for alias in ["Other", "_"] {
+        let qualified = SOURCE.replace("as Other", &format!("as {alias}"));
+        let draft = qualified.replace("crate::api::fetch();", "fetch();");
+        let read = |text: &str| {
+            let (file, view) = analyze(text);
+            view.queries()
+                .definition_location(file, text.find("h.read").unwrap() + 2, &cancel)
+                .unwrap()
+                .unwrap()
+                .range
+                .start
+        };
+        let redirected = format!("use crate::api::fetch;\n{draft}");
+        assert_eq!(read(&redirected), redirected.find("fn read").unwrap() + 3);
+        assert_eq!(read(&draft), draft.find("val read").unwrap() + 4);
+        let (file, view) = analyze(&draft);
+        let at = draft.rfind("fetch();").unwrap();
+        let menu = view
+            .queries()
+            .completion(file, at + 3, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        let route = menu
+            .imports
+            .iter()
+            .find(|item| item.label == "fetch")
+            .unwrap();
+        assert!(route.import.is_none(), "{route:?}");
+        let mut applied = draft.clone();
+        applied.replace_range(
+            menu.replacement.start..menu.replacement.end,
+            &route.replacement,
+        );
+        assert_eq!(applied, qualified);
+        let input = view.source(file).unwrap();
+        let plans = view
+            .diagnostics(file, &cancel)
+            .unwrap()
+            .iter()
+            .filter(|d| d.span.is_some_and(|s| s.start == at))
+            .flat_map(|diagnostic| {
+                semantic_fixes(&view, input, diagnostic, Default::default(), &cancel).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let [plan] = plans.as_slice() else {
+            panic!("{plans:?}")
+        };
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        assert_eq!(edit.span, menu.replacement);
+        assert_eq!(edit.text, route.replacement);
+        assert_eq!(read(&applied), applied.find("val read").unwrap() + 4);
+    }
+}
+
+#[test]
+fn joint_function_import_and_anonymous_method_import_preserve_existing_dispatch() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-effects.kgr");
+    let cancel = Default::default();
+    for competing in [true, false] {
+        let source = if competing {
+            SOURCE.to_owned()
+        } else {
+            SOURCE.replace(
+                "fn read(self) -> i32 {\n            2",
+                "fn other(self) -> i32 {\n            2",
+            )
+        };
+        for (replacement, label) in [("fetch()", "fetch"), ("h.ext()", "extra")] {
+            let draft = source.replace("api::fetch()", replacement);
+            let (file, view) = analyze(&draft);
+            let offset = draft.rfind(replacement).unwrap() + replacement.len() - 2;
+            let menu = view
+                .queries()
+                .completion(file, offset, None, Default::default(), &cancel)
+                .unwrap()
+                .unwrap();
+            if label == "extra" {
+                assert_eq!(
+                    menu.candidates.iter().any(|item| item.label == label),
+                    !competing
+                );
+                continue;
+            }
+            let route = menu
+                .imports
+                .iter()
+                .find(|item| item.label == label)
+                .unwrap();
+            assert_eq!(route.import.is_none(), competing);
+            let input = view.source(file).unwrap();
+            let diagnostics = view.diagnostics(file, &cancel).unwrap();
+            let plans = diagnostics
+                .iter()
+                .flat_map(|d| semantic_fixes(&view, input, d, Default::default(), &cancel).unwrap())
+                .collect::<Vec<_>>();
+            let [plan] = plans.as_slice() else {
+                panic!("{diagnostics:?}: {plans:?}")
+            };
+            let [edit] = plan.edits.as_slice() else {
+                panic!("{plan:?}")
+            };
+            if let Some(import) = &route.import {
+                assert_eq!(import, edit)
+            } else {
+                assert_eq!(route.replacement, edit.text)
+            }
+            let mut applied = draft.clone();
+            applied.replace_range(edit.span.start..edit.span.end, &edit.text);
+            let (file, view) = analyze(&applied);
+            let diagnostics = view.diagnostics(file, &cancel).unwrap();
+            assert!(diagnostics.is_empty(), "{applied}: {diagnostics:?}");
+            for (site, decl) in [("read()", "fn read"), ("fetch()", "fn fetch")] {
+                let target = view
+                    .queries()
+                    .definition_location(file, applied.rfind(site).unwrap(), &cancel)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(target.range.start, applied.find(decl).unwrap() + 3);
+            }
+        }
+    }
+}

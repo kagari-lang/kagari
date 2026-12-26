@@ -21,7 +21,7 @@ fn snapshot(text: &str) -> (ProjectView, FileId) {
 
 fn candidates(view: &ProjectView, file: FileId, offset: usize) -> CompletionList {
     view.queries()
-        .completion(file, offset, None, &Default::default())
+        .completion(file, offset, None, Default::default(), &Default::default())
         .unwrap()
         .unwrap()
 }
@@ -63,7 +63,7 @@ fn braced_fields_use_the_selected_owner_and_hide_written_or_private_fields() {
     };
     assert_eq!(field.label, "y");
     assert_eq!(field.insertion.as_deref(), Some("y: "));
-    assert_eq!(field.snippet.as_deref(), Some("y: $0,"));
+    assert_eq!(field.choice.template(), Some("y: $0,"));
     assert_eq!(field.relevance, CompletionRelevance::Local);
 }
 
@@ -128,6 +128,7 @@ fn lint_policy_names_and_rule_ids_fill_only_attribute_positions() {
                 file,
                 ordinary + "\"unused_".len(),
                 None,
+                Default::default(),
                 &Default::default()
             )
             .unwrap()

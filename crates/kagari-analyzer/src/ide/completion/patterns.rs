@@ -1,8 +1,8 @@
 //! Project checked pattern types and enum coverage into source spellings.
 
 use super::{
-    CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, NameRole, SiteKind,
-    candidate, expected, struct_fields,
+    CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion, NameRole,
+    SiteKind, candidate, expected, struct_fields,
 };
 use crate::{file::FileQueries, ide::constructors};
 use kagari_base::{
@@ -434,7 +434,7 @@ fn prepare(
         } else {
             ","
         };
-        item.snippet = Some(format!("{spelling} => $0{comma}").into());
+        item.choice = Insertion::Template(format!("{spelling} => $0{comma}").into());
     }
     item.detail = Some(spelling.clone());
     item.relevance = CompletionRelevance::Expected;

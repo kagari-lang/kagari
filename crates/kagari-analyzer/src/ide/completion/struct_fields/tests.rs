@@ -20,7 +20,7 @@ fn completions(source: &str) -> impl Fn(&str) -> CompletionList + '_ {
     move |anchor| {
         let offset = source.find(anchor).unwrap() + anchor.len();
         view.queries()
-            .completion(id, offset, None, &Default::default())
+            .completion(id, offset, None, Default::default(), &Default::default())
             .unwrap()
             .unwrap_or_else(|| panic!("missing completion after {anchor}"))
     }
@@ -87,7 +87,7 @@ fn recovered_right_fields_reserve_their_names_before_shorthand_repair() {
         panic!("{list:?}")
     };
     assert_eq!(ready.label, "ready");
-    assert_eq!(ready.snippet.as_deref(), Some("ready: $0,"));
+    assert_eq!(ready.choice.template(), Some("ready: $0,"));
     let list = at("Event<i32>::Hit { am");
     let [amount] = list.candidates.as_slice() else {
         panic!("{list:?}")
@@ -131,7 +131,7 @@ fn explicit_payload_values_keep_the_colon_and_use_the_named_slot_for_ranking() {
     };
     assert_eq!(key.label, "ready");
     assert_eq!(key.insertion, None);
-    assert_eq!(key.snippet, None);
+    assert_eq!(key.choice.template(), None);
     let list = at("Applied::Hit { ready: st");
     let rank = |name| {
         list.candidates

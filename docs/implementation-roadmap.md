@@ -6146,6 +6146,28 @@ separately from LSP behavior; do not treat scoped checks as a strict pass.
   negotiations. Independent stdio review caught silent `return42` binding,
   swallowed `match` conditions and recovered compound `if val` heads;
   corrected and covered by focused parser, completion and protocol tests.
+- **LSP22 / D1–D3, C1–C3:** Import and member selection now check the
+  negotiated edit per candidate. Independent stdio review exposed named
+  downstream trait effects, variant shadowing, nested alias intersection,
+  empty grouped calls, extra callback constraints, factory ranking and
+  recovered block keywords. Use applied edits and definition controls, not
+  just label presence. The separate Sema owner has two baseline failures:
+  `cargo test -p kagari-sema --lib -- local_functions:: named_function_values`
+  reproduced `path_01_local_associated_function_type_arguments_kgr` (E0203
+  wording) and `path_11_local_module_generic_value_kgr` (missing E0107 and
+  E0205) with unchanged LSP21 Sema. No golden updates.
+
+  Work counts, not latency: warm in-memory protocol, Windows 11 x64 MSVC,
+  i9-12900K (24 logical CPUs), Rust 1.101, optimized test profile with
+  debuginfo, default features and build parallelism. For 65 public functions
+  plus one private control, before/after visited 66 paths, retained 65
+  routes and projected 64 → 65 signatures (one qualifying overflow). With
+  12 glob facades a single owner visited 846 paths, retained 65 and again
+  projected 64 → 65. Two owners retained 1,690 routes for 1,692 visits
+  and 130 projections. A rejected first call among 65/66 routes per owner
+  refilled 64 slots with 130/132 projections, incomplete only at 66.
+  Intersecting namespace tuples reached a common two-level route and
+  expanded 23 tuples and 44 edges in the 20-layer alias diamond.
 
 The impact groups above are not separate patch queues. Build each boundary
 with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)
