@@ -741,6 +741,17 @@ handoff. A refresh reads actual inputs on workers and retains the existing
 commit and failure rules. This contract applies only to interactive snapshots.
 CLI acquisition, external check receipts and writeback retain their own checks.
 
+Route repairs using the latest failed attempt's observations as well as the
+committed graph. Failed observations never supply semantic data. Compare
+intake events with pending captures before accepting success or failure.
+A superseded request cannot inherit a later attempt's results.
+
+A source `Changed` may echo a save. For affected roots compare the approved
+entry, bytes and overlay binding on a worker. While uncertain, gate affected
+answers and outward diagnostics, not receipt validation. An equal echo can
+release current contributions without a second check. A real change or
+failed inspection invalidates stale results before releasing waiters.
+
 [Kagari package discovery](../crates/kagari-package/src/modules.rs) owns
 module traversal. Derive the reusable facts there from the same parse and
 rules used on a cold load. Include the logical parent path of each external

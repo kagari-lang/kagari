@@ -23,6 +23,7 @@ use lsp_types::{
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -35,6 +36,7 @@ const CLEAR_WINDOW: Duration = Duration::from_millis(40);
 pub(super) struct Publication {
     store: DiagnosticStore,
     published: BTreeMap<FileId, Published>,
+    deferred: BTreeSet<FileId>,
     pending_clear: Option<(FileId, Instant)>,
     next: u64,
     run: Option<Run>,
@@ -421,6 +423,23 @@ impl MainLoop<'_> {
                 self.publish_file(file);
             }
         }
+        self.flush_deferred_diagnostics();
+    }
+
+    pub(super) fn flush_deferred_diagnostics(&mut self) {
+        for file in mem::take(&mut self.publication.deferred) {
+            // A superseding edit can evict the last never-published update.
+            // Its disappearance isn't a clean verdict for the new version.
+            if self.publication.store.contributors(file).next().is_some()
+                || self
+                    .publication
+                    .published
+                    .get(&file)
+                    .is_some_and(|old| !old.items.is_empty())
+            {
+                self.publish_file(file);
+            }
+        }
     }
 
     pub(super) fn publish_updates(
@@ -468,6 +487,7 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn close_diagnostics(&mut self, file: FileId, uri: Uri) {
+        self.publication.deferred.remove(&file);
         if self
             .publication
             .pending_clear
@@ -481,6 +501,28 @@ impl MainLoop<'_> {
     }
 
     fn publish_file(&mut self, file: FileId) {
+        // Keep accepting stamped contributions into the normal store. Only
+        // the merge waits, including closed consumers absent from slot.files.
+        if self.roots.entries.iter().any(|(&id, root)| {
+            root.gated()
+                && (self
+                    .publication
+                    .store
+                    .contributors(file)
+                    .any(|key| key.root() == Some(id))
+                    || root
+                        .graph
+                        .as_ref()
+                        .is_some_and(|graph| !graph.owners(file).is_empty())
+                    || self
+                        .contexts
+                        .iter()
+                        .any(|(key, slot)| key.root() == Some(id) && slot.files.contains(&file)))
+        }) {
+            self.publication.deferred.insert(file);
+            return;
+        }
+        self.publication.deferred.remove(&file);
         let physical = self.text.snapshot();
         let open = self.text.open.get(&file);
         let version = open.map(|document| document.version);

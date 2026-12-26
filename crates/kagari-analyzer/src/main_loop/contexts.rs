@@ -24,6 +24,7 @@ use std::{
 
 impl MainLoop<'_> {
     pub(super) fn changed(&mut self, debounce: Duration) {
+        self.roots.prune_events();
         self.next_generation();
         self.restart_diagnostics(debounce, None);
         self.synchronize_contexts();
@@ -32,6 +33,7 @@ impl MainLoop<'_> {
 
     pub(super) fn changed_overlay(&mut self, name: &str, file: FileId) {
         let pending_root = self.edit_overlay(name);
+        self.roots.prune_events();
         self.next_generation();
         if pending_root {
             self.refresh_ready_views();

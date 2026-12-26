@@ -5,7 +5,11 @@ use super::{
     discovery::DiscoveryError,
     host_checks::{HostChecks, Published},
     local::{EffectiveSources, Lookups, PackageGraph, SourceCapture},
-    physical::routes::{Candidates, Routes},
+    physical::{
+        notification_key,
+        routes::{Candidates, Routes},
+        saved::SavedInputs,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -47,7 +51,6 @@ pub(super) struct ProjectCapture {
     pub(super) graph: PackageGraph<String>,
     pub(super) sources: SourceCapture,
     pub(super) lookups: Lookups,
-    pub(super) manifests: BTreeSet<String>,
     pub(super) declarations: Declarations,
 }
 
@@ -61,12 +64,45 @@ pub(super) struct Declarations {
 
 pub(super) type Overlays = BTreeMap<String, Arc<SourceFile>>;
 
+#[derive(Debug, Default)]
+pub(super) struct ManifestReads {
+    pub(super) names: BTreeSet<String>,
+    pub(super) aliases: BTreeSet<String>,
+    pub(super) directories: BTreeSet<String>,
+}
+
+impl ManifestReads {
+    fn approved(&mut self, path: &Path) {
+        if let Some(name) = notification_key(path)
+            && !self.names.contains(&name)
+        {
+            self.aliases.insert(name);
+        }
+    }
+
+    fn missing(&mut self, disk: &FilesystemSources, path: &str) {
+        if let Some((parent, leaf)) = path.rsplit_once('/')
+            && let Ok(Some(directory)) = disk.canonical_path(parent)
+        {
+            self.approved(&directory.join(leaf));
+        }
+    }
+
+    fn failed(&mut self, disk: &FilesystemSources, path: &str) {
+        if let Ok(Some(approved)) = disk.canonical_path(path) {
+            self.approved(&approved);
+        } else {
+            self.missing(disk, path);
+        }
+    }
+}
+
 /// Tracks the manifest paths used by package resolution, including external
 /// dependency workspaces whose manifest is not next to a module source.
 struct ManifestInputs<'a> {
     disk: &'a FilesystemSources,
     volume: &'a Path,
-    paths: RefCell<BTreeSet<String>>,
+    paths: RefCell<&'a mut ManifestReads>,
 }
 
 impl SourceInput for ManifestInputs<'_> {
@@ -82,8 +118,16 @@ impl SourceInput for ManifestInputs<'_> {
                 range: None,
                 message,
             })?;
-        self.paths.borrow_mut().insert(name);
-        self.disk.read(path, max_bytes, cancel)
+        let mut paths = self.paths.borrow_mut();
+        paths.names.insert(name);
+        let result = self.disk.read(path, max_bytes, cancel);
+        match &result {
+            Ok(Some(source)) => paths.approved(Path::new(&source.key)),
+            Ok(None) => paths.missing(self.disk, path),
+            Err(_) if cancel.check().is_ok() => paths.failed(self.disk, path),
+            _ => {}
+        }
+        result
     }
 }
 
@@ -98,22 +142,30 @@ impl InputTree for ManifestInputs<'_> {
         max_entries: usize,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, PackageError> {
-        self.disk.directories(path, max_entries, cancel)
+        // Even an empty or missing listing can acquire new glob members.
+        let mut paths = self.paths.borrow_mut();
+        if let Ok(name) = absolute_key(&self.volume.join(path)) {
+            paths.directories.insert(name);
+        }
+        self.disk
+            .list_directories(path, max_entries, cancel, |directory| {
+                if let Some(name) = notification_key(directory) {
+                    paths.directories.insert(name);
+                }
+            })
     }
 }
 
 pub(super) fn capture_project(
     root: &Path,
     overlays: Option<(&Overlays, Option<&SourceCapture>)>,
+    manifests: &mut ManifestReads,
+    saved: Option<&mut SavedInputs>,
     cancel: &CancellationToken,
 ) -> Result<Option<ProjectCapture>, DiscoveryError> {
     check_cancel(cancel)?;
     let manifest_path = root.join(MANIFEST_NAME);
-    match fs::symlink_metadata(&manifest_path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", manifest_path.display()).into()),
-        Ok(_) => {}
-    }
+    manifests.names.insert(absolute_key(&manifest_path)?);
     // Explicit project edges can reach other local packages on this volume.
     let volume = root
         .ancestors()
@@ -122,12 +174,32 @@ pub(super) fn capture_project(
     let disk = FilesystemSources::new(volume).map_err(display_error)?;
     let directory =
         path_text(root.strip_prefix(volume).map_err(display_error)?)?.replace('\\', "/");
+    let relative = || {
+        if directory.is_empty() {
+            MANIFEST_NAME.to_owned()
+        } else {
+            format!("{directory}/{MANIFEST_NAME}")
+        }
+    };
+    if let Err(error) = fs::symlink_metadata(&manifest_path) {
+        if error.kind() == ErrorKind::NotFound {
+            manifests.missing(&disk, &relative());
+            return Ok(None);
+        }
+        manifests.failed(&disk, &relative());
+        return Err(format!("{}: {error}", manifest_path.display()).into());
+    }
     let (manifest, export_directory) =
-        read_declaration_project(&manifest_path, cancel).map_err(display_error)?;
+        read_declaration_project(&manifest_path, cancel).map_err(|error| {
+            if cancel.check().is_ok() {
+                manifests.failed(&disk, &relative());
+            }
+            display_error(error)
+        })?;
     let input = ManifestInputs {
         disk: &disk,
         volume,
-        paths: RefCell::new([absolute_key(&manifest_path)?].into()),
+        paths: RefCell::new(manifests),
     };
     let limits = GraphLimits::default();
     let project = WorkspaceInputs::load(
@@ -149,13 +221,14 @@ pub(super) fn capture_project(
             revision: SourceRevision::Local,
         })
         .collect();
-    let manifests = input.paths.into_inner();
+
     let empty = Overlays::new();
     let effective = EffectiveSources {
         disk: &disk,
         volume,
         overlays: overlays.map_or(&empty, |(open, _)| open),
         previous: overlays.and_then(|(_, previous)| previous),
+        saved: saved.map(RefCell::new),
         candidates: overlays
             .map(|(open, _)| Candidates::new(open, cancel))
             .transpose()?,
@@ -204,7 +277,6 @@ pub(super) fn capture_project(
         graph,
         sources,
         lookups,
-        manifests,
         declarations: Declarations {
             directory: export_directory,
             required: manifest.declarations_dir.is_some(),

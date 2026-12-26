@@ -6,7 +6,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_package::filesystem::FilesystemSources;
 use kagari_source::source_database::normalize_source_name;
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Error},
     mem::size_of,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
@@ -84,6 +84,15 @@ fn entry(path: &Path) -> io::Result<Entry> {
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    let (volume, id) = file_id(&file)?;
+    Ok(Entry {
+        name: data.cFileName,
+        volume,
+        id,
+    })
+}
+
+pub(super) fn file_id(file: &File) -> io::Result<(u64, [u8; 16])> {
     let mut info = FILE_ID_INFO::default();
     // SAFETY: file owns the live handle; FileIdInfo writes exactly FILE_ID_INFO.
     if unsafe {
@@ -97,9 +106,5 @@ fn entry(path: &Path) -> io::Result<Entry> {
     {
         return Err(Error::last_os_error());
     }
-    Ok(Entry {
-        name: data.cFileName,
-        volume: info.VolumeSerialNumber,
-        id: info.FileId.Identifier,
-    })
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }

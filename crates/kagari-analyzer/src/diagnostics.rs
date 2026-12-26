@@ -129,6 +129,13 @@ impl Bucket {
 }
 
 impl DiagnosticStore {
+    pub(crate) fn contributors(&self, file: FileId) -> impl Iterator<Item = &ContextKey> {
+        self.buckets
+            .get(&file)
+            .into_iter()
+            .flat_map(|buckets| buckets.keys().map(|(_, key)| key))
+    }
+
     /// After Main prunes invalid inputs, even an empty open contribution
     /// proves completion. A workspace bucket cannot substitute for it.
     pub(crate) fn has_open_diagnostics(

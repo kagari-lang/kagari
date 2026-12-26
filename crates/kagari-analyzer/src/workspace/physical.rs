@@ -17,10 +17,22 @@ use std::{
 };
 
 pub(super) mod routes;
+pub mod saved;
 #[cfg(windows)]
 mod windows;
 
 use self::routes::Candidates;
+#[cfg(not(windows))]
+use kagari_source::source_database::normalize_source_name;
+
+/// Convert an already approved disk key to a local watcher spelling. This
+/// grants neither an overlay binding nor a second package identity.
+pub(super) fn notification_key(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    return windows::local_key(path);
+    #[cfg(not(windows))]
+    normalize_source_name(path.to_str()?).ok()
+}
 
 /// Conservative comparison for normalized keys. Windows filesystem upcase
 /// tables need not match Rust's Unicode version. Never exclude a possible

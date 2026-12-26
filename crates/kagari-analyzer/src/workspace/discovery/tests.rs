@@ -29,6 +29,7 @@ fn capture(
         overlays,
         previous,
         DeclarationScan::RequireConfigured,
+        &mut Default::default(),
         |_| {},
         &CancellationToken::default(),
     )
@@ -63,6 +64,31 @@ fn selection<'a>(graph: &'a CommittedProjectGraph, name: &str) -> &'a PackageSel
         .selections()
         .find(|selection| selection.family.name() == name)
         .unwrap()
+}
+
+#[test]
+fn root_manifest_routes_before_the_first_successful_read() {
+    let project = TestProject::new();
+    let root = &project.0;
+    let sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
+    let name = sources.source_name("Kagari.toml").unwrap();
+    let absent = capture(root, &BTreeMap::new(), None).unwrap();
+    assert!(absent.observes(&name));
+    fs::write(root.join("Kagari.toml"), "[package").unwrap();
+    let failure = discover_project(
+        root,
+        &BTreeMap::new(),
+        None,
+        DeclarationScan::RequireConfigured,
+        &mut Default::default(),
+        |_| {},
+        &CancellationToken::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(failure.message.contains("Kagari.toml"), "{failure:?}");
+    assert!(failure.routes_manifest(&name));
+    assert!(!failure.routes_manifest(&sources.source_name("unread/Kagari.toml").unwrap()));
 }
 
 #[cfg(windows)]
@@ -596,7 +622,7 @@ fn invalid_live_binding_rejects_the_whole_physical_batch() {
         .commit(&mut sources, &CancellationToken::default())
         .err()
         .unwrap();
-    assert!(error.contains("module identity"), "{error}");
+    assert!(error.message.contains("module identity"), "{error:?}");
     assert!(sources.file_id("child.kgr").is_none());
     let after = sources.snapshot();
     assert_eq!(after.revision(), before.revision());

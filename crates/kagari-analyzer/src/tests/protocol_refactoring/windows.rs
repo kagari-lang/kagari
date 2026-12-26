@@ -72,6 +72,9 @@ fn external_alias_drives_shared_owners_hover_checks_and_edits_without_typing_io(
         .unwrap();
     let a = consumer(&scratch, "app");
     let b = consumer(&scratch, "other");
+    let (rebound, hold_rebound) = Gate::new("both replacement discoveries started");
+    let replacement_start = Arc::new(AtomicUsize::new(usize::MAX));
+    let replacement_scan = replacement_start.clone();
     let scans = Arc::new(AtomicUsize::default());
     let counter = scans.clone();
     let mut client = TestLspClient::start_with_capabilities(
@@ -79,7 +82,11 @@ fn external_alias_drives_shared_owners_hover_checks_and_edits_without_typing_io(
         &[&a, &b],
         Hooks {
             discover: Some(Arc::new(move |_, _| {
-                counter.fetch_add(1, Ordering::Relaxed);
+                if counter.fetch_add(1, Ordering::Relaxed)
+                    == replacement_scan.load(Ordering::Acquire)
+                {
+                    hold_rebound();
+                }
                 Ok(())
             })),
             ..Default::default()
@@ -137,6 +144,16 @@ fn external_alias_drives_shared_owners_hover_checks_and_edits_without_typing_io(
     assert_eq!(scans.load(Ordering::Relaxed), before + 2);
     client.change(&opened, 9, OVERLAY);
     check(&mut client, &app, 0);
+    // The saved URI, manifest and notification use three spellings. Disk
+    // still differs from the overlay, but both roots observed that same base.
+    client.save(&opened);
+    check(&mut client, &app, 0);
+    check(&mut client, &other, 0);
+    let saved = scans.load(Ordering::Relaxed);
+    changed(&client, &scratch.0.join("LIB/ROOT.kgr"));
+    check(&mut client, &app, 0);
+    check(&mut client, &other, 0);
+    assert_eq!(scans.load(Ordering::Relaxed), saved);
     // Keep the observed bytes but replace the entry with a directory
     // whose case policy makes the two spellings distinct.
     let replacement = scratch.0.join("replacement");
@@ -154,7 +171,11 @@ fn external_alias_drives_shared_owners_hover_checks_and_edits_without_typing_io(
         fs::write(replacement.join("Root.kgr"), DISK).unwrap();
         fs::rename(&lib, scratch.0.join("previous")).unwrap();
         fs::rename(replacement, &lib).unwrap();
+        // A symbol request during either probe belongs to the old discovery.
+        replacement_start.store(saved + 1, Ordering::Release);
         changed(&client, &scratch.0.join("LIB/ROOT.kgr"));
+        rebound.wait();
+        rebound.release();
         ready(&mut client);
         check(&mut client, &app, 1);
         check(&mut client, &other, 1);
@@ -347,12 +368,12 @@ fn remove_conflicting_edge(external: bool) {
     } else {
         parent.clone()
     };
-    let folder = if external { &app } else { &lib };
+    let root = if external { &app } else { &lib };
     let scans = Arc::new(AtomicUsize::default());
     let counter = scans.clone();
     let mut client = TestLspClient::start(
         &scratch.0,
-        &[folder],
+        &[],
         Hooks {
             discover: Some(Arc::new(move |_, _| {
                 counter.fetch_add(1, Ordering::Relaxed);
@@ -363,6 +384,12 @@ fn remove_conflicting_edge(external: bool) {
     );
     client.open(&parent, 1, &("pub mod math;\n".to_owned() + OVERLAY));
     client.open(&file_uri(&math), 1, MATH);
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: vec![folder(root)],
+            removed: vec![],
+        },
+    });
     ready(&mut client);
     client.open(&file_uri(&lib.join("Math.kgr")), 1, MATH);
     let query = || TextDocumentIdentifier::new(caller.clone());
@@ -396,6 +423,8 @@ fn possible_routes_do_not_inherit_a_distinct_roots_failure() {
     let b = scratch.0.join("中文名");
     fs::rename(scratch.package("bbb", DISK), &b).unwrap();
     let mut client = TestLspClient::start(&scratch.0, &[&a, &b], Default::default());
+    // Establish both candidate indexes before opening the overlapping spellings.
+    ready(&mut client);
     let one = file_uri(&a.join("root.kgr"));
     let other = file_uri(&b.join("root.kgr"));
     client.open(&one, 1, DISK);

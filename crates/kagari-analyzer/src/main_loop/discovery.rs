@@ -1,5 +1,8 @@
 //! Workspace root routing, off-loop discovery and single-writer graph commits.
 
+mod echo;
+
+use self::echo::Echoes;
 use crate::{
     handlers::{
         formatting::{PROJECT_OPTIONS_FILE, ProjectOptions, capture_project_options},
@@ -11,8 +14,12 @@ use crate::{
     watch::{DeclarationWatch, WatchTarget},
 };
 use crossbeam_channel::Sender;
-use kagari_analyzer::workspace::discovery::{
-    CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, DiscoveryError, discover_project,
+use kagari_analyzer::workspace::{
+    discovery::{
+        CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, DiscoveryError,
+        discover_project,
+    },
+    physical::{possible_route, saved::SavedInputs},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
@@ -22,7 +29,7 @@ use kagari_package::{
 use kagari_source::{identity::FileId, source::SourceFile, source_database::normalize_source_name};
 use lsp_server::{Request, RequestId, Response};
 use lsp_types::{
-    DidChangeWorkspaceFoldersParams,
+    DidChangeWorkspaceFoldersParams, FileChangeType,
     notification::{DidChangeWatchedFiles, Notification},
     request::{RegisterCapability, Request as RequestMethod},
 };
@@ -55,13 +62,19 @@ pub(super) struct Root {
     cancel: CancellationToken,
     next_discovery: u64,
     capture_epoch: u64,
-    failed_binding: Option<Arc<DiscoveryError>>,
+    failure: Option<Arc<DiscoveryError>>,
     scan: DeclarationScan,
     pending_overlays: BTreeMap<FileId, EditedOverlay>,
+    // Save intent follows the open buffer; the comparison proof belongs to
+    // just one capture and is discarded by begin().
+    saved_paths: BTreeSet<String>,
+    echoes: Echoes,
 }
 
 pub(super) struct DiscoveryReport {
     delta: DiscoveredGraphDelta,
+    saved: Arc<SavedInputs>,
+    confirmed: BTreeMap<String, u64>,
     overlays: BTreeMap<String, Arc<SourceFile>>,
     elapsed: Option<Duration>,
     edits: Vec<EditTrace>,
@@ -104,13 +117,18 @@ pub(super) enum DiscoveryState {
 }
 
 impl Root {
+    fn failed_binding(&self) -> Option<&Arc<DiscoveryError>> {
+        self.failure
+            .as_ref()
+            .filter(|error| error.is_binding_failure())
+    }
+
     fn routes(&self, name: &str) -> bool {
         self.graph
             .as_ref()
             .is_some_and(|graph| graph.routes_path(name))
             || self
-                .failed_binding
-                .as_ref()
+                .failed_binding()
                 .is_some_and(|error| error.routes_source(name))
     }
 
@@ -119,8 +137,7 @@ impl Root {
             .as_ref()
             .is_some_and(|graph| graph.contains_path(name))
             || self
-                .failed_binding
-                .as_ref()
+                .failed_binding()
                 .is_some_and(|error| error.contains_source(name))
     }
 
@@ -129,6 +146,7 @@ impl Root {
     }
 
     fn begin(&mut self, scan: DeclarationScan, disk_epoch: u64) -> u64 {
+        self.echoes = Echoes::default();
         self.next_discovery += 1;
         let discovery = self.next_discovery;
         self.state = DiscoveryState::InFlight(discovery);
@@ -150,17 +168,25 @@ impl Roots {
     // A dependency may not be known yet, even to another committed root.
     // Record intake independently of whether a notification routed anywhere.
     pub(super) fn note_path(&mut self, name: &str) {
+        self.disk_epoch += 1;
         if self
             .entries
             .values()
             .any(|root| matches!(root.state, DiscoveryState::InFlight(_)))
         {
-            self.disk_epoch += 1;
             self.notifications.insert(name.to_owned(), self.disk_epoch);
         }
     }
 
-    fn prune_events(&mut self) {
+    pub(super) fn document_changed(&mut self, name: &str) {
+        self.note_path(name);
+        for root in self.entries.values_mut() {
+            root.saved_paths.remove(name);
+            root.echoes.provisional.remove(name);
+        }
+    }
+
+    pub(super) fn prune_events(&mut self) {
         let oldest = self
             .entries
             .values()
@@ -290,9 +316,11 @@ impl MainLoop<'_> {
                 cancel: CancellationToken::default(),
                 next_discovery: 0,
                 capture_epoch: 0,
-                failed_binding: None,
+                failure: None,
                 scan: DeclarationScan::default(),
                 pending_overlays: BTreeMap::new(),
+                saved_paths: BTreeSet::new(),
+                echoes: Echoes::default(),
             },
         );
         Some(id)
@@ -333,7 +361,6 @@ impl MainLoop<'_> {
                 self.begin_discovery(id, DeclarationScan::RequireConfigured);
             }
         }
-        self.roots.prune_events();
         self.changed(Duration::ZERO);
     }
 
@@ -352,6 +379,7 @@ impl MainLoop<'_> {
         let path = root.path.clone();
         let previous = root.graph.clone();
         let probe_watch = root.watch.is_some();
+        let mut saved = SavedInputs::for_paths(root.saved_paths.iter().cloned());
         let overlays = self.text.overlays();
         let emit = self.emit.clone();
         let trace_enabled = self.trace.is_enabled();
@@ -375,6 +403,7 @@ impl MainLoop<'_> {
                     &overlays,
                     previous.as_deref(),
                     scan,
+                    &mut saved,
                     |directory| {
                         if probe_watch {
                             target = WatchTarget::probe(&path, directory).map(Box::new);
@@ -385,6 +414,8 @@ impl MainLoop<'_> {
                 let elapsed = started.map(|started| started.elapsed());
                 Ok(Box::new(DiscoveryReport {
                     delta,
+                    saved: Arc::new(saved),
+                    confirmed: BTreeMap::new(),
                     overlays,
                     elapsed,
                     edits,
@@ -392,9 +423,7 @@ impl MainLoop<'_> {
             };
             let result = discover();
             #[cfg(test)]
-            if result.is_ok()
-                && let Some(hook) = discovered
-            {
+            if let Some(hook) = discovered {
                 hook(&path, discovery);
             }
             let _ = emit.send(Event::Discovered {
@@ -412,12 +441,11 @@ impl MainLoop<'_> {
     pub(super) fn edit_overlay(&mut self, name: &str) -> bool {
         // The open was already resolved. A routing candidate that turned
         // out to be a distinct file is not an owner of this edit.
-        self.roots.note_path(name);
+        self.roots.document_changed(name);
         let mut ids = self.roots.exact_roots(name);
         ids.retain(|id| {
             self.roots.entries[id]
-                .failed_binding
-                .as_ref()
+                .failed_binding()
                 .is_none_or(|failure| failure.declarations(name).is_some())
         });
         if ids.is_empty() {
@@ -437,19 +465,24 @@ impl MainLoop<'_> {
         let mut jobs = Vec::new();
         for id in ids {
             let root = self.roots.entries.get_mut(&id).expect("registered root");
-            let input = if matches!(root.state, DiscoveryState::InFlight(_))
-                && root.pending_overlays.is_empty()
+            let input = if root.gated()
+                || (matches!(root.state, DiscoveryState::InFlight(_))
+                    && root.pending_overlays.is_empty())
             {
                 None
-            } else if let Some(failure) = &root.failed_binding {
+            } else if let Some(failure) = root.failed_binding() {
                 Some(OverlayInput::Failed(failure.clone()))
             } else if matches!(root.state, DiscoveryState::Failed(..)) {
                 None
             } else {
                 root.graph.clone().map(OverlayInput::Committed)
             };
+            let saved = root.echoes.saved.take();
             let discovery = root.begin(DeclarationScan::AllowMissing, self.roots.disk_epoch);
             if let Some(input) = input {
+                if !root.saved_paths.is_empty() {
+                    root.echoes.saved = saved;
+                }
                 root.pending_overlays.insert(
                     file_id,
                     EditedOverlay {
@@ -465,6 +498,8 @@ impl MainLoop<'_> {
                     cancel: root.cancel.clone(),
                 });
             } else {
+                // The full snapshot includes edits from any interrupted inspection.
+                root.pending_overlays.clear();
                 self.submit_discovery(id, discovery, vec![trace]);
             }
         }
@@ -517,12 +552,18 @@ impl MainLoop<'_> {
                 Some(0),
             );
         }
-        if !report.reusable {
+        if !report.reusable || self.roots.entries[&id].gated() {
+            self.roots
+                .entries
+                .get_mut(&id)
+                .expect("registered root")
+                .echoes
+                .saved = None;
             self.submit_discovery(id, discovery, edits);
             return;
         }
         let root = self.roots.entries.get_mut(&id).expect("registered root");
-        if let Some(failure) = &root.failed_binding {
+        if let Some(failure) = root.failed_binding() {
             root.state = DiscoveryState::Failed(discovery, failure.message.clone());
             self.roots.prune_events();
             return;
@@ -533,6 +574,14 @@ impl MainLoop<'_> {
         self.prune_diagnostics();
     }
 
+    fn retry_discovery(&mut self, id: u64, scan: DeclarationScan) {
+        let previous = self.roots.entries[&id].next_discovery;
+        let next = self.begin_discovery(id, scan);
+        self.checks.retry_discovery(id, previous, next);
+        self.roots.prune_events();
+        self.next_generation();
+    }
+
     pub(super) fn commit_discovery(
         &mut self,
         id: u64,
@@ -540,24 +589,47 @@ impl MainLoop<'_> {
         target: Option<Box<WatchTarget>>,
         result: Result<Box<DiscoveryReport>, DiscoveryError>,
     ) {
-        let Some(root) = self.roots.entries.get(&id) else {
+        let Some(root) = self.roots.entries.get_mut(&id) else {
             return;
         };
         if !matches!(root.state, DiscoveryState::InFlight(active) if active == discovery) {
             return;
         }
+        // A save outside the folder can precede the first routing index.
+        // Only a root that actually observed it needs a fresh disk capture.
+        for name in mem::take(&mut root.echoes.provisional) {
+            if match &result {
+                Ok(report) => report.delta.observes(&name),
+                Err(error) => error.routes_source(&name),
+            } {
+                root.saved_paths.insert(name);
+            }
+        }
+        if root.gated() {
+            if let Ok(report) = result {
+                root.echoes.saved = Some(report.saved.clone());
+                root.echoes.held = Some((target, report));
+                self.inspect_echoes(id);
+            } else {
+                let scan = root.scan;
+                self.begin_discovery(id, scan);
+                self.changed(Duration::ZERO);
+            }
+            return;
+        }
+        let root = &self.roots.entries[&id];
         // Reacquire even for equal bytes: a replacement can invalidate the
         // entry proof, and close/reopen can preserve the source revision.
         if self.roots.notifications.iter().any(|(path, &epoch)| {
             epoch > root.capture_epoch
                 && match &result {
-                    Ok(report) => report.delta.observes(path),
-                    Err(error) => error.routes_source(path),
+                    Ok(report) => {
+                        report.confirmed.get(path) != Some(&epoch) && report.delta.observes(path)
+                    }
+                    Err(error) => error.routes_source(path) || error.routes_manifest(path),
                 }
         }) {
-            self.begin_discovery(id, root.scan);
-            self.next_generation();
-            return;
+            return self.retry_discovery(id, root.scan);
         }
         let mut changes = BTreeSet::new();
         let mut changed_lookups = BTreeMap::new();
@@ -589,9 +661,7 @@ impl MainLoop<'_> {
                             .get(path)
                             .is_some_and(|&epoch| epoch > root.capture_epoch))
                 {
-                    self.begin_discovery(id, root.scan);
-                    self.next_generation();
-                    return;
+                    return self.retry_discovery(id, root.scan);
                 }
                 if base_changed {
                     changes.insert(path.to_owned());
@@ -606,9 +676,7 @@ impl MainLoop<'_> {
                         .get(path)
                         .is_some_and(|&epoch| epoch > root.capture_epoch)
                 {
-                    self.begin_discovery(id, root.scan);
-                    self.next_generation();
-                    return;
+                    return self.retry_discovery(id, root.scan);
                 }
                 if live_overlay.is_none()
                     && self.roots.entries.iter().any(|(&other, root)| {
@@ -633,19 +701,13 @@ impl MainLoop<'_> {
         {
             watch.update_target(target.map(|target| *target), &mut self.outgoing);
         }
-        root.failed_binding = None;
-        match result
-            .map_err(|error| {
-                if error.is_binding_failure() {
-                    let message = error.message.clone();
-                    root.failed_binding = Some(Arc::new(error));
-                    message
-                } else {
-                    error.message
-                }
-            })
-            .and_then(|report| report.delta.commit(&mut self.text.sources, &root.cancel))
-        {
+        root.failure = None;
+        if let Ok(report) = &result {
+            // Detached inputs must not keep routing watcher events to this root.
+            root.saved_paths.retain(|path| report.saved.observed(path));
+            root.echoes.saved = (!root.saved_paths.is_empty()).then(|| report.saved.clone());
+        }
+        match result.and_then(|report| report.delta.commit(&mut self.text.sources, &root.cancel)) {
             Ok(graph) => {
                 if !changes.is_empty() || !changed_lookups.is_empty() {
                     self.roots.disk_epoch += 1;
@@ -662,10 +724,13 @@ impl MainLoop<'_> {
                 changes.clear();
                 changed_lookups.clear();
                 eprintln!(
-                    "kagari-analyzer: could not discover {}: {error}",
-                    root.path.display()
+                    "kagari-analyzer: could not discover {}: {}",
+                    root.path.display(),
+                    error.message
                 );
-                root.state = DiscoveryState::Failed(discovery, error);
+                root.state = DiscoveryState::Failed(discovery, error.message.clone());
+                root.failure = Some(Arc::new(error));
+                root.echoes = Echoes::default();
             }
         }
         let status = if matches!(root.state, DiscoveryState::Committed(_)) {
@@ -781,14 +846,17 @@ impl MainLoop<'_> {
         }
     }
 
-    pub(super) fn watched_paths(&mut self, paths: &[String]) {
+    pub(super) fn watched_paths(&mut self, paths: &[(String, FileChangeType)]) {
         self.invalidate_external_edits(paths);
-        for path in paths {
-            self.roots.note_path(path);
+        let mut events = Vec::new();
+        for (path, kind) in paths {
+            let manifest = package_manifest(path);
+            self.roots.note_path(manifest.as_deref().unwrap_or(path));
+            events.push((path, *kind, manifest, self.roots.disk_epoch));
         }
         let style_roots: BTreeSet<_> = paths
             .iter()
-            .map(Path::new)
+            .map(|(path, _)| Path::new(path))
             .filter(|path| has_tool_options_name(path))
             .filter_map(Path::parent)
             .collect();
@@ -800,40 +868,70 @@ impl MainLoop<'_> {
             }
         }
         let mut check = false;
-        let ids: Vec<_> = self
-            .roots
-            .entries
-            .iter()
-            .filter(|(_, root)| {
-                let package_input = paths.iter().any(|name| package_check_input(root, name));
-                check |= package_input;
-                package_input
-                    || paths.iter().any(|name| {
-                        let path = Path::new(name);
-                        if has_tool_options_name(path) {
-                            return false;
-                        }
-                        root.routes(name)
-                            || root
-                                .watch
-                                .as_ref()
-                                .is_some_and(|watch| watch.observes(path))
-                            || (path.starts_with(&root.path)
-                                && matches!(
-                                    path.extension().and_then(|ext| ext.to_str()),
-                                    Some("kgr" | "toml" | "lock")
-                                ))
-                    })
-            })
-            .map(|(&id, _)| id)
-            .collect();
-        if ids.is_empty() {
-            return;
+        let mut invalidate = Vec::new();
+        let mut inspect = Vec::new();
+        for (&id, root) in &mut self.roots.entries {
+            let mut reload = false;
+            let mut probe = false;
+            for &(name, kind, ref manifest, epoch) in &events {
+                let path = Path::new(name);
+                if has_tool_options_name(path) {
+                    continue;
+                }
+                if manifest
+                    .as_deref()
+                    .is_some_and(|path| package_check_input(root, path))
+                {
+                    check = true;
+                    reload = true;
+                    continue;
+                }
+                let extension = path.extension().and_then(|ext| ext.to_str());
+                let source = extension.is_some_and(|ext| {
+                    ext == "kgr" || (cfg!(windows) && ext.eq_ignore_ascii_case("kgr"))
+                });
+                let watch = root
+                    .watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.observes(path));
+                let saved = source && root.may_echo(name);
+                if !watch
+                    && !saved
+                    && !root.routes(name)
+                    && !(path.starts_with(&root.path)
+                        && (source || matches!(extension, Some("toml" | "lock"))))
+                {
+                    continue;
+                }
+                if saved
+                    && !watch
+                    && kind == FileChangeType::CHANGED
+                    && !root
+                        .graph
+                        .as_ref()
+                        .is_some_and(|graph| graph.contains_declaration_path(name))
+                {
+                    root.echoes.pending.insert(name.clone(), epoch);
+                    probe = true;
+                } else {
+                    reload = true;
+                }
+            }
+            if reload {
+                invalidate.push(id);
+            } else if probe {
+                inspect.push(id);
+            }
         }
-        for id in ids {
-            self.begin_discovery(id, DeclarationScan::AllowMissing);
+        if !invalidate.is_empty() {
+            for id in invalidate {
+                self.begin_discovery(id, DeclarationScan::AllowMissing);
+            }
+            self.changed(Duration::ZERO);
         }
-        self.changed(Duration::ZERO);
+        for id in inspect {
+            self.inspect_echoes(id);
+        }
         if check {
             self.check_on_save();
         }
@@ -910,7 +1008,7 @@ fn inspect_overlays(jobs: Vec<OverlayJob>, trace: bool, emit: &Sender<Event>) {
     }
 }
 
-fn package_check_input(root: &Root, name: &str) -> bool {
+fn package_manifest(name: &str) -> Option<String> {
     let path = Path::new(name);
     let filename = path.file_name().and_then(|name| name.to_str());
     if !filename.is_some_and(|file| {
@@ -918,13 +1016,26 @@ fn package_check_input(root: &Root, name: &str) -> bool {
             file == *expected || (cfg!(windows) && file.eq_ignore_ascii_case(expected))
         })
     }) {
-        return false;
+        return None;
     }
-    let manifest = path.with_file_name(MANIFEST_NAME);
-    manifest.parent() == Some(root.path.as_path())
-        || root.graph.as_ref().is_some_and(|graph| {
-            manifest
+    normalize_source_name(path.with_file_name(MANIFEST_NAME).to_str()?).ok()
+}
+
+fn package_check_input(root: &Root, manifest: &str) -> bool {
+    Path::new(manifest)
+        .parent()
+        .and_then(Path::to_str)
+        .is_some_and(|parent| {
+            root.path
                 .to_str()
-                .is_some_and(|path| graph.routes_manifest(path))
+                .is_some_and(|path| possible_route(path, parent))
         })
+        || root
+            .graph
+            .as_ref()
+            .is_some_and(|graph| graph.routes_manifest(manifest))
+        || root
+            .failure
+            .as_ref()
+            .is_some_and(|error| error.routes_manifest(manifest))
 }

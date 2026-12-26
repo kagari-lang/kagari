@@ -1,29 +1,34 @@
 //! Exact workspace check admission through the real in-memory LSP loop.
 
-use super::harness::{Gate, Scratch, TestLspClient, file_uri};
+mod discovery;
+
+use super::harness::{Gate, Scratch, TestLspClient, definition_at, file_uri};
 use crate::{diagnostics::DiagnosticUpdate, main_loop::Hooks, state::ContextKey};
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
-    ClientCapabilities, DidChangeWatchedFilesParams, FileChangeType, FileEvent, HoverParams,
-    Location, NumberOrString, Position, ProgressParamsValue, ProgressToken, Range,
-    TextDocumentIdentifier, TextDocumentPositionParams, Uri, WindowClientCapabilities,
-    WorkDoneProgress,
-    notification::DidChangeWatchedFiles,
-    request::{HoverRequest, Request as RequestMethod},
+    ClientCapabilities, DidChangeConfigurationParams, DidChangeWatchedFilesParams, FileChangeType,
+    FileEvent, HoverParams, Location, NumberOrString, Position, ProgressParamsValue, ProgressToken,
+    Range, TextDocumentIdentifier, TextDocumentPositionParams, Uri, WindowClientCapabilities,
+    WorkDoneProgress, WorkDoneProgressCancelParams,
+    notification::{DidChangeConfiguration, DidChangeWatchedFiles, WorkDoneProgressCancel},
+    request::{GotoDefinition, HoverRequest, Request as RequestMethod},
 };
-use serde_json::Value;
+use rstest::rstest;
+use serde_json::{Value, json};
 use std::{
+    env::current_exe,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 #[cfg(unix)]
-use lsp_types::{DidChangeConfigurationParams, notification::DidChangeConfiguration};
+use serde_json::from_reader;
 #[cfg(unix)]
-use serde_json::{from_reader, json};
-#[cfg(unix)]
-use std::{env::current_exe, io::stdin};
+use std::io::stdin;
 
 const APP: &str = include_str!("../../tests/fixtures/lsp/check-app.kgr");
 const LIB: &str = include_str!("../../tests/fixtures/lsp/check-lib.kgr");
@@ -80,8 +85,8 @@ impl Workspace {
         self.client_with_roots(hooks, &[&self.scratch.0])
     }
 
-    fn client_with_roots(&self, hooks: Hooks, roots: &[&Path]) -> TestLspClient {
-        let mut client = TestLspClient::start_with_capabilities(
+    fn start(&self, hooks: Hooks, roots: &[&Path]) -> TestLspClient {
+        TestLspClient::start_with_capabilities(
             &self.scratch.0,
             roots,
             hooks,
@@ -92,7 +97,11 @@ impl Workspace {
                 }),
                 ..Default::default()
             },
-        );
+        )
+    }
+
+    fn client_with_roots(&self, hooks: Hooks, roots: &[&Path]) -> TestLspClient {
+        let mut client = self.start(hooks, roots);
         client.open(&self.lib_file, 1, LIB);
         // The opened provider exists before discovery. Wait for its exact graph
         // before requesting a location in the still-closed consumer.
@@ -210,9 +219,11 @@ fn same_revision_save_preempts_check_without_blocking_hover() {
         ..Hooks::default()
     });
 
+    changed(&client, &workspace.lib_file);
     client.save(&workspace.lib_file);
     let run1 = begin(&mut client, 1);
     first.wait();
+    changed(&client, &workspace.lib_file);
     client.save(&workspace.lib_file);
     let run2 = begin(&mut client, 2);
     assert_ne!(run1, run2);
@@ -267,6 +278,537 @@ fn same_revision_save_preempts_check_without_blocking_hover() {
         )
     );
     assert_eq!(related.message, "return type `i32` established here");
+}
+
+fn changed(client: &TestLspClient, uri: &Uri) {
+    client.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent::new(uri.clone(), FileChangeType::CHANGED)],
+    });
+}
+
+#[test]
+fn failed_initial_dependency_recovers_without_touching_the_caller() {
+    let ws = Workspace::new();
+    // Independent folders, not two selections of the same parent workspace.
+    fs::remove_file(ws.scratch.0.join("Kagari.toml")).unwrap();
+    let app = ws.scratch.0.join("app");
+    let lib = ws.scratch.0.join("lib");
+    let manifest = lib.join("Kagari.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, "[package").unwrap();
+    let mut client = TestLspClient::start(&ws.scratch.0, &[&app, &lib], Hooks::default());
+    client.open(&ws.app_file, 1, APP);
+    let caller = TextDocumentIdentifier::new(ws.app_file.clone());
+    let error = client.roundtrip::<CheckRoot>(caller.clone()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+    assert!(error.message.contains("Kagari.toml"), "{error:?}");
+    fs::write(&manifest, original).unwrap();
+    changed(&client, &file_uri(&manifest));
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        ws.lib_file
+    );
+    assert_eq!(client.roundtrip::<CheckRoot>(caller).unwrap()["errors"], 1);
+    client.shutdown();
+}
+
+#[rstest]
+#[case::missing(true)]
+#[case::read_successfully(false)]
+fn raced_first_dependency_read_retries_once_without_adopting_a_request(#[case] missing: bool) {
+    let ws = Workspace::new();
+    fs::remove_file(ws.scratch.0.join("Kagari.toml")).unwrap();
+    let manifest = ws.scratch.0.join("lib/Kagari.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    if missing {
+        fs::remove_file(&manifest).unwrap();
+    }
+    let (initial, hold_initial) = Gate::new("initial scan before open");
+    let (captured, hold_capture) = Gate::new("external dependency read");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let mut client = TestLspClient::start(
+        &ws.scratch.0,
+        &[&ws.scratch.0.join("app")],
+        Hooks {
+            discover: Some(Arc::new(move |_, id| {
+                count.fetch_add(1, Ordering::Relaxed);
+                if id == 1 {
+                    hold_initial();
+                }
+                Ok(())
+            })),
+            discovered: Some(Arc::new(move |_, id| {
+                if id == 2 {
+                    hold_capture();
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    initial.wait();
+    client.open(&ws.app_file, 1, APP);
+    captured.wait();
+    initial.release();
+    let stale = client.request::<GotoDefinition>(definition_at(&ws.app_file, CALL));
+    let replacement = ws.scratch.0.join("lib/new.kgr");
+    fs::write(&replacement, LIB).unwrap();
+    fs::write(&manifest, original.replace("root.kgr", "new.kgr")).unwrap();
+    let spelling = if cfg!(windows) {
+        ws.scratch.0.join("LIB/KAGARI.TOML")
+    } else {
+        manifest
+    };
+    changed(&client, &file_uri(&spelling));
+    changed(&client, &file_uri(&spelling));
+    client.fence();
+    captured.release();
+    assert_eq!(
+        client.response(&stale).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        file_uri(&replacement)
+    );
+    client.shutdown();
+    assert_eq!(attempts.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn only_latest_failed_dependency_and_its_lock_route_repairs() {
+    let ws = Workspace::new();
+    fs::remove_file(ws.scratch.0.join("Kagari.toml")).unwrap();
+    let first = ws.scratch.0.join("lib/Kagari.toml");
+    let second = ws.scratch.0.join("other");
+    fs::create_dir(&second).unwrap();
+    let manifest = second.join("Kagari.toml");
+    let original = fs::read_to_string(&first).unwrap();
+    fs::write(&first, "[package").unwrap();
+    fs::write(&manifest, "[package").unwrap();
+    fs::write(second.join("root.kgr"), LIB).unwrap();
+    let mut client = TestLspClient::start(
+        &ws.scratch.0,
+        &[&ws.scratch.0.join("app")],
+        Hooks::default(),
+    );
+    client.open(&ws.app_file, 1, APP);
+    let caller = TextDocumentIdentifier::new(ws.app_file.clone());
+    let failed = |client: &mut TestLspClient| {
+        let error = client.roundtrip::<CheckRoot>(caller.clone()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+        error.message
+    };
+    assert!(failed(&mut client).contains("lib"));
+    fs::write(
+        &ws.manifest,
+        fs::read_to_string(&ws.manifest)
+            .unwrap()
+            .replace("../lib", "../other"),
+    )
+    .unwrap();
+    changed(&client, &file_uri(&ws.manifest));
+    let error = failed(&mut client);
+    assert!(error.contains("other"), "{error}");
+    fs::write(&manifest, original).unwrap();
+    changed(&client, &file_uri(&first));
+    assert_eq!(failed(&mut client), error);
+    changed(&client, &file_uri(&second.join("Kagari.lock")));
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        file_uri(&second.join("root.kgr"))
+    );
+    client.shutdown();
+}
+
+#[test]
+fn identical_save_echo_keeps_the_closed_consumer_error() {
+    let ws = Workspace::new();
+    let mut client = ws.client(Hooks::default());
+    client.save(&ws.lib_file);
+    let run = begin(&mut client, 1);
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check complete"
+    );
+    changed(&client, &ws.lib_file);
+    let caller = TextDocumentIdentifier::new(ws.app_file.clone());
+    assert_eq!(client.roundtrip::<CheckRoot>(caller).unwrap()["errors"], 1);
+    let updates: Vec<_> = client
+        .shutdown()
+        .into_iter()
+        .filter(|p| p.uri == ws.app_file)
+        .collect();
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(updates[0].version, None);
+    assert_eq!(
+        updates[0].diagnostics[0].code,
+        Some(NumberOrString::String("E0229".into()))
+    );
+}
+
+#[test]
+fn pending_save_compares_new_disk_bytes_and_coalesces_through_the_latest_event() {
+    let ws = Workspace::new();
+    let path = ws.scratch.0.join("lib/root.kgr");
+    fs::write(&path, LIB.replace("bool", "i32").replace("true", "43")).unwrap();
+    let (capture, hold_capture) = Gate::new("new disk base captured before commit");
+    let (probe, hold_probe) = Gate::new("first post-event read");
+    let probes = Arc::new(AtomicUsize::new(0));
+    let count = probes.clone();
+    let mut client = ws.client(Hooks {
+        discovered: Some(Arc::new(move |_, id| {
+            if id == 3 {
+                hold_capture();
+            }
+        })),
+        inspected: Some(Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            hold_probe();
+        })),
+        ..Default::default()
+    });
+    fs::write(&path, LIB).unwrap();
+    client.save(&ws.lib_file);
+    capture.wait();
+    let run = begin(&mut client, 1);
+    let spelling = if cfg!(windows) {
+        file_uri(&ws.scratch.0.join("LIB/ROOT.kgr"))
+    } else {
+        ws.lib_file.clone()
+    };
+    changed(&client, &spelling);
+    let queued = client.request::<CheckRoot>(TextDocumentIdentifier::new(ws.app_file.clone()));
+    client.fence();
+    capture.release();
+    probe.wait();
+    for _ in 0..3 {
+        changed(&client, &spelling);
+    }
+    client.fence();
+    probe.release();
+    assert_eq!(client.response(&queued).unwrap()["errors"], 1);
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check complete"
+    );
+    assert_eq!(probes.load(Ordering::Relaxed), 2);
+    assert!(client.publications(&ws.app_file).any(|p| {
+        p.diagnostics
+            .iter()
+            .any(|d| d.code == Some(NumberOrString::String("E0229".into())))
+    }));
+    client.shutdown();
+}
+
+#[test]
+fn late_same_size_change_supersedes_a_pending_save_after_an_equal_read() {
+    let ws = Workspace::new();
+    let (capture, hold_capture) = Gate::new("save captured");
+    let (probe, hold_probe) = Gate::new("equal result before delivery");
+    let mut client = ws.client(Hooks {
+        discovered: Some(Arc::new(move |_, id| {
+            if id == 3 {
+                hold_capture();
+            }
+        })),
+        inspected: Some(Arc::new(move |_, _| hold_probe())),
+        ..Default::default()
+    });
+    client.save(&ws.lib_file);
+    let run = begin(&mut client, 1);
+    capture.wait();
+    changed(&client, &ws.lib_file);
+    let queued = client.request::<CheckRoot>(TextDocumentIdentifier::new(ws.app_file.clone()));
+    client.fence();
+    capture.release();
+    probe.wait();
+    let clean = LIB.replace("bool", "i32 ").replace("true", "  43");
+    assert_eq!(clean.len(), LIB.len());
+    fs::write(ws.scratch.0.join("lib/root.kgr"), clean).unwrap();
+    changed(&client, &ws.lib_file);
+    client.fence();
+    probe.release();
+    assert_eq!(
+        client.response(&queued).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check superseded"
+    );
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        ws.lib_file
+    );
+    client.close(&ws.lib_file);
+    assert_eq!(
+        client
+            .roundtrip::<CheckRoot>(TextDocumentIdentifier::new(ws.app_file.clone()))
+            .unwrap()["errors"],
+        0
+    );
+    assert!(
+        !client
+            .shutdown()
+            .iter()
+            .any(|p| p.uri == ws.app_file && !p.diagnostics.is_empty())
+    );
+}
+
+#[test]
+fn check_finishes_while_gated_and_only_its_outward_merge_waits() {
+    let ws = Workspace::new();
+    let scratch = Scratch::new();
+    let other = scratch.package("other", LIB);
+    let other_file = file_uri(&other.join("root.kgr"));
+    let (check, hold_check) = Gate::new("closed consumer result");
+    let (probe, hold_probe) = Gate::new("equal read before check finishes");
+    let mut client = ws.client_with_roots(
+        Hooks {
+            publish_check: Some(Arc::new(move |update| {
+                if app_return_error(update) {
+                    hold_check();
+                }
+            })),
+            inspected: Some(Arc::new(move |_, _| hold_probe())),
+            ..Default::default()
+        },
+        &[&ws.scratch.0, &other],
+    );
+    client.save(&ws.lib_file);
+    let run = begin(&mut client, 1);
+    check.wait();
+    changed(&client, &ws.lib_file);
+    probe.wait();
+    let queued = client.request::<GotoDefinition>(definition_at(&ws.app_file, CALL));
+    check.release();
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check complete"
+    );
+    client.open(&other_file, 1, LIB);
+    assert_eq!(
+        client
+            .roundtrip::<CheckRoot>(TextDocumentIdentifier::new(other_file))
+            .unwrap()["errors"],
+        0
+    );
+    assert_eq!(client.publications(&ws.app_file).count(), 0);
+    assert!(client.pending(&queued));
+    probe.release();
+    assert!(
+        client
+            .response(&queued)
+            .unwrap()
+            .to_string()
+            .contains(ws.lib_file.as_str())
+    );
+    let updates: Vec<_> = client
+        .shutdown()
+        .into_iter()
+        .filter(|p| p.uri == ws.app_file)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        updates[0].diagnostics[0].code,
+        Some(NumberOrString::String("E0229".into()))
+    );
+}
+
+#[test]
+fn dispatched_answer_waits_for_the_probe_but_releases_check_capacity() {
+    let ws = Workspace::new();
+    let scratch = Scratch::new();
+    let other = scratch.package("other", LIB);
+    let other_file = file_uri(&other.join("root.kgr"));
+    let (worker, hold_worker) = Gate::new("root request admitted before echo");
+    let (probe, hold_probe) = Gate::new("probe before reply");
+    let queued = RequestId::from(9002);
+    let target = queued.clone();
+    let mut client = ws.client_with_roots(
+        Hooks {
+            request: Some(Arc::new(move |id, _| {
+                if id == &target {
+                    hold_worker();
+                }
+            })),
+            inspected: Some(Arc::new(move |_, _| hold_probe())),
+            ..Default::default()
+        },
+        &[&ws.scratch.0, &other],
+    );
+    client.open(&other_file, 1, LIB);
+    let other = TextDocumentIdentifier::new(other_file);
+    assert_eq!(
+        client.roundtrip::<CheckRoot>(other.clone()).unwrap()["errors"],
+        0
+    );
+    client.save(&ws.lib_file);
+    let run = begin(&mut client, 1);
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check complete"
+    );
+    client.request_with_id::<CheckRoot>(
+        queued.clone(),
+        TextDocumentIdentifier::new(ws.app_file.clone()),
+    );
+    worker.wait();
+    changed(&client, &ws.lib_file);
+    probe.wait();
+    worker.release();
+    // One slot. The second root can only complete after Main received the
+    // first reply followed by its worker-exit event.
+    assert_eq!(client.roundtrip::<CheckRoot>(other).unwrap()["errors"], 0);
+    assert!(client.pending(&queued));
+    probe.release();
+    assert_eq!(client.response(&queued).unwrap()["errors"], 1);
+    client.shutdown();
+}
+
+#[test]
+fn cancelled_check_and_late_probe_do_not_survive_close() {
+    let ws = Workspace::new();
+    let (check, hold_check) = Gate::new("check awaiting cancellation");
+    let (probe, hold_probe) = Gate::new("probe awaiting close");
+    let mut client = ws.client(Hooks {
+        publish_check: Some(Arc::new(move |update| {
+            if app_return_error(update) {
+                hold_check();
+            }
+        })),
+        inspected: Some(Arc::new(move |_, _| hold_probe())),
+        ..Default::default()
+    });
+    client.save(&ws.lib_file);
+    let run = begin(&mut client, 1);
+    check.wait();
+    changed(&client, &ws.lib_file);
+    probe.wait();
+    client.notify::<WorkDoneProgressCancel>(WorkDoneProgressCancelParams { token: run.clone() });
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check cancelled"
+    );
+    check.release();
+    let queued = client.request::<GotoDefinition>(definition_at(&ws.app_file, CALL));
+    client.close(&ws.lib_file);
+    assert_eq!(
+        client.response(&queued).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        ws.lib_file
+    );
+    probe.release();
+    assert_eq!(
+        client
+            .roundtrip::<CheckRoot>(TextDocumentIdentifier::new(ws.app_file.clone()))
+            .unwrap()["errors"],
+        1
+    );
+    assert!(!client.shutdown().iter().any(|p| p.uri == ws.app_file));
+}
+
+enum Invalidation {
+    Replacement,
+    Missing,
+    Mixed,
+}
+
+#[rstest]
+#[case::equal_bytes_new_entry(Invalidation::Replacement)]
+#[case::missing_after_save(Invalidation::Missing)]
+#[case::mixed_events(Invalidation::Mixed)]
+fn unconfirmed_echo_invalidates_the_closed_error(#[case] reason: Invalidation) {
+    let ws = Workspace::new();
+    let path = ws.scratch.0.join("lib/root.kgr");
+    let mut client = ws.client(Hooks::default());
+    client.save(&ws.lib_file);
+    let run = begin(&mut client, 1);
+    assert_eq!(
+        ws.check_finish(&mut client, run),
+        "Workspace check complete"
+    );
+    let event = |kind| FileEvent::new(ws.lib_file.clone(), kind);
+    let mut changes = Vec::new();
+    match reason {
+        Invalidation::Replacement => {
+            fs::rename(&path, path.with_extension("previous")).unwrap();
+            fs::write(&path, LIB).unwrap();
+        }
+        Invalidation::Missing => fs::remove_file(path).unwrap(),
+        Invalidation::Mixed => {
+            changes.push(event(FileChangeType::DELETED));
+            changes.push(event(FileChangeType::CREATED));
+        }
+    }
+    changes.push(event(FileChangeType::CHANGED));
+    client.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes });
+    let clear = client.wait_publication(|p| p.uri == ws.app_file && p.diagnostics.is_empty());
+    assert_eq!(clear.version, None);
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        ws.lib_file
+    );
+    assert_eq!(client.publications(&ws.app_file).count(), 2);
+    client.shutdown();
+}
+
+enum RunCheck {}
+
+impl RequestMethod for RunCheck {
+    type Params = ();
+    type Result = ();
+    const METHOD: &'static str = "kagari/runCheck";
+}
+
+#[test]
+fn echoes_do_not_start_checks_in_off_manual_or_external_modes() {
+    let ws = Workspace::new();
+    let mut client = ws.client(Hooks::default());
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari": {"checkOnSave": {"mode": "off"}}}),
+    });
+    client.save(&ws.lib_file);
+    changed(&client, &ws.lib_file);
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        ws.lib_file
+    );
+    client.roundtrip::<RunCheck>(()).unwrap();
+    let manual = begin(&mut client, 1);
+    assert_eq!(
+        ws.check_finish(&mut client, manual),
+        "Workspace check complete"
+    );
+    changed(&client, &ws.lib_file);
+    assert_eq!(
+        client.definition(&ws.app_file, CALL).unwrap().uri,
+        ws.lib_file
+    );
+    assert_eq!(client.publications(&ws.app_file).count(), 1);
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari": {"checkOnSave": {"mode": "external", "command": {
+            "program": current_exe().unwrap(), "args": ["--help"]
+        }}}}),
+    });
+    for expected in [2, 3] {
+        client.save(&ws.lib_file);
+        let run = begin(&mut client, expected);
+        assert_eq!(
+            ws.check_finish(&mut client, run),
+            "Workspace check complete"
+        );
+        changed(&client, &ws.lib_file);
+        assert_eq!(
+            client.definition(&ws.app_file, CALL).unwrap().uri,
+            ws.lib_file
+        );
+    }
+    client.shutdown();
 }
 
 #[test]

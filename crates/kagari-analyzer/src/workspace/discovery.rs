@@ -3,10 +3,10 @@
 use super::{
     ProjectionError, declaration_path,
     local::{PackageGraph, SourceCapture},
-    physical::{possible_route, routes::Routes},
+    physical::{possible_route, routes::Routes, saved::SavedInputs},
     project::{
-        Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
-        display_error, path_text,
+        Declarations, ExportInputs, ManifestReads, ProjectCapture, Projection, absolute_key,
+        capture_project, check_cancel, display_error, path_text,
     },
 };
 use kagari_base::{
@@ -17,7 +17,7 @@ use kagari_package::{
     filesystem::FilesystemSources,
     identity::PackageSelection,
     manifest::MANIFEST_NAME,
-    modules::{ModuleDeclarations, ModuleLimits, SourceInput},
+    modules::{ModuleDeclarations, ModuleLimits},
 };
 use kagari_source::{
     identity::FileId,
@@ -49,6 +49,38 @@ pub enum DeclarationScan {
 pub struct DiscoveryError {
     pub message: String,
     pub(super) binding: Option<Box<FailedBinding>>,
+    manifests: Arc<ManifestPaths>,
+}
+
+#[derive(Debug, Default)]
+struct ManifestPaths {
+    reads: ManifestReads,
+    routes: Routes,
+    directory_routes: Routes,
+}
+
+impl ManifestPaths {
+    fn routes(&self, name: &str) -> bool {
+        if self.reads.names.contains(name)
+            || self.reads.aliases.contains(name)
+            || self.routes.candidate(name)
+        {
+            return true;
+        }
+        // A new subtree may arrive in one notification, before any of its
+        // intermediate directories have ever appeared in a listing.
+        let path = Path::new(name);
+        !self.reads.directories.is_empty()
+            && path.file_name().is_some_and(|file| file == MANIFEST_NAME)
+            && path
+                .ancestors()
+                .skip(2)
+                .filter_map(Path::to_str)
+                .any(|directory| {
+                    self.reads.directories.contains(directory)
+                        || self.directory_routes.candidate(directory)
+                })
+    }
 }
 
 #[derive(Debug)]
@@ -63,6 +95,7 @@ impl DiscoveryError {
     pub(super) fn binding(message: String, route: &str, conflicts: &[&str]) -> Self {
         Self {
             message,
+            manifests: Arc::default(),
             binding: Some(Box::new(FailedBinding {
                 route: route.to_owned(),
                 conflicts: conflicts.iter().map(|path| (*path).to_owned()).collect(),
@@ -70,6 +103,11 @@ impl DiscoveryError {
                 parents: BTreeMap::new(),
             })),
         }
+    }
+
+    /// Attempted inputs are notification routes only, never semantic bindings.
+    pub fn routes_manifest(&self, name: &str) -> bool {
+        self.manifests.routes(name)
     }
 
     pub fn is_binding_failure(&self) -> bool {
@@ -102,6 +140,7 @@ impl From<String> for DiscoveryError {
     fn from(message: String) -> Self {
         Self {
             message,
+            manifests: Arc::default(),
             binding: None,
         }
     }
@@ -112,13 +151,12 @@ impl From<String> for DiscoveryError {
 pub struct DiscoveredGraphDelta {
     root: PathBuf,
     graph: PackageGraph<String>,
-    manifests: BTreeSet<String>,
+    manifests: Arc<ManifestPaths>,
     declarations: Option<Declarations>,
     exports: BTreeMap<String, ModuleIdentity>,
     export_inputs: ExportInputs,
     bases: BTreeMap<String, Option<Arc<str>>>,
     routes: Routes,
-    manifest_routes: Routes,
     topology: OverlayTopology,
 }
 
@@ -129,8 +167,7 @@ pub struct CommittedProjectGraph {
     graph: PackageGraph<FileId>,
     pub(super) paths: Arc<BTreeSet<String>>,
     routes: Routes,
-    manifest_routes: Routes,
-    manifests: BTreeSet<String>,
+    manifests: Arc<ManifestPaths>,
     declarations: Option<Declarations>,
     exports: BTreeMap<FileId, ModuleIdentity>,
     export_inputs: ExportInputs,
@@ -153,6 +190,8 @@ pub enum ProjectContext<'a> {
 }
 
 /// Read a root's manifests, module trees, and exports without a live source database.
+/// Supply a fresh `saved` selection for this attempt. Its observations are usable
+/// only with the resulting delta and its unchanged overlay lifetimes.
 /// Supply overlays by normalized absolute key; even overlays of external dependencies
 /// must be supplied if open. Open local files get separate disk-base observations (or
 /// absence) so closing an overlay never reveals its unsaved text as the base.
@@ -168,6 +207,7 @@ pub fn discover_project(
     overlays: &BTreeMap<String, Arc<SourceFile>>,
     previous: Option<&CommittedProjectGraph>,
     declaration_scan: DeclarationScan,
+    saved: &mut SavedInputs,
     observe_exports: impl FnOnce(&Path),
     cancel: &CancellationToken,
 ) -> Result<DiscoveredGraphDelta, DiscoveryError> {
@@ -177,13 +217,53 @@ pub fn discover_project(
             .to_owned()
             .into());
     }
-    let manifest = absolute_key(&root.join(MANIFEST_NAME))?;
     let prior = previous.map(|graph| &graph.topology.outlines);
-    let capture = capture_project(&root, Some((overlays, prior)), cancel)?;
+    let mut reads = ManifestReads::default();
+    let capture = capture_project(
+        &root,
+        Some((overlays, prior)),
+        &mut reads,
+        Some(saved),
+        cancel,
+    );
+    let manifests = Arc::new(ManifestPaths {
+        routes: Routes::new(reads.names.iter().chain(&reads.aliases), cancel)?,
+        directory_routes: Routes::new(reads.directories.iter(), cancel)?,
+        reads,
+    });
+    capture
+        .and_then(|capture| {
+            if let Some(project) = &capture {
+                observe_exports(&project.declarations.directory);
+            }
+            assemble(
+                root,
+                (overlays, saved),
+                previous,
+                declaration_scan,
+                capture,
+                manifests.clone(),
+                cancel,
+            )
+        })
+        .map_err(|mut error| {
+            error.manifests = manifests;
+            error
+        })
+}
+
+fn assemble(
+    root: PathBuf,
+    (overlays, saved): (&BTreeMap<String, Arc<SourceFile>>, &mut SavedInputs),
+    previous: Option<&CommittedProjectGraph>,
+    declaration_scan: DeclarationScan,
+    capture: Option<ProjectCapture>,
+    manifests: Arc<ManifestPaths>,
+    cancel: &CancellationToken,
+) -> Result<DiscoveredGraphDelta, DiscoveryError> {
     let mut bases = BTreeMap::new();
     let mut exports = BTreeMap::new();
-    let (graph, manifests, declarations, topology) = if let Some(mut capture) = capture {
-        observe_exports(&capture.declarations.directory);
+    let (graph, declarations, topology) = if let Some(mut capture) = capture {
         let required = capture.declarations.required
             && matches!(declaration_scan, DeclarationScan::RequireConfigured);
         let (declarations, evidence, profile) =
@@ -217,7 +297,6 @@ pub fn discover_project(
         }
         (
             capture.graph,
-            capture.manifests,
             Some(capture.declarations),
             OverlayTopology {
                 outlines: capture.sources,
@@ -231,7 +310,6 @@ pub fn discover_project(
                 nodes: BTreeMap::new(),
                 owners: BTreeMap::new(),
             },
-            [manifest].into(),
             None,
             OverlayTopology::default(),
         )
@@ -256,10 +334,12 @@ pub fn discover_project(
                     .map_err(display_error)?;
                 let relative = path_text(relative)?.replace('\\', "/");
                 let base = disk
-                    .read(&relative, ModuleLimits::default().max_file_bytes, cancel)
+                    .read_file(&relative, ModuleLimits::default().max_file_bytes, cancel)
                     .map_err(display_error)?;
-
-                Ok((path.clone(), base.map(|source| source.text)))
+                if let Some((source, handle)) = &base {
+                    saved.observe(path, path, overlays[path].revision(), source, handle);
+                }
+                Ok((path.clone(), base.map(|(source, _)| source.text)))
             })
             .collect::<Result<Vec<_>, DiscoveryError>>()?;
         bases.extend(observed);
@@ -293,10 +373,8 @@ pub fn discover_project(
         .map(|module| module.package().clone())
         .collect();
     check_cancel(cancel)?;
-    let manifest_routes = Routes::new(manifests.iter(), cancel)?;
     Ok(DiscoveredGraphDelta {
         routes,
-        manifest_routes,
         root,
         graph,
         manifests,
@@ -319,9 +397,8 @@ impl DiscoveredGraphDelta {
     pub fn observes(&self, name: &str) -> bool {
         self.bases.contains_key(name)
             || self.topology.lookup_bytes.contains_key(name)
-            || self.manifests.contains(name)
+            || self.manifests.routes(name)
             || self.routes.candidate(name)
-            || self.manifest_routes.candidate(name)
     }
 
     /// Disk paths observed by this scan, including explicit absence. The caller
@@ -350,7 +427,7 @@ impl DiscoveredGraphDelta {
         self,
         sources: &mut SourceDatabase,
         cancel: &CancellationToken,
-    ) -> Result<CommittedProjectGraph, String> {
+    ) -> Result<CommittedProjectGraph, DiscoveryError> {
         let paths = self
             .graph
             .owners
@@ -360,7 +437,11 @@ impl DiscoveredGraphDelta {
             .collect();
         let ids = sources
             .apply_physical_bases(self.bases, cancel)
-            .map_err(display_error)?;
+            .map_err(|error| DiscoveryError {
+                message: display_error(error),
+                manifests: self.manifests.clone(),
+                binding: None,
+            })?;
         let exports = self
             .exports
             .into_iter()
@@ -369,7 +450,6 @@ impl DiscoveredGraphDelta {
         Ok(CommittedProjectGraph {
             root: self.root,
             routes: self.routes,
-            manifest_routes: self.manifest_routes,
             graph: self.graph.bind_files(&ids),
             paths: Arc::new(paths),
             manifests: self.manifests,
@@ -485,7 +565,7 @@ impl CommittedProjectGraph {
         normalize_source_name(name).is_ok_and(|name| {
             self.paths.contains(&name)
                 || self.topology.aliases.contains_key(&name)
-                || self.manifests.contains(&name)
+                || self.manifests.reads.names.contains(&name)
                 || self.topology.lookup_bytes.contains_key(&name)
                 || self.contains_declaration_path(&name)
         })
@@ -496,15 +576,13 @@ impl CommittedProjectGraph {
     pub fn routes_path(&self, name: &str) -> bool {
         self.contains_path(name)
             || normalize_source_name(name).is_ok_and(|name| {
-                self.routes.candidate(&name) || self.manifest_routes.candidate(&name)
+                self.routes.candidate(&name) || self.manifests.routes.candidate(&name)
             })
     }
 
     /// Route an event for a manifest or its sibling lock file.
     pub fn routes_manifest(&self, name: &str) -> bool {
-        normalize_source_name(name).is_ok_and(|name| {
-            self.manifests.contains(&name) || self.manifest_routes.candidate(&name)
-        })
+        normalize_source_name(name).is_ok_and(|name| self.manifests.routes(&name))
     }
 
     /// Number of bytes returned by a declared module lookup. A missing
@@ -536,7 +614,7 @@ impl CommittedProjectGraph {
     /// Whether this absolute path or local file URI was a manifest input (including the
     /// root's manifest path when there is no manifest yet).
     pub fn contains_manifest_path(&self, name: &str) -> bool {
-        normalize_source_name(name).is_ok_and(|name| self.manifests.contains(&name))
+        normalize_source_name(name).is_ok_and(|name| self.manifests.reads.names.contains(&name))
     }
 
     /// The declaration directory to watch, when a project manifest was loaded.

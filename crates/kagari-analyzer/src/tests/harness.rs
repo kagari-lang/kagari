@@ -131,6 +131,10 @@ impl TestLspClient {
             .map(|value| from_value(value).expect("typed LSP result"))
     }
 
+    pub(super) fn pending(&self, id: &RequestId) -> bool {
+        self.pending.contains(id)
+    }
+
     pub(super) fn response(&mut self, id: &RequestId) -> Reply {
         let deadline = Instant::now() + TIMEOUT;
         loop {
@@ -186,6 +190,13 @@ impl TestLspClient {
             text_document: TextDocumentIdentifier::new(uri.clone()),
             text: None,
         });
+    }
+
+    pub(super) fn publications(
+        &self,
+        uri: &Uri,
+    ) -> impl Iterator<Item = &PublishDiagnosticsParams> {
+        self.diagnostics.iter().filter(move |p| p.uri == *uri)
     }
 
     pub(super) fn wait_publication(

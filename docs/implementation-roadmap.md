@@ -6168,6 +6168,14 @@ separately from LSP behavior; do not treat scoped checks as a strict pass.
   refilled 64 slots with 130/132 projections, incomplete only at 66.
   Intersecting namespace tuples reached a common two-level route and
   expanded 23 tuples and 44 edges in the 20-layer alias diamond.
+- **LSP23 / G2–G3:** Retain failed and raced observations separately from
+  semantic inputs. Compare possible save echoes off the main loop. Two
+  independent reviews exposed missing glob and junction routes, stale
+  symbol admission, lost pending checks, delayed echoes after another save
+  and provisional external saves. Debug and release stdio replays confirmed
+  recovery, supersession without transferring requests, and preservation
+  of closed E0229 diagnostics. Deterministic protocol checks also covered
+  cancellation, replacement and unaffected roots. Unix process cases await CI.
 
 The impact groups above are not separate patch queues. Build each boundary
 with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)

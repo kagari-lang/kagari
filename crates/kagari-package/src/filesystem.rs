@@ -102,12 +102,27 @@ impl InputTree for FilesystemSources {
         max_entries: usize,
         cancel: &CancellationToken,
     ) -> Result<Vec<String>, PackageError> {
+        self.list_directories(directory, max_entries, cancel, |_| {})
+    }
+}
+
+impl FilesystemSources {
+    /// List child directories, reporting the approved directory before enumeration
+    /// so a watcher can route changes even when reading the listing fails.
+    pub fn list_directories(
+        &self,
+        directory: &str,
+        max_entries: usize,
+        cancel: &CancellationToken,
+        observe: impl FnOnce(&Path),
+    ) -> Result<Vec<String>, PackageError> {
         cancel.check()?;
         let Some(canonical) =
             self.canonical_path(if directory.is_empty() { "." } else { directory })?
         else {
             return Ok(Vec::new());
         };
+        observe(&canonical);
         let origin = canonical.display().to_string();
         let entries = fs::read_dir(canonical)
             .map_err(|error| PackageError::input(&origin, error.to_string()))?;
@@ -136,9 +151,7 @@ impl InputTree for FilesystemSources {
         cancel.check()?;
         Ok(directories)
     }
-}
 
-impl FilesystemSources {
     pub fn new(root: &Path) -> Result<Self, PackageError> {
         let canonical = root
             .canonicalize()
@@ -219,6 +232,21 @@ impl SourceInput for FilesystemSources {
         max_bytes: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<SourceText>, PackageError> {
+        Ok(self
+            .read_file(relative, max_bytes, cancel)?
+            .map(|(text, _)| text))
+    }
+}
+
+impl FilesystemSources {
+    /// Read an approved source and return the very handle that supplied its bytes.
+    /// Callers comparing filesystem identity must not reopen the path after the read.
+    pub fn read_file(
+        &self,
+        relative: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(SourceText, File)>, PackageError> {
         let _stage = observe::span("input.read");
         cancel.check()?;
         let Some(canonical) = self.canonical_path(relative)? else {
@@ -257,10 +285,13 @@ impl SourceInput for FilesystemSources {
         let text = String::from_utf8(bytes)
             .map_err(|error| PackageError::input(&origin, error.to_string()))?;
         cancel.check()?;
-        Ok(Some(SourceText {
-            key: key.into(),
-            origin,
-            text: Arc::from(text),
-        }))
+        Ok(Some((
+            SourceText {
+                key: key.into(),
+                origin,
+                text: Arc::from(text),
+            },
+            file,
+        )))
     }
 }

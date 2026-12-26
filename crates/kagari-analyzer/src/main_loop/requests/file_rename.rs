@@ -19,8 +19,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 type Moves = Vec<(FileId, String)>;
 
 pub(in crate::main_loop) struct FileMoves {
-    id: RequestId,
-    serial: u64,
+    pub(super) id: RequestId,
+    pub(super) serial: u64,
     workspace: WorkspaceInputs,
     moves: Result<Option<Moves>, String>,
 }

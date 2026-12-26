@@ -101,7 +101,7 @@ impl MainLoop<'_> {
                 let params: DidSaveTextDocumentParams = decode(params)?;
                 let name = source_name(&params.text_document.uri)?;
                 if !library::reserved(&name) {
-                    self.refresh_document(&name, Duration::ZERO);
+                    self.save_document(&name);
                     self.publication.focus(self.text.sources.file_id(&name));
                     self.check_on_save();
                 }
@@ -140,11 +140,11 @@ impl MainLoop<'_> {
                 let paths = params
                     .changes
                     .iter()
-                    .map(|change| source_name(&change.uri))
+                    .map(|change| source_name(&change.uri).map(|name| (name, change.typ)))
                     .collect::<Result<Vec<_>, _>>()?;
                 let paths: Vec<_> = paths
                     .into_iter()
-                    .filter(|name| !library::reserved(name))
+                    .filter(|(name, _)| !library::reserved(name))
                     .collect();
                 self.watched_paths(&paths);
             }
@@ -167,7 +167,7 @@ impl MainLoop<'_> {
     }
 
     fn refresh_document(&mut self, name: &str, delay: Duration) {
-        self.roots.note_path(name);
+        self.roots.document_changed(name);
         for id in self.roots.relevant(name) {
             self.begin_discovery(id, DeclarationScan::AllowMissing);
         }

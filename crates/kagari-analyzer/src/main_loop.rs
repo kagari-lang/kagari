@@ -59,6 +59,12 @@ enum Event {
         target: Option<Box<WatchTarget>>,
         result: Result<Box<DiscoveryReport>, DiscoveryError>,
     },
+    EchoInspected {
+        root: u64,
+        discovery: u64,
+        paths: BTreeMap<String, u64>,
+        equal: bool,
+    },
     OverlayInspected {
         root: u64,
         discovery: u64,
@@ -158,6 +164,7 @@ use lsp_server::RequestId;
 pub(crate) struct Hooks {
     pub(crate) discover: Option<TestDiscoveryHook>,
     pub(crate) discovered: Option<TestDiscoveredHook>,
+    pub(crate) inspected: Option<TestDiscoveredHook>,
     pub(crate) request: Option<TestRequestHook>,
     pub(crate) diagnostic: Option<TestDiagnosticHook>,
     /// Separate worker-order assertions from the production deadline on slow CI runners.
@@ -300,6 +307,9 @@ impl<'a> MainLoop<'a> {
         if self.lifecycle != Lifecycle::Running {
             return;
         }
+        let Some(event) = self.gate_reply(event) else {
+            return;
+        };
         match event {
             Event::Indexed(revision, result, elapsed) => {
                 self.finish_lexical_index(revision, result, elapsed)
@@ -310,6 +320,12 @@ impl<'a> MainLoop<'a> {
                 target,
                 result,
             } => self.commit_discovery(root, discovery, target, result),
+            Event::EchoInspected {
+                root,
+                discovery,
+                paths,
+                equal,
+            } => self.finish_echoes(root, discovery, paths, equal),
             Event::OverlayInspected {
                 root,
                 discovery,

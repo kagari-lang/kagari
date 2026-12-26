@@ -47,6 +47,17 @@ impl Checks {
         }
     }
 
+    /// A conflicted capture has not supplied contexts yet. Advance just that
+    /// reservation; never reconstruct dispatched targets or restart a run.
+    pub(super) fn retry_discovery(&mut self, root: u64, previous: u64, next: u64) {
+        if let Some(run) = &mut self.run
+            && let Some(waiting) = run.discoveries.get_mut(&root)
+            && *waiting == previous
+        {
+            *waiting = next;
+        }
+    }
+
     pub(super) fn available(&self, limit: usize) -> bool {
         self.running < self.capacity.min(limit)
     }

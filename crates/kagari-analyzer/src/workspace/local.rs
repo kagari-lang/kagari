@@ -2,7 +2,7 @@
 
 use super::{
     discovery::DiscoveryError,
-    physical::routes::Candidates,
+    physical::{routes::Candidates, saved::SavedInputs},
     project::{display_error, path_text},
 };
 use kagari_base::{
@@ -64,6 +64,7 @@ pub(super) struct EffectiveSources<'a> {
     pub(super) overlays: &'a BTreeMap<String, Arc<SourceFile>>,
     pub(super) previous: Option<&'a SourceCapture>,
     pub(super) candidates: Option<Candidates<'a>>,
+    pub(super) saved: Option<RefCell<&'a mut SavedInputs>>,
     pub(super) lookups: RefCell<Lookups>,
     pub(super) read_error: RefCell<Option<DiscoveryError>>,
 }
@@ -122,11 +123,11 @@ impl EffectiveSources<'_> {
             message: error.to_string(),
         })?;
         let disk = if self.candidates.is_some() || !self.overlays.contains_key(&name) {
-            self.disk.read(path, max_bytes, cancel)?
+            self.disk.read_file(path, max_bytes, cancel)?
         } else {
             None
         };
-        let name = if let (Some(candidates), Some(base)) = (&self.candidates, &disk) {
+        let name = if let (Some(candidates), Some((base, handle))) = (&self.candidates, &disk) {
             // FilesystemSources::read obtained this key through canonical_path.
             let selected = candidates
                 .select(self.disk, &name, Path::new(&base.key), cancel)
@@ -139,6 +140,13 @@ impl EffectiveSources<'_> {
                         message,
                     }
                 })?;
+            if let Some(saved) = &self.saved
+                && let Some(open) = self.overlays.get(&selected)
+            {
+                saved
+                    .borrow_mut()
+                    .observe(&name, &selected, open.revision(), base, handle);
+            }
             if selected != name {
                 self.lookups
                     .borrow_mut()
@@ -149,6 +157,7 @@ impl EffectiveSources<'_> {
         } else {
             name
         };
+        let disk = disk.map(|(text, _)| text);
         let source = if let Some(file) = self.overlays.get(&name) {
             let text = file.text();
             if text.len() > max_bytes {
@@ -390,6 +399,7 @@ impl LocalGraph {
                 read_error: RefCell::default(),
                 lookups: RefCell::default(),
                 candidates: None,
+                saved: None,
                 previous: None,
             };
             for root in &affected_roots {

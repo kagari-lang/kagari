@@ -54,6 +54,7 @@ struct Active {
     cancel: CancellationToken,
     // None denotes a dispatched worker, still cancellable by ID.
     pending: Option<Pending>,
+    inputs: BTreeMap<u64, u64>,
     edit_generation: Option<u64>,
     external_paths: Vec<String>,
     owners: Option<OwnerInput>,
@@ -77,8 +78,9 @@ impl Drop for Active {
 enum Pending {
     Document(WaitingDocument),
     Refresh(BTreeMap<u64, u64>),
-    WorkspaceSymbols(WorkspaceSymbolParams),
+    WorkspaceSymbols(WorkspaceSymbolParams, BTreeMap<u64, u64>),
     FileRename(RenameFilesParams, BTreeMap<u64, u64>),
+    Publication(Box<Event>),
 }
 
 struct WaitingDocument {
@@ -168,6 +170,7 @@ impl MainLoop<'_> {
                 trace,
                 cancel: CancellationToken::default(),
                 pending: None,
+                inputs: BTreeMap::new(),
                 edit_generation: None,
                 external_paths: Vec::new(),
                 owners: None,
@@ -281,17 +284,21 @@ impl MainLoop<'_> {
             self.respond(Response::new_ok(id.clone(), ()));
             return Ok(());
         }
+        let captures = || {
+            self.roots
+                .entries
+                .keys()
+                .map(|&root| (root, self.discovery_id(root)))
+                .collect()
+        };
         let workspace_request = match method {
             WorkspaceSymbolRequest::METHOD => Some(Pending::WorkspaceSymbols(
                 decode(params.clone()).map_err(invalid)?,
+                captures(),
             )),
             WillRenameFiles::METHOD => Some(Pending::FileRename(
                 decode(params.clone()).map_err(invalid)?,
-                self.roots
-                    .entries
-                    .keys()
-                    .map(|&root| (root, self.discovery_id(root)))
-                    .collect(),
+                captures(),
             )),
             _ => None,
         };
@@ -380,13 +387,48 @@ impl MainLoop<'_> {
     fn advance_request(&mut self, id: RequestId, mut work: Pending) {
         let decision = match &mut work {
             Pending::Document(document) => self.admission(document),
+            Pending::Publication(_) => match self.discoveries(&self.requests.active[&id].inputs) {
+                Ok(false) => Admission::Wait,
+                Ok(true) => {
+                    let Pending::Publication(event) = work else {
+                        unreachable!()
+                    };
+                    self.handle_event(*event);
+                    return;
+                }
+                Err((code, message)) => Admission::Error(code, message),
+            },
             Pending::Refresh(waiting) => match self.workspace_ready(waiting) {
                 Ok(true) => Admission::Empty,
                 Ok(false) => Admission::Wait,
                 Err((code, error)) => Admission::Error(code, error),
             },
-            Pending::WorkspaceSymbols(params) => match self.workspace_symbol_work(params) {
+            Pending::WorkspaceSymbols(_, roots)
+                if roots.len() != self.roots.entries.len()
+                    || self
+                        .roots
+                        .entries
+                        .keys()
+                        .any(|&id| roots.get(&id) != Some(&self.discovery_id(id))) =>
+            {
+                Admission::Error(
+                    ErrorCode::ContentModified,
+                    "workspace discovery was superseded".into(),
+                )
+            }
+            Pending::WorkspaceSymbols(params, _) => match self.workspace_symbol_work(params) {
                 Ok(Some(symbols)) => {
+                    let Pending::WorkspaceSymbols(_, mut inputs) = work else {
+                        unreachable!()
+                    };
+                    // Symbol search excludes failed roots; pin even pending roots
+                    // until their original attempt has actually settled.
+                    inputs.retain(|root, _| self.roots.committed(Some(*root)));
+                    self.requests
+                        .active
+                        .get_mut(&id)
+                        .expect("active request")
+                        .inputs = inputs;
                     self.submit_workspace(id, false, move |cancel| {
                         (symbols.run(cancel), Vec::new())
                     });
@@ -400,9 +442,14 @@ impl MainLoop<'_> {
                     if roots.len() == self.roots.entries.len()
                         && self.contexts.values().all(|slot| slot.outcome.is_some()) =>
                 {
-                    let Pending::FileRename(params, _) = work else {
+                    let Pending::FileRename(params, inputs) = work else {
                         unreachable!("file rename")
                     };
+                    self.requests
+                        .active
+                        .get_mut(&id)
+                        .expect("active request")
+                        .inputs = inputs;
                     self.acquire_file_moves(id, params);
                     return;
                 }
@@ -430,6 +477,11 @@ impl MainLoop<'_> {
                 let Pending::Document(document) = work else {
                     unreachable!("document admission")
                 };
+                self.requests
+                    .active
+                    .get_mut(&id)
+                    .expect("active request")
+                    .inputs = document.discovery.unwrap_or_default();
                 if document.request.needs_completion_owners()
                     || matches!(document.request, DocumentRequest::CheckRoot(_))
                     || (!library::reserved(document.file.name())
@@ -702,7 +754,9 @@ impl MainLoop<'_> {
         let mut ready = true;
         for (&root, &id) in requirements {
             match self.roots.entries.get(&root).map(|root| &root.state) {
-                Some(DiscoveryState::Committed(active)) if *active == id => {}
+                Some(DiscoveryState::Committed(active)) if *active == id => {
+                    ready &= !self.roots.entries[&root].gated();
+                }
                 Some(DiscoveryState::InFlight(active)) if *active == id => ready = false,
                 Some(DiscoveryState::Failed(active, error)) if *active == id => {
                     return Err((ErrorCode::RequestFailed, error.clone()));
@@ -749,7 +803,7 @@ impl MainLoop<'_> {
                 .roots
                 .dependencies(file.name())
                 .into_iter()
-                .any(|root| !self.roots.committed(Some(root)))
+                .any(|root| !self.roots.committed(Some(root)) || self.roots.entries[&root].gated())
         {
             return None;
         }
@@ -945,6 +999,36 @@ impl MainLoop<'_> {
             ErrorCode::RequestCanceled as i32,
             "request cancelled".into(),
         ));
+    }
+
+    // A reply already in flight must cross the same gate as new admissions.
+    // Keep it on its cancellable request, not on the discovery or check run.
+    pub(super) fn gate_reply(&mut self, event: Event) -> Option<Event> {
+        let (id, serial) = match &event {
+            Event::Reply(serial, response, ..) | Event::LooseEditsChecked(serial, response, _) => {
+                (&response.id, *serial)
+            }
+            Event::TokenReply(reply) => (&reply.id, reply.serial),
+            Event::FileMoves(moves) => (&moves.id, moves.serial),
+            _ => return Some(event),
+        };
+        let active = self
+            .requests
+            .active
+            .get(id)
+            .filter(|active| active.serial == serial)?;
+        match self.discoveries(&active.inputs) {
+            Ok(true) => Some(event),
+            Ok(false) => {
+                let active = self.requests.active.get_mut(id).expect("active request");
+                active.pending = Some(Pending::Publication(Box::new(event)));
+                None
+            }
+            Err((code, message)) => {
+                self.respond(Response::new_err(id.clone(), code as i32, message));
+                None
+            }
+        }
     }
 
     pub(super) fn complete_worker(

@@ -10,8 +10,8 @@ use lsp_server::{ErrorCode, RequestId, Response};
 use std::sync::Arc;
 
 pub(in crate::main_loop) struct TokenReply {
-    id: RequestId,
-    serial: u64,
+    pub(super) id: RequestId,
+    pub(super) serial: u64,
     stamp: DocumentStamp,
     result: Result<TokenResult, String>,
 }

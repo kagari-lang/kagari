@@ -6,12 +6,16 @@ use crate::{
 };
 use kagari_analyzer::workspace::physical::{check_loose_edits, possible_route};
 use lsp_server::{ErrorCode, Response};
+use lsp_types::FileChangeType;
 use std::path::Path;
 
 impl MainLoop<'_> {
     // A proposed destination or two loose buffers can be outside all
     // workspace folders. A watcher event still invalidates their proof.
-    pub(in crate::main_loop) fn invalidate_external_edits(&mut self, changed: &[String]) {
+    pub(in crate::main_loop) fn invalidate_external_edits(
+        &mut self,
+        changed: &[(String, FileChangeType)],
+    ) {
         let affected: Vec<_> = self
             .requests
             .active
@@ -20,7 +24,7 @@ impl MainLoop<'_> {
                 active
                     .external_paths
                     .iter()
-                    .any(|name| changed.iter().any(|path| possible_route(name, path)))
+                    .any(|name| changed.iter().any(|(path, _)| possible_route(name, path)))
             })
             .map(|(id, _)| id.clone())
             .collect();

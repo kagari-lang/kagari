@@ -124,7 +124,7 @@ impl MainLoop<'_> {
             .roots
             .entries
             .values()
-            .any(|root| matches!(root.state, DiscoveryState::InFlight(_)))
+            .any(|root| root.gated() || matches!(root.state, DiscoveryState::InFlight(_)))
         {
             return Ok(None);
         }
