@@ -196,6 +196,27 @@ work and acceptance criteria.
   defines when work can disappear. The [workload plan](native-runtime-workloads-plan.md#jit-performance-priorities)
   prioritizes findings from the [boundary review](jit-boundary-and-publication-tables-design.md)
   and [inlining and ABI review](jit-inlining-escape-and-call-abi-design.md).
+- [Runtime and GC diagnostics and observability plan](runtime-observability-design.md):
+  red-team-hardened standalone plan (`OB1`–`OB4`) adding zero-hot-path-cost
+  `Runtime::gc_stats()`, `Runtime::set_gc_observer()` and CLI `--gc-trace` /
+  `--gc-summary` (with CLI pause histograms), on-demand
+  `Runtime::heap_profile(&mut self)`, and non-overlapping
+  `Runtime::actor_diagnostics()`.
+- [Check and lint architecture design](check-and-lint-architecture-design.md):
+  red-team-hardened standalone plan (`CL1`–`CL5`) unifying streaming
+  `kg check` (`correctness`/`unused`) and `kg lint` (6 rule groups), replacing
+  `#[tool::allow("...")]` with first-class `#[allow/warn/deny/expect(...)]`
+  (excluded from HIR semantic fingerprints), sharing `LintConfig` for
+  `Kagari.tools.toml` across CLI and LSP, splitting lint into a 3-pass pipeline
+  (`syntax`/`body`/batch `package`), and adding hardened `Fix` / `kg lint --fix`
+  and SARIF output.
+- [Reflection and runtime metadata architecture design](reflection-architecture-design.md):
+  red-team-hardened standalone plan (`RF1`–`RF3`, coordinated with
+  [interface-downcast-plan.md](interface-downcast-plan.md) `DC01–DC04`) wiring
+  `#[meta(...)]` into `.kbc` Section 2 with `--strip-meta` and hot-reload
+  support, adding Host export enumeration, `EnumRoot`, pure `&self`
+  zero-rooting `Runtime::inspect_snapshot`, and script `core::reflect::{TypeId, type_name}`
+  while preserving the 8-byte `ObjHeader` and verified downcast safety.
 
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and

@@ -1,169 +1,379 @@
-# Runtime Reflection Architecture Design
+# Reflection & Runtime Metadata Architecture Design (v2 — Red-Team Hardened)
 
-> **Status:** Deferred architectural design. No implementation, dependency
-> addition, or schedule activation is authorized by this document.
-> Aligns with [spec/reflection.md](spec/reflection.md),
-> [Compact Runtime follow-ups](implementation-roadmap.md#compact-runtime-follow-ups),
-> [Compiler & MIR Architecture (`MC01`–`MC03`)](compiler-mir-architecture-design.md),
-> and [Runtime Execution Architecture](runtime-execution-architecture-design.md).
-
-## 1. Motivation, Anti-Patterns, and Concrete Use Cases
-
-Kagari is a statically typed, GC-backed, hot-reloadable scripting language
-targeting high-density game servers (~5–16 KB idle per actor) and embedded
-clients/tools, with future LLVM AOT support. Reflection MUST serve real host,
-tooling, and serialization workflows without paying the classic dynamic-language
-taxes.
-
-### Three Anti-Patterns to Avoid
-
-1. **Unconditional reflection for all private items (Java / C# bloat):**
-   Emitting full metadata for every private type and helper bloats `.kbc` size
-   by 2×–5× and defeats dead-code elimination (DCE), private-leaf inlining
-   (`MC02`), and future LLVM LTO (the compiler can never prune a private function
-   if arbitrary string lookup might invoke it at runtime).
-2. **Visibility / mutability bypass (`setAccessible` / runtime type mutation):**
-   Allowing reflection to write `val` fields, read unregistered host state, or
-   mutate type shapes at runtime breaks static typing, host borrow safety, and
-   hot-reload compatibility guarantees.
-3. **String-based reflection in ordinary game logic:** Routine gameplay should
-   stay on static types, traits, `host struct` fields, and `TypedFunc` handles.
-
-### Four Primary Use Cases
-
-| Use Case | Example | Required Capability |
-| --- | --- | --- |
-| **1. Host Routing & Attribute Discovery** | `#[handler(LoginReq)] pub fn on_login(...)`, `#[rpc]`, `#[gm("give")]`, `#[event("on_death")]` | Scan `Program::reflection()` once on load / hot reload to register routes into ordinary `TypedFunc` dispatch tables (**0 reflection cost on hot paths**). |
-| **2. Generic Serialization, Persistence & Editor Inspectors** | `#[reflect]` / `#[persist]` on `struct PlayerState` → generic JSON / MsgPack / savegame / property panel | Structural metadata (fields, variants, exact types, `val`/`var`, attributes, offsets) + `O(1)` indexed field read/write and struct/enum construction from Rust host. |
-| **3. Dynamic Interface Downcast** | `entity.is::<Player>()` / `entity.downcast::<Player>()` | Unified `TypeId` check (`VTable::concrete_type_id == target_type_id`, 1 instruction `O(1)`, zero string lookup). |
-| **4. Debugger, GM Console & Reload Diffs** | Breakpoint object inspection, explicit `#[gm]` commands, hot-reload `abi_fingerprint` reports | Cold read-only metadata table (`ReflectionCatalog`) with zero runtime overhead when unused. |
+> [!NOTE]
+> **Status:** Red-team-hardened standalone design plan (deferred, aligned with
+> [spec/reflection.md](spec/reflection.md) and
+> [interface-downcast-plan.md](interface-downcast-plan.md)). This v2 revision
+> incorporates all soundness, bytecode-verification security, hot-reload,
+> `EnumStorage`, `RootSlab`, and surface-syntax fixes from the 2-way red-team
+> audit against `main`.
 
 ---
 
-## 2. Three-Layer Architecture (Opt-In, Zero Per-Actor Overhead)
+## 1. Architectural Position & Plane Split
 
-### Layer 1: Shared Read-Only `ProgramImage::reflection` (0 Bytes per Actor)
+Kagari separates reflection strictly along the Host ↔ Script boundary while
+preserving the **8-byte `ObjHeader`**, JIT escape analysis, `dead_code` static
+analysis, and untrusted `.kbc` verification safety:
 
-- All reflection metadata lives once in cold shared memory on
-  `ProgramImage::reflection: Option<Box<ReflectionCatalog>>` — shared zero-copy
-  across 50,000+ actors (**0 bytes per actor**).
-- **Typed compile-time attribute constant trees:** Compile-time attributes
-  (`#[handler("login")]`, `#[range(0, 100)]`, `#[persist(table = "player")]`)
-  are parsed and validated at compile time into a compact `AttrValue` tree
-  (`Unit | Bool | Int | Float | String | Ident | List | Map`) stored in a cold
-  `.kbc` section — zero string parsing at runtime.
-- **Opt-In emission by default (DCE- & LLVM-AOT-friendly):**
-  - Default release builds emit reflection entries **only** for explicitly
-    opted-in items (`#[reflect]`, host-registered metadata attributes such as
-    `#[handler]`/`#[persist]`/`#[rpc]`, and `pub` entrypoints), seeding them as
-    roots in `MC01`'s `ConcreteProgramPlan` collector.
-  - Ordinary internal/private types and leaf functions are omitted from
-    `ReflectionCatalog`, keeping them 100% eligible for private-leaf inlining,
-    DCE, and LLVM LTO.
-  - An optional `--emit-all-reflection` compiler flag supports editor and
-    debugger builds that want full read-only inspection without annotating every
-    private struct.
+| Plane | Capabilities | Constraints |
+| --- | --- | --- |
+| **Host / Tooling Plane (Rust SDK & `.kbc` Section 2)** | 1. Enumerate all linked exported functions, types (`struct`, `value struct`, `enum`, opted-in `host`), and `#[meta(...)]` annotations;<br>2. Full `TypeInfo` descriptors (public fields, enum variants, portable cycle-safe `abi_fingerprint`, `#[meta]` attributes);<br>3. Pure `&self` zero-rooting `Runtime::inspect_snapshot(...)` (modeled on `vm/strings/aggregate.rs`) PLUS shallow `&mut self` lazy dynamic accessors/mutators (`StructRoot`, `EnumRoot`, existing `IndexedRoot`). | Zero cost on ordinary script execution; `#[meta]` and descriptive labels live in optional `.kbc` Section 2 (`program.reflection`) and can be stripped in release builds (`--strip-meta`) without affecting execution. |
+| **Script Plane (`core::reflect` + existing `DC01–DC04` Downcast)** | 1. `core::reflect::{TypeId, type_name}` (`TypeId::of::<T>()` & `type_name::<T>()`);<br>2. Interface concrete type test & recovery (`ev.is::<T>()`, `ev.downcast::<T>()` — **owned by [interface-downcast-plan.md](interface-downcast-plan.md) `DC01–DC04`**, using verified `Ty` + collision-free linker-assigned `ConcreteTypeId(u32)`, NEVER a 64-bit hash!);<br>3. Compile-time `#[derive(Debug, PartialEq, Eq, Hash)]` for zero-overhead printing/comparison/hashing. | **No** script-visible string field lookup/mutation (`get_field("hp")` / `set_field("hp", v)`), **no** dynamic method invocation, and **no** `ObjHeader` expansion. |
 
-```text
-pub struct ReflectionCatalog {
-    pub types: Box<[ReflectedTypeInfo]>,        // indexed by dense TypeId / LayoutId
-    pub functions: Box<[ReflectedFuncInfo]>,    // indexed by dense FuncId (opted-in / pub only)
-    pub attr_index: HashMap<Box<str>, Box<[AttrTarget]>>, // fast lookup by attribute name
+### Existing Foundation Reused (Verified Against `main`)
+
+1. **`.kbc` Section 2 (`CompactProgram.reflection: Option<Vec<sections::Item>>`):**
+   Wire encode/decode and admission exist ([sections.rs:41-58](../crates/kagari-bytecode/src/program/sections.rs#L41-L58)),
+   but currently emit only `Function`/`Parameter` names with empty `attributes`
+   ([exports.rs:264-275](../crates/kagari-compiler/src/bytecode/compact_emit/metadata/exports.rs#L264-L275))
+   and require 6 concrete plumbing fixes for full `#[meta(...)]` + hot-reload
+   support (§2.1).
+2. **Host `StructRoot`, `StructField<T>`, `IndexedRoot`, `InterfaceRoot`, `Func`:**
+   Already implemented in [api/program.rs:170-210](../crates/kagari-runtime/src/api/program.rs#L170-L210),
+   [api/runtime/reflection.rs:169, 318-435](../crates/kagari-runtime/src/api/runtime/reflection.rs#L169),
+   and [api/runtime/dynamic.rs](../crates/kagari-runtime/src/api/runtime/dynamic.rs).
+3. **Existing 4-way `EnumStorage` & `EnumContract`:**
+   [verify/layout.rs:32-42](../crates/kagari-bytecode/src/verify/layout.rs#L32-L42)
+   already defines `EnumStorage::{Boxed, Scalar, Direct(u8), Nested { tag: u16, child: PackedEnum }}`,
+   and [vm/native/enumeration.rs:163-196](../crates/kagari-runtime/src/vm/native/enumeration.rs#L163-L196)
+   + [vm/strings/aggregate.rs:65-97](../crates/kagari-runtime/src/vm/strings/aggregate.rs#L65-L97)
+   already decode all 4 variants cleanly.
+
+---
+
+## 2. Pillar 1 — `#[meta(...)]` Pipeline, Section 2 Fixes & Host Export Enumeration
+
+### 2.1 Six Concrete Prerequisites to Make `.kbc` Section 2 + `#[meta(...)]` Sound
+
+Auditing `kagari-hir`, `kagari-sema`, `kagari-mir`, `kagari-bytecode`, and
+`kagari-runtime` uncovered 6 real pipeline gaps that **RF1** must resolve
+explicitly:
+
+1. **Plumb `#[meta(...)]` through Sema → MIR → `.unit` → `compact_emit`:**
+   Today HIR `AttributeFact`s are dropped before `VerifiedMirModule`,
+   `PublicItem`, and library `.unit` metadata (`crates/kagari-compiler/src/source/unit.rs`).
+   Carry validated `#[meta(...)]` entries for exported declarations/members into
+   `PublicItem` / `.unit` metadata so `compact_emit/metadata/exports.rs` can
+   emit them into Section 2.
+2. **Validate `#[meta(...)]` in Sema (prevent silent Section 2 wipeout!):**
+   [admit.rs:70-79](../crates/kagari-bytecode/src/program/sections/admit.rs#L70-L79)
+   rejects duplicate `Subject`s and duplicate attribute keys — and
+   [verify.rs:538-540](../crates/kagari-bytecode/src/verify.rs#L538-L540)
+   **silently sets `program.reflection = None` for the entire program** on any
+   single violation! Sema (`language/attributes.rs:37`) must validate
+   `#[meta(...)]` syntax and duplicate keys (or deterministically merge repeated
+   `#[meta(...)]` blocks into canonical unique keys / structured values) before
+   emission. Also intern attribute value strings in
+   [wire/encode/sections.rs:146-148](../crates/kagari-bytecode/src/wire/encode/sections.rs#L146-L148)
+   instead of writing raw inline blobs.
+3. **Inherent methods use `Subject::Function(FunctionRef)` (NOT `Subject::Method`):**
+   [admit.rs:58-63](../crates/kagari-bytecode/src/program/sections/admit.rs#L58-L63)
+   restricts `Subject::Method(ty, ordinal)` strictly to `TyKind::Trait(view)`
+   interface methods (emitting `Subject::Method` on a struct/enum inherent
+   method silently wipes out all of Section 2!). Emit inherent `pub` methods via
+   their concrete `Subject::Function(FunctionRef)` (matching `ExportTarget::Member`).
+4. **Fix all 4 hot-reload Section 2 gaps:**
+   - **Detect `#[meta]`-only edits in Sema:** Teach
+     [sema/program/update.rs](../crates/kagari-sema/src/program/update.rs#L413-L478)
+     / `declarations.rs` to record exported declarations whose `#[meta(...)]`
+     changed into the patch's Section 2 delta (otherwise editing `#[meta(...)]`
+     produces an empty patch and is silently ignored!).
+   - **Remap ALL subjects in [patch/resolve.rs:202-209](../crates/kagari-bytecode/src/patch/resolve.rs#L202-L209):**
+     Remap `Subject::Static(row)` (accounting for `part.cell_refs.len()`
+     prepended by [patch/scope.rs:172-202](../crates/kagari-bytecode/src/patch/scope.rs#L172-L202)),
+     `Subject::Module`, and skip/exclude stripped `Function::Reference` entries
+     (which otherwise have `id.index() >= program.functions.len()` and nuke
+     Section 2!).
+   - **Allow installed types in patch Section 2:** Seed `patch/scope.rs::types`
+     and `wire/encode/patch.rs` type tables with installed `Ty`s referenced by
+     `patch.reflection`, and let `verify_patch` admit `Subject::{Type, Field,
+     Variant}` against the base lineage's installed layouts.
+   - **Runtime storage & partial-patch merge:** Extend
+     [code/reload/descriptions.rs](../crates/kagari-runtime/src/code/reload/descriptions.rs)
+     beyond function `Labels` to store and incrementally merge
+     `Type`/`Field`/`Variant`/`Static`/`Module` metadata and `MetaMap`s across
+     patches.
+5. **Real `--strip-meta` support on BOTH `kg compile` and `kg build`:**
+   Today `kg compile --strip-debug` ([standalone.rs:90-93](../crates/kagari-cli/src/standalone.rs#L90-L93))
+   only omits external `SourcePackage` text, leaving Section 2 intact, and
+   `kg build` has no strip flag. Add `--strip-meta` (included in
+   `standalone/cache.rs` cache keys) that sets `program.reflection = None` prior
+   to encoding.
+6. **Private items never emitted:** Private declarations, private fields, and
+   private methods are never written to Section 2.
+
+### 2.2 Host Export Enumeration & `TypeInfo` APIs (`Program` / `SharedProgram`)
+
+```rust
+impl Program { // and SharedProgram (on committed snapshot)
+    /// Enumerate all linked exported concrete function applications & #[meta].
+    pub fn exported_functions(&self) -> Vec<ExportedFunctionInfo>;
+
+    /// Enumerate all linked exported concrete types (struct, value struct, enum,
+    /// and Host types permitted by HostReflectionPolicy) & #[meta].
+    pub fn exported_types(&self) -> Vec<TypeInfo>;
+
+    /// Inspect any linked exported type by exact path (handles struct, value struct, enum, host).
+    pub fn type_info(&self, path: &str, arguments: &[Ty]) -> Result<TypeInfo, TypeMetadataError>;
 }
 
-pub struct ReflectedTypeInfo {
-    pub type_id: TypeId,
-    pub name: Box<str>,
-    pub kind: ReflectedTypeKind,                // Struct(fields) | Enum(variants) | Host | ...
-    pub attrs: Box<[AttributeEntry]>,
-    pub abi_fingerprint: u64,
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TypeInfoKind {
+    Struct(StructInfo),
+    ValueStruct(StructInfo),
+    Enum(EnumInfo),
+    /// Exposed per HostReflectionPolicy:
+    /// - Hidden       -> omitted from exported_types() / type_info()
+    /// - TypeNameOnly -> Host(HostTypeInfo { fields: [] })
+    /// - Metadata     -> Host(HostTypeInfo { fields: declared host fields })
+    Host(HostTypeInfo),
 }
 
-pub struct ReflectedFieldInfo {
-    pub field_id: u16,                          // physical slot index (O(1) offset: ptr + 8 + idx*8)
-    pub name: Box<str>,
-    pub ty: MirTy,
-    pub writable: bool,                         // true only for declared `var` fields
-    pub visibility: Visibility,
-    pub attrs: Box<[AttributeEntry]>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeInfo {
+    /// Canonical primary export path (plus any public alias paths, deduplicated with cycle detection).
+    pub path: String,
+    pub aliases: Vec<String>,
+    pub ty: Ty,
+    pub kind: TypeInfoKind,
+    /// Portable, cycle-safe layout/ABI fingerprint (see rules below).
+    pub abi_fingerprint: [u8; 32],
+    pub meta: MetaMap,
 }
 ```
 
-### Layer 2: Host-Side Reflection API (Primary Workhorse)
+- **Concrete linked applications only (honest Compact boundary):**
+  Uninstantiated generic templates (`pub struct Box<T>`) have no Compact layout
+  rows and are not returned. Instantiated generics emit one `TypeInfo` per
+  linked concrete `Ty` (distinguished by `ty` arguments). Walking
+  `Exports::names` (`kagari-bytecode/src/patch/exports.rs:20-35`) uses explicit
+  visited-set **cycle detection** for cyclic/diamond `pub use` re-exports and
+  deduplicates by canonical `Ty`.
+- **`HostReflectionPolicy` (all 3 variants honored):** Queries
+  `self.linked.image.host.bindings()` (`Hidden`, `TypeNameOnly`, `Metadata` in
+  [declarations/host.rs:55-59](../crates/kagari-exec/src/declarations/host.rs#L55-L59)),
+  never encoding Host policy into `.kbc`.
+- **Portable, cycle-safe `abi_fingerprint: [u8; 32]`:** Computed via fixed-seed
+  domain-separated hash over the **logical** layout graph (breaking nominal
+  recursion cycles via canonical `DefinitionId` + concrete type arguments):
+  - For structs: `is_value` (`struct` vs `value struct`), exact total field
+    count, and for each field in declaration order: type + `mutable` +
+    `visibility` + (field name **only** if `Visibility::Public`, so private
+    field layout changes invalidate the fingerprint without leaking private
+    field names!).
+  - For enums: variant order/ordinals, variant names, `VariantShape`
+    (`Positional` vs `Named(labels)`), and payload field types.
+  - Independent of target pointer width (`32`/`64`) and `has_buffer` so
+    fingerprints remain portable across host platforms.
 
-Split cleanly between pure static introspection (no `Runtime` needed) and
-value-level structural operations (using `&mut Runtime`):
+---
 
-1. **Static catalog queries (`&Program` / `&SharedProgram`):**
-   - `program.reflection().functions_with_attr("handler")` → yields attribute
-     arguments, exact signatures, and entry handles ready to bind as `TypedFunc`.
-   - `program.reflection().types_with_attr("persist")` → yields full
-     `ReflectedTypeInfo` (fields, variants, `abi_fingerprint`, attributes).
-   - **Hot-reload integration:** On `SharedProgram::reload()`, hosts re-scan
-     the new `ProgramImage::reflection()` once to atomically refresh route
-     tables, persistence schemas, and editor inspector panels.
-2. **Value-level structural access (`&mut Runtime`):**
-   - `rt.reflect_read_field(obj, field_id)` /
-     `rt.reflect_write_field(obj, field_id, val)`: indexes directly via
-     `StructLayout` (`ptr + 8 + idx*8`) in `O(1)` (string-to-`field_id` lookup
-     happens once when building/caching a schema), strictly enforcing
-     `field.writable` (`val` rejects writes), exact `MirTy` checks, and GC write
-     barriers.
-   - `rt.reflect_enum_variant(obj)` / `rt.reflect_construct(type_id, fields)`:
-     powers generic Rust-side serializers (`json::stringify(val)`,
-     `json::parse::<T>(s)`, MessagePack, savegames) and editor inspectors with
-     zero per-type boilerplate.
-   - `rt.reflect_call(func_id, args)`: invokes only reflected/exported entries
-     through ordinary checked call validation (never bypassing visibility or
-     `ParamExpectation`).
+## 3. Pillar 2 — Host Inspection (`InspectSnapshot` + `EnumRoot` + `IndexedRoot`)
 
-### Layer 3: Script-Visible Reflection — Open Tier Decision
+To eliminate `&self` borrow conflicts, `RootSlab` pinning/OOM, and unboxed
+`StoredField::Inline` GC allocations, split host inspection cleanly into **two
+complementary APIs**:
 
-Script-visible reflection capability is intentionally **undecided / open** and
-structured into three progressive tiers so Kagari can start minimal and expand
-only if concrete scripting use cases justify it:
+### 3.1 Pure `&self`, Zero-Rooting `Runtime::inspect_snapshot` (For Panels, Debuggers & Snapshots)
 
-| Tier | Script-Visible Surface | Strengths | Costs / Risks |
+Modeled directly on [vm/strings/aggregate.rs:28-144](../crates/kagari-runtime/src/vm/strings/aggregate.rs#L28-L144):
+
+```rust
+impl Runtime {
+    /// Produce a bounded, cycle-safe owned inspection tree using `&self` ONLY.
+    /// Mints ZERO `RootSlab` handles and triggers ZERO GC allocations
+    /// (reads `StoredField::Inline` directly from `heap.scalars(receiver)`).
+    pub fn inspect_snapshot(
+        &self,
+        target: &impl ReflectedRoot,
+        cancel: &CancellationToken,
+    ) -> Result<InspectSnapshot, ReflectionAccessError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum InspectSnapshot {
+    Unit,
+    Bool(bool), Char(char),
+    I8(i8), I16(i16), I32(i32), I64(i64),
+    U8(u8), U16(u16), U32(u32), U64(u64),
+    F32(f32), F64(f64),
+    String(String),
+    Struct { ty: Ty, is_value: bool, fields: Vec<SnapshotField> },
+    Enum { ty: Ty, variant_index: u32, variant_name: String, payload: Vec<SnapshotField> },
+    Array { ty: Ty, len: usize, elements: Vec<InspectSnapshot> },
+    Tuple { ty: Ty, elements: Vec<InspectSnapshot> },
+    Cycle { ty: Ty },       // back-edge detected cleanly without stack overflow
+    DepthLimited { ty: Ty },
+    Opaque { ty: Ty },      // closures, futures, interfaces, Host handles, private types
+}
+```
+
+- **Enforces `ConversionLimits` + `CancellationToken`:** Protects Host UIs from
+  cyclic graphs and unbounded trees; cycle detection tracks visited heap
+  `GcSlot`s in a `HashSet<GcSlot>`, explicitly skipping `slot.is_inline()`
+  immediate values and `EnumStorage::Direct(tag)` payload-aliasing wrappers
+  (matching [vm/dto/types.rs:236-254](../crates/kagari-runtime/src/vm/dto/types.rs#L236-L254)).
+- **Exact 4-way `EnumStorage` decoding:** Reuses `AggregateContracts::enumeration`
+  and decodes all 4 real variants from [verify/layout.rs:32-42](../crates/kagari-bytecode/src/verify/layout.rs#L32-L42):
+  `Boxed` (heap `ObjKind::Fields`/`WithTailHeader`, with empty variants as
+  inline immediates on 64-bit), `Scalar` (odd-tagged immediate), `Direct(u8)`
+  (unboxed `Struct`/`Array`/`Buffer` pointer aliasing payload), and
+  `Nested { tag: u16, child: PackedEnum }` (`GcSlot::nested_enum` /
+  `nested_payload`).
+
+### 3.2 Shallow `&mut self` Dynamic Handles & Checked Mutators (`EnumRoot` + Existing `IndexedRoot`)
+
+For interactive Inspector UIs that expand one node at a time or mutate a
+`pub var` field without re-snapshotting the whole object:
+
+- **`EnumRoot` (no `generation` field!):** Unlike `StructRoot` (which reads
+  `ObjHeader` `struct_epoch`), enums have **no per-object epoch header**
+  (`Boxed` uses `layout_tag` for variant ordinal; `Scalar`/`Nested`/empty
+  variants are immediate words; `Direct(u8)` shares the payload header).
+  `EnumRoot` therefore validates **lineage + actor `RootSlab` ownership + exact
+  `Ty`** (matching existing `InterfaceRoot` in
+  [api/runtime/reflection.rs:150-153](../crates/kagari-runtime/src/api/runtime/reflection.rs#L150-L153)),
+  and wraps `TypedRoot` (since `GcHeap::root` already accepts both heap and
+  inline non-null `GcSlot`s).
+- **Reuse existing untyped `IndexedRoot` (`api/runtime/reflection.rs:169`):**
+  Extend `ValType` and `Value` in [api/runtime/dynamic.rs:78-94](../crates/kagari-runtime/src/api/runtime/dynamic.rs#L78-L94)
+  with:
+  - `ValType::Enum(Ty)` / `Value::Enum(EnumRoot)`
+  - `ValType::Indexed(Ty)` / `Value::Indexed(IndexedRoot)` (covers both
+    `Array` and `Tuple`, avoiding invalid non-generic `ArrayRoot`!)
+  - `Value::Opaque(Ty)` (so shallow dynamic field reads can represent closures,
+    futures, Host handles, interfaces, or non-exported types cleanly without
+    failing the whole object read).
+- **Shallow `&mut self` dynamic APIs (all taking `cancel: &CancellationToken`):**
+  - `Runtime::reflect_field_dynamic(&mut self, root: &StructRoot, name: &str, cancel) -> Result<Value, ReflectionAccessError>`
+  - `Runtime::reflect_set_field_dynamic(&mut self, root: &StructRoot, name: &str, value: &Value, cancel) -> Result<(), ReflectionAccessError>`
+    (checks `Visibility::Public`, `mutable == true`, `!is_value`, exact `Ty`,
+    actor/generation, GC write barrier, and Host-storage rejection)
+  - `Runtime::reflect_enum_variant(&self, root: &EnumRoot) -> Result<(u32, &str), ReflectionAccessError>`
+  - `Runtime::reflect_enum_payload_dynamic(&mut self, root: &EnumRoot, index: usize, cancel) -> Result<Value, ReflectionAccessError>`
+
+---
+
+## 4. Pillar 3 — Script-Side Restrained Reflection & Verified Downcast Security
+
+### 4.1 `core::reflect::{TypeId, type_name}` (Valid Kagari Syntax & Verified Bytecode)
+
+Using actual Kagari surface syntax (bare trait names — **no** `dyn`, `val`
+field modifiers, `#[derive(PartialEq, Eq, Hash, Debug)]` — **no** `Copy`/`Clone`,
+and `::<T>()` turbofish):
+
+```kagari
+// In library/core/core/reflect.kgr:
+#[derive(PartialEq, Eq, Hash, Debug)]
+pub value struct TypeId {
+    val raw: u64, // private: user code CANNOT forge `TypeId { raw: ... }`!
+}
+
+// Script usage:
+use core::reflect::{TypeId, type_name};
+
+val id: TypeId = TypeId::of::<Player>();
+val name: String = type_name::<Player>();
+```
+
+**Bytecode & Dual-Bank ABI soundness (solving `SlotBank::Ref` + private-field visibility):**
+- Because `TyKind::ValueStruct` lives in `SlotBank::Ref`
+  ([representation.rs:148-153](../crates/kagari-exec/src/abi/representation.rs#L148-L153))
+  and `MakeStruct` forbids external callers from constructing a struct with
+  private fields ([aggregates.rs:46-55](../crates/kagari-bytecode/src/verify/structure/aggregates.rs#L46-L55)),
+  `TypeId::of::<T>()` CANNOT lower to `LoadConst` + `MakeStruct` at external
+  call sites.
+- **Clean solution (two valid options — pick Option A as default):**
+  - **Option A (Recommended):** Emit a dedicated verified opcode
+    `LoadTypeId(dst: TypeId, type_idx)` where `kagari-bytecode` verifies
+    `dst` has exact type `core::reflect::TypeId` and `type_idx` names a valid
+    closed `Ty` (excluding `!` if disallowed, or admitting all closed `Ty`s
+    uniformly). At link time the runtime binds the deterministic canonical
+    128-bit or 64-bit value (and `Frame` component-home lowering places `TypeId`
+    directly into its single `u64` scalar register via `GroupLayout::Product`!).
+  - **Option B:** Represent `TypeId` as a tiny sealed builtin/opaque scalar
+    value type (`BuiltinType::TypeId` in `SlotBank::Scalar`), allowing direct
+    `LoadConst` without `ValueStruct` boxing. *(Evaluate during RF3 against
+    `BuiltinType` churn; Option A keeps `BuiltinType` untouched!)*
+- **Deterministic cross-reload canonical hash (NOT `RandomState`!):**
+  Because `TyData.hash` and `DefinitionNode.hash` use process-randomized
+  `RandomState`, compute `TypeId`'s canonical hash with a fixed-seed
+  domain-separated cryptographic/64-bit hash (e.g. BLAKE3 truncated or
+  `u128` `[u64; 2]`) over the **complete** canonical `Ty` grammar:
+  `PackageId`, `ModuleIdentity`, `DefinitionId` (including `occurrence`),
+  `CompactModule::realization_of`, `Struct` vs `ValueStruct`, `NativeObject` vs
+  `Host`, `NominalTy.arguments`, `NominalTy.associated_types`, `RangeKind`,
+  `Function`, `BuiltinType`, and `Trait` — after resolving all type aliases!
+  **Crucial invariant:** `TypeId` is a **script-facing identity key only**
+  (e.g., for `HashMap<TypeId, Component>`); it is **NEVER trusted by the VM or
+  JIT to guard any unsafe memory cast or unboxing!**
+- **`type_name::<T>()` contract:** Explicitly documented as **best-effort
+  diagnostic display text** (non-stable across refactoring; omits private module
+  internals if stripped or uses canonical declaration path when present; emits a
+  leased string constant only at sites where `type_name` is actually invoked).
+
+### 4.2 Interface `is::<T>()` & `downcast::<T>()` — Delegated to `DC01–DC04` (No Parallel Queue!)
+
+Per `AGENTS.md` (*"do not create parallel queues"*), interface type tests and
+recovery (`ev.is::<T>() -> bool`, `ev.downcast::<T>() -> Option<T>`) remain
+**owned by [interface-downcast-plan.md](interface-downcast-plan.md) (`DC01–DC04`)**.
+This section records the **Compact/Runtime security and architecture contract**
+established by Red-Team #2 so `DC01–DC04` shares zero-overhead infrastructure
+with reflection cleanly:
+
+1. **Zero sandbox escape & zero hash-collision UB (verified `Ty` + linker `ConcreteTypeId(u32)`):**
+   - **Never** pass a raw `u64` `TypeId` hash into a downcast opcode.
+   - Split into two verified instructions mirroring `TestEnumVariant` +
+     `GetEnumPayloadScalar/Ref` ([word.rs:94-96, 314-318](../crates/kagari-bytecode/src/word.rs#L94-L96)):
+     - **`InterfaceIs(dst: Bool, r_iface: Trait, type_idx)`**: Verifier proves
+       `r_iface` is `TyKind::Trait(_)`, `dst` is `Bool`, and `type_idx` names a
+       valid closed `Ty` (unrelated concrete types are permitted and evaluate to
+       `false`!).
+     - **`InterfaceUnboxScalar` / `InterfaceUnboxRef` (`dst: T, r_iface: Trait`)**:
+       Verifier derives `T` directly from `dst`'s verified `SlotType::Value(T)`
+       and proves `SlotBank::for_value(T)`. Runtime **dynamically rechecks**
+       `applications[app_id].receiver_type == expected_concrete_id` (trapping
+       with `Fault::InvalidInterface` on mismatch so forged `.kbc` calling
+       `InterfaceUnbox` directly is 100% memory-safe!), then unboxes
+       `InterfaceReceiver::{Scalar(u64), Ref(GcSlot)}` (with `Frame::complete_effect`
+       automatically unpacking `ValueStruct`/`Tuple`/`Wide` component homes!).
+   - Lower `ev.downcast::<T>()` in MIR to
+     `if InterfaceIs(ev, T) { Option::Some(InterfaceUnbox(ev)) } else { Option::None }`,
+     reusing 100% of `MakeEnum`, all 4 `EnumStorage` encodings, GC rooting, and
+     Cranelift codegen.
+2. **Zero `ObjHeader` growth & zero `Application` growth:**
+   - Add an append-only, lineage-local interner
+     `concrete_types: HashTrieMapSync<Ty, ConcreteTypeId(u32)>` directly to
+     `InterfaceSlots` ([code/interfaces.rs:186-190](../crates/kagari-runtime/src/code/interfaces.rs#L186-L190),
+     already shared across hot-reload patches!).
+   - Store `receiver_type: ConcreteTypeId(u32)` on **every**
+     `interfaces::Application` row (both child and supertrait `ancestors` rows,
+     since `UpcastInterface` allocates a new box with the parent's
+     `application_id`!). Packs beside `view: ViewId(u32)` with **0 extra bytes**.
+3. **Mandatory edge cases resolved in `DC01` before implementation:**
+   - **Host types (`Option<HostType>` vs `Fault::HostStorage`):** Today
+     `MakeEnum` unconditionally rejects Host handles with `Fault::HostStorage`
+     ([vm/host.rs:329-382](../crates/kagari-runtime/src/vm/host.rs#L329-L382))
+     because `opaque_storage_reference` treats `TyKind::Enum` as opaque.
+     `DC01` must either exclude `Host` targets from `downcast::<T>()` (keeping
+     `is::<HostType>()` + revoked-handle liveness checks) OR explicitly extend
+     `opaque_storage_reference` and `Option<HostType>` admission before
+     allowing `downcast::<HostType>()`.
+   - **Reboxed interfaces (`impl TraitB for TraitA`):** Explicitly specify in
+     `DC01` whether `is`/`downcast` inspects only the outermost boxed receiver
+     or peels nested `ObjKind::Interface` boxes, plus method-vs-intrinsic name
+     collision rules and `!` (`Never`) handling.
+
+---
+
+## 5. Phased Rollout Plan (`RF1`–`RF3` + Linked `DC01–DC04`)
+
+| Phase | Scope | Primary Owners | Acceptance Gate |
 | --- | --- | --- | --- |
-| **Tier 0 (Minimal — Rust / Bevy style)** | Only `is<T>` / `downcast<T>` (1-op `VTable::concrete_type_id` check) + `type_name::<T>()`. Serialization (`json::stringify` / `parse::<T>`) and framework scanning run in Rust host via Layer 2 and expose clean `native fn`s to scripts. | Zero script-side dynamic reflection complexity; fastest execution; smallest language surface. | Scripts cannot self-implement custom annotation-driven frameworks without a Rust host helper. |
-| **Tier 1 (Read-Only Introspection — Go read-only `reflect.Type` style)** | Tier 0 + read-only `TypeInfo` / `FieldInfo` / `AttrValue` inspection in scripts (`type_of::<T>()`, `type_of_val(x)`). **No** script-side dynamic field writes or arbitrary method invocation. | Enables script-side generic printers, validators, and read-only schema checks while keeping mutation and calls 100% static. | Exposes a public read-only metadata API in `core`/`std` that must stay stable across releases. |
-| **Tier 2 (Full Dynamic Script Reflection — C# / Java style)** | Tier 1 + script-side `reflect::set_field(obj, field, val)` and `reflect::invoke(func, args)`. | Enables pure-script DI containers, dynamic RPC routers, or generic scripting serializers. | High API/security surface; invites slow string-driven script code; requires careful hot-reload & access enforcement. |
-
----
-
-## 3. Compatibility with Backend Redesign (`RE00`–`RE04`) and Future LLVM AOT
-
-1. **Zero `ObjHeader` expansion (`RE01`):** `ObjHeader` (8B) already carries
-   `layout_id` and `VTable` already carries `concrete_type_id`. Both
-   `downcast<T>` and `reflect_read_field` piggyback directly on existing layouts
-   with **0 extra bytes per heap object**.
-2. **Collector & DCE harmony (`MC01`–`MC02`):** Opt-in `#[reflect]` and
-   registered host-attribute targets register as explicit roots in `MC01`'s
-   `ConcreteProgramPlan` collector, while unannotated internal code remains free
-   for private-leaf inlining and DCE.
-3. **LLVM AOT compatibility (`Compiler §6.4`):** Because `ReflectionCatalog` is
-   a static read-only metadata table carrying `#[repr(C)]` field byte offsets,
-   LLVM AOT needs only thin uniform call trampolines for opted-in/public
-   reflected functions — zero runtime JIT, zero DWARF metadata parsing, and full
-   ThinLTO on all non-reflected internal code.
-4. **Security & semantic boundaries (`AGENTS.md`):** Reflection stays strictly
-   within declared metadata and access rules; no runtime type mutation, no
-   visibility/publication bypass, and no unrooted GC pointers across reflection
-   calls.
-
----
-
-## 4. Open Questions to Settle Before Activation
-
-1. **Script-side tier selection:** Start at **Tier 0** (host-driven reflection +
-   script `is`/`downcast`) or include **Tier 1** (read-only script `TypeInfo`)?
-2. **Attribute registration contract:** Should hosts declare recognized
-   reflection attributes (`#[handler]`, `#[persist]`) on `HostPackage` so typos
-   produce compile-time diagnostics in `kagari-sema`, or allow arbitrary
-   structured attributes?
-3. **Generic instantiations & `host struct` exposure:** Which concrete generic
-   instantiations of a `#[reflect] struct Box<T>` enter `ReflectionCatalog`
-   (reachable instantiations only), and how do `host struct` `.field`/`.field_mut`
-   descriptors mirror into `ReflectedFieldInfo`?
-4. **Alignment with downcast:** Reconcile `is<T>` / `downcast<T>` surface syntax
-   with [interface-downcast-plan.md](interface-downcast-plan.md) when activated.
+| **RF1 (`#[meta]` Section 2 Plumbing, Hot-Reload Patching, Host Export Discovery & `--strip-meta`)** | Plumb `#[meta(...)]` from HIR through Sema validation, MIR, `PublicItem`, `.unit`, and `compact_emit` into `.kbc` Section 2 (interning values, using `Subject::Function` for inherent `pub` methods); fix `sema/program/update.rs`, `patch/resolve.rs` (`Subject::Static`/`Module`/`Function::Reference`), `patch/scope.rs`, and `wire/encode/patch.rs` for installed-type & `#[meta]`-only patches; extend `code/reload/descriptions.rs`; expose `Program::exported_functions()`, `exported_types()` (cycle-safe `Exports` walk + all 3 `HostReflectionPolicy` variants + portable cycle-safe `abi_fingerprint`), `type_info()`, `MetaMap`; add `--strip-meta` to `kg compile` (incl. `standalone/cache.rs`) and `kg build`. | `kagari-sema`, `kagari-mir`, `kagari-bytecode`, `kagari-compiler`, `kagari-runtime/src/code/`, `api/program.rs`, `kagari-cli` | • Wire round-trip & hot-reload tests verify `#[meta(...)]`-only edits on functions, structs, fields, enums, variants, and inherent methods propagate cleanly without dropping Section 2;<br>• Duplicate `#[meta]` keys are caught or merged deterministically (never silently wiping Section 2);<br>• `--strip-meta` drops Section 2 with zero execution regression; private items never appear in Section 2 or `exported_*()`. |
+| **RF2 (Host `EnumRoot`, `IndexedRoot` in `Value`, `&self` `InspectSnapshot` & Dynamic Mutators)** | Add `ReflectedEnum` (4 real `EnumStorage` encodings: `Boxed`, `Scalar`, `Direct(u8)`, `Nested`), `EnumRoot` (validated by lineage + `RootSlab` + `Ty`, no `generation`), `Value::{Enum, Indexed(IndexedRoot), Opaque}`, pure `&self` zero-rooting `Runtime::inspect_snapshot(&self, target, cancel)` with `ConversionLimits` + cycle detection, and `&mut self` `reflect_field_dynamic` / `reflect_set_field_dynamic` / `reflect_enum_payload_dynamic`. | `kagari-runtime/src/code/reflection.rs`, `api/runtime/reflection.rs`, `api/runtime/dynamic.rs` | • Tests cover all 4 real `EnumStorage` variants (`Boxed`, `Scalar`, `Direct`, `Nested`), `StoredField::Inline` reads under `&self` with **0** `RootSlab` growth, cyclic-graph & `Direct`-wrapper cycle tests, `value struct` read-only enforcement, private-field hiding, and `CancellationToken` checks. |
+| **RF3 (Script `core::reflect::{TypeId, type_name}`)** | Add `library/core/core/reflect.kgr` (`pub value struct TypeId { val raw: u64 }`, `TypeId::of::<T>()`, `type_name::<T>()`); add verified `LoadTypeId` opcode (preventing external `TypeId` forgery while preserving `SlotBank::Ref` + `GroupLayout::Product` scalar transport); implement fixed-seed deterministic canonical `Ty` hash. | `library/core`, `kagari-sema`, `kagari-mir`, `kagari-bytecode`, `kagari-compiler`, `kagari-runtime` | • `TypeId::of::<T>()` produces identical IDs across type aliases and compatible hot-reload patches (independent process runs!), distinct IDs for `Vec<i32>` vs `Vec<f64>`, and `MakeStruct(TypeId)` from external bytecode is rejected by the verifier;<br>• `type_name::<T>()` works on `--strip-meta` artifacts without bloating unqueried types. |
+| **Linked: `DC01–DC04`** | Owned by [interface-downcast-plan.md](interface-downcast-plan.md): `InterfaceIs` + dynamically rechecked `InterfaceUnboxScalar/Ref` using lineage-local `ConcreteTypeId(u32)` on `InterfaceSlots` / `Application`, resolving `Host` `Option<HostType>`, `impl TraitB for TraitA` reboxing, and method-name collisions. | See [interface-downcast-plan.md](interface-downcast-plan.md) | Forged `.kbc` calling `InterfaceUnbox` on wrong type traps with `Fault::InvalidInterface` (zero UB); works across ref, scalar, `value struct`, inline enum, supertrait upcast, and retained v1 interface boxes across hot reload. |
