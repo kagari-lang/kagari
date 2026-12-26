@@ -340,7 +340,9 @@ impl DocumentRequest {
             || matches!(
                 self,
                 Self::Semantic(
-                    SemanticRequest::PrepareCallHierarchy | SemanticRequest::PrepareTypeHierarchy,
+                    SemanticRequest::Definition
+                        | SemanticRequest::PrepareCallHierarchy
+                        | SemanticRequest::PrepareTypeHierarchy,
                     _
                 )
             )
@@ -395,10 +397,14 @@ impl DocumentRequest {
             Self::Semantic(method, params) => {
                 let position = params.position;
                 match method {
-                    SemanticRequest::Definition => {
-                        to_value(language::definition(input, views, position, cancel)?)
-                            .map_err(|error| error.to_string())
-                    }
+                    SemanticRequest::Definition => to_value(language::definition(
+                        input,
+                        views,
+                        request.workspace.ok_or("missing definition inputs")?,
+                        position,
+                        cancel,
+                    )?)
+                    .map_err(|error| error.to_string()),
                     SemanticRequest::TypeDefinition => {
                         navigation::type_definition(input, views, position, cancel)
                     }

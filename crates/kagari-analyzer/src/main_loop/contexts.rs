@@ -146,6 +146,9 @@ impl MainLoop<'_> {
         let mut files_by_context = BTreeMap::<_, BTreeSet<_>>::new();
         for file in self.text.open.keys().filter_map(|id| physical.file(*id)) {
             for key in self.context_keys(file) {
+                if key == ContextKey::Rootless && self.roots.awaiting_binding(file.name()) {
+                    continue;
+                }
                 files_by_context.entry(key).or_default().insert(file.id());
             }
         }

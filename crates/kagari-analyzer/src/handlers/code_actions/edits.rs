@@ -4,7 +4,6 @@ use super::{Selector, Trigger, poll};
 use crate::{
     handlers::{RequestInput, refactoring::WorkspaceInputs},
     language::range,
-    protocol::source_uri,
 };
 use kagari_analyzer::ide::code_actions::EditPlan;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
@@ -122,7 +121,7 @@ impl Candidate {
                 return None;
             }
             let file = workspace.physical.file(id)?;
-            let uri = source_uri(file.name())?;
+            let uri = workspace.uri(file)?;
             let mut edits = Vec::with_capacity(group.len());
             let mut previous = None;
             for edit in group {
@@ -146,7 +145,7 @@ impl Candidate {
             documents.push(TextDocumentEdit {
                 text_document: OptionalVersionedTextDocumentIdentifier {
                     uri,
-                    version: Some(*workspace.versions.get(&id)?),
+                    version: Some(workspace.open.get(&id)?.version),
                 },
                 edits: edits.into_iter().map(OneOf::Left).collect(),
             });
@@ -197,7 +196,7 @@ pub(super) fn offers(
         input.name(),
         input.id(),
         input.revision(),
-        workspace.versions.get(&input.id()),
+        workspace.open.get(&input.id()),
         request.generation,
         request.client.document_changes,
         views,
@@ -214,7 +213,10 @@ pub(super) fn offers(
             .map(|edit| {
                 (
                     site(edit.span),
-                    workspace.versions.get(&edit.span.file),
+                    workspace
+                        .open
+                        .get(&edit.span.file)
+                        .map(|doc| (doc.epoch, doc.version)),
                     &edit.replacement,
                 )
             })
@@ -229,6 +231,10 @@ pub(super) fn offers(
         if !seen.insert(changes) {
             continue;
         }
+        workspace
+            .touched
+            .borrow_mut()
+            .extend(candidate.edits.iter().map(|edit| edit.span.file));
         let is_preferred = match &candidate.evidence {
             Evidence::Compiler(_, Applicability::MaybeIncorrect) => Some(false),
             _ => None,
@@ -253,7 +259,7 @@ fn site(span: FileSpan) -> (FileId, Revision, usize, usize) {
 }
 
 fn evidence_stamp(workspace: &WorkspaceInputs, evidence: &Evidence) -> u64 {
-    let document = |span: FileSpan| (site(span), workspace.versions.get(&span.file));
+    let document = |span: FileSpan| (site(span), workspace.open.get(&span.file));
     match evidence {
         Evidence::Indexed(target) => {
             STAMPS.hash_one(target.as_ref().map(|(id, origin)| (id, document(*origin))))

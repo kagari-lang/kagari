@@ -29,6 +29,7 @@ mod disk_project;
 mod host_checks;
 mod local;
 pub mod module_files;
+pub mod physical;
 mod project;
 
 #[cfg(test)]

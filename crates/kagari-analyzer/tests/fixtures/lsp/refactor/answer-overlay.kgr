@@ -1,0 +1,7 @@
+pub fn helper() -> i32 {
+    7
+}
+
+pub fn answer() -> bool {
+    true
+}

@@ -38,7 +38,8 @@ impl EditorWorkspace {
     /// package acquisition policy. No lock is read or written for editor analysis.
     pub fn from_disk(root: &Path, cancel: &CancellationToken) -> Result<Self, String> {
         let mut sources = SourceDatabase::new(path_text(root)?).map_err(display_error)?;
-        let Some(capture) = capture_project(root, None, cancel)? else {
+        let Some(capture) = capture_project(root, None, cancel).map_err(|error| error.message)?
+        else {
             return Self::new(sources).map_err(display_error);
         };
         let bases = capture

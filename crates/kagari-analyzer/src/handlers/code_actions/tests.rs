@@ -1,7 +1,7 @@
 //! Suggestions not yet emitted by a language rule, exercised at the LSP boundary.
 
 use super::*;
-use crate::handlers::lifecycle::ClientFeatures;
+use crate::{handlers::lifecycle::ClientFeatures, state::text::OpenDocument};
 use kagari_source::{
     diagnostic::Severity,
     identity::FileSpan,
@@ -35,7 +35,19 @@ impl Example {
                 views: Vec::new(),
                 physical,
                 graphs: Vec::new(),
-                versions: [(input.id(), 3), (other.id(), 9)].into(),
+                open: [(&input, 3), (&other, 9)]
+                    .map(|(file, version)| {
+                        (
+                            file.id(),
+                            OpenDocument {
+                                uri: file.name().parse().unwrap(),
+                                version,
+                                epoch: 1,
+                            },
+                        )
+                    })
+                    .into(),
+                touched: Default::default(),
             },
             input,
         }
@@ -148,7 +160,7 @@ fn multipart_edits_require_every_target_and_use_its_version_and_utf16_coordinate
     };
     let rejected = example.candidates(vec![proposal(invalid), proposal(stale)]);
     assert!(example.offers(rejected).is_empty());
-    example.workspace.versions.remove(&example.secondary.file);
+    example.workspace.open.remove(&example.secondary.file);
     assert!(
         example
             .offers(example.candidates(vec![proposal(example.secondary)]))
@@ -171,8 +183,10 @@ fn secondary_evidence_invalidates_an_unchanged_single_file_fix() {
 
     example
         .workspace
-        .versions
-        .insert(example.secondary.file, 10);
+        .open
+        .get_mut(&example.secondary.file)
+        .unwrap()
+        .version = 10;
     let updated = actions(&example).pop().unwrap();
     assert_eq!(updated.action.edit, original.action.edit);
     assert!(!updated.matches(&original.action, &original.stamp));

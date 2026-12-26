@@ -16,6 +16,7 @@ use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct OpenDocument {
     pub(crate) uri: Uri,
     pub(crate) version: i32,

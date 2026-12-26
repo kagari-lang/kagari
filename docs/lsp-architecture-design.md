@@ -294,11 +294,19 @@ owners and revision before publishing a completion, the document epoch
 and revision for formatting and the workspace generation for workspace
 edits. Resolve data must identify an item or action the server issued.
 
-Code actions and their resolve requests capture open document versions
-at dispatch. A same-text change can advance the client version without
-changing the workspace generation. A versioned `TextDocumentEdit` can
-therefore carry an older version when it arrives. The client must check
-that version before applying it. Rename uses unversioned `changes`.
+Code actions, their resolve requests and both rename paths capture open
+URI, lifetime and version at dispatch. For rename, validate touched sources
+and ownership before publishing. A same-text change can advance the client
+version without changing the workspace generation. With `documentChanges`
+keep the captured version (`null` for closed files); the client must check it.
+For legacy `changes` reject a version mismatch. Never carry edits across a
+close and reopen, even if the client reuses the same version.
+
+On Windows, route possible aliases conservatively. Only the acquisition
+worker can bind a disk route to the open source ID: verify approved paths,
+entry names and identities through each parent and leaf. Keep distinct
+entries, package identities, overlay revisions and disk bases separate.
+Reject ambiguous input rather than publishing disk offsets for an overlay.
 
 ### 5.4 Diagnostic sources and stale results
 
@@ -1259,10 +1267,7 @@ query owners, `CompletionCandidate`, `ImportSuggestion`, `RenamePlan` and
 per-candidate speculative typecheck or a persistent completion cache. A
 single request may borrow facts only for the captured owners and revision.
 Existing freshness, visibility, cancellation, checked range conversion,
-allocation and Host editability checks remain mandatory. Sections 5.3 and
-5.7 describe current unversioned rename, import side effects and list-wide
-call suppression. Replace those clauses at their respective checkpoints;
-do not maintain two sets of behavior.
+allocation and Host editability checks remain mandatory. Sections 5.3–5.7 own current behavior as each checkpoint lands.
 
 ### Source identity and publication
 
@@ -1305,9 +1310,8 @@ I/O or per-keystroke filesystem work. Test both open orders, shared roots,
 parent-only case differences, distinct case-sensitive entries, same-content
 replacement and close during capture.
 
-For both rename paths change [request admission](../crates/kagari-analyzer/src/main_loop/requests.rs#L597-L637):
-currently **only code actions** capture versions. Replace the version-only
-entry with the captured open URI, epoch and client version for edit requests;
+For both rename paths [request admission](../crates/kagari-analyzer/src/main_loop/requests.rs)
+captures the open URI, epoch and client version for edit requests;
 share this input with code actions. Carry touched targets to the publication
 check rather than re-decoding JSON. Reject changed open lifetimes (including
 closed-to-open), changed owners, ambiguous aliases or stale revisions. Use

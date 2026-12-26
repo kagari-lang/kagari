@@ -4,7 +4,7 @@ use crate::{
     handlers::{RequestInput, SemanticRequest},
     language::{offset, range},
     library::{self, document_uri},
-    protocol::local_file_path,
+    state::text::OpenDocument,
 };
 use kagari_analyzer::{
     ide::references::WorkspaceQueries, lexical_index::LexicalIndex,
@@ -13,13 +13,17 @@ use kagari_analyzer::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{
-    identity::{FileId, FileSpan},
+    identity::{FileId, FileSpan, Revision},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
-use lsp_types::{Location, Position, RenameFilesParams, TextEdit, Uri, WorkspaceEdit};
+use lsp_types::{
+    DocumentChanges, Location, OneOf, OptionalVersionedTextDocumentIdentifier, Position,
+    TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
+};
 use serde_json::{Value, to_value};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -29,8 +33,14 @@ pub(crate) struct WorkspaceInputs {
     pub(crate) physical: SourceSnapshot,
     /// Pin the same ownership and declaration roots used at admission.
     pub(crate) graphs: Vec<Arc<CommittedProjectGraph>>,
-    /// Client versions for open physical documents. A source revision can span several versions.
-    pub(crate) versions: BTreeMap<FileId, i32>,
+    pub(crate) open: BTreeMap<FileId, OpenDocument>,
+    pub(crate) touched: RefCell<BTreeSet<FileId>>,
+}
+
+pub(crate) struct EditTarget {
+    pub(crate) file: FileId,
+    pub(crate) revision: Revision,
+    pub(crate) open: Option<OpenDocument>,
 }
 
 /// Single-document and workspace edits must agree on library and Host trees.
@@ -45,10 +55,33 @@ pub(crate) fn editable<'a>(
 }
 
 impl WorkspaceInputs {
-    pub(super) fn editable(&self, file: FileId) -> bool {
+    pub(crate) fn editable(&self, file: FileId) -> bool {
         self.physical
             .file(file)
             .is_some_and(|source| editable(source, self.graphs.iter().map(Arc::as_ref)))
+    }
+
+    pub(crate) fn uri(&self, file: &SourceFile) -> Option<Uri> {
+        self.open
+            .get(&file.id())
+            .map(|doc| doc.uri.clone())
+            .or_else(|| document_uri(file))
+    }
+
+    pub(crate) fn into_targets(mut self) -> Vec<EditTarget> {
+        self.touched
+            .into_inner()
+            .into_iter()
+            .map(|file| EditTarget {
+                file,
+                revision: self
+                    .physical
+                    .file(file)
+                    .expect("checked physical edit")
+                    .revision(),
+                open: self.open.remove(&file),
+            })
+            .collect()
     }
 
     pub(crate) fn location(&self, site: FileSpan) -> Option<Location> {
@@ -58,7 +91,7 @@ impl WorkspaceInputs {
             .map(Arc::as_ref)
             .or_else(|| self.views.iter().find_map(|view| view.source(site.file)))?;
         Some(Location::new(
-            document_uri(file)?,
+            self.uri(file)?,
             range(file, file.local_range(site)?)?,
         ))
     }
@@ -111,6 +144,12 @@ pub(crate) fn run(
             let plan = search
                 .rename(file, offset, None, |file| workspace.editable(file), cancel)
                 .map_err(|e| e.to_string())?;
+            if let Some(plan) = &plan {
+                workspace
+                    .touched
+                    .borrow_mut()
+                    .extend(plan.changes.iter().map(|site| site.file));
+            }
             to_value(plan.and_then(|plan| range(input, plan.selected)))
         }
         SemanticRequest::Rename(name) => {
@@ -130,6 +169,7 @@ pub(crate) fn run(
             };
             to_value(workspace_edit(
                 workspace,
+                request.client.document_changes,
                 plan.changes.into_iter().map(|site| (site, name.as_str())),
             )?)
         }
@@ -141,21 +181,15 @@ pub(crate) fn run(
 pub(crate) fn file_rename(
     workspace: &WorkspaceInputs,
     lexical: Option<&LexicalIndex>,
-    params: RenameFilesParams,
+    moves: Vec<(FileId, String)>,
+    document_changes: bool,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
     let search = WorkspaceQueries::new(&[], &workspace.views, &workspace.physical, lexical);
     let mut edits = Vec::new();
-    let mut sources = BTreeSet::new();
-    let mut destinations = BTreeSet::new();
-    for file in params.files {
+    for (id, name) in moves {
         cancel.check().map_err(|_| "file rename cancelled")?;
-        let Some((id, name)) = renamed_module(workspace, &file.old_uri, &file.new_uri) else {
-            return Ok(Value::Null);
-        };
-        if !sources.insert(id) || !destinations.insert(file.new_uri) {
-            return Ok(Value::Null);
-        }
+        workspace.touched.borrow_mut().insert(id);
         let plan = search
             .rename_module(id, &name, |file| workspace.editable(file), cancel)
             .map_err(|e| e.to_string())?;
@@ -169,43 +203,15 @@ pub(crate) fn file_rename(
     }
     to_value(workspace_edit(
         workspace,
+        document_changes,
         edits.iter().map(|(site, name)| (*site, name.as_str())),
     )?)
     .map_err(|error| error.to_string())
 }
 
-fn renamed_module(workspace: &WorkspaceInputs, old: &str, new: &str) -> Option<(FileId, String)> {
-    let old = local_file_path(&old.parse().ok()?)?;
-    let new = local_file_path(&new.parse().ok()?)?;
-    if old == new
-        || old.parent()? != new.parent()?
-        || old.extension()? != "kgr"
-        || new.extension()? != "kgr"
-        || old.file_stem()? == "mod"
-    {
-        return None;
-    }
-    let old = old.to_str()?;
-    let name = new.file_stem()?.to_str()?;
-    if name == "mod"
-        || !WorkspaceQueries::valid_module_name(name)
-        || new.try_exists().ok()?
-        || workspace
-            .physical
-            .files()
-            .any(|file| file.name() == new.to_str().unwrap_or_default())
-    {
-        return None;
-    }
-    let file = workspace.physical.files().find(|file| file.name() == old)?;
-    if !workspace.editable(file.id()) {
-        return None;
-    }
-    Some((file.id(), name.to_owned()))
-}
-
 fn workspace_edit<'a>(
     workspace: &WorkspaceInputs,
+    document_changes: bool,
     changes: impl IntoIterator<Item = (FileSpan, &'a str)>,
 ) -> Result<WorkspaceEdit, String> {
     let mut by_file = BTreeMap::<FileId, BTreeMap<(usize, usize), (FileSpan, &str)>>::new();
@@ -219,28 +225,40 @@ fn workspace_edit<'a>(
             return Err("rename requests assign different names to one token".into());
         }
     }
-    let mut locations = Vec::<(Uri, Vec<TextEdit>)>::new();
-    for edits in by_file.into_values() {
+    let mut locations = Vec::new();
+    let mut documents = Vec::new();
+    for (id, edits) in by_file {
         let mut previous_end = 0;
-        let mut uri = None;
+        let file = workspace.physical.file(id).ok_or("missing rename source")?;
+        let uri = workspace.uri(file).ok_or("missing rename URI")?;
         let mut replacements = Vec::with_capacity(edits.len());
         for (span, replacement) in edits.into_values() {
             if span.range.start < previous_end {
                 return Err("rename edit ranges overlap".into());
             }
-            let location = workspace
-                .location(span)
+            let range = file
+                .local_range(span)
+                .and_then(|span| range(file, span))
                 .ok_or("rename location is no longer available")?;
-            uri = Some(location.uri);
-            replacements.push(TextEdit::new(location.range, replacement.into()));
+            replacements.push(TextEdit::new(range, replacement.into()));
             previous_end = span.range.end;
         }
-        if let Some(uri) = uri {
+        workspace.touched.borrow_mut().insert(id);
+        if document_changes {
+            documents.push(TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri,
+                    version: workspace.open.get(&id).map(|document| document.version),
+                },
+                edits: replacements.into_iter().map(OneOf::Left).collect(),
+            });
+        } else {
             locations.push((uri, replacements));
         }
     }
     Ok(WorkspaceEdit {
-        changes: Some(locations.into_iter().collect()),
+        changes: (!document_changes).then(|| locations.into_iter().collect()),
+        document_changes: document_changes.then_some(DocumentChanges::Edits(documents)),
         ..WorkspaceEdit::default()
     })
 }

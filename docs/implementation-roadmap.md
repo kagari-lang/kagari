@@ -6131,6 +6131,15 @@ separately from LSP behavior; do not treat scoped checks as a strict pass.
   for resolved calls. After correction the bounded controls pass and the
   cold qualified-call probe demands zero of eight modules instead of eight;
   re-review found no remaining F1 blocker. Format and structure passed.
+- **LSP20 / G1:** Worker-proven entry bindings and lifetime-checked edits.
+  Windows controls covered parent aliases, distinct entries, replacements,
+  shared roots, overlay `bool` versus disk `i32`, both rename capabilities
+  and close/reopen. Independent acquisition and publication reviews exposed
+  partial consumer edits, alternate module layouts, stranded children,
+  failed-parent routing and Unicode over-routing. Fixed and exercised with
+  focused tests, including `Mod.kgr` and first-discovery recovery. Queries
+  via a non-open spelling can return `ContentModified`; uppercase `.KGR`
+  moves remain unsupported. No guarantee against unreported disk races.
 
 The impact groups above are not separate patch queues. Build each boundary
 with its callers and tests. Use the [audit cases](architecture-audit/editor-experience.md)

@@ -2,7 +2,7 @@
 
 pub(crate) mod diagnostics;
 
-use crate::library::document_uri;
+use crate::handlers::refactoring::WorkspaceInputs;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::db::ProjectView;
@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub(crate) fn definition(
     input: &SourceFile,
     views: &[Arc<ProjectView>],
+    workspace: &WorkspaceInputs,
     position: Position,
     cancel: &CancellationToken,
 ) -> Result<Option<Location>, String> {
@@ -31,7 +32,7 @@ pub(crate) fn definition(
         views.iter().find_map(|view| {
             let source = view.source(target.file)?;
             Some(Location::new(
-                document_uri(source)?,
+                workspace.uri(source)?,
                 range(source, source.local_range(target)?)?,
             ))
         })

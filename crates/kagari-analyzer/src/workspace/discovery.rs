@@ -3,6 +3,7 @@
 use super::{
     ProjectionError, declaration_path,
     local::{PackageGraph, SourceCapture},
+    physical::{possible_route, routes::Routes},
     project::{
         Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
         display_error, path_text,
@@ -42,6 +43,70 @@ pub enum DeclarationScan {
     AllowMissing,
 }
 
+/// Failed acquisition. A conflicting source route must still be reachable
+/// by close or replacement before the first successful graph exists.
+#[derive(Debug)]
+pub struct DiscoveryError {
+    pub message: String,
+    pub(super) binding: Option<Box<FailedBinding>>,
+}
+
+#[derive(Debug)]
+pub(super) struct FailedBinding {
+    route: String,
+    conflicts: Vec<String>,
+    pub(super) parent_routes: Routes,
+    pub(super) parents: BTreeMap<String, ModuleDeclarations>,
+}
+
+impl DiscoveryError {
+    pub(super) fn binding(message: String, route: &str, conflicts: &[&str]) -> Self {
+        Self {
+            message,
+            binding: Some(Box::new(FailedBinding {
+                route: route.to_owned(),
+                conflicts: conflicts.iter().map(|path| (*path).to_owned()).collect(),
+                parent_routes: Routes::default(),
+                parents: BTreeMap::new(),
+            })),
+        }
+    }
+
+    pub fn is_binding_failure(&self) -> bool {
+        self.binding.is_some()
+    }
+
+    pub fn contains_source(&self, name: &str) -> bool {
+        self.binding.as_ref().is_some_and(|binding| {
+            binding.route == name
+                || binding.conflicts.iter().any(|path| path == name)
+                || binding.parents.contains_key(name)
+        })
+    }
+
+    pub fn routes_source(&self, name: &str) -> bool {
+        self.contains_source(name)
+            || self.binding.as_ref().is_some_and(|binding| {
+                possible_route(&binding.route, name) || binding.parent_routes.candidate(name)
+            })
+    }
+
+    /// Failed acquisition cannot authorize a view. Only its observed module
+    /// edges can tell us whether an overlay edit might remove the failure.
+    pub fn declarations(&self, name: &str) -> Option<&ModuleDeclarations> {
+        self.binding.as_ref()?.parents.get(name)
+    }
+}
+
+impl From<String> for DiscoveryError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            binding: None,
+        }
+    }
+}
+
 /// A complete replacement for one root's graph, plus physical disk observations.
 /// Dropping it has no effect on the shared database. Only `commit` assigns live IDs.
 pub struct DiscoveredGraphDelta {
@@ -52,6 +117,8 @@ pub struct DiscoveredGraphDelta {
     exports: BTreeMap<String, ModuleIdentity>,
     export_inputs: ExportInputs,
     bases: BTreeMap<String, Option<Arc<str>>>,
+    routes: Routes,
+    manifest_routes: Routes,
     topology: OverlayTopology,
 }
 
@@ -61,6 +128,8 @@ pub struct CommittedProjectGraph {
     root: PathBuf,
     graph: PackageGraph<FileId>,
     pub(super) paths: Arc<BTreeSet<String>>,
+    routes: Routes,
+    manifest_routes: Routes,
     manifests: BTreeSet<String>,
     declarations: Option<Declarations>,
     exports: BTreeMap<FileId, ModuleIdentity>,
@@ -71,6 +140,7 @@ pub struct CommittedProjectGraph {
 #[derive(Default)]
 struct OverlayTopology {
     outlines: SourceCapture,
+    aliases: BTreeMap<String, String>,
     lookup_bytes: BTreeMap<String, Option<usize>>,
 }
 
@@ -100,10 +170,12 @@ pub fn discover_project(
     declaration_scan: DeclarationScan,
     observe_exports: impl FnOnce(&Path),
     cancel: &CancellationToken,
-) -> Result<DiscoveredGraphDelta, String> {
+) -> Result<DiscoveredGraphDelta, DiscoveryError> {
     let root = PathBuf::from(absolute_key(root)?);
     if previous.is_some_and(|previous| previous.root != root) {
-        return Err("previous discovery graph belongs to a different root".into());
+        return Err("previous discovery graph belongs to a different root"
+            .to_owned()
+            .into());
     }
     let manifest = absolute_key(&root.join(MANIFEST_NAME))?;
     let prior = previous.map(|graph| &graph.topology.outlines);
@@ -126,7 +198,7 @@ pub fn discover_project(
         for path in capture.graph.owners.keys() {
             check_cancel(cancel)?;
             let text = if overlays.contains_key(path) {
-                read_base(&capture.disk, &capture.volume, path, cancel)?
+                capture.lookups.covered_bases.remove(path)
             } else {
                 capture.sources.get(path).map(|file| file.text().clone())
             };
@@ -138,7 +210,7 @@ pub fn discover_project(
             // A declared local module takes precedence over the export at the same path.
             if !capture.graph.owners.contains_key(&path) {
                 if exports.insert(path.clone(), export.module).is_some() {
-                    return Err(format!("{path}: duplicate export path"));
+                    return Err(format!("{path}: duplicate export path").into());
                 }
                 bases.insert(path, Some(export.text.into()));
             }
@@ -149,7 +221,8 @@ pub fn discover_project(
             Some(capture.declarations),
             OverlayTopology {
                 outlines: capture.sources,
-                lookup_bytes: capture.lookup_bytes,
+                aliases: capture.lookups.aliases,
+                lookup_bytes: capture.lookups.bytes,
             },
         )
     } else {
@@ -174,11 +247,26 @@ pub fn discover_project(
     if loose.peek().is_some() {
         let volume = root.ancestors().last().expect("absolute path has a root");
         let disk = FilesystemSources::new(volume).map_err(display_error)?;
+        // Loose buffers do not supply package bindings. Observe their bases
+        // separately; check conflicting spellings only for actual loose edits.
         let observed = loose
-            .map(|path| Ok((path.clone(), read_base(&disk, volume, path, cancel)?)))
-            .collect::<Result<Vec<_>, String>>()?;
+            .map(|path| {
+                let relative = Path::new(path)
+                    .strip_prefix(volume)
+                    .map_err(display_error)?;
+                let relative = path_text(relative)?.replace('\\', "/");
+                let base = disk
+                    .read(&relative, ModuleLimits::default().max_file_bytes, cancel)
+                    .map_err(display_error)?;
+
+                Ok((path.clone(), base.map(|source| source.text)))
+            })
+            .collect::<Result<Vec<_>, DiscoveryError>>()?;
         bases.extend(observed);
     }
+    // Include loose overlays before adding tombstones for detached paths.
+    // An alternate spelling of the folder itself need not pass starts_with.
+    let routes = Routes::new(bases.keys().chain(topology.lookup_bytes.keys()), cancel)?;
     if let Some(previous) = previous {
         for path in previous.paths.iter() {
             check_cancel(cancel)?;
@@ -189,21 +277,26 @@ pub fn discover_project(
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     bases.insert(path.clone(), None);
                 }
-                Err(error) => return Err(format!("{path}: {error}")),
+                Err(error) => return Err(format!("{path}: {error}").into()),
                 Ok(_) => {} // A path can leave this root's graph while another root still owns it.
             }
         }
     }
     let modules: BTreeSet<_> = exports.values().collect();
     if modules.len() != exports.len() {
-        return Err("multiple exports have the same module identity".into());
+        return Err("multiple exports have the same module identity"
+            .to_owned()
+            .into());
     }
     let export_inputs = modules
         .iter()
         .map(|module| module.package().clone())
         .collect();
     check_cancel(cancel)?;
+    let manifest_routes = Routes::new(manifests.iter(), cancel)?;
     Ok(DiscoveredGraphDelta {
+        routes,
+        manifest_routes,
         root,
         graph,
         manifests,
@@ -219,6 +312,16 @@ impl DiscoveredGraphDelta {
     /// The normalized absolute workspace folder this delta was captured for.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Check notifications received after the worker captured its inputs,
+    /// including routes not known to the previous committed graph.
+    pub fn observes(&self, name: &str) -> bool {
+        self.bases.contains_key(name)
+            || self.topology.lookup_bytes.contains_key(name)
+            || self.manifests.contains(name)
+            || self.routes.candidate(name)
+            || self.manifest_routes.candidate(name)
     }
 
     /// Disk paths observed by this scan, including explicit absence. The caller
@@ -265,6 +368,8 @@ impl DiscoveredGraphDelta {
             .collect();
         Ok(CommittedProjectGraph {
             root: self.root,
+            routes: self.routes,
+            manifest_routes: self.manifest_routes,
             graph: self.graph.bind_files(&ids),
             paths: Arc::new(paths),
             manifests: self.manifests,
@@ -285,6 +390,26 @@ impl CommittedProjectGraph {
     /// Package selections that directly bind this file (not selections that merely import it).
     pub fn owners(&self, file: FileId) -> &[PackageSelection] {
         self.graph.owners.get(&file).map_or(&[], Vec::as_slice)
+    }
+
+    /// A flat module move changes the lookup directory for every external
+    /// descendant, including children declared inside inline modules.
+    pub(super) fn has_external_children(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Result<bool, String> {
+        for owner in self.owners(file) {
+            let files = &self.graph.nodes[owner].files;
+            let parent = &files[&file];
+            for (&other, module) in files {
+                check_cancel(cancel)?;
+                if other != file && module.is_within(parent) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Authored package name, physical module and workspace membership per binding.
@@ -359,15 +484,33 @@ impl CommittedProjectGraph {
     pub fn contains_path(&self, name: &str) -> bool {
         normalize_source_name(name).is_ok_and(|name| {
             self.paths.contains(&name)
+                || self.topology.aliases.contains_key(&name)
                 || self.manifests.contains(&name)
                 || self.topology.lookup_bytes.contains_key(&name)
                 || self.contains_declaration_path(&name)
         })
     }
 
+    /// A notification or new overlay may require acquisition. A candidate
+    /// is not proof of membership and must never grant editability.
+    pub fn routes_path(&self, name: &str) -> bool {
+        self.contains_path(name)
+            || normalize_source_name(name).is_ok_and(|name| {
+                self.routes.candidate(&name) || self.manifest_routes.candidate(&name)
+            })
+    }
+
+    /// Route an event for a manifest or its sibling lock file.
+    pub fn routes_manifest(&self, name: &str) -> bool {
+        normalize_source_name(name).is_ok_and(|name| {
+            self.manifests.contains(&name) || self.manifest_routes.candidate(&name)
+        })
+    }
+
     /// Number of bytes returned by a declared module lookup. A missing
     /// candidate is recorded separately from a path outside this capture.
     pub fn lookup_bytes(&self, name: &str) -> Option<Option<usize>> {
+        let name = self.topology.aliases.get(name).map_or(name, String::as_str);
         self.topology.lookup_bytes.get(name).copied()
     }
 
@@ -462,21 +605,6 @@ impl CommittedProjectGraph {
             cancel,
         )
     }
-}
-
-fn read_base(
-    disk: &FilesystemSources,
-    volume: &Path,
-    path: &str,
-    cancel: &CancellationToken,
-) -> Result<Option<Arc<str>>, String> {
-    let relative = Path::new(path)
-        .strip_prefix(volume)
-        .map_err(display_error)?;
-    let relative = path_text(relative)?.replace('\\', "/");
-    disk.read(&relative, ModuleLimits::default().max_file_bytes, cancel)
-        .map(|source| source.map(|source| source.text))
-        .map_err(display_error)
 }
 
 #[cfg(test)]

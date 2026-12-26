@@ -167,6 +167,7 @@ impl MainLoop<'_> {
     }
 
     fn refresh_document(&mut self, name: &str, delay: Duration) {
+        self.roots.note_path(name);
         for id in self.roots.relevant(name) {
             self.begin_discovery(id, DeclarationScan::AllowMissing);
         }

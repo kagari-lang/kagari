@@ -1,6 +1,10 @@
 //! Exact package nodes own semantic bindings, not editable copies of their files.
 
-use super::project::{display_error, path_text};
+use super::{
+    discovery::DiscoveryError,
+    physical::routes::Candidates,
+    project::{display_error, path_text},
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
@@ -44,21 +48,30 @@ pub(super) struct Node<K> {
     pub(super) exported: BTreeMap<String, PackageId>,
 }
 
-/// Reads open editor overlays first, falling back to the approved disk root for closed files.
+/// The lookup route and selected source key differ only for proven aliases.
+#[derive(Default)]
+pub(super) struct Lookups {
+    pub(super) aliases: BTreeMap<String, String>,
+    pub(super) bytes: BTreeMap<String, Option<usize>>,
+    pub(super) covered_bases: BTreeMap<String, Arc<str>>,
+}
+
+/// Detached acquisition observes disk even when editor text wins. The
+/// synchronous adapter instead keeps its previously loaded physical bases.
 pub(super) struct EffectiveSources<'a> {
     pub(super) disk: &'a FilesystemSources,
     pub(super) volume: &'a Path,
     pub(super) overlays: &'a BTreeMap<String, Arc<SourceFile>>,
     pub(super) previous: Option<&'a SourceCapture>,
-    pub(super) read_error: RefCell<Option<PackageError>>,
-    pub(super) lookup_bytes: Option<&'a RefCell<BTreeMap<String, Option<usize>>>>,
+    pub(super) candidates: Option<Candidates<'a>>,
+    pub(super) lookups: RefCell<Lookups>,
+    pub(super) read_error: RefCell<Option<DiscoveryError>>,
 }
 
 impl SourceInput for EffectiveSources<'_> {
     fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
         let previous = self.previous?;
-        let name = normalize_source_name(self.volume.join(path).to_str()?).ok()?;
-        previous.get(&name)
+        previous.get(&self.bound_name(path).ok()?)
     }
 
     fn read(
@@ -71,13 +84,25 @@ impl SourceInput for EffectiveSources<'_> {
         if let Err(error) = &result {
             self.read_error
                 .borrow_mut()
-                .get_or_insert_with(|| error.clone());
+                .get_or_insert_with(|| error.to_string().into());
         }
         result
     }
 }
 
 impl EffectiveSources<'_> {
+    fn bound_name(&self, path: &str) -> Result<String, String> {
+        let name =
+            normalize_source_name(path_text(&self.volume.join(path))?).map_err(display_error)?;
+        Ok(self
+            .lookups
+            .borrow()
+            .aliases
+            .get(&name)
+            .cloned()
+            .unwrap_or(name))
+    }
+
     fn read_effective(
         &self,
         path: &str,
@@ -96,6 +121,34 @@ impl EffectiveSources<'_> {
             range: None,
             message: error.to_string(),
         })?;
+        let disk = if self.candidates.is_some() || !self.overlays.contains_key(&name) {
+            self.disk.read(path, max_bytes, cancel)?
+        } else {
+            None
+        };
+        let name = if let (Some(candidates), Some(base)) = (&self.candidates, &disk) {
+            // FilesystemSources::read obtained this key through canonical_path.
+            let selected = candidates
+                .select(self.disk, &name, Path::new(&base.key), cancel)
+                .map_err(|error| {
+                    let message = error.message.clone();
+                    self.read_error.borrow_mut().get_or_insert(error);
+                    PackageError::Input {
+                        origin: name.clone(),
+                        range: None,
+                        message,
+                    }
+                })?;
+            if selected != name {
+                self.lookups
+                    .borrow_mut()
+                    .aliases
+                    .insert(name, selected.clone());
+            }
+            selected
+        } else {
+            name
+        };
         let source = if let Some(file) = self.overlays.get(&name) {
             let text = file.text();
             if text.len() > max_bytes {
@@ -105,17 +158,26 @@ impl EffectiveSources<'_> {
                     message: "source exceeds byte limit".into(),
                 });
             }
+            let key = if let Some(base) = disk {
+                self.lookups
+                    .borrow_mut()
+                    .covered_bases
+                    .insert(name.clone(), base.text);
+                base.key
+            } else {
+                name.clone()
+            };
             Some(SourceText {
-                key: name.clone(),
+                key,
                 origin: file.name().into(),
                 text: Arc::from(text),
             })
         } else {
-            self.disk.read(path, max_bytes, cancel)?
+            disk
         };
-        if let Some(lookups) = self.lookup_bytes {
+        if self.candidates.is_some() {
             let observed = source.as_ref().map(|source| source.text.len());
-            let previous = lookups.borrow_mut().insert(name, observed);
+            let previous = self.lookups.borrow_mut().bytes.insert(name, observed);
             if previous.is_some_and(|previous| previous != observed) {
                 return Err(PackageError::Input {
                     origin: path.into(),
@@ -142,21 +204,20 @@ struct PhysicalTree {
 
 impl PhysicalTree {
     fn discover(
-        input: &impl SourceInput,
+        input: &EffectiveSources<'_>,
         root: &str,
-        volume: &Path,
         documents: &mut BTreeMap<String, CapturedText>,
         cancel: &CancellationToken,
     ) -> Result<Self, String> {
         let discovery = ModuleDiscovery::load(input, root, Default::default(), cancel)
             .map_err(display_error)?;
+
         let mut modules = BTreeMap::new();
         for (path, module) in discovery.modules() {
             let Some(file) = discovery.files().get(&module.file) else {
                 continue;
             };
-            let name = normalize_source_name(path_text(&volume.join(&module.file))?)
-                .map_err(display_error)?;
+            let name = input.bound_name(&module.file)?;
             if modules.insert(name.clone(), path.clone()).is_some() {
                 return Err(format!(
                     "{name}: physical source bound twice within a package"
@@ -180,7 +241,7 @@ impl PhysicalTree {
             }
         }
         // Reserve the root even when its first text arrives via an unsaved buffer.
-        let name = normalize_source_name(path_text(&volume.join(root))?).map_err(display_error)?;
+        let name = input.bound_name(root)?;
         modules.entry(name).or_default();
         for error in discovery.errors() {
             eprintln!("kagari-analyzer: {error}");
@@ -193,8 +254,7 @@ impl PackageGraph<String> {
     pub(super) fn discover(
         packages: BTreeMap<PackageSelection, ResolvedPackage>,
         members: &BTreeSet<PackageSelection>,
-        input: &impl SourceInput,
-        volume: &Path,
+        input: &EffectiveSources<'_>,
         cancel: &CancellationToken,
     ) -> Result<(Self, SourceCapture), String> {
         let mut documents = BTreeMap::new();
@@ -202,13 +262,7 @@ impl PackageGraph<String> {
         for package in packages.values() {
             let root = &package.manifest().root;
             if let Entry::Vacant(entry) = roots.entry(root.clone()) {
-                entry.insert(PhysicalTree::discover(
-                    input,
-                    root,
-                    volume,
-                    &mut documents,
-                    cancel,
-                )?);
+                entry.insert(PhysicalTree::discover(input, root, &mut documents, cancel)?);
             }
         }
         let mut nodes = BTreeMap::new();
@@ -334,12 +388,12 @@ impl LocalGraph {
                 volume: &self.volume,
                 overlays: &overlays,
                 read_error: RefCell::default(),
-                lookup_bytes: None,
+                lookups: RefCell::default(),
+                candidates: None,
                 previous: None,
             };
             for root in &affected_roots {
-                let tree =
-                    PhysicalTree::discover(&effective, root, &self.volume, &mut documents, cancel)?;
+                let tree = PhysicalTree::discover(&effective, root, &mut documents, cancel)?;
                 trees.insert(root.clone(), tree);
             }
         }

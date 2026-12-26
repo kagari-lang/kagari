@@ -1,5 +1,7 @@
 //! Request admission, exact-input waiting and the single reply/cancellation registry.
 
+mod external_edits;
+pub(super) mod file_rename;
 pub(super) mod semantic_tokens;
 
 use crate::{
@@ -8,11 +10,10 @@ use crate::{
         DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, SemanticRequest, decode,
         formatting, inlay_hints,
         lifecycle::{self, ClientFeatures, Lifecycle},
-        refactoring::{self, WorkspaceInputs},
+        refactoring::{self, EditTarget, WorkspaceInputs},
     },
     library,
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
-    protocol::source_name,
     state::{ContextKey, ContextVersion},
     transport::{TraceEvent, TraceSignatureReuse},
 };
@@ -30,7 +31,8 @@ use lsp_types::{
     InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
     request::{
         CodeLensRefresh, Initialize, InlayHintRefreshRequest, InlayHintResolveRequest,
-        Request as RequestMethod, Shutdown, WillRenameFiles, WorkspaceSymbolRequest,
+        PrepareRenameRequest, Rename, Request as RequestMethod, Shutdown, WillRenameFiles,
+        WorkspaceSymbolRequest,
     },
 };
 use serde_json::Value;
@@ -53,7 +55,8 @@ struct Active {
     // None denotes a dispatched worker, still cancellable by ID.
     pending: Option<Pending>,
     edit_generation: Option<u64>,
-    completion: Option<CompletionInput>,
+    external_paths: Vec<String>,
+    owners: Option<OwnerInput>,
     format_revision: Option<FormatInput>,
 }
 
@@ -94,7 +97,7 @@ struct DocumentStamp {
     contexts: BTreeMap<ContextKey, ContextVersion>,
 }
 
-struct CompletionInput {
+struct OwnerInput {
     file: FileId,
     revision: Revision,
     owners: BTreeMap<ContextKey, ContextVersion>,
@@ -111,7 +114,7 @@ struct DocumentInputs {
     views: Vec<Arc<ProjectView>>,
     owner_versions: Vec<ContextVersion>,
     module_files: Option<ModuleFiles>,
-    workspace: Option<WorkspaceInputs>,
+    workspace: Option<Box<WorkspaceInputs>>,
 }
 
 enum Admission {
@@ -166,7 +169,8 @@ impl MainLoop<'_> {
                 cancel: CancellationToken::default(),
                 pending: None,
                 edit_generation: None,
-                completion: None,
+                external_paths: Vec::new(),
+                owners: None,
                 format_revision: None,
             },
         );
@@ -342,9 +346,9 @@ impl MainLoop<'_> {
             .filter(|(_, active)| {
                 active.trace.method == "kagari/checkRoot"
                     && active
-                        .completion
+                        .owners
                         .as_ref()
-                        .is_some_and(|input| !self.completion_current(input))
+                        .is_some_and(|input| !self.owners_current(input))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -376,20 +380,22 @@ impl MainLoop<'_> {
     fn advance_request(&mut self, id: RequestId, mut work: Pending) {
         let decision = match &mut work {
             Pending::Document(document) => self.admission(document),
-            Pending::Refresh(waiting) => match self.workspace_ready(waiting, None) {
+            Pending::Refresh(waiting) => match self.workspace_ready(waiting) {
                 Ok(true) => Admission::Empty,
                 Ok(false) => Admission::Wait,
                 Err((code, error)) => Admission::Error(code, error),
             },
             Pending::WorkspaceSymbols(params) => match self.workspace_symbol_work(params) {
                 Ok(Some(symbols)) => {
-                    self.submit_workspace(id, false, move |cancel| symbols.run(cancel));
+                    self.submit_workspace(id, false, move |cancel| {
+                        (symbols.run(cancel), Vec::new())
+                    });
                     return;
                 }
                 Ok(None) => Admission::Wait,
                 Err(error) => Admission::Error(ErrorCode::RequestFailed, error),
             },
-            Pending::FileRename(params, roots) => match self.workspace_ready(roots, Some(params)) {
+            Pending::FileRename(_, roots) => match self.discoveries(roots) {
                 Ok(true)
                     if roots.len() == self.roots.entries.len()
                         && self.contexts.values().all(|slot| slot.outcome.is_some()) =>
@@ -397,18 +403,7 @@ impl MainLoop<'_> {
                     let Pending::FileRename(params, _) = work else {
                         unreachable!("file rename")
                     };
-                    let workspace = self.workspace_inputs(
-                        self.world
-                            .ready
-                            .values()
-                            .map(|(_, view)| view.clone())
-                            .collect(),
-                        false,
-                    );
-                    let lexical = self.world.lexical_index.clone();
-                    self.submit_workspace(id, true, move |cancel| {
-                        refactoring::file_rename(&workspace, lexical.as_deref(), params, cancel)
-                    });
+                    self.acquire_file_moves(id, params);
                     return;
                 }
                 Ok(true) if roots.len() != self.roots.entries.len() => Admission::Error(
@@ -437,9 +432,17 @@ impl MainLoop<'_> {
                 };
                 if document.request.needs_completion_owners()
                     || matches!(document.request, DocumentRequest::CheckRoot(_))
+                    || (!library::reserved(document.file.name())
+                        && matches!(
+                            document.request,
+                            DocumentRequest::Semantic(
+                                SemanticRequest::Definition | SemanticRequest::Hover,
+                                _
+                            )
+                        ))
                 {
                     let active = self.requests.active.get_mut(&id).expect("active request");
-                    active.completion = Some(CompletionInput {
+                    active.owners = Some(OwnerInput {
                         file: document.file.id(),
                         revision: document.file.revision(),
                         owners: document.contexts,
@@ -478,6 +481,13 @@ impl MainLoop<'_> {
         }
         let all_contexts = document.request.needs_all_contexts();
         let needs_workspace = document.request.needs_workspace_inputs();
+        let rename = matches!(
+            document.request,
+            DocumentRequest::Semantic(
+                SemanticRequest::PrepareRename | SemanticRequest::Rename(_),
+                _
+            )
+        );
         let keys: Vec<_> = if all_contexts {
             self.contexts.keys().cloned().collect()
         } else {
@@ -486,7 +496,11 @@ impl MainLoop<'_> {
         let relevant = if all_contexts {
             self.roots.entries.keys().copied().collect()
         } else {
-            self.roots.relevant(document.file.name())
+            let mut relevant = self.roots.dependencies(document.file.name());
+            if owners.contains(&ContextKey::Rootless) {
+                relevant.extend(self.roots.provisional_roots(document.file.name()));
+            }
+            relevant
         };
         let involved = relevant
             .iter()
@@ -498,6 +512,14 @@ impl MainLoop<'_> {
                 .map(|root| (root, self.discovery_id(root)))
                 .collect()
         });
+        // A provisional route can resolve to a different file. Do not
+        // inherit a failed result from that same, now unrelated, scan.
+        if !all_contexts {
+            discovery.retain(|root, id| {
+                relevant.contains(root) || keys.iter().any(|key| key.root() == Some(*root))
+                    || !matches!(self.roots.entries.get(root).map(|entry| &entry.state), Some(DiscoveryState::Failed(active, _)) if active == id)
+            });
+        }
         if involved
             .into_iter()
             .any(|root| !discovery.contains_key(&root))
@@ -554,8 +576,17 @@ impl MainLoop<'_> {
                         consumers.push(view.clone());
                     }
                 }
+                // Until the symbol is selected we don't know which importers
+                // need to agree. Publication checks the actual targets.
                 Some(ContextOutcome::RecoveryDiagnostics(_)) if !owners.contains(key) => {}
+                Some(ContextOutcome::RecoveryDiagnostics(_)) if rename => {
+                    return Admission::Error(
+                        ErrorCode::RequestFailed,
+                        "rename consumer has no semantic view".into(),
+                    );
+                }
                 Some(ContextOutcome::RecoveryDiagnostics(_)) => return Admission::Empty,
+                Some(ContextOutcome::Failed(_)) if rename && !owners.contains(key) => {}
                 Some(ContextOutcome::Failed(_))
                     if !owners.contains(key)
                         && matches!(
@@ -594,8 +625,7 @@ impl MainLoop<'_> {
                 });
                 inputs.module_files = Some(ModuleFiles::new(self.text.open_paths(), graphs));
             }
-            inputs.workspace = needs_workspace
-                .then(|| self.workspace_inputs(consumers, document.request.is_code_action()));
+            inputs.workspace = needs_workspace.then(|| Box::new(self.workspace_inputs(consumers)));
             Admission::Document(inputs)
         }
     }
@@ -608,11 +638,7 @@ impl MainLoop<'_> {
         }
     }
 
-    fn workspace_inputs(
-        &self,
-        views: Vec<Arc<ProjectView>>,
-        capture_versions: bool,
-    ) -> WorkspaceInputs {
+    fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
         // A quick fix commonly touches only the open file. Check editability on
         // the worker for actual targets instead of walking all files on main.
         let graphs = self
@@ -621,45 +647,49 @@ impl MainLoop<'_> {
             .values()
             .filter_map(|root| root.graph.clone())
             .collect();
-        // Only code actions replay edits against client document versions.
-        let versions = if capture_versions {
-            self.text
-                .open
-                .iter()
-                .map(|(&id, document)| (id, document.version))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+
         WorkspaceInputs {
             views,
             physical: self.world.sources.clone(),
             graphs,
-            versions,
+            open: self.text.open.clone(),
+            touched: Default::default(),
         }
     }
 
-    // Do not omit a stale consumer of a renamed file from workspace edits.
-    fn workspace_ready(
+    // A withheld view cannot vote on a rename. Its projected closure still
+    // tells us whether it could consume an edited declaration.
+    fn unavailable_consumer(
         &self,
-        roots: &BTreeMap<u64, u64>,
-        rename: Option<&RenameFilesParams>,
-    ) -> Result<bool, (ErrorCode, String)> {
+        targets: impl Iterator<Item = FileId> + Clone,
+    ) -> Option<String> {
+        self.contexts.values().find_map(|slot| {
+            if matches!(slot.outcome, Some(ContextOutcome::Ready(_))) {
+                return None;
+            }
+            match &slot.input {
+                Err(ProjectionError::StaleHost { message, files }) => targets
+                    .clone()
+                    .any(|id| files.contains(&id))
+                    .then(|| message.clone()),
+                Err(ProjectionError::Input(message)) => Some(message.clone()),
+                Ok(snapshot) => targets
+                    .clone()
+                    .any(|id| snapshot.file(id).is_some())
+                    .then(|| match &slot.outcome {
+                        Some(ContextOutcome::Failed(message)) => message.clone(),
+                        _ => "rename consumer has no semantic view".into(),
+                    }),
+            }
+        })
+    }
+
+    fn workspace_ready(&self, roots: &BTreeMap<u64, u64>) -> Result<bool, (ErrorCode, String)> {
         let ready = self.discoveries(roots)?;
         if ready {
             for (key, slot) in &self.contexts {
                 if key.root().is_some_and(|id| roots.contains_key(&id))
-                    && let Err(ProjectionError::StaleHost { message, files }) = &slot.input
-                    && rename.is_none_or(|params| {
-                        params.files.iter().any(|file| {
-                            file.old_uri
-                                .parse()
-                                .ok()
-                                .and_then(|uri| source_name(&uri).ok())
-                                .and_then(|path| self.text.sources.file_id(&path))
-                                .is_some_and(|id| files.contains(&id))
-                        })
-                    })
+                    && let Err(ProjectionError::StaleHost { message, .. }) = &slot.input
                 {
                     return Err((ErrorCode::RequestFailed, message.clone()));
                 }
@@ -717,7 +747,7 @@ impl MainLoop<'_> {
             )
             || self
                 .roots
-                .relevant(file.name())
+                .dependencies(file.name())
                 .into_iter()
                 .any(|root| !self.roots.committed(Some(root)))
         {
@@ -753,7 +783,14 @@ impl MainLoop<'_> {
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
         let root_check = matches!(request, DocumentRequest::CheckRoot(_));
-        active.edit_generation = workspace.is_some().then_some(self.world.generation);
+        // Definitions borrow the client's URI spelling, but only their own
+        // contexts determine freshness. A sibling may finish independently.
+        active.edit_generation = (workspace.is_some()
+            && !matches!(
+                request,
+                DocumentRequest::Semantic(SemanticRequest::Definition, _)
+            ))
+        .then_some(self.world.generation);
         let open_files: Vec<_> = if root_check {
             self.text.open.keys().copied().collect()
         } else {
@@ -813,7 +850,7 @@ impl MainLoop<'_> {
                 module_files: module_files.as_ref(),
                 lexical: lexical.as_deref(),
                 client,
-                workspace: workspace.as_ref(),
+                workspace: workspace.as_deref(),
                 inlay_hints,
                 hint_stamp,
                 code_lens,
@@ -833,7 +870,10 @@ impl MainLoop<'_> {
                     total.callable_contracts += reuse.callable_contracts;
                 }
             }
-            let _ = emit.send(Event::Reply(serial, reply, signature_reuse));
+            let targets = workspace
+                .map(|workspace| workspace.into_targets())
+                .unwrap_or_default();
+            let _ = emit.send(Event::Reply(serial, reply, signature_reuse, targets));
             if root_check {
                 drop(views);
                 let _ = emit.send(Event::RootFinished);
@@ -855,7 +895,9 @@ impl MainLoop<'_> {
         &mut self,
         id: RequestId,
         edit: bool,
-        run: impl FnOnce(&CancellationToken) -> Result<Value, String> + Send + 'static,
+        run: impl FnOnce(&CancellationToken) -> (Result<Value, String>, Vec<EditTarget>)
+        + Send
+        + 'static,
     ) {
         let active = self
             .requests
@@ -867,6 +909,8 @@ impl MainLoop<'_> {
         let cancel = active.cancel.clone();
         let emit = self.emit.clone();
         let reply_id = id.clone();
+        #[cfg(test)]
+        let hook = self.hooks.request.clone();
         let pool = if edit {
             &self.interactive
         } else {
@@ -876,11 +920,16 @@ impl MainLoop<'_> {
             if cancel.check().is_err() {
                 return;
             }
-            let reply = match run(&cancel) {
+            #[cfg(test)]
+            if edit && let Some(hook) = hook {
+                hook(&reply_id, &[]);
+            }
+            let (result, targets) = run(&cancel);
+            let reply = match result {
                 Ok(value) => Response::new_ok(reply_id, value),
                 Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
             };
-            let _ = emit.send(Event::Reply(serial, reply, None));
+            let _ = emit.send(Event::Reply(serial, reply, None, targets));
         }) {
             self.respond(Response::new_err(
                 id,
@@ -903,6 +952,7 @@ impl MainLoop<'_> {
         serial: u64,
         response: Response,
         signature_reuse: Option<TraceSignatureReuse>,
+        targets: Vec<EditTarget>,
     ) {
         let Some(active) = self
             .requests
@@ -913,6 +963,33 @@ impl MainLoop<'_> {
             return;
         };
         active.trace.signature_reuse = signature_reuse;
+        if cfg!(windows)
+            && !targets.is_empty()
+            && response.response_result.is_ok()
+            && active.edit_generation == Some(self.world.generation)
+        {
+            let paths = self.loose_edit_candidates(&targets);
+            if !paths.is_empty() {
+                return self.check_loose_edits(serial, response, targets, paths);
+            }
+        }
+        self.publish_reply(serial, response, targets);
+    }
+
+    pub(super) fn publish_reply(
+        &mut self,
+        serial: u64,
+        response: Response,
+        targets: Vec<EditTarget>,
+    ) {
+        let Some(active) = self
+            .requests
+            .active
+            .get_mut(&response.id)
+            .filter(|active| active.serial == serial)
+        else {
+            return;
+        };
         let format_changed = active.format_revision.take().is_some_and(|input| {
             self.text
                 .snapshot()
@@ -925,32 +1002,60 @@ impl MainLoop<'_> {
                     .map(|document| document.epoch)
                     != input.open_epoch
         });
+        // The generation covers discovery, ownership and semantic inputs.
+        // A same-text version advance alone doesn't move that generation.
         let workspace_changed = active
             .edit_generation
-            .is_some_and(|generation| generation != self.world.generation);
-        let completion_changed = active
-            .completion
+            .is_some_and(|generation| generation != self.world.generation)
+            || targets.iter().any(|target| {
+                self.world
+                    .sources
+                    .file(target.file)
+                    .is_none_or(|file| file.revision() != target.revision)
+                    || match (&target.open, self.text.open.get(&target.file)) {
+                        (Some(captured), Some(live)) => {
+                            captured.epoch != live.epoch
+                                || captured.uri != live.uri
+                                || (!self.client.document_changes
+                                    && captured.version != live.version)
+                        }
+                        (None, None) => false,
+                        _ => true,
+                    }
+            });
+        let rename = matches!(
+            active.trace.method.as_str(),
+            Rename::METHOD | PrepareRenameRequest::METHOD | WillRenameFiles::METHOD
+        );
+        let owner_changed = active
+            .owners
             .take()
-            .is_some_and(|input| !self.completion_current(&input));
+            .is_some_and(|input| !self.owners_current(&input));
         let response = if format_changed {
             Response::new_err(
                 response.id,
                 ErrorCode::ContentModified as i32,
                 "document changed during formatting".into(),
             )
-        } else if workspace_changed || completion_changed {
+        } else if workspace_changed || owner_changed {
             Response::new_err(
                 response.id,
                 ErrorCode::ContentModified as i32,
                 "workspace changed during the request".into(),
             )
+        } else if rename
+            && !targets.is_empty()
+            && let Some(message) =
+                self.unavailable_consumer(targets.iter().map(|target| target.file))
+        {
+            Response::new_err(response.id, ErrorCode::RequestFailed as i32, message)
         } else {
             response
         };
         self.respond(response);
     }
 
-    fn completion_current(&self, input: &CompletionInput) -> bool {
+    fn owners_current(&self, input: &OwnerInput) -> bool {
         let Some(file) = self.world.sources.file(input.file) else {
             return false;
         };

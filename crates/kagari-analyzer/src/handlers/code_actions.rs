@@ -8,7 +8,7 @@ use self::edits::{Candidate, Offer};
 use crate::{
     handlers::{RequestInput, refactoring::WorkspaceInputs},
     language::{offset, range},
-    protocol::{source_name, source_uri},
+    protocol::source_name,
 };
 use kagari_analyzer::ide::{
     code_actions::{self, EditPlan, LintFixes},
@@ -131,7 +131,7 @@ pub(crate) fn run(
             };
         }
     }
-    let uri = source_uri(input.name()).ok_or("code action input has no URI")?;
+    let uri = params.text_document.uri;
     let mut actions = Vec::new();
     for Offer {
         mut action,

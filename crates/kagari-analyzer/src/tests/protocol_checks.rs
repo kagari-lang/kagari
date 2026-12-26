@@ -119,7 +119,7 @@ impl Workspace {
     }
 }
 
-enum CheckRoot {}
+pub(super) enum CheckRoot {}
 
 impl RequestMethod for CheckRoot {
     type Params = TextDocumentIdentifier;

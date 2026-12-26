@@ -13,15 +13,16 @@ use lsp_server::{
     Connection, ErrorCode, Message, Notification, Request, RequestId, Response, ResponseError,
 };
 use lsp_types::{
-    ClientCapabilities, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, InitializeParams,
-    InitializedParams, Location, Position, PositionEncodingKind, ProgressParams,
-    PublishDiagnosticsParams, ServerCapabilities, ShowMessageParams,
-    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    ClientCapabilities, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, GotoDefinitionParams,
+    GotoDefinitionResponse, InitializeParams, InitializedParams, Location, Position,
+    PositionEncodingKind, ProgressParams, PublishDiagnosticsParams, ServerCapabilities,
+    ShowMessageParams, TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
     TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier, WorkspaceFolder,
     notification::{
-        DidChangeTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit, Initialized,
-        Notification as NotificationMethod, Progress, PublishDiagnostics, ShowMessage,
+        DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+        Exit, Initialized, Notification as NotificationMethod, Progress, PublishDiagnostics,
+        ShowMessage,
     },
     request::{
         GotoDefinition, Initialize, Request as RequestMethod, Shutdown, WorkDoneProgressCreate,
@@ -171,6 +172,12 @@ impl TestLspClient {
                 range_length: None,
                 text: text.into(),
             }],
+        });
+    }
+
+    pub(super) fn close(&self, uri: &Uri) {
+        self.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier::new(uri.clone()),
         });
     }
 

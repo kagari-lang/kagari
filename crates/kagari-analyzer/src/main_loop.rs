@@ -12,7 +12,7 @@ use crate::{
     coordinator::{BuildMetrics, ContextOutcome, Coordinator},
     diagnostics::DiagnosticUpdate,
     handlers::lifecycle::{ClientFeatures, Lifecycle},
-    handlers::semantic_tokens::TokenHistory,
+    handlers::{refactoring::EditTarget, semantic_tokens::TokenHistory},
     scheduler::Pool,
     state::{
         ContextKey, ContextSlot, ContextVersion, RunId, ServerConfig, WorldSnapshot,
@@ -23,7 +23,7 @@ use crate::{
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
-use kagari_analyzer::lexical_index::LexicalIndex;
+use kagari_analyzer::{lexical_index::LexicalIndex, workspace::discovery::DiscoveryError};
 use kagari_base::cancellation::Cancelled;
 use kagari_source::{identity::Revision, source_database::SourceDatabase};
 use lsp_server::{Connection, Message, Response};
@@ -43,7 +43,7 @@ use self::{
     discovery::{DiscoveryReport, OverlayReport, Roots},
     indexing::Indexing,
     publication::{OpenTiming, Publication},
-    requests::{Requests, semantic_tokens::TokenReply},
+    requests::{Requests, file_rename::FileMoves, semantic_tokens::TokenReply},
 };
 
 enum Event {
@@ -57,7 +57,7 @@ enum Event {
         root: u64,
         discovery: u64,
         target: Option<Box<WatchTarget>>,
-        result: Result<Box<DiscoveryReport>, String>,
+        result: Result<Box<DiscoveryReport>, DiscoveryError>,
     },
     OverlayInspected {
         root: u64,
@@ -70,7 +70,9 @@ enum Event {
         ContextOutcome,
         Option<BuildMetrics>,
     ),
-    Reply(u64, Response, Option<TraceSignatureReuse>),
+    FileMoves(Box<FileMoves>),
+    Reply(u64, Response, Option<TraceSignatureReuse>, Vec<EditTarget>),
+    LooseEditsChecked(u64, Response, Vec<EditTarget>),
     Diagnostics(Vec<DiagnosticUpdate>, Option<OpenTiming>),
     OpenFinished,
     RootFinished,
@@ -340,8 +342,12 @@ impl<'a> MainLoop<'a> {
                     self.publish_context(&key);
                 }
             }
-            Event::Reply(serial, response, signature_reuse) => {
-                self.complete_worker(serial, response, signature_reuse)
+            Event::FileMoves(moves) => self.admit_file_moves(*moves),
+            Event::Reply(serial, response, signature_reuse, targets) => {
+                self.complete_worker(serial, response, signature_reuse, targets)
+            }
+            Event::LooseEditsChecked(serial, response, targets) => {
+                self.publish_reply(serial, response, targets)
             }
             Event::TokenReply(reply) => self.finish_semantic_tokens(*reply),
             Event::Diagnostics(updates, trace) => self.publish_updates(updates, trace),

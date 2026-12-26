@@ -1,6 +1,8 @@
 use super::{
     CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, ProjectContext, discover_project,
 };
+#[cfg(windows)]
+use crate::workspace::physical::acquire_move;
 use crate::{AnalyzerQueries, workspace::tests::TestProject};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::{identity::PackageSelection, modules::ModuleDeclarations};
@@ -30,6 +32,7 @@ fn capture(
         |_| {},
         &CancellationToken::default(),
     )
+    .map_err(|error| error.message)
 }
 
 fn set_overlay(
@@ -60,6 +63,165 @@ fn selection<'a>(graph: &'a CommittedProjectGraph, name: &str) -> &'a PackageSel
         .selections()
         .find(|selection| selection.family.name() == name)
         .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_overlay_binds_the_reserved_root_and_restores_the_observed_base() {
+    let project = TestProject::new();
+    let root = &project.0;
+    package(root, "app", "", NUMBER);
+    let requested = root.join("main.kgr");
+    let opened = root.join("Main.kgr");
+    assert_eq!(
+        requested.canonicalize().unwrap(),
+        opened.canonicalize().unwrap()
+    );
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
+    let mut overlays = BTreeMap::new();
+    set_overlay(&mut sources, &mut overlays, &opened, UPDATED);
+    let id = sources.file_id("Main.kgr").unwrap();
+    let graph = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    assert_eq!(graph.bound_files().collect::<Vec<_>>(), [id]);
+    assert_eq!(sources.file_id("main.kgr"), None);
+    assert!(graph.contains_path(requested.to_str().unwrap()));
+    let third = sources.source_name("MAIN.kgr").unwrap();
+    assert!(graph.routes_path(&third));
+    assert!(!graph.contains_path(&third));
+    let snapshot = sources.snapshot();
+    let file = snapshot.file(id).unwrap();
+    assert_eq!(file.text(), UPDATED);
+    assert!(graph.reuses_overlay(
+        file,
+        Some(&ModuleDeclarations::inspect(file, &cancel).unwrap())
+    ));
+    fs::write(&requested, "").unwrap();
+    let next = capture(root, &overlays, Some(&graph))
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    assert_eq!(sources.physical_base("Main.kgr"), Some(""));
+    sources.close_overlay("Main.kgr").unwrap();
+    assert_eq!(sources.snapshot().file(id).unwrap().text(), "");
+    let closed = capture(root, &BTreeMap::new(), Some(&next))
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    assert!(closed.owners(id).is_empty());
+    assert!(!closed.contains_path(opened.to_str().unwrap()));
+    assert_eq!(
+        closed.bound_files().collect::<Vec<_>>(),
+        [sources.file_id("main.kgr").unwrap()]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_reparse_parent_cannot_prove_an_overlay_binding() {
+    let project = TestProject::new();
+    let root = &project.0;
+    let directory = root.join("source");
+    package(&directory, "app", "", NUMBER);
+    let link = root.join("junction");
+    let junction = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&directory)
+        .output()
+        .unwrap();
+    assert!(junction.status.success(), "{junction:?}");
+    let mut sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
+    let mut overlays = BTreeMap::new();
+    set_overlay(
+        &mut sources,
+        &mut overlays,
+        &root.join("JUNCTION/main.kgr"),
+        UPDATED,
+    );
+    let error = capture(&link, &overlays, None)
+        .err()
+        .expect("must not follow an ambiguous case alias");
+    assert!(error.contains("reparse point"), "{error}");
+    assert!(sources.file_id("junction/main.kgr").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_case_sensitive_entries_and_hard_links_are_not_overlay_aliases() {
+    let project = TestProject::new();
+    let root = &project.0;
+    let status = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(root)
+        .arg("enable")
+        .output()
+        .unwrap();
+    if !status.status.success() {
+        eprintln!("case-sensitive directory unavailable: {status:?}");
+        return;
+    }
+    package(root, "app", "", NUMBER);
+    let other = root.join("Main.kgr");
+    assert!(!other.exists());
+    fs::write(&other, NUMBER).unwrap();
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
+    let mut overlays = BTreeMap::new();
+    set_overlay(&mut sources, &mut overlays, &other, UPDATED);
+    let main = root.join("main.kgr");
+    let old = sources.source_name("main.kgr").unwrap();
+    let vacant = sources.source_name("MAIN.kgr").unwrap();
+    for hard_link in [false, true] {
+        if hard_link {
+            fs::remove_file(&other).unwrap();
+            fs::hard_link(&main, &other).unwrap();
+        }
+        let graph = capture(root, &overlays, None)
+            .unwrap()
+            .commit(&mut sources, &cancel)
+            .unwrap();
+        let disk = sources.file_id("main.kgr").unwrap();
+        let open = sources.file_id("Main.kgr").unwrap();
+        assert_eq!(graph.bound_files().collect::<Vec<_>>(), [disk]);
+        assert!(graph.owners(open).is_empty());
+        assert_eq!(sources.snapshot().file(disk).unwrap().text(), NUMBER);
+        assert_eq!(sources.snapshot().file(open).unwrap().text(), UPDATED);
+        // Both other spellings exist. Neither occupies the third spelling
+        // in this directory, even when they refer to the same file object.
+        assert_eq!(
+            acquire_move(
+                Path::new(&old),
+                Path::new(&vacant),
+                &sources.snapshot(),
+                &[Arc::new(graph)],
+                [open].into_iter(),
+                &cancel,
+            )
+            .unwrap(),
+            Some(disk)
+        );
+    }
+    fs::remove_file(&main).unwrap();
+    fs::remove_file(&other).unwrap();
+    let missing = capture(root, &overlays, None)
+        .unwrap()
+        .commit(&mut sources, &cancel)
+        .unwrap();
+    assert!(
+        missing
+            .owners(sources.file_id("Main.kgr").unwrap())
+            .is_empty()
+    );
+    assert!(
+        sources
+            .snapshot()
+            .file(sources.file_id("main.kgr").unwrap())
+            .is_none()
+    );
 }
 
 #[test]
@@ -149,6 +311,9 @@ fn overlay_inspection_matches_frozen_discovery_and_tracks_inline_lookup_paths() 
         .unwrap();
     assert!(missing.contains_path(right.to_str().unwrap()));
     assert!(missing.contains_path(alternate.to_str().unwrap()));
+    let alternate_case = sources.source_name("RIGHT/Child/MOD.kgr").unwrap();
+    assert_eq!(missing.routes_path(&alternate_case), cfg!(windows));
+    assert!(!missing.contains_path(&alternate_case));
     assert!(missing.owners(left_id).is_empty());
 
     fs::write(&right, NUMBER).unwrap();

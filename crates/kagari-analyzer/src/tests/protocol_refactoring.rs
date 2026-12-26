@@ -1,15 +1,23 @@
 //! Apply real LSP refactoring edits and follow the resulting bindings.
 
+mod publication;
+#[cfg(windows)]
+mod windows;
+
 use super::harness::{Scratch, TestLspClient, definition_at, file_uri};
 use crate::language::{offset, range};
-use kagari_base::{identity::ModuleIdentity, span::Span};
+use kagari_base::{
+    identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity},
+    span::Span,
+};
 use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
     source::SourceFile,
 };
+use lsp_server::ErrorCode;
 use lsp_types::{
     DidChangeWatchedFilesParams, FileChangeType, FileEvent, FileRename, GotoDefinitionResponse,
-    Position, ReferenceContext, ReferenceParams, RenameFilesParams, RenameParams,
+    NumberOrString, Position, ReferenceContext, ReferenceParams, RenameFilesParams, RenameParams,
     TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
     WorkspaceSymbolParams,
     notification::DidChangeWatchedFiles,
@@ -260,6 +268,95 @@ fn implementations_and_same_parent_file_rename_round_trip() {
             .unwrap()
             .uri,
         new_uri
+    );
+    client.shutdown();
+}
+
+#[test]
+fn unavailable_importer_blocks_both_renames_but_unrelated_recovery_does_not() {
+    let project = Project::new();
+    let mut client = project.client();
+    let parent = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+    let wide = format!("mod {parent} {{ mod child {{}} }}\n");
+    let unrelated = "untitled:wide.kgr".parse().unwrap();
+    let rename = || rename_params(text_position(&project.math, MATH, "sum()"), "total");
+    let movement = || file_rename(&project.math, &file_uri(&project.lib.join("calc.kgr")));
+    client.open(&unrelated, 1, &wide);
+    client.open(&project.app_file, 1, &(APP.to_owned() + &wide));
+    for uri in [&project.app_file, &unrelated] {
+        assert!(
+            client
+                .wait_diagnostics(uri, 1)
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == Some(NumberOrString::String("E0503".into())))
+        );
+    }
+    for error in [
+        client.roundtrip::<Rename>(rename()).unwrap_err(),
+        client.roundtrip::<WillRenameFiles>(movement()).unwrap_err(),
+    ] {
+        assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+        assert!(error.message.contains("consumer"), "{error:?}");
+    }
+    client.change(&project.app_file, 2, APP);
+    let renamed = client.roundtrip::<Rename>(rename()).unwrap().unwrap();
+    assert_eq!(
+        apply(APP, changes(&renamed, &project.app_file)),
+        APP.replace("sum()", "total()")
+    );
+    let moved = client
+        .roundtrip::<WillRenameFiles>(movement())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        apply(APP, changes(&moved, &project.app_file)),
+        APP.replace("lib::math", "lib::calc")
+    );
+    client.shutdown();
+}
+
+#[test]
+fn module_move_checks_both_destination_layouts_and_bound_descendants() {
+    let project = Project::new();
+    let mut client = project.client();
+    let movement = || file_rename(&project.math, &file_uri(&project.lib.join("calc.kgr")));
+    let nested = project.lib.join("calc/mod.kgr");
+    client.open(&file_uri(&nested), 1, MATH);
+    assert!(
+        client
+            .roundtrip::<WillRenameFiles>(movement())
+            .unwrap()
+            .is_none()
+    );
+    client.close(&file_uri(&nested));
+    fs::create_dir(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, MATH).unwrap();
+    publication::ready(&mut client);
+    assert!(
+        client
+            .roundtrip::<WillRenameFiles>(movement())
+            .unwrap()
+            .is_none()
+    );
+    fs::remove_file(nested).unwrap();
+    let child = project.lib.join("math/inner.kgr");
+    client.open(&file_uri(&child), 1, MATH);
+    client.open(&project.math, 1, &("pub mod inner;\n".to_owned() + MATH));
+    assert!(
+        client
+            .roundtrip::<WillRenameFiles>(movement())
+            .unwrap()
+            .is_none()
+    );
+    client.change(&project.math, 2, &("pub mod inner {}\n".to_owned() + MATH));
+    let edit = client
+        .roundtrip::<WillRenameFiles>(movement())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        apply(APP, changes(&edit, &project.app_file)),
+        APP.replace("lib::math", "lib::calc")
     );
     client.shutdown();
 }

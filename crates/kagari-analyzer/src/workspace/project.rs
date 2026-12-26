@@ -2,8 +2,10 @@
 
 use super::{
     ProjectionError,
+    discovery::DiscoveryError,
     host_checks::{HostChecks, Published},
-    local::{EffectiveSources, PackageGraph, SourceCapture},
+    local::{EffectiveSources, Lookups, PackageGraph, SourceCapture},
+    physical::routes::{Candidates, Routes},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -44,7 +46,7 @@ pub(super) struct ProjectCapture {
     pub(super) disk: FilesystemSources,
     pub(super) graph: PackageGraph<String>,
     pub(super) sources: SourceCapture,
-    pub(super) lookup_bytes: BTreeMap<String, Option<usize>>,
+    pub(super) lookups: Lookups,
     pub(super) manifests: BTreeSet<String>,
     pub(super) declarations: Declarations,
 }
@@ -104,16 +106,19 @@ pub(super) fn capture_project(
     root: &Path,
     overlays: Option<(&Overlays, Option<&SourceCapture>)>,
     cancel: &CancellationToken,
-) -> Result<Option<ProjectCapture>, String> {
+) -> Result<Option<ProjectCapture>, DiscoveryError> {
     check_cancel(cancel)?;
     let manifest_path = root.join(MANIFEST_NAME);
     match fs::symlink_metadata(&manifest_path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", manifest_path.display())),
+        Err(error) => return Err(format!("{}: {error}", manifest_path.display()).into()),
         Ok(_) => {}
     }
     // Explicit project edges can reach other local packages on this volume.
-    let volume = root.ancestors().last().ok_or("project root is empty")?;
+    let volume = root
+        .ancestors()
+        .last()
+        .ok_or_else(|| "project root is empty".to_owned())?;
     let disk = FilesystemSources::new(volume).map_err(display_error)?;
     let directory =
         path_text(root.strip_prefix(volume).map_err(display_error)?)?.replace('\\', "/");
@@ -145,24 +150,36 @@ pub(super) fn capture_project(
         })
         .collect();
     let manifests = input.paths.into_inner();
-    let lookup_bytes = RefCell::default();
-    let (graph, sources) = if let Some((overlays, previous)) = overlays {
-        let effective = EffectiveSources {
-            disk: &disk,
-            volume,
-            overlays,
-            previous,
-            read_error: RefCell::default(),
-            lookup_bytes: Some(&lookup_bytes),
-        };
-        let result = PackageGraph::discover(packages, &members, &effective, volume, cancel)?;
-        if let Some(error) = effective.read_error.into_inner() {
-            return Err(error.to_string());
-        }
-        result
-    } else {
-        PackageGraph::discover(packages, &members, &disk, volume, cancel)?
+    let empty = Overlays::new();
+    let effective = EffectiveSources {
+        disk: &disk,
+        volume,
+        overlays: overlays.map_or(&empty, |(open, _)| open),
+        previous: overlays.and_then(|(_, previous)| previous),
+        candidates: overlays
+            .map(|(open, _)| Candidates::new(open, cancel))
+            .transpose()?,
+        lookups: RefCell::default(),
+        read_error: RefCell::default(),
     };
+    let (graph, sources) = PackageGraph::discover(packages, &members, &effective, cancel)?;
+    if overlays.is_some()
+        && let Some(mut error) = effective.read_error.into_inner()
+    {
+        if let Some(binding) = &mut error.binding {
+            // Before the first commit even a closed external parent needs a
+            // route: opening it can remove the edge to a conflicting child.
+            binding.parent_routes = Routes::new(sources.keys(), cancel)?;
+            for (path, outline) in sources {
+                check_cancel(cancel)?;
+                if effective.overlays.contains_key(&path) {
+                    binding.parents.insert(path, outline.declarations().clone());
+                }
+            }
+        }
+        return Err(error);
+    }
+    let lookups = effective.lookups.into_inner();
     // A physical source can have separate owners, but never two bindings in
     // the same importing closure. Package resolution checks family conflicts.
     if graph.owners.values().any(|owners| owners.len() > 1) {
@@ -186,7 +203,7 @@ pub(super) fn capture_project(
         disk,
         graph,
         sources,
-        lookup_bytes: lookup_bytes.into_inner(),
+        lookups,
         manifests,
         declarations: Declarations {
             directory: export_directory,
