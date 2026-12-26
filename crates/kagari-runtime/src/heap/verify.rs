@@ -3,12 +3,14 @@
 //! decisions. Also verify closure of the conservatively retained graph.
 
 use kagari_exec::heap::{BARRIER, REMEMBERED};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use super::{
     GcError, GcHeap, GcSlot,
     collection::Collection,
-    page::SLOT_SIZES,
     storage::{GC_MARKED, GcPtr},
 };
 
@@ -71,6 +73,7 @@ pub(super) struct Graph {
     objects: Vec<Object>,
     literals: HashSet<GcPtr>,
     handles: Vec<(usize, usize, GcSlot)>,
+    recent: Range<usize>,
     owners: Owners,
 }
 
@@ -82,15 +85,7 @@ impl GcHeap {
             self.literals.check_unmarked();
         }
         let mut inventory = Inventory::default();
-        let (mut bytes, mut old_bytes) = self.classes.check_occupancy(
-            &mut inventory,
-            self.reserved_string.map(|r| r.0),
-            marking,
-        );
-        if let Some((ptr, class)) = self.reserved_string {
-            assert_eq!(inventory.live.remove(&ptr), Some(false));
-            bytes -= SLOT_SIZES[class];
-        }
+        let (mut bytes, mut old_bytes) = self.classes.check_occupancy(&mut inventory, marking);
         #[cfg(feature = "jit-dump")]
         let page_bytes = bytes;
         let frozen = self.phase.frozen_blocks();
@@ -164,6 +159,16 @@ impl GcHeap {
         } = self.occupancy();
         let owners = self.owners(&occupied);
         let handles: Vec<_> = self.roots.live_handles().collect();
+        let recent = self.roots.recent();
+        // Use every handle in the independent walk, even when a second
+        // alias would hide a missed registration from the liveness check.
+        for &(index, _, slot) in &handles {
+            if let Some(ptr) = slot.ptr()
+                && occupied.get(&ptr) == Some(&false)
+            {
+                assert!(recent.contains(&index), "unrecorded young root");
+            }
+        }
         let mut pending: Vec<_> = vm
             .iter()
             .chain(&self.static_roots)
@@ -264,6 +269,7 @@ impl GcHeap {
             objects,
             literals,
             handles,
+            recent,
             owners,
         }))
     }
@@ -290,6 +296,7 @@ impl Graph {
         assert_eq!(inventory.live, self.occupied);
         assert_eq!(heap.owners(&inventory.live), self.owners);
         assert!(heap.roots.live_handles().eq(self.handles.iter().copied()));
+        assert_eq!(heap.roots.recent(), self.recent);
         assert_eq!(heap.dirty.full_required, self.full_required);
         assert_eq!(heap.dirty.parents.len(), self.log.len());
         for (ptr, (before, flags, cards)) in heap.dirty.parents.iter().zip(&self.log) {
@@ -336,6 +343,7 @@ impl Graph {
             assert_eq!(frozen, self.frozen);
         }
         assert!(!heap.dirty.full_required);
+        assert!(heap.roots.recent().is_empty());
         assert!(heap.dirty.parents.is_empty());
         for (ptr, _, _) in &self.log {
             if occupied.contains_key(ptr) {

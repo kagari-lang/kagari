@@ -440,8 +440,7 @@ mod tests {
     };
 
     use crate::heap::{
-        PagePool, page::PAGE_BYTES, strings::StringLiteralPool,
-        tests::generations::unpublished_producer,
+        page::PAGE_BYTES, strings::StringLiteralPool, tests::generations::unpublished_producer,
     };
 
     use super::*;
@@ -784,7 +783,6 @@ mod tests {
     }
 
     struct SweepProbe {
-        pool: PagePool,
         observations: Arc<AtomicUsize>,
         panics: bool,
     }
@@ -792,7 +790,7 @@ mod tests {
     impl Drop for SweepProbe {
         fn drop(&mut self) {
             let retired = RETIRING.get().unwrap();
-            let mut sibling = GcHeap::with_page_pool(self.pool.clone());
+            let mut sibling = GcHeap::new();
             let replacement_page = probe_page(&mut sibling);
             if retired.iter().all(|p| {
                 page_addr(*p) != replacement_page
@@ -825,14 +823,12 @@ mod tests {
 
     #[test]
     fn collection_detaches_before_drop_and_quarantines_after_draining() {
-        let pool = PagePool::default();
-        let mut heap = GcHeap::with_page_pool(pool.clone());
+        let mut heap = GcHeap::new();
         let observations = Arc::new(AtomicUsize::new(0));
         let dead = [true, false].map(|panics| {
             heap.alloc_native(
                 0,
                 SweepProbe {
-                    pool: pool.clone(),
                     observations: observations.clone(),
                     panics,
                 },
@@ -841,7 +837,6 @@ mod tests {
             .ptr()
             .unwrap()
         });
-        let dead_page = page_addr(dead[0]);
         // SAFETY: both probes are fresh. Drop their only roots after promotion.
         unsafe { heap.minor(&dead.map(GcSlot::from_ptr)) }.unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
@@ -876,9 +871,9 @@ mod tests {
             unsafe { heap.collect(&[]) },
             Err(GcError::NativeFinalizerPanicked)
         );
-        // This page becomes available to another heap only after the full drain.
-        let mut sibling = GcHeap::with_page_pool(pool);
-        assert_eq!(probe_page(&mut sibling), dead_page);
+        // Only the leaf page remains after draining both retired payloads.
+        // The over-aligned survivor owns an individual block.
+        assert_eq!(heap.classes.work_pages(Collection::Full), 1);
         drop(heap);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }

@@ -16,16 +16,11 @@ use crate::compact::gc_stress::{Schedule, Statistics, Stress};
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
-    code::ProgramImage,
     compact::jit::BackendCounts,
-    heap::{page::PagePool, storage::StringBuilder},
     vm::{
-        ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Value, Vm,
-        check_execution_cancel,
+        ExecutionError, Fault, Location, TypedRoot, Value, Vm,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
         dto::types::{ConversionLimits, DtoDecode, DtoEncode, DtoReference},
-        poll_heap,
-        publication::SharedProgram as Publication,
         watchdog::{ExecutionCancel, Watch, Watchdog},
     },
 };
@@ -36,8 +31,6 @@ use super::{
     value::{DtoRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueType},
 };
 
-const STRING_COPY_BYTES: usize = 4096;
-
 /// One exclusively driven actor. It can only execute its installed lineage;
 /// callers get typed leases and never a borrow of the VM or generic heap access.
 pub struct Runtime {
@@ -46,25 +39,7 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub(super) fn dedicated(
-        image: Arc<ProgramImage>,
-        limits: RuntimeLimits,
-        pages: PagePool,
-    ) -> Self {
-        Self::with_pages(Vm::dedicated(image, limits), pages)
-    }
-
-    pub(super) fn actor(
-        publication: Arc<Publication>,
-        limits: RuntimeLimits,
-        pages: PagePool,
-    ) -> Self {
-        Self::with_pages(Vm::actor(publication, limits), pages)
-    }
-
-    fn with_pages(mut vm: Vm, pages: PagePool) -> Self {
-        // Install the pool before any roots or objects exist.
-        vm.heap.use_page_pool(pages);
+    pub(super) fn new(vm: Vm) -> Self {
         Self { vm, watchdog: None }
     }
 
@@ -332,33 +307,7 @@ impl Runtime {
         text: &str,
         cancel: &CancellationToken,
     ) -> Result<StringRoot, ExecutionError> {
-        self.allocate_string(text, cancel).map_err(Into::into)
-    }
-
-    fn allocate_string(
-        &mut self,
-        mut text: &str,
-        cancel: &CancellationToken,
-    ) -> Result<StringRoot, Fault> {
-        cancel.check().map_err(|_| Fault::Cancelled)?;
-        let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
-        let heap = &mut self.vm.heap;
-        let mut builder = StringBuilder::new_with_poll(len, |bytes| {
-            // SAFETY: there are no running frames at this exclusive entry.
-            // Cold/parked tasks and static cells already have registered roots.
-            unsafe { poll_heap(heap, &[], bytes) }
-        })?;
-        while !text.is_empty() {
-            check_execution_cancel(cancel)?;
-            let split = text.floor_char_boundary(STRING_COPY_BYTES);
-            let (chunk, rest) = text.split_at(split);
-            builder.push(chunk);
-            text = rest;
-        }
-        check_execution_cancel(cancel)?;
-        let slot = heap.finish_string(builder)?;
-        // SAFETY: the string is live in this heap and no collection intervened.
-        let root = unsafe { heap.root(slot) }?;
+        let root = self.vm.root_string(text, cancel)?;
         Ok(StringRoot(TypedRoot {
             ty: StringRoot::ty(),
             root,

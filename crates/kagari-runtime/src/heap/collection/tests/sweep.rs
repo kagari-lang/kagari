@@ -10,8 +10,9 @@ use kagari_exec::heap::{ArrayKind, REMEMBERED};
 
 use crate::heap::{
     GcError, GcHeap, GcSlot,
-    collection::Stop,
+    collection::{STEP_OWNERS, Stop},
     page::{DATA_OFFSET, PAGE_BYTES, SLOT_SIZES},
+    storage::StringBuilder,
 };
 
 #[test]
@@ -220,70 +221,89 @@ fn stress_request_at_exact_drain_fit_still_traces_current_roots() {
 }
 
 #[test]
-fn private_full_page_rolls_back_and_a_new_fill_can_cross_the_frozen_cut() {
+fn string_poll_freezes_the_last_hole_before_selecting_a_slot() {
     let mut heap = GcHeap::new();
-    let class = heap.page_string_class(8).unwrap();
-    let n = (PAGE_BYTES - DATA_OFFSET) / class.bytes;
+    let stride = SLOT_SIZES[0];
+    let n = (PAGE_BYTES - DATA_OFFSET) / stride;
     let mut roots: Vec<_> = (0..2 * n - 1)
         .map(|i| heap.alloc_leaf(0, &[i as u64]).unwrap())
         .collect();
-    let mut private = None;
-    // SAFETY: both writers stay exclusive. The private pointer is
-    // used for address comparison only and never passed as a root.
+    let hole = roots.last().unwrap().ptr().unwrap().addr() + stride;
+    // SAFETY: keep all live payloads rooted through each collection.
     unsafe {
-        let result = heap.build_page_string(class, |heap, writer| {
-            private = heap.reserved_string;
-            writer.push("partial");
-            heap.minor(&roots)?;
-            heap.start_mark(&roots, 1)?;
-            assert!(heap.phase.sweeping());
-            assert_eq!(heap.live_bytes(), roots.len() * class.bytes);
-            Err(GcError::InvalidSlot)
-        });
+        let result = heap.build_string(
+            8,
+            |heap, _| {
+                heap.minor(&roots)?;
+                heap.start_mark(&roots, 1)
+            },
+            |heap, mut out| {
+                assert!(heap.phase.sweeping());
+                out.push("partial");
+                Err(GcError::InvalidSlot)
+            },
+        );
         assert_eq!(result, Err(GcError::InvalidSlot));
+        assert_eq!(heap.live_bytes(), roots.len() * stride);
         let reused = heap.alloc_leaf(0, &[83]).unwrap();
-        assert_eq!(reused.ptr().unwrap(), private.unwrap().0);
+        assert_ne!(reused.ptr().unwrap().addr(), hole);
         roots.push(reused);
         let text = heap
-            .build_page_string(class, |heap, writer| {
-                writer.push("κ");
-                heap.sweep_stop(&roots, Stop::Sweep(1))?;
-                assert!(!heap.phase.sweeping());
-                writer.push("agari!");
-                Ok::<_, GcError>(())
-            })
+            .build_string(
+                8,
+                |heap, _| heap.sweep_stop(&roots, Stop::Sweep(1)).map(|_| ()),
+                |heap, mut out| {
+                    assert!(heap.phase.sweeping());
+                    out.push("κ");
+                    out.push("agari!");
+                    Ok(())
+                },
+            )
             .unwrap();
         roots.push(text);
-        assert_eq!(heap.live_bytes() - heap.baseline, 2 * class.bytes);
+        assert_eq!(heap.live_bytes() - heap.baseline, 2 * stride);
         assert!(!text.ptr().unwrap().is_old());
         heap.minor(&roots).unwrap();
+        heap.sweep_stop(&roots, Stop::Sweep(1)).unwrap();
+        assert!(!heap.phase.sweeping());
         assert_eq!(heap.string(text), Ok("κagari!"));
         assert_eq!(heap.scalars(reused).unwrap(), [83]);
     }
 }
 
 #[test]
-fn release_budget_leaves_charge_until_explicit_collection_drains_first() {
+fn sweep_budget_leaves_charge_until_explicit_collection_drains_first() {
     let mut heap = GcHeap::new();
-    let old: Vec<GcSlot> = (0..600)
-        .map(|_| heap.alloc_leaf(0, &[11; 64]).unwrap())
+    // A Host string can own a block much smaller than a page slot.
+    let old: Vec<GcSlot> = (0..=STEP_OWNERS)
+        .map(|_| heap.finish_string(StringBuilder::new(0).unwrap()).unwrap())
         .collect();
     // SAFETY: the old addresses are never dereferenced after freeze.
     unsafe {
         heap.minor(&old).unwrap();
         let stride = heap.live_bytes() / old.len();
         heap.start_mark(&[], 1).unwrap();
-        heap.sweep_stop(&[], Stop::Sweep(1024)).unwrap();
+        let before = heap.live_bytes();
+        let upcoming = 1024 * 1024;
+        assert!(heap.collection_due_for(upcoming));
+        // This request polls but never commits its allocation.
+        heap.collect_due(&[], upcoming).unwrap();
         let remaining = heap.phase.frozen_blocks();
-        assert_eq!(remaining, old.len() - 512);
+        assert_eq!(remaining, 1);
         assert_eq!(heap.live_bytes(), remaining * stride);
+        // Even an inline producer cannot replace the entire released
+        // charge without another step. No debt for the uncommitted request.
+        assert!(!heap.collection_due());
+        assert!(heap.collection_due_for(before - heap.live_bytes()));
+        assert!(heap.reservation_ceiling() < before);
         let young = heap.alloc_leaf(0, &[34; 64]).unwrap();
+        let new_charge = heap.live_bytes() - remaining * stride;
         let mut called = false;
         heap.collect_with_weak(&[], |marked| {
             assert!(!called);
             called = true;
             assert!(!marked.heap.phase.sweeping());
-            assert_eq!(marked.heap.live_bytes(), stride);
+            assert_eq!(marked.heap.live_bytes(), new_charge);
             assert_eq!(marked.layout_tag(young), Ok(0));
             assert!(!marked.is_marked(young));
         })

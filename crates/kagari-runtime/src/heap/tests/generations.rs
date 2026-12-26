@@ -67,7 +67,7 @@ fn minor_shares_reuse_across_classes_without_counting_old_holes_twice() {
     for (class, stride) in SLOT_SIZES.into_iter().take(2).enumerate() {
         let count = (PAGE_BYTES - DATA_OFFSET) / stride;
         fill(&mut heap, &mut roots, class, 3 * count, false);
-        // SAFETY: the interval has no surviving roots or private slots.
+        // SAFETY: the interval has no surviving roots.
         unsafe { heap.minor(&[]).unwrap() };
         assert_eq!(heap.live_bytes(), 0);
         assert_eq!(heap.classes.work_pages(Collection::Full), 2);
@@ -128,7 +128,7 @@ fn dirty_parents_cover_partial_cards_and_unrooted_old_owners_after_abort() {
 }
 
 #[test]
-fn minor_only_visits_activated_pages_including_holes_and_private_reservations() {
+fn minor_only_visits_activated_pages_including_old_holes() {
     let mut heap = GcHeap::new();
     let stride = SLOT_SIZES[0];
     let slots = (PAGE_BYTES - DATA_OFFSET) / stride;
@@ -144,22 +144,18 @@ fn minor_only_visits_activated_pages_including_holes_and_private_reservations() 
         heap.collect(&roots).unwrap();
         let old_charge = heap.live_bytes();
         assert_eq!(heap.classes.work_pages(Collection::Minor), 1);
-        // Take the last free slot, then the next during the private fill.
-        let class = heap.page_string_class(8).unwrap();
-        let mut extra = GcSlot::NULL;
-        let failed = heap.build_page_string(class, |heap, writer| {
-            writer.push("private!");
-            extra = heap.alloc_leaf(0, &[71])?;
-            roots.push(extra);
-            heap.alloc_leaf(0, &[73])?;
-            assert_eq!(heap.classes.work_pages(Collection::Minor), 3);
-            heap.minor(&roots)?;
-            assert_eq!(heap.live_bytes(), old_charge + stride);
-            Err(GcError::InvalidSlot)
-        });
-        assert_eq!(failed, Err(GcError::InvalidSlot));
+        // Exhaust both old holes and start a fresh page. Only one
+        // hole's new occupant survives, allowing reuse on the next fill.
+        let hole = heap.alloc_leaf(0, &[69]).unwrap();
+        let extra = heap.alloc_leaf(0, &[71]).unwrap();
+        roots.push(extra);
+        heap.alloc_leaf(0, &[73]).unwrap();
+        assert_eq!(heap.classes.work_pages(Collection::Minor), 3);
+        heap.minor(&roots).unwrap();
+        assert_eq!(heap.live_bytes(), old_charge + stride);
         let replacement = heap.alloc_leaf(0, &[77]).unwrap();
         assert_eq!(heap.classes.work_pages(Collection::Minor), 1);
+        assert_eq!(replacement, hole);
         roots.push(replacement);
         heap.minor(&roots).unwrap();
         assert_eq!(heap.live_bytes(), 4 * slots * stride);
@@ -280,52 +276,50 @@ fn postcommit_unwind_and_failed_young_retirement_preserve_frozen_owners() {
 #[test]
 fn major_preparation_failure_respects_the_minor_commit_boundary() {
     let mut heap = GcHeap::new();
-    heap.set_young_budget(64);
+    heap.set_young_budget(32);
     let (pending, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
     let old = heap.alloc_pending_future(pending).unwrap();
-    // SAFETY: only rooted objects will be read after each step.
+    // SAFETY: the holder references a live Future in this heap.
+    // Only rooted objects will be read after each step.
     // No young weak entry can consume the retirement failure injection.
     unsafe {
-        heap.collect(&[old]).unwrap();
-        // Enough promotion for the growth trigger, below the 512 B
+        let holder = heap.alloc(0, &[old], &[4; 14]).unwrap();
+        heap.collect(&[holder]).unwrap();
+        assert_eq!(heap.live_bytes(), 144);
+        // Enough promotion for the growth trigger, below the 576 B
         // volume that triggers Major independently of survival.
         let survivor = heap.alloc_leaf(0, &[7; 31]).unwrap();
         let retained = heap.live_bytes();
         heap.alloc_leaf(0, &[1]).unwrap();
         heap.fail_retirement = true;
         assert_eq!(
-            heap.collect_due(&[old, survivor], 0),
+            heap.collect_due(&[holder, survivor], 0),
             Err(GcError::AllocationFailure)
         );
         assert_eq!(heap.live_bytes(), retained);
         assert!(heap.pending_future(old).is_some());
         assert!(survivor.ptr().unwrap().is_old());
 
-        // 272 bytes before the committed Minor plus 240 now reach the
+        // 272 bytes before the committed Minor plus 304 now reach the
         // volume trigger. A failed direct full trace must leave both
-        // the young root and the fourteen unreachable slots untouched.
+        // the young root and the eighteen unreachable slots untouched.
         let young = heap.alloc_leaf(0, &[41]).unwrap();
-        for _ in 0..14 {
+        for _ in 0..18 {
             heap.alloc_leaf(0, &[0]).unwrap();
         }
-        let roots = [old, survivor, young];
+        let roots = [holder, survivor, young];
         heap.max_live_bytes = heap.live_bytes();
         heap.fail_retirement = true;
         assert_eq!(heap.collect_due(&roots, 1), Err(GcError::AllocationFailure));
-        assert_eq!(heap.live_bytes(), retained + 240);
+        assert_eq!(heap.live_bytes(), retained + 304);
         assert!(!young.ptr().unwrap().is_old());
 
-        // With room for the request, the volume trigger uses the selected
-        // Major strategy. Only the incremental start commits a Minor first.
+        // With room for the request, the volume trigger commits a Minor
+        // first. Failing the subsequent Major cannot undo that promotion.
         heap.fail_retirement = true;
         assert_eq!(heap.collect_due(&roots, 0), Err(GcError::AllocationFailure));
-        if cfg!(feature = "gc-incremental") {
-            assert_eq!(heap.live_bytes(), retained + 16);
-            assert!(young.ptr().unwrap().is_old());
-        } else {
-            assert_eq!(heap.live_bytes(), retained + 240);
-            assert!(!young.ptr().unwrap().is_old());
-        }
+        assert_eq!(heap.live_bytes(), retained + 16);
+        assert!(young.ptr().unwrap().is_old());
         heap.collect_due(&roots, 0).unwrap();
         assert_eq!(heap.live_bytes(), retained + 16);
         assert!(young.ptr().unwrap().is_old());
@@ -334,6 +328,50 @@ fn major_preparation_failure_respects_the_minor_commit_boundary() {
         assert_eq!(heap.scalars(survivor).unwrap(), [7; 31]);
         heap.collect(&[]).unwrap();
         assert_eq!(heap.live_bytes(), 0);
+    }
+}
+
+#[test]
+fn young_quota_recovery_can_fit_exactly_or_need_a_fresh_full_trace() {
+    let mut heap = GcHeap::new();
+    let (pending, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
+    let old = heap.alloc_pending_future(pending).unwrap();
+    // SAFETY: parent protects the newly allocated Future until the
+    // first exact fit. Only keep is read after dropping both owners.
+    unsafe {
+        let parent = heap.alloc_edge(0, old).unwrap();
+        heap.collect(&[parent]).unwrap();
+        let keep = heap.alloc_leaf(0, &[7]).unwrap();
+        let retained = heap.live_bytes();
+        heap.alloc_leaf(0, &[13]).unwrap();
+        heap.max_live_bytes = heap.live_bytes();
+        let request = heap.live_bytes() - retained;
+        // Only a full trace can try to retire the old Future.
+        heap.fail_retirement = true;
+        heap.collect_due(&[parent, keep], request).unwrap();
+        assert!(heap.fail_retirement);
+        assert_eq!(heap.live_bytes(), retained);
+        assert_eq!(heap.check_allocation(request), Ok(()));
+        assert_eq!(
+            heap.check_allocation(request + 1),
+            Err(GcError::LimitExceeded)
+        );
+
+        let floating = heap.alloc_leaf(0, &[19]).unwrap();
+        heap.set_ref(parent, 0, floating).unwrap();
+        // The dead parent keeps floating alive through the Minor.
+        // Failing the fresh full trace cannot undo that commit.
+        assert_eq!(
+            heap.collect_due(&[keep], request),
+            Err(GcError::AllocationFailure)
+        );
+        assert_eq!(heap.live_bytes(), retained + request);
+        assert_eq!(heap.baseline, heap.live_bytes());
+        assert!(heap.dirty.parents.is_empty());
+        assert_eq!(heap.check_allocation(request), Err(GcError::LimitExceeded));
+        heap.collect_due(&[keep], request).unwrap();
+        assert_eq!(heap.live_bytes(), request);
+        assert_eq!(heap.scalars(keep).unwrap(), [7]);
     }
 }
 

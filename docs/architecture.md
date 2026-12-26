@@ -7,8 +7,10 @@ explicitly marked and do not describe implemented behavior.
 
 For source-level data structures and ID lookup, start with the
 [HIR reading guide](architecture/hir.md).
-The [Runtime architecture](architecture/runtime.md) maps the linked program,
-actor-local values and paged collector. The [call walkthrough](architecture/runtime/calls.md)
+The [Runtime architecture](architecture/runtime.md) maps the linked program
+and actor-local values. Each actor owns one [nonmoving collector](gc-implementation-design.md#target-and-evidence)
+that interleaves young collection with incremental marking and sweeping
+of old objects. The [call walkthrough](architecture/runtime/calls.md)
 and [publication](architecture/runtime/reload.md) show how exact admitted bodies
 retain their code while ordinary calls select current implementations.
 
@@ -34,9 +36,11 @@ retain their code while ordinary calls select current implementations.
 - [Opt-in execution cancellation](spec/execution.md#opt-in-execution-cancellation)
   targets runaway execution, not latency inside finite operations. Tokens,
   lifecycle retirement, VM-byte and Native-stack protection remain independent.
-- GC pressure is checked only before managed allocation/backing growth with
-  complete roots, not on pure loops, calls, copies or returns. Low-level allocation
-  and root registration never collect.
+- Check [GC pressure](spec/execution.md#allocation-driven-collection) with
+  complete roots before managed allocation or backing growth. Image adoption
+  checks literal growth separately. Loop edges, calls, returns and copies
+  of existing references do not trigger GC by themselves. Low-level
+  allocation and root registration never collect.
 
 ## Simpler ownership and resource limits
 

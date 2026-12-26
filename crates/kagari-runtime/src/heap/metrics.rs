@@ -16,6 +16,7 @@ pub(super) struct Metrics {
     pub(super) pages: usize,
     pub(super) blocks: usize,
     pub(super) parents: usize,
+    pub(super) releases: usize,
     pub(super) cards: usize,
     pub(super) dirty_cards: usize,
     pub(super) cleared: usize,
@@ -24,7 +25,21 @@ pub(super) struct Metrics {
     pub(super) roots: usize,
     pub(super) roots_end: Option<Instant>,
     #[cfg(feature = "jit-dump")]
-    pub(super) census: [usize; 3],
+    pub(super) detail: Detail,
+}
+
+/// Intrusive work counts and clocks stay out of pause comparisons.
+#[cfg(feature = "jit-dump")]
+#[derive(Default)]
+pub(super) struct Detail {
+    census: [usize; 3],
+    pub(super) gray: usize,
+    pub(super) tails: usize,
+    pub(super) dirty_time: Duration,
+    pub(super) finalize: Duration,
+    pub(super) retire: Duration,
+    pub(super) literals: Duration,
+    pub(super) detached: [usize; 3],
 }
 
 /// A poll can contain multiple transactions with no mutator work
@@ -33,12 +48,23 @@ pub(super) struct Metrics {
 pub(super) struct Poll {
     output: Duration,
     stops: usize,
+    pace: Option<(usize, usize, usize)>,
 }
 
 impl GcHeap {
+    pub(super) fn record_end(&self) {
+        // An allocation may follow the last collection. Report its
+        // charge without a counter or a timer on the allocation path.
+        let _ = writeln!(io::stderr().lock(), "GC_END,{}", self.live_bytes);
+    }
+
     pub(crate) fn start_poll(&mut self) -> Instant {
         self.poll = Poll::default();
         Instant::now()
+    }
+
+    pub(super) fn record_pace(&mut self, debt: usize, steps: usize, credit: usize) {
+        self.poll.pace = Some((debt, steps, credit));
     }
 
     pub(crate) fn record_poll(&self, start: Instant, prepared: Duration) {
@@ -50,6 +76,14 @@ impl GcHeap {
             prepared.as_nanos(),
             self.poll.stops
         );
+        if let Some((debt, steps, credit)) = self.poll.pace {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "GC_PACE,{debt},{steps},{credit},{},{}",
+                self.live_bytes,
+                self.next_threshold
+            );
+        }
     }
 
     // The age projection is still intact. Count fresh objects without
@@ -57,7 +91,6 @@ impl GcHeap {
     #[cfg(feature = "jit-dump")]
     pub(super) fn census(&mut self, kind: Collection) {
         let [mut live, mut promoted, mut allocated] = self.classes.census(kind);
-        allocated -= usize::from(self.reserved_string.is_some());
         let frozen = self.phase.frozen_blocks();
         for (index, block) in self.individual.iter().enumerate() {
             let ptr = block.object_ptr();
@@ -67,7 +100,7 @@ impl GcHeap {
             promoted += usize::from(young && marked);
             allocated += usize::from(young);
         }
-        self.metrics.census = [live, promoted, allocated];
+        self.metrics.detail.census = [live, promoted, allocated];
     }
 
     pub(super) fn record_stop(
@@ -114,9 +147,28 @@ impl GcHeap {
             m.cleared,
             self.dirty.parents.capacity()
         );
+        if matches!(stop, Stop::Sweep(_) | Stop::DrainSweep) {
+            let _ = writeln!(io::stderr().lock(), "GC_RELEASES,{}", m.releases);
+        }
+        #[cfg(feature = "jit-dump")]
+        {
+            let detail = &m.detail;
+            let [payloads, leases, futures] = detail.detached;
+            let _ = writeln!(
+                io::stderr().lock(),
+                "GC_DETAIL,{},{},{},{},{},{},{},{payloads},{leases},{futures}",
+                detail.gray,
+                detail.tails,
+                detail.dirty_time.as_nanos(),
+                (sweep - mark - detail.finalize).as_nanos(),
+                detail.finalize.as_nanos(),
+                detail.retire.as_nanos(),
+                detail.literals.as_nanos()
+            );
+        }
         #[cfg(feature = "jit-dump")]
         if stop.collection().is_some() {
-            let [live, promoted, allocated] = m.census;
+            let [live, promoted, allocated] = m.detail.census;
             let _ = writeln!(
                 io::stderr().lock(),
                 "GC_SURVIVORS,{live},{promoted},{allocated}"

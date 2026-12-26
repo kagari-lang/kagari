@@ -1,0 +1,39 @@
+// Pressure cases share the setup, churn and verification of graph.kgr.
+static var BUFFER: [u64] = [];
+
+// Give the old-parent workload allocation pressure between batches.
+pub fn rewrite(start: u64, count: u64) -> u64 {
+    if churn(start, count) != start + count - 1u64 {
+        return GRAPH.len();
+    }
+    mutate(start, count)
+}
+
+pub fn replace(start: u64, count: u64) -> u64 {
+    val last = start + count - 1u64;
+    BUFFER = [last; count];
+    BUFFER[count - 1u64]
+}
+
+pub fn check_buffer(written: u64, count: u64) -> bool {
+    val buffer = BUFFER;
+    check(0u64, 0u64) &&
+        buffer.len() == count &&
+        buffer[0] == written - 1u64 &&
+        buffer[count - 1u64] == written - 1u64
+}
+
+pub fn check_links(written: u64, parents: u64) -> bool {
+    val links = LINKS;
+    if !check(written, 0u64) || links.len() != parents || links[0].target.serial != 0u64 {
+        return false;
+    }
+    var i = 1u64;
+    while i < parents {
+        if links[i] === links[i - 1u64] || !(links[i].target === links[0].target) {
+            return false;
+        }
+        i += 1u64;
+    }
+    true
+}

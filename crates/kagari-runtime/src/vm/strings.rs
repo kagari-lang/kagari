@@ -6,10 +6,10 @@ use kagari_exec::abi::representation::SlotBank;
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 use std::fmt::{self, Write};
 
-use crate::heap::{GcError, GcHeap, GcSlot, storage::StringBuilder};
+use crate::heap::{GcError, GcHeap, GcSlot, roots::Root, storage::StringOutput};
 
 use super::{
-    CallFrame, Execution, Fault, check_execution_cancel,
+    CallFrame, Execution, Fault, Vm, check_execution_cancel, poll_with,
     text::{compare_utf8, write_debug_string, write_scalar},
 };
 
@@ -17,7 +17,43 @@ const PART_BATCH: usize = 64;
 const COPY_BYTES: usize = 4096;
 const MAX_DISPLAY_BYTES: usize = 1024 * 1024;
 
+impl Vm {
+    pub(crate) fn root_string(
+        &mut self,
+        text: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Root, Fault> {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        // SAFETY: exclusive entry has no running frames. Parked tasks
+        // and static cells have registered roots.
+        let slot = unsafe { StringInput::Snapshot(text).build(&mut self.heap, cancel, || &[])? };
+        // SAFETY: the fresh string is live and registration cannot collect.
+        Ok(unsafe { self.heap.root(slot) }?)
+    }
+}
+
 impl Execution<'_> {
+    /// Publish already prepared Native, DTO or formatter output.
+    pub(super) fn copy_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
+        self.materialize_string(StringInput::Prepared(text))
+    }
+
+    /// Keep the Host and pending-result handoff's cancellation check
+    /// before publishing the managed copy.
+    pub(super) fn snapshot_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
+        self.materialize_string(StringInput::Snapshot(text))
+    }
+
+    fn materialize_string(&mut self, input: StringInput<'_>) -> Result<GcSlot, Fault> {
+        let (roots, _) = self.scratch.roots_and_scalars(&self.image.code);
+        // SAFETY: Rust text is independent of the heap. The only join
+        // producer keeps the separator and parts in the verified banks.
+        unsafe { input.build(self.heap, self.cancel, roots) }.map_err(|fault| match fault {
+            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+            fault => fault,
+        })
+    }
+
     pub(super) fn display_string(
         &mut self,
         frame: CallFrame,
@@ -73,23 +109,9 @@ impl Execution<'_> {
             return Err(failure);
         }
         rendered.map_err(|_| Fault::Numeric(ScalarError::InvalidOperandDomain))?;
-        let mut builder = self.format_builder(output.text.len())?;
-        builder.push(&output.text);
-        let result = self.heap.finish_string(builder)?;
-        self.scratch.refs[base + dst as usize] = result;
+        // FormatBuffer checked the display limit on every append.
+        self.scratch.refs[base + dst as usize] = self.copy_string(&output.text)?;
         Ok(())
-    }
-
-    fn format_builder(&mut self, len: usize) -> Result<StringBuilder, Fault> {
-        if len > MAX_DISPLAY_BYTES {
-            return Err(Fault::StringFormatLimit);
-        }
-        StringBuilder::new_with_poll(len as u32, |upcoming_bytes| {
-            // SAFETY: every input stays in the verified frame; formatting has
-            // finished its heap loans and the output is still Rust-owned.
-            // Even a zero budget must check whether collection is due.
-            unsafe { self.poll_heap(upcoming_bytes) }
-        })
     }
 
     pub(super) fn string_equal(&self, left: GcSlot, right: GcSlot) -> Result<bool, Fault> {
@@ -165,33 +187,12 @@ impl Execution<'_> {
                 .ok_or(Fault::StringTooLong)?;
         }
 
-        let input = StringJoin {
+        self.materialize_string(StringInput::Join {
             parts,
             separator,
             count,
-            cancel: self.cancel,
-        };
-        let class = self.heap.page_string_class(len);
-        let mut poll = |bytes| {
-            // SAFETY: the verified inputs and complete banks remain live throughout the join.
-            unsafe { self.poll_heap(bytes) }
-        };
-        if let Some(class) = class {
-            poll(class.bytes)?;
-            // SAFETY: the inputs remain rooted after admission. Filling only
-            // borrows the heap and cannot collect the reserved output slot.
-            return unsafe {
-                self.heap.build_page_string(class, |heap, builder| {
-                    input.fill(heap, |text| builder.push(text))
-                })
-            };
-        }
-        let mut builder = StringBuilder::new_with_poll(len, poll).map_err(|fault| match fault {
-            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
-            fault => fault,
-        })?;
-        input.fill(self.heap, |text| builder.push(text))?;
-        Ok(self.heap.finish_string(builder)?)
+            len,
+        })
     }
 
     fn join_part(&self, parts: GcSlot, index: usize) -> Result<GcSlot, Fault> {
@@ -207,49 +208,83 @@ impl Execution<'_> {
     }
 }
 
-struct StringJoin<'a> {
-    parts: GcSlot,
-    separator: Option<GcSlot>,
-    count: usize,
-    cancel: &'a CancellationToken,
+enum StringInput<'a> {
+    Prepared(&'a str),
+    Snapshot(&'a str),
+    Join {
+        parts: GcSlot,
+        separator: Option<GcSlot>,
+        count: usize,
+        len: u32,
+    },
 }
 
-impl StringJoin<'_> {
-    fn fill(&self, heap: &GcHeap, mut push: impl FnMut(&str)) -> Result<(), Fault> {
-        for index in 0..self.count {
-            if index != 0 {
-                if index.is_multiple_of(PART_BATCH) {
-                    check_execution_cancel(self.cancel)?;
-                }
-                if let Some(separator) = self.separator {
-                    self.copy(heap, separator, &mut push)?;
-                }
-            }
-            // SAFETY: the live root bank keeps the parts array and its edges.
-            let part = unsafe { heap.array_ref(self.parts, index) }?;
-            self.copy(heap, part, &mut push)?;
-        }
-        check_execution_cancel(self.cancel)
+impl StringInput<'_> {
+    // SAFETY: the callback publishes every live edge, including the
+    // complete backing graph of a join. Filling cannot collect or reenter.
+    unsafe fn build<'a>(
+        self,
+        heap: &mut GcHeap,
+        cancel: &CancellationToken,
+        roots: impl FnOnce() -> &'a [GcSlot],
+    ) -> Result<GcSlot, Fault> {
+        let len = match self {
+            Self::Prepared(text) | Self::Snapshot(text) => string_len(text)?,
+            Self::Join { len, .. } => len,
+        };
+        heap.build_string(
+            len,
+            |heap, bytes| unsafe { poll_with(heap, bytes, roots) },
+            |heap, out| unsafe { self.fill(heap, cancel, out) },
+        )
     }
 
-    fn copy(
-        &self,
+    // SAFETY: every join input is live in this heap and the writer only
+    // appends to separate unpublished storage.
+    unsafe fn fill(
+        self,
         heap: &GcHeap,
-        source: GcSlot,
-        push: &mut impl FnMut(&str),
+        cancel: &CancellationToken,
+        mut out: StringOutput<'_>,
     ) -> Result<(), Fault> {
-        // SAFETY: the source is a rooted separator or a traced array edge.
-        // The shared heap loan spans the copy: cancellation cannot collect,
-        // and pushing only initializes the separate, unpublished output.
-        let input = unsafe { heap.string(source) }?;
-        let mut offset = 0usize;
-        while offset < input.len() {
-            check_execution_cancel(self.cancel)?;
-            let end = input.floor_char_boundary(offset.saturating_add(COPY_BYTES));
-            push(&input[offset..end]);
-            offset = end;
+        let mut copy = |mut text: &str| -> Result<(), Fault> {
+            while !text.is_empty() {
+                check_execution_cancel(cancel)?;
+                let (chunk, rest) = text.split_at(text.floor_char_boundary(COPY_BYTES));
+                out.push(chunk);
+                text = rest;
+            }
+            Ok(())
+        };
+        match self {
+            Self::Prepared(text) => {
+                out.push(text);
+                return Ok(());
+            }
+            Self::Snapshot(text) => copy(text)?,
+            Self::Join {
+                parts,
+                separator,
+                count,
+                ..
+            } => {
+                // SAFETY: the source bank roots the entire join. Neither
+                // a cancellation check nor an unpublished push can collect.
+                for index in 0..count {
+                    if index != 0 {
+                        if index.is_multiple_of(PART_BATCH) {
+                            check_execution_cancel(cancel)?;
+                        }
+                        if let Some(separator) = separator {
+                            copy(unsafe { heap.string(separator) }?)?;
+                        }
+                    }
+                    let part = unsafe { heap.array_ref(parts, index) }?;
+                    copy(unsafe { heap.string(part) }?)?;
+                }
+            }
         }
-        Ok(())
+        check_execution_cancel(cancel)
     }
 }
 
@@ -356,18 +391,20 @@ mod tests {
         let image = StagedProgram::link(verify(empty_product("join_copy")), &cancel).unwrap();
         let mut scratch = Scratch::default();
         scratch.refs.push(parts);
-        let input = super::StringJoin {
+        let expected = vec![text.as_str(); count].join("|");
+        let input = super::StringInput::Join {
             parts,
             separator: Some(separator.slot()),
             count,
-            cancel: &cancel,
+            len: expected.len() as u32,
         };
-        let expected = vec![text.as_str(); count].join("|");
         let mut builder = StringBuilder::new(expected.len() as u32).unwrap();
         let before = heap.live_bytes();
         assert!(heap.collection_due_for(0));
         heap.fail_mark_growth = true;
-        input.fill(&heap, |text| builder.push(text)).unwrap();
+        // SAFETY: parts is in the live bank, the separator is leased
+        // and the private builder cannot collect.
+        unsafe { input.fill(&heap, &cancel, builder.output()) }.unwrap();
         assert!(heap.fail_mark_growth, "copying must not attempt collection");
         assert_eq!(heap.live_bytes(), before);
         assert!(matches!(

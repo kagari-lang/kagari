@@ -472,16 +472,19 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>
             bits: 8,
         },
     );
-    let flags = b.resize(flags, 64, false);
-    let state = bin(b, Bin::And, flags, i64::from(heap::BARRIER));
-    let needs_work = cmp(b, Comparison::Gt, state, 0);
+    let zero = b.int(8, 0);
+    let test = |b: &mut B, flag: u8, op| {
+        let mask = b.int(8, i64::from(flag));
+        let bit = b.bin(Bin::And, flags, mask);
+        b.cmp(op, false, bit, zero)
+    };
+    let needs_work = test(b, heap::BARRIER, Comparison::NotEq);
     let Some(index) = index else {
         b.when(needs_work, true, |b| b.remember(parent));
         return;
     };
     b.when(needs_work, false, |b| {
-        let large = bin(b, Bin::And, flags, i64::from(heap::LARGE));
-        let carded = cmp(b, Comparison::Gt, large, 0);
+        let carded = test(b, heap::LARGE, Comparison::NotEq);
         b.when(carded, false, |b| {
             let count = index.limit.unwrap_or_else(|| length(b, parent));
             let bytes = bin(b, Bin::Shl, count, 3);
@@ -497,8 +500,7 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>
             let one = b.int(8, 1);
             b.store(byte, 0, Area::Header, one);
         });
-        let queued = bin(b, Bin::And, flags, i64::from(heap::REMEMBERED));
-        let first = cmp(b, Comparison::Eq, queued, 0);
+        let first = test(b, heap::REMEMBERED, Comparison::Eq);
         b.when(first, true, |b| b.remember(parent));
     });
 }

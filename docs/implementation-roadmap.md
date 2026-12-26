@@ -7,10 +7,13 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
-**Current priority, 2026-12-24.** Complete [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
-G0–G6 before independent Native call, value representation and scalar
-replacement work. W3 and W5 supply controls and have no prerequisite role.
-Resume the sequence below after W6.
+[W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+passed local G0–G6 acceptance ahead of W3 and W5. Validate Windows
+x64 DLL execution, the full workspace and the remaining platform,
+feature and backend matrix in CI. Keep the [pressure results](native-runtime-workloads-plan.md#limits-large-replacements-and-external-roots)
+and [AWFY regressions](native-runtime-workloads-plan.md#awfy-and-other-execution-paths)
+as controls when revisiting allocation or tracing. Independent Native
+calls, value representation and scalar replacement remain deferred.
 
 **Use the existing [04 measurements](performance-baseline.md#step-04-on-macos)
 to proceed.** [NI07](native-execution-architecture-design.md#ni07-scalar-math) measured installed scalar leaves.
@@ -7270,18 +7273,19 @@ The [actor heap](spec/runtime.md#gc-heap) and
 [Runtime architecture](architecture/runtime.md) own the implemented paged
 collector, tracing, Host capability and allocation boundaries. Historical GC
 measurements refer to the previous standalone collector and keep that scope.
-The current collector's allocation, pressure and page reuse measurements use
-its own workload and denominators.
+The [W6 comparisons](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+isolate allocation, reference stores, Minor, marking and physical reclamation.
+The [collector design](gc-implementation-design.md#state-and-ownership)
+defines the one-survival promotion rule, common mutation log and closing
+proof. The actor can interleave old marking and sweep with young collection.
+Explicit requests still obtain a fresh synchronous trace.
 
 [Typed GC buffers](architecture/runtime.md#arrays-buffers-and-guards) back
 [Script collections](spec/collection-access.md). Their elements use the array
-tracer, not an application-defined Native layout.
-An arbitrary Rust payload holding traced
-edges remains deferred as a separate unsafe-provider contract, not an extension
-of `NativeData`. Its authoring review needs explicit tracing, source protection,
-accounting and unwind evidence. Remaining collector characterization includes
-sparse and mixed pages, destructor tails and sustained pressure with equivalent
-roots.
+tracer. An arbitrary Rust payload holding traced edges remains deferred
+as a separate unsafe-provider contract. Its authoring review needs explicit
+tracing, source protection, accounting and unwind evidence. Keep that work
+outside `NativeData`.
 
 ## Compact Runtime follow-ups
 

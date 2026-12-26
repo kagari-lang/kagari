@@ -46,8 +46,8 @@ const INTERFACE_SCALAR: u16 = heap::INTERFACE_SCALAR;
 #[derive(Debug)]
 pub(super) struct Block(NonNull<u8>, Layout);
 
-// SAFETY: moving an owning allocation token does not dereference its contents.
-// Only empty pages enter the shared pool; old slot bytes are never read on reuse.
+// SAFETY: moving the unique allocation owner leaves the bytes in place.
+// Heap payloads require Send, and any thread can free the allocation.
 unsafe impl Send for Block {}
 
 impl Block {
@@ -130,6 +130,7 @@ impl ObjHeader {
         }
     }
 
+    #[inline(always)]
     fn first_visit(&self, callables: Option<&mut CallableTable>) -> bool {
         // Even a zero-capture closure must retain its code on first visit.
         if self.gc_color & SHARED_CLOSURE != 0
@@ -647,20 +648,23 @@ impl GcPtr {
     #[inline(always)]
     pub(super) unsafe fn mark(self, callables: Option<&mut CallableTable>) -> bool {
         // SAFETY: the caller already handled shared immutable leaves.
-        let header = unsafe { &*self.0.as_ptr() };
-        debug_assert_eq!(header.gc_color & GC_IMMORTAL, 0);
-        if header.gc_color & GC_LARGE != 0 {
+        let flags = unsafe { self.flags() };
+        debug_assert_eq!(flags & GC_IMMORTAL, 0);
+        if flags & GC_LARGE != 0 {
+            if flags & GC_MARKED != 0 {
+                return false;
+            }
             // SAFETY: individually owned objects keep the mark in their header.
-            let header = unsafe { &mut *self.0.as_ptr() };
-            let was_marked = header.gc_color & GC_MARKED != 0;
-            header.gc_color |= GC_MARKED;
-            return !was_marked && header.first_visit(callables);
+            unsafe { (*self.0.as_ptr()).gc_color = flags | GC_MARKED };
+        } else {
+            let (page, offset) = self.page();
+            // SAFETY: provenance is from the owning page. Its header is disjoint
+            // from all object bytes, and collection has exclusive access.
+            if !unsafe { (&mut *page).mark(offset) } {
+                return false;
+            }
         }
-        let (page, offset) = self.page();
-        // SAFETY: provenance is from the owning page. Its header is disjoint
-        // from all object bytes, and collection has exclusive access.
-        let first_visit = unsafe { (&mut *page).mark(offset) };
-        first_visit && header.first_visit(callables)
+        unsafe { &*self.0.as_ptr() }.first_visit(callables)
     }
 
     /// Query an initialized object while the owning heap is paused before sweep.
@@ -859,7 +863,7 @@ impl GcPtr {
     }
 
     // The caller keeps the object live and its edges stable. Hosts
-    // and synchronous traces consume the whole physical projection.
+    // and dirty cardless owners consume the whole physical projection.
     #[inline(always)]
     pub(super) unsafe fn visit_edges(
         self,
@@ -1021,7 +1025,7 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color & GC_IMMORTAL != 0 }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn addr(self) -> usize {
         self.0.as_ptr().addr()
     }
@@ -1112,9 +1116,13 @@ impl StringBuilder {
         Ok(Self { block, writer })
     }
 
+    pub(crate) fn output(&mut self) -> StringOutput<'_> {
+        // SAFETY: the builder owns this allocation for the duration of the borrow.
+        unsafe { self.writer.output(self.block.object_ptr()) }
+    }
+
     pub(crate) fn push(&mut self, text: &str) {
-        // SAFETY: the block owns this writer's unpublished slot.
-        unsafe { self.writer.push(self.block.object_ptr(), text) };
+        self.output().push(text);
     }
 
     pub(super) fn finish(self, immortal: bool) -> Block {
@@ -1146,21 +1154,9 @@ impl StringWriter {
         Self { len, written: 0 }
     }
 
-    /// The writer must have exclusive access to this unpublished allocation.
-    pub(super) unsafe fn push(&mut self, ptr: GcPtr, text: &str) {
-        assert!(text.len() <= (self.len - self.written) as usize);
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::record(|c| c.copied_bytes += text.len());
-        // SAFETY: the end is bounded by the checked allocation. The pending
-        // block has no external aliases, and each input is valid UTF-8.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                text.as_ptr(),
-                ptr.at(HEADER_SIZE + self.written as usize),
-                text.len(),
-            );
-        }
-        self.written += text.len() as u32;
+    /// The slot must match this writer and stay exclusive for the borrow.
+    pub(super) unsafe fn output(&mut self, ptr: GcPtr) -> StringOutput<'_> {
+        StringOutput { ptr, writer: self }
     }
 
     /// The writer must still own its slot. Flags describe the allocation owner.
@@ -1178,8 +1174,34 @@ impl StringWriter {
 
     /// The slot must be exclusively reserved from a live page.
     pub(super) unsafe fn finish_page(&self, ptr: GcPtr) {
-        // SAFETY: the page reservation owns this slot and retains no GC flags.
+        // SAFETY: the writer owns the next free slot, with no GC flags.
         unsafe { self.finish(ptr, 0) };
+    }
+}
+
+/// Exclusive copy destination. The owner retains the length and progress
+/// so a fill cannot substitute a different allocation at publication.
+pub(crate) struct StringOutput<'a> {
+    ptr: GcPtr,
+    writer: &'a mut StringWriter,
+}
+
+impl StringOutput<'_> {
+    pub(crate) fn push(&mut self, text: &str) {
+        let writer = &mut self.writer;
+        assert!(text.len() <= (writer.len - writer.written) as usize);
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| c.copied_bytes += text.len());
+        // SAFETY: the end is bounded by the checked allocation. The pending
+        // block has no external aliases, and each input is valid UTF-8.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                text.as_ptr(),
+                self.ptr.at(HEADER_SIZE + writer.written as usize),
+                text.len(),
+            );
+        }
+        writer.written += text.len() as u32;
     }
 }
 

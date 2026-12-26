@@ -91,7 +91,7 @@ fn materialize(
             ))
         }),
         PendingOutcome::String(text) => vm.with_execution([0, 0], cancel, |execution| {
-            let slot = execution.materialize_pending_string(&text)?;
+            let slot = execution.snapshot_string(&text)?;
             // SAFETY: the new String belongs to the actor; no collection intervenes.
             let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
             Ok(Value::Ref(TypedRoot {

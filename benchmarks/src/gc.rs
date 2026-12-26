@@ -1,11 +1,28 @@
 //! Actor-level GC controls. Keep compilation, setup, warmup, verification
 //! and reload preparation outside the recorded execution intervals.
-use kagari::{Engine, Executable, Runtime};
-use std::{fs, hint::black_box, path::Path, time::Instant};
+use kagari::{Engine, Executable, Program, Runtime, RuntimeLimits, advanced::CancellationToken};
+use std::{collections::VecDeque, fs, hint::black_box, path::Path, time::Instant};
 
 const GRAPH: &str = include_str!("../suites/gc/graph.kgr");
 
+const PRESSURE: &str = concat!(
+    include_str!("../suites/gc/graph.kgr"),
+    "\n",
+    include_str!("../suites/gc/pressure.kgr")
+);
+
+fn install(engine: Engine, source: &str, artifact: &str) -> Program {
+    let path = Path::new(artifact);
+    if !path.exists() {
+        fs::write(path, engine.export_bytes(source).unwrap()).unwrap();
+    }
+    let program = engine.load_bytes(&fs::read(path).unwrap()).unwrap();
+    assert!(program.overflow_checks());
+    program
+}
+
 struct Run<'a> {
+    limits: RuntimeLimits,
     backend: &'a str,
     frames: usize,
     warmups: usize,
@@ -64,45 +81,43 @@ impl Run<'_> {
             / 24;
         let width = width.parse::<u64>().unwrap();
         let count = count.parse::<u64>().unwrap();
-        let changes = case == "links";
+        let changes = matches!(case, "links" | "writes");
         let drop_graph = case == "drop";
         assert!(width > 0 && count > 0 && (case == "graph" || nodes > 0));
         let start = Instant::now();
-        let path = Path::new(artifact);
-        if !path.exists() {
-            fs::write(path, engine.export_bytes(GRAPH).unwrap()).unwrap();
-        }
-        let program = engine.load_bytes(&fs::read(path).unwrap()).unwrap();
-        assert!(program.overflow_checks());
+        let (source, action, verify) = match case {
+            "buffer" => (PRESSURE, "replace", "check_buffer"),
+            "fanout" => (PRESSURE, "churn", "check_links"),
+            "writes" => (PRESSURE, "rewrite", "check"),
+            "links" => (GRAPH, "mutate", "check"),
+            _ => (GRAPH, "churn", "check"),
+        };
+        let program = install(engine, source, artifact);
         let setup = program.bind::<(u64, u64, u64), ()>("setup").unwrap();
-        let churn = program.bind::<(u64, u64), u64>("churn").unwrap();
-        let mutate = program.bind::<(u64, u64), u64>("mutate").unwrap();
-        let check = program.bind::<(u64, u64), bool>("check").unwrap();
-        let mut actor = program.actor();
+        let action = program.bind::<(u64, u64), u64>(action).unwrap();
+        let check = program.bind::<(u64, u64), bool>(verify).unwrap();
+        let mut actor = program.actor_with_limits(self.limits);
         eprintln!("INSTALL_NS,{}", start.elapsed().as_nanos());
         let start = Instant::now();
-        let (ring, links) = if changes || drop_graph {
-            (1, width)
-        } else {
-            (width, 0)
+        let shape = match case {
+            "links" | "writes" | "drop" => (nodes, 1, width),
+            "fanout" => (1, width, nodes),
+            _ => (nodes, width, 0),
         };
-        actor.call(setup, (nodes, ring, links)).unwrap();
-        // Cross at least one collection boundary with every parent rooted,
-        // so all parents are old before their links change.
-        let primer = if links != 0 {
-            4 * (nodes + links) + 65_536
-        } else {
-            0
-        };
-        if links != 0 {
+        actor.call(setup, shape).unwrap();
+        // Cross a collection boundary with parents rooted before mutating them.
+        let mut primer = 0;
+        if changes || drop_graph {
+            let churn = program.bind::<(u64, u64), u64>("churn").unwrap();
+            primer = 4 * (nodes + width) + 65_536;
             assert_eq!(actor.call(churn, (0, primer)).unwrap(), primer - 1);
         }
         if drop_graph {
-            assert_eq!(actor.call(mutate, (0, links)).unwrap(), (links - 1) % nodes);
-            assert!(actor.call(check, (primer, links)).unwrap());
+            let mutate = program.bind::<(u64, u64), u64>("mutate").unwrap();
+            assert_eq!(actor.call(mutate, (0, width)).unwrap(), (width - 1) % nodes);
+            assert!(actor.call(check, (primer, width)).unwrap());
         }
         eprintln!("SETUP_NS,{}", start.elapsed().as_nanos());
-        let action = if changes { mutate } else { churn };
         let initial = self.begin(&mut actor);
         let mut written = 0;
         for frame in 0..self.warmups + self.frames {
@@ -118,15 +133,63 @@ impl Run<'_> {
             assert_eq!(answer, if changes { last % nodes } else { last });
         }
         self.route(&mut actor, initial);
-        let totals = if changes {
-            (primer, written)
-        } else {
-            (written, 0)
+        let totals = match case {
+            "links" => (primer, written),
+            "writes" => (written, written),
+            "fanout" => (written, nodes),
+            "buffer" => (written, count),
+            _ => (written, 0),
         };
         assert!(
             actor.call(check, totals).unwrap(),
             "final graph, ring and aliases"
         );
+    }
+
+    fn roots(&mut self, engine: Engine, args: &[String]) {
+        let [width, count, bytes, artifact] = args else {
+            panic!("expected retained roots, replacements per frame, string bytes and KBC");
+        };
+        assert_eq!(self.backend, "vm", "Host allocation never enters script");
+        let width = width.parse::<usize>().unwrap();
+        let count = count.parse::<usize>().unwrap();
+        let bytes = bytes.parse::<usize>().unwrap();
+        assert!(width > 0 && count > 0 && bytes > 0);
+        let start = Instant::now();
+        let mut actor = install(engine, GRAPH, artifact).actor_with_limits(self.limits);
+        eprintln!("INSTALL_NS,{}", start.elapsed().as_nanos());
+        let start = Instant::now();
+        let cancel = CancellationToken::default();
+        let texts = ["a", "B", "1"].map(|c| c.repeat(bytes));
+        let mut roots = VecDeque::with_capacity(width);
+        eprintln!("SETUP_NS,{}", start.elapsed().as_nanos());
+        let initial = self.begin(&mut actor);
+        for frame in 0..self.warmups + self.frames {
+            let first = frame.checked_mul(count).unwrap();
+            let end = first.checked_add(count).unwrap();
+            self.time(frame, || {
+                for n in first..end {
+                    if roots.len() == width {
+                        // Drop before replacing. The next poll sees the exact root set.
+                        drop(roots.pop_front().unwrap());
+                    }
+                    roots.push_back(actor.root_string(&texts[n % 3], &cancel).unwrap());
+                }
+                end as u64
+            });
+            assert_eq!(
+                actor.string(roots.front().unwrap()).unwrap(),
+                texts[(end - roots.len()) % 3]
+            );
+        }
+        self.route(&mut actor, initial);
+        let end = (self.warmups + self.frames) * count;
+        for (i, root) in roots.iter().enumerate() {
+            assert_eq!(
+                actor.string(root).unwrap(),
+                texts[(end - roots.len() + i) % 3]
+            );
+        }
     }
 
     fn arena(&mut self, engine: Engine, args: &[String]) {
@@ -151,7 +214,7 @@ impl Run<'_> {
         let mut expected = Vec::new();
         for id in 0..actors {
             let seed = 31 * id as i32;
-            let mut actor = program.actor();
+            let mut actor = program.actor_with_limits(self.limits);
             assert_eq!(actor.call(reset, (players, seed)).unwrap(), 14);
             let initial = self.begin(&mut actor);
             worlds.push((actor, 0, initial));
@@ -216,7 +279,16 @@ pub(super) fn run(args: &[String]) {
     .unwrap();
     let frames = frames.parse().unwrap();
     assert!(frames > 0);
+    let mut limits = RuntimeLimits::default();
+    let rest = match rest {
+        [params @ .., flag, bytes] if flag == "--heap-bytes" => {
+            limits.max_heap_bytes = bytes.parse().unwrap();
+            params
+        }
+        other => other,
+    };
     let mut run = Run {
+        limits,
         backend,
         observe,
         frames,
@@ -225,7 +297,10 @@ pub(super) fn run(args: &[String]) {
     };
     match case.as_str() {
         "arena" => run.arena(engine, rest),
-        "graph" | "links" | "drop" => run.graph(engine, case, rest),
+        "roots" => run.roots(engine, rest),
+        "graph" | "links" | "drop" | "buffer" | "fanout" | "writes" => {
+            run.graph(engine, case, rest)
+        }
         _ => panic!("unknown GC case"),
     }
     println!("frame,ns,checksum");

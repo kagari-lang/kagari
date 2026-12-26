@@ -22,7 +22,7 @@ use self::{
     callables::{Callable, CallableTable, NAMED_CALLABLE_TAG, read_named},
     collection::Phase,
     futures::FutureTable,
-    page::{Classes, PagePool, SLOT_SIZES},
+    page::{Classes, SLOT_SIZES},
     roots::{Root, RootSlab},
     storage::{Block, GcPtr, HOST_PROXY_LAYOUT, ObjectLayout, StringBuilder},
     structure_origins::StructureOrigins,
@@ -36,7 +36,7 @@ mod collection;
 mod futures;
 #[cfg(feature = "gc-stats")]
 mod metrics;
-pub(super) mod page;
+mod page;
 pub(super) mod roots;
 pub(super) mod storage;
 pub(super) mod strings;
@@ -121,12 +121,10 @@ pub(super) struct GcHeap {
     classes: Classes,
     dirty: Remembered,
     phase: Phase,
-    reserved_string: Option<(GcPtr, usize)>,
     individual: Vec<Block>,
     old_individual: usize,
     #[cfg(feature = "jit-dump")]
     block_bytes: usize,
-    pool: Option<PagePool>,
     roots: RootSlab,
     scoped: Vec<GcSlot>,
     static_roots: Vec<GcSlot>,
@@ -173,12 +171,10 @@ impl GcHeap {
             classes: Classes::default(),
             dirty: Remembered::default(),
             phase: Phase::Idle,
-            reserved_string: None,
             individual: Vec::new(),
             old_individual: 0,
             #[cfg(feature = "jit-dump")]
             block_bytes: 0,
-            pool: None,
             roots: RootSlab::default(),
             scoped: Vec::new(),
             static_roots: Vec::new(),
@@ -213,18 +209,6 @@ impl GcHeap {
     #[cfg(test)]
     pub(super) fn live_bytes(&self) -> usize {
         self.live_bytes
-    }
-
-    pub(super) fn use_page_pool(&mut self, pool: PagePool) {
-        debug_assert_eq!(self.live_bytes, 0);
-        self.pool = Some(pool);
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_page_pool(pool: PagePool) -> Self {
-        let mut heap = Self::new();
-        heap.use_page_pool(pool);
-        heap
     }
 
     /// Allocate an unrooted leaf. Allocation never runs GC.
@@ -469,7 +453,7 @@ impl GcHeap {
         let bytes = object_storage_bytes(layout, class);
         let live_bytes = self.admit_bytes(bytes)?;
         let (ptr, large) = if let Some(class) = class {
-            (self.classes.allocate(class, self.pool.as_ref())?, false)
+            (self.classes.allocate(class)?, false)
         } else {
             self.individual
                 .try_reserve(1)
@@ -876,6 +860,8 @@ impl Marked<'_> {
 
 impl Drop for GcHeap {
     fn drop(&mut self) {
+        #[cfg(feature = "gc-stats")]
+        self.record_end();
         // No reentry on shutdown. Ignore tentative marks, detach Native
         // storage first, then drain all code and provider owners, even on unwind.
         self.finalize_native(None);

@@ -6,38 +6,17 @@ use std::time::Instant;
 
 #[cfg(feature = "gc-stats")]
 use crate::heap::metrics::Metrics;
-use crate::heap::{GcError, GcHeap, GcSlot, storage::GcPtr};
+use crate::heap::{GcError, GcHeap, GcSlot, page::PAGE_BYTES, storage::GcPtr};
 #[cfg(feature = "jit-dump")]
-use crate::{heap::page::SLOT_SIZES, jit_metrics};
+use crate::jit_metrics;
 
 use super::{Collection, Phase, Stop};
-
-pub(in crate::heap) struct SweepBudget {
-    owners: usize,
-    pub(in crate::heap) releases: usize,
-}
-
-impl SweepBudget {
-    const ALL: Self = Self {
-        owners: usize::MAX,
-        releases: usize::MAX,
-    };
-
-    pub(in crate::heap) fn visit(&mut self) -> bool {
-        if self.owners == 0 || self.releases == 0 {
-            return false;
-        }
-        self.owners -= 1;
-        true
-    }
-}
 
 impl GcHeap {
     pub(super) fn commit_storage(&mut self, kind: Collection, stop: Stop) {
         if matches!(stop, Stop::Finish) {
-            // Closing already promoted the entire young interval and
-            // consumed the log. Only a private writer needs an available page.
-            self.live_bytes -= self.classes.freeze(self.reserved_string);
+            // The closing Minor left only old allocations.
+            self.classes.freeze();
             self.phase = if self.old_individual == 0 && !self.classes.has_unswept() {
                 Phase::Idle
             } else {
@@ -65,8 +44,6 @@ impl GcHeap {
         jit_metrics::retained(
             committed,
             self.live_bytes,
-            self.reserved_string
-                .map_or(0, |(_, class)| SLOT_SIZES[class]),
             self.classes.attached_bytes() + self.block_bytes,
         );
     }
@@ -85,6 +62,7 @@ impl GcHeap {
         if kind == Collection::Minor {
             self.since_major = self.since_major.saturating_add(allocated);
         }
+        self.roots.committed();
         self.dirty.consume(kind);
         #[cfg(feature = "gc-stats")]
         {
@@ -93,13 +71,9 @@ impl GcHeap {
             self.metrics.cleared = self.metrics.cards;
         }
         let marking = self.phase.marking();
-        let small = self.classes.sweep(
-            kind,
-            self.pool.as_ref(),
-            self.reserved_string,
-            allocated.min(self.young_budget),
-            marking,
-        );
+        let small = self
+            .classes
+            .sweep(kind, allocated.min(self.young_budget), marking);
         self.live_bytes -= small;
         let first = self.first_block(kind);
         let reset_cards = self.dirty.full_required;
@@ -129,13 +103,19 @@ impl GcHeap {
     pub(super) fn finish_quarantine(&mut self) {
         match self.phase {
             Phase::Mark(_) => self.abort(Collection::Full),
-            Phase::Sweep { .. } => self.reclaim(SweepBudget::ALL),
+            Phase::Sweep { .. } => {
+                self.reclaim(usize::MAX);
+            }
             Phase::Idle => {}
         }
     }
 
     // SAFETY: the caller presents a rooted stop and no pending mutator.
-    pub(super) unsafe fn sweep_stop(&mut self, _vm: &[GcSlot], stop: Stop) -> Result<(), GcError> {
+    pub(super) unsafe fn sweep_stop(
+        &mut self,
+        _vm: &[GcSlot],
+        stop: Stop,
+    ) -> Result<usize, GcError> {
         self.check_quarantine()?;
         #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
         let start = Instant::now();
@@ -149,14 +129,11 @@ impl GcHeap {
         #[cfg(any(test, feature = "gc-stress"))]
         let graph = unsafe { self.snapshot(_vm, Collection::Minor)? };
         let budget = match stop {
-            Stop::DrainSweep => SweepBudget::ALL,
-            Stop::Sweep(owners) => SweepBudget {
-                owners,
-                releases: 512,
-            },
+            Stop::DrainSweep => usize::MAX,
+            Stop::Sweep(owners) => owners,
             _ => unreachable!(),
         };
-        self.reclaim(budget);
+        let processed = self.reclaim(budget);
         #[cfg(any(test, feature = "gc-stress"))]
         if let Some(graph) = graph {
             // SAFETY: there was no intervening allocation or mutator access.
@@ -166,24 +143,25 @@ impl GcHeap {
         jit_metrics::gc_stop(start, Some((start, start)), 0);
         #[cfg(feature = "gc-stats")]
         self.record_stop(stop, before, start, Some((start, start)));
-        Ok(())
+        Ok(processed)
     }
 
     // All active words are committed. Sweeping consumes no roots and
     // cannot run a destructor, perform required growth or undo progress.
-    fn reclaim(&mut self, mut budget: SweepBudget) {
+    fn reclaim(&mut self, budget: usize) -> usize {
+        let mut bytes = 0;
+        #[cfg(feature = "gc-stats")]
+        let storage = self.individual.len() + self.classes.attached_bytes() / PAGE_BYTES;
         let before = self.live_bytes;
         let Phase::Sweep { blocks } = &mut self.phase else {
             unreachable!()
         };
-        while *blocks != 0 && budget.visit() {
+        let count = (*blocks).min(budget);
+        for _ in 0..count {
             *blocks -= 1;
             let index = *blocks;
             let ptr = self.individual[index].object_ptr();
-            #[cfg(feature = "gc-stats")]
-            {
-                self.metrics.blocks += 1;
-            }
+            bytes += self.individual[index].size();
             // SAFETY: the unswept prefix is allocated, old and pinned.
             // Stores since freeze may have recorded this very owner.
             if unsafe { ptr.is_marked() } {
@@ -197,15 +175,16 @@ impl GcHeap {
                 {
                     self.block_bytes -= block.size();
                 }
-                budget.releases -= 1;
             }
         }
-        #[cfg(feature = "gc-stats")]
-        let pages = budget.owners;
-        self.live_bytes -= self.classes.sweep_frozen(self.pool.as_ref(), &mut budget);
+        let (freed, pages) = self.classes.sweep_frozen(budget - count);
+        self.live_bytes -= freed;
         #[cfg(feature = "gc-stats")]
         {
-            self.metrics.pages += pages - budget.owners;
+            self.metrics.blocks = count;
+            self.metrics.pages = pages;
+            self.metrics.releases =
+                storage - self.individual.len() - self.classes.attached_bytes() / PAGE_BYTES;
         }
         if *blocks == 0 && !self.classes.has_unswept() {
             self.phase = Phase::Idle;
@@ -217,5 +196,6 @@ impl GcHeap {
         self.update_threshold();
         #[cfg(feature = "jit-dump")]
         self.record_storage(false);
+        bytes.saturating_add(pages.saturating_mul(PAGE_BYTES))
     }
 }

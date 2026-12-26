@@ -63,12 +63,22 @@ it drops.
 An automatic collection may retain old objects and everything they
 still reference. Each young survivor retains its identity and becomes
 old at the young collection commit. Old marking can span several safe
-points. A marking step alone cannot reclaim storage. Objects discovered
-earlier can survive that cycle even after their last reference disappears.
+points. Each step stops the actor. A marking step alone cannot reclaim
+storage. An object discovered earlier can survive that cycle even after
+its last reference disappears.
 After a Major commits its liveness decision, physical reclamation may
 span more safe points. Storage awaiting reclamation stays charged and
 unavailable for reuse. New objects and new writes to survivors remain
-subject to ordinary young collection during that interval.
+subject to ordinary young collection during that interval. The earlier
+decision can never reclaim a later allocation. An idle actor may have
+pending work until further allocation, explicit collection, image
+adoption or destruction.
+
+A committed change to a managed edge must survive a later trap or a
+failure to allocate collector metadata. If the collector cannot record
+such a write, it must trace from current roots across both generations
+before deciding liveness again. It may finish reclaiming storage already
+declared dead. It cannot replay the write or lose a reachable target.
 
 An explicit full collection completes any committed reclamation, then
 traces both generations from current roots. When reclaiming storage could satisfy
@@ -82,8 +92,7 @@ The [managed heap](../architecture/runtime.md) charges actual storage.
 Physical layout, target width and optimization can change consumption,
 collection points and the minimum heap quota required by a program.
 This includes the [card bytes and padding](../architecture/runtime.md#arrays-buffers-and-guards)
-of large reference arrays and Buffers. A committed change to a managed
-edge must survive a later trap or a failure to allocate collector metadata.
+of large reference arrays and Buffers.
 For example, if `Some(node)` reuses an existing struct reference,
 no wrapper is allocated or charged. Every remaining allocation and
 backing growth must still pass admission. This gives no permission to

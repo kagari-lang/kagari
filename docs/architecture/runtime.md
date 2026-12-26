@@ -113,8 +113,11 @@ and closure binding selection.
 During [incremental marking](../gc-implementation-design.md#incremental-major)
 an old object's mark means discovered. The
 [tracer](../../crates/kagari-runtime/src/heap/collection/trace.rs)
-can pause within one old tail. It saves the owner and next physical
-index, then borrows the current tail again on resume. A Future may
+visits up to 1,024 slots at a time from a reference tail. Run newly
+discovered children before taking another chunk. A million one-edge
+records in one array can otherwise all accumulate in the worklist.
+Only unfinished tails need both an owner and a next physical index.
+Borrow the current tail again on resume. A Future may
 have lost every capture since that index was saved. A Minor reads
 all dirty parents, even undiscovered ones. It submits old targets
 and preserves marks on promotions before clearing the log. Moving
@@ -308,26 +311,40 @@ estimate for reaching or crossing this threshold. A zero estimate
 can defer collection until the next poll after the allocation.
 Before a known allocation the
 [hard limit](../spec/runtime.md#collection-pressure-and-failure)
-allows exact fit and selects full collection on potential overflow.
+allows exact fit. Drain any committed sweep under hard pressure.
+In Idle, if the request fits alongside all old storage and a Major
+cannot be due even at complete young survival, try one Minor. Check
+the resulting charge. If more space is needed, run a fresh full trace
+before rejecting a request that could fit after reclamation. Missing
+write records always require that fresh trace.
 The live charge includes direct JIT allocations. Only successful stops
 advance the baseline. No allocator maintains a separate generation counter.
 
-Start a synchronous Major after Minor when old growth since the previous
-Major reaches the larger of its retained charge or four base budgets.
-After four times the last retained charge in total allocations, at least
-eight base budgets, select a fresh full trace directly. This also frees
-a dropped graph under continued allocation when no new object survives.
-Trigger arithmetic saturates. Hard quota admission remains checked.
-See [W6](../native-runtime-workloads-plan.md#g3-pressure-write-costs-and-activation)
-for the budget comparison.
+The [collector](../native-runtime-workloads-plan.md#g6-pacing-integration-and-activation)
+starts a Major after a committed Minor when either old growth reaches
+half the previous retained charge or total allocation reaches four
+times that charge. Each trigger has a 16 MiB minimum. Volume pressure
+also collects a dropped old graph when no young object survives.
+Trigger arithmetic saturates. Admission stays checked. Adoption tests
+literal growth separately against the young threshold.
 
-The [incremental comparison](../native-runtime-workloads-plan.md#g5-in-place-sweep)
-enables sliced marking and reclamation with `gc-incremental` or GC stress.
-Both triggers start marking after a committed Minor. In Mark and Sweep
-use the earlier of young pressure and the next allocation quantum.
-Literal adoption retains its own growth test against the young threshold.
-Drain committed reclamation before a hard quota retry. A missing store
-record or insufficient space after that drain requires a fresh full trace.
+During Mark and Sweep the next wakeup is the earlier of young pressure
+and a step allowance. Each 256 KiB of normal allocation schedules up to
+49,152 old slots or 2,048 storage owners. Each examined page or individual
+block uses one unit of sweep work regardless of survival.
+Run the first sweep slice when marking finishes. A sweep earns at most
+one byte of allocation per four bytes examined. For example, examining
+2,048 individual 16-byte blocks earns 8 KiB. Using the full 256 KiB
+would let a stream of tiny objects outgrow the sweep.
+
+A large request can cross several wakeups. Repay only committed excess
+at one old slot per 16 bytes in whole steps. For example, after a Mark
+step grants 256 KiB, a 1 MiB allocation leaves 768 KiB of excess. The
+next poll runs two steps together. Carry any unpaid balance in the
+next wakeup, shared by the VM, inline reservations and native helpers.
+Mutable roots, finalizers and each Native trace are indivisible. A second
+closing pass with fresh discoveries or a first one with less than
+256 KiB of headroom drains all remaining marking work synchronously.
 
 [Reclamation](../../crates/kagari-runtime/src/heap/collection/sweep.rs)
 subtracts the same released charge from usage, the last young baseline
@@ -367,23 +384,27 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
+An external lease cannot change target. Each successful insertion
+extends one interval in the [root slab](../../crates/kagari-runtime/src/heap/roots.rs).
+Minor reads the current entries in that interval and clears it on
+commit. Major also visits the initial slab range in steps, using the
+same slot budget as old edges. Reuse behind the cursor and growth
+past the original end are both insertions. See the
+[coverage argument](../gc-implementation-design.md#root-coverage).
+VM banks, scopes and statics are always scanned together.
+
 Only the last available page of a class accepts new slots. Its current
 free word records all holes, including those left by the preceding sweep.
 Each allocation clears one bit. Publish the complementary occupied bits
-within the valid slots when advancing to the next word, before marking
-and before a sweep step or string rollback can change the active page.
-No other reader can inspect that word in the meantime. For example, if a string takes the
-last slot of page A, filling it may allocate a peer on page B. Abandoning
-the string must publish B's occupancy before making A active again.
-Byte charges, initialization and root publication keep their own timing.
+within the valid slots when advancing to the next word, before a trace
+and before a sweep step can change the active page. A string copy that
+fails at the last slot leaves the bit set and the same page active.
 
 At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
 partitions its pages into vacant, partially occupied and full pages.
 During incremental sweep the
 [frozen prefix](../gc-implementation-design.md#page-and-block-ownership)
 is excluded even if it has holes. Freeze clears direct allocation masks.
-The page of an unfinished string goes through sweep immediately, so the
-writer can commit or roll back while other pages remain frozen.
 Each slice removes owners from the end of the frozen prefix. Rebuild
 the active word after rotating the available and touched boundaries.
 Discard empty frozen pages. Individual blocks use the same frozen cut
@@ -393,6 +414,8 @@ into its position before closing the gap with the last young owner.
 Allocate from the end of the available range. Minor classifies the
 holes it can already use ahead of its new empty spares. Holes made
 available later by a sweep step join the other end of this range.
+Only the active page can contain young objects and still have space.
+It and the adjacent run of newly full pages form the Minor scan range.
 Only a previously full page can become an empty spare.
 During Minor, reuse at most one young interval's charged bytes up to
 one base budget across all classes. Count every untouched available page
@@ -402,10 +425,10 @@ old spares can stay until the next full sweep, when they compete for
 space again. A synchronous full sweep requires at least 4 KiB of surviving slots
 in the class and charges each new spare against a separate 4 KiB of
 surviving small slots across the actor. Count each stride once.
-Private string reservations keep their slot without credit. A spare
-that did not fill and has no remaining objects returns to the pool or
-allocator when next swept. A retained page stays in its
-original class. Dead storage stays charged until reclaimed. Sweep needs
+A spare that did not fill and has no remaining objects returns to the
+allocator when next swept. A retained page stays in its original class.
+No page changes actors or passes through an Engine lock.
+Dead storage stays charged until reclaimed. Sweep needs
 only allocation metadata and never reads a detached payload. Initialization,
 root publication and the first allocation failure keep their usual order.
 
@@ -522,12 +545,20 @@ Scalar slots contain initialized Rust words. Their old bits need no clearing bec
 no GC edges and verification requires fresh writes before reuse. Bank growth
 still initializes new storage. Debugger watches and parked snapshots use locals.
 
-Small string joins check allocation pressure with their inputs rooted before
-reserving a page slot. Filling the reserved slot does not collect. Internal
-copy checks in the current implementation are not GC pressure queries.
-Publication initializes the header and charges the page stride. A bounded actor
-keeps individual allocation when that stride would change checked quota admission.
-Errors release the reservation.
+[String construction](../../crates/kagari-runtime/src/vm/strings.rs)
+uses one placement decision for Rust text, formatter results and joins.
+Check pressure with the inputs rooted before selecting a small page
+slot. The writer can read the heap but cannot allocate or collect.
+A Host or pending-result snapshot checks
+cancellation before publication. Already prepared Native and formatter
+text can be copied in one operation. Publication initializes the header,
+consumes the free bit and charges the page stride. An error or unwind
+during the fill leaves the slot free.
+A bounded actor keeps individual allocation when the stride would
+change quota admission. With an eight-byte header, a nine-byte string
+requires 20 aligned bytes and the next slot would charge 32. A Native
+builder that outlives its fill call retains private block ownership
+until the VM receives and publishes the result.
 
 Explicit roots cover live/parked bank prefixes, host-visible managed roots,
 statics, tasks, protected temporary Native values and scoped reentry. Source and

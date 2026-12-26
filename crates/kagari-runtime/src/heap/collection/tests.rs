@@ -2,7 +2,7 @@ use kagari_exec::heap::ArrayKind;
 
 use crate::heap::{GcError, GcHeap, GcSlot};
 
-use super::Stop;
+use super::{STEP_BYTES, Stop};
 
 mod sweep;
 
@@ -109,6 +109,8 @@ fn failed_remark_retains_unconsumed_records_and_a_full_retry_uses_fresh_liveness
         heap.start_mark(&[holder], 2).unwrap();
         let young = heap.alloc_edge(0, old).unwrap();
         heap.set_ref(holder, 0, young).unwrap();
+        let leased = heap.alloc_leaf(0, &[41]).unwrap();
+        let lease = heap.root(leased).unwrap();
         let before = heap.live_bytes();
         heap.fail_mark_growth = true;
         assert_eq!(
@@ -119,7 +121,9 @@ fn failed_remark_retains_unconsumed_records_and_a_full_retry_uses_fresh_liveness
         assert_eq!(heap.dirty.parents, [holder.ptr().unwrap()]);
         assert_eq!(heap.live_bytes(), before);
         assert!(!young.ptr().unwrap().is_old());
+        assert!(!leased.ptr().unwrap().is_old());
         heap.minor(&[holder]).unwrap();
+        assert_eq!(heap.scalars(heap.root_slot(&lease).unwrap()).unwrap(), [41]);
 
         // Force a recording miss during a later cycle. A failed fresh
         // trace must preserve the committed store and the full latch.
@@ -152,6 +156,8 @@ fn closing_reads_reused_external_roots_and_statics_and_releases_floating_garbage
     unsafe {
         let prior = heap.alloc_leaf(0, &[10]).unwrap();
         let root = heap.root(prior).unwrap();
+        let stable = heap.alloc_leaf(0, &[23]).unwrap();
+        let retained = heap.root(stable).unwrap();
         let holder = heap.alloc(0, &[prior, prior], &[]).unwrap();
         heap.minor(&[holder]).unwrap();
         heap.start_mark(&[holder], 1).unwrap();
@@ -164,7 +170,17 @@ fn closing_reads_reused_external_roots_and_statics_and_releases_floating_garbage
         assert_ne!(next, generation);
         let b = heap.alloc_leaf(0, &[37]).unwrap();
         heap.set_static_root(0, b);
+        // Reuse behind the cursor must be seen even though the remaining
+        // slab slot still names its original target.
+        heap.advance_mark(&[], 0, 2).unwrap();
+        assert!(heap.phase.marking());
         heap.advance_mark(&[], 0, 1).unwrap();
+        assert!(!heap.phase.marking());
+        assert_eq!(
+            heap.scalars(heap.root_slot(&retained).unwrap()).unwrap(),
+            [23]
+        );
+        drop(retained);
         assert_eq!(heap.root_slot(&root), Ok(a));
         assert_eq!(heap.scalars(a).unwrap(), [31]);
         assert_eq!(heap.scalars(heap.static_root(0)).unwrap(), [37]);
@@ -208,6 +224,10 @@ fn failed_drain_keeps_the_closing_minor_and_forgets_only_the_mark() {
         assert!(heap.dirty.parents.is_empty());
         assert_eq!(heap.live_bytes(), charge);
         assert_eq!(heap.baseline, charge);
+        // Both the original cohort and the final promotion count toward
+        // the next attempt. No Major has yet reclaimed a byte.
+        assert_eq!(heap.major_retained, 0);
+        assert_eq!(heap.since_major, charge);
         for object in [leaf, tail, moved, holder, young] {
             let ptr = object.ptr().unwrap();
             assert!(ptr.is_old() && !ptr.is_marked());
@@ -215,5 +235,70 @@ fn failed_drain_keeps_the_closing_minor_and_forgets_only_the_mark() {
         heap.collect(&roots).unwrap();
         assert_eq!(heap.scalars(young).unwrap(), [37]);
         assert_eq!(heap.refs(tail).unwrap(), [leaf]);
+    }
+}
+
+#[test]
+fn suspended_child_failure_rolls_back_and_a_committed_burst_advances_the_retry() {
+    let mut heap = GcHeap::new();
+    // SAFETY: the array roots the whole graph. Publish the new buffer
+    // alongside it at the first safepoint after its allocation.
+    unsafe {
+        let leaf = heap.alloc_leaf(0, &[3]).unwrap();
+        let child = heap.alloc(0, &[leaf, leaf], &[]).unwrap();
+        let array = heap
+            .alloc_array(ArrayKind::Ref, 196_608, |h, n| h.check_allocation(n))
+            .unwrap();
+        // Both the first young walk and the old retry must resume the
+        // array after visiting the child. Only the final slot owns far.
+        let far = heap.alloc_leaf(0, &[17]).unwrap();
+        heap.array_set_ref(array, 0, child).unwrap();
+        heap.array_set_ref(array, 196_607, far).unwrap();
+        heap.minor(&[array]).unwrap();
+        heap.start_mark(&[array], 1).unwrap();
+        let fresh = heap.alloc_leaf(0, &[51]).unwrap();
+        heap.set_ref(child, 1, fresh).unwrap();
+        // The first child edge is a leaf. Only saving the child's own
+        // unfinished tail can consume the growth failure at this step.
+        heap.fail_mark_growth = true;
+        assert_eq!(
+            heap.advance_mark(&[array], 0, 1),
+            Err(GcError::AllocationFailure)
+        );
+        assert!(!heap.phase.marking());
+        assert_eq!(heap.dirty.parents, [child.ptr().unwrap()]);
+        // Old-only work never needs the active word of a new allocation.
+        // Publish it before inspecting the young slot's bitmap here.
+        heap.classes.commit_allocations();
+        for object in [leaf, child, array, far, fresh] {
+            assert!(!object.ptr().unwrap().is_marked());
+        }
+
+        // Restart through the allocating poll. The old cohort exceeds
+        // the growth floor and the surviving young interval exceeds
+        // one marking step, so the latter sets the inline ceiling.
+        heap.set_young_budget(128 * 1024);
+        let buffer = heap
+            .alloc_array(ArrayKind::U64, 524_288, |h, bytes| {
+                assert!(h.collection_due_for(bytes));
+                h.collect_due(&[array], bytes)?;
+                assert!(h.phase.marking());
+                assert!(!h.collection_due_for(STEP_BYTES - 1));
+                assert!(h.collection_due_for(STEP_BYTES));
+                assert_eq!(h.reservation_ceiling(), h.live_bytes() + STEP_BYTES - 1);
+                h.check_allocation(bytes)
+            })
+            .unwrap();
+        assert!(heap.collection_due());
+        heap.collect_due(&[array, buffer], 0).unwrap();
+        assert!(!heap.phase.marking());
+        assert!(buffer.ptr().unwrap().is_old());
+        assert_eq!(heap.major_retained, heap.live_bytes());
+        assert_eq!(heap.since_major, 0);
+        assert_eq!(heap.array_ref(array, 0), Ok(child));
+        assert_eq!(heap.array_ref(array, 196_607), Ok(far));
+        assert_eq!(heap.scalars(far).unwrap(), [17]);
+        assert_eq!(heap.refs(child).unwrap(), [leaf, fresh]);
+        assert_eq!(heap.scalars(fresh).unwrap(), [51]);
     }
 }

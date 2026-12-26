@@ -8,7 +8,7 @@ use kagari_exec::ids::FunctionRef;
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    heap::{GcError, GcHeap, GcSlot, storage::StringBuilder},
+    heap::{GcError, GcHeap, GcSlot},
     host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
 };
 
@@ -233,10 +233,13 @@ impl Execution<'_> {
                 let result = access.get_ref(handle, field)?;
                 self.check_cancel()?;
                 let slot = match result {
-                    HostRefValue::String(text) => self.materialize_host_string(&text)?,
-                    HostRefValue::Handle(handle) => self.alloc_host_proxy(handle)?,
+                    HostRefValue::String(text) => self.snapshot_string(&text)?,
+                    HostRefValue::Handle(handle) => {
+                        let slot = self.alloc_host_proxy(handle)?;
+                        self.check_cancel()?;
+                        slot
+                    }
                 };
-                self.check_cancel()?;
                 // No safepoint occurs between allocation and publication.
                 self.scratch.refs[ref_base + value as usize] = slot;
             }
@@ -251,27 +254,6 @@ impl Execution<'_> {
             _ => unreachable!("linked Host access"),
         }
         Ok(())
-    }
-
-    fn materialize_host_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
-        let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
-        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
-            // SAFETY: all live managed operands are in the active banks; the
-            // returned String and its pending builder are both Rust-owned.
-            unsafe { self.poll_heap(upcoming_bytes) }
-        })
-        .map_err(|fault| match fault {
-            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
-            fault => fault,
-        })?;
-        let mut offset = 0;
-        while offset < text.len() {
-            self.check_cancel()?;
-            let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
-            builder.push(&text[offset..end]);
-            offset = end;
-        }
-        Ok(self.heap.finish_string(builder)?)
     }
 
     pub(super) fn validate_host_entry(&self, slot: GcSlot, expected: &Ty) -> Result<(), Fault> {

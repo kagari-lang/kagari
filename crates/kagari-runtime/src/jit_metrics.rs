@@ -53,7 +53,6 @@ pub(crate) struct Counters {
     #[cfg(feature = "gc-stats")]
     frees: Frees,
     last_live: Option<usize>,
-    last_reserved: usize,
     last_retained: usize,
     peak_retained: usize,
     peak_slack: usize,
@@ -222,15 +221,14 @@ pub(crate) fn deallocated(start: Instant, bytes: usize) {
 }
 
 /// Sample charged and attached storage at commit and after each
-/// reclamation step. Exclude the shared page pool.
-pub(crate) fn retained(committed: bool, live: usize, reserved: usize, backing: usize) {
+/// reclamation step.
+pub(crate) fn retained(committed: bool, live: usize, backing: usize) {
     record(|c| {
         c.collections += usize::from(committed);
         c.last_live = Some(live);
-        c.last_reserved = reserved;
         c.last_retained = backing;
         c.peak_retained = c.peak_retained.max(backing);
-        c.peak_slack = c.peak_slack.max(backing - live - reserved);
+        c.peak_slack = c.peak_slack.max(backing - live);
     });
 }
 
@@ -292,8 +290,8 @@ impl Drop for Scope {
         if let Some(live) = c.last_live {
             let _ = writeln!(
                 out,
-                "JIT_SPACE,live={},reserved={},retained={},peak_retained={},peak_slack={}",
-                live, c.last_reserved, c.last_retained, c.peak_retained, c.peak_slack
+                "JIT_SPACE,live={},retained={},peak_retained={},peak_slack={}",
+                live, c.last_retained, c.peak_retained, c.peak_slack
             );
         }
         if let Some(site) = c.direct_site {

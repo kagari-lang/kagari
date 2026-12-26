@@ -36,10 +36,12 @@ checkpoint. Loops, calls and `Return*` do not query heap pressure or collect by
 themselves; an allocation performed by a callee still uses its allocation boundary.
 
 An actor that executes new string literals acquires backing leases even
-when no script object is allocated. At adoption of a different publication
-the idle actor may collect before admitting further backing growth, once
-new literal leases since the last sweep reach the heap's normal pacing
-threshold. Retain registered handles, statics and parked computations.
+when no script object is allocated. When adopting a different publication,
+the idle actor runs a [synchronous full collection](runtime.md#collection-pressure-and-failure)
+if new literal leases since the last literal sweep have reached the young
+collection threshold. A Minor alone keeps these leases. Adoption collects
+before decoding arguments, with registered handles, statics and parked
+computations still rooted.
 Shared immutable text does not count against a per-actor managed heap
 limit. Neither an individual literal load nor an unchanged entry is a
 collection boundary. For example, repeatedly replacing a function that

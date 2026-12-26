@@ -19,15 +19,38 @@ use crate::jit_metrics;
 
 use super::{Collection, Phase, Stop};
 
+// Suspended owners cost an extra index. Ordinary discoveries only
+// need an address. Drain children before resuming a wide owner, even
+// in a synchronous trace under hard memory pressure.
+#[derive(Default)]
+pub(super) struct Worklist {
+    gray: Vec<GcPtr>,
+    tails: Vec<(GcPtr, usize)>,
+}
+
+impl Worklist {
+    pub(super) fn is_empty(&self) -> bool {
+        self.gray.is_empty() && self.tails.is_empty()
+    }
+
+    fn pop(&mut self) -> Option<(GcPtr, usize)> {
+        self.gray
+            .pop()
+            .map(|ptr| (ptr, 0))
+            .or_else(|| self.tails.pop())
+    }
+}
+
 enum Scope<'a> {
     Full,
-    Young { old: Option<&'a mut Vec<GcPtr>> },
+    Young,
+    YoungDuringMark(&'a mut Vec<GcPtr>),
     Old,
 }
 
 struct Trace<'a> {
     scope: Scope<'a>,
-    gray: &'a mut Vec<GcPtr>,
+    work: &'a mut Worklist,
     callables: &'a mut CallableTable,
     literals: &'a mut LoadedLiterals,
     #[cfg(test)]
@@ -41,21 +64,38 @@ struct Trace<'a> {
 // The caller has stopped an actor with complete roots and owns rollback.
 // A local stack always drains before a commit. Only old work can persist.
 pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(), GcError> {
-    let mut local = Vec::new();
-    let (scope, gray, slice) = match stop {
-        Stop::Trace(Collection::Full) => (Scope::Full, &mut local, None),
+    #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+    if let Phase::Mark(mark) = &h.phase {
+        h.metrics.detail.gray = mark.work.gray.len();
+        h.metrics.detail.tails = mark.work.tails.len();
+    }
+    let mut local = Worklist::default();
+    let mut external = 0..0;
+    let (scope, work, budget) = match stop {
+        Stop::Trace(Collection::Full) => {
+            external = h.roots.extent();
+            (Scope::Full, &mut local, None)
+        }
         Stop::Trace(Collection::Minor) | Stop::Remark => {
-            let old = match &mut h.phase {
-                Phase::Mark(mark) => Some(&mut mark.gray),
-                Phase::Idle | Phase::Sweep { .. } => None,
+            external = h.roots.recent();
+            let scope = match &mut h.phase {
+                Phase::Mark(mark) => Scope::YoungDuringMark(&mut mark.work.gray),
+                Phase::Idle | Phase::Sweep { .. } => Scope::Young,
             };
-            (Scope::Young { old }, &mut local, None)
+            (scope, &mut local, None)
         }
         Stop::Start(slots) | Stop::Mark(slots) => {
             let Phase::Mark(mark) = &mut h.phase else {
                 unreachable!()
             };
-            (Scope::Old, &mut mark.gray, Some((&mut mark.cursor, slots)))
+            // Do not accumulate a wide queue of handles' children.
+            // Finish previous work before opening another root interval.
+            if mark.work.is_empty() {
+                let end = mark.external.start + slots.min(mark.external.len());
+                external = mark.external.start..end;
+                mark.external.start = end;
+            }
+            (Scope::Old, &mut mark.work, Some(slots - external.len()))
         }
         Stop::Drain => {
             let Phase::Mark(mark) = &mut h.phase else {
@@ -63,14 +103,14 @@ pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(
             };
             // A closing check follows an empty worklist. It can only
             // have added previously undiscovered objects.
-            debug_assert!(mark.cursor.is_none());
-            (Scope::Old, &mut mark.gray, None)
+            debug_assert!(mark.work.tails.is_empty());
+            (Scope::Old, &mut mark.work, None)
         }
         Stop::Finish | Stop::Sweep(_) | Stop::DrainSweep => unreachable!(),
     };
     let mut trace = Trace {
         scope,
-        gray,
+        work,
         callables: &mut h.callables,
         literals: &mut h.literals,
         #[cfg(test)]
@@ -80,71 +120,81 @@ pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(
         #[cfg(feature = "jit-dump")]
         counts: [0; 2],
     };
-    if stop.scans_roots() {
-        let roots = vm
-            .iter()
-            .chain(&h.scoped)
-            .chain(&h.static_roots)
-            .copied()
-            .chain(h.roots.slots());
-        for slot in roots {
-            #[cfg(feature = "gc-stats")]
-            {
-                trace.metrics.roots += 1;
-            }
-            if let Some(ptr) = slot.ptr() {
-                // SAFETY: every registered root belongs to the stopped heap.
-                unsafe { trace.discover(ptr)? };
-            }
+    if stop.scans_roots() || !external.is_empty() {
+        let active = vm.iter().chain(&h.scoped).chain(&h.static_roots).copied();
+        if stop.scans_roots() {
+            // SAFETY: these banks are published at every rooted stop.
+            unsafe { trace.roots(active)? };
         }
+        // SAFETY: an occupied entry stays live until release drain.
+        // Its target is reloaded from the current slab for each visit.
+        unsafe { trace.roots(h.roots.slots(external))? };
         #[cfg(feature = "gc-stats")]
         {
             trace.metrics.roots_end = Some(Instant::now());
         }
     }
-    if matches!(trace.scope, Scope::Young { .. }) {
+    if matches!(trace.scope, Scope::Young | Scope::YoungDuringMark(_)) {
+        #[cfg(all(feature = "gc-stats", feature = "jit-dump"))]
+        let start = Instant::now();
         for &parent in &h.dirty.parents {
             // SAFETY: old storage is pinned regardless of discovery.
             unsafe { trace.dirty(parent)? };
         }
-    }
-    if let Some((cursor, slots)) = slice {
-        // SAFETY: old owners have not moved or been reclaimed.
-        unsafe { trace.advance(cursor, slots)? };
-    } else {
-        while let Some(ptr) = trace.gray.pop() {
-            // SAFETY: every queued allocation remains readable until commit.
-            unsafe { trace.scan(ptr)? };
+        #[cfg(all(feature = "gc-stats", feature = "jit-dump"))]
+        {
+            trace.metrics.detail.dirty_time = start.elapsed();
         }
     }
+    // SAFETY: only the bounded old walk may leave pending work.
+    // All owners remain pinned until this stop commits.
+    unsafe { trace.advance(budget)? };
     #[cfg(feature = "jit-dump")]
     jit_metrics::traced(trace.counts[0], trace.counts[1]);
     Ok(())
 }
 
 impl Trace<'_> {
+    unsafe fn roots(&mut self, slots: impl Iterator<Item = GcSlot>) -> Result<(), GcError> {
+        for slot in slots {
+            #[cfg(feature = "gc-stats")]
+            {
+                self.metrics.roots += 1;
+            }
+            if let Some(ptr) = slot.ptr() {
+                // SAFETY: the caller supplied rooted slots of this heap.
+                unsafe { self.discover(ptr)? };
+            }
+        }
+        Ok(())
+    }
+
     #[inline(always)]
     unsafe fn discover(&mut self, ptr: GcPtr) -> Result<(), GcError> {
-        let leases = !matches!(self.scope, Scope::Young { old: None });
+        let scan_young = !matches!(self.scope, Scope::Old);
+        let scan_old = !matches!(self.scope, Scope::Young);
         // SAFETY: inspect immutable leaves before age or page geometry.
         if unsafe { ptr.is_immortal() } {
-            if leases {
+            if scan_old {
                 self.literals.mark(ptr);
             }
             return Ok(());
         }
         // A young edge seen by an old-only step will be read again from
         // the remembered destination or a fresh root at the next Minor.
-        let queue = match &mut self.scope {
-            Scope::Old if !unsafe { ptr.is_old() } => return Ok(()),
-            Scope::Young { old } if unsafe { ptr.is_old() } => {
-                let Some(queue) = old else { return Ok(()) };
-                &mut **queue
-            }
-            _ => &mut *self.gray,
-        };
+        let old = unsafe { ptr.is_old() };
+        let selected = if old { scan_old } else { scan_young };
+        if !selected {
+            return Ok(());
+        }
         // SAFETY: all selected managed objects remain pinned until commit.
-        if unsafe { ptr.mark(leases.then_some(&mut *self.callables)) } {
+        if unsafe { ptr.mark(scan_old.then_some(&mut *self.callables)) } {
+            // Only a first discovery with outgoing edges needs a queue.
+            // A joint Minor leaves its old work for the next Major step.
+            let queue = match &mut self.scope {
+                Scope::YoungDuringMark(queue) if old => &mut **queue,
+                _ => &mut self.work.gray,
+            };
             #[cfg(test)]
             if mem::take(self.fail_growth) {
                 return Err(GcError::AllocationFailure);
@@ -153,39 +203,56 @@ impl Trace<'_> {
                 .try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
             queue.push(ptr);
+            #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+            {
+                let detail = &mut self.metrics.detail;
+                detail.gray = detail.gray.max(queue.len());
+            }
         }
         Ok(())
     }
 
-    unsafe fn advance(
-        &mut self,
-        cursor: &mut Option<(GcPtr, usize)>,
-        mut remaining: usize,
-    ) -> Result<(), GcError> {
+    unsafe fn advance(&mut self, budget: Option<usize>) -> Result<(), GcError> {
+        let mut remaining = budget.unwrap_or(usize::MAX);
         while remaining != 0 {
-            let Some((ptr, start)) = cursor.take().or_else(|| self.gray.pop().map(|p| (p, 0)))
-            else {
+            let Some((ptr, start)) = self.work.pop() else {
                 break;
             };
             #[cfg(feature = "jit-dump")]
             {
                 self.counts[0] += usize::from(start == 0);
             }
-            // SAFETY: only old objects reach this worklist. Every borrow
-            // ends before saving the next physical index in the owner.
-            let limit = remaining;
+            // SAFETY: no reclamation during a walk. Every borrow ends
+            // before saving the next physical index in the owner.
+            const CHUNK: usize = 1024;
+            let before = remaining;
+            let limit = remaining.min(CHUNK);
             let next = unsafe {
                 ptr.visit_slice(start, limit, &mut |edges| {
-                    remaining = remaining.saturating_sub(edges.len());
+                    if budget.is_some() {
+                        remaining = remaining.saturating_sub(edges.len());
+                    }
                     self.edges(ptr, edges)
                 })?
             };
             if let Some(offset) = next {
-                *cursor = Some((ptr, offset));
-                break;
+                #[cfg(test)]
+                if mem::take(self.fail_growth) {
+                    return Err(GcError::AllocationFailure);
+                }
+                let tails = &mut self.work.tails;
+                tails
+                    .try_reserve(1)
+                    .map_err(|_| GcError::AllocationFailure)?;
+                tails.push((ptr, offset));
+                #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
+                {
+                    let detail = &mut self.metrics.detail;
+                    detail.tails = detail.tails.max(tails.len());
+                }
             }
             // A cleared Future or an empty Native callback still takes work.
-            if remaining == limit {
+            if budget.is_some() && remaining == before {
                 remaining -= 1;
             }
         }
@@ -213,19 +280,15 @@ impl Trace<'_> {
         Ok(())
     }
 
-    unsafe fn scan(&mut self, ptr: GcPtr) -> Result<(), GcError> {
-        #[cfg(feature = "jit-dump")]
-        {
-            self.counts[0] += 1;
-        }
-        // SAFETY: the visitor borrows only the tail or Native projection.
-        unsafe { ptr.visit_edges(&mut |edges| self.edges(ptr, edges)) }
-    }
-
     unsafe fn dirty(&mut self, parent: GcPtr) -> Result<(), GcError> {
         // SAFETY: the queue pins a live old parent through this stop.
         let Some(cards) = (unsafe { parent.card_bytes() }) else {
-            return unsafe { self.scan(parent) };
+            #[cfg(feature = "jit-dump")]
+            {
+                self.counts[0] += 1;
+            }
+            // All writes to a cardless owner are covered by this one record.
+            return unsafe { parent.visit_edges(&mut |edges| self.edges(parent, edges)) };
         };
         #[cfg(feature = "gc-stats")]
         {

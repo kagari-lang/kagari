@@ -977,6 +977,10 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit graph 8 1024 16384 -
 uv run python benchmarks/tools/gc_frames.py target/gc/A-time jit graph 150 1024 16384 --compare target/gc/B-time --frames 310000 --warmups 2048
 uv run python benchmarks/tools/gc_frames.py target/gc/A jit links 1 65536 65536 --warmups 0 --frames 1024
 uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --warmups 512
+uv run python benchmarks/tools/gc_frames.py target/gc/A jit buffer 32 1024 1048576 --frames 160 --warmups 0
+uv run python benchmarks/tools/gc_frames.py target/gc/A jit fanout 150 1024 16384 --frames 6000 --warmups 0
+uv run python benchmarks/tools/gc_frames.py target/gc/A jit writes 150 65536 16384 --warmups 2048
+uv run python benchmarks/tools/gc_frames.py target/gc/A vm roots 524288 65536 8 --frames 190 --warmups 0 --heap-bytes 20971520
 ```
 
 - [Graph](suites/gc/graph.kgr) takes resident MiB at 24 bytes per node
@@ -991,6 +995,25 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   replace the graph in frame zero, then keep allocating through one ring
   slot on the same actor. Include any pressure stop on the first frame.
   Use a new KBC for each input revision. The driver shares it within a run.
+- [Pressure](suites/gc/pressure.kgr) extends that same graph source.
+  `buffer` takes resident MiB, retained ring size and u64 elements in
+  each replacement array. The previous array stays rooted during allocation.
+  `fanout` takes MiB of one-edge parents sharing a single leaf, ring
+  size and new nodes per frame. Verify the distinct adjacent parents,
+  shared target and ring content. `writes` takes the same parameters as
+  `links`. Before each timed batch of old-to-old writes, allocate an
+  equal number of new nodes through one ring slot inside the same call.
+  Ordinary graph inputs keep their own KBC.
+- `vm roots` rotates a fixed count of Host string roots. The other inputs
+  are replacements per frame and bytes per string. Drop the oldest root
+  before each replacement and check the oldest survivor between frames
+  and all remaining strings at the end. No entry into script is involved.
+  With 524,288 roots and 65,536 replacements compare eight-byte strings
+  against nine-byte strings under a 134,217,728-byte limit. The former
+  fit a page slot exactly. The latter keep individual storage to preserve
+  the smaller charge. Use identical text lengths on both sides of each
+  pair. Use `--heap-bytes` on any workload to set the exact managed limit
+  per actor.
 - [Arena](suites/gc/arena.kgr) takes actors, players per actor and reload
   interval in measured frames (zero disables reload). A saved closure
   captures the original bonus and calls the current power function. Check
@@ -1008,7 +1031,7 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   RSS includes installation, actor setup and worker buffers.
 - `gc-stats` writes one `GC` row per successful transaction after
   reading the clock. `minor` and `full` identify ordinary young and fresh
-  full collections. In the incremental build, `start` includes the first
+  full collections. During an incremental cycle, `start` includes the first
   old slice, `mark` resumes old work, `remark` is a closing Minor,
   `drain` finishes residual work synchronously and `finish` commits
   Major liveness. `sweep` reclaims a slice of frozen storage and
@@ -1019,8 +1042,10 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   slots visited in previously promoted parents, page backing bytes, pages
   and individual blocks processed, logged parents, card bytes examined,
   dirty cards scanned, card bytes cleared and post-stop parent log capacity
-  in slots. Old-parent counts require
-  a separate `gc-stats,jit-dump` build. `GC_POLL` measures the entire rooted
+  in slots. The root count includes live external leases yielded by the
+  scan. It excludes vacant positions examined between them. The root
+  time includes that work. Old-parent counts require a separate
+  `gc-stats,jit-dump` build. `GC_POLL` measures the entire rooted
   stop, including VM liveness preparation and contiguous transactions.
   JIT pending frames are published before this poll. That work and the
   bank refresh on return remain in ordinary elapsed time. The three fields
@@ -1029,6 +1054,19 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A jit arena 4 1024 2000 --
   Every stop with Major work counts as `major_pause`. Explicit collections
   include any preceding sweep drain in the same pause. Separate
   transaction rows retain trace and sweep timings.
+  `GC_PACE` gives committed bytes past the wakeup, work quanta,
+  credit before clamping, latest charge and next wakeup. The catch-up
+  distribution samples polls receiving more than one quantum. These are
+  already in the frame total. `GC_RELEASES` counts released owners per
+  physical sweep transaction. `peak_charge_at_stop` samples only the
+  pre-stop value. The last allocation may follow the final stop.
+  `GC_END` gives each actor's charge just before teardown, after validation.
+  The intrusive `GC_DETAIL` row records peak single-queue and suspended
+  worklist lengths, then ns in dirty scans, weak processing, Native
+  finalization, release of retired code and Futures, and literal pruning.
+  The last three counts give detached Native registrations, code leases
+  and Futures. A detached lease may still have another owner.
+  Dirty scanning is included in the ordinary trace duration.
   The extra census `GC_SURVIVORS` row counts
   all survivors (including old objects retained by a Minor), fresh survivors
   and allocations since the previous committed collection. Use
