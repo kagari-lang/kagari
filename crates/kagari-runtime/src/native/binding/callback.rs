@@ -1,8 +1,9 @@
 //! Infer a closure's checked signature and prepare one reusable bound thunk.
-//! Materialize owned values before borrowing any strings. A second, read-only
-//! pass lends those views just for the closure; output allocation happens last.
+//! Decode owned values before lending strings or arrays. All loans end
+//! before output conversion can allocate or reenter.
 mod asynchronous;
 mod projection;
+mod slices;
 
 use std::sync::Arc;
 
@@ -29,10 +30,11 @@ use crate::{
             named::{RegisteredCodec, decode_registered, encode_registered},
             types::{Decode, Encode, Reference, reference},
         },
-        native::{NativeCtx, StringInputs},
+        native::{InputWindow, NativeCtx},
     },
 };
 
+use self::slices::{PlainArg, check_aliases};
 use super::{
     Adapter, Arguments, BoundThunk, Managed, ManagedOutput, NativeFault, NativeInvoker,
     NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding,
@@ -209,7 +211,7 @@ trait Input<K> {
     -> Result<Self::Staged, NativeFault>;
 
     fn view<'a>(
-        strings: StringInputs<'a>,
+        strings: InputWindow<'a>,
         value: Self::Staged,
     ) -> Result<Self::View<'a>, NativeFault>;
 }
@@ -228,7 +230,7 @@ impl<T: Scalar> Input<Value> for T {
         T::decode(cx.scalar_at(index)).ok_or(NativeFault::InvalidScalar)
     }
 
-    fn view(_: StringInputs<'_>, value: T) -> Result<T, NativeFault> {
+    fn view(_: InputWindow<'_>, value: T) -> Result<T, NativeFault> {
         Ok(value)
     }
 }
@@ -249,7 +251,7 @@ impl Input<Text> for &'static str {
         Ok(index)
     }
 
-    fn view(strings: StringInputs<'_>, index: usize) -> Result<&str, NativeFault> {
+    fn view(strings: InputWindow<'_>, index: usize) -> Result<&str, NativeFault> {
         strings.string_at(index)
     }
 }
@@ -272,7 +274,7 @@ impl<T: Reference + Decode + 'static> Input<Owned> for T {
         )?)
     }
 
-    fn view(_: StringInputs<'_>, value: T) -> Result<T, NativeFault> {
+    fn view(_: InputWindow<'_>, value: T) -> Result<T, NativeFault> {
         Ok(value)
     }
 }
@@ -298,7 +300,7 @@ where
         )?)
     }
 
-    fn view(_: StringInputs<'_>, value: T) -> Result<T, NativeFault> {
+    fn view(_: InputWindow<'_>, value: T) -> Result<T, NativeFault> {
         Ok(value)
     }
 }
@@ -365,19 +367,26 @@ macro_rules! infer {
             Func: Fn($($param),*) -> R + Send + Sync + 'static,
             Func: for<'a> Fn($($param::View<'a>),*) -> R,
             R: Return<K>,
-            $($param: Input<$kind>,)*
+            $($param: PlainArg<$kind>,)*
         {
             fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
                 let mut storage = Vec::new();
                 let signature = Signature {
-                    params: vec![$($param::ty(resolve)?),*],
+                    params: vec![$($param::parameter(resolve)?),*],
                     result: R::result(resolve, &mut storage)?,
                 };
                 Some(callback(signature,None,storage, Arc::new(move |mut cx, bases| {
                     let mut next = Cursor { bases, next: bases };
                     let _ = &mut next;
-                    $(let $arg = $param::decode(&mut cx, &mut next)?;)*
-                    let value = self($($param::view(cx.string_inputs(), $arg)?),*);
+                    $(let $arg = $param::stage(&mut cx, &mut next)?;)*
+                    let inputs = cx.plain_inputs();
+                    let _ = inputs;
+                    if const { slices::needs_check(&[$($param::ACCESS),*]) } {
+                        check_aliases(&[$($param::loan(inputs, &$arg)),*])?;
+                    }
+                    // SAFETY: the exclusive window is rooted and stable after
+                    // staging. Every writer is disjoint and used exactly once.
+                    let value = self($(unsafe { $param::project(inputs, $arg)? }),*);
                     value.finish(&mut cx)
                 })))
             }

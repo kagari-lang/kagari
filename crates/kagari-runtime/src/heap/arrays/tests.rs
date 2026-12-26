@@ -1,13 +1,15 @@
 use crate::{
     heap::{GcError, GcHeap, GcSlot},
+    scalar::ArrayElement,
     vm::{Fault, poll_heap},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::layout::{
-    StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts,
+use kagari_exec::{
+    heap::HEADER,
+    layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
@@ -420,6 +422,51 @@ fn zero_width_is_not_an_uninhabited_value() {
 }
 
 #[test]
+fn numeric_array_loans_preserve_the_live_tail_and_exact_bits() {
+    fn check<T: ArrayElement + Copy>(kind: ArrayKind, initial: T, replacement: T) {
+        let mut heap = GcHeap::new();
+        for len in [0, 3, 513] {
+            let values = ArrayInit::RepeatScalar(kind, initial.encode(), len);
+            // SAFETY: scalar initialization carries no edges.
+            let slot = unsafe { heap.init_array(values, admit) }.unwrap();
+            let address = slot.ptr().unwrap().addr() + HEADER as usize;
+            // SAFETY: each initialized array stays live without collection.
+            // The exclusive loan ends before reading the same tail again.
+            unsafe {
+                let view = heap.array_slice_mut::<T>(slot).unwrap();
+                assert_eq!(view.as_ptr().addr(), address);
+                assert_eq!(view.len(), len as usize);
+                if let Some(last) = view.last_mut() {
+                    assert_eq!(last.encode(), initial.encode());
+                    *last = replacement;
+                    assert_eq!(
+                        heap.array_scalar(slot, len as usize - 1).unwrap(),
+                        replacement.encode()
+                    );
+                }
+                let shared = heap.array_slice::<T>(slot).unwrap();
+                assert_eq!(shared.as_ptr().addr(), address);
+                assert_eq!(
+                    shared.last().map(|v| v.encode()),
+                    (len != 0).then(|| replacement.encode())
+                );
+            }
+        }
+    }
+
+    check(ArrayKind::U8, 0, u8::MAX);
+    check(ArrayKind::I8, -1, i8::MIN);
+    check(ArrayKind::U16, 0, u16::MAX);
+    check(ArrayKind::I16, -1, i16::MIN);
+    check(ArrayKind::U32, 0, u32::MAX);
+    check(ArrayKind::I32, -1, i32::MIN);
+    check(ArrayKind::U64, 0, u64::MAX);
+    check(ArrayKind::I64, -1, i64::MIN);
+    check(ArrayKind::F32, -0.0, f32::from_bits(0x7fc0_1234));
+    check(ArrayKind::F64, -0.0, f64::from_bits(0x7ff8_0000_0000_1234));
+}
+
+#[test]
 fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
     let mut heap = GcHeap::new();
     // SAFETY: no collection or reentry occurs while these local slots are live.
@@ -462,7 +509,10 @@ fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
             Err(GcError::InvalidIndex)
         );
         heap.write_bytes(bytes, 4, &[]).unwrap();
-        assert_eq!(heap.array_bytes(bytes).unwrap(), "\u{1f642}".as_bytes());
+        assert_eq!(
+            heap.array_slice::<u8>(bytes).unwrap(),
+            "\u{1f642}".as_bytes()
+        );
         let unsigned = heap.alloc_array(ArrayKind::U16, 1, admit).unwrap();
         assert_eq!(
             heap.array_copy(unsigned, 0, dst, 1, 1),

@@ -1,0 +1,7 @@
+use core::option::Option;
+
+use media::inspect;
+
+pub fn check(samples: [i32], offsets: [Option<i64>]) -> i64 {
+    inspect(samples, 1, "pcm", offsets, samples)
+}

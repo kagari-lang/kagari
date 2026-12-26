@@ -25,6 +25,7 @@ retain their code while ordinary calls select current implementations.
   Execution safety is the sole purpose of bytecode verification. Source
   semantics have one owner. This constraint applies to every new feature.
 - Rust host state and the script heap have separate ownership and access rules.
+  See the [seven Host data interaction models](#host-data-interaction-models).
 - Ordinary calls select current implementations within a live installation;
   created closures/Futures and admitted frames/queues retain exact computation bodies.
   Shared program publication serializes an atomic metadata change. See
@@ -2218,6 +2219,43 @@ It rebinds unchanged checked members to the new catalog in installed order.
 Other edits use the ordinary program comparison. Both routes produce the
 same [change inputs](../crates/kagari-sema/src/program/update.rs) for
 lowering against the installed concrete demands.
+
+### Host data interaction models
+
+Choose a model by asking who keeps the data alive, where a write takes
+effect and how long the other side needs access. A call can combine several
+models. The [SDK registration table](spec/embedding-api.md#ownership-models)
+groups declarations into Value, Native and Host. Shared uses a Native
+declaration with an immutable Rust owner. Root, Borrow and Exchange describe
+how a caller retains, accesses or hands off data.
+
+| Model | What crosses the boundary | Lifetime and effect of a write |
+| --- | --- | --- |
+| **Value** | Scalars, owned strings, DTOs and [converted collections](spec/embedding-api.md#value-collections) | The recipient owns the converted data. Editing a copy leaves the source unchanged. Explicit root fields retain their referenced identities. |
+| **Native** | A managed object with a [registered Rust payload](spec/host-interop.md#native-payload-accounting) | The actor heap keeps the payload alive. An authorized exclusive edit updates the same object for all aliases. |
+| **Shared** | A strong share of an [immutable Rust snapshot](spec/embedding-api.md#rust-snapshot-ownership), such as `Shared<Skill>` | Readers can share the allocation across actors. A projected child keeps its owner alive. Updates require a new snapshot. |
+| **Host** | A [checked proxy](spec/host-interop.md#external-host-access-and-scope) for live Rust state outside the Script heap | An authorized write changes the Rust object. A scoped capability expires on activation exit. A durable registration remains revocable even while a proxy is rooted. |
+| **Root** | Rust retains an [actor-local reference](architecture/runtime.md#values-and-roots), such as `StringRoot` or `NativeRoot<T>` | The lease preserves identity across calls and GC. Access still requires the owning actor, the exact type and any live authority. |
+| **Borrow** | A temporary view into storage kept alive by its owner, including [Script text](architecture/runtime.md#scoped-native-values) and [fixed numeric arrays](spec/embedding-api.md#fixed-numeric-array-loans) | Shared readers may coexist. A writer needs exclusive access and changes the original storage in place. The view ends before collection, reentry or suspension on that actor. |
+| **Exchange** (proposed) | A producer hands a completed buffer to a consumer through a [persistent channel](host-bulk-data-exchange-design.md#bx02b-persistent-exchange) | The channel owns the backing storage across calls. Publication transfers access to initialized data. The producer may reuse that storage only after the reader releases it. |
+
+For example, a renderer can retain a Script frame array between ticks
+using `ArrayRoot<i32>` (**Root**). Keeping the array alive does not freeze
+its pixels. With **Borrow**, the renderer reads the pixels
+as `&[i32]` until Script resumes. A render thread that still needs
+this frame while Script draws the next one can take an owned copy (**Value**).
+With **Exchange**, the reader would hold the completed buffer while Script
+writes a different one.
+
+[Current embedding contracts](spec/embedding-api.md) govern available APIs.
+[BX02a](host-bulk-data-exchange-design.md#bx02a-single-activation-external-views)
+would let Script borrow Host memory for one synchronous activation.
+[Layout-checked records](host-bulk-data-exchange-design.md#bx03-layout-checked-records)
+would extend the eligible element types. Call direction, async scheduling,
+backend optimization and foreign-language bindings preserve the chosen
+model's lifetime and access rules. A detached [completion](spec/embedding-api.md#detached-completions)
+can deliver only an owned reply of an approved type. It cannot extend a
+temporary loan.
 
 ### User-facing resource settings
 

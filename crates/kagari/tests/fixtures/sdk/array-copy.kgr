@@ -1,0 +1,5 @@
+use media::copy_pair;
+
+pub fn copy(a: [u8], b: [u8], c: [u8], d: [u8]) {
+    copy_pair(a, b, c, d, "pair");
+}

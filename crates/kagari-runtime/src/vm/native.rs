@@ -102,15 +102,26 @@ impl Vm {
     }
 }
 
-/// Read-only projection of the rooted argument window. The disjoint Host
-/// store can lend a receiver while this view excludes collection and reentry.
+/// The live argument window excludes collection and reentry. Only a plain
+/// callback with an exclusive context borrow may project writable tails.
 #[derive(Clone, Copy)]
-pub(crate) struct StringInputs<'a> {
+pub(crate) struct InputWindow<'a> {
     heap: &'a GcHeap,
     refs: &'a [GcSlot],
 }
 
-impl<'a> StringInputs<'a> {
+impl<'a> InputWindow<'a> {
+    /// # Safety
+    /// The adapter must use only live rooted slots of their linked types.
+    /// The exclusive borrow covers all plain callback inputs together.
+    pub(crate) unsafe fn plain(heap: &'a mut GcHeap, refs: &'a [GcSlot]) -> Self {
+        Self { heap, refs }
+    }
+
+    pub(crate) fn slot(self, index: usize) -> GcSlot {
+        self.refs[index]
+    }
+
     pub(crate) fn string_at(self, index: usize) -> Result<&'a str, NativeFault> {
         let value = self.refs[index];
         // SAFETY: the checked String remains in the outgoing window. The heap
@@ -280,8 +291,13 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.string_inputs().string_at(index)
     }
 
-    pub(crate) fn string_inputs(&self) -> StringInputs<'_> {
-        StringInputs {
+    pub(crate) fn plain_inputs(&mut self) -> InputWindow<'_> {
+        // SAFETY: linked decoders index only the active outgoing window.
+        unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) }
+    }
+
+    pub(crate) fn string_inputs(&self) -> InputWindow<'_> {
+        InputWindow {
             heap: self.execution.heap,
             refs: &self.execution.scratch.refs,
         }

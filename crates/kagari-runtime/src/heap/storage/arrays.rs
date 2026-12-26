@@ -8,11 +8,14 @@ use std::{
     ptr, slice,
 };
 
-use crate::heap::{
-    GcError, GcHeap, GcSlot,
-    arrays::{ArrayInit, ArrayValue, admits},
-    barrier::Remembered,
-    page::Classes,
+use crate::{
+    heap::{
+        GcError, GcHeap, GcSlot,
+        arrays::{ArrayInit, ArrayValue, admits},
+        barrier::Remembered,
+        page::Classes,
+    },
+    scalar::ArrayElement,
 };
 use kagari_exec::{
     heap::{ArrayKind, CARD_SHIFT, PRODUCT_DATA},
@@ -398,20 +401,43 @@ impl GcSlot {
             len: header.aux as usize,
         })
     }
+
+    /// # Safety
+    /// The live slot must denote a complete fixed array. The physical
+    /// kind alone cannot distinguish it from private Buffer storage.
+    pub(crate) unsafe fn numeric_tail<T: ArrayElement>(self) -> Result<*mut [T], GcError> {
+        let array = unsafe { self.array() }?;
+        if array.kind != T::KIND {
+            return Err(GcError::InvalidSlot);
+        }
+        // ArrayLayout checks the extent and aligns the tail to its width
+        // even at length zero. Only actor allocations have array headers.
+        Ok(ptr::slice_from_raw_parts_mut(
+            array.data().cast(),
+            array.len,
+        ))
+    }
 }
 
 impl GcHeap {
     /// # Safety
-    /// The slot must be a rooted, complete u8 array. Keep it immutable
-    /// for the duration of the loan, including through any other alias.
-    pub(crate) unsafe fn array_bytes(&self, slot: GcSlot) -> Result<&[u8], GcError> {
-        let array = unsafe { slot.array() }?;
-        if array.kind != ArrayKind::U8 {
-            return Err(GcError::InvalidSlot);
-        }
-        // SAFETY: every byte of a fixed u8 array is initialized and
-        // contiguous, and the heap loan excludes relocation.
-        Ok(unsafe { slice::from_raw_parts(array.data(), array.len) })
+    /// Keep the complete numeric array rooted and immutable during the loan.
+    pub(crate) unsafe fn array_slice<T: ArrayElement>(
+        &self,
+        slot: GcSlot,
+    ) -> Result<&[T], GcError> {
+        // SAFETY: the caller protects the exact tail against aliasing writes.
+        Ok(unsafe { &*slot.numeric_tail()? })
+    }
+
+    /// # Safety
+    /// Keep the complete numeric array rooted and exclusively accessible.
+    pub(crate) unsafe fn array_slice_mut<T: ArrayElement>(
+        &mut self,
+        slot: GcSlot,
+    ) -> Result<&mut [T], GcError> {
+        // SAFETY: only the caller may access this tail until the loan ends.
+        Ok(unsafe { &mut *slot.numeric_tail()? })
     }
 }
 

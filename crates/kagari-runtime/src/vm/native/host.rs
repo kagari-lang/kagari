@@ -18,7 +18,7 @@ use crate::{
     vm::{Argument, Execution, Fault, Value, check_execution_cancel},
 };
 
-use super::{NativeCtx, StringInputs};
+use super::{InputWindow, NativeCtx};
 
 /// Host Native call window. References are lent for one accessor closure;
 /// the logical reservations remain active for the entire callback.
@@ -124,7 +124,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     pub(crate) fn host_receiver(
         &mut self,
         base: usize,
-    ) -> Result<(MethodReceiver<'_, 'vm>, StringInputs<'_>), NativeFault> {
+    ) -> Result<(MethodReceiver<'_, 'vm>, InputWindow<'_>), NativeFault> {
         self.check_cancel()?;
         let handle = self.host_handle_at(base)?;
         let expected = self
@@ -140,7 +140,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             .ok_or(Fault::from(HostFault::MissingSchema))?
             .method_receiver(handle, expected)
             .map_err(Fault::from)?;
-        let strings = StringInputs {
+        let strings = InputWindow {
             heap: self.execution.heap,
             refs: &self.execution.scratch.refs,
         };

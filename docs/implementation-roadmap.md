@@ -7,6 +7,10 @@ Completed phases and command logs belong in Git history, not this queue.
 
 ## Implementation order
 
+[BX01](#bx01-host-array-borrowing) passed local acceptance. Resume the
+[review follow-up before step 20](#review-follow-up-before-20). Keep the
+outstanding platform and workspace checks in CI.
+
 [W6](native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
 passed local G0–G6 acceptance ahead of W3 and W5. Validate Windows
 x64 DLL execution, the full workspace and the remaining platform,
@@ -3967,13 +3971,12 @@ as observations from one machine.
   resets and rendering. Record the counting feature and actual dispatch cost.
   The demo reports cumulative entries. Check parallel tiles against actual
   pixel data as well as ray counts.
-- For Host interop, compare 2,560 locked 15-pixel calls per 240 × 160 frame
-  with per-tile copies, scoped Script array reads and a Host-owned exchange
-  buffer. Measure synchronization, format conversion, copies and frame time.
-  Any direct view needs exact scalar layout, checked bounds, disjoint writer
-  loans, a completion barrier, revocation on exit or failure and explicit
-  rules for reentry, suspension, reload and cancellation. No raw pointers
-  or escaping Rust references. No new public buffer contract is selected.
+- Use the [BX01 protocol](../benchmarks/README.md#frame-transfer) for the 2,560 locked
+  15-pixel calls per 240 × 160 full Ray-Craft frame. Include the cost of
+  staging its Script `Vec<i32>` or migrating to fixed arrays when comparing
+  per-tile copies and scoped reads. Any later Host-owned parallel output
+  needs disjoint writer loans, a completion barrier and revocation on exit
+  or failure, including reentry, suspension, reload and cancellation.
 - Keep [interpolation](spec/syntax.md#interpolated-strings) identifier-only.
   Revisit field chains separately with Host getter effects, ordering and
   formatting diagnostics. Raw strings and wrapping arithmetic already cover
@@ -5714,6 +5717,20 @@ and admission. Keep the independent solve and fresh update comparisons.
   without a consistent latency gain. Measure the cost of revalidation
   and source reprojection before widening persistence.
 
+### BX01 Host array borrowing
+
+[Fixed numeric array loans](spec/embedding-api.md#fixed-numeric-array-loans)
+are available on the actor and in synchronous plain callbacks. The
+[local evidence](host-bulk-data-exchange-design.md#bx01-implementation-and-acceptance)
+covers stripped VM and actual JIT execution, focused Miri checks,
+the [frame comparison](../benchmarks/README.md#frame-transfer) and the
+separate Retro-NES integration. CI still owns the full workspace, pinned
+Miri run and platform, feature and backend matrices.
+
+Reassess [external views, persistent exchange and record layout](host-bulk-data-exchange-design.md#deferred-proposals)
+against remaining costs. Schedule JIT optimization and C projection
+independently. Script slice syntax and collection internals stay out of BX01.
+
 ### Host integration follow-ups
 
 The [embedding guide](spec/embedding-api.md) covers installed providers,
@@ -5745,14 +5762,6 @@ remain with CI. Keep these extensions separate from incremental builds.
    image buffer, an owned snapshot for saving and idempotent close during a
    save. Check no borrow spans the wait, later edits fail and storage releases
    once, including GC fallback.
-4. **Evaluate bulk scalar array transfer.** Each video frame currently
-   takes 4,096 `span15` callbacks in Retro-NES and 1,536 in Retro-GB.
-   The NES sink locks on each call. Compare one checked range transfer
-   per frame or audio block with the same pixels and sample count. Reuse
-   [typed array access](../crates/kagari-runtime/src/vm/native/array_access.rs).
-   Evaluate bounded copies first. Any borrowed view must stay rooted,
-   respect aliasing and end before collection, reentry or suspension.
-   Evaluate script slices separately, including writable ranges.
 
 ## Async blocks, structured concurrency and Runtime API
 

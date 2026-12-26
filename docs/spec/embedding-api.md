@@ -123,7 +123,10 @@ Use `location()` to inspect the reported frame and `code()` for its diagnostic.
 ## Ownership models
 
 Choose a representation by deciding who keeps the data alive and where a
-write should land. A single call can combine all three models.
+write should land. A single call can combine all three registration models
+below. The [Host data interaction models](../architecture.md#host-data-interaction-models)
+also cover snapshot sharing, root leases, temporary borrows and proposed
+buffer exchange.
 
 | Model | Registration on `ModuleBuilder` | What the actor holds |
 | --- | --- | --- |
@@ -252,6 +255,42 @@ Each direction runs one ordinary script call per field, outside payload
 loans and borrowed string views. Both the collection and its temporary
 array consume a node and a level of nesting. A conversion error retains
 the field path and the failing script location when available.
+
+### Fixed numeric array loans
+
+Use `ArrayRoot<T>` for a fixed Script `[T]` returned by a typed entry. Between
+calls, `actor.array_slice(&root)?` borrows the elements for reading and
+`actor.array_slice_mut(&root)?` borrows them exclusively. The actor validates
+the root before access. A foreign or expired root fails with `StaleHandle`.
+The slice borrows the actor, preventing execution and collection while the
+slice is in use. Releasing a root queues cleanup for mutable actor access.
+
+A synchronous `ModuleBuilder::func` can instead take the slice directly.
+For example, given a renderer and an owned ROM image in the registration
+closure, these callbacks consume a frame and fill an existing array.
+
+```rust
+m.func("present", move |rgb: &[i32]| sink.present_rgb(rgb))?;
+m.func("read_rom", move |dst: &mut [u8]| {
+    if dst.len() != rom.len() {
+        return false;
+    }
+    dst.copy_from_slice(&rom);
+    true
+})?;
+```
+
+Both routes accept the sealed `ArrayElement` types `i8`, `u8`, `i16`, `u16`,
+`i32`, `u32`, `i64`, `u64`, `f32` and `f64`. The exact element type must match.
+No slice escapes the callback. Context callbacks, methods, async producers
+and results cannot use this adapter. Script collections keep their private
+storage. Use an [owned conversion](#value-collections) for a copy that
+survives the call.
+
+Two reads of the same array are valid. If either view writes, aliasing
+fails with `HostBorrowConflict` before the callback runs. Completed writes
+remain visible on failure. Check lengths before writing for all-or-none
+updates. See [array access rules](host-interop.md#fixed-array-loans).
 
 ### Synchronous callbacks and typed calls
 

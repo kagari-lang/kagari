@@ -1,0 +1,17 @@
+use media::read_rom;
+
+pub fn image(size: u64) -> [u8] {
+    [1u8; size]
+}
+
+pub fn load(dst: [u8], alias: [u8], byte: u8) -> i32 {
+    val before = alias[1];
+    val receipt = read_rom(dst, byte, dst);
+    if receipt[0] == 0u8 {
+        return -1;
+    }
+    if receipt[1] != before {
+        return -2;
+    }
+    (alias[1] as i32) - (before as i32)
+}

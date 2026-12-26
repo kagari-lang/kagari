@@ -1,0 +1,83 @@
+use core::cmp::PartialOrd;
+
+use media::{step, video_span, audio_span, video_bulk, audio_bulk};
+
+static var RGB: [i32] = [];
+static var PCM: [i32] = [];
+
+pub fn prepare(rgb: [i32], pcm: [i32]) {
+    RGB = rgb;
+    PCM = pcm;
+}
+
+pub fn scalar(n: i32) -> i32 {
+    var i = 0;
+    while i < n {
+        i = step(i);
+    }
+    i
+}
+
+pub fn frame_span(count: i32) -> i32 {
+    val rgb = RGB;
+    val pcm = PCM;
+    var i = 0;
+    while i < 61440 {
+        val u = i as u64;
+        video_span(
+            i,
+            rgb[u],
+            rgb[u + 1u64],
+            rgb[u + 2u64],
+            rgb[u + 3u64],
+            rgb[u + 4u64],
+            rgb[u + 5u64],
+            rgb[u + 6u64],
+            rgb[u + 7u64],
+            rgb[u + 8u64],
+            rgb[u + 9u64],
+            rgb[u + 10u64],
+            rgb[u + 11u64],
+            rgb[u + 12u64],
+            rgb[u + 13u64],
+            rgb[u + 14u64],
+        );
+        i += 15;
+    }
+    i = 0;
+    while i < count {
+        val u = i as u64;
+        audio_span(
+            i,
+            pcm[u],
+            pcm[u + 1u64],
+            pcm[u + 2u64],
+            pcm[u + 3u64],
+            pcm[u + 4u64],
+            pcm[u + 5u64],
+            pcm[u + 6u64],
+            pcm[u + 7u64],
+            pcm[u + 8u64],
+            pcm[u + 9u64],
+            pcm[u + 10u64],
+            pcm[u + 11u64],
+            pcm[u + 12u64],
+            pcm[u + 13u64],
+            pcm[u + 14u64],
+        );
+        i += 15;
+    }
+    count
+}
+
+pub fn block(count: i32) -> i32 {
+    if count == 0 {
+        return 0;
+    }
+    audio_bulk(PCM, count)
+}
+
+pub fn frame_bulk(count: i32) -> i32 {
+    video_bulk(RGB);
+    block(count)
+}

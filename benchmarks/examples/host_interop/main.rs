@@ -1,4 +1,5 @@
 //! Host embedding costs on one interpreter thread, with a separate allocator build.
+mod media;
 mod tables;
 mod world;
 
@@ -18,7 +19,8 @@ use std::{hint::black_box, time::Instant};
 
 fn main() -> Result<()> {
     world::run()?;
-    tables::run()
+    tables::run()?;
+    media::run()
 }
 
 fn sample<T>(label: &str, mut run: impl FnMut() -> T, mut check: impl FnMut(&T)) -> T {

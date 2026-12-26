@@ -41,7 +41,7 @@ impl<'call> NativeCtx<'call, '_> {
         let slot = self.execution.scratch.refs[array.index()];
         // SAFETY: the exact argument remains rooted and the shared context
         // borrow excludes all mutation, reentry and collection.
-        Ok(unsafe { self.execution.heap.array_bytes(slot) }?)
+        Ok(unsafe { self.execution.heap.array_slice(slot) }?)
     }
 
     pub(crate) fn write_text(

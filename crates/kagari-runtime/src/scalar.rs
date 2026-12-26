@@ -1,5 +1,6 @@
 use crate::api::runtime::conversion::{CallArgument, CallResult};
 
+use kagari_exec::heap::ArrayKind;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -16,10 +17,21 @@ pub trait Scalar:
     fn decode(bits: u64) -> Option<Self>;
 }
 
+/// A fixed-width integer or float with an identical representation in
+/// Rust and in a dense Script array. Sealed by `Scalar`.
+pub trait ArrayElement: Scalar {
+    #[doc(hidden)]
+    const KIND: ArrayKind;
+}
+
 macro_rules! integers {
     ($wide:ty; $($rust:ty => $builtin:ident),+ $(,)?) => {
         $(
             impl sealed::Sealed for $rust {}
+
+            impl ArrayElement for $rust {
+                const KIND: ArrayKind = ArrayKind::$builtin;
+            }
 
             impl Scalar for $rust {
                 const TYPE: BuiltinType = BuiltinType::$builtin;
@@ -79,6 +91,10 @@ impl Scalar for char {
     }
 }
 
+impl ArrayElement for f32 {
+    const KIND: ArrayKind = ArrayKind::F32;
+}
+
 impl Scalar for f32 {
     const TYPE: BuiltinType = BuiltinType::F32;
 
@@ -89,6 +105,10 @@ impl Scalar for f32 {
     fn decode(bits: u64) -> Option<Self> {
         u32::try_from(bits).ok().map(Self::from_bits)
     }
+}
+
+impl ArrayElement for f64 {
+    const KIND: ArrayKind = ArrayKind::F64;
 }
 
 impl Scalar for f64 {

@@ -126,8 +126,21 @@ pub struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
-    /// Register a closure with up to sixteen arguments. Owned arguments are converted before
-    /// lending call-local strings; neither borrowed data nor VM access escapes.
+    /// Register a synchronous closure with up to sixteen arguments.
+    ///
+    /// Owned arguments are converted before lending strings and dense numeric
+    /// arrays (`&[T]` or `&mut [T]`). Two views of one array conflict if either
+    /// writes. The call then fails before the closure runs. Completed writes
+    /// survive a later failure. Views are valid only during the call.
+    ///
+    /// ```compile_fail,E0521
+    /// use kagari::ModuleBuilder;
+    /// fn retain(module: &mut ModuleBuilder) {
+    ///     let _ = module.func("retain", |data: &[u8]| {
+    ///         std::thread::spawn(move || println!("{}", data.len()));
+    ///     });
+    /// }
+    /// ```
     pub fn func<A>(&mut self, name: &str, callback: impl IntoCallback<Plain, A>) -> Result<()> {
         self.callback(CallbackMode::Direct, None, name, callback)
     }
@@ -157,6 +170,17 @@ impl ModuleBuilder {
     }
 
     /// Register a checked Native context closure with up to sixteen other arguments.
+    ///
+    /// A context callback cannot take a direct slice across VM access.
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::{ModuleBuilder, NativeCtx};
+    /// fn install(module: &mut ModuleBuilder) {
+    ///     let _ = module.func_with_ctx("fill", |_: &mut NativeCtx<'_, '_>, dst: &mut [u8]| {
+    ///         dst.fill(0);
+    ///     });
+    /// }
+    /// ```
     pub fn func_with_ctx<A>(
         &mut self,
         name: &str,

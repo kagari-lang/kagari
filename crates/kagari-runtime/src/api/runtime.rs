@@ -17,6 +17,7 @@ use kagari_base::cancellation::CancellationToken;
 
 use crate::{
     compact::jit::BackendCounts,
+    scalar::ArrayElement,
     vm::{
         ExecutionError, Fault, Location, TypedRoot, Value, Vm,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
@@ -28,7 +29,7 @@ use crate::{
 use self::conversion::{CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{DtoRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueType},
+    value::{ArrayRoot, DtoRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueType},
 };
 
 /// One exclusively driven actor. It can only execute its installed lineage;
@@ -312,6 +313,42 @@ impl Runtime {
             ty: StringRoot::ty(),
             root,
         }))
+    }
+
+    /// Borrow a dense numeric array without copying. Reject foreign or expired roots.
+    ///
+    /// ```compile_fail,E0502
+    /// use kagari_runtime::compact::{ArrayRoot, Runtime};
+    ///
+    /// fn overlap(actor: &mut Runtime, root: &ArrayRoot<u8>) {
+    ///     let bytes = actor.array_slice(root).unwrap();
+    ///     actor.array_slice_mut(root).unwrap().fill(0);
+    ///     println!("{bytes:?}");
+    /// }
+    /// ```
+    pub fn array_slice<T: ArrayElement>(
+        &self,
+        array: &ArrayRoot<T>,
+    ) -> Result<&[T], ExecutionError> {
+        let heap = &self.vm.heap;
+        let slot = heap.root_slot(array.root.root()).map_err(Fault::from)?;
+        // SAFETY: the bound root carries the exact element type. The actor
+        // borrow excludes collection, writes and Script execution. Dropping
+        // the root only queues release until the next mutable actor access.
+        unsafe { heap.array_slice(slot) }.map_err(|error| Fault::from(error).into())
+    }
+
+    /// Borrow a dense numeric array exclusively. Reject foreign or expired roots.
+    /// Writes are visible through all aliases after the loan.
+    pub fn array_slice_mut<T: ArrayElement>(
+        &mut self,
+        array: &ArrayRoot<T>,
+    ) -> Result<&mut [T], ExecutionError> {
+        let heap = &mut self.vm.heap;
+        let slot = heap.root_slot(array.root.root()).map_err(Fault::from)?;
+        // SAFETY: only this actor can access the rooted array and the
+        // exclusive actor borrow prevents all other access during the loan.
+        unsafe { heap.array_slice_mut(slot) }.map_err(|error| Fault::from(error).into())
     }
 
     /// Read a lease from this actor. The borrow excludes collection and script

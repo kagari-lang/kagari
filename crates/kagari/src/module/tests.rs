@@ -1,3 +1,5 @@
+mod array_loans;
+
 use crate::{
     Completion, Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx,
     NativeFault, NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,

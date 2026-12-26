@@ -35,7 +35,7 @@ pub use crate::{
         payload::NativeData,
         shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields},
     },
-    scalar::Scalar,
+    scalar::{ArrayElement, Scalar},
     vm::{
         ExecutionError, Location, RuntimeLimits,
         backtrace::{ErrorFrame, ErrorTrace},

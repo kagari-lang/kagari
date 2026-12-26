@@ -53,6 +53,27 @@ A borrowed typed buffer uses the matching physical width and element type. It
 cannot be reinterpreted as a different numeric domain. A character is distinct
 from its integer code point and from a managed `String`.
 
+### Fixed array loans
+
+A [numeric array loan](embedding-api.md#fixed-numeric-array-loans) covers
+one live, fully initialized fixed array. The installed Rust adapter selects
+shared or exclusive access. Both use the same exact Script `[T]` parameter
+and existing provider authorization. Calls can change aliased array contents
+even when one implementation takes only a shared view.
+
+Evaluate arguments once in order. Stage borrowed argument positions while
+finishing owned conversions and snapshots. A conversion can collect, so
+resolve object identities in the live rooted window after conversion.
+Reject a writable loan that aliases any other loan of the same array,
+including an empty array, before creating views or invoking the callback.
+An owned snapshot and a writable loan of its source may coexist.
+
+Keep all views in one uninterrupted borrow. Exclude collection, Script
+reentry, suspension and reload adoption on that actor until the callback
+returns. Release views before converting the result. A callback error,
+failed result conversion or observed cancellation preserves completed
+writes. A loan neither copies the payload nor extends its lifetime.
+
 ### Character Host boundary
 
 Rust `char` uses the checked script character carrier. Integer code points and

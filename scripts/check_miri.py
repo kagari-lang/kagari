@@ -25,6 +25,7 @@ FILTERS = (
     "heap::tests",
     "heap::storage::native::tests",
     "heap::arrays::tests",
+    "native::binding::callback::slices::tests",
     "native::shared::tests",
     "traced_native_edit_roots",
     "native_reentry_rebases",

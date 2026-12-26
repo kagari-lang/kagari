@@ -788,6 +788,50 @@ retained 572600 / 83656 net bytes, with peaks of 1289324 / 321344 bytes.
 The Shared actor can reclaim temporary projections before the last scan.
 Repeat on the application's own data and access pattern before choosing.
 
+### Frame transfer
+
+The [media workload](examples/host_interop/media.rs) in both Host interop
+commands above prepares a fixed 256 × 240 packed RGB frame and 375 of 512
+PCM samples once on a warm interpreter actor. Each [Script entry](examples/host_interop/media.kgr)
+uses the same data. The sink expands RGB to RGBA and clamps PCM to
+`[-32767, 32767]`. The final copy adds 246,510 bytes to reusable output
+vectors and one lock. Independent output checks, scratch checks and resets
+run outside timing. Additional checks cover an empty block, 367, 511 and
+512 samples and invalid counts. Timing whole groups avoids the old loop's
+out-of-range final read at 511 and 512.
+
+A uses 15 values per call. B and C call the same two plain functions once
+each. B uses `copy_from_slice` to stage both prefixes in reusable Rust
+storage, then consumes that copy. C consumes the views directly. Scratch
+and sink contents are checked separately. Lock and payload byte counts
+follow from the checked calls, lengths and code paths.
+
+Local sample on Kagari `44d723d6a` plus BX01, Windows x64, Core i9-12900K,
+24 logical processors, rustc 1.101.0 MSVC (`4fe83d837`), release fat LTO,
+default Cargo parallelism and the Host interop features above. One process
+per build with warm artifacts, fresh engine, two warmups and nine timed
+observations per row on one interpreter thread. Media installation and
+compilation took 68.7 ms in the final timing process. All three rows below
+use that same binary. Values are median microseconds per frame.
+
+| Path | Transfer and conversion | With final copy | Calls | Locks with final copy | Staging bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · groups of 15 | 790.8 | 839.3 | 4,121 | 4,122 | 0 |
+| B · batch and copy | 35.0 | 41.4 | 2 | 3 | 247,260 |
+| C · batch and borrow | 30.4 | 35.1 | 2 | 3 | 0 |
+
+The large difference from A to B includes fewer Script reads, calls and
+locks. B to C isolates the staging copy. The separate diagnostics process
+recorded zero allocation requests and zero requested bytes on the measured
+thread for every warm path, including A. Setup and reusable storage are
+outside that window.
+
+The unchanged 4,096-call scalar control took 311.7 µs before the adapter
+and 177.6 µs after. The ranges overlapped (176.6–338.7 and 174.2–183.4 µs).
+The separate baseline process also varied substantially on A. This sample
+does not establish a scalar speedup. The [Retro-NES comparison](../docs/host-bulk-data-exchange-design.md#retro-nes-integration)
+includes the producer and actual JIT execution.
+
 ## Incremental builds and source reload
 
 Use the [incremental example](examples/incremental/main.rs) to compare

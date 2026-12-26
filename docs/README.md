@@ -332,13 +332,10 @@ work and acceptance criteria.
   `KagariVal`/`KagariRoot`/bulk-bytes transport, `CHostObject` callbacks,
   explicit `KagariCompleter` async interop, and priority bindings for C/C++,
   C# (.NET/Unity), Go, and Java (JDK 22+ FFM); not implemented.
-- [Host bulk data exchange](host-bulk-data-exchange-design.md): queued design
-  (`BX01`–`BX04`) for high-throughput zero-copy script ↔ host data-plane
-  transport—scoped `&[T]`/`&mut [T]` script array borrowing, activation-scoped
-  external `ScopedSlice<T>`, GC-external ping-pong `ExchangeBuffer<T>` /
-  `DoubleBuffer<T>` / `TripleBuffer<T>` & SPSC audio ring buffers, layout-verified
-  `#[repr(C)]` POD `value struct` arrays, Cranelift JIT loop-hoisted direct
-  access, and `kagari-capi` `KagariTypedView` projection; not implemented.
+- [Host bulk data exchange](host-bulk-data-exchange-design.md) records the
+  [fixed numeric array API](spec/embedding-api.md#fixed-numeric-array-loans)
+  and measurements. External buffers, record layouts, JIT optimization and
+  C bindings remain separate proposals.
 - [Host project loader & persistent incremental loading](host-project-loader-design.md):
   queued design (`PL01`–`PL04`) for `Engine::open_project` / `LoadedProject`
   pointing directly at a `Kagari.toml` project or workspace directory—3-tier
