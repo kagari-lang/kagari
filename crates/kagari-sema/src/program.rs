@@ -11,6 +11,7 @@ use kagari_hir::{
 
 pub mod exports;
 mod root;
+pub mod testing;
 pub mod update;
 
 use update::{SourceChanges, UpdatePlan};

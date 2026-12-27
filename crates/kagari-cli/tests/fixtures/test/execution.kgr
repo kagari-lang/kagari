@@ -1,0 +1,23 @@
+use std::io::print;
+
+static var dirty: bool = false;
+
+#[test]
+fn a_fails() {
+    dirty = true;
+    print("界".repeat(22000));
+    print("x");
+    assert(false);
+}
+
+#[test]
+fn b_passes() {
+    assert(!dirty);
+    print("hidden success");
+}
+
+#[test]
+fn c_message() {
+    print("own output");
+    assert_with(false, || panic("message failed"));
+}

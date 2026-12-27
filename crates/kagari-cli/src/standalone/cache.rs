@@ -3,17 +3,13 @@
 //! dep-info are derived from the current request, never from cached bytes.
 use super::{Compiler, Emit, Kind, Products};
 use crate::{
-    CliError, contracts, current_dir,
-    delivery::Delivery,
-    embedding_error,
-    publication::Staged,
-    storage::{Store, directory, file},
-    toolchain::Toolchain,
+    CliError, contracts, current_dir, delivery::Delivery, embedding_error, toolchain::Toolchain,
 };
 use blake3::{Hash, Hasher};
 use kagari::{engine::source::units::LibraryUnit, error::EmbeddingError};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::MAX_ENVELOPE_BYTES;
+use kagari_package::storage::{Store, directory, file, publication::Staged};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -57,7 +53,7 @@ impl<'a> Cache<'a> {
         for slot in slots(paths) {
             hash.update(slot.label().as_bytes());
         }
-        let store = Store::open(&current_dir()?.join(dir), true)?
+        let store = Store::open(&current_dir()?.join(dir).join("kagari"), true)?
             .ok_or_else(|| CliError::message(1, "missing standalone cache"))?;
         Ok(Self {
             store,
@@ -187,7 +183,7 @@ impl<'a> Cache<'a> {
         observe::count("cache.write_bytes", bytes.len());
         let staged = Staged::write(&path, &bytes)?;
         check(cancel)?;
-        staged.replace(&path)
+        staged.replace(&path).map_err(Into::into)
     }
 }
 

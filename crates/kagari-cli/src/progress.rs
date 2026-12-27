@@ -50,6 +50,7 @@ pub(crate) enum Operation {
     Build(ScriptBuild),
     Compile(ScriptBuild),
     Check,
+    Test,
     Lint,
     Format,
     CheckFormat,
@@ -62,6 +63,7 @@ impl Operation {
             Self::Build(_) => "Building",
             Self::Compile(_) => "Compiling",
             Self::Check => "Checking",
+            Self::Test => "Testing",
             Self::Lint => "Linting",
             Self::Format => "Formatting",
             Self::CheckFormat => "Checking format",
@@ -97,7 +99,7 @@ impl Request {
     pub fn completed(&self, count: usize) -> io::Result<()> {
         let elapsed = self.started.elapsed().as_secs_f64();
         let (verb, unit) = match self.operation {
-            Operation::Diagnostics => return Ok(()),
+            Operation::Diagnostics | Operation::Test => return Ok(()),
             Operation::Build(script) | Operation::Compile(script) => {
                 return self.shell.action(
                     "Finished",

@@ -1,6 +1,7 @@
 //! Optional source analysis, direct executable preparation and artifact export.
 
 pub mod analysis;
+pub(super) mod cache;
 pub(crate) mod compilation;
 mod contracts;
 mod discovery;
@@ -10,7 +11,9 @@ pub(crate) mod inputs;
 pub mod observer;
 pub(crate) mod replay;
 pub mod standalone;
+pub mod testing;
 pub mod units;
+pub mod watch;
 
 #[cfg(feature = "stdlib")]
 pub use exports::standard;
@@ -208,13 +211,16 @@ impl SourceSession {
         self.analysis.get_mut().configure_batch(jobs, parses);
     }
 
-    /// Start with fresh source and query state at the same root and provider selection.
+    /// Start with fresh source and query state under the same root, limits and providers.
     pub fn new_session(&self) -> Self {
-        Self::new(
-            Some(self.sources.borrow().root()),
-            self.source_providers.clone(),
-        )
-        .expect("captured source root")
+        let inputs = self.analysis_inputs();
+        Self {
+            source_providers: self.source_providers.clone(),
+            sources: RefCell::new(
+                SourceDatabase::new(inputs.source_root()).expect("captured source root"),
+            ),
+            analysis: RefCell::new(inputs.database().expect("captured analysis root")),
+        }
     }
 
     pub(super) fn analysis_inputs(&self) -> Arc<AnalysisInputs> {
@@ -493,6 +499,11 @@ impl SourceSession {
         driver: Driver<'_>,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
+        if source.packages().scopes().values().any(|scope| scope.test) {
+            return Err(inputs::source_error(
+                "a test snapshot requires test suite preparation",
+            ));
+        }
         let snapshot = self.analyze_inputs(source, false, driver, cancel)?;
         SourceAnalysis::capture(snapshot, file, None, self.source_providers.clone(), None)
     }

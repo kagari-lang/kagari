@@ -352,6 +352,7 @@ impl LibraryInputs {
                 dependency_aliases: aliases.clone(),
                 prelude: defaults.prelude.clone(),
                 selection_fingerprint: Some(unit.key.into()),
+                test: false,
             };
             for (alias, owner) in &header.hosts {
                 check(cancel)?;

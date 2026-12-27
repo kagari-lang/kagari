@@ -5,7 +5,7 @@ use crate::{
     compact::source_session,
     delivery::Delivery,
     progress::{Operation, Request},
-    project::{Acquisition, tests::fixture},
+    project::{Acquisition, CaptureMode, tests::fixture},
 };
 use kagari::engine::source::driver::Driver;
 use kagari_base::cancellation::CancellationToken;
@@ -17,7 +17,13 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let workspace = fixture();
     let request = Request::new(Operation::Build(Default::default()), Default::default());
     let cancel = &request.cancel;
-    let acquired = Acquisition::load(&Default::default(), &workspace, &request, true).unwrap();
+    let acquired = Acquisition::load(
+        &Default::default(),
+        &workspace,
+        &request,
+        CaptureMode::Check,
+    )
+    .unwrap();
     let inputs = acquired.project.roots["app"].program.as_ref().unwrap();
     let session = source_session(cancel).unwrap();
     let script = ScriptBuild::default();

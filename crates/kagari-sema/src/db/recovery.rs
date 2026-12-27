@@ -56,6 +56,7 @@ pub(crate) fn recover_invalid_identity(
     let lowered = Arc::new(lower_module_controlled(
         Arc::new(source.clone()),
         &syntax,
+        false,
         &cancel,
     ));
     let attributes = attributes::classify(&lowered.module, &cancel)?;

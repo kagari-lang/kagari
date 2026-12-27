@@ -84,6 +84,10 @@ impl<'a> Driver<'a> {
         Self { suppliers, ..self }
     }
 
+    pub(super) fn with_bodies(self, bodies: Option<&'a BodySession>) -> Self {
+        Self { bodies, ..self }
+    }
+
     /// Notify the observer at a stage boundary, including caller-owned linking.
     /// A cancelled request admits no further stages.
     pub fn stage(self, stage: CompileStage, cancel: &CancellationToken) -> CompileResult<()> {
@@ -178,7 +182,17 @@ impl<'a> Driver<'a> {
     ) -> CompileResult<SourceAnalysis> {
         // Freeze the matching environment before any progress callback.
         let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
-        let (snapshot, file) = self.package_snapshot(session, inputs, cancel)?;
+        self.analyze_capture(session, provenance, cancel)
+    }
+
+    /// Consume a capture made under this session's unchanged compiler environment.
+    pub(super) fn analyze_capture(
+        self,
+        session: &SourceSession,
+        provenance: PackageBuildInput,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
+        let (snapshot, file) = self.package_snapshot(session, provenance.sources(), cancel)?;
         SourceAnalysis::capture(
             snapshot,
             file,
@@ -188,7 +202,7 @@ impl<'a> Driver<'a> {
         )
     }
 
-    fn package_snapshot(
+    pub(super) fn package_snapshot(
         self,
         session: &SourceSession,
         inputs: &ProgramInputs,
@@ -350,7 +364,7 @@ impl<'a> Lowered<'a> {
     }
 }
 
-fn emit(
+pub(super) fn emit(
     mir: VerifiedMirProgram,
     options: &MirLoweringOptions,
     driver: Driver<'_>,

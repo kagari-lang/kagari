@@ -1,0 +1,13 @@
+pub fn value() -> i32 {
+    helper()
+}
+
+#[cfg(test)]
+fn helper() -> i32 {
+    42
+}
+
+#[test]
+fn never_run() {
+    assert(false);
+}

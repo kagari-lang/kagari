@@ -343,8 +343,12 @@ The SDK, HIR, Sema and runtime have no production dependency on the lint/format 
 independent root outcomes. Their strict conversions refuse incomplete inputs;
 recovery never constructs a partial `ProgramInputs` for compilation. Formatting
 uses the declared-member policy of the existing workspace loader without resolving
-dependencies. Check/lint use ordinary closure capture and keep lock publication
-separate. See [HIR optional facts](architecture/hir.md#optional-source-tool-facts)
+dependencies. Check and lint use ordinary closure capture by default.
+[Dual-mode checks](spec/toolchain-tools.md#checking-both-variants) resolve
+once and retain separate root outcomes. Stable inputs share ordinary
+dependencies and physical syntax. Each Test root has fresh query state.
+Lock publication depends on complete acquisition of all requested variants.
+See [HIR optional facts](architecture/hir.md#optional-source-tool-facts)
 and [formatter architecture](architecture/syntax.md#formatting).
 
 ## Modular delivery
@@ -797,6 +801,51 @@ cannot certify an executable or a reload baseline. Each program closes
 its concrete demands separately and retains its own execution contracts.
 
 ## Local compiler sessions
+
+The [SDK package cache](spec/embedding-api.md#package-compilation-cache)
+and CLI share [managed file operations](../crates/kagari-package/src/storage.rs)
+including lock and atomic replacement. SDK entries under `sdk/` are private
+to the selected source root, arithmetic policy and installed providers.
+The exact identity additionally binds the compiler build, target, captured
+source, query settings and physical origins. Only an encoded graph that
+round-trips to the verified source graph can become a delivery. The reader
+verifies the complete package set before linking.
+
+An SDK miss skips the executable section and offers up to two private
+body-only frames to the same compiler session used for CLI query reuse.
+The selected root owns these frames, including dependencies. Sema checks
+the query domain and observed reads and detaches the request's session
+from the retained edit base. The SDK publishes the delivery and histories
+in one replacement under the store lock, conditional on its predecessor.
+The delivery checksum includes the previous seal to distinguish repeated
+builds of the same text. Query frames carry independent compiler seals.
+
+On a hit the source coordinator retains the immutable acquisition and
+provider snapshot. First edit recovers the checked program and admission
+baseline from those inputs outside the publication lock. It swaps the
+recovered state in only for that same capture. A failed edit can reuse it.
+A successful binary publication discards either form of source state.
+
+The [disk poll](../crates/kagari/src/engine/source/replay/package.rs)
+compares the original package provenance and physical origin bindings
+before recovering the checked baseline. In-memory edits retain provenance.
+Only a winning package publication can refresh a missing delivery. Export
+from that revision's checked program outside the publication lock. Skip
+staged families and live realignments of anonymous implementations because
+their identities can differ from a fresh build of the same files.
+
+The [external watch producer](spec/toolchain-tools.md#watching-a-package)
+keeps one checked source graph, admission baseline and portable patch
+directory in the [compiler](../crates/kagari/src/engine/source/watch.rs).
+It shares package export verification and change lowering with the SDK.
+It verifies encoded patches against the current predecessor under binary
+rules, without source-only grants. The CLI owns polling, file order and
+the decision to adopt a successor after successful file publication.
+It retains the previous discovery outlines for byte-equal inputs, checks
+missing alternatives again and rebinds Host declarations. A failed check
+can suppress another attempt only for the same compiler inputs.
+The consuming host owns its writable modules, live revision and callbacks.
+No running program or actor is needed in the producing process.
 
 [Project checks](spec/toolchain-tools.md#project-checking) and
 [incremental builds](spec/toolchain-tools.md#exact-build-reuse) start with

@@ -20,6 +20,7 @@ mod contracts;
 mod create;
 mod libraries;
 mod managed;
+mod script_tests;
 mod support;
 mod ui;
 
@@ -525,8 +526,8 @@ fn help_is_discoverable_and_does_not_require_a_target() {
         assert!(top.contains(heading), "{top}");
     }
     for command in [
-        "new", "init", "run", "build", "compile", "clean", "check", "fmt", "lint", "explain",
-        "inspect",
+        "new", "init", "run", "build", "compile", "clean", "check", "test", "fmt", "lint",
+        "explain", "inspect",
     ] {
         assert!(top.contains(command), "{top}");
         let command_help = help(&["help", command]);
@@ -537,6 +538,11 @@ fn help_is_discoverable_and_does_not_require_a_target() {
             "{command_help}"
         );
         match command {
+            "test" => {
+                for flag in ["[FILTER]", "--list", "--workspace", "--jobs"] {
+                    assert!(command_help.contains(flag), "{command_help}");
+                }
+            }
             "new" | "init" => {
                 assert!(
                     command_help.contains("--name") && command_help.contains("--lib"),

@@ -12,7 +12,7 @@ use kagari_source::{
     source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile},
 };
 use kagari_syntax::{
-    ast::{borrow::Ast, item::ModuleDef, views::ItemView},
+    ast::{borrow::Ast, item::ModuleDef, selection::test_module, views::ItemView},
     parser::{Parse, ParseOptions, parse},
 };
 use std::{
@@ -209,12 +209,13 @@ pub struct ModuleDeclarations(Vec<Declaration>);
 struct Declaration {
     name: Option<String>,
     name_range: Option<Range<usize>>,
+    test_only: bool,
     inline: Option<ModuleDeclarations>,
 }
 
 impl PartialEq for Declaration {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.inline == other.inline
+        self.name == other.name && self.test_only == other.test_only && self.inline == other.inline
     }
 }
 
@@ -250,6 +251,7 @@ impl Declaration {
     fn new(module: Ast<'_, ModuleDef>, cancel: &CancellationToken) -> Result<Self, PackageError> {
         Ok(Self {
             name: module.name_text(),
+            test_only: test_module(module),
             name_range: module.name().map(|name| {
                 let span = name.body_span();
                 span.start..span.end
@@ -272,6 +274,13 @@ pub struct ModuleDiscovery {
     diagnostics: Vec<(SourceFile, Vec<Diagnostic>)>,
     /// Unavailable, ambiguous or otherwise invalid module inputs.
     errors: Vec<PackageError>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiscoveryPurpose {
+    Tree,
+    Normal,
+    Authored,
 }
 
 impl ModuleDiscovery {
@@ -337,14 +346,25 @@ impl ModuleDiscovery {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
-        Self::load_inner(input, root, limits, true, cancel)
+        Self::load_inner(input, root, limits, DiscoveryPurpose::Normal, cancel)
+    }
+
+    /// Discover every authored module, including test-only children. Used by
+    /// the formatter and by the selected root of a test compilation.
+    pub fn load_authored(
+        input: &impl SourceInput,
+        root: &str,
+        limits: ModuleLimits,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PackageError> {
+        Self::load_inner(input, root, limits, DiscoveryPurpose::Authored, cancel)
     }
 
     fn load_inner(
         input: &impl SourceInput,
         root: &str,
         limits: ModuleLimits,
-        retain_declarations: bool,
+        purpose: DiscoveryPurpose,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
         cancel.check()?;
@@ -353,7 +373,7 @@ impl ModuleDiscovery {
             input,
             limits,
             cancel,
-            retain_declarations,
+            purpose,
             discovery: Self {
                 tree: Arc::new(ModuleTree {
                     modules: BTreeMap::new(),
@@ -389,7 +409,8 @@ impl ModuleTree {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
-        ModuleDiscovery::load_inner(input, root, limits, false, cancel)?.into_complete()
+        ModuleDiscovery::load_inner(input, root, limits, DiscoveryPurpose::Tree, cancel)?
+            .into_complete()
     }
 }
 
@@ -397,7 +418,7 @@ struct Loader<'a> {
     input: &'a dyn SourceInput,
     limits: ModuleLimits,
     cancel: &'a CancellationToken,
-    retain_declarations: bool,
+    purpose: DiscoveryPurpose,
     discovery: ModuleDiscovery,
     seen: BTreeSet<Vec<String>>,
     physical: BTreeMap<String, String>,
@@ -491,7 +512,7 @@ impl Loader<'_> {
             .files
             .insert(file.into(), source);
         self.items(&outline.declarations, &module, file, directory, readers)?;
-        if self.retain_declarations {
+        if self.purpose != DiscoveryPurpose::Tree {
             self.discovery.outlines.insert(file.into(), outline);
         }
         Ok(())
@@ -552,10 +573,19 @@ impl Loader<'_> {
         let parent_bytes = parent.iter().map(String::len).sum::<usize>();
         let cancel = self.cancel;
         let limit = self.max_file_bytes();
+        // Outlines include both variants. Count only selected siblings when
+        // deciding whether to start readers, before reserving any paths.
+        let authored = self.purpose == DiscoveryPurpose::Authored;
+        let selected = items
+            .0
+            .iter()
+            .take_while(|_| cancel.check().is_ok())
+            .filter(|decl| authored || !decl.test_only);
+        let wide = items.0.len() >= 8 && (authored || selected.clone().nth(7).is_some());
         // Start only for a wide frontier. The caller publishes in DFS
         // order while the same helpers read this list and its descendants.
         if readers.is_none()
-            && items.0.len() >= 8
+            && wide
             && let Some((reader, jobs)) = input.concurrent()
         {
             let (send, queue) = mpsc::channel::<Request>();
@@ -600,13 +630,10 @@ impl Loader<'_> {
             limit,
             cancel,
         };
-        let active = readers.filter(|_| items.0.len() >= 8);
+        let active = readers.filter(|_| wide);
         let width = active.map_or(1, |r| r.width);
         let sender = active.filter(|r| r.width > 1).map(|r| &r.send);
-        let mut children = items
-            .0
-            .iter()
-            .map(|decl| siblings.child(input, decl, sender));
+        let mut children = selected.map(|decl| siblings.child(input, decl, sender));
         // Bound outstanding reads and unpublished parses by the same
         // frontier width even for repeated or aliased module declarations.
         let mut ready = VecDeque::from_iter(children.by_ref().take(width));
@@ -632,6 +659,7 @@ impl Loader<'_> {
             self.retain(result)?;
             ready.extend(children.next());
         }
+        cancel.check()?;
         Ok(())
     }
 
@@ -728,7 +756,8 @@ fn external(
             ));
         }
     };
-    let parsed = (prepare && source.text.len() <= limit)
+    // Let the loader compare a previous outline before paying for a parse.
+    let parsed = (prepare && source.text.len() <= limit && input.previous_outline(&file).is_none())
         .then(|| inspect_parse(&source, cancel))
         .transpose()?;
     Ok((file, source, parsed))

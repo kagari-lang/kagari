@@ -31,6 +31,56 @@ mod body_fingerprint;
 mod fingerprint;
 
 #[test]
+fn test_items_are_selected_before_registration_in_the_same_parse() {
+    let source = Arc::new(SourceFile::new(
+        "selection.kgr",
+        include_str!("../../tests/fixtures/lower/test_selection.kgr"),
+    ));
+    let cancel = Default::default();
+    let parsed = parser::parse(&source, ParseOptions::default(), &cancel).unwrap();
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    for (test, names, attributes) in [
+        (false, &["ordinary"][..], &["tool::test"][..]),
+        (
+            true,
+            &["score", "combined", "ordinary"][..],
+            &["test", "test", "tool::test"][..],
+        ),
+    ] {
+        let lowered =
+            crate::lower::lower_module_controlled(source.clone(), &parsed.module(), test, &cancel);
+        let headers = &lowered.module.headers;
+        assert_eq!(headers.type_aliases.len(), usize::from(test));
+        assert_eq!(
+            headers
+                .functions
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(
+            headers
+                .attributes
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            attributes
+        );
+        for (index, fact) in headers.attributes.iter().enumerate() {
+            assert_eq!(
+                fact.target,
+                AttributeTarget::Item(Item::Function(headers.functions[index].id))
+            );
+        }
+    }
+}
+
+#[test]
 fn declaration_only_functions_do_not_acquire_script_bodies() {
     let source = Arc::new(SourceFile::new(
         "declarations.kgr",
@@ -39,7 +89,7 @@ fn declaration_only_functions_do_not_acquire_script_bodies() {
     let cancel = Default::default();
     let parsed = parser::parse(&source, ParseOptions::default(), &cancel).unwrap();
     assert!(parsed.diagnostics().is_empty());
-    let lowered = crate::lower::lower_module_controlled(source, &parsed.module(), &cancel);
+    let lowered = crate::lower::lower_module_controlled(source, &parsed.module(), false, &cancel);
     let [native, required, script] = lowered.module.headers.functions.as_slice() else {
         panic!("three declarations expected");
     };
@@ -385,7 +435,7 @@ fn missing_applied_member_does_not_erase_explicit_type_syntax() {
             .iter()
             .any(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::ExpectedFunctionName))
     );
-    let lowered = crate::lower::lower_module_controlled(source, &parsed.module(), &cancel);
+    let lowered = crate::lower::lower_module_controlled(source, &parsed.module(), false, &cancel);
     let module = &lowered.module;
     let (_, expr) = module.nodes.expressions().next().unwrap();
     let ExprKind::Name {
@@ -563,7 +613,8 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
     let cancel = Default::default();
     let parsed = parser::parse(&source, ParseOptions::default(), &cancel).unwrap();
     assert!(!parsed.diagnostics().is_empty());
-    let lowered = crate::lower::lower_module_controlled(source.clone(), &parsed.module(), &cancel);
+    let lowered =
+        crate::lower::lower_module_controlled(source.clone(), &parsed.module(), false, &cancel);
     let [
         missing,
         missing_arg,
@@ -710,7 +761,7 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
         panic!("recovered use expected")
     };
     assert!(declaration.tree().is_none());
-    let lowered = crate::lower::lower_module_controlled(source.clone(), &syntax, &cancel);
+    let lowered = crate::lower::lower_module_controlled(source.clone(), &syntax, false, &cancel);
     let [recovered_use] = lowered.module.headers.attributes.as_slice() else {
         panic!("one recovered use attribute expected")
     };
@@ -974,6 +1025,7 @@ fn inline_ast_lowering_owns_only_its_items_and_attributes() {
     let root = crate::lower::lower_module_controlled(
         source.clone(),
         &parsed.module(),
+        false,
         &Default::default(),
     );
     let module = parsed.module();
@@ -981,7 +1033,8 @@ fn inline_ast_lowering_owns_only_its_items_and_attributes() {
         panic!()
     };
     let view = child.body().unwrap();
-    let lowered = crate::lower::lower_module_controlled(source.clone(), &view, &Default::default());
+    let lowered =
+        crate::lower::lower_module_controlled(source.clone(), &view, false, &Default::default());
     assert!(root.module.headers.functions.is_empty());
     let [root_attribute] = root.module.headers.attributes.as_slice() else {
         panic!("root attribute expected")

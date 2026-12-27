@@ -11,6 +11,7 @@ use kagari::{
     advanced::{CancellationToken, LinkError, PreparedUpdate},
     prelude::*,
 };
+use kagari_base::observe;
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
     patch::Patch,
@@ -22,15 +23,14 @@ use kagari_source::declaration_tree;
 use kagari_source::identity::{FileId, FileSpan, Revision};
 #[cfg(feature = "stdlib")]
 use std::sync::{Arc, Mutex};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use std::time::{Duration, Instant};
 use std::{
     collections::BTreeSet,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
-};
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use std::{
+    process::Command,
     thread,
-    time::{Duration, Instant},
 };
 
 const ADD: &str = include_str!("fixtures/sdk/add.kgr");
@@ -334,6 +334,10 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     let shared = program.into_shared();
     let mut actor = shared.actor();
     let bump = shared.bind::<(), i32>("bump")?;
+    assert!(matches!(
+        shared.reload_changed(),
+        Err(Error::Configuration(_))
+    ));
     assert_eq!(actor.call(bump, ())?, 1);
     let bytes = engine.export_bytes(V1)?;
     let cancel = CancellationToken::default();
@@ -462,6 +466,8 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     assert!(matches!(broken, Error::Preparation(_)));
     assert_eq!(actor.call(value, ())?, 90);
     shared.reload_files([("src/a.kgr", a)])?;
+    // A failed staged switch leaves the v2 disk comparison point intact.
+    assert!(!shared.reload_changed()?);
     assert_eq!(actor.call(value, ())?, 30);
     shared.reload_package()?;
     assert_eq!(actor.call(value, ())?, 90);
@@ -638,9 +644,9 @@ fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()
     Ok(())
 }
 
-fn project_copy() -> kagari::Result<PathBuf> {
+fn project_copy(name: &str) -> kagari::Result<PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/graph");
-    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk-binary-publication");
+    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     for owner in ["", "combat", "loot", "rules"] {
         let dest = project.join(owner);
         fs::create_dir_all(dest.join("src"))?;
@@ -649,6 +655,245 @@ fn project_copy() -> kagari::Result<PathBuf> {
         }
     }
     Ok(project)
+}
+
+#[test]
+fn cached_package_across_processes() -> kagari::Result<()> {
+    const CHILD: &str = "KAGARI_TEST_CHILD_CACHE_ID";
+    let child = env::var(CHILD).ok().and_then(|id| id.parse::<u64>().ok());
+    let id = child.unwrap_or_else(|| fastrand::u64(..));
+    let name = format!("sdk-hit-{id}");
+    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    let cache = project.join("store");
+    let engine = Engine::builder().with_compile_cache_dir(&cache).build()?;
+    if child.is_some() {
+        let recording = observe::start().unwrap();
+        let warm = engine.compile_package(&project)?.into_shared();
+        assert!(!warm.reload_changed()?);
+        drop(recording);
+        let score = warm.bind::<(), i32>("score")?;
+        let forced = Engine::builder().build()?.compile_package(&project)?;
+        let expected = forced.actor().call(forced.bind::<(), i32>("score")?, ())?;
+        let mut actor = warm.actor();
+        assert_eq!(actor.call(score, ())?, expected);
+        let combat = "combat/src/lib.kgr";
+        warm.reload_files([(
+            combat,
+            fs::read_to_string(project.join(combat))?.replace("19", "20"),
+        )])?;
+        assert_eq!(actor.call(score, ())?, expected + 1);
+        return Ok(());
+    }
+    project_copy(&name)?;
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(matches!(
+        engine.compile_package_with_cancel(&project, &stopped),
+        Err(Error::Cancelled)
+    ));
+    assert!(!cache.exists());
+    let cold = engine.compile_package(project.join("Kagari.toml"))?;
+    assert!(cold.overflow_checks());
+    let trace = |filename| -> kagari::Result<String> {
+        let metrics = project.join(filename);
+        assert!(
+            Command::new(env::current_exe()?)
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, id.to_string())
+                .env("KAGARI_OBSERVE", &metrics)
+                .status()?
+                .success()
+        );
+        Ok(fs::read_to_string(metrics)?)
+    };
+    let expect_exact = |filename| -> kagari::Result<()> {
+        let hit = trace(filename)?;
+        for stage in ["hir.lower", "sema.program", "driver.emit", "session.encode"] {
+            assert!(
+                !hit.contains(stage),
+                "unexpected {stage} during startup or unchanged poll: {hit}"
+            );
+        }
+        Ok(())
+    };
+    expect_exact("exact.csv")?;
+    // An explicit reload of the same package must preserve the earlier
+    // checked-body history for the following partial build.
+    cold.into_shared().reload_package()?;
+    let file = project.join("loot/src/lib.kgr");
+    fs::write(&file, fs::read_to_string(&file)?.replace("21", "24"))?;
+    let partial = trace("leaf.csv")?;
+    let count = |metric| {
+        partial
+            .lines()
+            .find_map(|line| line.strip_prefix(metric))
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+    };
+    assert!(count("session.body_hits,") > 0);
+    assert!(count("session.checked,") > 0);
+
+    // The live override affects both clients but must stay out of the store.
+    let live = engine.compile_package(&project)?.into_shared();
+    let score = live.bind::<(), i32>("score")?;
+    let mut actor = live.actor();
+    assert_eq!(actor.call(score, ())?, 45);
+    live.reload_files([(
+        "rules/src/lib.kgr",
+        include_str!("fixtures/sdk/rules-v2.kgr"),
+    )])?;
+    let edited = live.patch_predecessor();
+    assert!(!live.reload_changed()?);
+    assert_eq!(live.patch_predecessor(), edited);
+    assert_eq!(actor.call(score, ())?, 47);
+    expect_exact("overlay.csv")?;
+
+    // Change only the disk contents. A successful poll replaces the override
+    // and leaves a complete delivery for a process with no replay history.
+    let before = fs::metadata(&file)?;
+    fs::write(&file, fs::read_to_string(&file)?.replace("24", "25"))?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(before.modified()?)?;
+    let after = fs::metadata(&file)?;
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified()?, before.modified()?);
+    assert!(matches!(
+        live.reload_changed_with_cancel(&stopped),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(live.patch_predecessor(), edited);
+    assert!(live.reload_changed()?);
+    assert_eq!(actor.call(score, ())?, 46);
+    assert!(!live.reload_changed()?);
+    expect_exact("refreshed.csv")?;
+
+    let wrapping = Engine::builder()
+        .with_compile_cache_dir(&cache)
+        .with_overflow_checks(false)
+        .build()?
+        .compile_package(&project)?;
+    assert!(!wrapping.overflow_checks());
+    fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+#[test]
+fn cached_package_restart_after_impl_reordering_uses_authored_identities() -> kagari::Result<()> {
+    let project = project_copy(&format!("sdk-order-{}", fastrand::u64(..)))?;
+    let file = project.join("combat/src/lib.kgr");
+    let text = include_str!("fixtures/sdk/derive-incremental.kgr");
+    fs::write(&file, text)?;
+    let cached = Engine::builder().with_compile_cache().build()?;
+    let live = cached.compile_package(&project)?.into_shared();
+    let start = text.find("impl Policy for Mode").unwrap();
+    let end = text[start..].find('}').unwrap() + start + 1;
+    let moved = &text[start..end];
+    let mut reordered = text.replace(moved, "");
+    reordered.insert_str(text.find("impl PartialEq").unwrap(), moved);
+    fs::write(file, reordered)?;
+    assert!(live.reload_changed()?);
+    let restarted = cached.compile_package(&project)?;
+    let fresh = Engine::builder().build()?.compile_package(&project)?;
+    assert!(fresh.patch_predecessor().is_some());
+    assert_eq!(restarted.patch_predecessor(), fresh.patch_predecessor());
+    fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+#[test]
+fn cached_package_first_edits_use_the_installed_graph_after_cache_removal() -> kagari::Result<()> {
+    let project = project_copy(&format!("sdk-replay-{}", fastrand::u64(..)))?;
+    let cache = project.join("custom-cache");
+    let engine = || Engine::builder().with_compile_cache_dir(&cache).build();
+    let manifest = project.join("Kagari.toml");
+    let initial = engine()?.compile_package(&manifest)?;
+    assert_eq!(
+        initial
+            .actor()
+            .call(initial.bind::<(), i32>("score")?, ())?,
+        42
+    );
+    drop(initial);
+
+    let memory = engine()?.compile_package(&project)?.into_shared();
+    let disk = engine()?.compile_package(&manifest)?.into_shared();
+    let score = memory.bind::<(), i32>("score")?;
+    let disk_score = disk.bind::<(), i32>("score")?;
+    let mut actor = memory.actor();
+    let mut disk_actor = disk.actor();
+    assert_eq!(actor.call(score, ())?, 42);
+    assert_eq!(disk_actor.call(disk_score, ())?, 42);
+    assert!(!project.join("target").exists());
+    fs::remove_dir_all(cache)?;
+
+    // The dependency has changed on disk before either program's first edit.
+    // An in-memory replacement must still see the startup version of rules.
+    fs::write(
+        project.join("rules/src/lib.kgr"),
+        include_bytes!("fixtures/sdk/rules-v2.kgr"),
+    )?;
+    let loot = "loot/src/lib.kgr";
+    let original = fs::read_to_string(project.join(loot))?;
+    memory.reload_files([(loot, original.replace("21", "24"))])?;
+    assert_eq!(actor.call(score, ())?, 45);
+
+    // A package reload must publish the change to both clients.
+    disk.reload_package()?;
+    assert_eq!(disk_actor.call(disk_score, ())?, 44);
+    assert_eq!(actor.call(score, ())?, 45);
+    fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+#[test]
+fn cached_package_rebinds_callbacks_and_rechecks_changed_signatures() -> kagari::Result<()> {
+    let project =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sdk-provider-{}", fastrand::u64(..)));
+    fs::create_dir_all(project.join("src"))?;
+    fs::write(
+        project.join("Kagari.toml"),
+        include_bytes!("fixtures/sdk/v1/Kagari.toml"),
+    )?;
+    fs::write(
+        project.join("src/lib.kgr"),
+        include_bytes!("fixtures/sdk/app-provider.kgr"),
+    )?;
+    let run = |builder: EngineBuilder, points: i32| -> kagari::Result<()> {
+        let program = builder
+            .module("game", |module| module.func("points", move || points))?
+            .build()?
+            .compile_package(&project)?;
+        let result = program.actor().run_entry(&CancellationToken::default())?;
+        assert_eq!(result.scalar::<i32>(), Some(points));
+        Ok(())
+    };
+    run(Engine::builder(), 10)?;
+    assert!(!project.join("target").exists());
+    run(Engine::builder().with_compile_cache(), 17)?;
+    assert!(project.join("target/kagari").is_dir());
+    run(Engine::builder().with_compile_cache(), 23)?;
+
+    let incompatible = Engine::builder()
+        .with_compile_cache()
+        .module("game", |module| module.func("points", || false))?
+        .build()?;
+    let Err(error) = incompatible.compile_package(&project) else {
+        panic!("accepted a bool result where the script requires i32");
+    };
+    let report = error.diagnostics().expect("source type error");
+    assert_eq!(report.records()[0].code, "E0229");
+    assert_eq!(
+        report.excerpt(report.records()[0].span.unwrap()),
+        Some("points()")
+    );
+    fs::remove_dir_all(project)?;
+    Ok(())
 }
 
 fn dependencies(packages: &[PackageBytes]) -> Vec<&[u8]> {
@@ -673,7 +918,7 @@ fn dependencies(packages: &[PackageBytes]) -> Vec<&[u8]> {
 #[test]
 fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() -> kagari::Result<()>
 {
-    let project = project_copy()?;
+    let project = project_copy("sdk-binary-publication")?;
     let manifest = project.join("Kagari.toml");
     let engine = Engine::builder().build()?;
     let original = engine.compile_package(&manifest)?;
@@ -758,8 +1003,11 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     );
     assert_eq!(shared.patch_predecessor(), before);
     assert_eq!(actor.call(score, ())?, 42);
+    let failed = shared.reload_changed().unwrap_err();
+    assert_eq!(failed.diagnostics().unwrap().records()[0].code, "E0229");
+    assert_eq!(shared.patch_predecessor(), before);
     fs::write(loot, original_loot)?;
-    shared.reload_package()?;
+    assert!(shared.reload_changed()?);
     assert_eq!(actor.call(score, ())?, 43);
     fs::write(combat, original_combat)?;
     shared.reload_package()?;
@@ -793,6 +1041,10 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
     assert!(matches!(
         shared.reload_package(),
+        Err(Error::MissingCompilationContext)
+    ));
+    assert!(matches!(
+        shared.reload_changed(),
         Err(Error::MissingCompilationContext)
     ));
     assert!(matches!(

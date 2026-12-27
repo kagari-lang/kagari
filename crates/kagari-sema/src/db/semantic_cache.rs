@@ -178,6 +178,7 @@ impl SemanticHash {
         self.number(scopes.len());
         for (package, scope) in scopes {
             self.text(package.as_str());
+            self.number(usize::from(scope.test));
             self.number(scope.dependency_aliases.len());
             for (alias, target) in &scope.dependency_aliases {
                 self.text(alias);

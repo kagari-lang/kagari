@@ -121,18 +121,20 @@ impl CachedDocument {
         source: Arc<SourceFile>,
         syntax: &ModuleSyntax,
         location: &ModuleLocation,
+        test: bool,
         stats: &mut SourceCacheStats,
         cancel: &CancellationToken,
     ) -> Result<CachedLowering, Cancelled> {
         let file = source.id();
         if let Some((cached_location, lowered)) = self.lowered.get(&file)
             && cached_location == location
+            && lowered.lowered.test == test
         {
             cancel.check()?;
             observe::count("hir.cache_hits", 1);
             return Ok(lowered.clone());
         }
-        let lowered = CachedLowering::new(source, syntax, stats, cancel)?;
+        let lowered = CachedLowering::new(source, syntax, test, stats, cancel)?;
         // Larger documents still lower every logical module. Only the first
         // modules fit the per-document budget.
         if self.lowered.len() < LOWERINGS_PER_DOCUMENT {
@@ -147,12 +149,13 @@ impl CachedLowering {
     pub(super) fn new(
         source: Arc<SourceFile>,
         syntax: &ModuleSyntax,
+        test: bool,
         stats: &mut SourceCacheStats,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         stats.lowerings += 1;
         let _stage = observe::span("hir.lower");
-        let lowered = Arc::new(lower_module_controlled(source, syntax, cancel));
+        let lowered = Arc::new(lower_module_controlled(source, syntax, test, cancel));
         // Controlled lowering may return partial HIR on cancellation.
         cancel.check()?;
         let headers = &lowered.module.headers;

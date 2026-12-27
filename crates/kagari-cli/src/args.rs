@@ -45,7 +45,7 @@ pub(crate) struct Cli {
 #[group(id = "diagnostics", multiple = true)]
 #[command(next_help_heading = "Diagnostic output")]
 pub(crate) struct OutputOptions {
-    /// Select the diagnostic format. Check, lint, build and compile support newline-delimited JSON.
+    /// Select the diagnostic format. Check, lint, test, build and compile support newline-delimited JSON.
     #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
     pub message_format: MessageFormat,
 
@@ -133,11 +133,17 @@ pub(crate) enum Command {
     CheckProject {
         project: ProjectArgs,
     },
+    Test {
+        project: ProjectArgs,
+        filter: Option<String>,
+        list: bool,
+    },
     Clean {
         project: ProjectArgs,
         release: bool,
     },
     Compile(Compiler),
+    Watch(ProjectArgs),
     RunSource {
         source: PathBuf,
         script: ScriptBuild,
@@ -182,6 +188,7 @@ impl ProjectAction {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectArgs {
+    pub tests: bool,
     pub contracts: Contracts,
     pub manifest: Option<PathBuf>,
     pub input_root: Option<PathBuf>,
@@ -232,6 +239,7 @@ Core:
   build    Compile to a .kbc package or a .kapp application
   compile  Compile an explicit root without project discovery
   check    Check source without building or running it
+  test     Run or list project tests
   clean    Remove managed project build outputs
 
 Code Quality:
@@ -292,6 +300,11 @@ enum Operation {
     },
     /// Check source without building or running it.
     Check(CheckArgs),
+    /// Check the selected packages and run matching tests serially.
+    #[command(
+        after_help = "Use `kg test --list` to check and list tests without running them. A filter must match at least one test across the selected packages."
+    )]
+    Test(TestArgs),
     /// Remove managed project build outputs.
     #[command(
         after_help = "By default, clean all workspace members in both dev and release. Use -p NAME to select members. Cleanup preserves copies exported with -o."
@@ -534,6 +547,10 @@ pub(crate) enum AotProducer {
     after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Repeat -p NAME for multiple application roots."
 )]
 struct BuildArgs {
+    /// Watch one project package and publish a base and ordered binary patches.
+    #[arg(long, conflicts_with_all = ["target", "app", "aot", "incremental", "no_incremental"])]
+    watch: bool,
+
     /// A standalone .kgr source file. Omit to build the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
@@ -548,7 +565,7 @@ struct BuildArgs {
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "cranelift", requires_all = ["target", "output"])]
     aot: Option<AotProducer>,
 
-    /// Set the standalone output path or export a copy of one project root. With --aot, supply a directory.
+    /// Set an output file. With --aot supply a directory, with --watch a new directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
 
@@ -598,6 +615,10 @@ impl ProjectCache {
 
 #[derive(Args)]
 struct CheckArgs {
+    /// Check both the ordinary and test variants of each selected root.
+    #[arg(long, conflicts_with = "target")]
+    tests: bool,
+
     /// A standalone .kgr source file. Omit to check the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
@@ -636,6 +657,30 @@ struct CheckArgs {
 }
 
 #[derive(Args)]
+struct TestArgs {
+    /// Case-sensitive substring of the package-qualified test name.
+    #[arg(value_name = "FILTER", value_parser = NonEmptyStringValueParser::new())]
+    filter: Option<String>,
+
+    /// List matching checked names without compiling executable code.
+    #[arg(long)]
+    list: bool,
+
+    /// Maximum concurrent compilation workers (defaults to available CPUs).
+    #[arg(short = 'j', long, value_name = "N")]
+    jobs: Option<NonZeroUsize>,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
+
+    #[command(flatten)]
+    selection: Selection,
+
+    #[command(flatten)]
+    resolution: Resolution,
+}
+
+#[derive(Args)]
 struct FmtArgs {
     /// One source file or '-' for stdin. Omit for the nearest project.
     /// For a directory use --manifest-path <project>/Kagari.toml.
@@ -655,6 +700,10 @@ struct FmtArgs {
 
 #[derive(Args)]
 struct LintArgs {
+    /// Check and lint both the ordinary and test variants of each selected root.
+    #[arg(long, conflicts_with_all = ["target", "list_rules"])]
+    tests: bool,
+
     /// A standalone source file. Omit to lint the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
@@ -746,6 +795,17 @@ impl Cli {
                 diagnostics,
             } => (diagnostics, Command::Compile(compiler)),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
+            Operation::Test(args) => (
+                args.diagnostics,
+                Command::Test {
+                    project: ProjectArgs {
+                        jobs: args.jobs,
+                        ..args.selection.project(args.resolution)
+                    },
+                    filter: args.filter,
+                    list: args.list,
+                },
+            ),
             Operation::Clean {
                 status,
                 selection,
@@ -839,6 +899,32 @@ impl RunArgs {
 
 impl BuildArgs {
     fn into_command(self) -> Result<Command, Error> {
+        if self.watch {
+            self.diagnostics.text_only("kg build --watch")?;
+            if self.output.is_none()
+                && (self.diagnostics.quiet
+                    || self.diagnostics.message_format == MessageFormat::Short)
+            {
+                return Err(Error::raw(
+                    ErrorKind::MissingRequiredArgument,
+                    "--watch requires --output when status messages are suppressed",
+                ));
+            }
+            if self.output.is_some() && self.cache.target_dir.is_some() {
+                return Err(Error::raw(
+                    ErrorKind::ArgumentConflict,
+                    "--watch uses either --output or --target-dir",
+                ));
+            }
+            return Ok(Command::Watch(ProjectArgs {
+                contracts: self.contracts,
+                output: self.output,
+                jobs: self.jobs,
+                target_dir: self.cache.target_dir,
+                script: self.script,
+                ..self.selection.project(self.resolution)
+            }));
+        }
         let kind = if self.app {
             ArtifactKind::Application
         } else {
@@ -898,6 +984,7 @@ impl CheckArgs {
         let Some(source) = self.target else {
             return Ok(Command::CheckProject {
                 project: ProjectArgs {
+                    tests: self.tests,
                     jobs: self.jobs,
                     incremental: (self.incremental || self.no_incremental)
                         .then_some(self.incremental),
@@ -973,6 +1060,7 @@ impl LintArgs {
         } else {
             Command::LintProject {
                 project: ProjectArgs {
+                    tests: self.tests,
                     contracts: self.contracts,
                     ..self.selection.project(self.resolution)
                 },

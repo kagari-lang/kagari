@@ -60,6 +60,61 @@ fn pending_sibling_panic_does_not_strand_a_nested_reader() {
 }
 
 #[test]
+fn inactive_modules_are_skipped_before_parallel_reads() {
+    struct Reader {
+        input: VirtualSources,
+        previous: Option<ModuleOutline>,
+    }
+
+    impl SourceInput for Reader {
+        fn concurrent(&self) -> Option<(&(dyn SourceInput + Sync), NonZeroUsize)> {
+            Some((self, NonZeroUsize::new(2).unwrap()))
+        }
+
+        fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
+            self.previous.as_ref().filter(|_| path == "lib.kgr")
+        }
+
+        fn read(
+            &self,
+            path: &str,
+            limit: usize,
+            cancel: &CancellationToken,
+        ) -> Result<Option<SourceText>, PackageError> {
+            if self.previous.is_none() {
+                assert_eq!(path, "lib.kgr", "inactive child probe");
+            }
+            self.input.read(path, limit, cancel)
+        }
+    }
+    let cancel = CancellationToken::default();
+    let mut text = (0..8)
+        .map(|n| format!("mod m{n} {{}}\n"))
+        .collect::<String>();
+    text.push_str("#[cfg(test)] mod fixtures; #[cfg(test)] mod tests { mod helper; }");
+    let mut reader = Reader {
+        input: support::sources(&[
+            ("lib.kgr", &text),
+            ("fixtures.kgr", ""),
+            ("fixtures/mod.kgr", ""),
+        ]),
+        previous: None,
+    };
+    let normal =
+        ModuleDiscovery::load(&reader, "lib.kgr", ModuleLimits::default(), &cancel).unwrap();
+    assert!(normal.is_complete());
+    assert_eq!(normal.logical_module_count(), 9);
+    reader.previous = Some(normal.outlines()["lib.kgr"].clone());
+    let all = ModuleDiscovery::load_authored(&reader, "lib.kgr", ModuleLimits::default(), &cancel)
+        .unwrap();
+    let [ambiguous, missing] = all.errors() else {
+        panic!("{all:?}")
+    };
+    assert!(ambiguous.to_string().contains("ambiguous module fixtures"));
+    assert!(missing.to_string().contains("missing module helper"));
+}
+
+#[test]
 fn declared_module_tree_retains_physical_bindings_and_counts_inline_modules() {
     let input = support::sources(&[
         (

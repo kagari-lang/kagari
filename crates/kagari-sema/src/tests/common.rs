@@ -30,7 +30,12 @@ pub fn lower_ok(text: &str) -> LoweredModule {
         "{:?}",
         parsed.diagnostics()
     );
-    lower_module_controlled(Arc::new(source), &parsed.module(), &Default::default())
+    lower_module_controlled(
+        Arc::new(source),
+        &parsed.module(),
+        false,
+        &Default::default(),
+    )
 }
 
 pub fn definition(

@@ -112,6 +112,7 @@ fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Diagnostic {
     pub context: String,
+    pub mode: Option<String>,
     pub code: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub slug: Option<String>,
@@ -137,10 +138,44 @@ pub(crate) struct Artifact {
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Declaration {
+    pub path: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Failure {
+    pub kind: String,
+    pub code: String,
+    pub message: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub location: Option<Declaration>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Test {
+    pub context: String,
+    pub name: String,
+    #[serde(deserialize_with = "object")]
+    pub location: Declaration,
+    pub status: String,
+    pub elapsed_ns: Option<u64>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub error: Option<Failure>,
+    pub output: String,
+    pub output_truncated: bool,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Record {
     Diagnostic(Box<Diagnostic>),
     Artifact(Artifact),
+    Test(Box<Test>),
     Summary(Summary),
 }
 
@@ -165,12 +200,15 @@ struct Summary {
     warnings_by_code: Counts,
     truncated: bool,
     exit_code: u8,
+    cases: Option<Counts>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Report {
     pub diagnostics: Vec<Diagnostic>,
     pub artifacts: Vec<Artifact>,
+    pub tests: Vec<Test>,
+    pub filtered_out: usize,
     summary: Summary,
 }
 
@@ -181,6 +219,7 @@ fn decode(bytes: &[u8]) -> Result<Report, String> {
     }
     let mut diagnostics = Vec::new();
     let mut artifacts = Vec::new();
+    let mut tests = Vec::new();
     let mut summary = None;
     let mut errors = Counts::new();
     let mut warnings = Counts::new();
@@ -207,6 +246,7 @@ fn decode(bytes: &[u8]) -> Result<Report, String> {
                 diagnostics.push(*diagnostic);
             }
             Record::Artifact(artifact) => artifacts.push(artifact),
+            Record::Test(test) => tests.push(*test),
             Record::Summary(record) => summary = Some(record),
         }
     }
@@ -214,6 +254,24 @@ fn decode(bytes: &[u8]) -> Result<Report, String> {
     if !artifacts.is_empty() && summary.command != "build" {
         return Err("artifact outside a build".into());
     }
+    let filtered_out = match &summary.cases {
+        Some(counts) if summary.command == "test" => {
+            let statuses = ["listed", "passed", "failed", "cancelled", "not_run"];
+            if counts.len() != statuses.len() + 1
+                || statuses.iter().any(|&s| {
+                    counts.get(s).copied() != Some(tests.iter().filter(|t| t.status == s).count())
+                })
+                || tests.iter().any(|t| !statuses.contains(&t.status.as_str()))
+            {
+                return Err("case summary disagrees with test records".into());
+            }
+            *counts
+                .get("filtered_out")
+                .ok_or("missing filtered_out count")?
+        }
+        None if tests.is_empty() && summary.command != "test" => 0,
+        _ => return Err("missing test summary or tests outside a test command".into()),
+    };
     if summary.errors_by_code != errors
         || summary.warnings_by_code != warnings
         || summary.errors != errors.values().sum::<usize>()
@@ -224,6 +282,8 @@ fn decode(bytes: &[u8]) -> Result<Report, String> {
     Ok(Report {
         diagnostics,
         artifacts,
+        tests,
+        filtered_out,
         summary,
     })
 }

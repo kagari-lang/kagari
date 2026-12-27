@@ -6,13 +6,13 @@ use crate::{
     CliError,
     delivery::Delivery,
     embedding_error,
-    publication::Staged,
     report::{Report, product::Product},
 };
 use blake3::hash;
 use clap::ValueEnum;
 use kagari::{engine::source::units::LibraryUnit, error::EmbeddingError};
 use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_package::storage::publication::Staged;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,

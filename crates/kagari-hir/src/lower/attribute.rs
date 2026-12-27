@@ -31,13 +31,15 @@ impl Lowerer {
             if self.cancel.check().is_err() {
                 break;
             }
+            let name = attribute.name_text().unwrap_or_default();
+            // Selection has already consumed the condition. Only the marker
+            // is needed later to collect the checked case inventory.
+            if name == "cfg" {
+                continue;
+            }
             let (form, arguments) = attribute_form(attribute);
             self.attributes.push((
-                AttributeFact {
-                    target,
-                    name: attribute.name_text().unwrap_or_default(),
-                    form,
-                },
+                AttributeFact { target, name, form },
                 AttributeSite {
                     full: token_span(&attribute),
                     arguments,

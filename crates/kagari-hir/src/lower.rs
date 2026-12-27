@@ -34,6 +34,8 @@ mod ty;
 /// neither typed nor a code-generation authorization.
 #[derive(Debug, Clone)]
 pub struct LoweredModule {
+    /// Whether this lowering includes test-only declarations in this module.
+    pub test: bool,
     /// Authored text and the identity/revision of this lowering's source.
     pub source: Arc<SourceFile>,
     /// Owned declaration collections and node storage.
@@ -74,7 +76,12 @@ pub fn lower_module(source: &SourceFile) -> LoweredModule {
         .expect("fresh cancellation token");
     let syntax = supplied_module_syntax(&parsed)
         .expect("inline source extent must identify its syntax body");
-    lower_module_controlled(Arc::new(source.clone()), &syntax, &Default::default())
+    lower_module_controlled(
+        Arc::new(source.clone()),
+        &syntax,
+        false,
+        &Default::default(),
+    )
 }
 
 /// Selects the syntax of a supplied source. Discovered children already have a module view.
@@ -87,6 +94,7 @@ pub fn supplied_module_syntax(parsed: &Parse) -> Option<ModuleSyntax> {
 }
 
 /// Lowers a logical AST view into owned HIR paired with its source sites.
+/// Set `test` only for modules of the selected package under test.
 ///
 /// The caller must pair the view with its retained source revision and keep parse
 /// diagnostics separately. Cancellation may leave partial structural HIR; callers
@@ -94,11 +102,13 @@ pub fn supplied_module_syntax(parsed: &Parse) -> Option<ModuleSyntax> {
 pub fn lower_module_controlled(
     source: Arc<SourceFile>,
     module: &ModuleSyntax,
+    test: bool,
     cancel: &CancellationToken,
 ) -> LoweredModule {
     let mut lowerer = Lowerer::new(cancel.clone());
-    lowerer.lower_module(module);
+    lowerer.lower_module(module, test);
     LoweredModule {
+        test,
         source,
         module: lowerer.finish(),
     }

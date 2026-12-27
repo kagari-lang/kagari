@@ -660,8 +660,9 @@ not writes or transfer to another actor. Even the empty `RangeFull` fails
 ## Compile and load flow
 
 1. Build an engine once. Use `compile`, `compile_file` or `compile_package` with
-   `source`. The package route accepts one root beneath the selected manifest
-   directory. Use explicit project inputs for workspace selection or wider trees.
+   `source`. Pass the package directory or its `Kagari.toml` to select one
+   root by the workspace defaults. Use explicit project inputs for member
+   selection or wider trees.
 2. To distribute a program, choose a [package or application](#artifact-api).
    Loading returns a linked `Program` without invoking its entry. An optional
    source attachment allows inspection only. For individual compilation steps,
@@ -674,6 +675,77 @@ not writes or transfer to another actor. Even the empty `RangeFull` fails
    cancellation state. The first clone, subscription, cancellation or identity
    comparison initializes the shared state for that token. Polling alone
    requires no allocation. Submission cancellation ends at admission.
+
+### Script test suites
+
+With the `source` feature, `Engine::compile_tests(path)` and
+`compile_tests_with_cancel(path, token)` select one manifest or package
+directory under the same authority as `compile_package`. Only the root
+includes [test declarations](syntax.md#test-selection). Check the entire
+variant, then compile, verify, link and bind all entries before returning
+`engine::source::testing::TestSuite`. A missing provider can fail preparation.
+The suite has no disk cache, artifact export or reload path.
+
+`suite.cases()` yields borrowed `TestCase` values ordered by module path
+segments and function name. `name()` includes the package name.
+`source_name()` and `byte_range()` identify the function name in the physical
+source, using a half-open UTF-8 byte range. The source tooling entry
+`engine::source::testing::check` also accepts acquired Test inputs for
+listing without linking. Its result can prepare the same checked variant.
+
+`engine::source::testing::analyze_for_tools` uses an existing source
+session's provider declarations and analysis limits in a fresh query
+context. `TestAnalysis::check` validates the closure and marked signatures.
+Its snapshot and root are available for optional rules even when strict
+checking fails. No runtime installation is required.
+
+`case.run()` and `case.run_with_cancel(token)` create a fresh actor each time.
+The test entry uses an ordinary typed unit call through a generated function
+with the marked declaration's source origin. The engine's limits apply
+including that call. Unit return passes. Preserve the original error on failure.
+Neither preparation nor invocation calls an ordinary `main`. Actor state is
+discarded even on a trap. Installed Rust callbacks can keep shared state and
+external effects. The host owns fixture setup, synchronization and cleanup.
+
+### Package compilation cache
+
+SDK package compilation defaults to no disk cache. On `Engine::builder()`,
+choose `with_compile_cache()` for the project's `target/kagari/` or
+`with_compile_cache_dir(path)` for that exact store root. Relative cache
+paths use the working directory at engine construction. The last setting
+wins. Use a directory private to trusted local writers. Loose files,
+explicit exports and artifact loads do not consult this store.
+
+Every compile captures current source and resolves dependencies. Exact
+reuse verifies the complete package and links the current Host callbacks.
+After an edit the compiler can reuse checked bodies from the last two
+generations. These private records can contain source text.
+Missing or corrupt entries permit a rebuild. Invalid ownership and unsafe
+paths are errors. The program retains its startup inputs for first-edit
+recovery, even if files change or the cache disappears before the edit.
+This source capability belongs only to the compilation request.
+
+The same host loop works for all three cache settings. A directory
+selects its own `Kagari.toml` without searching ancestors.
+
+```rust
+use kagari::{Engine, Result};
+
+fn example() -> Result<()> {
+    let engine = Engine::builder().with_compile_cache().build()?;
+    let program = engine.compile_package("scripts")?.into_shared();
+    let _actor = program.actor();
+    // Call from the host event loop when files may have changed.
+    if program.reload_changed()? {
+        println!("Published the updated scripts");
+    }
+    Ok(())
+}
+```
+
+Use `compile_package_with_cancel(path, cancel)` and
+`reload_changed_with_cancel(cancel)` for cancellation. See
+[source updates](#source-updates) for the effect of in-memory edits.
 
 ### Entry results
 
@@ -817,6 +889,33 @@ modules. This authority does not extend to fixed providers or authorize
 new relationships on installed types. A complete artifact is an initial
 load input.
 
+A host built without `source` can consume
+[CLI watch output](toolchain-tools.md#watching-a-package). Load the
+root and its companions once, then submit each patch in sequence.
+The host supplies the writable set from its own policy. Only advance
+the consumer's sequence after publication succeeds.
+
+```rust
+use kagari::{ArtifactInput, Engine, Result, SharedProgram};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use std::collections::HashSet;
+
+fn load(engine: &Engine, root: &[u8], deps: &[&[u8]]) -> Result<SharedProgram> {
+    let input = ArtifactInput::bytes(root).with_dependencies(deps);
+    Ok(engine.load(input)?.into_shared())
+}
+
+fn update(
+    program: &SharedProgram,
+    bytes: &[u8],
+    owners: &HashSet<ModuleIdentity>,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let draft = program.prepare_patch(bytes, owners, cancel)?;
+    program.publish_with_cancel(draft, cancel)
+}
+```
+
 Capture the current revision before acquiring input. Resolve a patch
 against that revision and private additions. An omitted application
 retains its previous implementation. A source edit instead applies to all
@@ -863,7 +962,15 @@ publication boundary. Clones coordinate through the same revision.
 | `reload_source(text)` | Replace the sole loose document and preserve its identity. |
 | `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the active manifest directory. Unknown, ambiguous, duplicate and provider targets fail the batch. |
 | `reload_package()` | Reacquire the manifest and dependency closure from disk, replacing in-memory edits. |
+| `reload_changed()` | Poll a source package. Return `false` without publishing if the selected disk inputs and physical origins are unchanged. Otherwise publish the new disk version, replacing in-memory edits, and return `true`. |
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
+
+Polling works with or without a disk cache. The comparison point is the
+last successful disk capture. `reload_files` leaves it and the disk cache
+alone. A failed poll can be retried. Use `reload_changed_with_cancel` for
+cooperative cancellation. The host schedules polls. A successful package
+update may synchronously export a complete restart delivery when caching
+is enabled. Optional export failure cannot undo publication.
 
 Each successful source publication advances the checked source capture
 and its concrete application index. Recheck touched declarations and

@@ -1,14 +1,16 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
-use super::{Edit, Origin, SourceSession};
+use super::{Edit, Origin, SourceSession, SourceState};
 use crate::{
     Error, Result,
     engine::source::{
+        cache::{Policy, Request},
         discovery::{self, Sources, display_name},
         driver::Driver,
         inputs::CheckedInputs,
     },
     error::EmbeddingError,
 };
+use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
@@ -17,10 +19,11 @@ use kagari_package::{
     input::InputTree,
     manifest::MANIFEST_NAME,
     modules::{SourceInput, SourceText},
-    project::ProjectDiscovery,
+    project::{ProjectDiscovery, ProjectOptions},
     snapshot::{ProgramCapture, ProgramInputs},
 };
 use kagari_syntax::parser::Parse;
+use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     collections::BTreeMap,
     path::{self, Path, PathBuf},
@@ -37,9 +40,18 @@ pub(super) fn utf8(path: &Path) -> Result<&str> {
 pub(super) struct Location {
     pub(super) directory: PathBuf,
     original: PathBuf,
+    pub(super) cache: Policy,
 }
 
 impl Location {
+    pub(super) fn project(path: &Path) -> Result<Self> {
+        if path.is_dir() {
+            Self::new(&path.join(MANIFEST_NAME), None)
+        } else {
+            Self::new(path, None)
+        }
+    }
+
     pub(super) fn new(manifest: &Path, base: Option<&Self>) -> Result<Self> {
         if manifest
             .file_name()
@@ -56,15 +68,34 @@ impl Location {
         Ok(Self {
             directory,
             original,
+            cache: base.map(|base| base.cache.clone()).unwrap_or_default(),
         })
     }
 
     pub(super) fn acquire(
         self,
         session: &SourceSession,
-        prior: Option<&CheckedInputs>,
         cancel: &CancellationToken,
     ) -> Result<Edit> {
+        let inputs = self.capture(None, cancel)?;
+        let analysis = Driver::default().analyze_package(session, &inputs, cancel)?;
+        Ok(Edit::new(analysis, Origin::Package(self)))
+    }
+
+    pub(super) fn capture(
+        &self,
+        prior: Option<&CheckedInputs>,
+        cancel: &CancellationToken,
+    ) -> Result<ProgramInputs> {
+        self.discover(prior, false, cancel)
+    }
+
+    pub(super) fn discover(
+        &self,
+        prior: Option<&CheckedInputs>,
+        test: bool,
+        cancel: &CancellationToken,
+    ) -> Result<ProgramInputs> {
         let mut parses = BTreeMap::new();
         if let Some(installed) = prior {
             for parse in installed.source_reuse.physical_parses() {
@@ -77,8 +108,12 @@ impl Location {
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
         };
-        let project = ProjectDiscovery::load(&tree, "", &Default::default(), cancel)
-            .map_err(EmbeddingError::from)?;
+        let options = ProjectOptions {
+            test,
+            ..Default::default()
+        };
+        let project =
+            ProjectDiscovery::load(&tree, "", &options, cancel).map_err(EmbeddingError::from)?;
         let mut roots = project.roots.into_values();
         let (Some(root), None) = (roots.next(), roots.next()) else {
             return Err(Error::Configuration(
@@ -86,13 +121,93 @@ impl Location {
                     .into(),
             ));
         };
-        let inputs = complete(root, cancel)?;
-        Ok(Edit(
-            prior
-                .map_or_else(Driver::default, Driver::replay)
-                .analyze_package(session, &inputs, cancel)?,
-            Origin::Package(self),
-        ))
+        complete(root, cancel)
+    }
+}
+
+impl SourceState {
+    /// Compare with disk provenance before recovering a deferred source view.
+    /// Memory-only replacements keep that provenance even after multiple edits.
+    pub(crate) fn disk(
+        &self,
+        manifest: Option<&Path>,
+        changed_only: bool,
+        overflow: OverflowPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Edit>> {
+        let (base, previous, providers, prior) = match self {
+            Self::Captured(capture) => {
+                (&capture.location, &capture.inputs, &capture.providers, None)
+            }
+            Self::Checked(replay) => {
+                let Origin::Package(location) = &replay.origin else {
+                    return Err(Error::Configuration("expected a package".into()));
+                };
+                let inputs = replay.checked.inputs();
+                (
+                    location,
+                    inputs
+                        .provenance()
+                        .ok_or(Error::MissingCompilationContext)?,
+                    &inputs.source_providers,
+                    Some(inputs.as_ref()),
+                )
+            }
+        };
+        let location = match manifest {
+            Some(path) => Location::new(path, Some(base))?,
+            None => base.clone(),
+        };
+        let inputs = location.capture(prior, cancel)?;
+        if inputs.root().family != previous.sources().root().family {
+            return Err(Error::Configuration(
+                "staged package changed the selected root".into(),
+            ));
+        }
+        if changed_only && inputs.fingerprint() == previous.sources().fingerprint() {
+            // Retargeting an in-tree link can change the editable path while
+            // preserving every byte in the portable package fingerprint.
+            let mut old = Hasher::new();
+            let mut new = Hasher::new();
+            previous.sources().hash_origins(&mut old, cancel)?;
+            inputs.hash_origins(&mut new, cancel)?;
+            if old.finalize() == new.finalize() {
+                return Ok(None);
+            }
+        }
+        let mut session = SourceSession::new(Some("/"), providers.clone())?;
+        if let Some(prior) = prior {
+            session
+                .analysis
+                .get_mut()
+                .set_semantic_reuse(&prior.semantic_reuse);
+        }
+        let analysis = prior
+            .map_or_else(Driver::default, Driver::replay)
+            .analyze_package(&session, &inputs, cancel)?;
+        let provenance = analysis
+            .inputs()
+            .provenance()
+            .ok_or(Error::MissingCompilationContext)?;
+        // Staging preserves the original logical family, which differs from
+        // the family a fresh process would select at the staged directory.
+        let cache = if location.directory == location.original {
+            Request::open(
+                &location.cache,
+                overflow,
+                &location.directory,
+                &session,
+                provenance,
+                cancel,
+            )?
+        } else {
+            None
+        };
+        Ok(Some(Edit {
+            analysis,
+            origin: Origin::Package(location),
+            refresh: cache.filter(Request::needs_refresh),
+        }))
     }
 }
 

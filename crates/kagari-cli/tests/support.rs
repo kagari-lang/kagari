@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, ErrorKind, Read, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{
@@ -49,16 +49,43 @@ impl Project {
         fs::write(path, text).unwrap();
     }
 
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kg"));
+        command
+            .current_dir(&self.0)
+            .env_remove("CLICOLOR_FORCE")
+            .args(args);
+        command
+    }
+
     pub(super) fn run(&self, args: &[&str]) -> Output {
-        run(
-            Command::new(env!("CARGO_BIN_EXE_kg"))
-                .current_dir(&self.0)
-                .env_remove("CLICOLOR_FORCE")
-                .args(args),
-            TIMEOUT,
-            STREAM_BYTES,
-        )
-        .unwrap_or_else(|error| panic!("kg {args:?}: {error}"))
+        run(&mut self.command(args), TIMEOUT, STREAM_BYTES)
+            .unwrap_or_else(|error| panic!("kg {args:?}: {error}"))
+    }
+
+    pub(super) fn watch(&self, args: &[&str]) -> Watch {
+        let mut child = Running(
+            self.command(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stderr = child.0.stderr.take().unwrap().take(STREAM_BYTES as u64);
+        let (send, lines) = mpsc::sync_channel(8);
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Watch {
+            _child: child,
+            lines,
+            deadline: Instant::now() + TIMEOUT,
+        }
     }
 }
 
@@ -81,6 +108,31 @@ impl Drop for Running {
         // Also runs on timeout, output overflow, reader failure and assertion unwinding.
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+pub(super) struct Watch {
+    _child: Running,
+    lines: Receiver<io::Result<String>>,
+    deadline: Instant,
+}
+
+impl Watch {
+    pub(super) fn wait_for(&self, expected: &str) {
+        let mut output = String::new();
+        loop {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            let line = self
+                .lines
+                .recv_timeout(remaining)
+                .unwrap_or_else(|e| panic!("watch awaiting {expected}: {e}\n{output}"))
+                .unwrap();
+            if line.contains(expected) {
+                return;
+            }
+            output.push_str(&line);
+            output.push('\n');
+        }
     }
 }
 

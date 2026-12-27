@@ -37,7 +37,7 @@ pub(super) fn first_argument<'a>(
 
 fn argument_path(path: &[&str], quoted: bool) -> bool {
     match path {
-        ["derive"] => !quoted,
+        ["derive" | "cfg"] => !quoted,
         [namespace, name] => attribute_level(namespace, name).is_some(),
         _ => false,
     }

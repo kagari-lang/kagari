@@ -57,6 +57,7 @@ mod state;
 mod statics;
 mod stmt;
 mod support;
+pub(in crate::source) mod test_entries;
 mod value_types;
 
 #[derive(Debug)]

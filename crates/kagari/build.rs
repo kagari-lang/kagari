@@ -1,6 +1,4 @@
-//! Track example discovery and unpublished-workspace contracts for persisted native code.
-// Cargo activates same-named normal/build dependencies together: source also
-// needs blake3. Compile the helpers with that dependency, but run them only for AOT.
+//! Track example discovery and unpublished-workspace contracts for persisted code.
 #[cfg(any(feature = "aot-load", feature = "source"))]
 use blake3::Hasher;
 #[cfg(any(feature = "aot-load", feature = "source"))]
@@ -38,14 +36,33 @@ fn main() {
             }
         }
     }
-    #[cfg(any(feature = "aot-load", feature = "source"))]
-    if env::var_os("CARGO_FEATURE_AOT_LOAD").is_some() {
-        fingerprint();
-    }
+    // The host executable can be unrelated to the dynamically linked SDK.
+    // Bind the compiler implementation at build time, independently of AOT.
+    #[cfg(feature = "source")]
+    fingerprint(
+        "KAGARI_SOURCE_BUILD_CONTRACT",
+        &[
+            "kagari-source",
+            "kagari-package",
+            "kagari-syntax",
+            "kagari-hir",
+            "kagari-sema",
+        ],
+    );
+    #[cfg(feature = "aot-load")]
+    fingerprint(
+        "KAGARI_NATIVE_BUILD_CONTRACT",
+        &[
+            "kagari-runtime",
+            "kagari-codegen",
+            "kagari-codegen-cranelift",
+            "kagari-codegen-llvm",
+        ],
+    );
 }
 
 #[cfg(any(feature = "aot-load", feature = "source"))]
-fn fingerprint() {
+fn fingerprint(contract: &str, additional: &[&str]) {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest"));
     let root = manifest
         .parent()
@@ -63,20 +80,25 @@ fn fingerprint() {
         "kagari-exec",
         "kagari-types",
         "kagari-bytecode",
-        "kagari-runtime",
         "kagari-mir",
         "kagari-compiler",
-        "kagari-codegen",
-        "kagari-codegen-cranelift",
-        "kagari-codegen-llvm",
         "kagari",
-    ] {
+    ]
+    .into_iter()
+    .chain(additional.iter().copied())
+    {
         let dir = root.join("crates").join(name);
         paths.push(dir.join("Cargo.toml"));
         collect(&dir.join("src"), &mut paths);
     }
     paths.sort();
-    let mut hash = Hasher::new_derive_key("kagari unpublished native build contract");
+    let mut hash = if contract == "KAGARI_NATIVE_BUILD_CONTRACT" {
+        Hasher::new_derive_key("kagari unpublished native build contract")
+    } else {
+        let mut hash = Hasher::new_derive_key(contract);
+        hash.update(env::var("TARGET").expect("target triple").as_bytes());
+        hash
+    };
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
         let name = path
@@ -92,8 +114,5 @@ fn fingerprint() {
             hash.update(field);
         }
     }
-    println!(
-        "cargo:rustc-env=KAGARI_NATIVE_BUILD_CONTRACT={}",
-        hash.finalize().to_hex()
-    );
+    println!("cargo:rustc-env={contract}={}", hash.finalize().to_hex());
 }

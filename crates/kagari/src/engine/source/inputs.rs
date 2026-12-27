@@ -112,6 +112,7 @@ impl CheckedInputs {
         &self.environment
     }
 
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &ModuleIdentity {
         &self.root
     }
@@ -876,6 +877,7 @@ mod tests {
                     PackageScope {
                         dependency_aliases: [("rules".into(), dep.package().clone())].into(),
                         selection_fingerprint: Some([1; 32].into()),
+                        test: false,
                         prelude: None,
                     },
                 ),
@@ -884,6 +886,7 @@ mod tests {
                     PackageScope {
                         dependency_aliases: Default::default(),
                         selection_fingerprint: Some([2; 32].into()),
+                        test: false,
                         prelude: None,
                     },
                 ),

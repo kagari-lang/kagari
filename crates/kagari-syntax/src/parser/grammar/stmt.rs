@@ -12,7 +12,10 @@ use crate::{
         stmt::{AssignStmt, AssignmentOp, BindingElse, BindingStmt, ExprStmt, Initializer, Stmt},
     },
     kind::SyntaxKind,
-    parser::core::{Built, Parser},
+    parser::{
+        core::{Built, Parser},
+        grammar::attributes::Target,
+    },
     token::TokenKind,
 };
 
@@ -165,7 +168,7 @@ impl Parser<'_> {
     }
 
     fn local_function(&mut self) -> Built<Stmt> {
-        let function = self.parse_function();
+        let function = self.parse_function(Target::Nested);
         Built {
             depth: function.depth,
             node: match function.node {

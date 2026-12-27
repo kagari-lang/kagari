@@ -1,0 +1,20 @@
+use core::panic::panic;
+
+fn main() {
+    panic("entry must stay idle");
+}
+
+#[test]
+pub fn verify() {
+    if sum(64) != 2080 {
+        panic("wrong sum");
+    }
+}
+
+#[cfg(test)]
+fn sum(depth: i32) -> i32 {
+    if depth > 0 {
+        return depth + sum(depth - 1);
+    }
+    0
+}

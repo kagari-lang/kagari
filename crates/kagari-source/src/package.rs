@@ -176,6 +176,8 @@ impl Display for PackageSelectionFingerprint {
 /// One package's direct import aliases, implicit prelude and optional selection identity.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PackageScope {
+    /// Include test-only items while analyzing this package as a test root.
+    pub test: bool,
     /// Importer-local alias → canonical target package ID.
     /// In `Kagari.toml`'s `[dependencies]`, `rules = { package = "combat-rules", … }`
     /// contributes the key `rules`, not `combat-rules` or a source path.
@@ -581,6 +583,7 @@ mod tests {
         assert_eq!(
             projection.scope(&app),
             Some(&PackageScope {
+                test: false,
                 dependency_aliases: [
                     ("default_lib".into(), library.clone()),
                     ("existing".into(), library.clone()),
@@ -593,6 +596,7 @@ mod tests {
         assert_eq!(
             projection.scope(&standalone),
             Some(&PackageScope {
+                test: false,
                 dependency_aliases: defaults.clone().into(),
                 prelude: Some(module.clone()),
                 selection_fingerprint: None,

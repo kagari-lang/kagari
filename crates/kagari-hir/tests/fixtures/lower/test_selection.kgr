@@ -1,0 +1,12 @@
+#[cfg(test)]
+type Score = i32;
+
+#[test]
+fn score() {}
+
+#[cfg(test)]
+#[test]
+fn combined() {}
+
+#[tool::test]
+fn ordinary() {}

@@ -278,7 +278,7 @@ fn type_alias_rejects_native_only_attributes() {
             "{:?}",
             parsed.diagnostics()
         );
-        let lowered = lower_module_controlled(source, &parsed.module(), &cancel);
+        let lowered = lower_module_controlled(source, &parsed.module(), false, &cancel);
         let lowered = Arc::new(lowered);
 
         let graph = ModuleGraph::build([lowered.as_ref()], &cancel).unwrap();

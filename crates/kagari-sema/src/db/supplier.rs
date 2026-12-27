@@ -320,7 +320,9 @@ impl Package {
         if self.scope.as_ref() != current
             && !(producer_root
                 && self.scope.as_ref().zip(current).is_some_and(|(old, new)| {
-                    old.dependency_aliases == new.dependency_aliases && old.prelude == new.prelude
+                    old.test == new.test
+                        && old.dependency_aliases == new.dependency_aliases
+                        && old.prelude == new.prelude
                 }))
         {
             return Ok(false);

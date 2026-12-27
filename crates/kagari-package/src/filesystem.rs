@@ -3,13 +3,14 @@ use crate::{
     identity::PackageFamily,
     input::InputTree,
     manifest::{MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest},
-    modules::{SourceInput, SourceText},
+    modules::{ModuleOutline, SourceInput, SourceText},
     path,
 };
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_source::declaration_tree::DEFAULT_DIRECTORY;
 use kagari_syntax::parser::Parse;
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, ErrorKind, Read},
     mem,
@@ -78,6 +79,7 @@ pub fn read_declaration_project(
 #[derive(Debug, Clone)]
 pub struct FilesystemSources {
     root: PathBuf,
+    outlines: Option<Arc<BTreeMap<String, ModuleOutline>>>,
     parses: Option<Arc<Mutex<Vec<Parse>>>>,
     jobs: NonZeroUsize,
 }
@@ -164,6 +166,7 @@ impl FilesystemSources {
         }
         Ok(Self {
             root: canonical,
+            outlines: None,
             parses: None,
             jobs: NonZeroUsize::MIN,
         })
@@ -172,6 +175,12 @@ impl FilesystemSources {
     /// Share this acquisition's worker budget across sibling reads and parsing.
     pub fn set_jobs(&mut self, jobs: NonZeroUsize) {
         self.jobs = jobs;
+    }
+
+    /// Offer one prior discovery to the loader. It re-reads every file and
+    /// compares the full text before reusing any declarations.
+    pub fn reuse_outlines(&mut self, outlines: Arc<BTreeMap<String, ModuleOutline>>) {
+        self.outlines = Some(outlines);
     }
 
     /// Keep successful discovery parses until the compiler accepts the batch.
@@ -216,6 +225,10 @@ impl FilesystemSources {
 }
 
 impl SourceInput for FilesystemSources {
+    fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
+        self.outlines.as_ref()?.get(path)
+    }
+
     fn concurrent(&self) -> Option<(&(dyn SourceInput + Sync), NonZeroUsize)> {
         (self.jobs.get() > 1).then_some((self, self.jobs))
     }

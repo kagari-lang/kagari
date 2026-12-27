@@ -6,16 +6,14 @@ use super::{
     OWNER, Owner, Sessions, TAG, Target, Ticket, check, check_owner, claim, epoch, failure,
     install, json, read, verdict::Verdict,
 };
-use crate::{
-    CliError,
-    delivery::Delivery,
-    publication::Staged,
-    storage::{directory, file},
-};
+use crate::{CliError, delivery::Delivery};
 use blake3::{Hash, Hasher, hash};
 use kagari::CompileResult;
 use kagari_base::{cancellation::CancellationToken, observe};
-use kagari_package::snapshot::ProgramInputs;
+use kagari_package::{
+    snapshot::ProgramInputs,
+    storage::{directory, file, publication::Staged},
+};
 use std::{
     fs::File,
     io::Read,
@@ -401,9 +399,11 @@ pub(super) fn stage(
     );
     let staged = match prior {
         Some((header, previous)) => {
-            Staged::write_parts(&path, &[&first, &blob, &header, &previous])
+            Staged::write_parts(&path, &[&first, &blob, &header, &previous], cancel)
         }
-        None => Staged::write_parts(&path, &[&first, &blob]),
+        None => Staged::write_parts(&path, &[&first, &blob], cancel),
     };
-    staged.map(|file| Some((file, generation)))
+    staged
+        .map(|file| Some((file, generation)))
+        .map_err(Into::into)
 }

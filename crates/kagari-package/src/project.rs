@@ -18,6 +18,9 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Debug, Clone, Default)]
 pub struct ProjectOptions {
     pub selection: MemberSelection,
+    /// Enable test-only items in each selected root. Dependencies always
+    /// retain their ordinary selection, even if also selected as roots.
+    pub test: bool,
     /// Explicit immutable providers; dependency keys never initiate remote lookup.
     pub hosts: BTreeMap<String, Arc<HostPackage>>,
     pub resolution: ResolutionOptions,
@@ -46,11 +49,16 @@ pub struct ProjectDiscovery {
     pub graph: ResolvedGraph,
     pub lock: Lockfile,
     pub roots: BTreeMap<String, ProgramCapture>,
+    /// Additional Test captures for a dual-mode check, keyed like the Normal roots.
+    pub test_roots: BTreeMap<String, ProgramCapture>,
 }
 
 impl ProjectDiscovery {
     pub fn is_complete(&self) -> bool {
-        self.roots.values().all(|root| root.program.is_some())
+        self.roots
+            .values()
+            .chain(self.test_roots.values())
+            .all(|root| root.program.is_some())
     }
 
     /// Resolves once, retaining each selected root's independent capture result.
@@ -60,6 +68,28 @@ impl ProjectDiscovery {
         input: &impl InputTree,
         directory: &str,
         options: &ProjectOptions,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PackageError> {
+        Self::discover(input, directory, options, false, cancel)
+    }
+
+    /// Resolve once and capture both variants regardless of the single-root
+    /// test switch. Each variant retains its own diagnostics. Both contribute
+    /// to completeness for lock publication.
+    pub fn load_with_tests(
+        input: &impl InputTree,
+        directory: &str,
+        options: &ProjectOptions,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PackageError> {
+        Self::discover(input, directory, options, true, cancel)
+    }
+
+    fn discover(
+        input: &impl InputTree,
+        directory: &str,
+        options: &ProjectOptions,
+        both: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
         let workspace = WorkspaceInputs::load(
@@ -80,12 +110,14 @@ impl ProjectDiscovery {
             options.graph_limits,
             cancel,
         )?;
+        let mut test_roots = BTreeMap::new();
         let roots = graph.capture_selected(
             input,
             selected
                 .into_iter()
                 .map(|(directory, _)| path::relative(&workspace.directory, directory)),
-            options.module_limits,
+            options,
+            both.then_some(&mut test_roots),
             cancel,
         )?;
         cancel.check()?;
@@ -94,6 +126,7 @@ impl ProjectDiscovery {
             workspace,
             graph,
             roots,
+            test_roots,
         })
     }
 }

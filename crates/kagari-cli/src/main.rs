@@ -10,10 +10,9 @@ mod explain;
 mod formatting;
 mod progress;
 mod project;
-mod publication;
 mod report;
 mod standalone;
-mod storage;
+mod testing;
 mod tool_config;
 mod toolchain;
 mod writeback;
@@ -22,10 +21,12 @@ use crate::{
     args::{Cli, Command, OutputOptions},
     formatting::project as format_project,
     progress::{Operation, Request},
+    project::watch,
     report::Report,
 };
 use kagari::error::EmbeddingError;
 use kagari_base::observe;
+use kagari_package::storage;
 use kagari_runtime::compact::HostError;
 use kagari_source::{presentation::DiagnosticReport, source::SourceFile};
 use kagari_stdlib::io as script_io;
@@ -102,6 +103,9 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
         Command::Project { action, options } => {
             return project::run(action, options, cli.jit, cli.output);
         }
+        Command::Watch(project) => {
+            return watch::run(&project, &current_dir()?, cli.output);
+        }
         Command::SyntaxOnly { source } => {
             let request = Request::new(Operation::Check, cli.output);
             checking::syntax_only(&source, &request).complete(&request)
@@ -114,6 +118,17 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
             let request = Request::new(Operation::Lint, cli.output);
             checking::source_report(&source, Some(&policy), &request).complete(&request)
         }
+        Command::Test {
+            project,
+            filter,
+            list,
+        } => testing::run(
+            &project,
+            &current_dir()?,
+            filter.as_deref(),
+            list,
+            cli.output,
+        ),
         Command::CheckProject { project } => {
             let request = Request::new(Operation::Check, cli.output);
             checking::project_report(&project, &current_dir()?, None, &request).complete(&request)
@@ -215,6 +230,12 @@ enum CliError {
 
     #[error("command failed with status {0}")]
     Reported(u8),
+}
+
+impl From<storage::Error> for CliError {
+    fn from(error: storage::Error) -> Self {
+        Self::message(1, error.to_string())
+    }
 }
 
 impl CliError {

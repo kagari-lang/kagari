@@ -1,0 +1,12 @@
+#[cfg(test)]
+#[tool::deny("unknown")]
+struct hidden_type {
+    val BadField: i32,
+}
+
+#[cfg(test)]
+mod HiddenModule {
+    fn HiddenCase() {}
+}
+
+fn VisibleCase() {}

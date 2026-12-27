@@ -1,6 +1,6 @@
 # Toolchain tools
 
-Run `kg` with an explicit subcommand such as `run`, `build`, `compile`, `check`,
+Run `kg` with an explicit subcommand such as `run`, `build`, `compile`, `test`, `check`,
 `fmt`, `lint`, `explain` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list.
 `kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
 help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
@@ -178,6 +178,42 @@ to the source. Use `kg build main.kgr` to emit a package, including a library
 without an entry. See [CLI entry and exit status](packages.md#cli-entry-and-exit-status)
 for runnable root signatures, returned values and command failures.
 
+## Watching a package
+
+`kg build --watch` is a development producer for one selected project
+package. For example, run
+
+```sh
+kg build --watch -p rules --host-contract api=game.contract -o live
+```
+
+Use a new output directory outside the workspace's managed store. Use
+local storage that supports hard links for atomic publication without
+overwriting earlier files. Without `-o`, the command selects a fresh
+directory under `<target-dir>/kagari/watch/` and reports the root path.
+The producer publishes `dep-0.kbc`, `dep-1.kbc` and any further companions
+before `root.kbc`. The root signals that the complete base is available.
+Pass those companions in numeric order to the embedding host with its
+own compatible providers. No entry is called during loading.
+
+Keep the command running to poll the selected closure. Each poll waits
+200 ms, then reads the current resolution, module contents and supplied
+contracts. Moving a file without changing the portable compiler inputs
+does not emit a patch. A compatible change
+publishes `1.kpat`, then `2.kpat` and so on. The host processes every file
+in order using [binary updates](embedding-api.md#incremental-update-target) and its
+own writable module set. Each patch requires its exact predecessor. The
+producer cannot grant access or confirm publication by a particular host.
+Failed edits leave the previous chain usable. Correct the source to retry.
+For an incompatible change, stop the producer and start a new base in a
+fresh directory. Keep the directory private and retain files until all
+consumers have finished. Stop the command with the terminal interrupt.
+
+This mode builds its initial package from source and retains its own
+checked baseline. Standalone inputs, applications, AOT, explicit disk
+reuse switches and JSON reports are unavailable. Quiet and short modes
+require `-o`. Choose either `-o` or `--target-dir` for the destination.
+
 ## Managed build products
 
 Project builds publish under `<target-dir>/kagari/`. The default target
@@ -262,6 +298,70 @@ the store. Only a successful root can advance its hints. Each request
 acquires current sources and checks its own closure. Checking never
 accepts an executable hit, emits code or publishes a build manifest.
 Lint still consumes the analysis it checked.
+
+### Checking both variants
+
+`kg check --tests` and `kg lint --tests` check each selected project root
+in its ordinary variant and its [test variant](syntax.md#test-selection).
+For example, if a production function calls a helper under `#[cfg(test)]`,
+the ordinary check diagnoses that missing name even when the test variant
+accepts it. A bad `#[test]` signature fails the test check. Neither command
+links or runs cases. Without the flag both commands check only ordinary code.
+Standalone files, `--syntax-only` and `--list-rules` cannot use `--tests`.
+
+Use one resolution and the same Host declarations in both variants.
+Dependencies remain ordinary. Only the ordinary check can use
+`--incremental` body hints. Apply lint policy separately to each view,
+including eligible bodies when other checks fail. `kg test` never applies
+optional lint rules. Publish a lock only after complete capture of both
+variants for every selected root.
+
+Report each root once. An incomplete variant makes its root incomplete,
+otherwise a failure in either variant fails the root. Independent roots
+continue after a failure. Text diagnostics identify the package and variant.
+In JSON the package remains in `context` and variant-specific diagnostics
+add `mode` with value `normal` or `test`. A finding shared by both variants
+is reported in each. Request-wide errors have no variant.
+
+## Script testing
+
+`kg test [FILTER]` uses project selection, including `--manifest-path`,
+`--input-root`, repeated `-p` or `--workspace`, and the normal resolution
+and lock flags. Publish a lock only for a complete capture. Each selected
+member is checked separately with [test items](syntax.md#test-selection)
+enabled only in that root. A production check is still a separate operation.
+No source-file mode, host contract, watch, compiled delivery or build cache
+is involved. Use [SDK suites](embedding-api.md#script-test-suites) to
+provide real host bindings. The CLI installs its standard services.
+
+Process roots in member directory order. Check the entire variant before
+matching a nonempty case-sensitive substring against the package-qualified
+names. Order cases by module segments then function name. `--list` stops
+after checking. Skip executable preparation for a root without matches.
+Otherwise bind the entire inventory before running any selected case.
+Use the interpreter and development arithmetic. Run serially with a fresh
+actor for each invocation. `-j N` / `--jobs N` bounds compilation only.
+Continue after a failed case or independent root failure. On cancellation
+stop scheduling and apply the usual [cancellation contract](execution.md#opt-in-execution-cancellation).
+
+Text lists and results go to stdout. Quiet preserves names in list mode,
+failures and the case summary. Report script output on failures and
+cancellation. Retain at most the first 64 KiB of complete UTF-8 characters
+per invocation across text and enabled log output. Truncation never fails
+a write. Successful output is discarded.
+
+JSON streams one `test` record per selected checked case. Each carries
+`context`, `name`, `location` (path and half-open `byte_start`, `byte_end`),
+`status`, `error`, `output` and `output_truncated`. Only attempted cases
+include `elapsed_ns`. An error includes the actual kind, code, message
+and nullable fault location. A final summary includes the ordinary root
+counts plus `cases` with `listed`, `passed`, `failed`, `cancelled`,
+`not_run` and `filtered_out`. A checked case skipped after failed preparation
+or cancellation is `not_run`. Unchecked roots contribute no cases.
+Failed checks, preparation and cases fail their root. Incomplete capture
+and cancellation count as incomplete. Exit 1 also applies when an explicit
+filter matches nothing across a completely checked selection, including
+listing. Zero cases without a filter succeeds. Usage errors exit 2.
 
 ## Exact build reuse
 
@@ -431,6 +531,10 @@ kg fmt -p app --max-width 80
 kg fmt script.kgr              # standalone file; no project discovery
 kg fmt - < script.kgr > formatted.kgr
 kg check --workspace --message-format json
+kg check --workspace --tests
+kg lint --tests -p app -D warnings
+kg test -p app --list
+kg test --workspace damage --message-format json
 kg check script.kgr
 kg check --syntax-only script.kgr
 kg lint -p app -D warnings
@@ -470,7 +574,7 @@ before semantic checking. CLI source commands analyze Native registrations direc
 check and lint do not publish generated declaration files or emit executables.
 
 Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
-and diagnostics to stderr. It rejects `--check` with stdin. The `check`, `lint`,
+and diagnostics to stderr. It rejects `--check` with stdin. The `check`, `lint`, `test`,
 `build` and `compile` commands support `--message-format human|short|json`.
 Run accepts human and short diagnostics during compilation. These commands
 accept `--color auto|always|never`,
@@ -780,7 +884,7 @@ boolean `truncated` means a producer exceeded its diagnostic collection
 budget. In that case the totals cover the collected records only. A display
 limit never sets this flag.
 
-The summary counts selected roots for check, lint and build. Both `kg compile`
+The summary counts selected roots for check, lint, test and build. Both `kg compile`
 and `kg build FILE` report `"command":"build"`. One compilation counts once
 even with several outputs. Formatting counts captured files. Incomplete
 formatting operations and discovery have separate counts. Configuration

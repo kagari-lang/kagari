@@ -3,12 +3,13 @@ use crate::{
     graph::{PackageSource, ResolvedGraph, ResolvedPackage},
     identity::{PackageSelection, hash_field},
     input::InputTree,
-    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput},
+    modules::{ModuleDiscovery, ModuleLimits, ModuleOutline, ModuleTree, SourceInput, SourceText},
     path,
+    project::ProjectOptions,
 };
 use blake3::Hasher;
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_source::{
@@ -16,6 +17,7 @@ use kagari_source::{
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
+use kagari_syntax::parser::Parse;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     iter,
@@ -26,6 +28,7 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct CapturedPackage {
     tree: Arc<ModuleTree>,
+    test: bool,
     source_bytes: usize,
     fingerprint: String,
     dependencies: BTreeMap<String, PackageSelection>,
@@ -117,6 +120,7 @@ impl ProgramInputs {
             scopes.insert(
                 id.clone(),
                 PackageScope {
+                    test: package.test,
                     dependency_aliases: package
                         .dependencies
                         .iter()
@@ -155,12 +159,41 @@ impl ProgramInputs {
         &self.root
     }
 
+    /// Whether this capture includes test-only declarations in its root.
+    pub fn is_test(&self) -> bool {
+        self.packages[&self.root].test
+    }
+
     pub fn packages(&self) -> &BTreeMap<PackageSelection, Arc<CapturedPackage>> {
         &self.packages
     }
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// Bind each physical module to its diagnostic origin, in snapshot order.
+    /// These names can change independently of the portable source fingerprint.
+    pub fn hash_origins(
+        &self,
+        hash: &mut Hasher,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for (selection, captured) in &self.packages {
+            cancel.check()?;
+            hash_field(hash, selection.family.package_id().as_str().as_bytes());
+            let tree = captured.tree();
+            hash.update(&(tree.modules.len() as u64).to_le_bytes());
+            for (module, location) in &tree.modules {
+                cancel.check()?;
+                hash.update(&(module.len() as u64).to_le_bytes());
+                for segment in module {
+                    hash_field(hash, segment.as_bytes());
+                }
+                hash_field(hash, tree.files[&location.file].origin.as_bytes());
+            }
+        }
+        cancel.check()
     }
 
     /// Project-authored packages eligible for frontend convenience import defaults.
@@ -197,7 +230,7 @@ impl ResolvedGraph {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<ProgramCapture, PackageError> {
-        self.capture_root(input, root, limits, cancel, None)
+        self.capture_root(input, root, limits, false, cancel, None)
     }
 }
 
@@ -210,16 +243,59 @@ struct Discovery {
     package: Option<Arc<CapturedPackage>>,
 }
 
+/// The same stable acquisition already owns the ordinary files and their
+/// outlines. Walk them again with test edges enabled, fetching new children
+/// from the original reader under the same limits.
+struct TestSources<'a> {
+    normal: &'a ModuleDiscovery,
+    input: &'a dyn SourceInput,
+}
+
+impl SourceInput for TestSources<'_> {
+    fn previous_parse(&self, origin: &str) -> Option<&Parse> {
+        self.input.previous_parse(origin)
+    }
+
+    fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
+        self.normal
+            .outlines()
+            .get(path)
+            .or_else(|| self.input.previous_outline(path))
+    }
+
+    fn parsed(&self, parse: Parse) {
+        self.input.parsed(parse);
+    }
+
+    fn read(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SourceText>, PackageError> {
+        cancel.check()?;
+        match self.normal.files().get(path) {
+            Some(file) => Ok(Some(file.clone())),
+            None => self.input.read(path, max_bytes, cancel),
+        }
+    }
+}
+
 impl Discovery {
     fn load(
         package: &ResolvedPackage,
         input: &impl SourceInput,
         limits: ModuleLimits,
+        test: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
         let (discovery, directory) = match &package.source {
             PackageSource::Local { directory } => (
-                ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?,
+                if test {
+                    ModuleDiscovery::load_authored(input, &package.manifest.root, limits, cancel)?
+                } else {
+                    ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?
+                },
                 directory.as_str(),
             ),
             PackageSource::Host(host) => (
@@ -228,7 +304,11 @@ impl Discovery {
             ),
         };
         let captured = if let Ok(tree) = discovery.complete_tree() {
-            let mut content = Hasher::new_derive_key("kagari package source snapshot v1");
+            let mut content = Hasher::new_derive_key(if test {
+                "kagari test package source snapshot v1"
+            } else {
+                "kagari package source snapshot v1"
+            });
             hash_field(
                 &mut content,
                 path::relative(directory, &package.manifest.root).as_bytes(),
@@ -248,6 +328,7 @@ impl Discovery {
             }
             Some(Arc::new(CapturedPackage {
                 tree: Arc::clone(tree),
+                test,
                 source_bytes,
                 fingerprint: content.finalize().to_hex().to_string(),
                 dependencies: package.dependencies.clone(),
@@ -267,14 +348,23 @@ impl ResolvedGraph {
         &self,
         input: &impl InputTree,
         members: impl ExactSizeIterator<Item = String>,
-        limits: ModuleLimits,
+        options: &ProjectOptions,
+        mut tests: Option<&mut BTreeMap<String, ProgramCapture>>,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<String, ProgramCapture>, PackageError> {
-        let mut shared = (members.len() > 1 && input.stable_during_capture()).then(BTreeMap::new);
+        let mut shared = ((members.len() > 1 || tests.is_some()) && input.stable_during_capture())
+            .then(BTreeMap::new);
+        let limits = options.module_limits;
+        let test = options.test && tests.is_none();
         let mut roots = BTreeMap::new();
         for member in members {
             let root = &self.members()[&member];
-            let result = self.capture_root(input, root, limits, cancel, shared.as_mut())?;
+            let result = self.capture_root(input, root, limits, test, cancel, shared.as_mut())?;
+            if let Some(tests) = &mut tests {
+                let variant =
+                    self.capture_root(input, root, limits, true, cancel, shared.as_mut())?;
+                tests.insert(member.clone(), variant);
+            }
             roots.insert(member, result);
         }
         Ok(roots)
@@ -285,6 +375,7 @@ impl ResolvedGraph {
         input: &impl SourceInput,
         root: &PackageSelection,
         limits: ModuleLimits,
+        test: bool,
         cancel: &CancellationToken,
         mut shared: Option<&mut BTreeMap<&'a PackageSelection, Discovery>>,
     ) -> Result<ProgramCapture, PackageError> {
@@ -297,14 +388,30 @@ impl ResolvedGraph {
         for selection in self.closure(root, cancel)? {
             cancel.check()?;
             let package = &self.packages[&selection];
+            // A selected test root occurs once. Only Normal discoveries
+            // can be shared with other roots in this request.
+            let root_tests = test && &selection == root;
             let found = match shared.as_deref_mut() {
+                Some(table) if root_tests => match table.get(&selection) {
+                    Some(normal) => Discovery::load(
+                        package,
+                        &TestSources {
+                            normal: &normal.report,
+                            input,
+                        },
+                        limits,
+                        true,
+                        cancel,
+                    )?,
+                    None => Discovery::load(package, input, limits, true, cancel)?,
+                },
                 Some(table) => match table.entry(package.selection()) {
                     Entry::Occupied(entry) => entry.get().clone(),
                     Entry::Vacant(entry) => entry
-                        .insert(Discovery::load(package, input, limits, cancel)?)
+                        .insert(Discovery::load(package, input, limits, false, cancel)?)
                         .clone(),
                 },
-                None => Discovery::load(package, input, limits, cancel)?,
+                None => Discovery::load(package, input, limits, root_tests, cancel)?,
             };
             discoveries.insert(selection.clone(), found.report);
             let Some(captured) = found.package else {

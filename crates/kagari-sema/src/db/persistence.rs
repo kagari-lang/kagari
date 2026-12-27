@@ -162,6 +162,10 @@ impl BodySession {
     /// Bytes reserved by the query envelope, excluding its payload.
     pub const FRAME_OVERHEAD: usize = OVERHEAD;
 
+    /// Maximum encoded size of a body-only generation including its envelope.
+    /// Whole-selection verdicts have a separate storage budget.
+    pub const MAX_LAYER_BYTES: usize = MAX_LAYER;
+
     /// Borrow the exact proof of an independently bound output record.
     /// This requires the caller to have verified the whole delivery binding.
     pub fn bound_verdict(frame: &[u8]) -> Option<&[u8]> {

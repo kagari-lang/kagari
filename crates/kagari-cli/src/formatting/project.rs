@@ -65,7 +65,7 @@ fn project_into(
     }
     let mut seen = BTreeSet::new();
     for (member, package) in selected {
-        let discovery = ModuleDiscovery::load(
+        let discovery = ModuleDiscovery::load_authored(
             &input,
             &package.manifest.root,
             ModuleLimits::default(),
@@ -220,6 +220,18 @@ mod tests {
         );
         assert!(!root.join("Kagari.lock").exists());
         assert!(!root.join("target").exists());
+        let gated = "#[cfg(test)] mod cases;fn f(){}";
+        fs::write(&entry, gated).unwrap();
+        assert!(run_from(&Default::default(), &Default::default(), &root).is_err());
+        assert_eq!(fs::read_to_string(&entry).unwrap(), gated);
+        let cases = root.join("a/src/cases.kgr");
+        fs::write(&cases, "#[test] fn check(){}").unwrap();
+        run_from(&Default::default(), &Default::default(), &root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&cases).unwrap(),
+            "#[test]\nfn check() {}\n"
+        );
+        fs::write(&entry, tabs).unwrap();
         fs::write(root.join("a/src/child.kgr"), "mod hidden;fn broken(").unwrap();
         assert!(
             run_from(

@@ -167,10 +167,10 @@ They have no relation to the build-speed measurement in step 04.
   [distribution checks](stdlib-expansion-plan.md#distribution-acceptance).
   Measure optional dependency and image costs separately from idle and
   active service memory. Do not activate future libraries for the baseline.
-* **Test tooling** can start once the assertion contract is stable.
-  Pair [source-owned tests](script-testing-design.md) with the CLI work
-  after 06. Add deterministic time and service fixtures with their owners.
-  The runner stays independent of the frozen benchmark and service APIs.
+* **Test tooling** can use the existing [assertion contract](spec/failure-semantics.md#explicit-script-failures).
+  Follow the [source-owned tests plan](script-testing-design.md#implementation-gates-and-acceptance)
+  for selection and analysis isolation. Keep the runner independent
+  of the frozen benchmark and later time and service fixtures.
 * **After 06**, deliver the next four rows in order. If an application case
   hits the known trait-order bug or another compiler blocker, pull its
   correctness fix forward from 07. Retain the failing case and the frozen
@@ -3826,26 +3826,18 @@ validation does not establish that matrix passed.
 Remote registry/Git acquisition and publication, simultaneous revisions of one
 family within a Program, and explicit dependency-update CLI spelling remain queued.
 Independent package binaries and multiple executable targets are outside the
-current source-distribution model. Future persistent compilation caches must prove
-compiler revision/options and provider/source validity before skipping work; current
-shared output storage always checks and compiles inputs.
+current source-distribution model.
 
-Deferred discussion, recorded 2026-10-20: package-managed development should keep
-source-project commands as the user entrypoint and use automatic cross-process
-disk compilation caches without requiring a resident compiler service. The build
-system would locate workspace cache records and validate compiler/configuration,
-source, dependency and host-contract identities before reuse. Newly compiled
-in-memory results should execute directly rather than be written and read back.
-Development caches are disposable and distinct from explicitly exported bytecode
-or platform-specific AOT deployment products; deployment loads the selected product,
-not a guessed development cache. Input paths converge on shared runtime contracts,
-while bytecode validation and trusted native-code loading retain different checks.
-Cache units, invalidation, validation, atomic/concurrent
-publication and cleanup remain undecided. This is a direction to revisit, not an
-implemented capability or an approved cache design. It does not block or expand the
-[completed compilation/startup work](#fast-compilation-and-eager-startup): the
-direct source path and efficient eager verification do not require a persistent
-cache. No cache implementation, daemon or AOT expansion is activated by this note.
+[SDK package compilation](spec/embedding-api.md#package-compilation-cache),
+[source updates](spec/embedding-api.md#source-updates) and
+[external watch delivery](spec/toolchain-tools.md#watching-a-package)
+cover PL01–PL04. The remaining performance question is whether fresh-process
+warm starts on the 14-module and 29-module workloads take under 20 ms with
+the VM or tiered JIT. These external workloads have no local measurement
+yet. Compare disabled, cold and warm runs under the same conditions.
+Separate discovery, verification, linking, compilation, retained baseline
+memory, first reload and synchronous cache refresh. Measure idle watch
+cost separately because it reads the selected closure on each poll.
 
 ## Cranelift AOT deployment
 
@@ -4394,12 +4386,17 @@ with no unique behavior to transfer. No code was copied; the old workspace decla
 private/deleted/wiki/project material before deletion; no remote mutation has been
 performed and no build/test depends on that repository.
 
-The [script testing design](script-testing-design.md) proposes `kg test` with
-source-owned private `#[test]` functions, limited `#[cfg(test)]` selection,
-verified test entries and per-case runtime isolation. Ordinary tests use the
-default CLI environment; hosts orchestrate custom-service fixtures through shared
-testing capabilities. Design is authorized; implementation is unstarted and
-separate from TT01-TT05. Test-mode check/lint options belong to that later work.
+The [script testing plan](script-testing-design.md) has reached ST05.
+ST01–ST04 implement mode-aware discovery, a checked inventory,
+[in-memory SDK suites](spec/embedding-api.md#script-test-suites) and
+serial [`kg test`](spec/toolchain-tools.md#script-testing). Only the
+selected root enables test items. Each case gets a fresh actor on the
+same linked image. ST05 adds [dual-mode check and lint](spec/toolchain-tools.md#checking-both-variants).
+[ST06 measurements](script-testing-design.md#st06-execution-measurements)
+support deferring parallel execution until a representative CPU-bound
+suite justifies per-invocation capture and ordered buffering. `-j` still
+controls compilation only. The [acceptance gates](script-testing-design.md#implementation-gates-and-acceptance)
+are independent of GC and observability work.
 
 `kg repl` remains a separate unimplemented mode, now specified in the
 [interactive REPL design](repl-design.md) (`R01`–`R02`, sharing

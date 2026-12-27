@@ -104,6 +104,13 @@ fn package_key_preserves_scope_order_and_optional_inputs() {
         ]
     };
     let original = key(left_first(scope.clone()));
+    assert_ne!(
+        key(left_first(PackageScope {
+            test: true,
+            ..scope.clone()
+        })),
+        original
+    );
     assert_eq!(
         key([
             (right.clone(), PackageScope::default()),

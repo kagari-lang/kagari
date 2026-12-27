@@ -15,7 +15,7 @@ use kagari_base::{
 };
 use kagari_bytecode::source_package::{SourceDocument, SourcePackage};
 use kagari_bytecode::{
-    artifact::{CompactArtifact, CompactArtifactError},
+    artifact::{CompactArtifact, CompactArtifactError, PackageBytes},
     source_package::SourcePackageError,
     verify::VerifiedCompactProgram,
 };
@@ -269,6 +269,37 @@ pub(super) fn source_documents<'a>(
         }
     }
     Ok(documents)
+}
+
+/// Require a delivery whose independently decoded graph matches the source
+/// compiler's own installation, including the patch predecessor.
+pub(super) fn exact_packages(
+    artifact: &CompactArtifact,
+    cancel: &CancellationToken,
+) -> CompileResult<Vec<PackageBytes>> {
+    let failure = |reason: &str| compact_error("package export", reason, cancel);
+    if !artifact.program().diagnostics_preserved() {
+        return Err(failure("package lost diagnostic information"));
+    }
+    let files = artifact
+        .to_packages(cancel)
+        .map_err(|error| compact_error("package export", error, cancel))?;
+    let (root, deps) = files.split_first().ok_or_else(|| failure("missing root"))?;
+    let mut companions = Vec::new();
+    companions
+        .try_reserve_exact(deps.len())
+        .map_err(|error| compact_error("package export", error, cancel))?;
+    for file in deps {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        companions.push(file.bytes.as_slice());
+    }
+    let (_, same) = artifact
+        .verify_export(&root.bytes, &companions, cancel)
+        .map_err(|error| compact_error("package verification", error, cancel))?;
+    if !same {
+        return Err(failure("delivery changed the verified executable graph"));
+    }
+    Ok(files)
 }
 
 pub(super) fn compact_error(

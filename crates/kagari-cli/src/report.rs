@@ -1,5 +1,6 @@
 //! Terminal and JSON rendering use only presentation records and retained text.
 
+pub(crate) mod cases;
 mod human;
 pub(crate) mod product;
 pub(crate) mod terminal;
@@ -98,6 +99,8 @@ pub(crate) struct Record {
     #[serde(rename = "type")]
     kind: &'static str,
     context: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'static str>,
     code: String,
     slug: Option<&'static str>,
     severity: &'static str,
@@ -123,6 +126,8 @@ pub(crate) struct Summary {
     warnings_by_code: BTreeMap<String, usize>,
     truncated: bool,
     pub exit_code: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cases: Option<cases::Counts>,
 }
 
 impl Summary {
@@ -214,6 +219,7 @@ impl Report {
                 warnings_by_code: BTreeMap::new(),
                 truncated: false,
                 exit_code: 0,
+                cases: None,
             },
         }
     }
@@ -229,6 +235,22 @@ impl Report {
         for record in report.records() {
             self.diagnostic(context, record.clone(), |span| report.source(span));
         }
+    }
+
+    /// Tag only the diagnostics emitted by this variant, including acquisition errors.
+    pub fn variant<T>(
+        &mut self,
+        mode: Option<&'static str>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let first = self.records.len();
+        let result = run(self);
+        if mode.is_some() {
+            for record in &mut self.records[first..] {
+                record.mode = mode;
+            }
+        }
+        result
     }
 
     pub fn source_diagnostic(
@@ -307,6 +329,7 @@ impl Report {
             severity: self.summary.observe(diagnostic.severity, &diagnostic.code),
             kind: "diagnostic",
             context: context.into(),
+            mode: None,
             code: diagnostic.code,
             slug: diagnostic.slug,
             message: diagnostic.message,
@@ -322,6 +345,7 @@ impl Report {
         self.records.push(Record {
             kind: "diagnostic",
             context: context.into(),
+            mode: None,
             code: code.into(),
             slug: None,
             limited: false,
@@ -406,7 +430,15 @@ impl Report {
             .sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
         match request.options.message_format {
             MessageFormat::Json => self.write_json(io::stdout().lock()),
-            MessageFormat::Human | MessageFormat::Short => self.write_terminal(request, true),
+            MessageFormat::Human | MessageFormat::Short => {
+                self.write_terminal(request, self.summary.cases.is_none())
+                    .map_err(write_error)?;
+                if let Some(cases) = &self.summary.cases {
+                    cases.summary()
+                } else {
+                    Ok(())
+                }
+            }
         }
         .map_err(write_error)?;
         match self.summary.exit_code {
@@ -478,7 +510,7 @@ impl Report {
             if concise || request.options.quiet || request.options.message_format == MessageFormat::Short {
                 return Ok(());
             }
-            if self.summary.command != "fmt" {
+            if self.summary.command != "fmt" && (self.summary.cases.is_none() || !self.records.is_empty()) {
                 self.summary.write_counts(output,omitted)?;
             }
             if show_summary {
@@ -583,6 +615,9 @@ fn title(record: &Record, color: bool) -> String {
 }
 
 fn context(record: &Record) -> String {
+    if let Some(mode) = record.mode {
+        return format!(" ({}, {mode})", human::escape(&record.context));
+    }
     if record.context.is_empty()
         || record
             .location

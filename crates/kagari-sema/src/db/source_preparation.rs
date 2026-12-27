@@ -25,6 +25,7 @@ use kagari_source::{
 use kagari_syntax::{
     ast::{
         module::{ModuleLocation, ModuleSyntax},
+        selection::test_module,
         views::ItemView,
     },
     parser::{Parse, ParseLimits},
@@ -122,6 +123,13 @@ pub(super) fn prepare(
     files
 }
 
+fn includes_tests(sources: &SourceSnapshot, source: &SourceFile) -> bool {
+    sources
+        .packages()
+        .scope(source.module_identity().package())
+        .is_some_and(|scope| scope.test)
+}
+
 pub(super) fn prepare_active_sources<'a>(
     mut preparer: SourcePreparer<'_>,
     cache: &mut SourceCache,
@@ -136,6 +144,7 @@ pub(super) fn prepare_active_sources<'a>(
         if let Some(prior) = preparer.prior
             && prior.inputs.parse_limits() == preparer.limits
             && let Some(logical) = prior.documents.get(&source.id())
+            && logical[0].lowering.lowered.test == includes_tests(sources, source)
             // A synthetic child can itself become a supplied input. Give
             // its newly discovered counterpart a distinct ID in this case.
             && logical.iter().all(|item| {
@@ -180,7 +189,13 @@ pub(super) fn prepare_active_sources<'a>(
                 let syntax = supplied_module_syntax(&document.physical.parse)
                     .ok_or(AnalysisError::InvalidSourceRange(source.id()))?;
                 let mut stats = SourceCacheStats::default();
-                let root = CachedLowering::new(source.clone(), &syntax, &mut stats, cancel)?;
+                let root = CachedLowering::new(
+                    source.clone(),
+                    &syntax,
+                    includes_tests(sources, source),
+                    &mut stats,
+                    cancel,
+                )?;
                 Ok((source, document, root, stats))
             },
             |(source, mut document, root, mut stats)| {
@@ -215,7 +230,15 @@ fn prepare_document(
 ) -> Result<(), AnalysisError> {
     // Discovery and diagnostic assignment belong to the active request, including
     // its choice to reject or report over-limit inline identities.
-    for logical in discover_modules(sources, source, &document.physical.parse, preparer, cancel)? {
+    let test = includes_tests(sources, source);
+    for logical in discover_modules(
+        sources,
+        source,
+        &document.physical.parse,
+        test,
+        preparer,
+        cancel,
+    )? {
         cancel.check()?;
         let file = logical.source.id();
         let location = logical.syntax.location();
@@ -224,7 +247,14 @@ fn prepare_document(
         {
             root
         } else {
-            document.lower(logical.source, &logical.syntax, &location, stats, cancel)?
+            document.lower(
+                logical.source,
+                &logical.syntax,
+                &location,
+                test,
+                stats,
+                cancel,
+            )?
         };
         let parsed = ParsedModule {
             physical: document.physical.clone(),
@@ -248,6 +278,7 @@ fn discover_modules(
     sources: &SourceSnapshot,
     source: &Arc<SourceFile>,
     parsed: &Parse,
+    test: bool,
     preparer: &mut SourcePreparer<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<LogicalSource>, AnalysisError> {
@@ -263,6 +294,9 @@ fn discover_modules(
             let ItemView::ModuleDef(module) = item else {
                 continue;
             };
+            if !test && test_module(module) {
+                continue;
+            }
             let (Some(name), Some(child)) = (module.name_text(), module.body()) else {
                 continue;
             };

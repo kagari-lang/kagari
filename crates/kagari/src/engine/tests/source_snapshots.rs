@@ -39,6 +39,41 @@ fn core_session() -> SourceSession {
     SourceSession::core(None, &Default::default()).unwrap()
 }
 
+#[test]
+fn ordinary_compilation_rejects_a_test_scope_even_for_identical_text() {
+    let mut database = SourceDatabase::default();
+    let file = database
+        .set("rules.kgr", "fn rule() {}".into(), SourceLayer::Base)
+        .unwrap();
+    let source = database.snapshot();
+    let owner = source
+        .file(file)
+        .unwrap()
+        .module_identity()
+        .package()
+        .clone();
+    let session = core_session();
+    let cancel = CancellationToken::default();
+    session
+        .compile_snapshot(source.clone(), file, &cancel)
+        .unwrap();
+    let packages = PackageEnvironment::new(
+        [(
+            owner,
+            PackageScope {
+                test: true,
+                ..Default::default()
+            },
+        )]
+        .into(),
+    )
+    .unwrap();
+    assert!(
+        matches!(session.compile_snapshot(source.with_packages(packages), file, &cancel),
+        Err(EmbeddingError::Source { message }) if message.contains("test suite"))
+    );
+}
+
 #[cfg(feature = "stdlib")]
 pub(super) fn standard_session() -> SourceSession {
     SourceSession::standard(None, &Default::default()).unwrap()

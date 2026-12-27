@@ -15,6 +15,7 @@ pub mod modules;
 pub mod path;
 pub mod project;
 pub mod snapshot;
+pub mod storage;
 pub mod workspace;
 
 #[cfg(test)]

@@ -8,7 +8,46 @@ use crate::{
     parser::{ParseOptions, parse},
 };
 
-use kagari_source::source::SourceFile;
+use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+
+#[test]
+fn test_controls_are_checked_inside_inactive_inline_syntax() {
+    for (item, invalid) in [
+        ("#[test()] fn f() {}", "#[test()]"),
+        ("#[test] #[test] fn f() {}", "#[test]"),
+        ("#[test] mod other;", "#[test]"),
+        ("#[cfg(test, debug)] mod other;", "#[cfg(test, debug)]"),
+        ("#[cfg(when = test)] mod other;", "#[cfg(when = test)]"),
+        ("#[cfg(tool::test)] mod other;", "#[cfg(tool::test)]"),
+        ("#[cfg(test)] #[cfg(test)] mod other;", "#[cfg(test)]"),
+        ("fn f() { #[test] fn local() {} }", "#[test]"),
+        ("impl T { #[cfg(test)] fn f() {} }", "#[cfg(test)]"),
+    ] {
+        let source = SourceFile::new(
+            "invalid.kgr",
+            format!("#[cfg(test)] mod tests {{ {item} }}"),
+        );
+        let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
+        let [diagnostic] = parsed.diagnostics().as_slice() else {
+            panic!(
+                "unexpected diagnostics for {item}: {:?}",
+                parsed.diagnostics()
+            )
+        };
+        assert!(
+            matches!(
+                diagnostic.kind,
+                DiagnosticKind::InvalidTestDeclaration { .. }
+            ),
+            "{item}"
+        );
+        assert_eq!(
+            diagnostic.span.unwrap().start,
+            source.text().rfind(invalid).unwrap(),
+            "{item}"
+        );
+    }
+}
 
 #[test]
 fn outer_attributes_preserve_nested_arguments_trivia_and_item_dispatch() {

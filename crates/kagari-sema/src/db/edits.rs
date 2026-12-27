@@ -247,9 +247,11 @@ impl ProjectView {
     pub fn into_edit_base(mut self, cancel: &CancellationToken) -> Result<Self, Cancelled> {
         cancel.check()?;
         if let Some(data) = Arc::get_mut(&mut self.0)
-            && data.session.is_none()
             && data.suppliers.is_empty()
         {
+            // Disk hints belong to the completed check. Both the snapshot
+            // and its signature workspace borrow that generation.
+            data.session = None;
             if let Some(binding) = &mut data.modules.bound {
                 binding.rows = FrozenMap::default();
             } else if let Some(base) = Arc::get_mut(&mut data.modules.base) {
@@ -258,10 +260,13 @@ impl ProjectView {
                     entry.checked.take();
                 }
             }
-            if let Some(facts) = data.signatures.get_mut()
-                && let Some(binding) = &mut facts.files.bound
-            {
-                binding.rows = FrozenMap::default();
+            if let Some(facts) = data.signatures.get_mut() {
+                if let Some(cache) = &mut facts.cache {
+                    cache.session = None;
+                }
+                if let Some(binding) = &mut facts.files.bound {
+                    binding.rows = FrozenMap::default();
+                }
             }
         }
         Ok(self)

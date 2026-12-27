@@ -255,7 +255,7 @@ run, 3,525 matched prior payloads. Borrowed parsing avoids allocating
 a second payload for shadowed keys. The writer includes staged sync,
 manifest and export work. Session staging inside that interval still
 rereads 8,404,351 or 8,404,580 predecessor bytes respectively, but
-[streams the parts](../../crates/kagari-cli/src/publication.rs)
+[streams the parts](../../crates/kagari-package/src/storage/publication.rs)
 without a combined frame buffer. The [publication test](../../crates/kagari-cli/src/project/store/tests.rs)
 covers competing writers, cancellation, cleanup, stale tickets, corrupt
 and truncated generations. Timing and process peaks cannot isolate

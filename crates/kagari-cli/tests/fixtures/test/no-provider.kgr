@@ -1,0 +1,6 @@
+native fn unavailable();
+
+#[test]
+fn needs_host() {
+    unavailable();
+}

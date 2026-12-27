@@ -300,9 +300,11 @@ work and acceptance criteria.
   pending CI.
 
 
-- [Script testing](script-testing-design.md): proposed `kg test`, source-owned
-  `#[test]` functions and host-orchestrated fixtures; design only, separate from
-  formatter/checker/linter implementation.
+- [Script testing](spec/toolchain-tools.md#script-testing) supports private `#[test]`
+  functions, root-only test selection, [SDK suites](spec/embedding-api.md#script-test-suites)
+  and serial `kg test`. Use [`check --tests` and `lint --tests`](spec/toolchain-tools.md#checking-both-variants)
+  to check both variants. See the [implementation sequence](script-testing-design.md#implementation-gates-and-acceptance)
+  for current progress, tooling and parallel execution gates.
 - [Toolchain distribution and remaining modes](implementation-roadmap.md#toolchain-distribution-and-modes):
   SDK/CLI distribution and the separate REPL proposal; source packages are
   specified above.
@@ -352,13 +354,10 @@ work and acceptance criteria.
   remains on hold after the [producer measurements](../benchmarks/README.md#ui-record-production)
   and [IP20](interpreter-performance-plan.md#ip20-vm-data-production).
   External buffers, JIT optimization and C bindings remain separate proposals.
-- [Host project loader & persistent incremental loading](host-project-loader-design.md):
-  queued design (`PL01`–`PL04`) for `Engine::open_project` / `LoadedProject`
-  pointing directly at a `Kagari.toml` project or workspace directory—3-tier
-  fast path (L0 exact `.kapp` hit keyed by source + `HostContract`, L1 disk
-  `QueryInputs` incremental rebuild, L2 live reload with lazy baseline hydration
-  & cache write-back), Tiered JIT instant startup, and decoupled `kg --watch` /
-  release artifact topologies; not implemented.
+- [Host package compilation](spec/embedding-api.md#package-compilation-cache)
+  covers opt-in disk reuse with `Engine::compile_package` and
+  [source polling](spec/embedding-api.md#source-updates). For a host built
+  without the compiler, see [watching a package](spec/toolchain-tools.md#watching-a-package).
 - [Unified native codegen optimization & backend builder abstraction](unified-codegen-abstraction-design.md):
   queued design (`CG01`–`CG05`) consolidating effect/guard-driven native passes
   (`EffectDesc`, `GuardFact`, `PassPipeline`, physical LICM, minimal GC root
