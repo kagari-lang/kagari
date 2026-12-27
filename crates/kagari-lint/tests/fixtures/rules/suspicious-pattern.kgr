@@ -1,0 +1,67 @@
+mod api {
+    pub struct Token;
+
+    pub const LIMIT: i32 = 10;
+}
+
+use self::api::Token as token;
+use self::api::LIMIT as limit;
+
+enum State {
+    Ready,
+    Waiting,
+}
+
+use self::State::Ready as ready;
+
+struct Box {
+    val token: token,
+    val ready: State,
+}
+
+fn conditions(t: token, state: State) {
+    if val token = t {}
+    while val (x, _) = (1, t) {
+        val _ = x;
+        break;
+    }
+    if val ready = state {}
+    if val api::Token = t {}
+    val api::Token = t;
+    val _ = t;
+}
+
+fn fields(b: Box) -> token {
+    match b {
+        Box { token, ready } => token,
+        Box { token: token, ready: State::Waiting } => token,
+    }
+}
+
+fn explicit(b: Box) -> token {
+    if val Box { token: token, .. } = b {}
+    val Box { token: saved, ready: state } = b;
+    match state {
+        ready => saved,
+        State::Waiting => match saved {
+            token => saved,
+        },
+    }
+}
+
+fn hides_constant(n: i32) -> i32 {
+    match n {
+        limit => limit,
+    }
+}
+
+fn local(limit: i32) -> i32 {
+    match limit {
+        limit => limit,
+    }
+}
+
+fn ordinary(n: i32) -> i32 {
+    val limit = n;
+    limit
+}

@@ -2,7 +2,6 @@
 
 use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion, candidate,
-    patterns::{self, Context},
 };
 use crate::{
     file::FileQueries,
@@ -111,7 +110,7 @@ pub(super) fn candidates(
         (fields.owner, fields.bound)
     };
     let needs_value = literal && bare;
-    let check_constructor = !literal && bare && patterns::context(site) != Context::Declaration;
+    let check_constructor = !literal && bare;
     let mut occupied = None;
     // Only a retained literal field reserves a name and proves that we
     // should supply a separator. A call outside a recovered list does not.

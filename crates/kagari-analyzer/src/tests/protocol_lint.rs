@@ -86,7 +86,15 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
         .iter()
         .filter(|item| item.source.as_deref() == Some("kagari-lint"))
         .collect::<Vec<_>>();
-    assert_eq!(lint.len(), 4, "{merged:?}");
+    assert_eq!(lint.len(), 5, "{merged:?}");
+    let pattern = lint.iter().find(|item| {
+        matches!(&item.code, Some(NumberOrString::String(code)) if code == "suspicious_pattern")
+    }).unwrap();
+    assert_eq!(
+        pattern.range,
+        Range::new(Position::new(22, 11), Position::new(22, 16))
+    );
+    assert!(pattern.message.contains("binds nothing"));
     for (rule, line, column, name, unused) in [
         ("unused_parameter", 3, 8, "visible", true),
         ("unused_binding", 4, 8, "unused", true),
@@ -121,6 +129,14 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
             .any(|item| item.message.contains("unknown_name"))
     );
 
+    for error in ["E0307", "E0108"] {
+        assert!(
+            sema.iter().any(
+                |item| matches!(&item.code, Some(NumberOrString::String(code)) if code == error)
+            ),
+            "{sema:?}"
+        );
+    }
     client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
         settings: json!({"kagari": {"lintEnabled": false}}),
     });

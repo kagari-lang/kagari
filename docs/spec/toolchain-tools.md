@@ -610,6 +610,7 @@ newline = "preserve"
 unused_binding = "warn"
 unused_parameter = "warn"
 derived_hash_with_manual_eq = "warn"
+suspicious_pattern = "warn"
 unnecessary_var = "warn"
 non_snake_case = "warn"
 non_upper_camel_case = "warn"
@@ -659,9 +660,9 @@ preserve `tool::` metadata opaquely, so malformed optional policy does not becom
 language error in those paths. Other tool metadata remains opaque. Required parser,
 resolution, typing, declaration and boundary diagnostics never enter lint policy.
 
-## Six initial rules
+## Lint rules
 
-All six default to **warn**. Findings include source locations and explanatory
+All rules default to **warn**. Findings include source locations and explanatory
 notes, with no executable edits. The static [registry](../../crates/kagari-lint/src/registry.rs)
 is also exposed by `kg lint --list-rules` and `kg explain RULE`.
 
@@ -675,12 +676,30 @@ reported compiler rule or lint.
 | Rule | Scope and rationale | Warn / accepted example | Limits and exemptions |
 | --- | --- | --- | --- |
 | `derived_hash_with_manual_eq` | A derived Hash overlaps handwritten PartialEq in the same package. Equal keys must hash alike. | Manual comparison ignores a field but derived hashing includes it / derive both or implement both consistently | Uses coherence overlap, including sibling modules and generic receivers. Does not prove bound satisfiability or inspect method bodies. |
+| `suspicious_pattern` | An irrefutable binding condition, a constructor selected by field shorthand, or a bare match arm hiding a constant | `if val x = n {}` / `val x = n;` | Uses checked patterns, not capitalization. No automatic rewrite. |
 | `unused_binding` | Local and pattern bindings with no resolved reads; distinct shadowed identities stay distinct | `val unused = record_event();` / `val _unused = record_event();` | Closure reads count; writes alone do not. An initializer may have effects, so deletion is never suggested. |
 | `unused_parameter` | Unread parameters of source function and closure bodies | `fn f(value:i32) {}` / `fn f(_value:i32) {}` | Excludes bodyless signatures, implicit `self`, and underscore names. |
 | `unnecessary_var` | Initialized local `var` with no rebinding | `var count=1; consume(count);` / `var count=1; count+=1;` | Direct/compound writes and nested closure writes count. Member mutation is not rebinding. Captured variables and deferred initialization are conservatively excluded. |
 | `non_snake_case` | Functions/methods, modules, fields, locals and parameters | `fn BadName() {}` / `fn good_name() {}` | Trait implementation methods follow the declaration and are exempt independently; the trait declaration itself can warn. |
 | `non_upper_camel_case` | Named types, traits, generic type parameters, associated types and enum variants | `struct bad_name {}` / `struct GoodName {}` | Acronyms such as `HTTPServer` are accepted; internal underscores are discouraged. |
 | `non_upper_case_globals` | Top-level and associated constants | `const limit:i32=1;` / `const LIMIT:i32=1;` | Ordinary `val` bindings are not constants. |
+
+`suspicious_pattern` uses [pattern resolution](syntax.md#blocks-and-statements)
+without changing it. An irrefutable `if val` or `while val` matches whenever
+its initializer produces a value. A qualified constructor or a braced pattern
+without bindings does not trigger the condition warning. For `struct Token;`,
+`Box { Token }` matches the constructor instead of binding the field; use
+`Box { Token: saved }` to retain the field or `Box { Token: self::Token }`
+to match explicitly. This shorthand warning also applies to enum variants.
+Ordinary constructor arms and ordinary `val` declarations do not warn.
+
+With `const LIMIT: i32 = 10;`, `match 42 { LIMIT => LIMIT }` returns 42.
+The bare arm binds a local, not a constant comparison. This warning requires
+a constant in the module's Value scope (including imports) and no competing
+lexical declaration of that name in the same function. It skips local
+functions, static initializers and nested binding leaves. Use an explicit
+comparison when needed. These findings are optional lint evidence only;
+`check` and `build` do not apply the rule.
 
 The mixed implementation warning points at the selected `Hash` request.
 Related locations identify the handwritten implementations, including

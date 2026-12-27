@@ -1,30 +1,30 @@
 pub struct Token;
 
+enum Sample {
+    Wrap(i32),
+}
+
+use self::Sample::Wrap;
+
 type Alias = Token;
 
 fn make() -> Alias {
     Alias {}
 }
 
-fn keep(x: Token) -> Token {
-    val Token = x;
-    match x {
-        Token => Token,
-    }
-}
-
-fn plain(x: Token) -> Token {
-    val Token = x;
-    val Token = Token;
-    Token
+fn plain(input: Token) -> Token {
+    val local = input;
+    val local = local;
+    local
 }
 
 impl Token {
     fn keep(self) -> Token {
-        fn Token() {}
-        match self {
-            Token => Token,
-        }
+        val callback = |payload: i32| payload;
+        static val count: i32 = 1;
+        nested();
+        fn nested() {}
+        self
     }
 }
 
@@ -42,9 +42,18 @@ mod downstream {
     use crate::facade::*;
 
     fn keep(x: Token) -> Token {
-        match x {
-            Token => Token,
-        }
+        val (Token, _) = (x, 0);
+        Token
+    }
+}
+
+mod masked {
+    use crate::api::*;
+
+    fn Token() {}
+
+    fn keep(Token: i32) -> i32 {
+        Token
     }
 }
 

@@ -6310,9 +6310,14 @@ key now declines a constructor or lexical conflict: two affected functions
 rechecked and one unrelated function still hit. The Type-only control reused
 all three. Source compiler identity changed; rebuild cached source products
 and compiler-bound contracts, not executable ABI. Selected Sema update and
-cache checks (13) and SDK reload controls (3) passed. PB4 owns Analyzer
-and focused lint; PB5 migrates remaining
-fixtures and validates execution. Intermediate checkpoints are not release
+cache checks (13) and SDK reload controls (3) passed.
+PB4 protects constructor identity in completion, imports and renames. Review
+caught conflict transfer, a surviving strong binding and repeated scope walks;
+re-review passed after the fixes. Doubling unrelated functions from 32 to 64
+now visited 39 to 71 headers instead of 1,326 to 4,686 in the rename probe.
+Headless protocol tests keep E0307/E0108 when optional lint is disabled and
+restore `suspicious_pattern` when enabled. PB5 migrates remaining fixtures
+and validates execution. Intermediate checkpoints are not release
 candidates: ordinary binding consumers and fast reuse assumptions must migrate
 together before final acceptance. Rebase the [local edit
 proofs](lsp-architecture-design.md#local-refactors-must-preserve-evaluation)

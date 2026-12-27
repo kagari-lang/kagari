@@ -1,22 +1,23 @@
 //! Identify the module bindings changed by the actual rename edits.
 
-use super::{EditSet, patterns};
+use super::EditSet;
 use crate::ide::{
     highlight::occurrences::Symbol,
-    imports::conflicts::{Export, destinations, pattern_names, scope_has_name},
+    imports::conflicts::{Export, constructor_sensitive_names, destinations, scope_has_name},
     references::target::{Scope, Target},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_hir::imports::{BindingCandidate, ImportKind, ResolvedTarget};
+use kagari_hir::imports::{BindingCandidate, BindingOrigin, ImportKind, ResolvedTarget};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::DeclarationId,
 };
 use kagari_types::names::NameNamespace;
+use std::collections::HashSet;
 
 pub(super) fn captures(
     view: &ProjectView,
@@ -71,6 +72,7 @@ pub(super) fn captures(
 
     // Only an edited, unaliased terminal changes its local spelling. An
     // explicit alias stays put unless that alias is itself the starting scope.
+    let mut renamed_imports = HashSet::new();
     let files = edits.keys().map(|key| key.0);
     for module in view.modules_for_files(files, cancel)? {
         for directive in &module.names().imports.directives {
@@ -83,6 +85,7 @@ pub(super) fn captures(
                     .next()
                     .is_some()
             {
+                renamed_imports.insert(directive.id);
                 pending.push(Export {
                     owner: module.identity(),
                     visibility: directive.visibility,
@@ -110,8 +113,25 @@ pub(super) fn captures(
         }
         _ => variant.is_some(),
     };
-    let Some(modules) = destinations(view, pending, cancel)? else {
+    let Some(modules) = destinations(view, pending, |_| true, cancel)? else {
         return Ok(true);
+    };
+    // A surviving strong Value blocks both lookup and propagation through
+    // later globs. An edited import is itself a root, not a blocker.
+    let unmasked = |reader: ModuleView<'_>| {
+        let Some(entry) = reader.names().items.entry(old, NameNamespace::Value) else {
+            return true;
+        };
+        entry.strong.iter().all(|binding| match binding.origin {
+            BindingOrigin::Declaration(_) => target.alias.is_none() && reader.identity() == owner,
+            BindingOrigin::NamedImport(id) => {
+                renamed_imports.contains(&id)
+                    || target
+                        .alias
+                        .is_some_and(|alias| binding.location == Some(alias))
+            }
+            _ => false,
+        })
     };
     let mut revealed = Vec::new();
     for module in modules {
@@ -121,15 +141,16 @@ pub(super) fn captures(
             return Ok(true);
         }
         if constructor {
-            for binding in pattern_names(module, cancel) {
-                if binding? == new {
-                    return Ok(true);
-                }
+            if captures_lexical(module, new, cancel)? {
+                return Ok(true);
             }
             continue;
         }
 
         // A revealed constructor can have wider visibility than the old binding.
+        if !unmasked(module) {
+            continue;
+        }
         for candidate in fallback_values(module, old, &target.symbol) {
             cancel.check()?;
             if candidate
@@ -145,11 +166,25 @@ pub(super) fn captures(
             }
         }
     }
-    let Some(readers) = destinations(view, revealed, cancel)? else {
+
+    let Some(readers) = destinations(view, revealed, unmasked, cancel)? else {
         return Ok(true);
     };
     for reader in readers {
-        if patterns::captures(reader, old, cancel, |_| true)? {
+        if captures_lexical(reader, old, cancel)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn captures_lexical(
+    module: ModuleView<'_>,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, AnalysisError> {
+    for binding in constructor_sensitive_names(module, cancel) {
+        if binding? == name {
             return Ok(true);
         }
     }

@@ -3,12 +3,12 @@ use crate::{
     ide::completion::{CompletionKind, CompletionList, CompletionRelevance},
     query_tests::with_standard_sources,
 };
-use kagari_sema::db::SemanticDb;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_sema::db::{ProjectView, SemanticDb};
+use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/lsp/completion-named-fields.kgr");
 
-fn completions(source: &str) -> impl Fn(&str) -> CompletionList + '_ {
+fn analyze(source: &str) -> (FileId, ProjectView) {
     let file = SourceFile::new("fields.kgr", source);
     let id = file.id();
     let view = SemanticDb::default()
@@ -17,6 +17,11 @@ fn completions(source: &str) -> impl Fn(&str) -> CompletionList + '_ {
             &Default::default(),
         )
         .unwrap();
+    (id, view)
+}
+
+fn completions(source: &str) -> impl Fn(&str) -> CompletionList + '_ {
+    let (id, view) = analyze(source);
     move |anchor| {
         let offset = source.find(anchor).unwrap() + anchor.len();
         view.queries()
@@ -176,20 +181,45 @@ fn pattern_labels_require_a_matching_owner_and_stop_at_rest() {
 }
 
 #[test]
-fn pattern_shorthand_respects_variant_aliases_and_lexical_shadowing() {
-    let text = SOURCE
+fn pattern_shorthand_avoids_variants_and_their_aliases_in_all_patterns() {
+    let mut text = SOURCE
         .replace("Flags { None: _, active: _ }", "Flags { No, ac }")
+        .replace("Flags { active: _, .. }", "Flags { ac, .. }");
+    for (anchor, name, edit) in [
+        ("Flags { No", "None", "None: _"),
+        ("Flags { None: _, ac", "active", "active: _"),
+        ("val Flags { ac", "active", "active: _"),
+        ("\n        Flags { ac", "active", "active: _"),
+    ] {
+        let list = completions(&text)(anchor);
+        let field = list
+            .candidates
+            .iter()
+            .find(|item| item.label == name)
+            .unwrap();
+        assert_eq!(field.kind, CompletionKind::Field, "{anchor}");
+        assert_eq!(field.insertion.as_deref(), Some(edit), "{anchor}");
+        text.replace_range(
+            list.replacement.start..list.replacement.end,
+            field.insertion.as_deref().unwrap(),
+        );
+    }
+    assert_eq!(text, SOURCE);
+    let (id, checked) = analyze(&text);
+    let errors = checked.diagnostics(id, &Default::default()).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn pattern_shorthand_distinguishes_siblings_from_alternatives() {
+    let text = SOURCE
         .replace("ready: _, amount", "ready: amount, am")
         .replace("amount: _ }) = pair", "am }) = pair")
         .replace("Err(Fixed { amount })", "Err(Fixed { am })");
     let at = completions(&text);
     for (anchor, name, insertion) in [
-        ("Flags { No", "None", Some("None: _")),
-        ("Flags { No, ac", "active", Some("active: _")),
-        ("val Flags { ac", "active", None),
         ("(amount, Fixed { am", "amount", Some("amount: _")),
         ("Err(Fixed { am", "amount", None),
-        ("\n        Flags { ac", "active", None),
         (
             "Applied::Hit { ready: amount, am",
             "amount",

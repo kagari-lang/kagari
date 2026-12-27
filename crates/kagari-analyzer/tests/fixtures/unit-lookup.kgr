@@ -24,7 +24,9 @@ fn fresh(x: Box) -> origin::Tag<i32> {
     }
 }
 
-fn shadow() -> origin::Tag<i32> {
-    val T = T::<i32>;
-    T
+type Local = origin::Tag<i32>;
+
+fn shadow() -> Local {
+    val Local = T::<i32>;
+    Local
 }

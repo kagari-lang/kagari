@@ -11,7 +11,10 @@ use kagari_hir::{
     },
     lower::LoweredModule,
 };
-use kagari_sema::resolver::resolved::{Binding, ResolvedName, ResolvedNames};
+use kagari_sema::{
+    declarations::{Declaration, Declarations},
+    resolver::resolved::{Binding, ResolvedName, ResolvedNames},
+};
 use std::{cmp::Reverse, collections::HashSet};
 
 #[derive(Debug)]
@@ -61,6 +64,46 @@ impl<'a, 'c> ScopeIndex<'a, 'c> {
             cancel,
         };
         Self::build(lowered, names, Some(cursor)).collect_visible(anchor, offset)
+    }
+
+    /// The region in which removing this declaration could expose a module
+    /// name. An earlier lexical blocker survives even across a capture barrier.
+    pub(crate) fn unshadowed_extent(
+        lowered: &'a LoweredModule,
+        names: &'a ResolvedNames,
+        declarations: &Declarations,
+        target: &Declaration,
+        cancel: &'c CancellationToken,
+    ) -> Option<Span> {
+        let declaration = target.origin.range.start;
+        let cursor = Cursor {
+            anchor: declaration,
+            offset: declaration,
+            cancel,
+        };
+        let index = Self::build(lowered, names, Some(cursor));
+        // Scopes are created outside-in, with hoisted items installed before
+        // sequential declarations. An initializer can precede its own binding.
+        for scope in &index.scopes {
+            if !(scope.span.start..scope.span.end).contains(&declaration) {
+                continue;
+            }
+            for (binding, start) in &scope.bindings {
+                if binding.name != target.name {
+                    continue;
+                }
+                if declarations
+                    .target(binding.resolved.clone())
+                    .is_some_and(|decl| decl.id == target.id)
+                {
+                    return Some(Span::new(*start, scope.span.end));
+                }
+                if *start <= declaration {
+                    return None;
+                }
+            }
+        }
+        None
     }
 
     fn build(

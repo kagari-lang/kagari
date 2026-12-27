@@ -4,6 +4,14 @@ struct Box {
     val stored: Item,
 }
 
+fn plain(input: Item) -> Item {
+    val callback = |payload: i32| payload;
+    static val count: i32 = 1;
+    fn nested() {}
+    val (first, _) = (input, 0);
+    first
+}
+
 fn identity(x: Item) -> Item {
     match x {
         held => held,

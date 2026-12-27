@@ -925,8 +925,11 @@ ordinary `StructInit` facts. A selected unit pattern has an empty field list,
 not an enum variant or local. Static initializer commitments retain the
 selected declaration even when matching emits no operations.
 
-Completion preserves an existing argument suffix and inserts a bare constructor
-in operand and pattern positions. Imports and renames must account for both
+Completion preserves an existing argument suffix. It can insert a bare unit
+constructor in operands and refutable contexts. In ordinary declarations and
+`for`, use a proven explicit path instead. When field shorthand would select
+a constructor, offer an explicit projection such as `Token: _`.
+Imports and renames must account for both
 introducing and uncovering a constructor: in `match x { Token => Token }`,
 changing a binding to a pattern can replace the original object with a fresh
 one. Qualify an import or withhold an unsafe edit. Withhold qualifier edits

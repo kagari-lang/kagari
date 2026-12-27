@@ -438,8 +438,12 @@ const UNIT_IMPORT: &str = include_str!("../../../tests/fixtures/lsp/actions-unit
 fn assert_preserved_patterns(view: &ProjectView, file: FileId) {
     let cancel = CancellationToken::default();
     let source = view.source(file).unwrap().text();
-    for (pattern, name) in [("Token =>", "Token"), ("Stored } =>", "Stored")] {
-        let read = source.find(&format!("=> {name}")).unwrap() + 3;
+    for (pattern, usage) in [
+        ("Token =>", "=> Token"),
+        ("Stored } =>", "=> Stored"),
+        ("Input: i32", "(Input, 0)"),
+    ] {
+        let read = source.find(usage).unwrap() + usage.find(char::is_alphabetic).unwrap();
         let binding = view
             .queries()
             .definition_location(file, read, &cancel)
@@ -456,6 +460,7 @@ fn unit_import_preserves_local_and_glob_reader_pattern_identity() {
     let diagnostics = view.diagnostics(file, &cancel).unwrap();
     let mut applied = UNIT_IMPORT.to_owned();
     for (name, at, value) in [
+        ("Input", UNIT_IMPORT.rfind("Input").unwrap(), true),
         ("Stored", UNIT_IMPORT.rfind("Stored").unwrap(), true),
         ("Token", UNIT_IMPORT.rfind("Token").unwrap(), true),
         ("Token", UNIT_IMPORT.find("Token)").unwrap(), false),
@@ -503,7 +508,7 @@ fn unit_import_preserves_local_and_glob_reader_pattern_identity() {
     let errors = updated.diagnostics(file, &cancel).unwrap();
     assert!(errors.is_empty(), "{applied}: {errors:?}");
     assert_preserved_patterns(&updated, file);
-    for name in ["Token", "Stored"] {
+    for name in ["Token", "Stored", "Input"] {
         assert_unit_expression(&updated, file, &format!("crate::factory::{name}"), "Marker");
     }
 }
@@ -575,6 +580,10 @@ fn explicit_unit_import_checks_the_introduced_spelling_in_glob_readers() {
         ("use crate::factory::To;", "Token", false),
         ("use crate::factory::Ma as Token;", "Marker", false),
         ("use crate::factory::Ma as Stored;", "Marker", false),
+        ("use crate::factory::Ma as plain;", "Marker", false),
+        ("use crate::factory::Ma as payload;", "Marker", false),
+        ("use crate::factory::Ma as nested;", "Marker", false),
+        ("use crate::factory::Ma as count;", "Marker", false),
         ("use crate::factory::To as held;", "Token", true),
         (
             "mod relay { pub use crate::factory::Ma as Stored; }",
@@ -691,6 +700,28 @@ fn explicit_import_edits_preserve_the_effective_pattern_target() {
             assert!(errors.is_empty(), "{applied}: {errors:?}");
             check_target(&updated, file, &applied, expected);
         }
+    }
+}
+
+#[test]
+fn import_replacement_checks_both_old_and_new_value_names() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/actions-binding-masks.kgr");
+    let cancel = CancellationToken::default();
+    let (view, file) = analyze(SOURCE, &cancel);
+    let errors = view.diagnostics(file, &cancel).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let start = SOURCE.find("{Field, Arg, Late}").unwrap();
+    // The first two edits expose constructors behind a named import. The
+    // last removes the constructor test from only the second alternative.
+    for (name, unsafe_label) in [("Field", "Fields"), ("Arg", "Args"), ("Late", "Later")] {
+        let offset = start + SOURCE[start..].find(name).unwrap() + name.len();
+        let menu =
+            agreement::complete(&[&view], file, offset, None, InsertionStyle::Plain, &cancel)
+                .unwrap()
+                .unwrap();
+        let offered = |label| menu.candidates.iter().any(|group| group[0].label == label);
+        assert!(offered(name), "{name}");
+        assert!(!offered(unsafe_label), "{unsafe_label}");
     }
 }
 

@@ -51,6 +51,8 @@ mod split {
         val by_type: Token = Token {};
         val from_glob: api::Tag<i32> = Tag;
         val from_alias: Tag = Tag {};
+        val self::Token = by_value;
+        var (self::Tag, other) = (from_glob, by_type);
     }
 }
 
@@ -76,8 +78,8 @@ fn construct() {
     val explicit = Tag::<i32>;
     val inferred: Tag<i32> = Tag;
     val wrapped: Option<Token> = Some(Token);
-    val Token = Token;
-    val stored: Token = Token;
+    val saved = Token;
+    val stored: Token = saved;
     val fresh = Token::make();
     val record = Token {};
     val qualified = api::Token;
@@ -99,14 +101,19 @@ fn inspect(input: Option<Token>, tag: Tag<i32>) {
     match tag {
         Tag => true,
     };
-    for Tag in [tag] {}
+    for self::Tag in [tag] {}
     val api::Tag = tag;
+    if val Tag = tag {}
+    val Tag =
+        tag else {
+            return;
+        };
 }
 
 fn fields(packet: Packet) -> Token {
     match packet {
         Packet { Token: _ } => Token,
     };
-    val Packet { Token } = packet;
-    Token
+    val Packet { Token: saved } = packet;
+    saved
 }

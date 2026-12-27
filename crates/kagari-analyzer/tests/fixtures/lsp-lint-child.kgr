@@ -16,3 +16,15 @@ fn tick() -> i32 {
 fn error() {
     unknown_name();
 }
+
+struct Token;
+
+fn condition() {
+    if val Token = Token {}
+}
+
+fn declaration() {
+    val Token = Token;
+}
+
+fn parameter(Token: i32) {}

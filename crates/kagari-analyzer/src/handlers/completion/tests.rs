@@ -445,13 +445,18 @@ fn shared_imports_refill_after_a_disagreed_invocation_and_keep_later_routes() {
 #[test]
 fn shared_routes_require_agreement_even_on_the_other_namespace() {
     const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/completion-shared.kgr");
-    for (source, marker) in [
-        (SOURCE.replace("bridge::fetch", "bridge::fe"), "bridge::fe"),
+    for (source, marker, left_kind) in [
+        (
+            SOURCE.replace("bridge::fetch", "bridge::fe"),
+            "bridge::fe",
+            CompletionItemKind::STRUCT,
+        ),
         (
             SOURCE
                 .replace("use crate::bridge::fetch;\n", "")
                 .replace("    fetch();", "    fe();"),
             "    fe",
+            CompletionItemKind::FUNCTION,
         ),
     ] {
         let mut sources = SourceDatabase::default();
@@ -479,20 +484,26 @@ fn shared_routes_require_agreement_even_on_the_other_namespace() {
             .unwrap();
         let column = source.lines().nth(line).unwrap().find(marker).unwrap() + marker.len();
         let cursor = Position::new(line as u32, column as u32);
-        let offers_function = |owners: &[Arc<ProjectView>]| {
+        let fetch_kinds = |owners: &[Arc<ProjectView>]| {
             let versions = [ContextVersion(1), ContextVersion(2)];
             let input = request(owners, &versions[..owners.len()]);
             let list: CompletionList =
                 from_value(complete_request(file, &input, cursor, &Default::default()).unwrap())
                     .unwrap();
-            list.items.iter().any(|item| {
-                item.label == "fetch" && item.kind == Some(CompletionItemKind::FUNCTION)
-            })
+            list.items
+                .into_iter()
+                .filter(|item| item.label == "fetch")
+                .map(|item| item.kind)
+                .collect::<Vec<_>>()
         };
-        for view in &views {
-            assert!(offers_function(std::slice::from_ref(view)), "{source}");
+        for (view, kind) in views.iter().zip([left_kind, CompletionItemKind::FUNCTION]) {
+            assert_eq!(
+                fetch_kinds(std::slice::from_ref(view)),
+                [Some(kind)],
+                "{source}"
+            );
         }
-        assert!(!offers_function(&views), "{source}");
+        assert!(fetch_kinds(&views).is_empty(), "{source}");
     }
 }
 

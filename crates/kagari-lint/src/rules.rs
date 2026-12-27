@@ -1,5 +1,7 @@
 //! Rule predicates use syntax spelling and checked semantic facts.
 
+mod patterns;
+
 use crate::{
     Finding, FindingKind, LintError,
     registry::LintId,
@@ -17,6 +19,7 @@ use kagari_source::{
 };
 use kagari_syntax::ast::{borrow::Ast, misc::ParamList, selection::test_only, visit::NodeRef};
 use kagari_types::language::Protocol;
+use std::collections::HashSet;
 
 pub(crate) fn collect(
     snapshot: &ProjectView,
@@ -45,6 +48,7 @@ pub(crate) fn collect(
     if declarations_eligible {
         derived_hash(snapshot, facts, out, cancel)?;
     }
+    let mut shorthand = HashSet::new();
     let mut check_node = |node: NodeRef<'_>| {
         // Inline bodies belong to their own logical modules.
         if matches!(node, NodeRef::ModuleBody(_)) || cancel.check().is_err() {
@@ -52,6 +56,11 @@ pub(crate) fn collect(
         }
         if declarations_eligible {
             match node {
+                NodeRef::PatternField(field) if field.is_shorthand() => {
+                    if let Some(name) = field.name() {
+                        shorthand.insert(name.body_span().start);
+                    }
+                }
                 NodeRef::FnDef(function) if function.body().is_none() => {
                     declaration_parameters(file, function.param_list(), out)
                 }
@@ -102,7 +111,11 @@ pub(crate) fn collect(
     }
     cancel.check()?;
 
-    for binding in usage::binding_usage(file, cancel)? {
+    if !declarations_eligible {
+        return Ok(());
+    }
+    patterns::collect(facts, &shorthand, out, cancel)?;
+    for binding in usage::binding_usage(facts, cancel)? {
         cancel.check()?;
         let name = &binding.declaration.name;
         let Some(location) = binding.declaration.source_location() else {

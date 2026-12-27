@@ -77,7 +77,7 @@ fn unit_constructor_navigation_keeps_the_value_winner_and_local_shadow() {
             Some(definition.origin)
         );
     }
-    let shadow = text.rfind('T').unwrap();
+    let shadow = text.rfind("Local").unwrap();
     assert!(
         queries
             .source_targets_at(file, shadow, &cancel)
@@ -86,7 +86,7 @@ fn unit_constructor_navigation_keeps_the_value_winner_and_local_shadow() {
     );
     assert_eq!(
         local.definition_at(shadow).unwrap().origin.range.start,
-        text.find("T =").unwrap()
+        text.find("Local = T::<").unwrap()
     );
     let highlights = queries
         .document_highlights(file, pattern, &cancel)

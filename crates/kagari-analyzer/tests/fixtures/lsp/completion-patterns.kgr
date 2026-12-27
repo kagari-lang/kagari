@@ -30,10 +30,10 @@ fn inspect(x: V, active: bool) -> i32 {
     }
 }
 
-fn nested(x: Option<V>, None: i32) -> i32 {
+fn nested(x: Option<V>, fallback: i32) -> i32 {
     match x {
         Some(V::Pair(..)) => 1,
-        Some(_) => None,
+        Some(_) => fallback,
         Option::None => 0,
     }
 }

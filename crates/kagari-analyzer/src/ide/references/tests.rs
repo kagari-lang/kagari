@@ -5,6 +5,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
+    diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
     source_database::{SourceDatabase, SourceLayer},
 };
@@ -637,32 +638,154 @@ fn rename_cannot_reveal_a_constructor_behind_a_pattern_binding() {
     let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let queries = WorkspaceQueries::new(&views, &views, &physical, None);
-    let rename = |offset| {
+    let rename = |offset, name| {
         queries
-            .rename(file, offset, Some("saved"), |_| true, &cancel)
+            .rename(file, offset, name, |_| true, &cancel)
             .unwrap()
     };
-    for text in ["val Token", "fn Token", "pub fn Token", "as Token"] {
+    // Removing a module-level mask can expose the glob in a different body
+    // or module, without editing the affected declaration.
+    for text in ["pub fn Token", "\n    fn Token", "as Token"] {
         let offset = UNIT_SHADOWS.find(text).unwrap() + text.len() - "Token".len();
-        assert!(
-            queries
-                .rename(file, offset, None, |_| true, &cancel)
-                .unwrap()
-                .is_some(),
-            "{text}"
-        );
-        assert!(rename(offset).is_none(), "{text}");
+        assert!(rename(offset, None).is_some(), "{text}");
+        assert!(rename(offset, Some("saved")).is_none(), "{text}");
     }
-    // A declaration without else always binds, even if a constructor is visible.
-    let plain = UNIT_SHADOWS.rfind("Token = x").unwrap();
-    let changes = rename(plain).unwrap().changes;
+    for name in ["local", "input", "payload", "nested", "count"] {
+        let offset = UNIT_SHADOWS.find(name).unwrap();
+        for constructor in ["Token", "Wrap"] {
+            assert!(
+                rename(offset, Some(constructor)).is_none(),
+                "{name} -> {constructor}"
+            );
+        }
+        assert!(rename(offset, Some("Alias")).is_some(), "{name}");
+    }
+    // Only the initializer of the second declaration reads the first local.
+    let plain = UNIT_SHADOWS.find("local = input").unwrap();
+    let changes = rename(plain, Some("Alias")).unwrap().changes;
     assert_eq!(
         changes.iter().map(|s| s.range.start).collect::<Vec<_>>(),
         [
             plain,
-            UNIT_SHADOWS.find("Token = Token;").unwrap() + "Token = ".len()
+            UNIT_SHADOWS.find("local = local;").unwrap() + "local = ".len()
         ]
     );
+    let mut edited = UNIT_SHADOWS.to_owned();
+    for site in changes.iter().rev() {
+        edited.replace_range(site.range.start..site.range.end, "Alias");
+    }
+    sources.set("lib.kgr", edited, SourceLayer::Base).unwrap();
+    let updated = sources.snapshot();
+    let views = [project(&updated, None, "lib", &cancel)];
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let reverse = WorkspaceQueries::new(&views, &views, &updated, None)
+        .rename(
+            file,
+            changes[1].range.start,
+            Some("local"),
+            |_| true,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reverse.changes.iter().map(|s| s.range).collect::<Vec<_>>(),
+        changes.iter().map(|s| s.range).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn surviving_strong_value_blocks_a_revealed_glob_constructor() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let input = UNIT_SHADOWS.replace(
+        "use crate::facade::*;",
+        "use crate::facade::*;\n    fn Token() {}",
+    );
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), &input);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let offset = input.find("pub fn Token").unwrap() + "pub fn ".len();
+    let plan = WorkspaceQueries::new(&views, &views, &physical, None)
+        .rename(file, offset, Some("saved"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    let [site] = plan.changes.as_slice() else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(site.range, Span::new(offset, offset + "Token".len()));
+    let mut edited = input.clone();
+    edited.replace_range(site.range.start..site.range.end, "saved");
+    sources.set("lib.kgr", edited, SourceLayer::Base).unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    for view in [&views[0], &after] {
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let read = input.find("Token\n    }\n}").unwrap();
+        let binding = view
+            .queries()
+            .definition_at(file, read, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(binding.id, DeclarationId::Binding(_)));
+        assert_eq!(binding.origin.range.start, input.find("Token, _").unwrap());
+    }
+}
+
+#[test]
+fn repairing_a_conflicting_binder_must_not_reinterpret_another_leaf() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-recovery.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert_eq!(diagnostics.len(), 5, "{diagnostics:?}");
+    let mut edited = INPUT.to_owned();
+    for prefix in ["before_function(", "before_static("] {
+        let start = INPUT.find(prefix).unwrap() + prefix.len();
+        edited.replace_range(start..start + "Token".len(), "saved");
+    }
+    sources
+        .set("lib.kgr", edited.clone(), SourceLayer::Base)
+        .unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    let moved = after.diagnostics(file, &cancel).unwrap();
+    for text in ["fn Token", "static val Token"] {
+        let offset = edited.rfind(text).unwrap() + text.len() - "Token".len();
+        assert!(
+            moved.iter().any(
+                |d| matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. })
+                    && d.span.is_some_and(|span| span.start == offset)
+            ),
+            "{moved:?}"
+        );
+    }
+
+    for (site, safe) in [
+        ("parameter(", false),
+        ("fn Token", false),
+        ("before_function(", false),
+        ("before_static(", false),
+        ("independent(", true),
+    ] {
+        let start = INPUT.find(site).unwrap();
+        let offset = start + INPUT[start..].find("Token").unwrap();
+        assert!(diagnostics.iter().any(|d| {
+            matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. })
+                && d.span.is_some_and(|span| span.start == offset)
+        }));
+        let rename = |name| {
+            queries
+                .rename(file, offset, name, |_| true, &cancel)
+                .unwrap()
+        };
+        assert!(rename(None).is_some(), "{site}");
+        assert_eq!(rename(Some("saved")).is_some(), safe, "{site}");
+    }
 }
 
 #[test]
@@ -725,7 +848,9 @@ fn unit_constructor_rename_preserves_aliases_and_downstream_pattern_bindings() {
     let alias = INPUT.find("Token =>").unwrap();
     // Neither old spelling occurs in the reader. A capture here would return a
     // new object in place of the input or its stored field, without a type error.
-    assert!(rename(declaration, "held").is_none());
+    for name in ["held", "first", "input", "payload", "count", "nested"] {
+        assert!(rename(declaration, name).is_none(), "{name}");
+    }
     assert!(rename(alias, "stored").is_none());
     assert!(rename(alias, "Item").is_none());
     assert!(
@@ -781,7 +906,7 @@ fn unit_constructor_rename_preserves_aliases_and_downstream_pattern_bindings() {
             Some(origin)
         );
     }
-    for binding in ["held", "stored"] {
+    for binding in ["held", "stored", "first"] {
         let read = READER.rfind(binding).unwrap();
         let target = snapshot
             .definition_at(reader, read, &cancel)

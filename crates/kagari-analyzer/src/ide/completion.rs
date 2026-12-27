@@ -555,9 +555,13 @@ impl SnapshotQueries<'_> {
                 }
             }
         }
-        if let Some(file) = query.as_ref() {
-            patterns::complete(self.analysis, file, &site, &mut candidates, cancel)?;
-        }
+        patterns::complete(
+            self.analysis,
+            query.as_ref(),
+            &site,
+            &mut candidates,
+            cancel,
+        )?;
         if style != InsertionStyle::Plain
             && let Some((ty, arity)) = function
             && !constant

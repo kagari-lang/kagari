@@ -146,6 +146,33 @@ fn diagnostics(#[case] case: &Case) {
 }
 
 #[test]
+fn suspicious_pattern_is_optional_and_obeys_lint_policy() {
+    let project = Project::new();
+    project.write("Kagari.toml", "[package]\nname='app'\nversion='1.0.0'");
+    project.write(
+        "src/lib.kgr",
+        include_str!("fixtures/suspicious-pattern.kgr"),
+    );
+    project.write("Kagari.tools.toml", "[lint]\nsuspicious_pattern='deny'");
+    for command in ["check", "build"] {
+        let output = project.run(&[command, "--message-format", "json"]);
+        assert!(
+            wire::report(&output, command, [1, 0, 0])
+                .diagnostics
+                .is_empty()
+        );
+    }
+    let denied = project.run(&["lint", "--message-format", "json"]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let records = wire::report(&denied, "lint", [0, 1, 0]).diagnostics;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].code, "suspicious_pattern");
+    assert_eq!(records[0].severity, "error");
+    let allowed = project.run(&["lint", "-A", "suspicious_pattern", "-D", "warnings"]);
+    assert!(allowed.status.success(), "{allowed:?}");
+}
+
+#[test]
 fn fixture_inventory() {
     fixtures::inventory(&fixture_root()).unwrap();
 }

@@ -791,6 +791,10 @@ fn explain_resolves_codes_slugs_and_lints_without_a_project() {
         "{lint}"
     );
     assert!(lint.contains("effects"), "{lint}");
+    let pattern = explain("suspicious_pattern");
+    assert!(pattern.contains("while val"), "{pattern}");
+    assert!(pattern.contains("Box { Token: saved }"), "{pattern}");
+    assert!(pattern.contains("never compares a constant"), "{pattern}");
 
     for (query, suggestion) in [
         ("argument-type-mismach", Some("argument-type-mismatch")),
@@ -821,7 +825,8 @@ fn lint_cli_policy_required_errors_and_rule_help() {
     let list = project.run(&["lint", "--list-rules"]);
     assert!(list.status.success());
     let rules = String::from_utf8(list.stdout).unwrap();
-    assert_eq!(rules.lines().count(), 7);
+    assert_eq!(rules.lines().count(), 8);
+    assert!(rules.contains("suspicious_pattern (default: Warn, stage: Semantic)"));
     assert!(rules.contains("derived_hash_with_manual_eq (default: Warn, stage: Semantic)"));
     assert!(!project.0.join("target").exists());
     assert_eq!(

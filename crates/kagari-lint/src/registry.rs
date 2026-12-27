@@ -11,6 +11,7 @@ pub enum LintId {
     NonUpperCamelCase,
     NonUpperCaseGlobals,
     DerivedHashWithManualEq,
+    SuspiciousPattern,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +31,7 @@ pub struct Rule {
     pub limitation: &'static str,
 }
 
-pub const RULES: [Rule; 7] = [
+pub const RULES: [Rule; 8] = [
     Rule {
         default_level: Level::Warn,
         id: LintId::UnusedBinding,
@@ -100,6 +101,16 @@ pub const RULES: [Rule; 7] = [
         scope: "Derived Hash requests with an overlapping handwritten PartialEq in the same package.",
         example: "Warn: #[derive(Hash)] struct Key {} with a manual PartialEq. Pass: #[derive(PartialEq, Hash)] struct Key {}",
         limitation: "Receiver overlap does not prove a violation. Derive both traits or implement both consistently.",
+    },
+    Rule {
+        default_level: Level::Warn,
+        id: LintId::SuspiciousPattern,
+        name: "suspicious_pattern",
+        stage: Stage::Semantic,
+        rationale: "A pattern can always match, bind instead of comparing, or select a constructor instead of binding.",
+        scope: "Irrefutable `if val` and `while val` conditions, field shorthand selecting a constructor, and bare match arms hiding a constant. A bare binding never compares a constant.",
+        example: "With `struct Token;`, `Box { Token }` binds nothing. Use `Box { Token: saved }` to bind the field or `Box { Token: self::Token }` to match explicitly.",
+        limitation: "Choose whether to bind, discard or test the value explicitly. No automatic rewrite is suggested.",
     },
 ];
 

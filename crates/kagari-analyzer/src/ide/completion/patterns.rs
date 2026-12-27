@@ -4,7 +4,10 @@ use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion, NameRole,
     SiteKind, candidate, expected, struct_fields,
 };
-use crate::{file::FileQueries, ide::constructors};
+use crate::{
+    file::FileQueries,
+    ide::{constructors, imports},
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identifier::is_identifier,
@@ -31,25 +34,16 @@ use kagari_types::{
 };
 use std::collections::HashSet;
 
-#[derive(PartialEq, Eq)]
-pub(super) enum Context {
-    Declaration,
-    Iteration,
-    Refutable,
-}
-
-pub(super) fn context(site: &CompletionSite<'_>) -> Context {
+fn allows_refutable(site: &CompletionSite<'_>) -> bool {
     for node in site.enclosing.iter().rev() {
         match node {
-            NodeRef::BindingStmt(binding) if binding.else_block().is_none() => {
-                return Context::Declaration;
-            }
-            NodeRef::ForExpr(_) => return Context::Iteration,
-            NodeRef::MatchExpr(_) | NodeRef::BindingStmt(_) | NodeRef::BindingCondition(_) => break,
+            NodeRef::BindingStmt(binding) => return binding.else_block().is_some(),
+            NodeRef::ForExpr(_) => return false,
+            NodeRef::MatchExpr(_) | NodeRef::BindingCondition(_) => return true,
             _ => {}
         }
     }
-    Context::Refutable
+    false
 }
 
 enum Position<'a> {
@@ -138,7 +132,7 @@ fn positional_slot(
 
 pub(super) fn complete(
     view: &ProjectView,
-    file: &FileQueries<'_>,
+    file: Option<&FileQueries<'_>>,
     site: &CompletionSite<'_>,
     items: &mut Vec<CompletionCandidate>,
     cancel: &CancellationToken,
@@ -163,29 +157,37 @@ pub(super) fn complete(
         });
         return Ok(());
     }
-    let context = context(site);
-    if bare && context == Context::Declaration {
-        items.retain(|item| item.kind != CompletionKind::Variant && !item.unit_constructor);
-        return Ok(());
-    }
-    let (Some(position), Some(owner)) = (position(site, cancel)?, file.body_owner()) else {
+    let refutable = allows_refutable(site);
+    let non_constructor =
+        |item: &CompletionCandidate| item.kind != CompletionKind::Variant && !item.unit_constructor;
+    let body = file.and_then(|file| file.body_owner().map(|owner| (file, owner)));
+    let (Some((file, owner)), Some(position)) = (body, position(site, cancel)?) else {
+        if !refutable {
+            items.retain(non_constructor);
+        }
         return Ok(());
     };
     let Some((expected, scrutinee)) = destination(file, owner, position, cancel)? else {
-        items.retain(|item| item.kind != CompletionKind::Variant && !item.unit_constructor);
+        items.retain(non_constructor);
         return Ok(());
     };
     let vacant = bare && site.replacement.start == site.replacement.end;
     let arm = scrutinee.is_some() && new_arm(site);
     if arm && vacant && checked_final_gap(file, owner, site) {
-        items.retain(|item| item.kind != CompletionKind::Variant && !item.unit_constructor);
+        items.retain(non_constructor);
         return Ok(());
     }
     if expected.is_unresolved() {
+        if !refutable {
+            items.retain(non_constructor);
+        }
         return Ok(());
     }
-    let (Context::Refutable, TyKind::Enum(ty)) = (context, expected.kind()) else {
-        let structure = constructors::as_struct(&expected);
+    let (true, TyKind::Enum(ty)) = (refutable, expected.kind()) else {
+        let Some(structure) = constructors::as_struct(&expected) else {
+            items.retain(non_constructor);
+            return Ok(());
+        };
         items.retain_mut(|item| {
             if !item.unit_constructor {
                 return item.kind != CompletionKind::Variant;
@@ -193,7 +195,7 @@ pub(super) fn complete(
             let Some(DeclarationId::Definition(id)) = &item.declaration else {
                 return false;
             };
-            if structure.is_none_or(|ty| &ty.declaration != id) || bare && item.label == "_" {
+            if &structure.declaration != id || bare && item.label == "_" {
                 return false;
             }
             item.ty = Some(expected.clone());
@@ -203,6 +205,15 @@ pub(super) fn complete(
             }
             true
         });
+        if bare && !refutable {
+            // Braces would select Type, which can denote a different struct.
+            for item in items.iter_mut().filter(|item| item.unit_constructor) {
+                let path = format!("self::{}", item.label);
+                let target = imports::resolve(file.module, &path, NameNamespace::Value, cancel)?;
+                item.insertion = (target.as_ref() == Some(&structure.declaration)).then_some(path);
+            }
+            items.retain(|item| !item.unit_constructor || item.insertion.is_some());
+        }
         return Ok(());
     };
     items.retain(|item| !item.unit_constructor);

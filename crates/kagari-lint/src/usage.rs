@@ -9,7 +9,7 @@ use kagari_hir::hir::{
     stmt::StmtKind,
     writeability::Writeability,
 };
-use kagari_sema::{db::ModuleView, declarations::Declaration, resolver::resolved::ResolvedName};
+use kagari_sema::{AnalyzedModule, declarations::Declaration, resolver::resolved::ResolvedName};
 use std::collections::HashMap;
 
 /// Source binding category; closures use local IDs but are still parameters.
@@ -32,21 +32,22 @@ pub(crate) struct BindingUsage {
     pub initialized: bool,
 }
 
+/// Requires valid shared declarations before consulting individual bodies.
+pub(crate) fn eligible_body(facts: &AnalyzedModule, owner: HirOwner) -> bool {
+    let HirOwner::Body(owner @ (BodyOwner::Function(_) | BodyOwner::Static(_))) = owner else {
+        return false;
+    };
+    facts.typed.body(owner).is_some_and(|body| body.is_valid())
+}
+
 /// Collects eligible binding/read/write/capture facts once for this file.
 /// Shadowed bindings retain distinct identities. Unavailable bodies supply no
 /// records, so an absent read is evidence only within a returned record.
 pub(crate) fn binding_usage(
-    file: &ModuleView<'_>,
+    facts: &AnalyzedModule,
     cancel: &CancellationToken,
 ) -> Result<Vec<BindingUsage>, LintError> {
-    let facts = file.analyze(cancel)?.facts();
-    let shared_valid = file.declarations_eligible(cancel)?;
-    let eligible = |owner| {
-        let HirOwner::Body(owner @ (BodyOwner::Function(_) | BodyOwner::Static(_))) = owner else {
-            return false;
-        };
-        shared_valid && facts.typed.body(owner).is_some_and(|body| body.is_valid())
-    };
+    let eligible = |owner| eligible_body(facts, owner);
     let mut usage = HashMap::new();
     for binding in facts.names.bindings() {
         cancel.check()?;
