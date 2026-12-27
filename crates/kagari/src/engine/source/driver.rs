@@ -364,7 +364,7 @@ impl<'a> Lowered<'a> {
     }
 }
 
-fn emit(
+pub(super) fn emit(
     mir: VerifiedMirProgram,
     options: &MirLoweringOptions,
     driver: Driver<'_>,

@@ -35,7 +35,7 @@ use kagari_sema::{
     program::{CheckedProgram, exports::ProgramExports},
 };
 use rpds::{HashTrieMapSync, VectorSync};
-use std::{collections::BTreeSet, num::NonZeroUsize, ops::Deref, sync::Arc};
+use std::{collections::BTreeSet, num::NonZeroUsize, ops::Deref, ptr, sync::Arc};
 
 /// Failure to prepare checked source and independent provider evidence for lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +98,12 @@ impl<'a> CheckedModule<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         let analysis = source.checked_analysis();
+        if analysis.lowered.test
+            && analysis.lowered.source.module_identity().package()
+                != program.root().lowered.source.module_identity().package()
+        {
+            return Err(AdmissionError::InvalidModule("test dependency"));
+        }
         for declaration in &source.headers().native_types {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
             if evidence.is_none() && !declaration.fields.is_empty() && !declaration.is_host {
@@ -401,6 +407,15 @@ impl<'a> CheckedCompilation<'a> {
     pub fn source_module(&self, unit: SourceUnit) -> Option<&CheckedModule<'a>> {
         let source = self.program.source_module(unit)?;
         self.module(source.lowered.source.module_identity())
+    }
+
+    /// A declaration inventory can only target this admitted snapshot.
+    pub(in crate::source) fn admits(&self, program: &CheckedProgram) -> bool {
+        ptr::eq(self.program, program)
+    }
+
+    pub(in crate::source) fn is_test(&self) -> bool {
+        self.program.root().lowered.test
     }
 
     /// Returns the fixed root of this compilation.

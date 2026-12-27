@@ -19,7 +19,7 @@ use kagari_package::{
     input::InputTree,
     manifest::MANIFEST_NAME,
     modules::{SourceInput, SourceText},
-    project::ProjectDiscovery,
+    project::{ProjectDiscovery, ProjectOptions},
     snapshot::{ProgramCapture, ProgramInputs},
 };
 use kagari_syntax::parser::Parse;
@@ -87,6 +87,15 @@ impl Location {
         prior: Option<&CheckedInputs>,
         cancel: &CancellationToken,
     ) -> Result<ProgramInputs> {
+        self.discover(prior, false, cancel)
+    }
+
+    pub(super) fn discover(
+        &self,
+        prior: Option<&CheckedInputs>,
+        test: bool,
+        cancel: &CancellationToken,
+    ) -> Result<ProgramInputs> {
         let mut parses = BTreeMap::new();
         if let Some(installed) = prior {
             for parse in installed.source_reuse.physical_parses() {
@@ -99,8 +108,12 @@ impl Location {
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
         };
-        let project = ProjectDiscovery::load(&tree, "", &Default::default(), cancel)
-            .map_err(EmbeddingError::from)?;
+        let options = ProjectOptions {
+            test,
+            ..Default::default()
+        };
+        let project =
+            ProjectDiscovery::load(&tree, "", &options, cancel).map_err(EmbeddingError::from)?;
         let mut roots = project.roots.into_values();
         let (Some(root), None) = (roots.next(), roots.next()) else {
             return Err(Error::Configuration(

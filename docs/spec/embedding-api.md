@@ -670,6 +670,31 @@ public metadata and access of the selected actor object.
    comparison initializes the shared state for that token. Polling alone
    requires no allocation. Submission cancellation ends at admission.
 
+### Script test suites
+
+With the `source` feature, `Engine::compile_tests(path)` and
+`compile_tests_with_cancel(path, token)` select one manifest or package
+directory under the same authority as `compile_package`. Only the root
+includes [test declarations](syntax.md#test-selection). Check the entire
+variant, then compile, verify, link and bind all entries before returning
+`engine::source::testing::TestSuite`. A missing provider can fail preparation.
+The suite has no disk cache, artifact export or reload path.
+
+`suite.cases()` yields borrowed `TestCase` values ordered by module path
+segments and function name. `name()` includes the package name.
+`source_name()` and `byte_range()` identify the function name in the physical
+source, using a half-open UTF-8 byte range. The source tooling entry
+`engine::source::testing::check` also accepts acquired Test inputs for
+listing without linking. Its result can prepare the same checked variant.
+
+`case.run()` and `case.run_with_cancel(token)` create a fresh actor each time.
+The test entry uses an ordinary typed unit call through a generated function
+with the marked declaration's source origin. The engine's limits apply
+including that call. Unit return passes. Preserve the original error on failure.
+Neither preparation nor invocation calls an ordinary `main`. Actor state is
+discarded even on a trap. Installed Rust callbacks can keep shared state and
+external effects. The host owns fixture setup, synchronization and cleanup.
+
 ### Package compilation cache
 
 SDK package compilation defaults to no disk cache. On `Engine::builder()`,

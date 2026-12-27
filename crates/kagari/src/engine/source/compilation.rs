@@ -19,7 +19,7 @@ use kagari_compiler::{
 };
 use kagari_exec::updates::UpdateError;
 use kagari_mir::program::{MirChanges, ProgramError, ProgramErrorKind, VerifiedMirProgram};
-use kagari_sema::program::update::SourceChanges;
+use kagari_sema::program::{CheckedProgram, update::SourceChanges};
 use std::num::NonZeroUsize;
 
 /// The live linker needs the MIR witnesses alongside the emitted changes.
@@ -53,7 +53,7 @@ impl CheckedModule {
     ) -> CompileResult<Change> {
         let cancel = &options.cancel;
         let mir = lower_changes(compilation, options, directory, changes)
-            .map_err(|error| lowering_error(self, error))?;
+            .map_err(|error| lowering_error(self.program(), error))?;
         let next = compilation
             .baseline(cancel)
             .map_err(Self::admission_error)?;
@@ -76,7 +76,8 @@ pub(super) fn prepare_mir(
     if let Some(libraries) = &checked.inputs().libraries {
         libraries.check_policy(options.overflow)?;
     }
-    prepare_program(compilation, options, jobs).map_err(|error| lowering_error(checked, error))
+    prepare_program(compilation, options, jobs)
+        .map_err(|error| lowering_error(checked.program(), error))
 }
 
 pub(super) fn verify_mir(
@@ -88,11 +89,13 @@ pub(super) fn verify_mir(
     prepared.verify(hook).map_err(verification_error)
 }
 
-pub(super) fn lowering_error(checked: &CheckedModule, error: SourceProgramError) -> EmbeddingError {
+pub(super) fn lowering_error(
+    checked: &CheckedProgram,
+    error: SourceProgramError,
+) -> EmbeddingError {
     match error {
         SourceProgramError::Lowering { module, error } => {
             let source = checked
-                .program()
                 .modules()
                 .iter()
                 .find(|item| item.lowered.source.module_identity() == module.as_ref())

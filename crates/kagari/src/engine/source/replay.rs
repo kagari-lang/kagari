@@ -8,6 +8,7 @@ use super::{
     driver::Driver,
     exports,
     inputs::{SourceEdit, copy_source_text, source_error},
+    testing::{self, TestSuite},
 };
 use crate::{
     Engine, Error, Program, Result,
@@ -186,6 +187,25 @@ impl Engine {
     /// or its `Kagari.toml`. Explicitly configured disk reuse preserves source updates.
     pub fn compile_package(&self, path: impl AsRef<Path>) -> Result<Program> {
         self.compile_package_with_cancel(path, &CancellationToken::default())
+    }
+
+    /// Check and link one package's tests in memory, from its directory or manifest.
+    /// Dependencies remain ordinary. Ignores disk caches and retains no replay state.
+    /// Returns acquisition, checking, compilation or binding errors before any run.
+    pub fn compile_tests(&self, path: impl AsRef<Path>) -> Result<TestSuite> {
+        self.compile_tests_with_cancel(path, &CancellationToken::default())
+    }
+
+    /// Prepare a suite with cooperative cancellation through discovery and linking.
+    /// The token does not affect subsequent invocations.
+    pub fn compile_tests_with_cancel(
+        &self,
+        path: impl AsRef<Path>,
+        cancel: &CancellationToken,
+    ) -> Result<TestSuite> {
+        cancel.check()?;
+        let inputs = Location::project(path.as_ref())?.discover(None, true, cancel)?;
+        testing::check(self, &inputs, NonZeroUsize::MIN, Vec::new(), cancel)?.prepare(cancel)
     }
 
     /// Acquire exactly one root under the manifest directory and link it.

@@ -1,0 +1,32 @@
+pub use self::collision as __kg_test_0;
+use core::panic::panic;
+
+pub fn collision() {
+    panic("root alias");
+}
+
+#[cfg(test)]
+mod private {
+    use core::panic::panic;
+    use game::emit;
+
+    static var count: i32 = 0;
+
+    fn __kg_test_1() {
+        emit(-1);
+    }
+
+    #[test]
+    fn fail() {
+        count += 10;
+        emit(count);
+        panic("intentional");
+    }
+
+    #[test]
+    fn record() {
+        count += 1;
+        emit(count);
+        emit(count + 1);
+    }
+}

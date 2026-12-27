@@ -1,26 +1,68 @@
 //! Check one selected package without creating a deployment or reload baseline.
 
-use super::{SourceSession, analysis::SourceAnalysis, driver::Driver};
-use crate::{CompileResult, Engine, error::EmbeddingError};
+use super::{
+    ArtifactOptions, CheckedModule, SourceSession,
+    analysis::SourceAnalysis,
+    compilation::{lowering_error, verify_mir},
+    driver::{Driver, emit},
+};
+use crate::{CompileResult, Engine, Executable, Program, Result, TypedFunc, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
+use kagari_compiler::source::program::prepare_test_program;
 use kagari_package::snapshot::ProgramInputs;
 use kagari_sema::program::testing::{TestDeclaration, TestInventory};
 use kagari_syntax::parser::Parse;
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, ops::Range};
 
 #[cfg(test)]
 mod tests;
 
 /// A complete test inventory. Ordinary compilation and export require a separate Normal capture.
-#[derive(Debug)]
 pub struct CheckedTests {
     inventory: TestInventory,
+    engine: Engine,
+    jobs: NonZeroUsize,
 }
 
 impl CheckedTests {
     /// Checked declarations in module and function order, before any filtering.
     pub fn cases(&self) -> &[TestDeclaration] {
         self.inventory.cases()
+    }
+
+    /// Link the complete checked root once and resolve every test entry.
+    /// A failure leaves the inventory available to report skipped cases.
+    pub fn prepare(&self, cancel: &CancellationToken) -> Result<TestSuite> {
+        let engine = &self.engine.0;
+        let options = ArtifactOptions::with_policy(engine.overflow, cancel).lowering;
+        let checked = self.inventory.program();
+        let (prepared, names) = {
+            let compilation = engine
+                .providers
+                .admit(checked, self.jobs, cancel)
+                .map_err(CheckedModule::admission_error)?;
+            prepare_test_program(&compilation, &self.inventory, &options, self.jobs)
+                .map_err(|error| lowering_error(checked, error))?
+        };
+        let mir = verify_mir(prepared, None)?;
+        let verified = emit(mir, &options, Driver::default().with_jobs(self.jobs))?;
+        let program = Program {
+            inner: engine.engine.link(verified, cancel)?,
+            limits: engine.limits,
+            replay: None,
+        };
+        let mut entries = Vec::with_capacity(names.len());
+        for (case, path) in self.cases().iter().zip(names) {
+            cancel.check()?;
+            let span = case.span();
+            entries.push(Entry {
+                name: case.name().to_owned(),
+                source: case.source_name().to_owned(),
+                range: span.start..span.end,
+                function: program.bind::<(), ()>(&path)?,
+            });
+        }
+        Ok(TestSuite { program, entries })
     }
 }
 
@@ -49,5 +91,71 @@ pub fn check(
         .program
         .test_inventory(inputs.root().family.name(), cancel)
         .map_err(|error| analysis.program_error(error))?;
-    Ok(CheckedTests { inventory })
+    Ok(CheckedTests {
+        inventory,
+        engine: engine.clone(),
+        jobs,
+    })
+}
+
+/// A single immutable installation with private typed bindings. No source
+/// session or actor survives preparation.
+pub struct TestSuite {
+    program: Program,
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    name: String,
+    source: String,
+    range: Range<usize>,
+    function: TypedFunc<(), ()>,
+}
+
+impl TestSuite {
+    /// Iterate in canonical module and function order without running script code.
+    pub fn cases(&self) -> impl ExactSizeIterator<Item = TestCase<'_>> + '_ {
+        self.entries.iter().map(|entry| TestCase {
+            program: &self.program,
+            entry,
+        })
+    }
+}
+
+/// One test bound to the installation that checked its declaration.
+pub struct TestCase<'suite> {
+    program: &'suite Program,
+    entry: &'suite Entry,
+}
+
+impl TestCase<'_> {
+    /// Package-qualified name of the authored function.
+    pub fn name(&self) -> &str {
+        &self.entry.name
+    }
+
+    /// Original source file containing the test.
+    pub fn source_name(&self) -> &str {
+        &self.entry.source
+    }
+
+    /// Half-open UTF-8 byte range of the function identifier.
+    pub fn byte_range(&self) -> Range<usize> {
+        self.entry.range.clone()
+    }
+
+    /// Run on a fresh actor and return the original execution failure, if any.
+    /// State captured by host services remains the caller's responsibility.
+    pub fn run(&self) -> Result<()> {
+        self.run_with_cancel(&CancellationToken::default())
+    }
+
+    /// Run with the installation's limits and a per-invocation cancellation token.
+    pub fn run_with_cancel(&self, cancel: &CancellationToken) -> Result<()> {
+        cancel.check()?;
+        Ok(self
+            .program
+            .actor()
+            .call_with_cancel(self.entry.function, (), cancel)?)
+    }
 }

@@ -181,7 +181,7 @@ before changing a record. No KBC, ABI, VM opcode or verifier change is planned.
 
 ## SDK and fixture ownership
 
-Proposed `source` API. The types live in `kagari::engine::source::testing`.
+The `source` API types live in `kagari::engine::source::testing`.
 The only additions on the normal engine are the two compilation methods.
 Signatures here omit bodies.
 
@@ -357,6 +357,12 @@ Keep full workspace tests and exhaustive matrices in CI.
   list, preserving the checked closure privately. The displayed range covers
   the identifier in its physical file. Tests cover visibility, ordering,
   aliases, signature diagnostics and rejection at ordinary product boundaries.
+- ST03 binds one generated free function per checked case. The first MIR
+  run rejected missing adapter origins. Each adapter now shares its marked
+  function's complete declaration extent and fingerprint. Executable checks
+  remain unchanged. SDK tests cover collisions, a foreign inventory, a
+  private nested case, real host events, limits, location retention on traps,
+  cancellation, repeat runs and isolation from ordinary builds and caches.
 
 ## Deferred scope and status
 

@@ -3,6 +3,10 @@ use crate::engine::{
     packages::PackageBuildSet,
     source::{driver::incremental::QueryInputs, watch::PatchCompiler},
 };
+use kagari_compiler::source::{
+    lower::MirLoweringError,
+    program::{SourceProgramError, prepare_program},
+};
 use kagari_package::{
     modules::VirtualSources,
     project::{ProjectInputs, ProjectOptions},
@@ -80,6 +84,28 @@ fn lists_declarations_once_in_module_order_with_physical_names() {
 }
 
 #[test]
+fn admission_rejects_a_foreign_inventory_even_with_identical_names() {
+    let owner = checked(SOURCE).unwrap();
+    let foreign = checked(SOURCE).unwrap();
+    let jobs = NonZeroUsize::MIN;
+    let options = ArtifactOptions::default().lowering;
+    let admitted = owner
+        .engine
+        .0
+        .providers
+        .admit(owner.inventory.program(), jobs, &options.cancel)
+        .unwrap();
+    for error in [
+        prepare_program(&admitted, &options, jobs).err(),
+        prepare_test_program(&admitted, &foreign.inventory, &options, jobs).err(),
+    ] {
+        assert!(matches!(error, Some(SourceProgramError::Lowering {
+            error: MirLoweringError::MissingBinding(reason), ..
+        }) if reason.contains("test inventory")));
+    }
+}
+
+#[test]
 fn rejects_invalid_cases_before_filtering() {
     for (item, reason) in [
         ("fn main() {}", "entry"),
@@ -89,7 +115,9 @@ fn rejects_invalid_cases_before_filtering() {
         ("fn work(x: i32) {}", "parameters"),
         ("fn work() -> i32 { 0 }", "unit"),
     ] {
-        let error = checked(&format!("#[test] fn other() {{}} #[test] {item}")).unwrap_err();
+        let error = checked(&format!("#[test] fn other() {{}} #[test] {item}"))
+            .err()
+            .unwrap();
         let records = error.diagnostics().unwrap().records();
         assert!(
             records

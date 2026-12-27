@@ -2,7 +2,7 @@
 
 use crate::source::{
     admission::CheckedCompilation,
-    lower::{BoxingProofs, MirLoweringError, instances::MirLoweringOptions},
+    lower::{BoxingProofs, MirLoweringError, instances::MirLoweringOptions, test_entries},
     program::{scheduler::Scheduler, update_requests::RequestQueue},
 };
 use kagari_base::{
@@ -20,7 +20,7 @@ use kagari_mir::{
         MirChanges, ProgramError, VerifiedMirProgram, records::MirProgram, updates::EvidenceInputs,
     },
 };
-use kagari_sema::program::update::SourceChanges;
+use kagari_sema::program::{testing::TestInventory, update::SourceChanges};
 
 use std::num::NonZeroUsize;
 #[cfg(test)]
@@ -68,6 +68,7 @@ pub fn lower_changes(
     base: &Contracts,
     changes: &SourceChanges,
 ) -> Result<MirChanges, SourceProgramError> {
+    require_normal(program)?;
     changes::lower(program, options, base, changes)
 }
 
@@ -97,8 +98,55 @@ pub struct PreparedProgram {
     jobs: NonZeroUsize,
 }
 
+/// Prepare an in-memory test graph and its adapter paths in inventory order.
+/// An inventory from another snapshot is rejected before lowering, even when
+/// the package and all declaration names coincide. Verify the result through
+/// the same MIR and Compact gates as any other program before linking.
+pub fn prepare_test_program(
+    program: &CheckedCompilation<'_>,
+    inventory: &TestInventory,
+    options: &MirLoweringOptions,
+    jobs: NonZeroUsize,
+) -> Result<(PreparedProgram, Vec<String>), SourceProgramError> {
+    if !program.admits(inventory.program()) {
+        return Err(scheduler::lowering_error(
+            program.root(),
+            MirLoweringError::MissingBinding("test inventory for this compilation"),
+        ));
+    }
+    let mut prepared = prepare_graph(program, options, jobs)?;
+    let names = test_entries::attach(
+        &mut prepared.input,
+        &mut prepared.manifest,
+        program,
+        inventory,
+        &options.cancel,
+    )
+    .map_err(|error| scheduler::lowering_error(program.root(), error))?;
+    Ok((prepared, names))
+}
+
 /// Finish all source-dependent work before verifying and linking owned MIR.
 pub fn prepare_program(
+    program: &CheckedCompilation<'_>,
+    options: &MirLoweringOptions,
+    jobs: NonZeroUsize,
+) -> Result<PreparedProgram, SourceProgramError> {
+    require_normal(program)?;
+    prepare_graph(program, options, jobs)
+}
+
+fn require_normal(program: &CheckedCompilation<'_>) -> Result<(), SourceProgramError> {
+    if program.is_test() {
+        return Err(scheduler::lowering_error(
+            program.root(),
+            MirLoweringError::MissingBinding("test inventory required for a test graph"),
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_graph(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     jobs: NonZeroUsize,
