@@ -6,7 +6,7 @@ description: 构建 Engine、编译或加载字节码，并从 Rust 类型安全
 import SourceExample from '@components/SourceExample.astro';
 import { source, zhPage } from '@site/links.mjs';
 
-在 Rust 中嵌入 Kagari 遵循清晰的四步流程：**构建 `Engine`**（注册允许脚本访问的 API）、**编译或加载 `Program`**、**绑定类型化入口**，以及**在 `Actor` 上执行**。
+在 Rust 中嵌入 Kagari 遵循清晰的四步流程：**构建 `Engine`**（注册允许脚本访问的 API）、**编译或加载 `Program`**、**绑定类型化入口**，以及**在 `Runtime` 上执行**。
 
 ## 一个完整可运行的宿主示例
 
@@ -23,9 +23,9 @@ import { source, zhPage } from '@site/links.mjs';
 | 类型 | 职责 | 线程模型 |
 | --- | --- | --- |
 | **`Engine`** | 持有已注册原生模块、可选标准库配置及编译器/加载器设置。 | 构建后不可变，可安全共享。 |
-| **`Program`** | 已验证并链接好的脚本程序镜像（调用 `.into_shared()` 支持热重载与多 Actor 共享）。 | 代码镜像不可变，支持多 Actor 共享。 |
-| **`Function<Args, Ret>`** | 由 `program.bind::<Args, Ret>("name")` 返回的静态类型检查句柄。 | 可跨多次调用与兼容热重载复用。 |
-| **`Actor` / `Runtime`** | 拥有独立的脚本 GC 堆与调用栈。 | 单一可变所有者（`&mut actor`），同一时刻仅单线程驱动。 |
+| **`Program`** | 管理已链接的脚本程序。单个或多个实例都可以热重载。 | 可跨线程共享。克隆的句柄指向同一个程序，拥有相同的发布权限。 |
+| **`TypedFunc<Args, Ret>`** | 由 `program.bind::<Args, Ret>("name")` 返回的静态类型检查句柄。 | 可跨多次调用与兼容热重载复用。 |
+| **`Runtime`（Actor）** | 拥有独立的脚本 GC 堆与调用栈。 | 单一可变所有者（`&mut actor`），同一时刻仅单线程驱动。 |
 
 ## 按需裁剪标准库模块
 

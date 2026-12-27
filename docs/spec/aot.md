@@ -80,9 +80,10 @@ cleans up staging without replacing an existing bundle.
 `unsafe AotBundle::load` accepts an absolute directory. It verifies the
 artifact and the complete manifest before opening the DLL, then resolves every
 listed body before allowing the bundle to be mounted. Call
-`bundle.link(&engine, policy, &cancel)` to check the installed providers and
-obtain a `Program`. Provider requirements apply to the complete artifact, not
-just to the functions entered by a given invocation.
+`engine.link_aot(bundle, policy, &cancel)` in the SDK or
+`bundle.link(&engine, policy, &cancel)` at the Compact layer to check the
+installed providers and obtain the corresponding program. Provider
+requirements apply to the complete artifact, including uncalled functions.
 
 The producer fixes the installation's update mode. A Static installation rejects every script update
 before acquiring the candidate, including under `AllowFallback`. Deploy a
@@ -90,7 +91,7 @@ different Static image as a new installation. The host independently selects
 an entry requirement.
 
 - `AotPolicy::RequireEntry` requires DLL code for the normal entry. Use
-  `program.runtime(limits).run_entry(&cancel)` for synchronous execution;
+  `program.actor_with_limits(limits).run_entry(&cancel)` for synchronous execution;
   scheduler entry and bytecode-only successor preparation are rejected.
   Internal callees may still interpret.
 - `AotPolicy::AllowFallback` accepts named script functions without `main`. A Reloadable

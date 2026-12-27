@@ -140,7 +140,7 @@ repository root with the SDK's `source` feature. The default member is
 The application includes both packages and needs no additional files.
 
 ```rust
-use kagari::{ArtifactInput, Engine, Executable};
+use kagari::{ArtifactInput, Engine};
 
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder().build()?;
@@ -148,14 +148,15 @@ fn main() -> kagari::Result<()> {
     let packages = engine.export_package(manifest)?;
     let dependencies: Vec<_> = packages[1..].iter().map(|p| p.bytes.as_slice()).collect();
     let input = ArtifactInput::bytes(&packages[0].bytes).with_dependencies(&dependencies);
-    let program = engine.load(input)?.into_shared();
+    let program = engine.load(input)?;
     let damage = program.bind::<(i32,), i32>("damage")?;
     let mut actor = program.actor();
     assert_eq!(actor.call(damage, (21,))?, 42);
 
     let app = engine.export_app(manifest)?;
-    program.reload_bytes(&app)?;
-    assert_eq!(actor.call(damage, (21,))?, 42);
+    let standalone = engine.load_bytes(&app)?;
+    let damage = standalone.bind::<(i32,), i32>("damage")?;
+    assert_eq!(standalone.actor().call(damage, (21,))?, 42);
     Ok(())
 }
 ```

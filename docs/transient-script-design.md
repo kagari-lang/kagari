@@ -3,7 +3,7 @@
 **Status:** queued design written on 2026-12-18; implementation not yet started.
 The [roadmap](implementation-roadmap.md#transient-live-ops-scripts) owns activation.
 Phase 1 (`TS01`–`TS04`, Option A) delivers source-compiled and precompiled
-**Transient Overlay KBC** execution against live `SharedProgram` installations
+**Transient Overlay KBC** execution against live SDK `Program` installations
 without waiting on incremental compilation. Phase 2 (`TS05`, Option B) adds a
 `.kmeta` compiler symbol source once incremental build / `kg compile` metadata lands,
 with zero changes to the runtime overlay contract.
@@ -11,7 +11,7 @@ with zero changes to the runtime overlay contract.
 ## 1. Motivation and Operational Context
 
 Long-lived game servers keep mutable per-player and per-zone state inside
-isolated Kagari `Runtime` actors sharing one `SharedProgram`. During live
+isolated Kagari `Runtime` actors sharing one SDK `Program`. During live
 operations, engineers routinely need to inspect or repair live in-memory state
 on **one specific player** (or a targeted batch of affected players):
 
@@ -28,7 +28,7 @@ on **one specific player** (or a targeted batch of affected players):
 
 | Dimension | Hot Reload ([reload.md](architecture/runtime/reload.md)) | Interactive REPL ([repl-design.md](repl-design.md)) | Transient Script (this design) |
 | --- | --- | --- | --- |
-| **Scope** | Advances the global `SharedProgram` publication epoch for all actors | Single dedicated developer session with accumulated cells | **Targeted:** executes only on explicitly selected `Runtime` actors; zero impact on other actors |
+| **Scope** | Advances the installation epoch for live actors | Single dedicated developer session with accumulated cells | **Targeted:** executes only on explicitly selected `Runtime` actors; zero impact on other actors |
 | **Lifetime** | Persistent replacement; retains cumulative demands and triggers JIT | Persistent session history and mutable top-level bindings | **Ephemeral:** run once (or across a target batch) and drop with zero leftover module or JIT state |
 | **Entry point** | Replaces existing function bodies | Interactive top-level expressions | Supplies a temporary typed entry function that receives live `Root` / Host inputs and calls live business code |
 | **Production fit** | Planned releases and permanent logic fixes | Local / dev console | Live-ops inspection and emergency data repair on source-free `.kapp` servers |
@@ -43,7 +43,7 @@ verified **Transient Overlay KBC** format at runtime.
 
 | Server Startup Mode | Ad-hoc `.kgr` Source Workflow | Precompiled Overlay Bytecode Workflow |
 | --- | --- | --- |
-| **Intranet / Dev (source-backed)** | Server compiles `.kgr` against its `SourceSession` into Overlay KBC, links into `SharedProgram`, and runs (`prepare_transient`) | Ops/CI compiles `.kgr` into `.kpatch` bytes and sends bytes; server verifies, links, and runs (`link_transient_bytes`) |
+| **Intranet / Dev (source-backed)** | Server compiles `.kgr` against its `SourceSession` into Overlay KBC, links into the SDK `Program`, and runs (`prepare_transient`) | Ops/CI compiles `.kgr` into `.kpatch` bytes and sends bytes; server verifies, links, and runs (`link_transient_bytes`) |
 | **Production (source-free `.kapp`)** | **Phase 1 (Option A):** GM/ops console or CLI accepts `.kgr` text, compiles it against the matching revision's source into a few KiB of Overlay KBC bytes, and pushes bytes to the target game server. **Phase 2 (Option B):** compiler accepts `.kmeta` instead of full source, enabling source-free GM tools (or opt-in compiler-enabled servers) without any `.kapp -> Sema` reverse bridge. | Ops/CI builds `.kpatch` once (auditable, signable) and fans out the same bytes across 1..N production servers and 1..M player actors |
 
 ### Why Option A avoids a throwaway `.kapp -> Sema` bridge
@@ -97,7 +97,7 @@ flowchart TD
 | `kagari-compiler` | Lower transient module + newly requested generic instantiations into a `TransientOverlay` referencing base `DefinitionId` / `ConcreteFunctionIdentity` / layout contracts | Mutating the base `SharedProgram` or emitting full program copies |
 | `kagari-bytecode` | Wire encoding/decoding (`KPAT` / `ArtifactKind::TransientOverlay`) and independent `VerifiedTransientOverlay` verification over the existing Compact v2 ISA | Adding new VM opcodes or depending on source text |
 | `kagari-runtime` | Lock-free-publication `TransientLease` linking against `ProgramImage`, cross-image VM dispatch (`frame.image != 0`), reload-compatibility validation, escaping transient-closure guard, cancellation & `RuntimeLimits` enforcement | Bumping `SharedProgram` publication epoch, triggering JIT compilation for transient bodies, or introducing a second VM loop |
-| `kagari` (SDK) | `TransientOptions`, `TransientScript`, `TransientFunc<A, R>`, `TransientAsyncFunc<A, R>`, `SharedProgram` / `SourceSession` / `Runtime` entrypoints | Bypassing Verifier or duplicating `CallParameters`/`CallResult` codecs |
+| `kagari` (SDK) | `TransientOptions`, `TransientScript`, `TransientFunc<A, R>`, `TransientAsyncFunc<A, R>`, `Program` / `SourceSession` / `Runtime` entrypoints | Bypassing Verifier or duplicating `CallParameters`/`CallResult` codecs |
 | `kagari-cli` | `kg patch build` offline compiler command producing `.kpatch` artifacts for GM/ops pipelines | Hosting runtime execution state |
 
 ## 4. Language Rules and Structural Boundaries
@@ -329,7 +329,7 @@ impl SourceSession {
     ) -> CompileResult<Vec<u8>>;
 }
 
-impl SharedProgram {
+impl Program {
     #[cfg(feature = "source")]
     pub fn compile_transient_bytes(
         &self,
@@ -414,7 +414,7 @@ The resulting `patch.kpatch` artifact can be signed by the host's ops pipeline
 (compatible with host-owned sealing hooks in
 [bytecode-protection-design.md](bytecode-protection-design.md)), audited, pushed
 over RPC to one or more production game servers, and executed via
-`SharedProgram::link_transient_bytes` + `Runtime::call_transient_with_cancel`.
+`Program::link_transient_bytes` + `Runtime::call_transient_with_cancel`.
 
 ## 8. Staged Implementation Plan and Acceptance Criteria
 

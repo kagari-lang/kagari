@@ -1,8 +1,8 @@
 # Kagari Embedding API Specification
 
 Use the `kagari` crate as the SDK. Its `Engine` holds a frozen provider installation,
-`Program` owns a linked image and `SharedProgram` coordinates a live installation.
-All three are `Send + Sync`. The SDK re-exports the actual actor type from
+`Program` owns one live installation, including its current linked image.
+Both are `Send + Sync`. The SDK re-exports the actual actor type from
 `kagari-runtime`. Move a `Runtime` between threads with exclusive access. Each
 actor owns its script state, roots, Host capabilities and pending work.
 
@@ -22,11 +22,10 @@ fn main() -> kagari::Result<()> {
 }
 ```
 
-Import `Executable` (included in the prelude) for both program types. Binding
-checks a signature once. Reuse the handle across sibling actors. Each call
-checks the lineage and selects the actor's current implementation. An unrelated
-installation, even one loaded from the same bytes, rejects the handle with
-`InvalidHandle`. A root from a sibling actor fails with `StaleHandle`.
+`Program::bind` checks a signature once. Reuse the handle across sibling
+actors. Each call checks the lineage and selects the actor's current
+implementation. An unrelated installation, even one loaded from the same
+bytes, rejects the handle with `InvalidHandle`. A root from a sibling actor fails with `StaleHandle`.
 The prelude leaves Rust's `Result<T, E>` available. SDK setup and publication
 use `kagari::Result<T>`. Actor operations return `ExecutionError`. Propagating
 with `?` preserves the execution error, its kind and diagnostic provenance
@@ -323,8 +322,8 @@ Use `T` for independent snapshots or `Root<T>` to preserve identity across
 calls and collections. Pass a root argument as `(&root,)`. `actor.root(value)`
 creates a lease and `actor.read_root(&root)` takes a fresh snapshot. See
 [error boundaries](#error-boundaries) for conversion failures. Configure
-`with_conversion_limits` separately from `with_runtime_limits`. Both
-`actor()` and `actor_with_limits(limits)` inherit the conversion budget.
+`with_conversion_limits` separately from `with_runtime_limits`. All
+[actor constructors](#installed-programs-and-public-paths) inherit the conversion budget.
 Use `Runtime::with_conversion_limits` to override it on one actor.
 
 The `max_stack_bytes` field of `RuntimeLimits` bounds [committed execution storage](security.md#execution-control)
@@ -591,7 +590,7 @@ by default. Pass `false` for [wrapping arithmetic](value-semantics.md#explicit-i
 Direct exports can use `ArtifactOptions::release()` or override either
 profile with `.with_overflow_checks(bool)`. The optimization level and
 the host's Cargo profile are independent. Loading always honors the
-artifact. Both program types expose `overflow_checks()`.
+artifact. `Program::overflow_checks()` reports the installed policy.
 
 `engine::source::prepare(&checked, &lowering)` returns a verified executable
 without encoding an artifact. `engine::source::export(&checked, options)` produces
@@ -629,8 +628,27 @@ session's convenience default profile to loose recipient packages.
 
 SDK compilation and artifact loading use the Runtime engine's `link` operation
 to check a verified executable against the installed providers. They return an
-SDK `Program`. `Program::into_shared` enables publication for that
-installation. `bind::<Args, Return>(path)` selects a checked exported function and
+SDK `Program`. Its clones share publication authority, the current revision
+and any source replay state. Cloning creates no actor. For invocation alone,
+give the caller a checked handle and access to its own `Runtime`.
+
+Each constructor creates an independent heap, static cells and task scheduler.
+Use one actor for one game or several actors for independent rooms.
+
+| Constructor | Code selection | Execution limits |
+| --- | --- | --- |
+| `actor()` | Follow compatible publications | Engine defaults |
+| `actor_with_limits(limits)` | Follow compatible publications | Supplied limits |
+| `fixed_actor()` | Pin the image committed at construction | Engine defaults |
+| `fixed_actor_with_limits(limits)` | Pin the image committed at construction | Supplied limits |
+
+A fixed actor starts with fresh state. It neither copies an existing game nor
+provides a separate publication history. Each bind and each actor construction
+observes one committed revision independently. Bind before creating a fixed
+actor if the target must exist in its image. That actor rejects a slot added
+only in a later revision.
+
+`bind::<Args, Return>(path)` selects a checked exported function and
 verifies its carriers before calls. The same typed handle can be used in sibling
 actors created from the linked program. A foreign program, wrong carrier or
 foreign actor-local root rejects at its corresponding binding or invocation
@@ -733,7 +751,7 @@ use kagari::{Engine, Result};
 
 fn example() -> Result<()> {
     let engine = Engine::builder().with_compile_cache().build()?;
-    let program = engine.compile_package("scripts")?.into_shared();
+    let program = engine.compile_package("scripts")?;
     let _actor = program.actor();
     // Call from the host event loop when files may have changed.
     if program.reload_changed()? {
@@ -879,11 +897,11 @@ the executable image.
 
 ### Incremental update target
 
-`Program::patch_predecessor()` and `SharedProgram::patch_predecessor()`
-return the [portable predecessor](artifacts.md#patch-predecessors) of a
-patchable installation. `EngineBuilder::require_patch_support()` rejects
+`Program::patch_predecessor()` returns the
+[portable predecessor](artifacts.md#patch-predecessors) of a patchable
+installation. `EngineBuilder::require_patch_support()` rejects
 an execution-only installation before returning a live handle.
-`SharedProgram::prepare_patch(bytes, owners, cancel)` takes an independent
+`Program::prepare_patch(bytes, owners, cancel)` takes an independent
 [patch](bytecode/patches.md) and a host-supplied set of writable script
 modules. This authority does not extend to fixed providers or authorize
 new relationships on installed types. A complete artifact is an initial
@@ -896,17 +914,17 @@ The host supplies the writable set from its own policy. Only advance
 the consumer's sequence after publication succeeds.
 
 ```rust
-use kagari::{ArtifactInput, Engine, Result, SharedProgram};
+use kagari::{ArtifactInput, Engine, Program, Result};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use std::collections::HashSet;
 
-fn load(engine: &Engine, root: &[u8], deps: &[&[u8]]) -> Result<SharedProgram> {
+fn load(engine: &Engine, root: &[u8], deps: &[&[u8]]) -> Result<Program> {
     let input = ArtifactInput::bytes(root).with_dependencies(deps);
-    Ok(engine.load(input)?.into_shared())
+    engine.load(input)
 }
 
 fn update(
-    program: &SharedProgram,
+    program: &Program,
     bytes: &[u8],
     owners: &HashSet<ModuleIdentity>,
     cancel: &CancellationToken,
@@ -932,7 +950,7 @@ subsequent source edits and `UpdateConflict` for foreign or stale drafts.
 Two clones cannot both commit from the same revision. Failure or cancellation
 before commit preserves the last successful inputs, names, code and cells.
 Make the final cancellation check under the publication lock.
-Cancellation after [commit](module-activation.md#selected-code-and-adoption)
+Cancellation after [commit](module-activation.md#publication-boundary)
 cannot roll back the change.
 
 Use `publish` or `publish_with_cancel` to commit the prepared patch.
@@ -953,9 +971,29 @@ migrates existing objects.
 
 ## Source updates
 
-`into_shared()` consumes the detached program. Previously created actors stay
-on the original image. Shared actors adopt committed code at the Runtime
-publication boundary. Clones coordinate through the same revision.
+Use the same `Program` for [package polling](#package-compilation-cache)
+and execution. An ordinary actor adopts committed code at its next outer
+[execution boundary](module-activation.md#publication-boundary). Existing
+statics and bound handles survive compatible changes. A live actor can
+still adopt the last commit after the host drops all `Program` handles.
+A fixed actor continues to run its original code.
+
+```rust
+use kagari::{Engine, Result};
+
+fn example() -> Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile("pub fn score() -> i32 { 1 }")?;
+    let score = program.bind::<(), i32>("score")?;
+    let mut game = program.actor();
+    let mut control = program.fixed_actor();
+    assert_eq!(game.call(score, ())?, 1);
+    program.reload_source("pub fn score() -> i32 { 2 }")?;
+    assert_eq!(game.call(score, ())?, 2);
+    assert_eq!(control.call(score, ())?, 1);
+    Ok(())
+}
+```
 
 | Operation | Successful change |
 | --- | --- |

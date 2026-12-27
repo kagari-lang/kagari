@@ -5,48 +5,62 @@ description: Publish compatible script updates atomically while preserving activ
 
 import { page, source } from '@site/links.mjs';
 
-Kagari supports **atomic live code replacement** on a shared `Program`—letting
-you tweak rules, formulas, or gameplay logic while the host keeps running and
-in-flight state stays safe.
+A `Program` publishes compatible updates atomically for one or many
+actors. Keep the same runtime and bound handles to preserve script state.
 
-## Reloading in 10 lines of Rust
+## Updating a script
 
-Call `.into_shared()` when loading a program, keep your bound handles, and
-publish updated code with `reload_source`, `reload_files`, `reload_package`,
-`reload_package_from`, or `reload_bytes`:
+An ordinary `actor()` follows updates. To compare behavior across revisions,
+use `fixed_actor()` to create a second instance with fresh state and the
+code committed at its creation.
 
 ```rust
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder().build()?;
-    let program = engine.compile("pub fn rate() -> i32 { 10 }")?.into_shared();
+    let program = engine.compile("pub fn rate() -> i32 { 10 }")?;
     let rate = program.bind::<(), i32>("rate")?;
     let mut actor = program.actor();
+    let mut control = program.fixed_actor();
 
     assert_eq!(actor.call(rate, ())?, 10);
 
     program.reload_source("pub fn rate() -> i32 { 25 }")?;
     assert_eq!(actor.call(rate, ())?, 25);
+    assert_eq!(control.call(rate, ())?, 10);
     Ok(())
 }
 ```
 
+## Updating packages and publishing patches
+
+Use `reload_source` for a single source document. For a package loaded with
+`compile_package`, poll for disk edits with `reload_changed()`. Submit
+in-memory edits with `reload_files`, or reread the project using
+`reload_package` or `reload_package_from`.
+
+A bytecode-only host can verify a patch against the current revision with
+`prepare_patch` and commit it with `publish`. Loading a complete application
+with `Engine::load` creates a separate installation.
+
 ## How call selection works across versions
 
-Publication is **atomic** for the shared installation and never hijacks a call
-mid-frame. Actors adopt the new version on their next outer entry:
+An ordinary actor adopts committed updates on the next outer entry or
+drive. Synchronous reentry keeps the turn's existing view. Fixed actors
+continue to use the image captured at creation.
 
 | Kind of computation | Which version runs after reload? |
 | --- | --- |
-| New calls through existing `Function` bindings | **Latest published version** |
-| Ordinary direct, interface, and helper calls | **Latest published version** |
-| Already-active call frames on the stack | **Pinned version** (inner helper calls still select latest!) |
-| Already-created closures and cold `Future`s | **Pinned body & type environment** (inner helper calls still select latest!) |
-| Queued / admitted `Task`s | **Pinned entry** until completion |
+| Calls through existing `TypedFunc` bindings | Actor's adopted version |
+| Ordinary direct, interface, and helper calls | Actor's adopted version |
+| Already-active frames | Original body |
+| Already-created closures and cold `Future`s | Original body and type environment |
+| Admitted queued calls | Entry selected at admission |
 
-Old code generations are automatically reclaimed once no active frames,
-closures, or tasks reference them.
+Ordinary calls inside a resumed body use the actor's adopted version.
+Old code stays alive while required by fixed actors, frames, closures,
+tasks or other owners.
 
 ## Persistent `static` cells across reload
 

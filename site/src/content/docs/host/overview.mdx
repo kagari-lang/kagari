@@ -8,7 +8,7 @@ import { page, source } from '@site/links.mjs';
 
 Embedding Kagari follows a four-step pipeline: **build an `Engine`** with the
 APIs you choose to expose, **compile or load a `Program`**, **bind typed
-entrypoints**, and **execute on an `Actor`**.
+entrypoints**, and **execute on a `Runtime`**.
 
 ## A complete working host
 
@@ -27,9 +27,9 @@ and calls the script's public `split_text` function with typed Rust values:
 | Type | Role | Threading |
 | --- | --- | --- |
 | **`Engine`** | Owns installed native modules, optional stdlib profile, and compiler/loader setup. | Immutable once built; shareable across programs. |
-| **`Program`** | A verified, linked script installation (call `.into_shared()` for hot reload & multi-actor sharing). | Immutable code image; safe to share across actors. |
-| **`Function<Args, Ret>`** | A statically checked handle returned by `program.bind::<Args, Ret>("name")`. | Reusable across calls and compatible reloads. |
-| **`Actor` / `Runtime`** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
+| **`Program`** | Owns a linked installation and publishes compatible updates for one or many actors. | Shareable across threads. Clones share the same revision and publication rights. |
+| **`TypedFunc<Args, Ret>`** | A statically checked handle returned by `program.bind::<Args, Ret>("name")`. | Reusable across calls and compatible reloads. |
+| **`Runtime` (actor)** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
 
 ## Selecting standard library modules
 

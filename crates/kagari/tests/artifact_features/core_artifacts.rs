@@ -1,5 +1,5 @@
 //! Standalone consumer: a stripped Compact artifact is the only program input.
-use kagari::{Engine, Executable, Program, ValType, Value};
+use kagari::{Engine, Program, ValType, Value};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -33,7 +33,6 @@ fn run_core_fixture(artifact_env: &str) -> Option<bool> {
 #[test]
 fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Result<()> {
     let (program, package) = load("KAGARI_DYNAMIC_ARTIFACT");
-    let program = program.into_shared();
     let mut actor = program.actor();
     let step = program.function("step")?;
     assert_eq!(step.params(), &[ValType::I32, ValType::I32]);

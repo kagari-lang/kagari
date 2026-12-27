@@ -1,6 +1,6 @@
 //! H0/H7 replay and publication measurements. Drive from scripts/hot_reload.py.
 use kagari::{
-    DriveStatus, Engine, Error, Executable, Result, Runtime, SharedProgram, TypedFunc,
+    DriveStatus, Engine, Error, Program, Result, Runtime, TypedFunc,
     engine::{core_engine, with_jit, with_tiered_jit},
     error::EmbeddingError,
 };
@@ -39,7 +39,7 @@ fn engine(mode: &str) -> Result<Engine> {
 fn source(case: &str, rounds: usize) -> Result<()> {
     let before = fs::read_to_string("before.kgr")?;
     let after = fs::read_to_string("after.kgr")?;
-    let program = engine("vm")?.compile(&before)?.into_shared();
+    let program = engine("vm")?.compile(&before)?;
     let high = program.bind::<(), i32>("high")?;
     let mut actor = program.actor();
     let saved = if case == "scale" {
@@ -238,7 +238,7 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
 
 struct Game {
     mode: &'static str,
-    program: SharedProgram,
+    program: Program,
     actor: Runtime,
     tick: TypedFunc<(), i32>,
     score: TypedFunc<(), i32>,
@@ -246,7 +246,7 @@ struct Game {
 
 impl Game {
     fn new(mode: &'static str) -> Result<Self> {
-        let program = engine(mode)?.compile_package("Kagari.toml")?.into_shared();
+        let program = engine(mode)?.compile_package("Kagari.toml")?;
         let mut actor = program.actor();
         let tick = program.bind("tick")?;
         let score = program.bind("score")?;
@@ -261,13 +261,7 @@ impl Game {
         })
     }
 
-    fn edit(
-        program: &SharedProgram,
-        route: &str,
-        file: &Path,
-        text: &str,
-        reject: bool,
-    ) -> Result<u128> {
+    fn edit(program: &Program, route: &str, file: &Path, text: &str, reject: bool) -> Result<u128> {
         let start = Instant::now();
         let result = match route {
             "files" => program.reload_files([(file, text)]),
@@ -352,7 +346,7 @@ fn append() -> Result<()> {
     let next = text.replace("f065530() }\npub fn main", "appended() }\npub fn main")
         + "pub fn appended() -> i32 { 20 }\n";
     let cancel = CancellationToken::default();
-    let source = engine.compile(&text)?.into_shared();
+    let source = engine.compile(&text)?;
     let high = source.bind::<(), i32>("high")?;
     let mut actor = source.actor();
     assert_eq!(actor.call(high, ())?, 22);

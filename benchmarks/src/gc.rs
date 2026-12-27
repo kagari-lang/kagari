@@ -1,6 +1,6 @@
 //! Actor-level GC controls. Keep compilation, setup, warmup, verification
 //! and reload preparation outside the recorded execution intervals.
-use kagari::{Engine, Executable, Program, Runtime, RuntimeLimits, advanced::CancellationToken};
+use kagari::{Engine, Program, Runtime, RuntimeLimits, advanced::CancellationToken};
 use std::{collections::VecDeque, fs, hint::black_box, path::Path, time::Instant};
 
 const GRAPH: &str = include_str!("../suites/gc/graph.kgr");
@@ -204,7 +204,7 @@ impl Run<'_> {
         let interval = interval.parse::<usize>().unwrap();
         assert!(actors > 0 && players > 0);
         let start = Instant::now();
-        let program = engine.compile(&source).unwrap().into_shared();
+        let program = engine.compile(&source).unwrap();
         assert!(program.overflow_checks());
         let reset = program.bind::<(u64, i32), i32>("reset").unwrap();
         let tick = program.bind::<(i32,), i32>("tick").unwrap();

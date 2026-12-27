@@ -7,9 +7,7 @@ mod test_suite;
 #[cfg(feature = "stdlib")]
 mod standard_declarations;
 
-use crate::{
-    Engine, Error, SharedProgram, advanced::PreparedUpdate, engine::source::ArtifactOptions,
-};
+use crate::{Engine, Error, Program, advanced::PreparedUpdate, engine::source::ArtifactOptions};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
@@ -33,7 +31,7 @@ fn stripped_change(
     before: &str,
     after: &str,
     cancel: &CancellationToken,
-) -> (SharedProgram, PreparedUpdate) {
+) -> (Program, PreparedUpdate) {
     const URI: &str = "memory:///main.kgr";
     let engine = Engine::builder().require_patch_support().build().unwrap();
     let session = engine.source_session(Some("/")).unwrap();
@@ -54,7 +52,7 @@ fn stripped_change(
         .unwrap();
     let artifact = CompactArtifact::from_bytes(&bytes, cancel).unwrap();
     assert!(artifact.source_package().is_none());
-    let program = engine.load_bytes(&bytes).unwrap().into_shared();
+    let program = engine.load_bytes(&bytes).unwrap();
     assert!(matches!(
         program.reload_source(after),
         Err(Error::MissingCompilationContext)

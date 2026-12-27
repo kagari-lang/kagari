@@ -1,7 +1,7 @@
 //! An external contract supplies compiler inputs but no executable callbacks.
 
 use crate::{support::Project, ui::wire};
-use kagari::{ArtifactInput, Engine, Error, Executable};
+use kagari::{ArtifactInput, Engine, Error};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifactError, wire::CompactCodecError};
 use kagari_source::declaration_tree;
@@ -45,7 +45,7 @@ fn watch_publishes_successive_host_patches_across_a_failed_edit() -> kagari::Res
     ]);
     let live = project.0.join("live");
     watch.wait_for("root.kbc");
-    let program = engine.load_file(live.join("root.kbc"))?.into_shared();
+    let program = engine.load_file(live.join("root.kbc"))?;
     let main = program.bind::<(), i32>("main")?;
     let owner = program.function_metadata("main").unwrap().declaration;
     let owners = HashSet::from([owner.module().clone()]);

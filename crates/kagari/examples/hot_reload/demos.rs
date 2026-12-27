@@ -1,6 +1,6 @@
 //! Tick eight actors per installation while the host publishes each edit.
 use super::{Game, engine};
-use kagari::{Executable, Result, SharedProgram};
+use kagari::{Program, Result};
 use std::{
     fs,
     path::Path,
@@ -15,7 +15,7 @@ struct Player {
 }
 
 fn play(
-    program: &SharedProgram,
+    program: &Program,
     eager: bool,
     id: i32,
     command: Receiver<Option<i32>>,
@@ -70,7 +70,7 @@ pub(super) fn run(mode: &str, route: &str, rounds: usize) -> Result<()> {
     };
     let mut programs = Vec::new();
     for &name in modes {
-        programs.push(engine(name)?.compile_package("Kagari.toml")?.into_shared());
+        programs.push(engine(name)?.compile_package("Kagari.toml")?);
     }
     thread::scope(|scope| {
         let mut teams = Vec::new();

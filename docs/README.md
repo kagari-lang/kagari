@@ -333,7 +333,7 @@ work and acceptance criteria.
   implemented.
 - [Transient live-ops scripts](transient-script-design.md): queued design
   (`TS01`–`TS05`) for targeted, ephemeral actor data inspection and repair on
-  live `SharedProgram` installations via one unified Compact v2 Overlay KBC
+  live SDK `Program` installations via one unified Compact v2 Overlay KBC
   (`KPAT`), opt-in `bypass_visibility`, zero global epoch bump or JIT
   pollution, and deferred `.kmeta` compiler input (`TS05`); not implemented.
 - [Continuous verification and automated testing](continuous-verification-design.md)

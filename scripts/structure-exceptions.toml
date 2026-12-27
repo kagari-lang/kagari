@@ -203,7 +203,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
-declaration = "pub use program::{Executable, Program, SharedProgram};"
+declaration = "pub use program::Program;"
 reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
 evidence = "docs/spec/embedding-api.md"
 
@@ -238,7 +238,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/prelude.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Executable, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedProgram, SharedSet, Task, TypedFunc, ValType, Value, };"
+declaration = "pub use crate::{ ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
 reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
 evidence = "docs/spec/embedding-api.md"
 

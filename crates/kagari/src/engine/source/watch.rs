@@ -148,7 +148,7 @@ impl Authority for ScriptOwners<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ArtifactInput, Engine, Error, Executable, Result};
+    use crate::{ArtifactInput, Engine, Error, Result};
     use kagari_bytecode::artifact::CompactArtifactError;
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
     use std::collections::HashSet;
@@ -179,9 +179,8 @@ mod tests {
         let [root, rules] = files.as_slice() else {
             panic!("missing split package")
         };
-        let program = engine
-            .load(ArtifactInput::bytes(&root.bytes).with_dependencies(&[&rules.bytes]))?
-            .into_shared();
+        let program =
+            engine.load(ArtifactInput::bytes(&root.bytes).with_dependencies(&[&rules.bytes]))?;
         let points = program.bind::<(), i32>("points")?;
         let mut actor = program.actor();
         assert_eq!(actor.call(points, ())?, 20);

@@ -1,8 +1,8 @@
 mod array_loans;
 
 use crate::{
-    Completion, Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx,
-    NativeFault, NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,
+    Completion, Engine, Error, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
+    NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,
     advanced::{
         CancellationToken, ConversionLimits, DefinitionId, DefinitionKind, HostCtx,
         HostDeclaration, HostFn, InstallError, LinkError, Managed, ManagedOutput, ModuleIdentity,
@@ -178,7 +178,7 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
     let install = || Engine::builder().add_modules([inventory(2)?, combat(COMBAT)?]);
     let engine = install()?.build()?;
     let source = include_str!("../../tests/fixtures/sdk_modules.kgr");
-    let live = engine.compile(source)?.into_shared();
+    let live = engine.compile(source)?;
     let hit = live.bind_scoped::<Player, (), i32>("hit")?;
     let mut actor = live.actor();
     let mut player = Player { hp: 100, level: 3 };

@@ -30,9 +30,9 @@ concurrent script execution or require a particular host executor.
 
 ## SDK facade and core API ownership
 
-`Engine::link` produces a verified, linked `Program`. Use `into_shared()` when
-an installation needs [atomic publication](architecture/runtime/reload.md).
-`program.runtime(limits)` creates an independent actor. Bind typed functions
+The SDK `Program` coordinates [atomic publication](architecture/runtime/reload.md).
+`program.actor()` follows updates and `program.fixed_actor()` pins the
+current image. Both create an independent `Runtime`. Bind typed functions
 and members on the program, then call them on an actor of that installation.
 Sibling actors can share a binding but cannot share heap roots or Host values.
 

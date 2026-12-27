@@ -141,5 +141,5 @@ Logging confers no stream, file or clock handle.
   when the runner lands.
 * **Host usability.** Provide a readable diagnostic summary with file,
   location and message while preserving structured records. Show a
-  background worker preparing reload against a cloned SharedProgram.
+  background worker preparing reload against a cloned SDK `Program`.
   Never hold a frame-loop lock during compilation.

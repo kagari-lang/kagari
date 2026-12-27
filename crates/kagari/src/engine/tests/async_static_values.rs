@@ -1,6 +1,6 @@
 //! Persistent async values retain bodies while calls use the current actor state.
 use super::stripped_change;
-use crate::{Engine, Executable};
+use crate::Engine;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{DriveStatus, FutureRoot, TaskScopeRoot};
 use rstest::rstest;
@@ -24,12 +24,7 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
         (program, Some(update))
     } else {
         (
-            Engine::builder()
-                .build()
-                .unwrap()
-                .compile(SOURCE)
-                .unwrap()
-                .into_shared(),
+            Engine::builder().build().unwrap().compile(SOURCE).unwrap(),
             None,
         )
     };

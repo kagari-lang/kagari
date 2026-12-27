@@ -1,7 +1,7 @@
 //! State, execution and cold installation for the matched game tick.
 mod rust;
 
-use kagari::{Engine, Executable, HostType, Result, Runtime};
+use kagari::{Engine, HostType, Result, Runtime};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use std::{env, time::Instant};
 
@@ -145,14 +145,11 @@ impl Work {
                 .unwrap();
             actor
         };
-        let shared;
+        eprintln!("load_bind_ns,{}", start.elapsed().as_nanos());
         let mut actors = if mode == "fixed" {
-            eprintln!("load_bind_ns,{}", start.elapsed().as_nanos());
-            self.actors(|players, seed| prepare(program.actor(), players, seed))
+            self.actors(|players, seed| prepare(program.fixed_actor(), players, seed))
         } else {
-            shared = program.into_shared();
-            eprintln!("load_bind_ns,{}", start.elapsed().as_nanos());
-            self.actors(|players, seed| prepare(shared.actor(), players, seed))
+            self.actors(|players, seed| prepare(program.actor(), players, seed))
         };
         eprintln!("cancellation,{}", u8::from(EXECUTION_CANCELLATION));
         if self.observe {

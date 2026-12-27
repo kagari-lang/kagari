@@ -528,7 +528,7 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         if demand.field == "scores" && demand.owner.name() == Some("Ranking")),
         "{error}"
     );
-    let program = consumer.compile_module("game", script)?.into_shared();
+    let program = consumer.compile_module("game", script)?;
     let build = program.bind::<(Vec<(i32, i64)>,), Ranking>("build")?;
     program.reload_source(script)?;
     let board = program.actor().call(build, (vec![(2, 3), (2, 7)],))?;
@@ -728,14 +728,13 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
     let program = engine.compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
     let write = program.bind::<(String,), String>("write")?;
     let calls = program.bind::<(), i32>("calls")?;
-    let dedicated_default = program.actor();
+    let dedicated_default = program.fixed_actor();
     let overrides = RuntimeLimits {
         max_heap_bytes: 4096,
         ..defaults
     };
-    let dedicated = program.actor_with_limits(overrides);
-    let shared = program.into_shared();
-    for mut actor in [dedicated, shared.actor_with_limits(overrides)] {
+    let dedicated = program.fixed_actor_with_limits(overrides);
+    for mut actor in [dedicated, program.actor_with_limits(overrides)] {
         let err = actor.call(write, ("12345".into(),)).unwrap_err();
         assert_eq!(
             err.conversion_stage(),
@@ -748,7 +747,7 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
         assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(actor.call(calls, ())?, 1);
     }
-    for mut actor in [dedicated_default, shared.actor()] {
+    for mut actor in [dedicated_default, program.actor()] {
         assert_eq!(
             actor.call(calls, ()).unwrap_err().kind(),
             RuntimeErrorKind::StackOverflow

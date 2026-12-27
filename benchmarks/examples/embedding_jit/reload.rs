@@ -2,8 +2,7 @@
 
 use super::{Change, Kernel, N, measure, setup};
 use kagari::{
-    AsyncFunc, Completion, DriveStatus, Engine, Executable, Result, Runtime, SharedProgram, Task,
-    TypedFunc,
+    AsyncFunc, Completion, DriveStatus, Engine, Program, Result, Runtime, Task, TypedFunc,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{EntryTask, FutureRoot};
@@ -114,7 +113,7 @@ impl Suspended {
 }
 
 fn transition(
-    installation: &SharedProgram,
+    installation: &Program,
     actor: &mut Runtime,
     current: Sum,
     label: &str,
@@ -198,9 +197,8 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     let retained = program.bind::<(i32,), i32>("retained")?;
     let release = program.bind::<(), ()>("release")?;
     let work = program.bind_async::<(FutureRoot<i32>, i32), i32>("work")?;
-    let mut fixed = program.actor();
-    let shared = program.into_shared();
-    let mut live = shared.actor();
+    let mut fixed = program.fixed_actor();
+    let mut live = program.actor();
     let mut baseline = [("fixed", &mut fixed), ("live", &mut live)];
     if reverse {
         baseline.reverse();
@@ -212,7 +210,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     live.call(retain, ())?;
     let suspended = Suspended::start(&mut live, work, 1)?;
     sums(&mut live, "before", retained, 1, Some(10), check);
-    transition(&shared, &mut live, current, "once", &v2, 2)?;
+    transition(&program, &mut live, current, "once", &v2, 2)?;
     assert_eq!(fixed.call(current, (1,))?, 1);
     drop(fixed);
 
@@ -237,7 +235,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
         }
     }
 
-    let mut fresh = shared.actor();
+    let mut fresh = program.actor();
     fresh.call(retain, ())?;
     let matched = Suspended::start(&mut fresh, work, 2)?;
     assert_ne!(
@@ -265,7 +263,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     for cycle in 0..if check { 2 } else { 14 } {
         let (replacement, expected) = if cycle % 2 == 0 { (&v1, 1) } else { (&v2, 2) };
         transition(
-            &shared,
+            &program,
             &mut live,
             current,
             &format!("cycle{cycle:02}"),
@@ -276,7 +274,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     sums(&mut live, "repeated", current, 2, None, check);
 
     // Change only main. Confirm adoption independently of the unchanged loop.
-    transition(&shared, &mut live, current, "unrelated", &v3, 2)?;
+    transition(&program, &mut live, current, "unrelated", &v3, 2)?;
     sums(&mut live, "unrelated", current, 2, None, check);
     let entry = live.start_entry(&CancellationToken::default())?;
     assert_eq!(live.drive_ready()?, DriveStatus::Idle);
@@ -291,7 +289,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
         let tagged = SOURCE.replace("total + 10", "total + 20");
         let bytes = engine.export_bytes(&tagged)?;
         let tagged = Change::select(&bytes, &["saved", "helper", "work", "main"])?;
-        transition(&shared, &mut live, current, "tagged", &tagged, 1)?;
+        transition(&program, &mut live, current, "tagged", &tagged, 1)?;
         sums(&mut live, "selected", retained, 1, Some(10), true);
         live.call(release, ())?;
         live.call(retain, ())?;

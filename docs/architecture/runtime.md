@@ -1,11 +1,28 @@
 # Runtime architecture
 
-`Engine` owns sealed Host and Native providers. It links a verified, source-free
-Compact program to produce an immutable `Program`. `SharedProgram` adds atomic
-publication for that program's installation. Each `Runtime` is an independent
+The Runtime `Engine` owns sealed Host and Native providers. At the Compact
+layer it links a verified, source-free executable into `compact::Program`.
+`compact::SharedProgram` coordinates atomic publication. The [SDK](../spec/embedding-api.md#installed-programs-and-public-paths)
+exposes one `Program` for that installation. Each `Runtime` is an independent
 actor with its own heap, capabilities, static cells, tasks and execution limits.
 Typed handles may be reused across actors of the same linked program. Heap roots
 and Host capabilities remain actor-local.
+
+An SDK `actor()` follows compatible updates. A `fixed_actor()` captures
+a single committed image and creates independent state with no publication
+subscription. Binding and creation have separate observation points.
+Shared handles resolve only where their declaration exists. [Entry and
+memory measurements](../performance-baseline.md#fixed-and-live-actor-entry-on-windows)
+cover dedicated synchronous scratch on fixed actors, thread-local loans
+on live actors and the lifetime of the publication indexes.
+
+[Wasmtime 36 Module](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Module.html)
+and [Store](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Store.html)
+also separate shareable code from instance state. Kagari supports live
+publication through the same public program type. [Erlang/OTP 25](https://www.erlang.org/docs/25/reference_manual/code_loading.html)
+distinguishes current and old code. Kagari retains the generations still
+needed by admitted frames and values under its own
+[selection rules](../spec/module-activation.md#live-installations-and-call-selection).
 
 If you are new to the runtime codebase, start with the
 [Runtime reading guide](runtime-reading-guide.md) for the 5-box mental model,

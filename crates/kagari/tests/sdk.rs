@@ -30,6 +30,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Barrier,
     thread,
 };
 
@@ -38,7 +39,7 @@ const V1: &str = include_str!("fixtures/embedding/source-updates/direct-v1.kgr")
 const V2: &str = include_str!("fixtures/embedding/source-updates/direct-v2.kgr");
 
 fn stage(
-    program: &SharedProgram,
+    program: &Program,
     bytes: &[u8],
     name: &str,
     cancel: &CancellationToken,
@@ -64,7 +65,6 @@ fn handles_are_reusable_within_one_installation() -> kagari::Result<()> {
     fn send<T: Send>() {}
     shared::<Engine>();
     shared::<Program>();
-    shared::<SharedProgram>();
     send::<Runtime>();
     let engine = Engine::builder().build()?;
     let program = engine.compile(ADD)?;
@@ -82,7 +82,7 @@ fn handles_are_reusable_within_one_installation() -> kagari::Result<()> {
         foreign.call(add, (1, 2)).unwrap_err().kind(),
         RuntimeErrorKind::InvalidHandle
     );
-    let propagated = || -> kagari::Result<i32> { Ok(loaded.actor().call(add, (1, 2))?) };
+    let propagated = || -> kagari::Result<i32> { Ok(loaded.fixed_actor().call(add, (1, 2))?) };
     assert!(
         matches!(propagated(),Err(Error::Execution(error)) if error.kind()==RuntimeErrorKind::InvalidHandle)
     );
@@ -254,7 +254,7 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
     assert_eq!(exhausted.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(exhausted.to_string(), "integer overflow");
 
-    let shared = wrapping.compile(ADD)?.into_shared();
+    let shared = wrapping.compile(ADD)?;
     let add = shared.bind::<(i32, i32), i32>("add")?;
     let mut actor = shared.actor();
     // Patches carry the exact predecessor and inherit its arithmetic policy.
@@ -279,7 +279,7 @@ fn trait_scope_edits_match_fresh_selection_and_preserve_failed_replay() -> kagar
     let factory = "use crate::types::Factory;";
     let other = "use crate::types::Other;";
     let engine = Engine::builder().build()?;
-    let shared = engine.compile(source)?.into_shared();
+    let shared = engine.compile(source)?;
     let run = shared.bind::<(), i32>("run")?;
     let mut actor = shared.actor();
     let predecessor = shared.patch_predecessor().unwrap();
@@ -330,49 +330,80 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     let engine = Engine::builder().build()?;
     let program = engine.compile(V1)?;
     let answer = program.function("answer")?;
-    let mut detached = program.actor();
-    let shared = program.into_shared();
-    let mut actor = shared.actor();
-    let bump = shared.bind::<(), i32>("bump")?;
+    let mut fixed_v1 = program.fixed_actor();
+    let mut actor = program.actor();
+    let bump = program.bind::<(), i32>("bump")?;
     assert!(matches!(
-        shared.reload_changed(),
+        program.reload_changed(),
         Err(Error::Configuration(_))
     ));
     assert_eq!(actor.call(bump, ())?, 1);
     let bytes = engine.export_bytes(V1)?;
     let cancel = CancellationToken::default();
-    let stale = stage(&shared, &bytes, "answer", &cancel)?;
-    let foreign = stage(
-        &engine.load_bytes(&bytes)?.into_shared(),
-        &bytes,
-        "answer",
-        &cancel,
-    )?;
+    let stale = stage(&program, &bytes, "answer", &cancel)?;
+    let foreign = stage(&engine.load_bytes(&bytes)?, &bytes, "answer", &cancel)?;
     assert!(matches!(
-        shared.publish(foreign),
+        program.publish(foreign),
         Err(Error::UpdateConflict)
     ));
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     assert!(
-        shared
-            .publish_with_cancel(stage(&shared, &bytes, "answer", &cancel)?, &cancelled)
+        program
+            .publish_with_cancel(stage(&program, &bytes, "answer", &cancel)?, &cancelled)
             .is_err_and(|e| e.is_cancelled() && e.diagnostics().is_none())
     );
-    shared.clone().reload_source(V2)?;
-    assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
+    program
+        .clone()
+        .reload_source(&format!("{V2}\npub fn later() -> i32 {{ 42 }}"))?;
+    let later = program.bind::<(), i32>("later")?;
+    assert_eq!(
+        fixed_v1.call(later, ()).unwrap_err().kind(),
+        RuntimeErrorKind::InvalidHandle
+    );
+    assert_eq!(actor.call(later, ())?, 42);
+    assert!(matches!(program.publish(stale), Err(Error::UpdateConflict)));
     assert!(matches!(
-        detached.call_dynamic(&answer, &[])?,
+        fixed_v1.call_dynamic(&answer, &[])?,
         Value::I32(1)
     ));
     assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(2)));
     assert_eq!(actor.call(bump, ())?, 2);
-    assert_eq!(shared.actor().call(bump, ())?, 1);
-    shared.publish(stage(&shared, &bytes, "answer", &cancel)?)?;
-    assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(1)));
+    let mut late = program.actor();
+    assert_eq!(late.call(later, ())?, 42);
+    assert_eq!(late.call(bump, ())?, 1);
+    let mut fixed_v2 = program.fixed_actor();
+    let left = stage(&program, &bytes, "answer", &cancel)?;
+    let right = stage(&program, &bytes, "answer", &cancel)?;
+    let other = program.clone();
+    let start = Barrier::new(2);
+    let results = thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            start.wait();
+            other.publish(left)
+        });
+        start.wait();
+        let result = program.publish(right);
+        (task.join().unwrap(), result)
+    });
     assert!(matches!(
-        shared.reload_source(V2),
-        Err(Error::MissingCompilationContext)
+        results,
+        (Ok(()), Err(Error::UpdateConflict)) | (Err(Error::UpdateConflict), Ok(()))
+    ));
+    for handle in [&program, &other] {
+        assert!(matches!(
+            handle.reload_source(V2),
+            Err(Error::MissingCompilationContext)
+        ));
+    }
+    // Drop both publishers while the live actor has yet to adopt the winning patch.
+    drop(other);
+    drop(program);
+    assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(1)));
+    assert_eq!(actor.call(bump, ())?, 3);
+    assert!(matches!(
+        fixed_v2.call_dynamic(&answer, &[])?,
+        Value::I32(2)
     ));
     Ok(())
 }
@@ -384,8 +415,7 @@ fn reload_resolves_first_uses_against_the_installed_providers() -> kagari::Resul
     let shared = Engine::builder()
         .with_stdlib()
         .build()?
-        .compile_package(root.join("Kagari.toml"))?
-        .into_shared();
+        .compile_package(root.join("Kagari.toml"))?;
     let value = shared.bind::<(i32,), i32>("value")?;
     let mut actor = shared.actor();
     assert_eq!(actor.call(value, (-3,))?, -3);
@@ -419,8 +449,7 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk");
     let shared = Engine::builder()
         .build()?
-        .compile_package(root.join("v1/Kagari.toml"))?
-        .into_shared();
+        .compile_package(root.join("v1/Kagari.toml"))?;
     let value = shared.bind::<(), i32>("value")?;
     let mut actor = shared.actor();
     assert_eq!(actor.call(value, ())?, 12);
@@ -618,7 +647,7 @@ fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()
         let program = full.load_bytes(&bytes)?;
         program.actor().call(program.bind::<(), ()>("run")?, ())?;
         assert!(matches!(math.load_bytes(&bytes), Err(Error::Link(_))));
-        let live = math.compile("pub fn run() {}")?.into_shared();
+        let live = math.compile("pub fn run() {}")?;
         let mut actor = live.actor();
         let run = live.bind::<(), ()>("run")?;
         assert!(matches!(
@@ -668,7 +697,7 @@ fn cached_package_across_processes() -> kagari::Result<()> {
     let engine = Engine::builder().with_compile_cache_dir(&cache).build()?;
     if child.is_some() {
         let recording = observe::start().unwrap();
-        let warm = engine.compile_package(&project)?.into_shared();
+        let warm = engine.compile_package(&project)?;
         assert!(!warm.reload_changed()?);
         drop(recording);
         let score = warm.bind::<(), i32>("score")?;
@@ -719,7 +748,7 @@ fn cached_package_across_processes() -> kagari::Result<()> {
     expect_exact("exact.csv")?;
     // An explicit reload of the same package must preserve the earlier
     // checked-body history for the following partial build.
-    cold.into_shared().reload_package()?;
+    cold.reload_package()?;
     let file = project.join("loot/src/lib.kgr");
     fs::write(&file, fs::read_to_string(&file)?.replace("21", "24"))?;
     let partial = trace("leaf.csv")?;
@@ -738,7 +767,7 @@ fn cached_package_across_processes() -> kagari::Result<()> {
     assert!(count("session.checked,") > 0);
 
     // The live override affects both clients but must stay out of the store.
-    let live = engine.compile_package(&project)?.into_shared();
+    let live = engine.compile_package(&project)?;
     let score = live.bind::<(), i32>("score")?;
     let mut actor = live.actor();
     assert_eq!(actor.call(score, ())?, 45);
@@ -790,7 +819,7 @@ fn cached_package_restart_after_impl_reordering_uses_authored_identities() -> ka
     let text = include_str!("fixtures/sdk/derive-incremental.kgr");
     fs::write(&file, text)?;
     let cached = Engine::builder().with_compile_cache().build()?;
-    let live = cached.compile_package(&project)?.into_shared();
+    let live = cached.compile_package(&project)?;
     let start = text.find("impl Policy for Mode").unwrap();
     let end = text[start..].find('}').unwrap() + start + 1;
     let moved = &text[start..end];
@@ -821,8 +850,8 @@ fn cached_package_first_edits_use_the_installed_graph_after_cache_removal() -> k
     );
     drop(initial);
 
-    let memory = engine()?.compile_package(&project)?.into_shared();
-    let disk = engine()?.compile_package(&manifest)?.into_shared();
+    let memory = engine()?.compile_package(&project)?;
+    let disk = engine()?.compile_package(&manifest)?;
     let score = memory.bind::<(), i32>("score")?;
     let disk_score = disk.bind::<(), i32>("score")?;
     let mut actor = memory.actor();
@@ -921,10 +950,9 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     let project = project_copy("sdk-binary-publication")?;
     let manifest = project.join("Kagari.toml");
     let engine = Engine::builder().build()?;
-    let original = engine.compile_package(&manifest)?;
-    let score = original.bind::<(), i32>("score")?;
-    let mut frozen = original.actor();
-    let shared = original.into_shared();
+    let shared = engine.compile_package(&manifest)?;
+    let score = shared.bind::<(), i32>("score")?;
+    let mut frozen = shared.fixed_actor();
     let mut actor = shared.actor();
     assert_eq!(actor.call(score, ())?, 42);
 

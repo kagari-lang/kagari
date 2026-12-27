@@ -52,9 +52,9 @@ When Rust retains ownership of external state, bind a scoped entrypoint with
   them so GC can reclaim the objects.
 - **Synchronous reentry**: Inside `HostCtx::reenter`, the outer caller's stack
   values remain safely rooted; release any Rust payload loans before reentering.
-- **One actor per thread at a time**: Each `Actor` owns its own GC heap. Share
-  one `Program` (via `.into_shared()`) across many actors on different threads,
-  never one actor's mutable heap across threads simultaneously.
+- **Exclusive execution.** Share a `Program` across threads and create
+  independent instances with `actor()`. Each `Runtime` owns a GC heap
+  and can be driven by only one thread at a time.
 
 ## Cooperative cancellation
 

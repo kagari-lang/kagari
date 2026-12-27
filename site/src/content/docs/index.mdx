@@ -74,8 +74,7 @@ fn main() -> kagari::Result<()> {
         .build()?;
 
     let program = engine
-        .compile("pub fn bonus(score: i32) -> i32 { game::rules::clamp(score + 10, 100) }")?
-        .into_shared();
+        .compile("pub fn bonus(score: i32) -> i32 { game::rules::clamp(score + 10, 100) }")?;
     let bonus = program.bind::<(i32,), i32>("bonus")?;
     let mut actor = program.actor();
 

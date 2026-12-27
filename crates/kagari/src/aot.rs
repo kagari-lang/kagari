@@ -175,11 +175,11 @@ impl Engine {
     ) -> SdkResult<Program> {
         cancel.check()?;
         let inner = bundle.link(&self.0.engine, policy, cancel)?;
-        Ok(Program {
+        Ok(Program::new(
             inner,
-            limits: self.0.limits,
+            self.0.limits,
             #[cfg(feature = "source")]
-            replay: None,
-        })
+            None,
+        ))
     }
 }

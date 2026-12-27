@@ -42,8 +42,7 @@ fn main() {
         .expect("standard provider installation");
     let program = engine
         .link_aot(bundle, AotPolicy::RequireEntry, &cancel)
-        .expect("link native entry")
-        .into_shared();
+        .expect("link native entry");
     if static_image {
         // Static policy takes precedence even before reading the patch.
         assert_eq!(program.patch_predecessor(), None);

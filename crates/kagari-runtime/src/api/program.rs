@@ -271,6 +271,12 @@ impl SharedProgram {
         Runtime::new(Vm::actor(self.publication.clone(), limits))
     }
 
+    /// Capture one committed image and create fresh, independent execution
+    /// state. This actor keeps the image even when the installation advances.
+    pub fn fixed_runtime(&self, limits: RuntimeLimits) -> Runtime {
+        Runtime::new(Vm::dedicated(self.publication.snapshot(), limits))
+    }
+
     /// Resolve the entry and its signature in one committed publication.
     pub fn function(&self, path: &str) -> Result<Func, BindError> {
         dynamic_function(&self.publication.committed(), path)

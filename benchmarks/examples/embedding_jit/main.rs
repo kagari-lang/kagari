@@ -8,7 +8,7 @@ mod admission;
 mod patch;
 mod reload;
 
-use kagari::{Engine, Executable, Result, Runtime, SharedProgram};
+use kagari::{Engine, Program, Result, Runtime};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{artifact::CompactArtifact, patch::Patch, program::contract::BodyRole};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
@@ -61,7 +61,7 @@ impl Change {
         Ok(Self { patch, owners })
     }
 
-    fn encode(&self, program: &SharedProgram, cancel: &CancellationToken) -> Vec<u8> {
+    fn encode(&self, program: &Program, cancel: &CancellationToken) -> Vec<u8> {
         self.patch
             .encode(program.patch_predecessor().unwrap(), cancel)
             .unwrap()
@@ -160,7 +160,7 @@ fn measure(
 // Keep the actor and its bound functions across publication. Each successor
 // changes a returned result so a stale image fails the checksum.
 fn phases(
-    program: &SharedProgram,
+    program: &Program,
     name: &str,
     replacement: &Change,
     mut run: impl FnMut(&str, i32) -> Result<()>,
@@ -184,7 +184,7 @@ fn pair(
     replacement: &Change,
     check: bool,
 ) -> Result<()> {
-    let program = setup(name, "load_jit", || engine.load_bytes(original))?.into_shared();
+    let program = setup(name, "load_jit", || engine.load_bytes(original))?;
     let mut actor = program.actor();
     let bind = |name| program.bind::<(i32,), i32>(name);
     let loops = [("direct", bind("direct")?), ("call", bind("current")?)];
@@ -216,7 +216,7 @@ fn scoped(engine: &Engine, check: bool) -> Result<()> {
     let bytes = setup(name, "export_v1", || engine.export_bytes(source))?;
     let replacement = setup(name, "export_v2", || engine.export_bytes(&next))?;
     let replacement = Change::select(&replacement, &["scoped", "read"])?;
-    let program = setup(name, "load_jit", || engine.load_bytes(&bytes))?.into_shared();
+    let program = setup(name, "load_jit", || engine.load_bytes(&bytes))?;
     let mut actor = program.actor();
     let bind = |kernel| program.bind_scoped::<Input, (i32, i32), i32>(kernel);
     let functions = [("scoped", bind("scoped")?), ("read", bind("read")?)];

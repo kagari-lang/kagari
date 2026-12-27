@@ -118,12 +118,12 @@ impl Engine {
         cancel: &CancellationToken,
     ) -> Result<Program> {
         let inner = self.0.engine.link(input.verify(cancel)?, cancel)?;
-        Ok(Program {
+        Ok(Program::new(
             inner,
-            limits: self.0.limits,
+            self.0.limits,
             #[cfg(feature = "source")]
-            replay: None,
-        })
+            None,
+        ))
     }
 
     /// Load package or application bytes without additional dependency inputs.

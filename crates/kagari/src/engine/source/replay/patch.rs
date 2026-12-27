@@ -80,11 +80,8 @@ impl Candidate {
         if let Some(pending) = pending {
             pending.publish(cancel)?;
         }
-        Ok(Program {
-            inner,
-            limits: engine.0.limits,
-            replay: Some(SourceState::checked(self.installed(admission))),
-        })
+        let source = SourceState::checked(self.installed(admission));
+        Ok(Program::new(inner, engine.0.limits, Some(source)))
     }
 }
 

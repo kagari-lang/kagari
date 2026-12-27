@@ -69,9 +69,8 @@ Relevant implemented owners in the current codebase:
   bounded file acquisition (`MAX_FILE_BYTES`), checks `.kbc`/`.kapp` file
   extensions against `ArtifactKind::detect`, and invokes
   `CompactArtifact::from_bytes_with_dependencies`.
-- [SharedProgram reload](../crates/kagari/src/program/reload.rs) stages binary
-  candidates in `prepare_update_with_cancel` by calling `input.into().verify(cancel)`
-  directly, without routing through `Engine`.
+- [Program reload](../crates/kagari/src/program/reload.rs) stages independent
+  patches through `Program::prepare_patch` against a committed predecessor.
 - [CompactProgram](../crates/kagari-bytecode/src/program.rs) carries
   `source_manifest`, mandatory `FuncDebugInfo::origins` (checked by the
   verifier and used by trap traces and JIT/AOT return PC admission), optional
@@ -85,7 +84,7 @@ Relevant implemented owners in the current codebase:
 | Owner | Responsibility |
 | --- | --- |
 | Business host / build pipeline | Encryption, AEAD authentication / signing, key isolation, ciphertext framing (nonce/key-ID/version), client crash symbolication workflow |
-| `kagari` (SDK facade) | Optional `ArtifactOpener` / `ArtifactSealer` traits, propagation across `Engine`, `Program` and `SharedProgram`, bounded pre-decryption IO, cipher error variant |
+| `kagari` (SDK facade) | Optional `ArtifactOpener` / `ArtifactSealer` traits, propagation across `Engine` and `Program`, bounded pre-decryption IO, cipher error variant |
 | `kagari-bytecode` | Plaintext `KBCE`/`KBC2` wire format (zero crypto dependencies), independent verification, debug-local stripping, `source_manifest`/`PcOrigin` anonymization, symbol-map extraction |
 | `kagari-compiler` / `kagari-mir` | Deterministic private symbol renaming with keep rules and reload-mapping support; optional verified MIR obfuscation passes |
 | `kagari-cli` | Optional build flags for stripping/obfuscation/mapping output; never embeds business encryption keys or algorithms |
@@ -189,19 +188,20 @@ the encrypted `KLIB` header.
 - Key IDs, cipher version tags, nonces, and detached signature headers belong
   inside the host's own ciphertext envelope.
 
-### Propagation across `Engine`, `Program`, and `SharedProgram`
+### Propagation across `Engine` and `Program`
 
 Current binary hot reload in [reload.rs](../crates/kagari/src/program/reload.rs)
-verifies `ArtifactInput` directly inside `SharedProgram::prepare_update_with_cancel`.
+accepts patch bytes through `Program::prepare_patch` independently of the
+`ArtifactInput` used for initial loading.
 
 When `ArtifactOpener` is installed on `EngineBuilder`:
 
 1. `Installation` stores `opener: Option<Arc<dyn ArtifactOpener>>`.
-2. `Program` and `SharedProgram` retain a clone of that `Option<Arc<dyn ArtifactOpener>>`
+2. `Program` retains a clone of that `Option<Arc<dyn ArtifactOpener>>`
    alongside `limits: Limits`.
-3. Every binary admission path — `Engine::load*`, `SharedProgram::prepare_update*`,
-   and `SharedProgram::reload*` — routes through the same decryption-then-verify
-   helper, covering both the root and every companion in `dependencies`.
+3. `Engine::load*` and `Program::prepare_patch` route binary inputs through
+   the same opening helper before their respective verification steps.
+   Initial loading covers the root and each companion in `dependencies`.
 4. `Engine::export_*` (when `source` is enabled and an `ArtifactSealer` is
    configured, or via explicit export options) seals the root with
    `ArtifactRole::Root` and each companion `PackageBytes` with
@@ -322,7 +322,7 @@ Example failure if renaming is randomized per build:
 - Build `v1` renames private `combat::DamageState` to `a::b` and `static COMBO`
   to `a::c`.
 - Build `v2` fixes one formula and randomly renames them to `x::y` and `x::z`.
-- `SharedProgram::prepare_update` sees changed module/type/static identities
+- `Program::prepare_patch` sees changed module/type/static identities
   and either rejects the update or cannot retain live state.
 
 Required design rule:
@@ -402,7 +402,7 @@ after higher-priority runtime/native work.
 
 | Phase | Scope | Key deliverables |
 | --- | --- | --- |
-| `BP01` | SDK `ArtifactOpener` / `ArtifactSealer` | Traits in `kagari`, `EngineBuilder` registration, `Program`/`SharedProgram` propagation, bounded ciphertext read, post-decrypt kind/extension handling, `Error::ArtifactCipher`, source-free + reload + cancellation tests (zero crypto crates) |
+| `BP01` | SDK `ArtifactOpener` / `ArtifactSealer` | Traits in `kagari`, `EngineBuilder` registration, `Program` propagation, bounded ciphertext read, post-decrypt kind/extension handling, `Error::ArtifactCipher`, source-free + reload + cancellation tests (zero crypto crates) |
 | `BP02` | Stripping & offline Symbol Map | Strip `DebugLocal`, anonymized `source_manifest`/`PcOrigin` mode, offline mapping file output and symbolication helper, verifier + trap-trace tests |
 | `BP03` | Deterministic symbol renaming | Keep-rule analyzer (`ProgramExports`, Host/Native, Core/Std, explicit keeps), deterministic salt / prior-mapping input, `v1 -> v2` hot-reload continuity tests |
 | `BP04` | Scoped MIR obfuscation | Opt-in MIR pass(es) for string/constant obfuscation and light predicates, checked-overflow preservation, verifier + interpreter/JIT parity tests |

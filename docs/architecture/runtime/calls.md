@@ -34,13 +34,14 @@ handles other script frame transitions, including growth, retained images
 and returns to static initializers. A frame or queued task retains that
 exact executable body.
 
-Shared actors borrow scratch from a thread-local pool. A loan moves the
-box owning the bank headers. A missing or unsuitable loan allocates one
-header, and returning a loan clears the banks and drops retained owners.
+Live synchronous calls and task drives borrow scratch from a thread-local
+pool. A loan moves the box owning the bank headers. A missing or
+unsuitable loan allocates one header. Returning a loan clears the banks
+and drops retained owners.
 The pool accepts up to eight idle loans per thread with at most 64 KiB
 of committed bank capacity each. A larger loan is discarded. No pool
-borrow survives into execution, allocation or destruction. A dedicated
-program keeps its own scratch and applies the same reuse size check.
+borrow survives into execution, allocation or destruction. A fixed actor
+keeps its own synchronous scratch and checks its size before reuse.
 
 For a type with a [component home](../../value-layout-design.md#canonical-vm-frame-layout),
 the logical reference position also names disjoint root and scalar

@@ -37,7 +37,7 @@ import { source, zhPage } from '@site/links.mjs';
 
 - **显式 Root**：`EntryValue`、`NativeRoot<T>` 以及类型化脚本 Root 负责在对应 Actor 上保活托管值；不再使用时及时丢弃，GC 即可回收。
 - **同步重入**：通过 `HostCtx::reenter` 从原生回调再次调用脚本时，外层调用栈的值仍受 Root 保护；重入前请先释放 Rust 载荷借用。
-- **单线程单 Actor**：每个 `Actor` 拥有独立的 GC 堆。多个线程可以共享同一个 `Program`（通过 `.into_shared()`）并各自创建独立 `Actor`，不要把同一个 `Actor` 并发跨线程共享。
+- **独立实例**。同一个 `Program` 可以在不同线程上通过 `actor()` 创建多个 `Runtime`。每个实例拥有独立的 GC 堆，同一时刻只能由一个线程驱动。
 
 ## 协作式取消
 

@@ -2,7 +2,7 @@
 #[cfg(all(test, feature = "source"))]
 mod patch;
 
-use super::SharedProgram;
+use super::Program;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::{Edit, Replay, SourceState};
 use crate::{Error, Result, RuntimeErrorKind};
@@ -26,7 +26,7 @@ pub struct PreparedUpdate {
     replay: Option<SourceState>,
 }
 
-impl SharedProgram {
+impl Program {
     /// Verify and link independent patch bytes against the current revision.
     /// The host supplies the modules this producer may change. The draft
     /// owns its inputs. Publishing it discards any source replay context.
@@ -82,7 +82,7 @@ impl SharedProgram {
 }
 
 #[cfg(feature = "source")]
-impl SharedProgram {
+impl Program {
     fn current(&self) -> MutexGuard<'_, Option<SourceState>> {
         self.replay
             .lock()

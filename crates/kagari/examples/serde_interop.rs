@@ -1,5 +1,5 @@
 //! Transport independently authorized DTOs using Serde field and variant names.
-use kagari::prelude::{Engine, Executable, KagariSchema};
+use kagari::prelude::{Engine, KagariSchema};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, KagariSchema)]

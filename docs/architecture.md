@@ -2138,8 +2138,10 @@ are necessary for Kagari's shared-state/pinned-code boundary, not performance sh
 
 ## Live installations and publication
 
-`Engine::link` creates a linked program with exact installed provider bindings.
-`Program::into_shared` enables compatible publication for its independent actors.
+The Runtime engine links the verified image with exact installed provider
+bindings. An SDK `Program` owns the installation for one or many independent
+actors. `actor()` follows compatible updates. `fixed_actor()` captures the
+current image once and keeps that code for the actor's lifetime.
 The [SDK](spec/embedding-api.md#hot-reload-api) stages an independent
 patch or lowers a source edit against the captured installation. Both
 routes use the same checked changes and atomic commit. Preparing and
@@ -2270,16 +2272,13 @@ and [Host interop](spec/host-interop.md).
 
 ## Embedding API
 
-The [SDK](spec/embedding-api.md) owns three embedding types. An immutable
+The [SDK](spec/embedding-api.md) exposes three embedding types. An immutable
 `Engine` shares a sealed Runtime engine, actor defaults and optional source
 provider evidence. It opens an isolated `SourceSession` per compilation.
-A source-built `Program` owns the linked image, current checked program,
-admission facts and a declaration view of the same winning input. The view
-retains the edit base, with independently owned supplier results intact.
-Exclusive local scratch can be released once the checked program owns its
-bodies. A binary installation needs no source replay state.
-`SharedProgram` adds a revision coordinator shared by clones. Runtime owns
-the actor, typed and dynamic handles, root leases and checked execution. Its
+A `Program` coordinates one publication history shared by its clones. A
+source build retains checked inputs for edits, or a captured input baseline
+on an exact cache hit. Binary loading requires no source replay state.
+`Runtime` owns one actor's state, root leases and checked execution. Its
 source-free contracts have no dependency on SDK compilation.
 
 During update preparation the SDK captures the baseline and Runtime pins its
@@ -2290,7 +2289,8 @@ coordinator lock. Commit rechecks revision identity and cancellation under the
 lock, publishes through Runtime and swaps the prebuilt replay state. The
 retired capture is released after unlocking. Actors never take this lock.
 Dropping the last program handle releases replay inputs independently of live
-actors and their provider leases.
+actors and their provider leases. Live actors retain the committed publication
+so they can adopt a final change even after all publishers have gone away.
 
 A supplied replacement keeps the document identity. Detached revisions
 use a process-wide counter disjoint from the consecutive generations of
@@ -2352,9 +2352,9 @@ per-actor limits on `RuntimeLimits`. Both fields are `usize` byte counts.
 | `max_heap_bytes` | `usize::MAX` | Live GC-managed storage, including checked backing growth. The default imposes no additional heap quota. |
 
 Use [`EngineBuilder::with_runtime_limits`](../crates/kagari/src/engine/builder.rs)
-to set defaults. On both `Program` and `SharedProgram`,
-[`actor()`](../crates/kagari/src/program.rs) inherits them and
-`actor_with_limits(limits)` overrides them for that actor alone. For
+to set defaults. On [`Program`](../crates/kagari/src/program.rs),
+`actor()` and `fixed_actor()` inherit them. `actor_with_limits(limits)` and
+`fixed_actor_with_limits(limits)` override them for that actor alone. For
 example, a host can set a 256 MiB heap on one actor and inherit the
 default stack via `..RuntimeLimits::default()`. A larger application or
 a hot fix needs no extra program, compiler or reload settings.

@@ -299,7 +299,7 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
         .build()?;
     let caller = include_str!("../fixtures/sdk/values/award.kgr");
     let bytes = stripped(&compiler(&original, &cancel)?, caller, &cancel)?;
-    let live = original.load_bytes(&bytes)?.into_shared();
+    let live = original.load_bytes(&bytes)?;
     let award = live.bind_scoped::<Player, (i32,), i32>("award")?;
     let mut actor = live.actor();
     let mut player = Player::new(1);

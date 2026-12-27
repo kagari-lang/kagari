@@ -1,9 +1,9 @@
 //! One SDK and Runtime predecessor for either kind of input.
 
-use super::SharedProgram;
+use super::Program;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use crate::RuntimeLimits;
-use crate::{ArtifactInput, Engine, Error, Executable, Result, Runtime};
+use crate::{ArtifactInput, Engine, Error, Result, Runtime};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Function, Part, Patch},
@@ -22,7 +22,7 @@ fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
     let inactive = include_str!("../../../tests/fixtures/local-static-inactive.kgr");
     let updated = include_str!("../../../tests/fixtures/local-static-updated.kgr");
     let engine = Engine::builder().build()?;
-    let program = engine.compile(before)?.into_shared();
+    let program = engine.compile(before)?;
     let run = program.bind::<(bool,), i32>("run")?;
     let mut actor = program.actor();
     let mut idle = program.actor();
@@ -56,7 +56,7 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
     let engine = Engine::builder().build()?;
     let initial = "pub fn value() -> i32 { 1 }";
     let text = "pub fn value() -> i32 { 42 }";
-    let program = engine.compile_with_cancel(initial, &cancel)?.into_shared();
+    let program = engine.compile_with_cancel(initial, &cancel)?;
     let value = program.bind::<(), i32>("value")?;
     let mut actor = program.actor();
     // Take just the independent implementation. Supply a single diagnostic
@@ -91,8 +91,7 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
         source_text: Some(vec![text.into()]),
         ..Patch::default()
     };
-    let stage =
-        |target: &SharedProgram, bytes: &[u8]| target.prepare_patch(bytes, &owners, &cancel);
+    let stage = |target: &Program, bytes: &[u8]| target.prepare_patch(bytes, &owners, &cancel);
     let encode = || {
         patch
             .encode(program.patch_predecessor().unwrap(), &cancel)
@@ -103,7 +102,6 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
     let stripped = engine.export_bytes(initial)?;
     let independent = engine.load_bytes(&stripped)?;
     assert_eq!(independent.patch_predecessor(), program.patch_predecessor());
-    let independent = independent.into_shared();
     let other = independent.bind::<(), i32>("value")?;
     let mut second = independent.actor();
     assert_eq!(second.call(other, ())?, 1);
@@ -139,7 +137,7 @@ fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<(
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         (Engine::builder().with_jit().build()?, true),
     ] {
-        let program = engine.compile(before)?.into_shared();
+        let program = engine.compile(before)?;
         let run = program.bind::<(bool,), i32>("run")?;
         let check = |actor: &mut Runtime, use_new, expected| -> Result<()> {
             actor.start_backend_observation();
@@ -180,7 +178,7 @@ fn unchanged_native_caller_roots_its_alias_when_a_leaf_starts_collecting() -> Re
             ..RuntimeLimits::default()
         })
         .build()?;
-    let program = engine.compile(before)?.into_shared();
+    let program = engine.compile(before)?;
     let run = program.bind::<(i32,), i32>("run")?;
     let mut actor = program.actor();
     let mut check = |expected| -> Result<()> {

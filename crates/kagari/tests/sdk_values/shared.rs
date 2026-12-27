@@ -76,7 +76,7 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     let contract = engine.registered_modules_fingerprint().unwrap();
     let installed = capture(&engine.source_session(Some("/"))?)?;
     let (family, initial) = installed.programs().first_key_value().unwrap();
-    let program = engine.compile_package(&manifest)?.into_shared();
+    let program = engine.compile_package(&manifest)?;
     let remember = program.bind::<(i32,), ()>("remember")?;
     let damage = program.bind::<(Skill,), i32>("damage")?;
     let mut actor = program.actor_with_limits(RuntimeLimits {
@@ -198,9 +198,8 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 5);
 
     // An attached deployment still has no checked package replay context.
-    let compatible = engine
-        .load(ArtifactInput::bytes(attached).with_dependencies(&dependencies))?
-        .into_shared();
+    let compatible =
+        engine.load(ArtifactInput::bytes(attached).with_dependencies(&dependencies))?;
     assert!(matches!(
         compatible.reload_package(),
         Err(Error::MissingCompilationContext)
@@ -393,9 +392,7 @@ fn actors_read_the_same_nested_skill_by_lookup_and_index() -> kagari::Result<()>
         })?
         .build()?;
     let source = include_str!("../fixtures/sdk/values/shared-collections.kgr");
-    let program = engine
-        .load_bytes(&engine.export_bytes(source)?)?
-        .into_shared();
+    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
     let inventory = program.bind::<(Shared<Table>, i32), Inventory>("inventory")?;
     let select =
         program.bind::<(Shared<Table>, i32, u64, bool), Option<Shared<Skill>>>("select")?;

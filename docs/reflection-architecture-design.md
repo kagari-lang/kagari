@@ -103,10 +103,10 @@ explicitly:
 6. **Private items never emitted:** Private declarations, private fields, and
    private methods are never written to Section 2.
 
-### 2.2 Host Export Enumeration & `TypeInfo` APIs (`Program` / `SharedProgram`)
+### 2.2 Host Export Enumeration & `TypeInfo` APIs (`Program`)
 
 ```rust
-impl Program { // and SharedProgram (on committed snapshot)
+impl Program { // Inspect one committed revision.
     /// Enumerate all linked exported concrete function applications & #[meta].
     pub fn exported_functions(&self) -> Vec<ExportedFunctionInfo>;
 
