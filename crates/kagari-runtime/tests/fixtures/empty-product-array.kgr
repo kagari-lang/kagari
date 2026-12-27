@@ -1,0 +1,14 @@
+value struct Empty {}
+
+pub fn make() -> [Empty] {
+    [Empty {}; 128]
+}
+
+pub fn discard(items: [Empty], index: u64) -> i32 {
+    val unused = items[index];
+    42
+}
+
+pub fn read(items: [Empty], index: u64) -> Empty {
+    items[index]
+}

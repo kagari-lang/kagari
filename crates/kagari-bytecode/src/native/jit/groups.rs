@@ -326,18 +326,13 @@ impl Projection<'_> {
         let Outgoing::Consume { id, .. } = self.flow.operands.operations[index].outgoing else {
             unreachable!("verified constructor")
         };
-        let fields = self.flow.operands.window(id).1;
-        let mut lane = 0;
-        for field in fields {
-            let Slot::Scalar(offset) = field else {
-                continue;
-            };
+        let fields = self.flow.operands.window(id).0.scalar_range();
+        debug_assert_eq!(fields.len(), usize::from(width));
+        for (lane, offset) in fields.enumerate() {
             block.push(
                 self.definitions
-                    .copy_staged_scalar(dst + u32::from(lane), offset),
+                    .copy_staged_scalar(dst + lane as u32, offset),
             );
-            lane += 1;
         }
-        debug_assert_eq!(lane, width);
     }
 }

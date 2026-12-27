@@ -35,7 +35,9 @@ use crate::{
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
-        RuntimeLimits, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
+        RuntimeLimits, TypedRoot, Value, Vm,
+        driver::DriveStatus,
+        parking::{ParkedChain, ParkedWatch},
         scratch::Scratch,
     },
 };
@@ -485,6 +487,18 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                         // Normal entry uses a durable Host. Inject the real scoped loan
                         // only at Await, so capture (not Future creation) owns rejection.
                         scratch.refs[frame.ref_base as usize + usize::from(local.slot)] = slot;
+                        if !program_live {
+                            let wrapped = body
+                                .debug_locals()
+                                .iter()
+                                .find(|local| local.name == "wrapped")
+                                .unwrap();
+                            let index = usize::from(wrapped.slot);
+                            let home = body.values.as_ref().unwrap().home(index).unwrap();
+                            let mask = body.park(frame.pc).unwrap().words(index / 64);
+                            assert_ne!(mask[1] & (1 << (index % 64)), 0);
+                            scratch.refs[frame.absolute(home.start).roots] = slot;
+                        }
                     }
                 };
                 let mut execution = Execution {
@@ -554,9 +568,18 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     check_range_capture(&mut execution, pending.slot, original, slot);
                 } else {
                     let chain = captured.unwrap();
-                    let mut watch = |name| chain.watch(execution.heap, 0, name).unwrap();
+                    execution.heap.set_heap_limit(execution.heap.live_bytes());
+                    let mut watch = |name| match chain
+                        .prepare_watch(execution.heap, 0, name)
+                        .unwrap()
+                    {
+                        ParkedWatch::Ready(value) => value,
+                        ParkedWatch::Pack(_) => panic!("{name} must not request heap admission"),
+                    };
+                    assert!(watch("wrapped").ty().is_none());
                     assert!(watch("player").ty().is_none());
                     assert_eq!(watch("marker").scalar::<i32>(), Some(37));
+                    execution.heap.set_heap_limit(usize::MAX);
                 }
             })
             .unwrap();

@@ -135,8 +135,16 @@ fn value_transfers_preserve_positions_and_faults() {
         let tagged = program.bind::<(u64,), i32>("tagged").unwrap();
         let discard = program.bind::<(u64,), i32>("discard").unwrap();
         let callback = program.bind::<(u64,), i32>("callback").unwrap();
+        let mut no_heap = program.runtime(RuntimeLimits {
+            max_heap_bytes: 0,
+            ..Default::default()
+        });
+        no_heap.start_backend_observation();
+        assert_eq!(no_heap.call(nested, (1024,)).unwrap(), 1022);
+        let calls = no_heap.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
         for (function, n, expected) in [
-            (nested, 1024, 1022),
             (tagged, 0, -41),
             (tagged, 1, -33),
             (discard, 127, 42),

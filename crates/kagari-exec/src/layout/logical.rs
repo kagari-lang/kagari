@@ -1,10 +1,7 @@
 //! Logical values in a sealed image. Paths descend through a case and
 //! field ordinal at each level. Only the selected case contributes edges.
 //! Counts are independent of any call convention or owner's vacancy code.
-use super::{
-    EnumLayout, StructLayout,
-    transport::{GroupLayout, Managed},
-};
+use super::{EnumLayout, StructLayout, transport::Carrier};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
@@ -135,7 +132,7 @@ impl EnumLayout {
 pub(super) struct Application {
     pub ty: Ty,
     pub value: Value,
-    pub carrier: Result<GroupLayout, Managed>,
+    pub carrier: Carrier,
 }
 
 /// The verifier owns this table. Projected bodies share it for the
@@ -291,7 +288,7 @@ impl Builder<'_, '_> {
                 demand,
                 states,
             };
-            let carrier = Applications::direct_carrier(&value);
+            let carrier = Carrier::select(&value);
             self.layouts
                 .index
                 .insert(ty.clone(), self.layouts.ordered.len());

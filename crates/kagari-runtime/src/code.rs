@@ -790,7 +790,6 @@ impl PreparedFunc {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
-        let local_roots = facts.roots.take();
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
@@ -955,7 +954,7 @@ impl PreparedFunc {
         let native_roots = facts.native_roots.take();
         let frame = FrameLayout::new(&body, &facts);
         let storage_sites = storage.finish();
-        let (projection, numeric_sites, constants) = Projection::link(
+        let (projection, numeric_sites, constants, local_roots) = Projection::link(
             &body,
             facts,
             &frame,

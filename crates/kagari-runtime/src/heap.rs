@@ -783,6 +783,24 @@ impl GcHeap {
     }
 
     #[cfg(test)]
+    pub(super) fn set_heap_limit(&mut self, limit: usize) {
+        assert!(limit >= self.live_bytes);
+        self.max_live_bytes = limit;
+    }
+
+    /// # Safety
+    /// The heap is idle and all live edges are registered. Only `garbage`
+    /// needs a temporary root for promotion, not for the following major.
+    #[cfg(test)]
+    pub(super) unsafe fn leave_pending_sweep(&mut self, garbage: GcSlot) {
+        unsafe {
+            self.minor(&[garbage]).unwrap();
+            self.start_mark(&[], usize::MAX).unwrap();
+        }
+        assert!(self.phase.sweeping());
+    }
+
+    #[cfg(test)]
     pub(super) fn set_young_budget(&mut self, threshold: usize) {
         self.young_budget = threshold;
         self.update_threshold();

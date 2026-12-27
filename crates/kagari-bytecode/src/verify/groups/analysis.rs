@@ -1,7 +1,7 @@
 //! Connect parameter, result and operation nodes before assigning banks.
 
 use super::{
-    Components, EXTERNAL, EntryDemand, Frame, Signature, Site, captures::Captures,
+    Components, EXTERNAL, EntryDemand, Frame, Signature, Site, captures::Captures, flat_product,
     windows::Snapshot,
 };
 use crate::{
@@ -22,7 +22,10 @@ use kagari_exec::{
     declarations::native::BufferMethod,
     heap::ArrayKind,
     ids::FunctionRef,
-    layout::transport::{GroupLayout, ScalarGroup},
+    layout::{
+        logical::Kind,
+        transport::{GroupLayout, ScalarGroup},
+    },
 };
 use kagari_types::ty::Ty;
 use std::collections::{BTreeMap, HashSet};
@@ -194,17 +197,31 @@ fn discover(
     // use the declared ABI, with no private placement in this binding pass.
     let signature = |target: u32| signatures.get(target as usize).copied().unwrap_or_default();
     let mut managed_return = false;
-    let split = |ty: &Ty| {
+    // The sealed Buffer helper invokes the recursive storage codec.
+    let buffer_element = |ty: &Ty| {
         matches!(
             program.storage_layouts().array(ty).physical(),
             ArrayKind::Wide | ArrayKind::Product
         )
     };
-    let array = |receiver: u32| {
+    let array = |receiver: u32, opcode: Opcode| {
         let ty = body.refs[receiver as usize]
             .array_element()
             .expect("verified array");
-        split(ty)
+        match program.storage_layouts().array(ty).physical() {
+            ArrayKind::Wide => true,
+            ArrayKind::Product if opcode == Opcode::ArrayRepeatRef => {
+                // Repeat checks declared fields, not the byte recipe shared by
+                // a transparent wrapper. Only eligible elements reach this arm.
+                program.applications.get(ty).is_some_and(|value| {
+                    let fields = &value.cases[0].fields;
+                    fields.len() == value.demand.scalars
+                        && fields.iter().all(|f| matches!(f.kind, Kind::Scalar(_)))
+                })
+            }
+            ArrayKind::Product => flat_product(program, ty).is_some(),
+            _ => false,
+        }
     };
     for block in 0..flow.len() {
         cancel.check()?;
@@ -241,31 +258,66 @@ fn discover(
                     frame.sites.entry(i).or_default().value = graph.node();
                 }
                 Operands::Construct {
-                    dst, variant: None, ..
-                } if frame.eligible(dst) => {
-                    frame.local(flow, i, code[i].opcode, staged == Some(0), graph);
-                }
-                Operands::Construct {
+                    dst,
                     layout,
                     variant: None,
                     ..
                 } if !frame.shapes.is_empty() => {
                     let tail = &module.structures[layout as usize];
-                    if tail
-                        .counts
-                        .iter()
-                        .all(|&count| u16::try_from(count).is_ok())
-                        && let Some(storage) = &tail.storage
+                    if tail.storage.is_none() && frame.eligible(dst) && staged == Some(0) {
+                        frame.sites.entry(i).or_default().value = graph.node();
+                    } else if let Some(storage) = &tail.storage
+                        && tail
+                            .counts
+                            .iter()
+                            .all(|&count| u16::try_from(count).is_ok())
                         && let Outgoing::Consume { id, .. } = op.outgoing
                         && staged == Some(usize::from(flow.operands.window(id).0.counts[0]))
                     {
+                        let node = graph.node();
                         frame.stage(
                             flow,
                             range.start..i,
-                            graph.node(),
+                            node,
                             Snapshot::Struct(storage),
                             cancel,
                         )?;
+                        // Fields consumes only the rewritten snapshot. An unsupported
+                        // use or a failed budget must restore its original moves too.
+                        if frame.eligible(dst)
+                            && let Some(site) = frame.sites.get_mut(&i)
+                        {
+                            site.value = node;
+                        }
+                    }
+                }
+                Operands::AggregateRead {
+                    receiver,
+                    member: AggregateMember::Field(field),
+                    dst,
+                    ..
+                } if frame.eligible(receiver) => {
+                    let ty = body.refs[receiver as usize].semantic_type();
+                    let component = program
+                        .applications
+                        .get(ty)
+                        .and_then(|v| v.project(0, field as usize));
+                    let width = if code[i].opcode == Opcode::GetStructFieldScalar {
+                        Some(1)
+                    } else {
+                        frame.shapes[dst as usize].map(GroupLayout::width)
+                    };
+                    if let Some(component) = component
+                        && width == Some(component.demand.scalars)
+                    {
+                        frame.sites.insert(
+                            i,
+                            Site {
+                                value: graph.node(),
+                                offset: component.first.scalars,
+                                ..Default::default()
+                            },
+                        );
                     }
                 }
                 Operands::AggregateRead {
@@ -291,7 +343,10 @@ fn discover(
                         .iter()
                         .all(|&count| u16::try_from(count).is_ok())
                         && let Some(storage) = &tail.storage
-                        && let StoredField::Inline { offset, .. } = storage.fields[field as usize]
+                        && let StoredField::Inline { offset, layout } =
+                            storage.fields[field as usize]
+                        && frame.shapes[local as usize]
+                            .is_some_and(|s| !s.has_root() && s.width() == layout.words())
                     {
                         frame.sites.insert(
                             i,
@@ -307,7 +362,7 @@ fn discover(
                     if code[i].opcode == Opcode::MakeArrayRef
                         && count != 0
                         && !frame.shapes.is_empty()
-                        && array(dst) =>
+                        && array(dst, code[i].opcode) =>
                 {
                     match &op.outgoing {
                         Outgoing::LocalRefs(run) => {
@@ -341,7 +396,7 @@ fn discover(
                     } else {
                         c
                     };
-                    if frame.eligible(element) && array(a) {
+                    if frame.eligible(element) && array(a, code[i].opcode) {
                         frame.sites.entry(i).or_default().value = graph.node();
                     }
                 }
@@ -356,7 +411,7 @@ fn discover(
                         .flatten();
                     match (buffer, result) {
                         (Some(BufferMethod::Read), ResultSlot::Ref(dst)) => {
-                            if frame.eligible(dst) && split(&native.signature.result) {
+                            if frame.eligible(dst) && buffer_element(&native.signature.result) {
                                 frame.sites.entry(i).or_default().value = graph.node();
                             }
                         }
@@ -365,7 +420,7 @@ fn discover(
                             ResultSlot::Unit,
                         ) if staged == Some(2) => {
                             let item = native.signature.params.last().expect("verified element");
-                            if split(item) {
+                            if buffer_element(item) {
                                 frame.stage(
                                     flow,
                                     range.start..i,
@@ -657,10 +712,9 @@ impl Frame {
             | Opcode::EnumTag
             | Opcode::GetEnumPayloadRef
             | Opcode::GetEnumPayloadScalar
-            | Opcode::GetStructFieldScalar
             | Opcode::GetTupleFieldScalar
             | Opcode::GetTupleFieldRef => true,
-            Opcode::MakeEnum | Opcode::MakeTuple | Opcode::MakeStruct => can_construct,
+            Opcode::MakeEnum | Opcode::MakeTuple => can_construct,
             Opcode::ReturnRef => self.signature.result != EXTERNAL,
             _ => false,
         };

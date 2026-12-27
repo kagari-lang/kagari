@@ -93,17 +93,21 @@ impl Part {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Field {
     pub part: Part,
-    /// Positions in the frame's selected case and in the ordinary heap tail.
+    /// Component position in the selected case.
     pub first: Width,
-    pub tail: Width,
+    /// Original Compact bank position, also the tail position for ordinary
+    /// tuples and enums. A product child consumes one staged reference even
+    /// when its managed representation occupies several inline scalars.
+    pub argument: Width,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Case {
     pub fields: Box<[Field]>,
+    /// Physical managed tail, excluding the tag.
     pub tail: Width,
-    /// Start of an unchanged pair of tail spans. A nested value needs
-    /// recursive conversion between its heap edge and its frame components.
+    /// Direct copy from the original constructor banks. Nested values
+    /// always need a gather from their separate stages.
     pub copy_at: Option<Width>,
 }
 
@@ -150,7 +154,7 @@ impl Layouts {
         for row in &applications.ordered {
             cancel.check()?;
             if !single.contains(&row.ty) {
-                layouts.select(&row.ty, &row.value, row.carrier.ok(), single, cancel)?;
+                layouts.select(&row.ty, &row.value, row.carrier.get().ok(), single, cancel)?;
             }
         }
         Ok(layouts)
@@ -168,6 +172,12 @@ impl Layouts {
         single: &HashSet<Ty>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
+        // Product carriers are complete, storage-bound scalar projections,
+        // independent of whether any native use can actually take a group.
+        let product = value.kind == Kind::Product;
+        if product && !matches!(carrier, Some(GroupLayout::Product(_))) {
+            return Ok(());
+        }
         let mut depth = 1;
         let tagged = value.kind == Kind::Enum;
         let mut width = Width::default();
@@ -185,14 +195,9 @@ impl Layouts {
                 roots: 0,
                 scalars: u8::from(tagged),
             };
-            let mut tail = Width::default();
+            let mut argument = Width::default();
             let mut fields = Vec::with_capacity(variant.fields.len());
             for component in &variant.fields {
-                // The ordinary frame conversion boxes nested fields. A
-                // product's managed storage can flatten them instead.
-                if value.kind == Kind::Product && !matches!(component.kind, Kind::Scalar(_)) {
-                    return Ok(());
-                }
                 let part = match component.kind {
                     Kind::Scalar(ty) => Part::Scalar(ty),
                     Kind::Reference => Part::Root,
@@ -209,9 +214,13 @@ impl Layouts {
                     }
                     Kind::Indirect => return Ok(()),
                 };
-                let field = Field { part, first, tail };
+                let field = Field {
+                    part,
+                    first,
+                    argument,
+                };
                 first.append(field.part.width());
-                tail.append(if matches!(field.part, Part::Scalar(_)) {
+                argument.append(if matches!(field.part, Part::Scalar(_)) {
                     Width::SCALAR
                 } else {
                     Width::ROOT
@@ -224,7 +233,7 @@ impl Layouts {
             }
             cases.push(Some(Case {
                 fields: fields.into(),
-                tail,
+                tail: if product { first } else { argument },
                 copy_at: None,
             }));
         }

@@ -172,12 +172,15 @@ impl Frame {
                 }
                 Operands::AggregateRead {
                     member: AggregateMember::Field(_),
+                    receiver,
                     dst: local,
                     ..
                 }
-                | Operands::StructFieldWrite { src: local, .. }
-                    if code[i].opcode != Opcode::GetStructFieldScalar =>
-                {
+                | Operands::StructFieldWrite {
+                    receiver,
+                    src: local,
+                    ..
+                } if homes[receiver as usize].is_none() => {
                     if code[i].opcode == Opcode::SetStructFieldRef {
                         op.reads[1] = None;
                     } else {
@@ -230,7 +233,7 @@ impl Frame {
                     }
                 }
                 Operands::MakeClosure { .. } | Operands::Construct { variant: None, .. }
-                    if base.is_some() =>
+                    if !grouped && base.is_some() =>
                 {
                     Action::Window {
                         base: base.expect("physical constructor window"),
@@ -372,8 +375,16 @@ impl Frame {
             } => {
                 let src = home(receiver);
                 match member {
-                    AggregateMember::Field(field) => Action::Field {
-                        src: src + field,
+                    AggregateMember::Field(_) if inst.opcode == Opcode::GetStructFieldRef => {
+                        Action::Copy {
+                            mixed: false,
+                            src: src + u32::from(offset),
+                            dst: home(dst),
+                            width: layout(dst).width() as u16,
+                        }
+                    }
+                    AggregateMember::Field(_) => Action::Field {
+                        src: src + u32::from(offset),
                         dst,
                     },
                     AggregateMember::Tag => Action::Tag {

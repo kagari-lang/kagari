@@ -1,10 +1,184 @@
-//! Per-use array bounds across overwrites, joins and full-width indices.
+//! Array element transfers and per-use bounds across overwrites and joins.
 
 use super::*;
-use crate::word::numeric::{NumericBinaryOp, NumericOp};
+use crate::{
+    program::contract::{Layout, Shape},
+    word::{
+        AggregateMember,
+        numeric::{NumericBinaryOp, NumericOp},
+    },
+};
+use kagari_base::cancellation::Cancelled;
 use kagari_codegen::compact::guards::{ArrayBounds, Guards};
-use kagari_exec::jit::Transfer;
+use kagari_exec::{
+    jit::{ProductTransfer, Transfer},
+    layout::{StructFieldLayout, StructLayout},
+};
 use kagari_types::scalar::BuiltinType::U64;
+use std::collections::{HashMap, HashSet};
+
+#[test]
+fn nested_product_windows_follow_fields_and_keep_unsupported_array_uses_rooted() {
+    let mut fixture = Fixture::new();
+    let module = &mut fixture.0.modules[0];
+    let owner = DefinitionId::root(module.identity.clone()).unwrap();
+    let mut product = |name: &str, fields: &[(&str, Ty)]| {
+        let declaration = owner.child(DefinitionKind::Struct, name, 0).unwrap();
+        let shape = StructLayout {
+            fields: fields
+                .iter()
+                .map(|(name, ty)| StructFieldLayout {
+                    declaration: declaration.child(DefinitionKind::Field, name, 0).unwrap(),
+                    name: (*name).into(),
+                    visibility: Visibility::Public,
+                    mutable: false,
+                    ty: ty.clone(),
+                })
+                .collect(),
+            declaration,
+            is_value: true,
+            arguments: vec![],
+        };
+        let ty = shape.application();
+        module.structures.push(ty.clone());
+        module.layouts.push(Layout {
+            access: Visibility::Public,
+            shape: Shape::Structure(shape),
+        });
+        ty
+    };
+    let int = Ty::builtin(I32);
+    let point = product("Point", &[("x", int.clone()), ("y", int.clone())]);
+    let wrap = product("Wrap", &[("item", point.clone())]);
+    let tagged = product("Tagged", &[("point", point.clone()), ("tag", int.clone())]);
+    let tags = Ty::array(Box::new(tagged.clone()));
+    let wraps = Ty::array(Box::new(wrap.clone()));
+    let mut body = fixture.script(
+        0,
+        "project",
+        vec![tags.clone(), wraps.clone(), int.clone(), Ty::builtin(U64)],
+        int.clone(),
+    );
+    body.refs = [tags, wraps, wrap, point, tagged]
+        .map(SlotType::Value)
+        .into();
+    body.scalars = [int, Ty::builtin(U64)].map(SlotType::Value).into();
+    body.max_out_refs = 2;
+    body.max_out_scalars = 2;
+    let field = |receiver, dst, layout, ordinal| Operands::AggregateRead {
+        receiver,
+        dst,
+        layout,
+        member: AggregateMember::Field(ordinal),
+    };
+    let load_wrap = Operands::Abc { a: 1, b: 1, c: 2 };
+    body.emit(Opcode::ArrayGetRef, load_wrap);
+    body.emit(Opcode::GetStructFieldRef, field(2, 3, 1, 0));
+    // Stage tag first, at nonzero bases. Its physical position follows both
+    // point lanes, not just the single Compact argument for the point.
+    body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
+    body.emit(Opcode::MoveToOutRef, Operands::Ab { a: 6, b: 3 });
+    body.emit(
+        Opcode::MakeStruct,
+        Operands::Construct {
+            ref_base: 6,
+            scalar_base: 3,
+            dst: 4,
+            layout: 2,
+            variant: None,
+        },
+    );
+    body.emit(Opcode::GetStructFieldScalar, field(4, 0, 2, 1));
+    // These new lifetimes use the same typed homes, but require roots:
+    // Tagged has no flat recipe; repeat checks Wrap's declared fields.
+    let access = Operands::Abc { a: 0, b: 1, c: 4 };
+    body.emit(Opcode::ArrayGetRef, access);
+    body.emit(Opcode::ArraySetRef, access);
+    body.emit(Opcode::ArrayGetRef, load_wrap);
+    body.emit(Opcode::GetStructFieldRef, field(2, 3, 1, 0));
+    body.emit(Opcode::MoveToOutRef, Operands::Ab { a: 6, b: 3 });
+    body.emit(
+        Opcode::MakeStruct,
+        Operands::Construct {
+            ref_base: 6,
+            scalar_base: 0,
+            dst: 2,
+            layout: 1,
+            variant: None,
+        },
+    );
+    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 1, b: 2, c: 1 });
+    body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
+    fixture.body(body);
+    let cancel = CancellationToken::default();
+    let id = FunctionRef::new(0);
+    let (_, projected) = fixture
+        .seal(&cancel)
+        .prepare_for_link(
+            false,
+            &HashMap::new(),
+            true,
+            &HashSet::new(),
+            &cancel,
+            |program| Ok::<_, Cancelled>(project(program, id, &cancel).unwrap()),
+        )
+        .unwrap();
+    let [
+        JitInstruction::ProductArray {
+            transfer: ProductTransfer::Read(input),
+            ..
+        },
+        JitInstruction::Copy { src: x, dst: px },
+        JitInstruction::Copy { src: y, dst: py },
+        JitInstruction::Copy { src: first, .. },
+        JitInstruction::Copy { src: second, .. },
+        JitInstruction::Copy {
+            src: tag,
+            dst: last,
+        },
+        JitInstruction::Copy { src: selected, .. },
+        JitInstruction::Effect {
+            output: JitSlot::Root(old),
+            ..
+        },
+        JitInstruction::Effect {
+            inputs: [_, _, JitSlot::Root(stored)],
+            ..
+        },
+        JitInstruction::ProductArray {
+            transfer: ProductTransfer::ReadRoot(wrapped),
+            ..
+        },
+        JitInstruction::Effect {
+            inputs: [JitSlot::Root(receiver), _, _],
+            output: JitSlot::Root(child),
+            ..
+        },
+        JitInstruction::Construct(Constructor {
+            kind: ConstructorKind::MappedStruct,
+            args,
+            dst: rebuilt,
+            ..
+        }),
+        JitInstruction::ArrayRepeat {
+            value: JitSlot::Root(repeated),
+            ..
+        },
+    ] = projected.blocks[0].instructions.as_slice()
+    else {
+        panic!(
+            "unexpected product transfers: {:?}",
+            projected.blocks[0].instructions
+        );
+    };
+    assert_eq!(input.as_ref(), [*x, *y]);
+    assert_eq!((first, second), (px, py));
+    assert_eq!((*tag, selected), (0, last));
+    assert_eq!((stored, receiver, repeated), (old, wrapped, rebuilt));
+    assert_eq!((args.ref_base, args.scalars.count), (6, 0));
+    assert_eq!(args.root_values(&projected.ssa.operands), [*child]);
+    assert_eq!(projected.outgoing_scalars, 4);
+}
 
 #[test]
 fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {

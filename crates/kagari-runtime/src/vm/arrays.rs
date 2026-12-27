@@ -439,6 +439,19 @@ impl Execution<'_> {
         let array = registers.refs[instruction.a() as usize];
         let index = tail_index(registers.scalars[instruction.b() as usize])?;
         let storage = body.array_transfer(instruction);
+        if PreparedFunc::discards_empty_read(instruction) {
+            let plan = self
+                .image
+                .code
+                .descriptors
+                .storage_layouts
+                .product(storage)
+                .ok_or(Fault::InvalidEntry)?;
+            // SAFETY: the rooted fixed array has this exact zero-word plan.
+            // Check bounds, layout and occupancy without publishing a result.
+            return unsafe { self.heap.array_product(array, index, plan, &mut []) }
+                .map_err(array_fault);
+        }
         // SAFETY: the checked receiver stays rooted across conversion.
         let value = unsafe { self.load_array_ref(array, index, storage, array_fault) }?;
         self.scratch.refs[frame.ref_base as usize + instruction.c() as usize] = value;

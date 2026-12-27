@@ -1207,6 +1207,34 @@ work counts. No stress, offline or reload inference from this diagnostic.
   A later valid call still returned 42. The [transfer controls](../crates/kagari/tests/fixtures/measurements/value-transfers.kgr)
   keep observable witnesses separate from the temporary trace.
 
+#### Cut 2: small transfers
+
+Bind nonempty, at most three-word scalar Product children in application
+order before sharing the table. Require a complete matching inline struct
+tail. Keep constructor positions distinct from component offsets and use
+separate managed-field and component projections. Non-flat Array recipes,
+unsupported repeats and real edges keep their original consumers. Dead
+zero-word fixed Array reads use verified after-site liveness only without
+debugger locals; retain the original checked access on both engines.
+
+The [transfer test](../crates/kagari/tests/compact_composition/products.rs)
+ran on stripped Std, VM and actual eager JIT with the audit work features.
+`nested(0/1024)` charged 0 objects/bytes on both, versus 1/1,025 objects
+in the earlier control. The 1,024-step case runs under a zero heap budget.
+After initialization, `discard` charged zero on both, still one JIT effect
+helper. Full generic calls are not covered by this elimination. The
+three-word non-flat Array returned the expected fields, not an allocation
+win (VM 1/48 B, JIT 11/368 B). The callback still charged 1,028 objects
+on JIT at 1,024. No throughput claim.
+
+Review required Watch preflight before enabling these shapes. Running and
+parked observers now check active edges and whole-value charge, poll with
+their own protected roots and reload before packing. Focused Bytecode and
+Runtime checks covered independent group projection, dead versus observed
+reads, missing Host edges, bounded sweep and partial-budget failure. Local
+SDK product scenarios, structure, formatting and workspace Clippy are the
+checkpoint controls; exhaustive platforms and feature coverage remain CI.
+
 **Design review disposition.** Independent review and cross-checks moved
 storage conversion and consumer admission ahead of group rewriting, kept
 mapped frame geometry fixed and separated callback selection from result

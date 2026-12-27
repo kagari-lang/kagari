@@ -8,7 +8,10 @@ use crate::{
 use kagari_bytecode::verify::frame::Home;
 use kagari_exec::{
     abi::representation::valid_scalar_bits,
-    layout::frame::{Case, Layout, Offset, Part, WORDS, Width},
+    layout::{
+        frame::{Case, Layout, Offset, Part, WORDS, Width},
+        transport::GroupLayout,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -97,20 +100,31 @@ impl Value {
         Ok((tag, layout.case(tag).ok_or(Fault::InvalidAggregateLayout)?))
     }
 
-    /// Count the complete materialization before the first allocation.
-    /// Allocation itself never collects, including nested tail allocation.
-    pub(super) fn charge(self, heap: &GcHeap, layout: &Layout) -> Result<usize, Fault> {
+    /// Count the complete materialization and require only the selected
+    /// case's edges. A parked watch may have lost one to Host retention.
+    pub(in crate::vm) fn charge(self, heap: &GcHeap, layout: &Layout) -> Result<usize, Fault> {
         let (_, case) = self.selected(layout)?;
         if layout.tagged() && case.fields.is_empty() && usize::BITS == 64 {
             return Ok(0);
         }
         let mut bytes =
             heap.upcoming_tail_bytes(usize::from(case.tail.roots), usize::from(case.tail.scalars))?;
+        // The entire scalar product is already the owner's physical tail.
+        // Part::Value denotes an edge only in the ordinary tuple/enum mapping.
+        if layout.product() {
+            return Ok(bytes);
+        }
         for field in &case.fields {
-            if let Part::Value(child) = &field.part {
-                bytes = bytes
-                    .checked_add(self.field(field.first, child.width).charge(heap, child)?)
-                    .ok_or(Fault::InvalidAggregateLayout)?;
+            match &field.part {
+                Part::Value(child) => {
+                    bytes = bytes
+                        .checked_add(self.field(field.first, child.width).charge(heap, child)?)
+                        .ok_or(Fault::InvalidAggregateLayout)?;
+                }
+                Part::Root if self.roots[usize::from(field.first.roots)].is_null() => {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                Part::Root | Part::Scalar(_) => {}
             }
         }
         Ok(bytes)
@@ -131,12 +145,17 @@ impl Value {
         {
             return Ok(immediate);
         }
+        if layout.product() {
+            let words = &self.scalars[..usize::from(case.tail.scalars)];
+            // SAFETY: storage binding proved that this tail has no edges.
+            return Ok(unsafe { heap.alloc_struct(epoch, &[], words) }?);
+        }
         let mut tail = Self::EMPTY;
         for field in &case.fields {
-            let r = usize::from(field.tail.roots);
+            let r = usize::from(field.argument.roots);
             match &field.part {
                 Part::Scalar(_) => {
-                    tail.scalars[usize::from(field.tail.scalars)] =
+                    tail.scalars[usize::from(field.argument.scalars)] =
                         self.scalars[usize::from(field.first.scalars)];
                 }
                 Part::Root => {
@@ -160,8 +179,6 @@ impl Value {
         Ok(unsafe {
             if layout.tagged() {
                 heap.alloc(tag, refs, scalars)
-            } else if layout.product() {
-                heap.alloc_struct(epoch, refs, scalars)
             } else {
                 heap.alloc_tuple(refs, scalars)
             }
@@ -209,17 +226,23 @@ impl<'a> Tail<'a> {
         {
             return Err(Fault::InvalidAggregateLayout);
         }
-        for field in &case.fields {
-            let valid = match &field.part {
-                Part::Root => !roots[usize::from(field.tail.roots)].is_null(),
+        let valid = if let Some(GroupLayout::Product(types)) = layout.transport {
+            types
+                .as_slice()
+                .iter()
+                .zip(scalars)
+                .all(|(&ty, &bits)| valid_scalar_bits(ty, bits))
+        } else {
+            case.fields.iter().all(|field| match &field.part {
+                Part::Root => !roots[usize::from(field.argument.roots)].is_null(),
                 Part::Scalar(ty) => {
-                    valid_scalar_bits(*ty, scalars[usize::from(field.tail.scalars)])
+                    valid_scalar_bits(*ty, scalars[usize::from(field.argument.scalars)])
                 }
                 Part::Value(_) => true,
-            };
-            if !valid {
-                return Err(Fault::InvalidAggregateLayout);
-            }
+            })
+        };
+        if !valid {
+            return Err(Fault::InvalidAggregateLayout);
         }
         Ok(Self {
             tag,
@@ -230,17 +253,25 @@ impl<'a> Tail<'a> {
     }
 
     fn gather(self, heap: &GcHeap, layout: &Layout) -> Result<Value, Fault> {
+        if layout.product() {
+            return Ok(Value::load(
+                Offset::default(),
+                layout.width,
+                self.roots,
+                self.scalars,
+            ));
+        }
         let mut value = Value::EMPTY;
         if layout.tagged() {
             value.scalars[0] = u64::from(self.tag);
         }
         for field in &self.case.fields {
-            let index = usize::from(field.tail.roots);
+            let index = usize::from(field.argument.roots);
             match &field.part {
                 Part::Root => value.roots[usize::from(field.first.roots)] = self.roots[index],
                 Part::Scalar(_) => {
                     value.scalars[usize::from(field.first.scalars)] =
-                        self.scalars[usize::from(field.tail.scalars)];
+                        self.scalars[usize::from(field.argument.scalars)];
                 }
                 Part::Value(child) => {
                     let mut inline = 0;
@@ -250,5 +281,141 @@ impl<'a> Tail<'a> {
             }
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, GcHeap, GcSlot, Registers, Value};
+    use crate::code::tests::{add_body, emit, empty_product, verify};
+    use kagari_base::{
+        cancellation::{CancellationToken, Cancelled},
+        identity::{DefinitionKind, definition::DefinitionId},
+    };
+    use kagari_bytecode::{
+        program::contract::{Layout, Shape},
+        word::{Opcode, Operands},
+    };
+    use kagari_exec::{
+        abi::representation::SlotType,
+        ids::FunctionRef,
+        layout::{
+            StructFieldLayout, StructLayout,
+            transport::{GroupLayout, ScalarGroup},
+        },
+    };
+    use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+
+    #[test]
+    fn inline_product_charges_only_physical_edges_and_validates_before_commit() {
+        let mut program = empty_product("nested-frame.kgr");
+        let module = &mut program.modules[0];
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
+        let mut product = |name, fields: Vec<Ty>| {
+            let declaration = root.child(DefinitionKind::Struct, name, 0).unwrap();
+            let fields = fields
+                .into_iter()
+                .enumerate()
+                .map(|(i, ty)| {
+                    let name = format!("f{i}");
+                    StructFieldLayout {
+                        declaration: declaration.child(DefinitionKind::Field, &name, 0).unwrap(),
+                        name,
+                        ty,
+                        mutable: false,
+                        visibility: Visibility::Public,
+                    }
+                })
+                .collect();
+            let layout = StructLayout {
+                declaration,
+                is_value: true,
+                arguments: vec![],
+                fields,
+            };
+            let ty = layout.application();
+            module.structures.push(ty.clone());
+            module.layouts.push(Layout {
+                access: Visibility::Public,
+                shape: Shape::Structure(layout),
+            });
+            ty
+        };
+        let flag = product("Flag", vec![Ty::builtin(BuiltinType::Bool)]);
+        let wrapped = product("Wrapped", vec![flag, Ty::builtin(BuiltinType::I32)]);
+        let tuple = Ty::tuple(vec![wrapped.clone(), Ty::builtin(BuiltinType::U64)]);
+        // A Unit leaf needs a word but has zero stride. Its containing
+        // product has no element recipe and remains a real edge in Mixed.
+        let unit = product("UnitLeaf", vec![Ty::builtin(BuiltinType::Unit)]);
+        let child = product("Child", vec![unit.clone(), Ty::builtin(BuiltinType::Bool)]);
+        let mixed = product("Mixed", vec![child, unit]);
+        let id = add_body(&mut program, "identity", wrapped.clone());
+        let body = &mut program.functions[id];
+        body.signature.params = vec![wrapped, tuple, mixed];
+        body.refs = body
+            .signature
+            .params
+            .iter()
+            .cloned()
+            .map(SlotType::Value)
+            .collect();
+        emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+        let (parts, ()) = verify(program)
+            .prepare_for_link(
+                false,
+                &Default::default(),
+                false,
+                &Default::default(),
+                &CancellationToken::default(),
+                |_| Ok::<_, Cancelled>(()),
+            )
+            .unwrap();
+        let frame = &parts.frames[&FunctionRef::new(id)];
+        let wrapped = frame.home(0).unwrap();
+        let tuple = frame.home(1).unwrap();
+        assert_eq!(
+            wrapped.layout.transport,
+            Some(GroupLayout::Product(ScalarGroup::Two([
+                BuiltinType::Bool,
+                BuiltinType::I32
+            ])))
+        );
+        assert_eq!(parts.layouts[0].structures[4].counts, [1, 1]);
+        assert!(frame.home(2).is_none());
+
+        let mut heap = GcHeap::with_limit(1024);
+        let value = Value {
+            scalars: [1, -7i64 as u64, 42],
+            ..Value::EMPTY
+        };
+        let product_bytes = heap.upcoming_tail_bytes(0, 2).unwrap();
+        assert_eq!(value.charge(&heap, &wrapped.layout).unwrap(), product_bytes);
+        let charge = product_bytes + heap.upcoming_tail_bytes(1, 1).unwrap();
+        assert_eq!(value.charge(&heap, &tuple.layout).unwrap(), charge);
+        let slot = value.pack(&mut heap, &tuple.layout, 1).unwrap();
+        assert_eq!(heap.live_bytes(), charge);
+        // SAFETY: no collection between construction and these reads.
+        unsafe {
+            let &[edge] = heap.tuple_refs(slot).unwrap() else {
+                panic!()
+            };
+            assert!(heap.refs(edge).unwrap().is_empty());
+            assert_eq!(heap.scalars(edge).unwrap(), [1, -7i64 as u64]);
+        }
+        let mut refs = vec![GcSlot::NULL; frame.extent[0]];
+        let mut scalars = vec![99; frame.extent[1]];
+        let mut regs = Registers {
+            refs: &mut refs,
+            scalars: &mut scalars,
+        };
+        Value::unpack_into(&heap, tuple, slot, &mut regs).unwrap();
+        assert_eq!(regs.value(tuple).scalars, value.scalars);
+        // SAFETY: a deliberately invalid Bool in a root-free, correctly sized tail.
+        let invalid = unsafe { heap.alloc_struct(1, &[], &[2, 8]) }.unwrap();
+        assert!(matches!(
+            Value::unpack_into(&heap, wrapped, invalid, &mut regs),
+            Err(Fault::InvalidAggregateLayout)
+        ));
+        assert_eq!(regs.value(wrapped).scalars[..2], [99, 99]);
     }
 }

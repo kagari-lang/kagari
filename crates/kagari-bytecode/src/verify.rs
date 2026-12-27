@@ -573,23 +573,21 @@ impl VerifiedCompactProgram {
             .filter_map(Layout::structure)
             .filter(|s| s.is_value);
         let lookup = |ty: &Ty| program.layout_definition(*layout_definitions.get(ty)?);
-        let applications = Arc::new(
-            Applications::derive(
-                products
-                    .map(StructLayout::application)
-                    .chain(enumerations.clone().map(EnumLayout::application)),
-                |ty| lookup(ty)?.structure(),
-                |ty| lookup(ty)?.enumeration(),
-                program.functions.iter().flat_map(|body| {
-                    body.refs
-                        .iter()
-                        .map(SlotType::semantic_type)
-                        .chain([&body.signature.result])
-                }),
-                cancel,
-            )
-            .map_err(|_| VerifyError::Cancelled)?,
-        );
+        let mut applications = Applications::derive(
+            products
+                .map(StructLayout::application)
+                .chain(enumerations.clone().map(EnumLayout::application)),
+            |ty| lookup(ty)?.structure(),
+            |ty| lookup(ty)?.enumeration(),
+            program.functions.iter().flat_map(|body| {
+                body.refs
+                    .iter()
+                    .map(SlotType::semantic_type)
+                    .chain([&body.signature.result])
+            }),
+            cancel,
+        )
+        .map_err(|_| VerifyError::Cancelled)?;
         let storage_layouts = storage
             .with_enums(enumerations, cancel)
             .and_then(|layouts| layouts.with_products(&applications, cancel))
@@ -598,7 +596,7 @@ impl VerifiedCompactProgram {
         let layouts = ModuleLayout::derive(
             &program,
             &layout_definitions,
-            &applications,
+            &mut applications,
             &storage_layouts,
             cancel,
         )
@@ -610,7 +608,7 @@ impl VerifiedCompactProgram {
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
             frames: HashMap::new(),
-            applications,
+            applications: Arc::new(applications),
             storage_layouts,
             layouts,
             layout_definitions,

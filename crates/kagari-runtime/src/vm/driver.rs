@@ -36,7 +36,8 @@ use super::{
     CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, RunOutcome,
     TypedRoot, Value, Vm,
     debug::{DebugDispatch, Observer, WatchValue},
-    parking::ParkedChain,
+    parking::{ParkedChain, ParkedWatch},
+    poll_heap,
     scratch::Loan,
     statics::initializer_failure,
     watchdog::{ExecutionCancel, Watch},
@@ -547,7 +548,15 @@ impl Vm {
         let Some(chain) = parked_chain(self.tasks.as_deref(), handle) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
-        chain.watch(&mut self.heap, depth, name)
+        let pack = match chain.prepare_watch(&mut self.heap, depth, name)? {
+            ParkedWatch::Ready(value) => return Ok(value),
+            ParkedWatch::Pack(pack) => pack,
+        };
+        // SAFETY: this exclusive actor entry has no running banks. Parked
+        // chains, statics and external values all have registered roots.
+        unsafe { poll_heap(&mut self.heap, &[], pack.bytes) }?;
+        let chain = parked_chain(self.tasks.as_deref(), handle).expect("poll cannot resume a task");
+        pack.finish(chain, &mut self.heap)
     }
 
     pub(crate) fn parked_location(&self, handle: &TaskHandle, depth: usize) -> Option<Location> {

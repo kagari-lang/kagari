@@ -14,9 +14,29 @@ use super::{
 };
 use crate::word::MAX_BANK;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::{ids::FunctionRef, jit::ComponentHome, layout::transport::GroupLayout};
-use kagari_types::scalar::BuiltinType;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::ComponentHome,
+    layout::{storage::Product, transport::GroupLayout},
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+/// Direct array accesses need a field offset for every scalar. A transparent
+/// wrapper can share its child's flat recipe, but not its declared fields.
+pub(crate) fn flat_product<'a>(
+    program: &'a VerifiedCompactProgram,
+    element: &Ty,
+) -> Option<&'a Arc<Product>> {
+    let layout = program.storage_layouts().shared_product(element)?;
+    (layout.words() != 0
+        && u16::try_from(layout.words()).is_ok()
+        && layout.scalar_fields().is_some())
+    .then_some(layout)
+}
 
 /// Each group occupies adjacent scalar homes in component order. Only a staging
 /// offset is relative to the outgoing bank. Call bases are absolute.

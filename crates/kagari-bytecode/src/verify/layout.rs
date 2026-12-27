@@ -6,7 +6,7 @@ use kagari_exec::{
     abi::representation::{SlotBank, opaque_storage_reference},
     declarations::native::is_buffer_declaration,
     layout::{
-        logical::Applications,
+        logical::{Applications, Case, Kind},
         storage::{MAX_INLINE_WORDS, PackedEnum, StorageLayouts},
         transport::WideEnum,
     },
@@ -230,6 +230,35 @@ pub struct StructStorage {
     pub fields: Box<[StoredField]>,
 }
 
+impl StructStorage {
+    /// A local scalar snapshot can double as the entire managed tail only
+    /// when every child is physically inline at its logical word position.
+    fn scalar_product(&self, case: &Case) -> bool {
+        self.counts == [0, case.demand.scalars]
+            && self.fields.len() == case.fields.len()
+            && self
+                .fields
+                .iter()
+                .zip(&case.fields)
+                .all(|(&stored, field)| {
+                    let first = field.first.scalars;
+                    match (stored, field.kind) {
+                        (StoredField::Bank(SlotBank::Scalar, offset), Kind::Scalar(_)) => {
+                            offset == first
+                        }
+                        (
+                            StoredField::Inline {
+                                offset,
+                                layout: InlineField::Product(words),
+                            },
+                            Kind::Product,
+                        ) => offset == first && words == field.demand.scalars,
+                        _ => false,
+                    }
+                })
+    }
+}
+
 /// Dense bank ordinals in declaration order. Counts include both banks.
 #[derive(Debug)]
 pub struct TailPlan {
@@ -389,7 +418,7 @@ impl ModuleLayout {
     pub(super) fn derive(
         program: &CompactProgram,
         definitions: &HashMap<Ty, Row>,
-        applications: &Applications,
+        applications: &mut Applications,
         packed: &StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<Vec<Self>, Cancelled> {
@@ -432,6 +461,16 @@ impl ModuleLayout {
             }
             modules.push(Self { structures, enums });
         }
+        applications.bind_products(
+            |ty, case| {
+                definitions
+                    .get(ty)
+                    .and_then(|row| struct_plans.get(row))
+                    .and_then(|tail| tail.storage.as_deref())
+                    .is_some_and(|storage| storage.scalar_product(case))
+            },
+            cancel,
+        )?;
         Ok(modules)
     }
 }
