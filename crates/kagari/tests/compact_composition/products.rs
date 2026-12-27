@@ -9,14 +9,14 @@ use kagari_bytecode::{
 };
 use kagari_runtime::{
     compact::{
-        ArrayRoot, DriveStatus, FutureRoot, RuntimeLimits, SharedProgram,
+        ArrayRoot, DriveStatus, FutureRoot, RuntimeLimits, SharedProgram, gc_stress::Schedule,
         patch::Error as PatchError,
     },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use std::{array, collections::HashSet};
+use std::{array, collections::HashSet, num::NonZeroU64};
 
 #[test]
 fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
@@ -165,6 +165,55 @@ fn value_transfers_preserve_positions_and_faults() {
             );
         }
         assert_eq!(actor.call(discard, (0,)).unwrap(), 42);
+
+        let grow = program.bind::<(), ()>("grow").unwrap();
+        let reserve = program.bind::<(u64,), ()>("reserve_points").unwrap();
+        let check = program.bind::<(), u64>("check_points").unwrap();
+        let mut tight = program.runtime(RuntimeLimits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        tight.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        tight.start_backend_observation();
+        tight.call(grow, ()).unwrap();
+        let calls = tight.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+        assert!(tight.gc_stress_statistics().unwrap().completed > 0);
+        assert_eq!(tight.call(check, ()).unwrap(), 256);
+        assert_eq!(
+            tight.call(reserve, (8192,)).unwrap_err().kind(),
+            RuntimeErrorKind::ResourceLimitExceeded
+        );
+        assert_eq!(tight.call(check, ()).unwrap(), 256);
+
+        let transfer = program
+            .bind::<(u64, i32, u64), i32>("store_then_read")
+            .unwrap();
+        let release = program.bind::<(u64,), ()>("release").unwrap();
+        actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        actor.start_backend_observation();
+        assert_eq!(
+            actor.call(transfer, (7, 49, 8)).unwrap_err().kind(),
+            RuntimeErrorKind::ScriptTrap
+        );
+        let calls = actor.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+        assert!(actor.gc_stress_statistics().unwrap().completed > 0);
+        assert_eq!(actor.call(transfer, (8, 20, 7)).unwrap(), 42);
+        assert_eq!(actor.call(transfer, (9, -1, 8)).unwrap(), 13);
+        actor.call(release, (8,)).unwrap();
+        assert_eq!(
+            actor.call(transfer, (0, 1, 8)).unwrap_err().kind(),
+            RuntimeErrorKind::ScriptTrap
+        );
+        assert_eq!(actor.call(transfer, (8, 25, 9)).unwrap(), -8);
+        assert_eq!(
+            actor.call(transfer, (8, 31, u64::MAX)).unwrap_err().kind(),
+            RuntimeErrorKind::IndexOutOfBounds
+        );
+        assert_eq!(actor.call(transfer, (7, 0, 8)).unwrap(), 24);
     }
 }
 

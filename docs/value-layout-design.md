@@ -1235,6 +1235,31 @@ reads, missing Host edges, bounded sweep and partial-budget failure. Local
 SDK product scenarios, structure, formatting and workspace Clippy are the
 checkpoint controls; exhaustive platforms and feature coverage remain CI.
 
+#### Cut 3: storage and lifetime controls
+
+The stripped transfer scenario now grows 128 nested snapshots to 129 via
+an alias with a saved pre-replacement value. The read-only oracle checks
+all 129 coordinate pairs, length and capacity before and after an oversized
+reserve fails under 4,096 B. Review separated that oracle from initialization
+so a cleared Vec cannot repair itself. The 10-slot Buffer commits a write
+before a hole or MAX-index fault, crosses bitmap bits 7/8, releases and
+reuses a slot and checks its neighbor. Both routes observed VM and actual
+JIT separately and asserted completed stress collections. Three Runtime
+heap controls checked exact backing charges, overlapping occupancy and
+repeated empty products. Local formatting, structure and workspace Clippy
+passed. No storage, collector or ABI change.
+
+At `f41a77020`, using the Windows audit work build and cached stripped
+inputs (serial, warmed 17th invocation, no observed collection), generic
+Full Array and Vec reads still charged 128/2,048 B, and Vec after growth
+129/2,064 B on both engines. Full Vec fill still made 129 general Native
+calls. VL5 `storage(128/129)` charged 278/46,072 B and 280/46,200 B on VM,
+282/46,136 B and 284/46,264 B on JIT. `advance(1024)` retained the
+2,053 versus 4 object gap; the original nested control now charged zero
+on both engines. These are invocation costs, not retained bytes. They do
+not justify changing heap layout. Keep the generic empty and wide call
+edges open; do not extrapolate from the dead read.
+
 **Design review disposition.** Independent review and cross-checks moved
 storage conversion and consumer admission ahead of group rewriting, kept
 mapped frame geometry fixed and separated callback selection from result

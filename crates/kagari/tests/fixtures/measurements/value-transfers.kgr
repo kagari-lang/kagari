@@ -65,6 +65,57 @@ pub fn nested(n: u64) -> i32 {
     p.item.x + p.item.y
 }
 
+static val POINTS: Vec<Wrap<Point>> = Vec::with_capacity(128);
+
+pub fn grow() {
+    val points = POINTS;
+    var i = 0u64;
+    while i < 128 {
+        points.push(Wrap { item: Point { x: i as i32, y: -7 } });
+        i += 1;
+    }
+    val saved = points[127];
+    POINTS[127] = Wrap { item: Point { x: -13, ..saved.item } };
+    points.push(saved);
+}
+
+pub fn reserve_points(extra: u64) {
+    POINTS.reserve(extra);
+}
+
+pub fn check_points() -> u64 {
+    val points = POINTS;
+    if points.len() != 129 {
+        return 0;
+    }
+    var i = 0u64;
+    while i < 129 {
+        val p = points[i].item;
+        val x = match i {
+            127 => -13,
+            128 => 127,
+            _ => i as i32,
+        };
+        if p.x != x || p.y != -7 {
+            return 0;
+        }
+        i += 1;
+    }
+    points.capacity()
+}
+
+static val SLOTS: Buffer<Wrap<Point>> = Buffer::new(10);
+
+pub fn store_then_read(at: u64, value: i32, index: u64) -> i32 {
+    SLOTS.write(at, Wrap { item: Point { x: value, y: -7 } });
+    val result = SLOTS.read(index).item;
+    result.x + result.y
+}
+
+pub fn release(at: u64) {
+    SLOTS.release(at, 1);
+}
+
 value struct TaggedPoint {
     val point: Point,
     val tag: i32,
