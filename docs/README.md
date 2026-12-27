@@ -352,13 +352,11 @@ work and acceptance criteria.
   remains on hold after the [producer measurements](../benchmarks/README.md#ui-record-production)
   and [IP20](interpreter-performance-plan.md#ip20-vm-data-production).
   External buffers, JIT optimization and C bindings remain separate proposals.
-- [Host project loader & persistent incremental loading](host-project-loader-design.md):
-  queued design (`PL01`–`PL04`) for `Engine::open_project` / `LoadedProject`
-  pointing directly at a `Kagari.toml` project or workspace directory—3-tier
-  fast path (L0 exact `.kapp` hit keyed by source + `HostContract`, L1 disk
-  `QueryInputs` incremental rebuild, L2 live reload with lazy baseline hydration
-  & cache write-back), Tiered JIT instant startup, and decoupled `kg --watch` /
-  release artifact topologies; not implemented.
+- [Host package compilation and persistent cache](host-project-loader-design.md)
+  tracks PL01–PL04. Keep `Engine::compile_package` for
+  one selected root, opt into disk reuse on `EngineBuilder` and preserve
+  source updates after a hit. Later phases add `SharedProgram::reload_changed`
+  and a separate CLI watch workflow.
 - [Unified native codegen optimization & backend builder abstraction](unified-codegen-abstraction-design.md):
   queued design (`CG01`–`CG05`) consolidating effect/guard-driven native passes
   (`EffectDesc`, `GuardFact`, `PassPipeline`, physical LICM, minimal GC root

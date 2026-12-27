@@ -5,8 +5,9 @@ use super::{
     manifest::{Entry, Generation},
     read, revision_checked,
 };
-use crate::{CliError, args::ProjectAction, delivery::Delivery, storage::directory};
+use crate::{CliError, args::ProjectAction, delivery::Delivery};
 use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_package::storage::directory;
 use std::path::Path;
 
 impl Ticket<'_> {

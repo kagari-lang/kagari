@@ -5,12 +5,12 @@ use super::{
     Owner, Target, check, check_owner, revision_checked,
     sessions::{self, visit},
 };
-use crate::{CliError, storage::directory};
+use crate::CliError;
 use blake3::Hash;
 use kagari::engine::source::driver::incremental::Generation;
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::ArtifactKind;
-use kagari_package::snapshot::ProgramInputs;
+use kagari_package::{snapshot::ProgramInputs, storage::directory};
 use std::slice;
 
 pub(super) struct Verdict {

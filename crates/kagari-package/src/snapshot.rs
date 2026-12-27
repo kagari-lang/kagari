@@ -8,7 +8,7 @@ use crate::{
 };
 use blake3::Hasher;
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_source::{
@@ -161,6 +161,30 @@ impl ProgramInputs {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// Bind each physical module to its diagnostic origin, in snapshot order.
+    /// These names can change independently of the portable source fingerprint.
+    pub fn hash_origins(
+        &self,
+        hash: &mut Hasher,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for (selection, captured) in &self.packages {
+            cancel.check()?;
+            hash_field(hash, selection.family.package_id().as_str().as_bytes());
+            let tree = captured.tree();
+            hash.update(&(tree.modules.len() as u64).to_le_bytes());
+            for (module, location) in &tree.modules {
+                cancel.check()?;
+                hash.update(&(module.len() as u64).to_le_bytes());
+                for segment in module {
+                    hash_field(hash, segment.as_bytes());
+                }
+                hash_field(hash, tree.files[&location.file].origin.as_bytes());
+            }
+        }
+        cancel.check()
     }
 
     /// Project-authored packages eligible for frontend convenience import defaults.

@@ -638,9 +638,9 @@ fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()
     Ok(())
 }
 
-fn project_copy() -> kagari::Result<PathBuf> {
+fn project_copy(name: &str) -> kagari::Result<PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/graph");
-    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk-binary-publication");
+    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     for owner in ["", "combat", "loot", "rules"] {
         let dest = project.join(owner);
         fs::create_dir_all(dest.join("src"))?;
@@ -649,6 +649,96 @@ fn project_copy() -> kagari::Result<PathBuf> {
         }
     }
     Ok(project)
+}
+
+#[test]
+fn cached_package_first_edits_use_the_installed_graph_after_cache_removal() -> kagari::Result<()> {
+    let project = project_copy(&format!("sdk-replay-{}", fastrand::u64(..)))?;
+    let cache = project.join("custom-cache");
+    let engine = || Engine::builder().with_compile_cache_dir(&cache).build();
+    let manifest = project.join("Kagari.toml");
+    let initial = engine()?.compile_package(&manifest)?;
+    assert_eq!(
+        initial
+            .actor()
+            .call(initial.bind::<(), i32>("score")?, ())?,
+        42
+    );
+    drop(initial);
+
+    let memory = engine()?.compile_package(&project)?.into_shared();
+    let disk = engine()?.compile_package(&manifest)?.into_shared();
+    let score = memory.bind::<(), i32>("score")?;
+    let disk_score = disk.bind::<(), i32>("score")?;
+    let mut actor = memory.actor();
+    let mut disk_actor = disk.actor();
+    assert_eq!(actor.call(score, ())?, 42);
+    assert_eq!(disk_actor.call(disk_score, ())?, 42);
+    assert!(!project.join("target").exists());
+    fs::remove_dir_all(cache)?;
+
+    // The dependency has changed on disk before either program's first edit.
+    // An in-memory replacement must still see the startup version of rules.
+    fs::write(
+        project.join("rules/src/lib.kgr"),
+        include_bytes!("fixtures/sdk/rules-v2.kgr"),
+    )?;
+    let loot = "loot/src/lib.kgr";
+    let original = fs::read_to_string(project.join(loot))?;
+    memory.reload_files([(loot, original.replace("21", "24"))])?;
+    assert_eq!(actor.call(score, ())?, 45);
+
+    // A package reload must publish the change to both clients.
+    disk.reload_package()?;
+    assert_eq!(disk_actor.call(disk_score, ())?, 44);
+    assert_eq!(actor.call(score, ())?, 45);
+    fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+#[test]
+fn cached_package_rebinds_callbacks_and_rechecks_changed_signatures() -> kagari::Result<()> {
+    let project =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sdk-provider-{}", fastrand::u64(..)));
+    fs::create_dir_all(project.join("src"))?;
+    fs::write(
+        project.join("Kagari.toml"),
+        include_bytes!("fixtures/sdk/v1/Kagari.toml"),
+    )?;
+    fs::write(
+        project.join("src/lib.kgr"),
+        include_bytes!("fixtures/sdk/app-provider.kgr"),
+    )?;
+    let run = |builder: EngineBuilder, points: i32| -> kagari::Result<()> {
+        let program = builder
+            .module("game", |module| module.func("points", move || points))?
+            .build()?
+            .compile_package(&project)?;
+        let result = program.actor().run_entry(&CancellationToken::default())?;
+        assert_eq!(result.scalar::<i32>(), Some(points));
+        Ok(())
+    };
+    run(Engine::builder(), 10)?;
+    assert!(!project.join("target").exists());
+    run(Engine::builder().with_compile_cache(), 17)?;
+    assert!(project.join("target/kagari").is_dir());
+    run(Engine::builder().with_compile_cache(), 23)?;
+
+    let incompatible = Engine::builder()
+        .with_compile_cache()
+        .module("game", |module| module.func("points", || false))?
+        .build()?;
+    let Err(error) = incompatible.compile_package(&project) else {
+        panic!("accepted a bool result where the script requires i32");
+    };
+    let report = error.diagnostics().expect("source type error");
+    assert_eq!(report.records()[0].code, "E0229");
+    assert_eq!(
+        report.excerpt(report.records()[0].span.unwrap()),
+        Some("points()")
+    );
+    fs::remove_dir_all(project)?;
+    Ok(())
 }
 
 fn dependencies(packages: &[PackageBytes]) -> Vec<&[u8]> {
@@ -673,7 +763,7 @@ fn dependencies(packages: &[PackageBytes]) -> Vec<&[u8]> {
 #[test]
 fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() -> kagari::Result<()>
 {
-    let project = project_copy()?;
+    let project = project_copy("sdk-binary-publication")?;
     let manifest = project.join("Kagari.toml");
     let engine = Engine::builder().build()?;
     let original = engine.compile_package(&manifest)?;

@@ -1,7 +1,8 @@
 //! The permanent lock coordinates cooperating processes. As for source
 //! acquisition, the host controls changes to the enclosing filesystem.
 
-use crate::CliError;
+pub mod publication;
+
 use kagari_base::cancellation::CancellationToken;
 use std::{
     fs::{self, File, FileType, Metadata, OpenOptions, TryLockError},
@@ -20,19 +21,44 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-pub(super) struct Store {
+/// Failure to acquire or update managed package storage.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid build store '{}': {message}", path.display())]
+    Invalid {
+        path: PathBuf,
+        message: &'static str,
+    },
+
+    #[error("cannot access build store '{}': {source}", path.display())]
+    Access { path: PathBuf, source: io::Error },
+
+    #[error("failed to write artifact `{}`: {source}", path.display())]
+    Write { path: PathBuf, source: io::Error },
+
+    #[error("store operation cancelled")]
+    Cancelled,
+
+    #[error("build store is busy")]
+    Busy,
+}
+
+/// Root of a managed package store, shared by CLI and embedding hosts.
+pub struct Store {
     root: PathBuf,
 }
 
 // A separate open handle per acquisition avoids the platform-dependent
 // semantics of trying to lock a duplicate of an already locked descriptor.
 #[must_use = "hold the guard until all protected filesystem operations finish"]
-pub(super) struct Guard {
+pub struct Guard {
     _file: File,
 }
 
 impl Store {
-    pub(super) fn open(parent: &Path, create: bool) -> Result<Option<Self>, CliError> {
+    /// Open the exact store root. When creating, validate the complete
+    /// route before claiming a lock shared by all cooperating processes.
+    pub fn open(parent: &Path, create: bool) -> Result<Option<Self>, Error> {
         let path = store_path(parent)?;
         if !directory(&path, create)? {
             return Ok(None);
@@ -42,7 +68,7 @@ impl Store {
         if !file(&lock)? {
             // A declarations-only tree does not yet own a build namespace.
             // Recheck the lock if another creator could have published a profile.
-            for profile in ["dev", "release"] {
+            for profile in ["dev", "release", "sdk"] {
                 let path = root.join(profile);
                 if entry(&path)?.is_some() && !file(&lock)? {
                     return Err(invalid(&path, "profile exists without a store lock"));
@@ -60,24 +86,35 @@ impl Store {
         Ok(Some(Self { root }))
     }
 
-    pub(super) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 
-    pub(super) fn read(&self, cancel: &CancellationToken) -> Result<Guard, CliError> {
-        self.acquire(cancel, false)
+    pub fn read(&self, cancel: &CancellationToken) -> Result<Guard, Error> {
+        self.acquire(cancel, false, true)
     }
 
-    pub(super) fn write(&self, cancel: &CancellationToken) -> Result<Guard, CliError> {
-        self.acquire(cancel, true)
+    pub fn write(&self, cancel: &CancellationToken) -> Result<Guard, Error> {
+        self.acquire(cancel, true, true)
     }
 
-    fn acquire(&self, cancel: &CancellationToken, exclusive: bool) -> Result<Guard, CliError> {
-        let check = || {
-            cancel
-                .check()
-                .map_err(|_| CliError::message(1, "store lock acquisition cancelled"))
-        };
+    /// Take a shared lock without waiting on another writer.
+    pub fn try_read(&self, cancel: &CancellationToken) -> Result<Guard, Error> {
+        self.acquire(cancel, false, false)
+    }
+
+    /// Take an exclusive lock without waiting on existing readers or writers.
+    pub fn try_write(&self, cancel: &CancellationToken) -> Result<Guard, Error> {
+        self.acquire(cancel, true, false)
+    }
+
+    fn acquire(
+        &self,
+        cancel: &CancellationToken,
+        exclusive: bool,
+        wait: bool,
+    ) -> Result<Guard, Error> {
+        let check = || cancel.check().map_err(|_| Error::Cancelled);
         check()?;
         let path = self.root.join(".lock");
         if !directory(&self.root, false)? || !file(&path)? {
@@ -106,6 +143,7 @@ impl Store {
                     check()?;
                     return Ok(Guard { _file: handle });
                 }
+                Err(TryLockError::WouldBlock) if !wait => return Err(Error::Busy),
                 Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
                 Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Interrupted => {}
                 Err(TryLockError::Error(error)) => return Err(failure(&path, error)),
@@ -116,7 +154,7 @@ impl Store {
 
 // A user-selected target directory can be relative to an existing ancestor.
 // Validate a route before collapsing it so "link/.." cannot hide a redirect.
-fn store_path(parent: &Path) -> Result<PathBuf, CliError> {
+fn store_path(parent: &Path) -> Result<PathBuf, Error> {
     if !parent.is_absolute() {
         return Err(invalid(parent, "expected an absolute target directory"));
     }
@@ -146,12 +184,12 @@ fn store_path(parent: &Path) -> Result<PathBuf, CliError> {
             _ => path.push(component),
         }
     }
-    Ok(path.join("kagari"))
+    Ok(path)
 }
 
 /// Check ancestors from the filesystem root before inspecting or creating a
 /// child. A competing creator must also have installed an ordinary directory.
-pub(super) fn directory(path: &Path, create: bool) -> Result<bool, CliError> {
+pub fn directory(path: &Path, create: bool) -> Result<bool, Error> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(invalid(
             path,
@@ -178,7 +216,7 @@ pub(super) fn directory(path: &Path, create: bool) -> Result<bool, CliError> {
 }
 
 /// The caller already validated the parent directory under the store lock.
-pub(super) fn file(path: &Path) -> Result<bool, CliError> {
+pub fn file(path: &Path) -> Result<bool, Error> {
     match entry(path)? {
         None => Ok(false),
         Some(kind) if kind.is_file() => Ok(true),
@@ -186,7 +224,7 @@ pub(super) fn file(path: &Path) -> Result<bool, CliError> {
     }
 }
 
-fn entry(path: &Path) -> Result<Option<FileType>, CliError> {
+fn entry(path: &Path) -> Result<Option<FileType>, Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if link(&metadata) => {
             Err(invalid(path, "links and reparse points are not allowed"))
@@ -198,27 +236,27 @@ fn entry(path: &Path) -> Result<Option<FileType>, CliError> {
 }
 
 #[cfg(windows)]
-pub(super) fn link(metadata: &Metadata) -> bool {
+pub fn link(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-pub(super) fn link(metadata: &Metadata) -> bool {
+pub fn link(metadata: &Metadata) -> bool {
     metadata.is_symlink()
 }
 
-fn invalid(path: &Path, message: &str) -> CliError {
-    CliError::message(
-        1,
-        format!("invalid build store '{}': {message}", path.display()),
-    )
+fn invalid(path: &Path, message: &'static str) -> Error {
+    Error::Invalid {
+        path: path.to_owned(),
+        message,
+    }
 }
 
-fn failure(path: &Path, error: io::Error) -> CliError {
-    CliError::message(
-        1,
-        format!("cannot access build store '{}': {error}", path.display()),
-    )
+fn failure(path: &Path, source: io::Error) -> Error {
+    Error::Access {
+        path: path.to_owned(),
+        source,
+    }
 }
 
 #[cfg(test)]
@@ -272,18 +310,28 @@ mod tests {
     fn cleanup_probe_leaves_missing_and_foreign_namespaces_untouched() {
         let fixture = Directory::new();
         let parent = fixture.0.join("shared");
-        assert!(Store::open(&parent, false).unwrap().is_none());
+        assert!(
+            Store::open(&parent.join("kagari"), false)
+                .unwrap()
+                .is_none()
+        );
         assert!(!parent.exists());
         let root = parent.join("kagari");
         fs::create_dir_all(root.join("declarations")).unwrap();
-        assert!(Store::open(&parent, false).unwrap().is_none());
+        assert!(
+            Store::open(&parent.join("kagari"), false)
+                .unwrap()
+                .is_none()
+        );
         assert!(!root.join(".lock").exists());
         let profile = root.join("release");
         fs::create_dir(&profile).unwrap();
         fs::write(profile.join("mine"), "outside").unwrap();
         for create in [false, true] {
-            assert!(matches!(Store::open(&parent, create), Err(error)
-                if error.to_string().contains("profile exists without a store lock")));
+            assert!(
+                matches!(Store::open(&parent.join("kagari"), create), Err(error)
+                if error.to_string().contains("profile exists without a store lock"))
+            );
             assert!(!root.join(".lock").exists());
         }
         assert_eq!(fs::read(profile.join("mine")).unwrap(), b"outside");
@@ -305,12 +353,14 @@ mod tests {
     fn readers_exclude_cleanup_and_waiting_writers_can_cancel() {
         let fixture = Directory::new();
         fs::create_dir(fixture.0.join("caller")).unwrap();
-        let store = Store::open(&fixture.0.join("caller/../shared"), true)
+        let store = Store::open(&fixture.0.join("caller/../shared/kagari"), true)
             .unwrap()
             .unwrap();
         let canonical = fixture.0.join("shared").canonicalize().unwrap();
         assert_eq!(store.root(), canonical.join("kagari"));
-        let peer = Store::open(&canonical, false).unwrap().unwrap();
+        let peer = Store::open(&canonical.join("kagari"), false)
+            .unwrap()
+            .unwrap();
         let lock = store.root().join(".lock");
         let reader = store.read(&Default::default()).unwrap();
         File::open(&lock).unwrap().try_lock_shared().unwrap();
@@ -355,7 +405,7 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
-    fn assert_link_rejected<T>(result: Result<T, CliError>) {
+    fn assert_link_rejected<T>(result: Result<T, Error>) {
         let Err(error) = result else {
             panic!("redirect was accepted");
         };
@@ -402,7 +452,7 @@ mod tests {
             let root = fixture.0.join("kagari");
             fs::create_dir(&root).unwrap();
             symlink(destination.join("missing"), root.join(".lock")).unwrap();
-            assert_link_rejected(Store::open(&fixture.0, true));
+            assert_link_rejected(Store::open(&root, true));
             assert!(!destination.join("missing").exists());
         }
     }

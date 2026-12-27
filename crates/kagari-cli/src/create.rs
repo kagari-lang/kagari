@@ -7,10 +7,10 @@ use crate::{
     args::{CreateArgs, Destination},
     progress::write_error,
     report::terminal::shell::TerminalShell,
-    storage::link,
 };
 use kagari_package::{
     manifest::{DEFAULT_ROOT, MANIFEST_NAME, is_package_name},
+    storage::link,
     workspace::Membership,
 };
 use std::{
@@ -93,7 +93,7 @@ pub(crate) fn run(destination: Destination, options: CreateArgs) -> Result<(), C
         contents.push_str("\n[workspace]\n");
     }
     let mut created = Created::default();
-    let result = (|| {
+    let result: Result<_, CliError> = (|| {
         let parent = workspace::plan(&directory, &contents, options.standalone)?;
         if existing.root.is_none() {
             if !existing.src {

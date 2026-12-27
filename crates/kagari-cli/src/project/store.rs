@@ -18,15 +18,14 @@ use crate::{
     args::{ProjectAction, ProjectArgs, ScriptBuild},
     delivery::{Delivery, Encoded},
     project::{locate, package_error},
-    publication::Staged,
     report::product::Product,
-    storage::{Store, directory, file},
 };
 use blake3::{Hasher, hash};
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_package::{
     snapshot::ProgramInputs,
+    storage::{Store, directory, file, publication::Staged},
     workspace::{MemberSelection, WorkspaceInputs},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -91,8 +90,8 @@ impl Target {
         script: ScriptBuild,
     ) -> Result<Self, CliError> {
         let parent = parent.unwrap_or_else(|| workspace.join("target"));
-        let store =
-            Store::open(&parent, true)?.ok_or_else(|| failure("missing managed directory"))?;
+        let store = Store::open(&parent.join("kagari"), true)?
+            .ok_or_else(|| failure("missing managed directory"))?;
         let profile = script.profile_name();
         Ok(Self {
             store,
@@ -276,7 +275,7 @@ impl Ticket<'_> {
             .into_iter()
             .try_for_each(|(path, file)| file.replace(&path));
         let mut published = self.export(&generation, &delivery.root, output, cancel);
-        published.export = published.export.and(cached);
+        published.export = published.export.and(cached.map_err(Into::into));
         published.program = self.program;
         Ok(published)
     }
@@ -492,7 +491,7 @@ pub(super) fn clean_project(
         .target_dir
         .as_ref()
         .map_or_else(|| path.join("target"), |path| cwd.join(path));
-    let Some(store) = Store::open(&parent, false)? else {
+    let Some(store) = Store::open(&parent.join("kagari"), false)? else {
         return Ok(Removed::default());
     };
     clean::remove(

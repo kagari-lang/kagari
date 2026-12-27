@@ -1,6 +1,6 @@
 //! Per-engine provider selection and actor defaults.
 #[cfg(feature = "source")]
-use super::source_providers::SourceProviders;
+use super::{source::cache::Policy, source_providers::SourceProviders};
 #[cfg(any(feature = "source", feature = "std-io"))]
 use crate::Error;
 use crate::{
@@ -50,6 +50,8 @@ pub(crate) struct Installation {
     #[cfg(feature = "source")]
     pub(super) overflow: OverflowPolicy,
     #[cfg(feature = "source")]
+    pub(super) cache: Policy,
+    #[cfg(feature = "source")]
     registered_modules: Option<HostContract>,
 }
 
@@ -72,6 +74,8 @@ pub struct EngineBuilder {
     limits: Limits,
     #[cfg(feature = "source")]
     overflow: OverflowPolicy,
+    #[cfg(feature = "source")]
+    cache: Policy,
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
     execution: Execution,
     require_patch_support: bool,
@@ -206,6 +210,24 @@ impl EngineBuilder {
     #[cfg(feature = "source")]
     pub fn with_overflow_checks(mut self, enabled: bool) -> Self {
         self.overflow = OverflowPolicy::from_checks(enabled);
+        self
+    }
+
+    /// Enable package compilation reuse in the workspace's `target/kagari`.
+    /// Disabled by default. The last cache setting wins. Use a directory
+    /// private to trusted writers. Compiler records can include source text.
+    #[cfg(feature = "source")]
+    pub fn with_compile_cache(mut self) -> Self {
+        self.cache = Policy::Workspace;
+        self
+    }
+
+    /// Enable package compilation reuse in a host-selected private directory.
+    /// Resolve a relative path when building this engine. The directory is the
+    /// store root itself. No disk cache is opened until package compilation.
+    #[cfg(feature = "source")]
+    pub fn with_compile_cache_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.cache = Policy::Directory(dir.as_ref().to_owned());
         self
     }
 
@@ -352,6 +374,8 @@ impl EngineBuilder {
             providers,
             #[cfg(feature = "source")]
             overflow: self.overflow,
+            #[cfg(feature = "source")]
+            cache: self.cache.resolve()?,
             #[cfg(feature = "source")]
             registered_modules,
         })))

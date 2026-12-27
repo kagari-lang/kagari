@@ -654,8 +654,9 @@ public metadata and access of the selected actor object.
 ## Compile and load flow
 
 1. Build an engine once. Use `compile`, `compile_file` or `compile_package` with
-   `source`. The package route accepts one root beneath the selected manifest
-   directory. Use explicit project inputs for workspace selection or wider trees.
+   `source`. Pass the package directory or its `Kagari.toml` to select one
+   root by the workspace defaults. Use explicit project inputs for member
+   selection or wider trees.
 2. To distribute a program, choose a [package or application](#artifact-api).
    Loading returns a linked `Program` without invoking its entry. An optional
    source attachment allows inspection only. For individual compilation steps,
@@ -668,6 +669,22 @@ public metadata and access of the selected actor object.
    cancellation state. The first clone, subscription, cancellation or identity
    comparison initializes the shared state for that token. Polling alone
    requires no allocation. Submission cancellation ends at admission.
+
+### Package compilation cache
+
+SDK package compilation defaults to no disk cache. On `Engine::builder()`,
+choose `with_compile_cache()` for the project's `target/kagari/` or
+`with_compile_cache_dir(path)` for that exact store root. Relative cache
+paths use the working directory at engine construction. The last setting
+wins. Use a directory private to trusted local writers. Loose files,
+explicit exports and artifact loads do not consult this store.
+
+Every compile captures current source and resolves dependencies. Exact
+reuse verifies the complete package and links the current Host callbacks.
+Missing or corrupt entries permit a rebuild. Invalid ownership and unsafe
+paths are errors. The program retains its startup inputs for first-edit
+recovery, even if files change or the cache disappears before the edit.
+This source capability belongs only to the compilation request.
 
 ### Entry results
 

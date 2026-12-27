@@ -4,7 +4,7 @@ mod patch;
 
 use super::SharedProgram;
 #[cfg(feature = "source")]
-use crate::engine::source::replay::{Edit, Replay};
+use crate::engine::source::replay::{Edit, Replay, SourceState};
 use crate::{Error, Result, RuntimeErrorKind};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_runtime::compact::Update;
@@ -21,7 +21,7 @@ use std::{
 pub struct PreparedUpdate {
     update: Update,
     #[cfg(feature = "source")]
-    replay: Option<Arc<Replay>>,
+    replay: Option<SourceState>,
 }
 
 impl SharedProgram {
@@ -81,7 +81,7 @@ impl SharedProgram {
 
 #[cfg(feature = "source")]
 impl SharedProgram {
-    fn current(&self) -> MutexGuard<'_, Option<Arc<Replay>>> {
+    fn current(&self) -> MutexGuard<'_, Option<SourceState>> {
         self.replay
             .lock()
             .expect("publication coordinator poisoned")
@@ -98,7 +98,21 @@ impl SharedProgram {
         let (replay, base) = {
             let current = self.current();
             let replay = current.as_ref().ok_or(Error::MissingCompilationContext)?;
-            (Arc::clone(replay), self.inner.patch_base())
+            (replay.clone(), self.inner.patch_base())
+        };
+        let replay = match replay {
+            SourceState::Checked(ready) => ready,
+            SourceState::Captured(capture) => {
+                let ready = capture.recover(cancel)?;
+                // A rejected first edit should not force another baseline
+                // reconstruction. Never put source back after a binary update.
+                let mut current = self.current();
+                if matches!(&*current, Some(SourceState::Captured(old)) if Arc::ptr_eq(old, &capture))
+                {
+                    *current = Some(SourceState::Checked(Arc::clone(&ready)));
+                }
+                ready
+            }
         };
         let edit = acquire(&replay)?;
         let (update, next) =
@@ -106,7 +120,7 @@ impl SharedProgram {
         self.publish_with_cancel(
             PreparedUpdate {
                 update,
-                replay: Some(Arc::new(next)),
+                replay: Some(SourceState::checked(next)),
             },
             cancel,
         )

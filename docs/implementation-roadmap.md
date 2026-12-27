@@ -3679,26 +3679,20 @@ validation does not establish that matrix passed.
 Remote registry/Git acquisition and publication, simultaneous revisions of one
 family within a Program, and explicit dependency-update CLI spelling remain queued.
 Independent package binaries and multiple executable targets are outside the
-current source-distribution model. Future persistent compilation caches must prove
-compiler revision/options and provider/source validity before skipping work; current
-shared output storage always checks and compiles inputs.
+current source-distribution model.
 
-Deferred discussion, recorded 2026-10-20: package-managed development should keep
-source-project commands as the user entrypoint and use automatic cross-process
-disk compilation caches without requiring a resident compiler service. The build
-system would locate workspace cache records and validate compiler/configuration,
-source, dependency and host-contract identities before reuse. Newly compiled
-in-memory results should execute directly rather than be written and read back.
-Development caches are disposable and distinct from explicitly exported bytecode
-or platform-specific AOT deployment products; deployment loads the selected product,
-not a guessed development cache. Input paths converge on shared runtime contracts,
-while bytecode validation and trusted native-code loading retain different checks.
-Cache units, invalidation, validation, atomic/concurrent
-publication and cleanup remain undecided. This is a direction to revisit, not an
-implemented capability or an approved cache design. It does not block or expand the
-[completed compilation/startup work](#fast-compilation-and-eager-startup): the
-direct source path and efficient eager verification do not require a persistent
-cache. No cache implementation, daemon or AOT expansion is activated by this note.
+[Project CLI builds and runs](spec/toolchain-tools.md#exact-build-reuse)
+already reuse verified deliveries and eligible compiler work. The SDK
+currently compiles one selected root from a manifest in memory.
+[Host package compilation and persistent cache](host-project-loader-design.md)
+owns the SDK work. PL01 implements directory input and opt-in
+`EngineBuilder` cache policy to `Engine::compile_package`, sharing store
+mechanisms with the CLI. Exact hits must preserve source reload on the
+first edit. PL02 connects persisted compiler queries. PL03 adds
+`SharedProgram::reload_changed` and refreshes eligible disk deliveries
+after successful publication. PL04 covers external CLI watch delivery.
+Explicit workspace selection remains a source input concern. Deployment
+continues to load explicit products.
 
 ## Cranelift AOT deployment
 

@@ -146,23 +146,9 @@ impl Toolchain {
             cancel,
         );
 
-        // Mirror ProgramInputs::source_snapshot. Origins can change without
-        // changing package bytes, but belong to debug and diagnostic evidence.
-        for (selection, captured) in inputs.packages() {
-            check(cancel)?;
-            field(&mut hash, selection.family.package_id().as_str());
-            let tree = captured.tree();
-            hash.update(&(tree.modules.len() as u64).to_le_bytes());
-            for (module, location) in &tree.modules {
-                check(cancel)?;
-                hash.update(&(module.len() as u64).to_le_bytes());
-                for segment in module {
-                    field(&mut hash, segment);
-                }
-                field(&mut hash, &tree.files[&location.file].origin);
-            }
-        }
-        check(cancel)?;
+        inputs
+            .hash_origins(&mut hash, cancel)
+            .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
         Ok(hash.finalize().to_hex().to_string())
     }
 }

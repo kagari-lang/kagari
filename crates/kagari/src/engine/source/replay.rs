@@ -4,10 +4,16 @@ mod patch;
 use super::{
     ArtifactOptions, CheckedModule, SourceSession,
     analysis::SourceAnalysis,
+    cache::Request,
+    driver::Driver,
     exports,
     inputs::{CheckedInputs, SourceEdit, copy_source_text, source_error},
 };
-use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module};
+use crate::{
+    Engine, Error, Program, Result,
+    engine::{input::read_bounded, packages::PackageBuildInput, source_providers::SourceProviders},
+    module,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{CompactArtifact, PackageBytes};
 use kagari_compiler::source::admission::Baseline;
@@ -16,6 +22,7 @@ use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
+    num::NonZeroUsize,
     path::{self, Path},
     sync::Arc,
 };
@@ -24,6 +31,41 @@ use std::{
 enum Origin {
     Loose(String),
     Package(Location),
+}
+
+/// Source authority follows one installed revision. Only a hit from the
+/// captured package request can defer checking until the first edit.
+#[derive(Clone)]
+pub(crate) enum SourceState {
+    Checked(Arc<Replay>),
+    Captured(Arc<Capture>),
+}
+
+pub(crate) struct Capture {
+    location: Location,
+    inputs: PackageBuildInput,
+    providers: Arc<SourceProviders>,
+}
+
+impl SourceState {
+    pub(crate) fn checked(replay: Replay) -> Self {
+        Self::Checked(Arc::new(replay))
+    }
+}
+
+impl Capture {
+    pub(crate) fn recover(&self, cancel: &CancellationToken) -> Result<Arc<Replay>> {
+        let session = SourceSession::new(Some("/"), self.providers.clone())?;
+        let analysis = Driver::default().analyze_capture(&session, self.inputs.clone(), cancel)?;
+        let mut candidate = Edit(analysis, Origin::Package(self.location.clone())).check(cancel)?;
+        candidate.2 = candidate.2.into_edit_base(cancel)?;
+        let admission = candidate
+            .0
+            .compilation_input(NonZeroUsize::MIN, cancel)?
+            .baseline(cancel)
+            .map_err(CheckedModule::admission_error)?;
+        Ok(Arc::new(candidate.installed(admission)))
+    }
 }
 
 pub(crate) struct Replay {
@@ -67,7 +109,7 @@ impl Engine {
 
     /// Compile one document using the supplied cancellation token throughout.
     pub fn compile_with_cancel(&self, text: &str, cancel: &CancellationToken) -> Result<Program> {
-        self.document(text, cancel)?.install(self, cancel)
+        self.document(text, cancel)?.install(self, None, cancel)
     }
 
     fn document(&self, text: &str, cancel: &CancellationToken) -> Result<Candidate> {
@@ -102,7 +144,7 @@ impl Engine {
         )?;
         let checked = analysis.check(cancel)?;
         let origin = Origin::Loose(checked.source_name.clone());
-        Candidate(checked, origin, analysis.snapshot).install(self, cancel)
+        Candidate(checked, origin, analysis.snapshot).install(self, None, cancel)
     }
 
     /// Compile a loose file, preserving its absolute name across replacements.
@@ -121,22 +163,44 @@ impl Engine {
         let text = String::from_utf8(read_bounded(&path, MAX_SOURCE_DOCUMENT_BYTES, cancel)?)
             .map_err(|e| Error::Configuration(e.to_string()))?;
         self.loose(package::utf8(&path)?, text, cancel)?
-            .install(self, cancel)
+            .install(self, None, cancel)
     }
 
-    /// Compile the selected manifest and its dependency closure.
-    pub fn compile_package(&self, manifest: impl AsRef<Path>) -> Result<Program> {
-        self.compile_package_with_cancel(manifest, &CancellationToken::default())
+    /// Compile one selected package and its dependencies from a directory
+    /// or its `Kagari.toml`. Explicitly configured disk reuse preserves source updates.
+    pub fn compile_package(&self, path: impl AsRef<Path>) -> Result<Program> {
+        self.compile_package_with_cancel(path, &CancellationToken::default())
     }
 
     /// Acquire exactly one root under the manifest directory and link it.
     pub fn compile_package_with_cancel(
         &self,
-        manifest: impl AsRef<Path>,
+        path: impl AsRef<Path>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        self.project(manifest.as_ref(), cancel)?
-            .install(self, cancel)
+        cancel.check()?;
+        let location = Location::project(path.as_ref())?;
+        let session = self.source_session(Some("/"))?;
+        let inputs =
+            PackageBuildInput::capture(&session, &location.capture(None, cancel)?, cancel)?;
+        let mut cache = Request::open(self, &location.directory, &session, &inputs, cancel)?;
+        if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
+            let inner = self.0.engine.link(verified, cancel)?;
+            return Ok(Program {
+                inner,
+                limits: self.0.limits,
+                replay: Some(SourceState::Captured(Arc::new(Capture {
+                    location,
+                    inputs,
+                    providers: session.source_providers,
+                }))),
+            });
+        }
+        cancel.check()?;
+        let analysis = Driver::default().analyze_capture(&session, inputs, cancel)?;
+        Edit(analysis, Origin::Package(location))
+            .check(cancel)?
+            .install(self, cache, cancel)
     }
 
     fn project(&self, manifest: &Path, cancel: &CancellationToken) -> Result<Candidate> {
@@ -318,7 +382,55 @@ mod tests {
     use crate::{error::EmbeddingError, program::Executable};
     use kagari_hir::hir::ids::BodyOwner;
     use kagari_sema::{program::CheckedProgram, typeck::table::BodyCheckResult};
-    use std::ptr;
+    use std::{env, fs, process::Command, ptr, thread};
+
+    #[test]
+    fn split_cache_across_processes() -> Result<()> {
+        const CHILD: &str = "KAGARI_TEST_CHILD_CACHE_ID";
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let graph = workspace.join("tests/fixtures/sdk/graph");
+        let child = env::var(CHILD).ok().and_then(|id| id.parse::<u64>().ok());
+        let id = child.unwrap_or_else(|| fastrand::u64(..));
+        let cache = workspace
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target")
+            .join(format!("sdk-hit-{id}"));
+        let engine = Engine::builder().with_compile_cache_dir(&cache).build()?;
+        if child.is_some() {
+            let warm = engine.compile_package(&graph)?;
+            assert!(matches!(warm.replay, Some(SourceState::Captured(_))));
+            let score = warm.bind::<(), i32>("score")?;
+            assert_eq!(warm.actor().call(score, ())?, 42);
+            return Ok(());
+        }
+        let stopped = CancellationToken::default();
+        stopped.cancel();
+        assert!(matches!(
+            engine.compile_package_with_cancel(&graph, &stopped),
+            Err(Error::Cancelled)
+        ));
+        assert!(!cache.exists());
+        let cold = engine.compile_package(graph.join("Kagari.toml"))?;
+        assert!(matches!(cold.replay, Some(SourceState::Checked(_))));
+        assert!(
+            Command::new(env::current_exe()?)
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, id.to_string())
+                .status()?
+                .success()
+        );
+        let wrapping = Engine::builder()
+            .with_compile_cache_dir(&cache)
+            .with_overflow_checks(false)
+            .build()?
+            .compile_package(&graph)?;
+        assert!(!wrapping.overflow_checks());
+        assert!(matches!(wrapping.replay, Some(SourceState::Checked(_))));
+        fs::remove_dir_all(cache)?;
+        Ok(())
+    }
 
     fn score_body(program: &CheckedProgram) -> &BodyCheckResult {
         let root = program.root();
@@ -345,7 +457,9 @@ mod tests {
         let runtime = initial.inner.into_shared();
         let mut actor = runtime.runtime(Default::default());
         let policy = runtime.overflow_policy();
-        let first = initial.replay.unwrap();
+        let Some(SourceState::Checked(first)) = initial.replay else {
+            panic!("expected a source build")
+        };
         // This fixture has four authored files. No provider document may
         // admit another replacement or force the Host iterator to finish.
         let excess = std::iter::repeat_n(("combat/src/lib.kgr", combat), 5).chain(

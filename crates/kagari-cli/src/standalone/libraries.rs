@@ -6,7 +6,6 @@ use crate::{
     args::file_path,
     contracts::{self, Binding},
     current_dir, embedding_error,
-    storage::link,
 };
 use clap::Args;
 use kagari::{
@@ -14,6 +13,7 @@ use kagari::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, observe};
+use kagari_package::storage::link;
 use std::{
     collections::BTreeMap,
     fs,

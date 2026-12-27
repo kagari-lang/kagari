@@ -1,6 +1,7 @@
 //! Optional source analysis, direct executable preparation and artifact export.
 
 pub mod analysis;
+pub(super) mod cache;
 pub(crate) mod compilation;
 mod contracts;
 mod discovery;

@@ -4,7 +4,7 @@ pub mod aot;
 pub(crate) mod reload;
 
 #[cfg(feature = "source")]
-use crate::engine::source::replay::Replay;
+use crate::engine::source::replay::SourceState;
 use crate::{Result, Runtime, RuntimeLimits};
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
@@ -28,7 +28,7 @@ pub struct Program {
     pub(crate) inner: compact::Program,
     pub(crate) limits: Limits,
     #[cfg(feature = "source")]
-    pub(crate) replay: Option<Replay>,
+    pub(crate) replay: Option<SourceState>,
 }
 
 /// One live installation. Clones share the same publication history.
@@ -36,7 +36,7 @@ pub struct Program {
 pub struct SharedProgram {
     inner: compact::SharedProgram,
     #[cfg(feature = "source")]
-    replay: Arc<Mutex<Option<Arc<Replay>>>>,
+    replay: Arc<Mutex<Option<SourceState>>>,
     limits: Limits,
 }
 
@@ -47,7 +47,7 @@ impl Program {
             inner: self.inner.into_shared(),
             limits: self.limits,
             #[cfg(feature = "source")]
-            replay: Arc::new(Mutex::new(self.replay.map(Arc::new))),
+            replay: Arc::new(Mutex::new(self.replay)),
         }
     }
 }

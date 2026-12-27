@@ -10,10 +10,8 @@ mod explain;
 mod formatting;
 mod progress;
 mod project;
-mod publication;
 mod report;
 mod standalone;
-mod storage;
 mod tool_config;
 mod toolchain;
 mod writeback;
@@ -26,6 +24,7 @@ use crate::{
 };
 use kagari::error::EmbeddingError;
 use kagari_base::observe;
+use kagari_package::storage;
 use kagari_runtime::compact::HostError;
 use kagari_source::{presentation::DiagnosticReport, source::SourceFile};
 use kagari_stdlib::io as script_io;
@@ -215,6 +214,12 @@ enum CliError {
 
     #[error("command failed with status {0}")]
     Reported(u8),
+}
+
+impl From<storage::Error> for CliError {
+    fn from(error: storage::Error) -> Self {
+        Self::message(1, error.to_string())
+    }
 }
 
 impl CliError {

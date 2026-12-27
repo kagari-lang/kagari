@@ -40,6 +40,14 @@ pub(super) struct Location {
 }
 
 impl Location {
+    pub(super) fn project(path: &Path) -> Result<Self> {
+        if path.is_dir() {
+            Self::new(&path.join(MANIFEST_NAME), None)
+        } else {
+            Self::new(path, None)
+        }
+    }
+
     pub(super) fn new(manifest: &Path, base: Option<&Self>) -> Result<Self> {
         if manifest
             .file_name()
@@ -65,6 +73,20 @@ impl Location {
         prior: Option<&CheckedInputs>,
         cancel: &CancellationToken,
     ) -> Result<Edit> {
+        let inputs = self.capture(prior, cancel)?;
+        Ok(Edit(
+            prior
+                .map_or_else(Driver::default, Driver::replay)
+                .analyze_package(session, &inputs, cancel)?,
+            Origin::Package(self),
+        ))
+    }
+
+    pub(super) fn capture(
+        &self,
+        prior: Option<&CheckedInputs>,
+        cancel: &CancellationToken,
+    ) -> Result<ProgramInputs> {
         let mut parses = BTreeMap::new();
         if let Some(installed) = prior {
             for parse in installed.source_reuse.physical_parses() {
@@ -86,13 +108,7 @@ impl Location {
                     .into(),
             ));
         };
-        let inputs = complete(root, cancel)?;
-        Ok(Edit(
-            prior
-                .map_or_else(Driver::default, Driver::replay)
-                .analyze_package(session, &inputs, cancel)?,
-            Origin::Package(self),
-        ))
+        complete(root, cancel)
     }
 }
 

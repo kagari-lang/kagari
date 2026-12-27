@@ -1,7 +1,9 @@
 //! A source candidate owns the exact checked facts used for its emission.
 //! Binary commits cannot construct this replay state.
 
-use super::{ArtifactOptions, Candidate, CheckedModule, Edit, Engine, Program, Replay};
+use super::{
+    ArtifactOptions, Candidate, CheckedModule, Edit, Engine, Program, Replay, Request, SourceState,
+};
 use crate::{
     Error, Result,
     engine::source::{compilation::lowering_error, exports::compact_error},
@@ -56,7 +58,7 @@ impl Candidate {
         error.into()
     }
 
-    fn installed(self, admission: Baseline) -> Replay {
+    pub(super) fn installed(self, admission: Baseline) -> Replay {
         Replay {
             inputs: self.0.inputs,
             origin: self.1,
@@ -69,6 +71,7 @@ impl Candidate {
     pub(super) fn install(
         mut self,
         engine: &Engine,
+        cache: Option<Request>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
         let options = ArtifactOptions::with_policy(engine.0.overflow, cancel);
@@ -79,15 +82,19 @@ impl Candidate {
             .baseline(cancel)
             .map_err(CheckedModule::admission_error)?;
         let verified = lowered.into_program()?;
+        let (verified, pending) = Request::encode(cache, verified, cancel)?;
         let inner = engine
             .0
             .engine
             .link(verified, cancel)
             .map_err(|error| self.link_error(error))?;
+        if let Some(pending) = pending {
+            pending.publish(cancel)?;
+        }
         Ok(Program {
             inner,
             limits: engine.0.limits,
-            replay: Some(self.installed(admission)),
+            replay: Some(SourceState::checked(self.installed(admission))),
         })
     }
 }

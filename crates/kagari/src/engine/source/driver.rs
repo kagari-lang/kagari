@@ -178,7 +178,17 @@ impl<'a> Driver<'a> {
     ) -> CompileResult<SourceAnalysis> {
         // Freeze the matching environment before any progress callback.
         let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
-        let (snapshot, file) = self.package_snapshot(session, inputs, cancel)?;
+        self.analyze_capture(session, provenance, cancel)
+    }
+
+    /// Consume a capture made under this session's unchanged compiler environment.
+    pub(super) fn analyze_capture(
+        self,
+        session: &SourceSession,
+        provenance: PackageBuildInput,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
+        let (snapshot, file) = self.package_snapshot(session, provenance.sources(), cancel)?;
         SourceAnalysis::capture(
             snapshot,
             file,

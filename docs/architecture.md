@@ -762,6 +762,21 @@ its concrete demands separately and retains its own execution contracts.
 
 ## Local compiler sessions
 
+The [SDK package cache](spec/embedding-api.md#package-compilation-cache)
+and CLI share [managed file operations](../crates/kagari-package/src/storage.rs)
+including lock and atomic replacement. SDK entries under `sdk/` are private
+to the selected source root, arithmetic policy and installed providers.
+The exact identity additionally binds the compiler build, target, captured
+source, query settings and physical origins. Only an encoded graph that
+round-trips to the verified source graph can become a delivery. The reader
+verifies the complete package set before linking.
+
+On a hit the source coordinator retains the immutable acquisition and
+provider snapshot. First edit recovers the checked program and admission
+baseline from those inputs outside the publication lock. It swaps the
+recovered state in only for that same capture. A failed edit can reuse it.
+A successful binary publication discards either form of source state.
+
 [Project checks](spec/toolchain-tools.md#project-checking) and
 [incremental builds](spec/toolchain-tools.md#exact-build-reuse) start with
 current source discovery. A successful physical parse can move into Sema
