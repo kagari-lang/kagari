@@ -7,8 +7,8 @@ pub(crate) mod native;
 pub mod semantics;
 pub(crate) mod types;
 
-/// Compiler-owned attribute names admitted by semantic analysis.
-pub const SOURCE_ATTRIBUTES: &[&str] = &["meta", "lang", "derive"];
+/// Compiler-owned source attributes, including controls consumed during lowering.
+pub const SOURCE_ATTRIBUTES: &[&str] = &["meta", "lang", "derive", "test", "cfg"];
 
 /// Protocol names accepted in a derive list, in canonical implementation order.
 pub const DERIVABLE: [Protocol; 4] = [

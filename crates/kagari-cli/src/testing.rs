@@ -8,14 +8,14 @@ use crate::{
     args::{OutputOptions, ProjectArgs},
     checking::semantic_error,
     progress::{Operation, Request},
-    project::{Acquisition, CaptureMode, incomplete, project_jobs},
+    project::{Acquisition, CaptureMode, incomplete, project_jobs, root_parses},
     report::{
         Report,
         cases::{Case, Counts},
     },
 };
 use kagari::engine::source::testing::{self, CheckedTests, TestSuite};
-use std::{collections::HashMap, path::Path, time::Instant};
+use std::{path::Path, time::Instant};
 
 pub(crate) fn run(
     args: &ProjectArgs,
@@ -75,11 +75,7 @@ impl Runner<'_> {
             .map_err(|error| CliError::message(1, error.to_string()))?;
         acquired.publish_lock(request)?;
         let jobs = project_jobs(args.jobs);
-        let parses: HashMap<_, _> = acquired
-            .take_parses()
-            .into_iter()
-            .map(|parse| (parse.source().name().to_owned(), parse))
-            .collect();
+        let parses = acquired.test_parses();
         let project = &acquired.project;
         let total = project.roots.len();
         request.plan(total);
@@ -92,12 +88,7 @@ impl Runner<'_> {
             let unit = request.unit(index, context);
             let before = report.summary.succeeded;
             if let Some(inputs) = &root.program {
-                let syntax = inputs
-                    .packages()
-                    .values()
-                    .flat_map(|package| package.tree().files.values())
-                    .filter_map(|file| parses.get(&file.origin).cloned())
-                    .collect();
+                let syntax = root_parses(inputs, &parses);
                 match testing::check(&engine, inputs, jobs, syntax, cancel) {
                     Ok(checked) => self.root(context, checked, report),
                     Err(error) => {

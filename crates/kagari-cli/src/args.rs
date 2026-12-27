@@ -188,6 +188,7 @@ impl ProjectAction {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectArgs {
+    pub tests: bool,
     pub contracts: Contracts,
     pub manifest: Option<PathBuf>,
     pub input_root: Option<PathBuf>,
@@ -614,6 +615,10 @@ impl ProjectCache {
 
 #[derive(Args)]
 struct CheckArgs {
+    /// Check both the ordinary and test variants of each selected root.
+    #[arg(long, conflicts_with = "target")]
+    tests: bool,
+
     /// A standalone .kgr source file. Omit to check the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
@@ -695,6 +700,10 @@ struct FmtArgs {
 
 #[derive(Args)]
 struct LintArgs {
+    /// Check and lint both the ordinary and test variants of each selected root.
+    #[arg(long, conflicts_with_all = ["target", "list_rules"])]
+    tests: bool,
+
     /// A standalone source file. Omit to lint the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
@@ -975,6 +984,7 @@ impl CheckArgs {
         let Some(source) = self.target else {
             return Ok(Command::CheckProject {
                 project: ProjectArgs {
+                    tests: self.tests,
                     jobs: self.jobs,
                     incremental: (self.incremental || self.no_incremental)
                         .then_some(self.incremental),
@@ -1050,6 +1060,7 @@ impl LintArgs {
         } else {
             Command::LintProject {
                 project: ProjectArgs {
+                    tests: self.tests,
                     contracts: self.contracts,
                     ..self.selection.project(self.resolution)
                 },

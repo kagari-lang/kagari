@@ -84,7 +84,7 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
     let contract = project.0.join("game.contract");
 
     for command in ["check", "lint"] {
-        let output = project.run(&[command, BINDING]);
+        let output = project.run(&[command, "--tests", BINDING]);
         assert!(output.status.success(), "{output:?}");
     }
     let build = ["build", BINDING, "--message-format=json"];

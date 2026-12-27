@@ -477,6 +477,8 @@ fn incomplete_operands_keep_their_namespace_and_continuations() {
 #[test]
 fn positional_attribute_arguments_survive_a_missing_close() {
     for (source, label) in [
+        ("#[cfg(¦", "test"),
+        ("#[cfg(te¦)] mod tests {}", "test"),
         ("#[derive(Debug, ¦)] struct S {}", "Eq"),
         ("#[derive(¦", "Eq"),
         ("#[tool::allow(¦", "unused_parameter"),
@@ -491,6 +493,24 @@ fn positional_attribute_arguments_survive_a_missing_close() {
             list.candidates
                 .iter()
                 .all(|it| it.kind == CompletionKind::Attribute),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn test_controls_follow_the_module_item_and_preserve_existing_arguments() {
+    for (source, test, cfg) in [
+        ("mod m { #[¦meta] fn f() {} }", true, Some("cfg(test)")),
+        ("#[¦cfg(test)] mod tests {}", false, Some("cfg")),
+        ("trait T { #[¦meta] fn f(); }", false, None),
+    ] {
+        let list = complete(source).unwrap();
+        let candidate = |name: &str| list.candidates.iter().find(|item| item.label == name);
+        assert_eq!(candidate("test").is_some(), test, "{source}");
+        assert_eq!(
+            candidate("cfg").map(|item| item.insertion.as_deref().unwrap_or(&item.label)),
+            cfg,
             "{source}"
         );
     }

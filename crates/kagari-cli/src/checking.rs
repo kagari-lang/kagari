@@ -6,7 +6,7 @@ use crate::{
     compact::source_session,
     embedding_error,
     progress::Request,
-    project::{Acquisition, CaptureMode, incomplete, project_jobs, store::Target},
+    project::{Acquisition, CaptureMode, incomplete, project_jobs, root_parses, store::Target},
     read_source,
     report::Report,
     tool_config::ToolConfig,
@@ -18,11 +18,13 @@ use kagari::{
         driver::{Driver, incremental::PackageBatch},
         observer::CompileStage,
         standalone::SourceMode,
+        testing::{self, TestAnalysis},
     },
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{LintError, lint, policy::Policy};
+use kagari_package::snapshot::ProgramCapture;
 use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
@@ -75,14 +77,15 @@ pub(crate) fn source_report(path: &Path, policy: Option<&Policy>, request: &Requ
         if let Err(EmbeddingError::PackageInput { error }) = captured {
             return Err(CliError::message(1, error.to_string()));
         }
-        analyze(
+        let outcome = analyze(
             &mut report,
             &context,
             driver,
-            captured.map(|(analysis, _)| analysis),
+            captured.map(|(analysis, _)| Analysis::Normal(analysis)),
             policy,
             cancel,
         );
+        outcome.record(&mut report);
         Ok(())
     })();
     unit.finish(report.summary.succeeded > 0);
@@ -92,69 +95,95 @@ pub(crate) fn source_report(path: &Path, policy: Option<&Policy>, request: &Requ
     report
 }
 
+enum Analysis {
+    Normal(SourceAnalysis),
+    Test(TestAnalysis),
+}
+
+// A root counts once. Incomplete acquisition takes priority over failed checks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Outcome {
+    Passed,
+    Failed,
+    Incomplete,
+    Cancelled,
+}
+
+impl Outcome {
+    fn record(self, report: &mut Report) {
+        match self {
+            Self::Passed => report.summary.succeeded += 1,
+            Self::Failed => report.summary.failed += 1,
+            Self::Incomplete | Self::Cancelled => report.summary.incomplete += 1,
+        }
+    }
+
+    fn error(report: &mut Report, context: &str, error: EmbeddingError) -> Self {
+        semantic_error(report, context, &error);
+        if matches!(error, EmbeddingError::Cancelled) {
+            Self::Cancelled
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 /// Mandatory checking and optional rules consume the very same analysis handle.
 fn analyze(
     report: &mut Report,
     context: &str,
     driver: Driver<'_>,
-    analysis: Result<SourceAnalysis, EmbeddingError>,
+    analysis: Result<Analysis, EmbeddingError>,
     policy: Option<&Policy>,
     cancel: &CancellationToken,
-) -> bool {
-    let mut failed = false;
-    let mut cancelled = false;
-    match analysis {
-        Ok(analysis) => {
-            if let Err(error) = driver.check(&analysis, cancel) {
-                failed = true;
-                cancelled = matches!(error, EmbeddingError::Cancelled);
-                semantic_error(report, context, &error);
-            }
-            if let Some(policy) = policy
-                && !cancelled
-            {
-                match lint(analysis.snapshot(), analysis.root(), cancel)
-                    .and_then(|evidence| evidence.replay(policy, cancel))
-                {
-                    Ok(diagnostics) => {
-                        for diagnostic in diagnostics {
-                            failed |= diagnostic.severity == Severity::Error;
-                            report.diagnostic(context, diagnostic, |span| {
-                                analysis.snapshot().source(span.file)
-                            });
-                        }
+) -> Outcome {
+    let analysis = match analysis {
+        Ok(value) => value,
+        Err(error) => return Outcome::error(report, context, error),
+    };
+    let (snapshot, root, checked) = match &analysis {
+        Analysis::Normal(source) => (
+            source.snapshot(),
+            source.root(),
+            driver.check(source, cancel).map(drop),
+        ),
+        Analysis::Test(test) => (test.snapshot(), test.root(), test.check(cancel)),
+    };
+    let mut outcome = match checked {
+        Ok(()) => Outcome::Passed,
+        Err(error) => Outcome::error(report, context, error),
+    };
+    if let Some(policy) = policy
+        && outcome != Outcome::Cancelled
+    {
+        match lint(snapshot, root, cancel).and_then(|evidence| evidence.replay(policy, cancel)) {
+            Ok(diagnostics) => {
+                for diagnostic in diagnostics {
+                    if diagnostic.severity == Severity::Error {
+                        outcome = Outcome::Failed;
                     }
-                    Err(error) => {
-                        failed = true;
-                        let error = match error {
-                            LintError::Cancelled => {
-                                cancelled = true;
-                                EmbeddingError::Cancelled
-                            }
-                            LintError::Analysis(error) => EmbeddingError::Source {
-                                message: error.to_string(),
-                            },
-                            LintError::ModuleIdentity(error) => EmbeddingError::Source {
-                                message: error.to_string(),
-                            },
-                        };
-                        semantic_error(report, context, &error);
-                    }
+                    report.diagnostic(context, diagnostic, |span| snapshot.source(span.file));
                 }
             }
-        }
-        Err(error) => {
-            failed = true;
-            cancelled = matches!(error, EmbeddingError::Cancelled);
-            semantic_error(report, context, &error);
+            Err(error) => {
+                outcome = Outcome::Failed;
+                let error = match error {
+                    LintError::Cancelled => {
+                        outcome = Outcome::Cancelled;
+                        EmbeddingError::Cancelled
+                    }
+                    LintError::Analysis(error) => EmbeddingError::Source {
+                        message: error.to_string(),
+                    },
+                    LintError::ModuleIdentity(error) => EmbeddingError::Source {
+                        message: error.to_string(),
+                    },
+                };
+                semantic_error(report, context, &error);
+            }
         }
     }
-    if failed {
-        report.summary.failed += 1;
-    } else {
-        report.summary.succeeded += 1;
-    }
-    cancelled
+    outcome
 }
 
 pub(crate) fn project_report(
@@ -188,7 +217,14 @@ fn project_into(
         config.lint.apply(&mut policy);
         policy
     });
-    let session = acquired.session(args, cwd, request)?;
+    let mut session = acquired.session(args, cwd, request)?;
+    let parses = if args.tests {
+        let parses = acquired.test_parses();
+        session.configure_batch(project_jobs(args.jobs), parses.values().cloned().collect());
+        parses
+    } else {
+        Default::default()
+    };
     acquired.publish_lock(request)?;
     let jobs = project_jobs(args.jobs);
     let store = if args.incremental == Some(true) {
@@ -211,76 +247,101 @@ fn project_into(
     let mut batch = PackageBatch::new(complete.into_iter(), cancel).map_err(embedding_error)?;
     let total = project.roots.len();
     request.plan(total);
-    for (index, (member, capture)) in project.roots.iter().enumerate() {
-        let member = project.graph.members()[member].family.name();
+    for (index, (directory, capture)) in project.roots.iter().enumerate() {
+        let member = project.graph.members()[directory].family.name();
         let unit = request.unit(index, member);
-        let succeeded = report.summary.succeeded;
-        let mut cancelled = false;
-        if let Some(inputs) = &capture.program {
-            let driver = unit.driver().with_jobs(jobs);
+        let driver = unit.driver().with_jobs(jobs);
+        let test = project.test_roots.get(directory);
+        let mut outcome = report.variant(test.map(|_| "normal"), |report| {
+            let Some(inputs) = &capture.program else {
+                return unavailable(report, member, capture);
+            };
             if policy.is_some() {
-                cancelled = analyze(
+                return analyze(
                     report,
                     member,
                     driver,
-                    driver.analyze_package(&session, inputs, cancel),
+                    driver
+                        .analyze_package(&session, inputs, cancel)
+                        .map(Analysis::Normal),
                     policy.as_ref(),
                     cancel,
                 );
-            } else {
-                let selected = batch.select(inputs);
-                let result = match &store {
-                    Some((target, toolchain)) => {
-                        target.check(inputs, selected.can_project(), cancel, |previous, root| {
-                            let mut queries = toolchain.queries(args.script, previous, cancel);
-                            queries.previous = root.into();
-                            driver
-                                .check_package(&session, selected, Some(queries), cancel)
-                                .map(|generation| {
-                                    let generation = generation.expect("requested generation");
-                                    (generation.suppliers, generation.bytes)
-                                })
-                        })
-                    }
-                    None => Ok(driver
-                        .check_package(&session, selected, None, cancel)
-                        .map(|_| ())),
-                };
-                match result {
-                    Ok(Ok(())) => report.summary.succeeded += 1,
-                    Err(_) if cancel.check().is_err() => {
-                        cancelled = true;
-                        report.summary.incomplete += 1;
-                        semantic_error(report, member, &EmbeddingError::Cancelled);
-                    }
-                    Err(error) => {
-                        report.summary.incomplete += 1;
-                        report.operational(member, "KG_INPUT", error.to_string());
-                    }
-                    Ok(Err(error)) => {
-                        report.summary.failed += 1;
-                        cancelled = matches!(error, EmbeddingError::Cancelled);
-                        semantic_error(report, member, &error);
-                    }
+            }
+            let selected = batch.select(inputs);
+            let result = match &store {
+                Some((target, toolchain)) => {
+                    target.check(inputs, selected.can_project(), cancel, |previous, root| {
+                        let mut queries = toolchain.queries(args.script, previous, cancel);
+                        queries.previous = root.into();
+                        driver
+                            .check_package(&session, selected, Some(queries), cancel)
+                            .map(|generation| {
+                                let generation = generation.expect("requested generation");
+                                (generation.suppliers, generation.bytes)
+                            })
+                    })
+                }
+                None => Ok(driver
+                    .check_package(&session, selected, None, cancel)
+                    .map(|_| ())),
+            };
+
+            match result {
+                Ok(Ok(())) => Outcome::Passed,
+                Ok(Err(error)) => Outcome::error(report, member, error),
+                Err(_) if cancel.check().is_err() => {
+                    Outcome::error(report, member, EmbeddingError::Cancelled)
+                }
+                Err(error) => {
+                    report.operational(member, "KG_INPUT", error.to_string());
+                    Outcome::Incomplete
                 }
             }
-        } else {
-            report.summary.incomplete += 1;
-            incomplete(
-                report,
-                member,
-                capture,
-                "module discovery is incomplete; this root was not checked",
-            );
+        });
+        if let Some(test) = test
+            && outcome != Outcome::Cancelled
+            && cancel.check().is_ok()
+        {
+            let tested = report.variant(Some("test"), |report| {
+                let Some(inputs) = &test.program else {
+                    return unavailable(report, member, test);
+                };
+                let syntax = root_parses(inputs, &parses);
+                let analysis = testing::analyze_for_tools(&session, inputs, jobs, syntax, cancel);
+                analyze(
+                    report,
+                    member,
+                    driver,
+                    analysis.map(Analysis::Test),
+                    policy.as_ref(),
+                    cancel,
+                )
+            });
+            outcome = outcome.max(tested);
         }
-        unit.finish(report.summary.succeeded > succeeded);
-        report.flush_root(request, index + 1 < total && !cancelled);
-        if cancelled || cancel.check().is_err() {
+        if cancel.check().is_err() {
+            outcome = Outcome::Cancelled;
+        }
+        outcome.record(report);
+        unit.finish(outcome == Outcome::Passed);
+        report.flush_root(request, index + 1 < total && outcome != Outcome::Cancelled);
+        if outcome == Outcome::Cancelled || cancel.check().is_err() {
             report.summary.incomplete += total - index - 1;
             break;
         }
     }
     Ok(())
+}
+
+fn unavailable(report: &mut Report, member: &str, capture: &ProgramCapture) -> Outcome {
+    incomplete(
+        report,
+        member,
+        capture,
+        "module discovery is incomplete; this root was not checked",
+    );
+    Outcome::Incomplete
 }
 
 pub(crate) fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {

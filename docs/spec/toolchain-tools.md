@@ -299,6 +299,30 @@ acquires current sources and checks its own closure. Checking never
 accepts an executable hit, emits code or publishes a build manifest.
 Lint still consumes the analysis it checked.
 
+### Checking both variants
+
+`kg check --tests` and `kg lint --tests` check each selected project root
+in its ordinary variant and its [test variant](syntax.md#test-selection).
+For example, if a production function calls a helper under `#[cfg(test)]`,
+the ordinary check diagnoses that missing name even when the test variant
+accepts it. A bad `#[test]` signature fails the test check. Neither command
+links or runs cases. Without the flag both commands check only ordinary code.
+Standalone files, `--syntax-only` and `--list-rules` cannot use `--tests`.
+
+Use one resolution and the same Host declarations in both variants.
+Dependencies remain ordinary. Only the ordinary check can use
+`--incremental` body hints. Apply lint policy separately to each view,
+including eligible bodies when other checks fail. `kg test` never applies
+optional lint rules. Publish a lock only after complete capture of both
+variants for every selected root.
+
+Report each root once. An incomplete variant makes its root incomplete,
+otherwise a failure in either variant fails the root. Independent roots
+continue after a failure. Text diagnostics identify the package and variant.
+In JSON the package remains in `context` and variant-specific diagnostics
+add `mode` with value `normal` or `test`. A finding shared by both variants
+is reported in each. Request-wide errors have no variant.
+
 ## Script testing
 
 `kg test [FILTER]` uses project selection, including `--manifest-path`,
@@ -507,6 +531,8 @@ kg fmt -p app --max-width 80
 kg fmt script.kgr              # standalone file; no project discovery
 kg fmt - < script.kgr > formatted.kgr
 kg check --workspace --message-format json
+kg check --workspace --tests
+kg lint --tests -p app -D warnings
 kg test -p app --list
 kg test --workspace damage --message-format json
 kg check script.kgr

@@ -21,6 +21,7 @@ fn diagnostic(primary: Location) -> Record {
         limited: true,
         kind: "diagnostic",
         context: String::new(),
+        mode: None,
         code: "E0204".into(),
         slug: None,
         severity: "error",

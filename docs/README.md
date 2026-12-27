@@ -302,7 +302,8 @@ work and acceptance criteria.
 
 - [Script testing](spec/toolchain-tools.md#script-testing) supports private `#[test]`
   functions, root-only test selection, [SDK suites](spec/embedding-api.md#script-test-suites)
-  and serial `kg test`. See the [implementation sequence](script-testing-design.md#implementation-gates-and-acceptance)
+  and serial `kg test`. Use [`check --tests` and `lint --tests`](spec/toolchain-tools.md#checking-both-variants)
+  to check both variants. See the [implementation sequence](script-testing-design.md#implementation-gates-and-acceptance)
   for current progress, tooling and parallel execution gates.
 - [Toolchain distribution and remaining modes](implementation-roadmap.md#toolchain-distribution-and-modes):
   SDK/CLI distribution and the separate REPL proposal; source packages are

@@ -1,6 +1,6 @@
 # Source-owned script tests and `kg test`
 
-**ST01–ST04 implemented. ST05 is next. ST06 remains conditional.**
+**ST01–ST05 implemented. ST06 remains conditional.**
 The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 owns scheduling. ST01–ST04 deliver the first serial runner. ST05 covers
 dual-mode tooling. ST06 is conditional parallel execution. None requires
@@ -351,7 +351,6 @@ Keep full workspace tests and exhaustive matrices in CI.
   also skips inactive syntax. Focused checks cover both root orders, excluded
   paths, malformed controls, alias and inline lowering, reusing a primed
   session across mode changes, ordinary SDK rejection and formatter writeback.
-  Editor completion of the new controls remains with ST05.
 - ST02 derives the inventory from checked attribute targets and declaration
   IDs, independently of exported names. The source driver exposes only the
   list, preserving the checked closure privately. The displayed range covers
@@ -370,6 +369,12 @@ Keep full workspace tests and exhaustive matrices in CI.
   totals. A CLI unit test cancels from a real host callback. A two-member
   workspace probe in both directory orders confirmed that a dependency's
   test-only public helper was visible only to its own suite.
+- ST05 adds [project checks for both variants](spec/toolchain-tools.md#checking-both-variants)
+  and completion of the two selection controls. The Test view retains the
+  installed declarations and analysis limits. It shares signature validation
+  with the runner and skips building the sorted inventory. Local checks
+  exercise mode-specific errors, recovery linting, lock suppression, reused
+  ordinary hints, host contracts, root order and IDE context.
 
 Local validation used focused owner tests, a source-free consumer, forged
 export rejection, CLI process tests and the repository checkpoint checks.

@@ -112,6 +112,7 @@ fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Diagnostic {
     pub context: String,
+    pub mode: Option<String>,
     pub code: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub slug: Option<String>,

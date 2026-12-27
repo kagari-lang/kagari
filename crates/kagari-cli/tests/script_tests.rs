@@ -30,6 +30,93 @@ fn run(project: &Project, args: &[&str], roots: [usize; 3], exit: i32) -> wire::
 }
 
 #[test]
+fn dual_checks_keep_both_diagnostics_and_one_outcome_per_root() {
+    let project = workspace();
+    project.write(
+        "app/src/lib.kgr",
+        include_str!("fixtures/test/production-leak.kgr"),
+    );
+    project.write(
+        "admin/src/lib.kgr",
+        include_str!("fixtures/test/invalid.kgr"),
+    );
+    let output = project.run(&["check", "--workspace", "--message-format=json"]);
+    let normal = wire::report(&output, "check", [1, 1, 0]);
+    assert!(
+        normal
+            .diagnostics
+            .iter()
+            .all(|d| d.mode.is_none() && d.context == "app")
+    );
+    let check = || {
+        project.run(&[
+            "check",
+            "--tests",
+            "--workspace",
+            "--incremental",
+            "--message-format=json",
+        ])
+    };
+    for output in [check(), check()] {
+        let both = wire::report(&output, "check", [0, 2, 0]);
+        assert!(both.diagnostics.iter().any(|d| d.context == "app"
+            && d.mode.as_deref() == Some("normal")
+            && d.message.contains("helper")));
+        assert!(both.diagnostics.iter().any(|d| d.context == "admin"
+            && d.mode.as_deref() == Some("test")
+            && d.code == "E0064"));
+        assert!(
+            both.diagnostics
+                .iter()
+                .all(|d| d.mode.as_deref()
+                    == Some(if d.context == "app" { "normal" } else { "test" }))
+        );
+    }
+    let lint = project.run(&[
+        "lint",
+        "--tests",
+        "-p",
+        "admin",
+        "-D",
+        "unused_parameter",
+        "--message-format=json",
+    ]);
+    let failed = wire::report(&lint, "lint", [0, 1, 0]);
+    for code in ["E0064", "unused_parameter"] {
+        assert!(
+            failed.diagnostics.iter().any(|d| d.code == code
+                && d.severity == "error"
+                && d.mode.as_deref() == Some("test")),
+            "{failed:?}"
+        );
+    }
+}
+
+#[test]
+fn incomplete_test_module_prevents_lock_and_preserves_normal_diagnostics() {
+    let project = workspace();
+    project.write(
+        "app/src/lib.kgr",
+        "#[cfg(test)] mod missing; fn bad() -> i32 { true }",
+    );
+    let output = project.run(&["check", "-p", "app", "--tests", "--message-format=json"]);
+    let result = wire::report(&output, "check", [0, 0, 1]);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.mode.as_deref() == Some("normal") && d.location.is_some())
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.mode.as_deref() == Some("test") && d.code == "KG_INPUT_INCOMPLETE")
+    );
+    assert!(!project.0.join("Kagari.lock").exists());
+}
+
+#[test]
 fn lists_without_linking_and_runs_after_independent_preparation_and_case_failures() {
     let project = workspace();
     let list = run(&project, &["--workspace", "--list"], [2, 0, 0], 0);

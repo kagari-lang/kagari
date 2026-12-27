@@ -983,6 +983,18 @@ fn test_roots_do_not_share_normal_dependency_discovery() {
             dependency.fingerprint(),
             ordinary.packages()[suite.root()].fingerprint()
         );
+
+        let both = ProjectDiscovery::load_with_tests(&input, "", &options, &cancel).unwrap();
+        let normal = both.roots[consumer].program.as_ref().unwrap();
+        let test = both.test_roots[consumer].program.as_ref().unwrap();
+        let own = both.test_roots["shared"].program.as_ref().unwrap();
+        assert_eq!(normal.fingerprint(), ordinary.fingerprint());
+        assert_eq!(test.fingerprint(), app.fingerprint());
+        assert_eq!(own.fingerprint(), suite.fingerprint());
+        assert!(Arc::ptr_eq(
+            &normal.packages()[suite.root()],
+            &test.packages()[suite.root()]
+        ));
     }
 }
 

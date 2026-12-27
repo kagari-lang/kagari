@@ -3,8 +3,9 @@ use crate::{
     graph::{PackageSource, ResolvedGraph, ResolvedPackage},
     identity::{PackageSelection, hash_field},
     input::InputTree,
-    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput},
+    modules::{ModuleDiscovery, ModuleLimits, ModuleOutline, ModuleTree, SourceInput, SourceText},
     path,
+    project::ProjectOptions,
 };
 use blake3::Hasher;
 use kagari_base::{
@@ -16,6 +17,7 @@ use kagari_source::{
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
+use kagari_syntax::parser::Parse;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     iter,
@@ -241,6 +243,44 @@ struct Discovery {
     package: Option<Arc<CapturedPackage>>,
 }
 
+/// The same stable acquisition already owns the ordinary files and their
+/// outlines. Walk them again with test edges enabled, fetching new children
+/// from the original reader under the same limits.
+struct TestSources<'a> {
+    normal: &'a ModuleDiscovery,
+    input: &'a dyn SourceInput,
+}
+
+impl SourceInput for TestSources<'_> {
+    fn previous_parse(&self, origin: &str) -> Option<&Parse> {
+        self.input.previous_parse(origin)
+    }
+
+    fn previous_outline(&self, path: &str) -> Option<&ModuleOutline> {
+        self.normal
+            .outlines()
+            .get(path)
+            .or_else(|| self.input.previous_outline(path))
+    }
+
+    fn parsed(&self, parse: Parse) {
+        self.input.parsed(parse);
+    }
+
+    fn read(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SourceText>, PackageError> {
+        cancel.check()?;
+        match self.normal.files().get(path) {
+            Some(file) => Ok(Some(file.clone())),
+            None => self.input.read(path, max_bytes, cancel),
+        }
+    }
+}
+
 impl Discovery {
     fn load(
         package: &ResolvedPackage,
@@ -308,15 +348,23 @@ impl ResolvedGraph {
         &self,
         input: &impl InputTree,
         members: impl ExactSizeIterator<Item = String>,
-        limits: ModuleLimits,
-        test: bool,
+        options: &ProjectOptions,
+        mut tests: Option<&mut BTreeMap<String, ProgramCapture>>,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<String, ProgramCapture>, PackageError> {
-        let mut shared = (members.len() > 1 && input.stable_during_capture()).then(BTreeMap::new);
+        let mut shared = ((members.len() > 1 || tests.is_some()) && input.stable_during_capture())
+            .then(BTreeMap::new);
+        let limits = options.module_limits;
+        let test = options.test && tests.is_none();
         let mut roots = BTreeMap::new();
         for member in members {
             let root = &self.members()[&member];
             let result = self.capture_root(input, root, limits, test, cancel, shared.as_mut())?;
+            if let Some(tests) = &mut tests {
+                let variant =
+                    self.capture_root(input, root, limits, true, cancel, shared.as_mut())?;
+                tests.insert(member.clone(), variant);
+            }
             roots.insert(member, result);
         }
         Ok(roots)
@@ -343,7 +391,20 @@ impl ResolvedGraph {
             // A selected test root occurs once. Only Normal discoveries
             // can be shared with other roots in this request.
             let root_tests = test && &selection == root;
-            let found = match shared.as_deref_mut().filter(|_| !root_tests) {
+            let found = match shared.as_deref_mut() {
+                Some(table) if root_tests => match table.get(&selection) {
+                    Some(normal) => Discovery::load(
+                        package,
+                        &TestSources {
+                            normal: &normal.report,
+                            input,
+                        },
+                        limits,
+                        true,
+                        cancel,
+                    )?,
+                    None => Discovery::load(package, input, limits, true, cancel)?,
+                },
                 Some(table) => match table.entry(package.selection()) {
                     Entry::Occupied(entry) => entry.get().clone(),
                     Entry::Vacant(entry) => entry

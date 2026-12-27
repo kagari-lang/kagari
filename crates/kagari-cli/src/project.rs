@@ -36,7 +36,7 @@ use kagari_source::{
 };
 use kagari_syntax::parser::Parse;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     io::{self, ErrorKind},
     num::NonZeroUsize,
@@ -415,8 +415,12 @@ impl Acquisition {
             ..Default::default()
         };
         request.resolving();
-        let project = ProjectDiscovery::load(&source, directory, &options, &request.cancel)
-            .map_err(package_error)?;
+        let project = if args.tests {
+            ProjectDiscovery::load_with_tests(&source, directory, &options, &request.cancel)
+        } else {
+            ProjectDiscovery::load(&source, directory, &options, &request.cancel)
+        }
+        .map_err(package_error)?;
         if project.roots.is_empty() {
             return Err(CliError::message(2, "no packages selected"));
         }
@@ -428,9 +432,13 @@ impl Acquisition {
         })
     }
 
-    /// Drain successful discovery parses for the selected roots.
-    pub fn take_parses(&self) -> Vec<Parse> {
-        self.source.take_parses()
+    /// Index physical syntax once for independent test-root sessions.
+    pub fn test_parses(&self) -> HashMap<String, Parse> {
+        self.source
+            .take_parses()
+            .into_iter()
+            .map(|parse| (parse.source().name().to_owned(), parse))
+            .collect()
     }
 
     pub fn workspace(&self) -> PathBuf {
@@ -459,7 +467,9 @@ impl Acquisition {
         cwd: &Path,
         request: &Request,
     ) -> Result<SourceSession, CliError> {
-        session.configure_batch(project_jobs(args.jobs), self.take_parses());
+        if !args.tests {
+            session.configure_batch(project_jobs(args.jobs), self.source.take_parses());
+        }
         let boundary = args.input_root.as_ref().map(|_| self.source.root());
         args.contracts
             .bind(&mut session, cwd, boundary, &request.cancel)?;
@@ -481,6 +491,15 @@ impl Acquisition {
         }
         Ok(())
     }
+}
+
+pub(crate) fn root_parses(inputs: &ProgramInputs, parses: &HashMap<String, Parse>) -> Vec<Parse> {
+    inputs
+        .packages()
+        .values()
+        .flat_map(|package| package.tree().files.values())
+        .filter_map(|file| parses.get(&file.origin).cloned())
+        .collect()
 }
 
 pub(crate) fn incomplete(

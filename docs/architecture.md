@@ -307,8 +307,12 @@ The SDK, HIR, Sema and runtime have no production dependency on the lint/format 
 independent root outcomes. Their strict conversions refuse incomplete inputs;
 recovery never constructs a partial `ProgramInputs` for compilation. Formatting
 uses the declared-member policy of the existing workspace loader without resolving
-dependencies. Check/lint use ordinary closure capture and keep lock publication
-separate. See [HIR optional facts](architecture/hir.md#optional-source-tool-facts)
+dependencies. Check and lint use ordinary closure capture by default.
+[Dual-mode checks](spec/toolchain-tools.md#checking-both-variants) resolve
+once and retain separate root outcomes. Stable inputs share ordinary
+dependencies and physical syntax. Each Test root has fresh query state.
+Lock publication depends on complete acquisition of all requested variants.
+See [HIR optional facts](architecture/hir.md#optional-source-tool-facts)
 and [formatter architecture](architecture/syntax.md#formatting).
 
 ## Modular delivery

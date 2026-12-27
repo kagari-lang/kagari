@@ -76,6 +76,26 @@ impl CheckedProgram {
         package_name: &str,
         cancel: &CancellationToken,
     ) -> Result<TestInventory, ProgramCheckError> {
+        let mut cases = self.check_tests(Some(package_name), cancel)?;
+        // Free function IDs order by module path, then declaration name.
+        cases.sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+        Ok(TestInventory {
+            program: self,
+            cases,
+        })
+    }
+
+    /// Check eligibility without allocating or ordering entries for a runner.
+    pub fn validate_tests(&self, cancel: &CancellationToken) -> Result<(), ProgramCheckError> {
+        self.check_tests(None, cancel).map(drop)
+    }
+
+    fn check_tests(
+        &self,
+        collect_for: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<TestDeclaration>, ProgramCheckError> {
         let root = &self.root().lowered;
         if !root.test {
             return Err(ProgramCheckError::Exports("expected a test root".into()));
@@ -116,6 +136,9 @@ impl CheckedProgram {
                     });
                     continue;
                 }
+                let Some(package_name) = collect_for else {
+                    continue;
+                };
                 let declaration = module
                     .declarations
                     .definition(ResolvedName::Function(id))
@@ -136,13 +159,7 @@ impl CheckedProgram {
         if !diagnostics.is_empty() {
             return Err(ProgramCheckError::Diagnostics(diagnostics));
         }
-        // Free function IDs order by module path, then declaration name.
-        cases.sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
-        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
-        Ok(TestInventory {
-            program: self,
-            cases,
-        })
+        Ok(cases)
     }
 }
 

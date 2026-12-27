@@ -135,6 +135,10 @@ fn ordinary_products_reject_test_inputs_before_cache_access() {
     let cancel = CancellationToken::default();
     let engine = Engine::builder().build().unwrap();
     let session = engine.source_session(Some("/")).unwrap();
+    session.set_max_semantic_diagnostics(1);
+    let test = analyze_for_tools(&session, inputs, NonZeroUsize::MIN, vec![], &cancel).unwrap();
+    assert_eq!(test.snapshot().inputs().max_semantic_diagnostics(), 1);
+    test.check(&cancel).unwrap();
     let driver = Driver::default();
     let queries = QueryInputs {
         toolchain: [0; 32],

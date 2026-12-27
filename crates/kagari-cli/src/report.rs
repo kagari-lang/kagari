@@ -99,6 +99,8 @@ pub(crate) struct Record {
     #[serde(rename = "type")]
     kind: &'static str,
     context: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'static str>,
     code: String,
     slug: Option<&'static str>,
     severity: &'static str,
@@ -235,6 +237,22 @@ impl Report {
         }
     }
 
+    /// Tag only the diagnostics emitted by this variant, including acquisition errors.
+    pub fn variant<T>(
+        &mut self,
+        mode: Option<&'static str>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let first = self.records.len();
+        let result = run(self);
+        if mode.is_some() {
+            for record in &mut self.records[first..] {
+                record.mode = mode;
+            }
+        }
+        result
+    }
+
     pub fn source_diagnostic(
         &mut self,
         context: &str,
@@ -311,6 +329,7 @@ impl Report {
             severity: self.summary.observe(diagnostic.severity, &diagnostic.code),
             kind: "diagnostic",
             context: context.into(),
+            mode: None,
             code: diagnostic.code,
             slug: diagnostic.slug,
             message: diagnostic.message,
@@ -326,6 +345,7 @@ impl Report {
         self.records.push(Record {
             kind: "diagnostic",
             context: context.into(),
+            mode: None,
             code: code.into(),
             slug: None,
             limited: false,
@@ -595,6 +615,9 @@ fn title(record: &Record, color: bool) -> String {
 }
 
 fn context(record: &Record) -> String {
+    if let Some(mode) = record.mode {
+        return format!(" ({}, {mode})", human::escape(&record.context));
+    }
     if record.context.is_empty()
         || record
             .location

@@ -10,7 +10,11 @@ use crate::{CompileResult, Engine, Executable, Program, Result, TypedFunc, error
 use kagari_base::cancellation::CancellationToken;
 use kagari_compiler::source::program::prepare_test_program;
 use kagari_package::snapshot::ProgramInputs;
-use kagari_sema::program::testing::{TestDeclaration, TestInventory};
+use kagari_sema::{
+    db::ProjectView,
+    program::testing::{TestDeclaration, TestInventory},
+};
+use kagari_source::identity::FileId;
 use kagari_syntax::parser::Parse;
 use std::{num::NonZeroUsize, ops::Range};
 
@@ -76,17 +80,9 @@ pub fn check(
     parses: Vec<Parse>,
     cancel: &CancellationToken,
 ) -> CompileResult<CheckedTests> {
-    if !inputs.is_test() {
-        return Err(EmbeddingError::Source {
-            message: "test checking requires a test root".into(),
-        });
-    }
-    let mut session = SourceSession::new(Some("/"), engine.0.providers.clone())?;
-    session.configure_batch(jobs, parses);
-    let driver = Driver::default().with_jobs(jobs);
-    let (snapshot, root) = driver.package_snapshot(&session, inputs, cancel)?;
-    let analysis = SourceAnalysis::capture(snapshot, root, None, session.source_providers, None)?;
-    let checked = driver.check(&analysis, cancel)?;
+    let session = SourceSession::new(Some("/"), engine.0.providers.clone())?;
+    let analysis = analyze(session, inputs, jobs, parses, cancel)?;
+    let checked = analysis.check_with_jobs(jobs, cancel)?;
     let inventory = checked
         .program
         .test_inventory(inputs.root().family.name(), cancel)
@@ -96,6 +92,65 @@ pub fn check(
         engine: engine.clone(),
         jobs,
     })
+}
+
+/// Recoverable Test view for source tools. A failed strict check still
+/// permits linting eligible bodies, without exposing an exportable module.
+pub struct TestAnalysis {
+    source: SourceAnalysis,
+    jobs: NonZeroUsize,
+}
+
+impl TestAnalysis {
+    /// Borrow the analysis used for the mandatory checks.
+    pub fn snapshot(&self) -> &ProjectView {
+        self.source.snapshot()
+    }
+
+    /// Selected file in this snapshot.
+    pub fn root(&self) -> FileId {
+        self.source.root()
+    }
+
+    /// Require a valid program and all test signatures, without linking.
+    pub fn check(&self, cancel: &CancellationToken) -> CompileResult<()> {
+        let checked = self.source.check_with_jobs(self.jobs, cancel)?;
+        checked
+            .program
+            .validate_tests(cancel)
+            .map_err(|error| self.source.program_error(error))
+    }
+}
+
+/// Analyze with a fresh query state and the session's exact declarations,
+/// including callback-free host contracts. Requires a captured Test root.
+pub fn analyze_for_tools(
+    session: &SourceSession,
+    inputs: &ProgramInputs,
+    jobs: NonZeroUsize,
+    parses: Vec<Parse>,
+    cancel: &CancellationToken,
+) -> CompileResult<TestAnalysis> {
+    let source = analyze(session.new_session(), inputs, jobs, parses, cancel)?;
+    Ok(TestAnalysis { source, jobs })
+}
+
+fn analyze(
+    mut session: SourceSession,
+    inputs: &ProgramInputs,
+    jobs: NonZeroUsize,
+    parses: Vec<Parse>,
+    cancel: &CancellationToken,
+) -> CompileResult<SourceAnalysis> {
+    if !inputs.is_test() {
+        return Err(EmbeddingError::Source {
+            message: "test checking requires a test root".into(),
+        });
+    }
+    session.configure_batch(jobs, parses);
+    let driver = Driver::default().with_jobs(jobs);
+    let (snapshot, root) = driver.package_snapshot(&session, inputs, cancel)?;
+    SourceAnalysis::capture(snapshot, root, None, session.source_providers, None)
 }
 
 /// A single immutable installation with private typed bindings. No source

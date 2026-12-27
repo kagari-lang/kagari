@@ -687,6 +687,12 @@ source, using a half-open UTF-8 byte range. The source tooling entry
 `engine::source::testing::check` also accepts acquired Test inputs for
 listing without linking. Its result can prepare the same checked variant.
 
+`engine::source::testing::analyze_for_tools` uses an existing source
+session's provider declarations and analysis limits in a fresh query
+context. `TestAnalysis::check` validates the closure and marked signatures.
+Its snapshot and root are available for optional rules even when strict
+checking fails. No runtime installation is required.
+
 `case.run()` and `case.run_with_cancel(token)` create a fresh actor each time.
 The test entry uses an ordinary typed unit call through a generated function
 with the marked declaration's source origin. The engine's limits apply
