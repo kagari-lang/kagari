@@ -6458,7 +6458,8 @@ Rebuild existing CLI installations to pick up the embedded library changes.
 
 ### Expression editing and generic help
 
-**Design review, not implementation.** [Editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
+**Design reviewed; LSP26–LSP31 are not implemented.** The original
+[editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
 compares the local rust-analyzer `7a25ec2` sources with Kagari `ec2da4203`.
 Keep existing query, semantic, publication and adapter owners. No language,
 runtime, ABI, extension settings or installation changes for this design.
@@ -6490,6 +6491,32 @@ re-review, not implementation acceptance. Two installed-server controls:
   terminator, replaced E0301 with two unresolved `__todo` diagnostics and
   required user input. This is not automatic exhaustive code generation.
 
+Review against `4be69ed0e` retains the six checkpoints. The following
+[design constraints](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
+apply before accepting the corresponding operation, not as a new framework phase:
+
+- **26:** Compare Type and Value targets separately on the split unit import.
+  Use written slots for both a missing argument and `_`, never a compacted
+  substitution index. Suppress inner help without a selected declaration.
+- **27–29:** Check real members and rewrites at the same eligible statement,
+  including refresh beyond a complete keyword (`.for` → `.for_`). Require closed iteration
+  evidence on both calls, not a Range name. `kg check` on `enum E { A, B(i32) }`
+  with `fn f(x: E) { match x { } }` placed E0301 on `x`, not inside the braces.
+  **Approved LSP29 scope:** [explicit arm completion](lsp-architecture-design.md#explicit-match-arm-completion)
+  from either location, with checked Core `todo()` calls. In memory, apply
+  `.match`, request at the stop with no client diagnostic, then compare with
+  the E0301 route and a handwritten empty match. Apply the versioned edit
+  and verify coverage, placeholder targets and absence of new unresolved names.
+  Check a guarded partial match, local `todo` shadowing, blocked qualification,
+  stale resolve and owner disagreement. Keep missing field repairs unchanged.
+- **30–31:** Require intrinsic selection, preserve indexed assignment order,
+  and require an actual binding for inline. A local `kg run` comparison of
+  the [scope example](lsp-architecture-design.md#local-refactors-must-preserve-evaluation)
+  confirmed `pick(t) === t` before importing the constructor and `pick(t) !== t`
+  afterwards. Both programs type-check; the changed identity is the failure.
+  This is a hand-edited counterexample, not an observed action. Protocol and
+  host gates remain open.
+
 #### Proposed editing checkpoints
 
 | Phase | Deliverable | Required distinguishing controls |
@@ -6497,7 +6524,7 @@ re-review, not implementation acceptance. Two installed-server controls:
 | LSP26 | Generic signature help independent of rewrites | `Result`, reordered alias, applied path → call, missing slot/close, comparison, associated binding, label-offset negotiation, stale dependency and owner disagreement. No trigger-only commit. |
 | LSP27 | Original receiver selection and one `.if` completion | Partial versus keyword recovery; both clients' filtering and acceptance, empty dot list, competing field, unrelated suffix, `.await`, escaping, CRLF, effect counter and plain clients. Stop before broader postfix if client viability is unresolved. |
 | LSP28 | `.val`, `.var`, `.return` | Parenthesized operand versus binary subexpression, terminator ownership, shadow-free default, nearest callable, refusal across a later statement. |
-| LSP29 | `.for` and `.match` | Direct `v.for` on `Vec<T>` without `.iter()`, ordinary `for_each` still selectable from the dot list and after `.for`; real iteration contract versus iterator alone, unit variant in scope; enum scaffold then explicit missing-arm action, hidden paths and applied owner disagreement. Check work on unrelated dot requests and a large enum. |
+| LSP29 | `.for`, `.match` and explicit arm completion with checked `todo()` | Direct `v.for` on `Vec<T>` without `.iter()`, ordinary `for_each` still selectable from the dot list and after `.for`; real iteration contract versus iterator alone, unit variant in scope; empty-arm caret and E0301 routes, hidden paths and applied owner disagreement. Check work on unrelated dot requests and a large enum. |
 | LSP30 | Extract a variable, versioned selection only | Checked primitive product, overflow order and scope; reject short circuits, later arguments, captures, places and contextual inference. |
 | LSP31 | Inline one local use | Extract/inline round trip plus independent precedence, joined statement boundaries, contextual float inference, duplicated effects, interpolation, altered URI, stale version, reopen and conflicting-owner cases. |
 

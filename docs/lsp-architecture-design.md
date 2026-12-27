@@ -408,9 +408,10 @@ with completion. Preserve written expressions, guards, comments and order.
 Use an exactly typed visible parameter or local for shorthand. Local statics
 can run an initializer on read. For E0301 use Sema's uncovered variants
 and a path confirmed in the active module. Append catch-all payload patterns
-for partially covered variants. If any value is missing, explicitly offer
+for partially covered variants. Currently, if any value is missing, offer
 a non-preferred action with unresolved `__todo` expressions only when that
-name is free. Require versioned edits even for a completed field list.
+name is free. [LSP29](#explicit-match-arm-completion) changes the placeholder
+for match arms only. Require versioned edits even for a completed field list.
 Repair and replay use the same owner checks and parser depth limits.
 
 [Annotation rewrites](../crates/kagari-analyzer/src/ide/annotations.rs)
@@ -1782,13 +1783,28 @@ inactive. Stop at a missing close's recovery anchor, never in a sibling.
 Do not show an outer signature for an unresolved inner list. Comparisons
 are not lists. [Associated bindings](spec/traits.md#ordinary-associated-types)
 follow positionals: withhold that list's help from the first binding onward,
-including malformed later positionals. Nested applications still win.
+including malformed later positionals. Nested applications still win when
+resolved. If lowering drops an illegal binding's RHS, return no help there;
+never look up its spelling independently or fall back to the outer list.
 Suppress excess generic slots rather than letting an omitted active index
 [default to zero](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#signatureHelp).
 Do not change the established extra **value** argument behavior.
 
+Keep syntax slots independent of substitutions. Both `pair::<, ¦bool>(1,true)`
+and `pair::<_, ¦bool>(1,true)` select the second declared binder. Only `_`
+provides an inference hole; [call lowering](../crates/kagari-hir/src/lower/expr.rs)
+can omit a missing element. Never index the surviving arguments to recover
+written positions or show a substitution whose correspondence is uncertain.
+
 Use declaration signature facts outside bodies and the selected call or
-path inside one. Resolve the applied declaration even before every argument
+path inside one. Include the Type or Value role in that evidence. In the
+[split import](../crates/kagari-analyzer/tests/fixtures/unit-lookup.kgr),
+`T::<¦i32>` selects the generic Value constructor, while the Type `T` is a
+non-generic record. Never borrow slots between them. When a unit value is
+callable, its explicit arguments belong to the constructor, not the outer
+`Fn` operation. Test `Tag::<¦i32>()` → `Tag::<i32>(¦)` on a callable
+constructor, hiding the Value and retargeting only that import.
+Resolve the applied declaration even before every argument
 is valid; if recovery loses the target, first test retaining the checked
 path at its Sema owner. Reuse the [declared parameter order](../crates/kagari-analyzer/src/ide/completion/choice.rs#L164-L184),
 not alias expansion, receiver binders or a substituted result. Cover types,
@@ -1839,15 +1855,25 @@ names in the compiler.
   Respect the [single-line, cursor-containing edit contract](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#completionItem).
   Escape copied source as snippet **data** once; do not escape generated
   stops or reindent copied text. No command, import, secondary deletion
-  or deferred edit. Resolve remains documentation-only.
+  or deferred edit. Resolve remains documentation-only. A stale resolve
+  rejection cannot retract an edit already delivered. Replay typing beyond
+  the keyword with the old list still visible, not just fresh responses.
 - Gate on a nonempty, matching typed suffix, not a fuzzy match on the
-  receiver or the client's trigger kind. At eligible dots and proper prefixes
-  mark the list incomplete while more letters can change eligibility. Omit
+  receiver or the client's trigger kind. Mark eligible dot and prefix lists
+  incomplete **through the full keyword**: another character can revoke the
+  rewrite. Combine with existing incompleteness reasons, not instead of them. Omit
   for plain clients; `callableSnippets` does not control these templates.
   Keep real exact members ahead, do not preselect a rewrite. `sortText`
   alone cannot prove this: some clients score from each edit start, or
   match against the receiver in `filterText`. Never publish `ready.if` for
   `ready.r`. Omit competing partial rewrites if normal members would lose.
+  Test both choices at a **legal** rewrite site: `s.val¦;` with field `value`,
+  and `v.iter().for¦;` with `for_each` when the iterator is iterable. Apply
+  each edit separately, then continue typing `.valu` or `.for_` without
+  accepting. Require refresh to remove the rewrite and preserve the member;
+  also check client filtering before the refresh arrives. A following
+  statement that already rules out a rewrite cannot
+  demonstrate coexistence.
 - **LSP27 gate:** replay actual client filtering and application with
   empty/nonempty dot lists, a competing member, fast typing, explicit
   invocation, stale resolve and acceptance without resolve. A client may
@@ -1871,6 +1897,10 @@ names in the compiler.
   Do not steal the following statement or its comment. Preserve one existing
   terminator; add one only where the new grammar requires it. Reject
   structurally ambiguous condition heads rather than changing literal parsing.
+  A binding condition's RHS is not a statement. Inside its success block use
+  actual bindings, not pattern spellings: `if val Token = x` can match a
+  constructor without introducing a local. Avoid visible pattern constructors
+  in suggested names, including unit structs as well as enum variants.
 
 | Operation | Required positive evidence and first output |
 | --- | --- |
@@ -1878,7 +1908,41 @@ names in the compiler.
 | `.val`, `.var` | Independently typed initializer and a fresh simple binding; use an editable suggested name. Reserve it against later reads. This is not extraction from a larger expression. |
 | `.return` | Only the direct final statement or tail of a synchronous named function with a matching declared result. No nested branch (`if ready { x.return; } audit();`), closure, async or inferred destination. |
 | `.for` | Factor the closed, read-only selection from [iteration checking](../crates/kagari-sema/src/typeck/body/iteration.rs#L15-L45). Require `Iterable`, its iterator and matching item. `Iterator` alone is insufficient. Do not run the mutating checker or assume an existing `for` record. For `v: Vec<T>`, expand `v.for` directly to `for _ in v { ... }`, never inject `.iter()`. Make `_` editable: imported `item` could be a unit variant. Keep `for_each` independently selectable on `v.iter().for`, including when the client filters the initial dot list. |
-| `.match` | Start with a closed enum and `match expr { $0 }`. Leave arm expansion to the existing explicit [missing arms action](../crates/kagari-analyzer/src/ide/code_actions/missing.rs#L206-L273) after reanalysis. Verify E0301 and the follow-up edit on a supported enum before adopting this shape. Do not invent a diagnostic, silently insert a catch-all or multiply a long qualified path by every variant on completion. |
+| `.match` | Start with a closed enum and `match expr { $0 }`. Leave arm expansion to the existing explicit [missing arms action](../crates/kagari-analyzer/src/ide/code_actions/missing.rs#L206-L273) after reanalysis. Do not invent a diagnostic, silently insert a catch-all or multiply a long qualified path by every variant on completion. |
+
+For `.for`, the [checked iteration record](../crates/kagari-sema/src/typeck/table.rs)
+contains applied interfaces, iterator and item, not implementation IDs. Use
+Sema's selection evidence for both steps when comparing owners; if the
+necessary identity is unavailable, withhold the rewrite. Do not store an IDE
+proof on every checked loop. Check `(0i32..4).for` against `(0i32..).for`,
+`(..).for` and `('a'..='z').for` with current [Core impls](../library/core/core/ops.kgr).
+Only the first qualifies. `0..n.for` must not select the whole range.
+
+#### Explicit match arm completion
+
+**Approved for LSP29, not yet implemented.** Postfix inserts only the
+skeleton. After reanalysis, offer the same explicit, non-preferred “Add
+missing match arms” action inside `match x { ¦ }` and at E0301 on `x`.
+Handwritten empty matches work identically. Keep E0301 on the scrutinee and
+retain the [diagnostic route](../crates/kagari-analyzer/src/handlers/code_actions.rs)
+for partially covered matches too.
+
+For the caret route, require a cursor inside the exact, intact empty arm
+list. Use its checked match and current Sema coverage even when the client
+sends no intersecting diagnostic. Do not widen unrelated quick fixes or
+select a neighboring match. Both routes share one arm planner, preserve
+comments, existing arms, guards and terminators, and issue at most one
+versioned action for the same edit. Revalidate the original selection and
+semantic evidence on resolve. Withhold on stale or conflicting owners.
+
+For new arms on either route, share the [trait stub's Core function identity
+check](../crates/kagari-analyzer/src/ide/trait_stubs.rs) and account for the
+actual lexical scope at the insertion point. Prefer `todo()` when it denotes
+Core's function; otherwise use `core::panic::todo()` only if that path is
+proven too. If neither spelling is safe, withhold the action. Never call a
+user-defined namesake. Budget parser depth for the generated calls. Unlike
+`__todo`, these placeholders can compile and fail at runtime if reached;
+never apply them automatically. Missing field repairs are unchanged.
 
 ### Local refactors must preserve evaluation
 
@@ -1899,6 +1963,13 @@ statics, captures, projections, Host access, calls, suspension, propagation
 and transfers inside the selection. [Annotation independence](../crates/kagari-analyzer/src/ide/annotations.rs#L227-L297)
 can accept a call or a static read and is **not** a movement proof.
 
+Require positive Sema evidence per operator, including the selected operation,
+concrete inputs and result. [Primitive arithmetic](../crates/kagari-sema/src/typeck/body/operators.rs)
+can record a trait call; absence of a call does not prove an intrinsic either.
+Use checked selection, not just a possible [intrinsic output](../crates/kagari-types/src/language/operation.rs).
+Distinguish `i32` multiplication from user `Mul` and `PartialEq`. Never split
+`-128i8` into an independently evaluated positive literal.
+
 - Require a valid selected body. Exclude constant contexts and the entire
   [static initializer region](spec/module-activation.md#local-initializer-comparison-and-body-provenance),
   including nested bodies. Even inserting a local around `1i32 + 2i32`
@@ -1910,7 +1981,9 @@ can accept a call or a static read and is **not** a movement proof.
   place, closure, `async`, short circuit or earlier evaluation. Never move
   `g()` before `h()` in `f(h(), g())`, out of `enabled && g()` or ahead of
   a projected assignment's root/index. [Commit order](spec/value-semantics.md#evaluation-and-assignment)
-  includes traps and completed effects, not just the final type.
+  includes traps and completed effects, not just the final type. Exclude
+  assignment paths, including the RHS of `bag[key()] += n * n`: overflow
+  must not move before `key()`.
 - Insert at a clean statement boundary inside the same block. Keep original
   bytes, comments, line endings and indentation. If insertion and replacement
   share a start, compose one edit. Reject attached comments or ambiguous
@@ -1927,10 +2000,29 @@ can accept a call or a static read and is **not** a movement proof.
   precedence. Verify all initializer names still denote their original
   bindings. Do not substitute into shorthand, patterns, captures or places.
   Count uses for the entire lifetime, including interpolation and nested
-  captures. Reject `val x = next(); f(x,x);` and contextual precision such
+  captures, places and index expressions. A later `|| { bag[i] += 1; }`
+  still uses `i` even if the next statement contains its only ordinary read.
+  Reject `val x = next(); f(x,x);` and contextual precision such
   `val x = 16777217.0; x == 16777216.0f32` without independent typing
   evidence. This is conservative: both forms inferred `f32` in the probe,
   not an observed rounding change. Never infer safety from count alone.
+- Require a real binding, not just a name-shaped pattern. With a visible
+  `struct Token;`, `val Token = n;` is an error, not an inline candidate.
+  Reject recovery conflicts and replay the binding proof after scope edits.
+  In particular, the following valid program changes meaning if an edit
+  introduces `use self::api::Token;`:
+
+  ```text
+  mod api { pub struct Token; }
+  fn pick(t: api::Token) -> api::Token {
+      match t { Token => Token, }
+  }
+  ```
+
+  Without the import the arm binds and returns `t`. With the import it
+  matches a constructor and returns a fresh object. Both type-check. Preserve
+  the [constructor checks](../crates/kagari-analyzer/src/ide/imports/conflicts.rs)
+  on edits to Value scope; do not infer identity from type equality.
 - Preserve tokenization at **both** edges of each splice, including the
   join exposed after removing a declaration. `return(a * b);` must become
   `return extracted;`, not `returnextracted;`. Preserve statement ownership
@@ -1952,6 +2044,9 @@ can accept a call or a static read and is **not** a movement proof.
   altered selectors. Bind replay to the exact captured open URI, not just
   its normalized path, including an equivalent alternate spelling. Test
   same-text version advances and same-version reopen. Never auto-apply.
+  Validate owners at publication and again on deferred resolve. Once sent,
+  a versioned edit guards only the edited document's version, not a later
+  dependency change or reopen. Do not promise an atomic workspace snapshot.
 
 ### Extract function is a separate decision
 
