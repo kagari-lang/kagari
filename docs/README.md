@@ -352,11 +352,10 @@ work and acceptance criteria.
   remains on hold after the [producer measurements](../benchmarks/README.md#ui-record-production)
   and [IP20](interpreter-performance-plan.md#ip20-vm-data-production).
   External buffers, JIT optimization and C bindings remain separate proposals.
-- [Host package compilation and persistent cache](host-project-loader-design.md)
-  tracks PL01–PL04. Keep `Engine::compile_package` for
-  one selected root, opt into disk reuse on `EngineBuilder` and preserve
-  source updates after a hit. Later phases add `SharedProgram::reload_changed`
-  and a separate CLI watch workflow.
+- [Host package compilation](spec/embedding-api.md#package-compilation-cache)
+  covers opt-in disk reuse with `Engine::compile_package` and
+  [source polling](spec/embedding-api.md#source-updates). For a host built
+  without the compiler, see [watching a package](spec/toolchain-tools.md#watching-a-package).
 - [Unified native codegen optimization & backend builder abstraction](unified-codegen-abstraction-design.md):
   queued design (`CG01`–`CG05`) consolidating effect/guard-driven native passes
   (`EffectDesc`, `GuardFact`, `PassPipeline`, physical LICM, minimal GC root

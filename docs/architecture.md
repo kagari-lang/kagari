@@ -794,6 +794,19 @@ from that revision's checked program outside the publication lock. Skip
 staged families and live realignments of anonymous implementations because
 their identities can differ from a fresh build of the same files.
 
+The [external watch producer](spec/toolchain-tools.md#watching-a-package)
+keeps one checked source graph, admission baseline and portable patch
+directory in the [compiler](../crates/kagari/src/engine/source/watch.rs).
+It shares package export verification and change lowering with the SDK.
+It verifies encoded patches against the current predecessor under binary
+rules, without source-only grants. The CLI owns polling, file order and
+the decision to adopt a successor after successful file publication.
+It retains the previous discovery outlines for byte-equal inputs, checks
+missing alternatives again and rebinds Host declarations. A failed check
+can suppress another attempt only for the same compiler inputs.
+The consuming host owns its writable modules, live revision and callbacks.
+No running program or actor is needed in the producing process.
+
 [Project checks](spec/toolchain-tools.md#project-checking) and
 [incremental builds](spec/toolchain-tools.md#exact-build-reuse) start with
 current source discovery. A successful physical parse can move into Sema

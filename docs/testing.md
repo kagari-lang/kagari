@@ -458,6 +458,21 @@ The full CI feature-script invocation includes this case once; `--numeric-only`
 does not run the full feature matrix. `--async-only` remains the separate async
 selection, and the two focused modes cannot be combined.
 
+To exercise [watch delivery](spec/toolchain-tools.md#watching-a-package)
+across the same feature boundary, copy the
+[SDK graph](../crates/kagari/tests/fixtures/sdk/graph/Kagari.toml) and
+its sibling sources to a scratch directory. Run `kg build --watch -o live`
+there. In a separate Cargo workspace with Kagari default features off,
+inspect `cargo tree -e normal,build` for compiler dependencies. Use the
+[binary update API](spec/embedding-api.md#incremental-update-target)
+to load `root.kbc` and the three numbered dependencies. Bind `score`
+and check 42. Change `21 +` to `22 +` in `loot/src/lib.kgr`. Reject
+`1.kpat` with an empty writable set, then authorize the fixture script
+modules and publish it. The same actor and binding must return 43.
+Reject replay of the patch and check 43 again. The CLI Host contract
+test covers a failed intermediate edit and a second patch in one process
+but links the compiler, so it cannot establish consumer isolation.
+
 Tests that combine stdlib-created runtime objects live in
 `kagari-stdlib/src/tests/runtime_boundary`. A runtime unit harness and the ordinary
 runtime dependency used by stdlib have distinct Rust type identities. Keep these

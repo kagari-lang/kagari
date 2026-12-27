@@ -138,6 +138,7 @@ pub(crate) enum Command {
         release: bool,
     },
     Compile(Compiler),
+    Watch(ProjectArgs),
     RunSource {
         source: PathBuf,
         script: ScriptBuild,
@@ -534,6 +535,10 @@ pub(crate) enum AotProducer {
     after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Repeat -p NAME for multiple application roots."
 )]
 struct BuildArgs {
+    /// Watch one project package and publish a base and ordered binary patches.
+    #[arg(long, conflicts_with_all = ["target", "app", "aot", "incremental", "no_incremental"])]
+    watch: bool,
+
     /// A standalone .kgr source file. Omit to build the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
@@ -548,7 +553,7 @@ struct BuildArgs {
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "cranelift", requires_all = ["target", "output"])]
     aot: Option<AotProducer>,
 
-    /// Set the standalone output path or export a copy of one project root. With --aot, supply a directory.
+    /// Set an output file. With --aot supply a directory, with --watch a new directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
 
@@ -839,6 +844,32 @@ impl RunArgs {
 
 impl BuildArgs {
     fn into_command(self) -> Result<Command, Error> {
+        if self.watch {
+            self.diagnostics.text_only("kg build --watch")?;
+            if self.output.is_none()
+                && (self.diagnostics.quiet
+                    || self.diagnostics.message_format == MessageFormat::Short)
+            {
+                return Err(Error::raw(
+                    ErrorKind::MissingRequiredArgument,
+                    "--watch requires --output when status messages are suppressed",
+                ));
+            }
+            if self.output.is_some() && self.cache.target_dir.is_some() {
+                return Err(Error::raw(
+                    ErrorKind::ArgumentConflict,
+                    "--watch uses either --output or --target-dir",
+                ));
+            }
+            return Ok(Command::Watch(ProjectArgs {
+                contracts: self.contracts,
+                output: self.output,
+                jobs: self.jobs,
+                target_dir: self.cache.target_dir,
+                script: self.script,
+                ..self.selection.project(self.resolution)
+            }));
+        }
         let kind = if self.app {
             ArtifactKind::Application
         } else {

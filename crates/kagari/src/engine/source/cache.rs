@@ -4,7 +4,7 @@
 mod identity;
 mod store;
 
-use super::{SourceSession, driver::incremental::QueryInputs};
+use super::{SourceSession, driver::incremental::QueryInputs, exports::exact_packages};
 use crate::{Result, engine::packages::PackageBuildInput};
 use identity::Identity;
 use kagari_base::cancellation::CancellationToken;
@@ -120,7 +120,7 @@ impl Request {
         artifact: &CompactArtifact,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if let Some(files) = exact_packages(artifact, cancel) {
+        if let Ok(files) = exact_packages(artifact, cancel) {
             Pending {
                 request: self,
                 files,
@@ -141,31 +141,12 @@ impl Request {
             return Ok((verified, None));
         };
         let artifact = CompactArtifact::from_verified(verified, cancel)?;
-        let pending = exact_packages(&artifact, cancel).map(|files| Pending { request, files });
+        let pending = exact_packages(&artifact, cancel)
+            .ok()
+            .map(|files| Pending { request, files });
         cancel.check()?;
         Ok((artifact.into_parts().0, pending))
     }
-}
-
-fn exact_packages(
-    artifact: &CompactArtifact,
-    cancel: &CancellationToken,
-) -> Option<Vec<PackageBytes>> {
-    if !artifact.program().diagnostics_preserved() {
-        return None;
-    }
-    let files = artifact.to_packages(cancel).ok()?;
-    let (root, deps) = files.split_first()?;
-    let mut companions = Vec::new();
-    companions.try_reserve_exact(deps.len()).ok()?;
-    for file in deps {
-        cancel.check().ok()?;
-        companions.push(file.bytes.as_slice());
-    }
-    let (_, same) = artifact
-        .verify_export(&root.bytes, &companions, cancel)
-        .ok()?;
-    same.then_some(files)
 }
 
 pub(super) struct Pending {

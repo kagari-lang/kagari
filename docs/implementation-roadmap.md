@@ -3681,18 +3681,16 @@ family within a Program, and explicit dependency-update CLI spelling remain queu
 Independent package binaries and multiple executable targets are outside the
 current source-distribution model.
 
-[Project CLI builds and runs](spec/toolchain-tools.md#exact-build-reuse)
-already reuse verified deliveries and eligible compiler work. The SDK
-currently compiles one selected root from a manifest in memory.
-[Host package compilation and persistent cache](host-project-loader-design.md)
-owns the SDK work. PL01 implements directory input and opt-in
-`EngineBuilder` cache policy to `Engine::compile_package`, sharing store
-mechanisms with the CLI. Exact hits must preserve source reload on the
-first edit. PL02 reuses persisted checked bodies on content changes. PL03 implements
-`SharedProgram::reload_changed` and refreshes eligible disk deliveries
-after successful publication. PL04 covers external CLI watch delivery.
-Explicit workspace selection remains a source input concern. Deployment
-continues to load explicit products.
+[SDK package compilation](spec/embedding-api.md#package-compilation-cache),
+[source updates](spec/embedding-api.md#source-updates) and
+[external watch delivery](spec/toolchain-tools.md#watching-a-package)
+cover PL01–PL04. The remaining performance question is whether fresh-process
+warm starts on the 14-module and 29-module workloads take under 20 ms with
+the VM or tiered JIT. These external workloads have no local measurement
+yet. Compare disabled, cold and warm runs under the same conditions.
+Separate discovery, verification, linking, compilation, retained baseline
+memory, first reload and synchronous cache refresh. Measure idle watch
+cost separately because it reads the selected closure on each poll.
 
 ## Cranelift AOT deployment
 

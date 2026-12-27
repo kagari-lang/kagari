@@ -3,6 +3,7 @@
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod watch;
 
 use self::store::{Published, Reuse, Target};
 use crate::{
@@ -367,7 +368,17 @@ impl Acquisition {
     ) -> Result<Self, CliError> {
         let _stage = observe::span("project.acquire");
         request.selecting();
-        let (mut source, directory) = locate(args, cwd)?;
+        let (source, directory) = locate(args, cwd)?;
+        Self::discover(args, request, source, &directory, need_syntax)
+    }
+
+    fn discover(
+        args: &ProjectArgs,
+        request: &Request,
+        mut source: FilesystemSources,
+        directory: &str,
+        need_syntax: bool,
+    ) -> Result<Self, CliError> {
         source.set_jobs(project_jobs(args.jobs));
         // Delivery hits never enter Sema. Retaining the full syntax tree
         // speculatively raises their peak even if dropped before verification.
@@ -389,7 +400,7 @@ impl Acquisition {
             ..Default::default()
         };
         request.resolving();
-        let project = ProjectDiscovery::load(&source, &directory, &options, &request.cancel)
+        let project = ProjectDiscovery::load(&source, directory, &options, &request.cancel)
             .map_err(package_error)?;
         if project.roots.is_empty() {
             return Err(CliError::message(2, "no packages selected"));
@@ -413,7 +424,21 @@ impl Acquisition {
         request: &Request,
     ) -> Result<SourceSession, CliError> {
         let _stage = observe::span("project.providers");
-        let mut session = compact::source_session(&request.cancel)?;
+        self.bind(
+            compact::source_session(&request.cancel)?,
+            args,
+            cwd,
+            request,
+        )
+    }
+
+    fn bind(
+        &self,
+        mut session: SourceSession,
+        args: &ProjectArgs,
+        cwd: &Path,
+        request: &Request,
+    ) -> Result<SourceSession, CliError> {
         session.configure_batch(project_jobs(args.jobs), self.source.take_parses());
         let boundary = args.input_root.as_ref().map(|_| self.source.root());
         args.contracts

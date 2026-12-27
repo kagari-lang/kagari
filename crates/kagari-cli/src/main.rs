@@ -20,6 +20,7 @@ use crate::{
     args::{Cli, Command, OutputOptions},
     formatting::project as format_project,
     progress::{Operation, Request},
+    project::watch,
     report::Report,
 };
 use kagari::error::EmbeddingError;
@@ -100,6 +101,9 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
         }
         Command::Project { action, options } => {
             return project::run(action, options, cli.jit, cli.output);
+        }
+        Command::Watch(project) => {
+            return watch::run(&project, &current_dir()?, cli.output);
         }
         Command::SyntaxOnly { source } => {
             let request = Request::new(Operation::Check, cli.output);

@@ -728,7 +728,8 @@ fn external(
             ));
         }
     };
-    let parsed = (prepare && source.text.len() <= limit)
+    // Let the loader compare a previous outline before paying for a parse.
+    let parsed = (prepare && source.text.len() <= limit && input.previous_outline(&file).is_none())
         .then(|| inspect_parse(&source, cancel))
         .transpose()?;
     Ok((file, source, parsed))

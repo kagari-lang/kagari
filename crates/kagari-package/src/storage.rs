@@ -152,9 +152,9 @@ impl Store {
     }
 }
 
-// A user-selected target directory can be relative to an existing ancestor.
-// Validate a route before collapsing it so "link/.." cannot hide a redirect.
-fn store_path(parent: &Path) -> Result<PathBuf, Error> {
+/// Resolve a target directory relative to an existing ancestor. Validate
+/// the route before collapsing it so "link/.." cannot hide a redirect.
+pub fn store_path(parent: &Path) -> Result<PathBuf, Error> {
     if !parent.is_absolute() {
         return Err(invalid(parent, "expected an absolute target directory"));
     }

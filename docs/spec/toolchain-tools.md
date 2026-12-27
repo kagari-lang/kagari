@@ -178,6 +178,42 @@ to the source. Use `kg build main.kgr` to emit a package, including a library
 without an entry. See [CLI entry and exit status](packages.md#cli-entry-and-exit-status)
 for runnable root signatures, returned values and command failures.
 
+## Watching a package
+
+`kg build --watch` is a development producer for one selected project
+package. For example, run
+
+```sh
+kg build --watch -p rules --host-contract api=game.contract -o live
+```
+
+Use a new output directory outside the workspace's managed store. Use
+local storage that supports hard links for atomic publication without
+overwriting earlier files. Without `-o`, the command selects a fresh
+directory under `<target-dir>/kagari/watch/` and reports the root path.
+The producer publishes `dep-0.kbc`, `dep-1.kbc` and any further companions
+before `root.kbc`. The root signals that the complete base is available.
+Pass those companions in numeric order to the embedding host with its
+own compatible providers. No entry is called during loading.
+
+Keep the command running to poll the selected closure. Each poll waits
+200 ms, then reads the current resolution, module contents and supplied
+contracts. Moving a file without changing the portable compiler inputs
+does not emit a patch. A compatible change
+publishes `1.kpat`, then `2.kpat` and so on. The host processes every file
+in order using [binary updates](embedding-api.md#incremental-update-target) and its
+own writable module set. Each patch requires its exact predecessor. The
+producer cannot grant access or confirm publication by a particular host.
+Failed edits leave the previous chain usable. Correct the source to retry.
+For an incompatible change, stop the producer and start a new base in a
+fresh directory. Keep the directory private and retain files until all
+consumers have finished. Stop the command with the terminal interrupt.
+
+This mode builds its initial package from source and retains its own
+checked baseline. Standalone inputs, applications, AOT, explicit disk
+reuse switches and JSON reports are unavailable. Quiet and short modes
+require `-o`. Choose either `-o` or `--target-dir` for the destination.
+
 ## Managed build products
 
 Project builds publish under `<target-dir>/kagari/`. The default target

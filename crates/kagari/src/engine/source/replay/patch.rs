@@ -4,24 +4,14 @@
 use super::{
     ArtifactOptions, Candidate, CheckedModule, Edit, Engine, Program, Replay, Request, SourceState,
 };
-use crate::{
-    Error, Result,
-    engine::source::{compilation::lowering_error, exports::compact_error},
-    error::EmbeddingError,
-};
+use crate::{Error, Result, engine::source::compilation::Change, error::EmbeddingError};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     patch::{Authority, Error as DirectoryError, Patch},
     program::{ModuleRef, contract::Row},
     wire::CompactCodecError,
 };
-use kagari_compiler::{
-    bytecode::compact_emit::emit_patch,
-    source::{
-        admission::{Baseline, CheckedCompilation},
-        program::lower_changes,
-    },
-};
+use kagari_compiler::source::admission::{Baseline, CheckedCompilation};
 use kagari_exec::ids::FunctionRef;
 use kagari_hir::hir::item::Item;
 use kagari_mir::program::MirChanges;
@@ -107,23 +97,12 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<(Update, Replay)> {
         let (checked, changes) = edit.analysis.check_update(self.checked.program(), cancel)?;
-        if let Some(libraries) = &checked.inputs().libraries {
-            libraries.check_policy(overflow)?;
-        }
         let options = ArtifactOptions::with_policy(overflow, cancel);
-        let compilation =
-            CheckedCompilation::for_changes(checked.program(), &self.admission, &changes, cancel)
-                .map_err(CheckedModule::admission_error)?;
-        let directory = base.directory()?;
-        let mir = lower_changes(&compilation, &options.lowering, directory, &changes)
-            .map_err(|error| lowering_error(&checked, error))?;
-        let next = compilation
-            .baseline(cancel)
-            .map_err(CheckedModule::admission_error)?;
+        let compilation = checked.admit_change(&self.admission, &changes, &options.lowering)?;
         // No caller can substitute a different row or grant between
         // the checked compiler's selection and its verification here.
-        let emitted = emit_patch(&mir, directory, options.lowering.optimization.level, cancel)
-            .map_err(|error| compact_error("patch emission", error, cancel))?;
+        let Change { emitted, mir, next } =
+            checked.emit_change(&compilation, &changes, base.directory()?, &options.lowering)?;
         let update = base.prepare(
             emitted.patch,
             &Selections {

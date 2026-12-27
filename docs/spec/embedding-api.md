@@ -688,6 +688,28 @@ paths are errors. The program retains its startup inputs for first-edit
 recovery, even if files change or the cache disappears before the edit.
 This source capability belongs only to the compilation request.
 
+The same host loop works for all three cache settings. A directory
+selects its own `Kagari.toml` without searching ancestors.
+
+```rust
+use kagari::{Engine, Result};
+
+fn example() -> Result<()> {
+    let engine = Engine::builder().with_compile_cache().build()?;
+    let program = engine.compile_package("scripts")?.into_shared();
+    let _actor = program.actor();
+    // Call from the host event loop when files may have changed.
+    if program.reload_changed()? {
+        println!("Published the updated scripts");
+    }
+    Ok(())
+}
+```
+
+Use `compile_package_with_cancel(path, cancel)` and
+`reload_changed_with_cancel(cancel)` for cancellation. See
+[source updates](#source-updates) for the effect of in-memory edits.
+
 ### Entry results
 
 `Runtime::run_entry` and a completed `EntryOutcome::result` both yield an
@@ -829,6 +851,33 @@ an execution-only installation before returning a live handle.
 modules. This authority does not extend to fixed providers or authorize
 new relationships on installed types. A complete artifact is an initial
 load input.
+
+A host built without `source` can consume
+[CLI watch output](toolchain-tools.md#watching-a-package). Load the
+root and its companions once, then submit each patch in sequence.
+The host supplies the writable set from its own policy. Only advance
+the consumer's sequence after publication succeeds.
+
+```rust
+use kagari::{ArtifactInput, Engine, Result, SharedProgram};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use std::collections::HashSet;
+
+fn load(engine: &Engine, root: &[u8], deps: &[&[u8]]) -> Result<SharedProgram> {
+    let input = ArtifactInput::bytes(root).with_dependencies(deps);
+    Ok(engine.load(input)?.into_shared())
+}
+
+fn update(
+    program: &SharedProgram,
+    bytes: &[u8],
+    owners: &HashSet<ModuleIdentity>,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let draft = program.prepare_patch(bytes, owners, cancel)?;
+    program.publish_with_cancel(draft, cancel)
+}
+```
 
 Capture the current revision before acquiring input. Resolve a patch
 against that revision and private additions. An omitted application

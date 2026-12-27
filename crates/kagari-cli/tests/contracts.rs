@@ -1,16 +1,16 @@
 //! An external contract supplies compiler inputs but no executable callbacks.
 
 use crate::{support::Project, ui::wire};
-use kagari::{ArtifactInput, Engine, Executable};
+use kagari::{ArtifactInput, Engine, Error, Executable};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{artifact::CompactArtifactError, wire::CompactCodecError};
 use kagari_source::declaration_tree;
-use std::fs;
+use std::{collections::HashSet, fs};
 
 const SOURCE: &str = include_str!("fixtures/host-contract.kgr");
 const BINDING: &str = "--host-contract=api=game.contract";
 
-#[test]
-fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::Result<()> {
+fn rules_project(cancel: &CancellationToken) -> kagari::Result<(Project, Engine)> {
     let project = Project::new();
     project.write("Kagari.toml", "[package]\nname='rules'\nversion='1.0.0'");
     project.write("src/lib.kgr", SOURCE);
@@ -18,10 +18,70 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
         .with_stdlib()
         .module("game", |m| m.func("score", |amount: i32| amount * 2))?
         .build()?;
-    let contract = project.0.join("game.contract");
+    fs::write(
+        project.0.join("game.contract"),
+        engine.host_contract().unwrap().to_bytes(cancel)?,
+    )?;
+    Ok((project, engine))
+}
+
+#[test]
+fn watch_publishes_successive_host_patches_across_a_failed_edit() -> kagari::Result<()> {
     let cancel = CancellationToken::default();
-    let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
-    fs::write(&contract, &bytes)?;
+    let (project, engine) = rules_project(&cancel)?;
+    // Even on first use, a watch cannot claim an uninitialized cache profile.
+    let conflict = project.run(&["build", "--watch", "-o", "target/kagari/dev", BINDING]);
+    assert_eq!(conflict.status.code(), Some(2), "{conflict:?}");
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("overlaps the managed store"));
+    assert!(!project.0.join("target/kagari").exists());
+    let watch = project.watch(&[
+        "build",
+        "--watch",
+        "--manifest-path",
+        "Kagari.toml",
+        "-o",
+        "live",
+        BINDING,
+    ]);
+    let live = project.0.join("live");
+    watch.wait_for("root.kbc");
+    let program = engine.load_file(live.join("root.kbc"))?.into_shared();
+    let main = program.bind::<(), i32>("main")?;
+    let owner = program.function_metadata("main").unwrap().declaration;
+    let owners = HashSet::from([owner.module().clone()]);
+    let mut actor = program.actor();
+    assert_eq!(actor.call(main, ())?, 42);
+
+    let edit = |text: &str| {
+        project.write("next.kgr", text);
+        fs::rename(project.0.join("next.kgr"), project.0.join("src/lib.kgr"))
+    };
+    edit(&SOURCE.replace("21", "22"))?;
+    watch.wait_for("1.kpat");
+    let first = fs::read(live.join("1.kpat"))?;
+    program.publish(program.prepare_patch(&first, &owners, &cancel)?)?;
+    assert_eq!(actor.call(main, ())?, 44);
+    assert!(matches!(
+        program.prepare_patch(&first, &owners, &cancel),
+        Err(Error::Artifact(error)) if matches!(*error, CompactArtifactError::Codec(CompactCodecError::Predecessor))
+    ));
+
+    edit(&SOURCE.replace("api::score(amount)", "api::score(amount) == 0"))?;
+    watch.wait_for("E0229");
+    assert!(!live.join("2.kpat").exists());
+    edit(&SOURCE.replace("21", "23"))?;
+    watch.wait_for("2.kpat");
+    let second = fs::read(live.join("2.kpat"))?;
+    program.publish(program.prepare_patch(&second, &owners, &cancel)?)?;
+    assert_eq!(actor.call(main, ())?, 46);
+    Ok(())
+}
+
+#[test]
+fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::Result<()> {
+    let cancel = CancellationToken::default();
+    let (project, engine) = rules_project(&cancel)?;
+    let contract = project.0.join("game.contract");
 
     for command in ["check", "lint"] {
         let output = project.run(&[command, BINDING]);
@@ -66,7 +126,7 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
 
     // Identical declarations at a different path can reuse code. The depfile
     // must still name the inputs supplied by this invocation.
-    fs::write(project.0.join("moved.contract"), bytes)?;
+    fs::copy(&contract, project.0.join("moved.contract"))?;
     let mut moved = compile;
     moved[2] = "--host-contract=api=moved.contract";
     let reused = project.run(&moved);

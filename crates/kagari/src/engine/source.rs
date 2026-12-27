@@ -12,6 +12,7 @@ pub mod observer;
 pub(crate) mod replay;
 pub mod standalone;
 pub mod units;
+pub mod watch;
 
 #[cfg(feature = "stdlib")]
 pub use exports::standard;
