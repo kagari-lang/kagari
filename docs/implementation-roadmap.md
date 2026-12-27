@@ -3268,6 +3268,27 @@ Step 24 can remove the pair. If the script appends that pair to an
 array, 25 measures the stored representation and 26 measures the heap
 under the resulting live workload. All three work with existing language constructs.
 
+**Non-escaping mutable capture cells (steps 24 and 27–28).** Mutable variables
+captured by closures or async blocks currently always lower to heap-allocated
+`MakeCell` carriers in [pattern lowering](../crates/kagari-compiler/src/source/lower/expr/patterns.rs),
+and JIT escape analysis in [escape.rs](../crates/kagari-codegen/src/compact/graph/escape.rs)
+only scalar-replaces `Struct`, `Tuple` and `Closure` allocations. Do not add
+cross-frame stack-slot pointers or stack-index captures to Compact bytecode:
+source-free verification cannot rely on cross-function lifetime proofs,
+async parking relocates frames across `Scratch` loans, and a hot reload can
+make a previously non-escaping callee retain a closure. Instead, eliminate
+non-escaping capture cells along two reload-safe paths when workload evidence
+justifies it:
+
+- **MIR (interpreter + JIT):** inline non-escaping intra-function closures and
+  demote any `MakeCell` with no remaining external capture back to an ordinary
+  local `Value` slot before Compact emission.
+- **JIT (cross-callee, reload-safe):** after inlining both a current-installation
+  callee and its non-escaping closure, extend [escape.rs](../crates/kagari-codegen/src/compact/graph/escape.rs)
+  to scalar-replace non-escaping `MakeCell` / `ReadCell` / `WriteCell` chains
+  into SSA registers; publishing an updated callee invalidates the compiled
+  image naturally.
+
 ## Execution performance and integration
 
 Run [shared regression checks](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
@@ -3366,6 +3387,28 @@ VL5 cases when changing shared storage, GC and execution paths.
 Ordinary `struct` keeps its shared identity. The [storage of scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
 is a separate post-30 question requiring live-heap evidence.
 
+### Deferred value transfer work
+
+These are open items within steps 24–28, not additional implementation
+phases. Reproduce the [allocation and call counts](performance-baseline.md#value-transfer-consolidation-results)
+before changing placement. The six completed cuts do not close these items.
+
+| Step | Remaining work | Evidence or check to resume with |
+| --- | --- | --- |
+| 24–26 | Generic `RangeFull` Array and Vec reads | The [generic consumer](performance-baseline.md#range-values-on-windows) still allocates 16 B per item. Compare it with an unobserved empty read; preserve bounds, occupancy and call effects. |
+| 24–26 | Non-flat nested Array elements | Compare `TaggedPoint` with `Wrap<Point>` in the [transfer fixture](../crates/kagari/tests/fixtures/measurements/value-transfers.kgr). Three words alone do not prove matching field offsets or padding. |
+| 27 | Wide values in VM frames | [VL5](../crates/kagari/tests/fixtures/measurements/value-products.kgr) `advance(1024)` allocated 2053 objects on VM versus 4 on JIT. Separate the `Particle` Array read from replacement construction. |
+| 27–28 | Wide values across real calls | VL5 `storage(128)` to `storage(129)` adds two objects / 128 B on both engines. Trace Vec input and return separately with expansion off before considering a wider ABI. |
+| 27–28 | Dynamic layout comparisons across reloads | Measure repeated comparisons for current and retained providers first. Preserve the selected provider and type environment; equal widths are not proof of compatibility. |
+
+**Intentional fallbacks at 28.** Keep the [checked Buffer helper](value-layout-design.md#cut-5-installed-product-access)
+for cancellation-enabled reads and unproved receiver origins. Keep
+[Runtime dispatch](spec/jit.md#code-lifetime-and-reload) for indirect
+interface results without a proven reply convention. Revisit only with
+measured cost and a proof preserving exit polls, evaluated operands and
+managed/grouped result conversion. Keep the [low-heap forwarding controls](value-layout-design.md#cut-6-callback-and-enum-results)
+when changing any materialization boundary.
+
 ## Independent work and open acceptance
 
 | Area | How it enters the schedule |
@@ -3445,22 +3488,12 @@ Local coverage sampled the boundaries most likely to change:
 platform matrices. A separate existing Sema failure in
 `core_only_client_imports_the_authored_traits_selected_by_language_roles`
 uses a fixture missing `IndexSet` from the earlier indexed-write change.
-Use the [value transfer audit](performance-baseline.md#value-transfer-audit-after-the-range-migration)
-with the existing [steps 24–28](#value-struct-decision), not a Range-only
-optimization. The controls separate spelling, storage and execution:
-
-- **24–26:** local `Wrap<Point>` and unobserved empty Array reads lost
-  their temporary allocations. Generic `RangeFull` consumers still charge
-  16 B per item. Non-flat Array codecs and wide values remain separate.
-  Keep the paired 0/1024 updates and 128/129 growth controls.
-- **27:** `manual` and `sweep` no longer need exemplar-only component
-  frames. Retain mapped staging and compare residual VM projection costs
-  against scalar calls; wide `Particle` still materializes twice per step.
-- **28:** eligible flat Product Buffer updates, `Some(PlayerId)` and the
-  measured JIT `Vec::from_fn` callback no longer pay the identified per-use
-  costs. Keep checked reads with cancellation and unproved receiver origins,
-  managed forwarding where effects intervene and ordinary interface dispatch
-  without a proven reply ABI. Preserve raw, direct and callback controls.
+Resume the [deferred value transfer work](#deferred-value-transfer-work)
+under steps 24–28, not as a Range-only optimization. Use the [paired audit](performance-baseline.md#value-transfer-audit-after-the-range-migration)
+to separate spelling, storage and execution. Keep the 0/1024 updates,
+128/129 growth, raw, direct and callback controls. `manual` and `sweep`
+no longer need exemplar-only component frames; retain mapped staging when
+comparing residual VM projection costs against scalar calls.
 
 Retain Guard, occupancy, bounds, aliasing, GC, cancellation, reload and
 observable trap order. The [layout references](value-layout-design.md#reference-mechanisms)
