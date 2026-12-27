@@ -1,6 +1,6 @@
 # Source-owned script tests and `kg test`
 
-**ST01–ST05 implemented. ST06 remains conditional.**
+**ST01–ST05 implemented. [ST06 measured and deferred](#st06-execution-measurements).**
 The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 owns scheduling. ST01–ST04 deliver the first serial runner. ST05 covers
 dual-mode tooling. ST06 is conditional parallel execution. None requires
@@ -267,8 +267,7 @@ discovery, service container or automatic mock generation.
   for the workspace. A failed case never suppresses subsequent cases.
 - `-j N` / `--jobs N` takes a positive integer and caps compilation work
   within each root. Omission uses the existing project compilation budget.
-  Through ST05 case execution is serial. Only ST06 may use explicit
-  `-j N` for concurrent cases. Default case execution stays serial.
+  Case execution stays serial, including with explicit `-j N`.
   Stop scheduling on run cancellation and propagate the request to active
   calls. A host can independently pass a per-call token. Respect
   [opt-in execution cancellation](spec/execution.md#opt-in-execution-cancellation).
@@ -379,6 +378,80 @@ Keep full workspace tests and exhaustive matrices in CI.
 Local validation used focused owner tests, a source-free consumer, forged
 export rejection, CLI process tests and the repository checkpoint checks.
 The full workspace and exhaustive feature and platform matrices remain in CI.
+
+## ST06 execution measurements
+
+Keep serial execution. Revisit if a representative project spends a
+substantial part of `kg test` in independent CPU-bound cases. Measure
+the actual command including reporting before committing to a scheduler.
+The synthetic heavy suite benefits from parallelism, but four workers save
+only 8.75 ms on the single-loop suite alongside 89 ms of preparation.
+Short assertions slow down. A slow first case can retain output from
+later failures for almost the entire run.
+
+### Method and results
+
+Windows 11 build 26300, i9-12900K (16 cores, 24 logical), 64 GiB,
+x86_64 MSVC, rustc 1.101.0 (4fe83d837), LLVM 23.1.8. A temporary Rust
+SDK driver used the workspace dev libraries and optimization level 1,
+MiMalloc and the CLI's default source, standard library and JIT features.
+It ran the interpreter with overflow checks and no disk compilation cache.
+The OS file cache was left warm between runs.
+
+Generate one library with 64 numbered private tests per workload. Time
+`Engine::compile_tests` with its single compilation worker once per
+process and workload, excluding engine setup. Reuse the linked suite.
+With one execution worker, iterate `suite.cases()`
+directly. With N workers, start N scoped threads, keep at most 2N
+submitted but unpublished cases and publish consecutive results in
+inventory order. Include thread startup, fresh actors, synchronous capture,
+result checks and joining. Exclude CLI rendering and stream writes.
+Warm up each worker count once, then rotate the starting count over nine
+rounds per process. Values are median wall milliseconds across three
+processes (three compilations and 27 executions per configuration).
+
+| 64 cases | Compile and link | Serial | 2 workers | 4 workers | 8 workers | 24 workers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `assert(true)` | 87.96 | 0.057 | 0.217 | 0.248 | 0.405 | 0.949 |
+| Sum once | 89.33 | 12.290 | 5.548 | 3.542 | 2.402 | 2.106 |
+| Sum ten times | 97.39 | 122.974 | 52.288 | 28.107 | 17.192 | 10.717 |
+
+Each sum uses an i32 loop over 0 through 19,999 and checks 199,990,000.
+Each compute case also increments a mutable static and checks it is one.
+The four-worker speedup of 4.38× applies to execution of the ten-sum
+suite alone.
+
+### Order, capture and cancellation
+
+Delay the first case in a Host callback for 80 ms. Have all 64 cases
+print a four-digit ordinal, 22,000 copies of `界` and a trailing `x`,
+then fail an assertion. Each result retained its own complete UTF-8
+prefix under the 64 KiB limit. Parallel completions arrived out of order
+and publication stayed ordered. A separate timing run used one warmup
+and five rotating rounds in one process. Peak counts only captured bytes
+in completed results awaiting publication, excluding active buffers,
+channel storage, thread stacks and allocator overhead.
+
+| Workers | 1 | 2 | 4 | 8 | 24 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Median execution (ms) | 86.785 | 84.939 | 84.971 | 84.766 | 85.147 |
+| Peak pending output (KiB) | 64 | 256 | 512 | 1,024 | 3,072 |
+
+With logging and execution cancellation enabled, a second ordinal
+through the log sink also stayed with its case. In a separate 32-case
+run, a barrier in the first callback held all workers until cancellation.
+One worker yielded one cancelled and 31 skipped. Four workers yielded
+four cancelled and 28 skipped.
+
+The SDK types `TestSuite` and `TestCase` passed `Send + Sync` bounds.
+Like [Rust 1.85 libtest](https://github.com/rust-lang/rust/blob/1.85.0/library/test/src/lib.rs#L356-L422),
+the probe separates serial execution from bounded concurrent work.
+Kagari also needs ordered publication and a shared Host installation.
+The probe used thread-local capture for synchronous callbacks. The CLI
+uses a single capture slot per installation. Before enabling concurrency,
+establish invocation ownership for both sinks, handle worker and writer
+failures and verify cleanup. Thread-local capture alone gives no guarantee
+for callbacks on another thread. No scheduler or capture change shipped.
 
 ## Deferred scope and status
 
