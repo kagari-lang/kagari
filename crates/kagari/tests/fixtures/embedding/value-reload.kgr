@@ -16,12 +16,34 @@ impl Point {
 static val ITEMS: Vec<Point> = Vec::with_capacity(1);
 static val SCORES: HashMap<Point, i32> = HashMap::new();
 static var READ: Option<fn(i32) -> i32> = None;
+static var MAKE: Option<fn(i32) -> Point> = None;
+static var NAMED: Option<fn(i32) -> Point> = None;
+
+fn named(x: i32) -> Point {
+    Point { x: x + 11, y: 3 }
+}
+
+fn offset(x: i32) -> i32 {
+    x + 5
+}
+
+pub fn sample(use_named: bool) -> i32 {
+    val make = if use_named {
+        NAMED.unwrap()
+    } else {
+        MAKE.unwrap()
+    };
+    val p = make(4);
+    100 * p.x + p.y
+}
 
 pub fn start(x: i32) {
     var key = Point { x, y: 2 };
     SCORES.insert(key, 17);
     val saved = key;
     READ = Some(|dx| 100 + saved.shifted(dx).x);
+    MAKE = Some(|x| Point { x: offset(x), y: 7 });
+    NAMED = Some(named);
     key = Point { x: key.x + 5, y: 3 };
     ITEMS.push(key);
 }

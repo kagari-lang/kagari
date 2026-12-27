@@ -1,11 +1,15 @@
 //! Exercise real standard-library calls from independently loaded products.
-use super::stripped::{build, engines, load, standard_editor};
+use super::{
+    enum_storage::mismatch,
+    stripped::{build, engines, load, standard_editor},
+};
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Error as BytecodeError, Part, Patch},
     program::{CompactProgram, contract::Shape},
     verify::{Rule, VerifyError},
+    word::Opcode,
 };
 use kagari_runtime::{
     compact::{
@@ -107,12 +111,20 @@ fn value_transfers_preserve_positions_and_faults() {
     )
     .to_bytes(&cancel)
     .unwrap();
+    let (wrong, pc) = mismatch(
+        &load(&bytes, &cancel),
+        "project",
+        Opcode::GetEnumPayloadRef,
+        0,
+        &cancel,
+    );
     for (engine, jit) in engines(|| {
         portable::installation(Default::default(), &cancel)
             .unwrap()
             .into_engine()
     }) {
         let program = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let project = program.bind::<(u64, bool), u64>("project").unwrap();
         let replace = program.bind::<(u64, u64), u64>("replace").unwrap();
         let snapshot = program.bind::<(), ArrayRoot<u64>>("snapshot").unwrap();
         let mut actor = program.runtime(RuntimeLimits::default());
@@ -139,6 +151,22 @@ fn value_transfers_preserve_positions_and_faults() {
             max_heap_bytes: 0,
             ..Default::default()
         });
+        assert_eq!(no_heap.call(project, (u64::MAX, true)).unwrap(), u64::MAX);
+        assert_eq!(no_heap.call(project, (0, true)).unwrap(), 0);
+        assert_eq!(no_heap.call(project, (0, false)).unwrap(), 9);
+        let broken = engine.link(load(&wrong, &cancel), &cancel).unwrap();
+        let read = broken.bind::<(u64, bool), u64>("project").unwrap();
+        let mut probe = broken.runtime(Default::default());
+        let error = probe.call(read, (42, false)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(
+            error.to_string(),
+            "enum payload expected variant 0, found 1"
+        );
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+        assert_eq!(probe.jit_entries() > 0, jit);
+        assert_eq!(probe.call(read, (42, true)).unwrap(), 9);
+
         no_heap.start_backend_observation();
         assert_eq!(no_heap.call(nested, (1024,)).unwrap(), 1022);
         let calls = no_heap.take_backend_observation().unwrap();
@@ -157,6 +185,35 @@ fn value_transfers_preserve_positions_and_faults() {
             let calls = actor.take_backend_observation().unwrap();
             assert_eq!(calls.jit > 0, jit);
             assert_eq!(calls.interpreted > 0, !jit);
+        }
+        let interrupted = program.bind::<(u64,), u64>("interrupted").unwrap();
+        assert_eq!(
+            actor.call(interrupted, (5,)).unwrap_err().kind(),
+            RuntimeErrorKind::ScriptPanic
+        );
+        assert_eq!(actor.call(interrupted, (0,)).unwrap(), 123);
+        assert_eq!(actor.call(interrupted, (2,)).unwrap(), 12314);
+
+        let publish = program.bind::<(i32,), ()>("publish").unwrap();
+        let observed = program.bind::<(), i32>("observed").unwrap();
+        // Only the second path needs space for a zero-capture closure.
+        for (kind, max_heap_bytes) in [(1, 0), (2, 16), (3, 0)] {
+            let mut limited = program.runtime(RuntimeLimits {
+                max_heap_bytes,
+                ..Default::default()
+            });
+            limited.start_backend_observation();
+            assert_eq!(
+                limited.call(publish, (kind,)).unwrap_err().kind(),
+                RuntimeErrorKind::ResourceLimitExceeded
+            );
+            let calls = limited.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+            // VM frame values need storage only at static publication. A
+            // managed machine result must still fail before the inner write.
+            let effect = if jit { -1 } else { kind };
+            assert_eq!(limited.call(observed, ()).unwrap(), effect);
         }
         for index in [128, u64::MAX] {
             assert_eq!(
@@ -279,7 +336,11 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
     let changed = SOURCE
         .replace("self.x + dx", "self.x + 2 * dx")
         .replace("100 + saved", "300 + saved")
-        .replace("200 + saved", "400 + saved");
+        .replace("200 + saved", "400 + saved")
+        .replace("x + 11, y: 3", "x + 21, y: 9")
+        .replace("x + 5\n", "x + 15\n")
+        .replace("offset(x), y: 7", "offset(x), y: 8")
+        .replace("NAMED = Some(named);", "");
     for (engine, jit) in engines(|| {
         portable::installation(Default::default(), &cancel)
             .unwrap()
@@ -291,6 +352,7 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
             .into_shared();
         let start = program.bind::<(i32,), ()>("start").unwrap();
         let read = program.bind::<(i32,), i32>("read").unwrap();
+        let sample = program.bind::<(bool,), i32>("sample").unwrap();
         let advance = program.bind::<(i32,), i32>("advance").unwrap();
         let waiting = program
             .bind_async::<(FutureRoot<i32>,), i32>("waiting")
@@ -301,6 +363,8 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         });
         actor.call(start, (10,)).unwrap();
         assert_eq!(actor.call(read, (4,)).unwrap(), 114);
+        assert_eq!(actor.call(sample, (false,)).unwrap(), 907);
+        assert_eq!(actor.call(sample, (true,)).unwrap(), 1503);
         let (gate, done) = actor.pending::<i32>().unwrap();
         let task = actor.submit(waiting, (&gate,)).unwrap();
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -319,6 +383,10 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         // constants (100 and 200). Both call the current doubling method.
         actor.start_backend_observation();
         assert_eq!(actor.call(read, (4,)).unwrap(), 118);
+        // One call site sees an old closure with a current inner call and
+        // a named value whose new body is no longer taken by address.
+        assert_eq!(actor.call(sample, (false,)).unwrap(), 1907);
+        assert_eq!(actor.call(sample, (true,)).unwrap(), 2509);
         let calls = actor.take_backend_observation().unwrap();
         assert_eq!(calls.jit > 0, jit);
         assert_eq!(calls.interpreted > 0, !jit);
@@ -332,6 +400,8 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         // the updated Vec and a fresh snapshot of (20, 2) in the closure.
         actor.call(start, (20,)).unwrap();
         assert_eq!(actor.call(read, (4,)).unwrap(), 328);
+        assert_eq!(actor.call(sample, (false,)).unwrap(), 1908);
+        assert_eq!(actor.call(sample, (true,)).unwrap(), 2509);
         let (gate, done) = actor.pending::<i32>().unwrap();
         assert!(done.complete(7).unwrap());
         let fresh = actor.submit(waiting, (&gate,)).unwrap();

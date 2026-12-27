@@ -4,24 +4,35 @@
 use super::{emit, fixture};
 use crate::{
     edit::rewrite,
+    native::jit::project_image,
     program::{
         CompactProgram, ModuleRef,
-        contract::{Layout, Shape, nominal},
+        contract::{BodyRole, Layout, Shape, nominal},
         sections::Reload,
     },
-    verify::{Rule, VerifiedCompactProgram, VerifyError},
+    verify::{Rule, VerifiedCompactProgram, VerifyError, groups::Action},
     wire,
-    word::{AggregateMember, Opcode, Operands, decode_at},
+    word::{AggregateMember, Opcode, Operands, ResultSlot, decode_at},
 };
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
-    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
+    heap::ArrayKind,
+    ids::FunctionRef,
+    jit::{JitInstruction, JitSlot, ScalarTerminator},
+    layout::{
+        EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout, transport::GroupLayout,
+    },
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, variant::VariantShape, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    variant::VariantShape,
+    visibility::Visibility,
+};
 use std::assert_matches;
 
 fn product(owner: &DefinitionId, name: &str, fields: &[(&str, Ty)]) -> StructLayout {
@@ -228,6 +239,163 @@ fn exact_product_access_survives_rewriting_and_checks_each_new_operation() {
 }
 
 #[test]
+fn closure_product_destination_does_not_select_the_supplier_abi() {
+    let cancel = CancellationToken::default();
+    let mut program = fixture(&[], &[BuiltinType::I32], BuiltinType::I32);
+    let owner = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
+    let int = Ty::builtin(BuiltinType::I32);
+    let pair = product(&owner, "Pair", &[("x", int.clone()), ("y", int.clone())]);
+    let item = pair.application();
+    program.modules[0].structures.push(item.clone());
+    program.modules[0].layouts.push(public(pair));
+    let callable = Ty::new(TyKind::Function {
+        params: vec![item.clone()],
+        result: Box::new(item.clone()),
+    });
+    let caller = &mut program.functions[0];
+    let mut supplier = caller.clone();
+    caller.signature.params = vec![callable.clone(), item.clone()];
+    caller.refs = [callable.clone(), item.clone(), callable, item.clone()]
+        .map(SlotType::Value)
+        .into();
+    caller.max_out_refs = 1;
+    for target in [1, 2] {
+        emit(
+            caller,
+            Opcode::MakeClosure,
+            Operands::MakeClosure {
+                ref_base: 0,
+                scalar_base: 0,
+                dst: 2,
+                target,
+            },
+        );
+    }
+    // Call the incoming function, not either constructor above.
+    emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 4, b: 1 });
+    emit(
+        caller,
+        Opcode::CallClosure,
+        Operands::CallClosure {
+            receiver: 0,
+            ref_base: 4,
+            scalar_base: 0,
+            result: ResultSlot::Ref(3),
+        },
+    );
+    emit(
+        caller,
+        Opcode::GetStructFieldScalar,
+        Operands::AggregateRead {
+            receiver: 3,
+            dst: 0,
+            layout: 0,
+            member: AggregateMember::Field(1),
+        },
+    );
+    emit(caller, Opcode::ReturnScalar, Operands::A { a: 0 });
+
+    supplier.signature.params = vec![item.clone()];
+    supplier.signature.result = item.clone();
+    supplier.refs = vec![SlotType::Value(item); 2];
+    supplier.max_out_scalars = 2;
+    for (name, role) in [
+        ("generated", BodyRole::Captured),
+        ("named", BodyRole::Ordinary),
+        ("capturing", BodyRole::Captured),
+        ("delayed", BodyRole::Captured),
+    ] {
+        let mut body = supplier.clone();
+        body.identity.declaration = owner.child(DefinitionKind::Function, name, 0).unwrap();
+        body.role = role;
+        if name == "capturing" {
+            emit(&mut body, Opcode::CaptureScalar, Operands::A { a: 0 });
+        } else {
+            emit(
+                &mut body,
+                Opcode::LoadImmI,
+                Operands::Imm { dst: 0, imm: 7 },
+            );
+        }
+        for a in [1, 2] {
+            emit(&mut body, Opcode::MoveToOutScalar, Operands::Ab { a, b: 0 });
+        }
+        emit(
+            &mut body,
+            Opcode::MakeStruct,
+            Operands::Construct {
+                ref_base: 0,
+                scalar_base: 1,
+                dst: 1,
+                layout: 0,
+                variant: None,
+            },
+        );
+        if name == "delayed" {
+            emit(
+                &mut body,
+                Opcode::AddI32,
+                Operands::Abc { a: 0, b: 0, c: 0 },
+            );
+        }
+        emit(&mut body, Opcode::ReturnRef, Operands::A { a: 1 });
+        program.functions.push(body);
+    }
+    let (parts, image) = load(&program)
+        .unwrap()
+        .prepare_for_link(
+            false,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &cancel,
+            |verified| project_image(verified, &cancel),
+        )
+        .unwrap();
+    let body = |i: usize| image[i].as_ref().unwrap();
+    let Some(Action::Call {
+        base: None,
+        result: Some(home),
+    }) = parts.groups[&FunctionRef::new(0)].action(3)
+    else {
+        panic!("missing closure destination");
+    };
+    assert_eq!(home.logical, 3);
+    assert_eq!(
+        parts.groups[&FunctionRef::new(1)].result(),
+        Some(home.layout)
+    );
+    assert_eq!((body(1).ref_count, body(1).param_count), (1, 0));
+    assert_matches!(
+        body(1).blocks[0].terminator,
+        ScalarTerminator::Return { value: JitSlot::Group(words, None), .. } if words.width() == 2
+    );
+    for index in [2, 3, 4] {
+        assert!(body(index).group_result.is_none());
+        assert_matches!(
+            body(index).blocks[0].terminator,
+            ScalarTerminator::Return {
+                value: JitSlot::Root(_),
+                ..
+            }
+        );
+    }
+    let dispatch = body(0).blocks[0]
+        .instructions
+        .iter()
+        .find_map(|op| match op {
+            JitInstruction::Dispatch(dispatch) => Some(dispatch),
+            _ => None,
+        })
+        .expect("guarded dynamic call");
+    assert_eq!(dispatch.signature, None);
+    assert_eq!(dispatch.arms.len(), 1);
+    assert_eq!(dispatch.arms[0].target, 1);
+    assert_eq!(dispatch.arms[0].result, dispatch.call.result);
+    assert_matches!(dispatch.call.result, JitSlot::Group(words, None) if words.width() == 2);
+}
+
+#[test]
 fn phantom_arguments_require_exact_definitions_even_without_instructions() {
     let mut program = fixture(&[], &[], BuiltinType::Unit);
     emit(
@@ -299,7 +467,7 @@ fn recursive_layout_edge_is_valid_in_an_empty_array() {
 
 #[test]
 fn value_payload_does_not_supply_a_non_null_niche() {
-    let mut program = fixture(&[BuiltinType::U64], &[], BuiltinType::Unit);
+    let mut program = fixture(&[BuiltinType::U64], &[BuiltinType::U32], BuiltinType::U32);
     let owner = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
     let player = product(
         &owner,
@@ -327,13 +495,13 @@ fn value_payload_does_not_supply_a_non_null_niche() {
     ];
     body.max_out_refs = 1;
     body.max_out_scalars = 1;
-    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 });
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
     emit(
         body,
         Opcode::MakeStruct,
         Operands::Construct {
             ref_base: 0,
-            scalar_base: 1,
+            scalar_base: 2,
             dst: 0,
             layout: 0,
             variant: None,
@@ -351,7 +519,32 @@ fn value_payload_does_not_supply_a_non_null_niche() {
             variant: Some(1),
         },
     );
-    emit(body, Opcode::ReturnUnit, Operands::None);
+    // The projected ID immediately precedes its still-live parent. A pair
+    // copy would both return the ordinal and overwrite the next tag.
+    emit(
+        body,
+        Opcode::GetEnumPayloadRef,
+        Operands::AggregateRead {
+            receiver: 1,
+            layout: 0,
+            member: AggregateMember::Payload {
+                variant: 1,
+                field: 0,
+            },
+            dst: 0,
+        },
+    );
+    emit(
+        body,
+        Opcode::EnumTag,
+        Operands::AggregateRead {
+            receiver: 1,
+            layout: 0,
+            member: AggregateMember::Tag,
+            dst: 1,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
     let module = &mut program.modules[0];
     module.structures.push(player.application());
     module.enumerations.push(layout.application());
@@ -369,5 +562,41 @@ fn value_payload_does_not_supply_a_non_null_niche() {
             .storage
             .direct_tag(),
         None
+    );
+    let ty = &program.modules[0].enumerations[0];
+    assert_eq!(
+        verified.storage_layouts().array(ty).physical(),
+        ArrayKind::Ref
+    );
+    assert_eq!(
+        verified.applications.transport(ty, true, 2),
+        Ok(GroupLayout::ProductEnum {
+            product_tag: 1,
+            scalar: BuiltinType::U64
+        })
+    );
+    let (parts, ()) = verified
+        .prepare_for_link(
+            false,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &CancellationToken::default(),
+            |_| Ok::<_, Cancelled>(()),
+        )
+        .unwrap();
+    let groups = &parts.groups[&FunctionRef::new(0)];
+    assert_matches!(
+        groups.action(3),
+        Some(Action::Make {
+            tag: 1,
+            payload: 1,
+            width: 2,
+            ..
+        })
+    );
+    assert_matches!(
+        groups.action(4),
+        Some(Action::Payload { tag: 1, offset: 1, width: 1, src, dst }) if dst + 1 == src
     );
 }

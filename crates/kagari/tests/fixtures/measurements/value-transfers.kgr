@@ -154,3 +154,89 @@ pub fn callback(n: u64) -> i32 {
     val last = ranges[n - 1];
     (ranges.len() as i32) + last.start + last.end
 }
+
+static var TRACE: u64 = 0;
+
+pub fn interrupted(n: u64) -> u64 {
+    val points =
+        Vec::from_fn(n, |j| {
+            TRACE = TRACE * 10 + j + 1;
+            if j == 2 {
+                panic("stop");
+            }
+            Point { x: j as i32, y: -7 }
+        });
+    TRACE + points.len()
+}
+
+enum Lookup {
+    Found(PlayerId),
+    Missing,
+}
+
+pub fn project(bits: u64, present: bool) -> u64 {
+    val item = if present {
+        Lookup::Found(PlayerId { bits })
+    } else {
+        Lookup::Missing
+    };
+    match item {
+        Lookup::Found(id) => id.bits,
+        Lookup::Missing => 9,
+    }
+}
+
+static var EFFECT: i32 = 0;
+static var LAST: Lookup = Lookup::Missing;
+static var SNAPSHOT: Option<Point> = None;
+
+fn lookup(bits: u64) -> Lookup {
+    val item = Lookup::Found(PlayerId { bits });
+    EFFECT = 1;
+    item
+}
+
+fn relay(p: Point) -> Point {
+    p
+}
+
+fn forward(make: fn() -> Point) -> Point {
+    val item = relay(make());
+    EFFECT = 2;
+    item
+}
+
+fn extract(bits: u64) -> PlayerId {
+    val item = if bits == 0 {
+        Lookup::Missing
+    } else {
+        Lookup::Found(PlayerId { bits })
+    };
+    val id = match item {
+        Lookup::Found(value) => value,
+        Lookup::Missing => PlayerId { bits: 0 },
+    };
+    EFFECT = 3;
+    id
+}
+
+static var ID: Option<PlayerId> = None;
+
+pub fn publish(kind: i32) {
+    EFFECT = -1;
+    match kind {
+        1 => {
+            LAST = lookup(42);
+        },
+        2 => {
+            SNAPSHOT = Some(forward(|| Point { x: 5, y: 7 }));
+        },
+        _ => {
+            ID = Some(extract(42));
+        },
+    }
+}
+
+pub fn observed() -> i32 {
+    EFFECT
+}

@@ -3341,9 +3341,11 @@ to these existing owners. Its [implementation cuts](value-layout-design.md#imple
 separate bounded value transfer at 24, storage and lifetime controls at
 25–26, residual VM work at 27 and installed Product access and measured
 handoffs at 28. No new language, portable format or public ABI is proposed.
-The [first diagnostic cut](value-layout-design.md#cut-1-observed-materialization-sites)
-locates the actual allocations. These focused changes do not close the
-preceding scale work or the wider execution and performance gates.
+All six cuts through [callback and enum results](value-layout-design.md#cut-6-callback-and-enum-results)
+are implemented and locally sampled. The [work counts](performance-baseline.md#value-transfer-consolidation-results)
+separate actual allocations from helper calls and remaining wide transfers.
+These changes do not close the preceding scale work, CI or the wider
+execution and performance gates.
 
 - At 24, compare surviving nested calls and temporary structural Hash
   tuples with their expanded controls. Keep wide and mixed snapshots live
@@ -3447,18 +3449,18 @@ Use the [value transfer audit](performance-baseline.md#value-transfer-audit-afte
 with the existing [steps 24–28](#value-struct-decision), not a Range-only
 optimization. The controls separate spelling, storage and execution:
 
-- **24–26:** trace zero-field reads (16 B per item), nested value transfers,
-  `Some(PlayerId)` and the JIT `Vec::from_fn` callback result. Separate
-  creation of a temporary carrier from storage stride and escaping identity.
+- **24–26:** local `Wrap<Point>` and unobserved empty Array reads lost
+  their temporary allocations. Generic `RangeFull` consumers still charge
+  16 B per item. Non-flat Array codecs and wide values remain separate.
   Keep the paired 0/1024 updates and 128/129 growth controls.
-- **27:** compare VM component staging and projection against scalar calls.
-  `manual` acquired a frame with no component accesses. Establish remaining
-  layout, root and outgoing-window needs before skipping any frame work.
-- **28:** prioritize the flat Product Buffer read/write boundary. The
-  persistent single-field control isolates two JIT helper crossings per
-  update even without managed allocation. Separate Std calls from Buffer
-  work and record actual routes: Vec fill entry selection differed between
-  builds. Keep Array, scalar Buffer, direct Vec and callback controls.
+- **27:** `manual` and `sweep` no longer need exemplar-only component
+  frames. Retain mapped staging and compare residual VM projection costs
+  against scalar calls; wide `Particle` still materializes twice per step.
+- **28:** eligible flat Product Buffer updates, `Some(PlayerId)` and the
+  measured JIT `Vec::from_fn` callback no longer pay the identified per-use
+  costs. Keep checked reads with cancellation and unproved receiver origins,
+  managed forwarding where effects intervene and ordinary interface dispatch
+  without a proven reply ABI. Preserve raw, direct and callback controls.
 
 Retain Guard, occupancy, bounds, aliasing, GC, cancellation, reload and
 observable trap order. The [layout references](value-layout-design.md#reference-mechanisms)

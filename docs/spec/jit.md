@@ -382,6 +382,15 @@ does not restrict private call admission. A mounted image uses module
 ordinals within its own image. JIT uses the identity of the live table
 because different edits can reuse an ordinal.
 
+A closure call's result placement is independent of the selected body.
+The caller can request a small scalar Product even when a named value or
+retained closure supplies a managed result. Runtime converts under the
+supplier's live selection before retiring its frame. Private expansion or
+entry must agree on the reply convention, not just the number of words.
+A generated zero-capture body can return a directly constructed Product
+without changing the declared explicit argument banks. Keep the managed
+route when a required allocation would cross a fault or committed effect.
+
 An incomplete group may use an indirect private entry, including when
 no arm fits. The active publication pins a separate directory indexed by
 the live tag. Require a populated entry in bounds, the same projection's
@@ -722,7 +731,10 @@ that produces a new interface value still uses the original operation.
 Pass the receiver word first, preserving scalar bits or the opaque
 reference, followed by user roots and typed scalars. Direct callers
 of that leaf must agree on the same signature even when a tier omits
-the target. The adopted publication supplies the method address and
+the target. An indirect interface slot does not establish whether the
+selected leaf expects a group reply pointer. Only Unit and scalar results
+use this shortcut; dispatch root and group results through Runtime.
+The adopted publication supplies the method address and
 trap body. Apply the same private entry, stack and failure rules as
 for a stable slot. This grants no permission to expand a method from
 a retained image. A missing binding takes ordinary dispatch with the

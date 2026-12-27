@@ -3,16 +3,20 @@ use crate::{compact::guards::ArrayBounds, diagnostic::BackendDiagnosticKind};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
+    ids::FunctionRef,
     jit::{
         BlockParams, BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind,
-        DirectCall, FieldLayout, FieldShape, Home, InstalledOp, JitSlot, NativeEffect, NativeSsa,
-        ScalarCondition, ScalarSnapshot, Transfer,
+        DirectCall, FieldLayout, FieldShape, GroupResult, Home, InstalledOp, JitSlot, NativeEffect,
+        NativeSsa, ScalarCondition, ScalarSnapshot, Transfer,
     },
-    layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
+    layout::{
+        StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts,
+        transport::ScalarGroup,
+    },
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 
@@ -629,6 +633,87 @@ fn product(name: &str, fields: &[(&str, Ty)]) -> StructLayout {
         arguments: vec![],
         is_value: true,
     }
+}
+
+#[test]
+fn recovered_closure_target_keeps_a_managed_result_adapter() {
+    let cancel = CancellationToken::default();
+    let item = product("Item", &[("x", Ty::builtin(BuiltinType::I32))]).application();
+    let group = GroupResult {
+        words: ScalarGroup::One([ValueType::I32]),
+        root: false,
+    };
+    let child = JitBody {
+        overflow: Default::default(),
+        group_result: Some(group),
+        export_leaf: None,
+        scalar_receiver: false,
+        slots: vec![ValueType::I32],
+        param_count: 0,
+        refs: Box::new([]),
+        ref_count: 0,
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        ssa: NativeSsa {
+            homes: Box::new([Home::Scalar(0)]),
+            ..Default::default()
+        },
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![JitInstruction::Constant { dst: 0, bits: 42 }],
+            terminator: ScalarTerminator::Return {
+                pc: 1,
+                value: JitSlot::Group(ScalarGroup::One([0]), None),
+            },
+        }],
+    };
+    let mut caller = child.clone();
+    caller.refs = Box::new([
+        SlotType::Value(Ty::new(TyKind::Function {
+            params: vec![],
+            result: Box::new(item.clone()),
+        })),
+        SlotType::Value(item),
+    ]);
+    let mut call = CallSite {
+        pc: 2,
+        target: CallTarget::Closure(0),
+        self_tail: false,
+        args: CallArgs::default(),
+        result: JitSlot::Root(1),
+    };
+    caller.group_result = None;
+    caller.ssa.homes = Box::new([Home::Root(0), Home::Root(1)]);
+    caller.blocks[0].instructions = vec![
+        JitInstruction::Construct(Constructor {
+            dst: 0,
+            pc: 1,
+            kind: ConstructorKind::Closure(FunctionRef::new(1)),
+            requires_host_check: false,
+            args: CallArgs::default(),
+        }),
+        JitInstruction::Call(call),
+    ];
+    caller.blocks[0].terminator = ScalarTerminator::Return {
+        pc: 3,
+        value: call.result,
+    };
+    let source = [Some(caller.clone()), Some(child.clone())];
+    let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
+    assert_eq!(graph.bodies()[0], source[0]);
+
+    call.result = JitSlot::Group(ScalarGroup::One([1]), None);
+    caller.group_result = Some(group);
+    caller.ssa.homes[1] = Home::Scalar(0);
+    caller.blocks[0].instructions[1] = JitInstruction::Call(call);
+    caller.blocks[0].terminator = ScalarTerminator::Return {
+        pc: 3,
+        value: call.result,
+    };
+    let source = [Some(caller), Some(child)];
+    let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
+    assert!(graph.assumptions(0).eq([1]));
 }
 
 #[test]

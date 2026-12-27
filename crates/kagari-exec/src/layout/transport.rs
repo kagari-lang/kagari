@@ -65,6 +65,12 @@ pub enum GroupLayout {
     /// Scalar leaves of a nominal value, in declaration order.
     Product(ScalarGroup<BuiltinType>),
     Enum(WideEnum),
+    /// One empty alternative and one single-word value struct. The managed
+    /// payload is an edge, unlike the scalar tail of a wide integer enum.
+    ProductEnum {
+        product_tag: u16,
+        scalar: BuiltinType,
+    },
     /// One integer and one opaque struct reference in separate banks.
     RootTuple {
         root_field: u16,
@@ -218,16 +224,40 @@ impl Applications {
             let row = &self.ordered[i];
             if row.value.kind == Kind::Enum
                 && row.carrier.get() == Err(Managed::NoCarrier)
-                && let Some(group) =
+                && let Some(group) = self.product_enum(&row.value).or_else(|| {
                     GroupLayout::nested(&row.value, |ty| match self.row(ty)?.carrier.get() {
                         Ok(GroupLayout::Enum(inner)) => Some(inner),
                         _ => None,
                     })
+                })
             {
                 self.ordered[i].carrier = Carrier::Direct(Ok(group));
             }
         }
         Ok(())
+    }
+
+    fn product_enum(&self, value: &Value) -> Option<GroupLayout> {
+        let [a, b] = value.cases.as_ref() else {
+            return None;
+        };
+        let (product_tag, field) = match (a.fields.as_ref(), b.fields.as_ref()) {
+            ([field], []) if field.kind == Kind::Product => (0, field),
+            ([], [field]) if field.kind == Kind::Product => (1, field),
+            _ => return None,
+        };
+        // Only direct products are bound at this point. Keep the existing
+        // full-width integer projection domain without granting a storage niche.
+        let GroupLayout::Product(ScalarGroup::One(
+            [scalar @ (BuiltinType::I64 | BuiltinType::U64)],
+        )) = self.row(&field.ty)?.carrier.get().ok()?
+        else {
+            return None;
+        };
+        Some(GroupLayout::ProductEnum {
+            product_tag,
+            scalar,
+        })
     }
 }
 
@@ -257,10 +287,25 @@ impl GroupLayout {
     /// for a closed two-variant declaration.
     pub fn binary_enum(self) -> bool {
         match self {
-            Self::RootEnum { .. } => true,
+            Self::RootEnum { .. } | Self::ProductEnum { .. } => true,
             Self::Enum(shape) => shape.tags.count == 2,
             Self::Nested { outer, .. } => outer.count == 2,
             Self::Tuple(_) | Self::Product(_) | Self::RootTuple { .. } => false,
+        }
+    }
+
+    /// The complete grouped child of a reference payload, excluding the
+    /// enclosing tag. Empty, scalar and ordinary root alternatives have none.
+    pub fn payload_group(self, tag: u32) -> Option<Self> {
+        match self {
+            Self::ProductEnum {
+                product_tag,
+                scalar,
+            } if tag == u32::from(product_tag) => Some(Self::Product(ScalarGroup::One([scalar]))),
+            Self::Nested { outer, inner } if outer.nested_width(u64::from(tag)) == Some(2) => {
+                Some(Self::Enum(inner))
+            }
+            _ => None,
         }
     }
 
@@ -329,7 +374,9 @@ impl GroupLayout {
         match self {
             Self::Tuple(fields) | Self::Product(fields) => fields,
             Self::RootTuple { scalar, .. } => ScalarGroup::One([scalar]),
-            Self::RootEnum { scalar, .. } => ScalarGroup::Two([BuiltinType::U64, scalar]),
+            Self::RootEnum { scalar, .. } | Self::ProductEnum { scalar, .. } => {
+                ScalarGroup::Two([BuiltinType::U64, scalar])
+            }
             Self::Enum(shape) => ScalarGroup::Two([BuiltinType::U64, shape.integer]),
             Self::Nested { inner, .. } => {
                 ScalarGroup::Three([BuiltinType::U64, BuiltinType::U64, inner.integer])

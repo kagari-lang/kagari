@@ -7,7 +7,7 @@ use kagari_exec::{
         CallSite, ClosureDispatch, ClosureInputs, DirectCall, GroupResult, JitClosureRow,
         JitInstruction::{Call, Direct, Dispatch, Equal},
         JitTrapOrigin, LeafExport,
-        origins::Part,
+        origins::{Part, Transition},
     },
     layout::transport::ScalarGroup,
 };
@@ -982,27 +982,60 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
     caller.refs = tag_slots(1);
     caller.param_count = 0;
     caller.ssa.homes = Box::new([Root(0), Scalar(0)]);
-    let result = JitSlot::Scalar(1);
-    caller.blocks[0].instructions.push(Call(CallSite {
-        pc: 12,
-        target: CallTarget::Interface {
-            receiver: 0,
-            implementation: None,
-            ancestor: 2,
-            method: 3,
-        },
-        self_tail: false,
-        args: Default::default(),
-        result,
-    }));
+    let call = |result| {
+        Call(CallSite {
+            pc: 12,
+            target: CallTarget::Interface {
+                receiver: 0,
+                implementation: None,
+                ancestor: 2,
+                method: 3,
+            },
+            self_tail: false,
+            args: Default::default(),
+            result,
+        })
+    };
+    let mut managed = caller.clone();
+    managed.refs = tag_slots(2);
+    managed.slots.clear();
+    managed.ssa.homes = Box::new([Root(0), Root(1)]);
+    managed.blocks[0].instructions.push(call(JitSlot::Root(1)));
+    managed.blocks[0].terminator = Return {
+        pc: 14,
+        value: JitSlot::Root(1),
+    };
     caller.blocks[0].terminator = Return {
         pc: 14,
-        value: result,
+        value: JitSlot::Scalar(1),
     };
+    let mut grouped = caller.clone();
+    grouped.blocks[0]
+        .instructions
+        .push(call(JitSlot::Group(ScalarGroup::One([1]), None)));
+    caller.blocks[0].instructions.push(call(JitSlot::Scalar(1)));
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(leaf), Some(caller)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(leaf), Some(caller), Some(managed), Some(grouped)],
+            &CancellationToken::default(),
+        )
         .unwrap();
+    // Inspect the emitted calls rather than executing a mismatched ABI.
+    // Even a one-word group needs a reply pointer; a managed root does not.
+    let has = |body, transition| {
+        image
+            .functions()
+            .iter()
+            .any(|f| f.body == body && f.returns.iter().any(|site| site.transition == transition))
+    };
+    for body in 1..=3 {
+        assert!(has(body, Transition::Call(12)));
+    }
+    assert_eq!(
+        [1, 2, 3].map(|body| has(body, Transition::Private(12))),
+        [true, false, false]
+    );
     let entry = image.entry(1).unwrap();
     assert!(entry.assumptions().is_empty());
     let mut page = [JitLeafBinding::default(); 64];

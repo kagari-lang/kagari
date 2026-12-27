@@ -854,7 +854,7 @@ unpublished products. No per-field epoch checks or routine version bump.
 
 ## Value transfer consolidation
 
-**Approved, implementation in progress.** This refines [selection](#selection-algorithm)
+**Six focused cuts implemented and checked locally.** This refines [selection](#selection-algorithm)
 for [steps 24–28](implementation-roadmap.md#value-layout-and-allocation).
 It neither changes the language nor reopens the Range migration. The
 [paired audit](performance-baseline.md#value-transfer-audit-after-the-range-migration)
@@ -898,9 +898,9 @@ forbid private SSA or change persistent storage.
 
 #### Coordinate changes before enabling new shapes
 
-1. **Construction is not storage.** Today [nested construction](../crates/kagari-runtime/src/vm/frame.rs)
+1. **Construction is not storage.** [Nested construction](../crates/kagari-runtime/src/vm/frame.rs)
    and [managed conversion](../crates/kagari-runtime/src/vm/frame/value.rs)
-   both use `Field.tail`. For `P { empty: Empty, p: Point, bits: u64 }`
+   previously shared `Field.tail`. For `P { empty: Empty, p: Point, bits: u64 }`
    with a two-scalar point, Compact takes two reference arguments and
    one scalar. The component span has three scalars. With both children
    inline the managed struct also has three scalars, but no child edges.
@@ -969,7 +969,7 @@ original operation. Never rerun earlier calls, committed mutations or polls.
 
 The ordinary [VM pack boundary](../crates/kagari-runtime/src/vm/frame/boundary.rs)
 preflights the complete charge. Running and parked watches currently call
-`pack` directly (the [GC review](gc-implementation-redteam-review.md) M3).
+`pack` after admission (the [GC review](gc-implementation-redteam-review.md) M3).
 Preserve each observer's error order. In particular, [parked watches](../crates/kagari-runtime/src/vm/parking.rs)
 can lack a watch-only edge filtered by Host policy. Determine the active
 case and availability of its required edges **before** heap admission:
@@ -996,10 +996,10 @@ and discard stale artifacts under [existing update rules](#storage-lifetime-and-
 
 A [CallClosure](spec/bytecode.md) result destination is not the selected
 callee ABI. [Group assignment](../crates/kagari-bytecode/src/verify/groups/assign.rs)
-does not currently bind that call and [dynamic exports](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
-use managed results. If the trace implicates this edge, bind the result
-only at the verified call site with the existing call action and checked
-conversion first. A successful [reference reply](../crates/kagari-runtime/src/vm/jit.rs)
+binds eligible Product destinations independently of the selected target.
+[Dynamic exports](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+use managed results. Use the existing call action and checked conversion
+when the supplier has a different placement. A successful [reference reply](../crates/kagari-runtime/src/vm/jit.rs)
 does not write the scalar result area. Require every route to populate the
 same complete destination or keep the managed site. Only admit a direct
 component return for a proven matching entry and all its ingress paths.
@@ -1014,7 +1014,7 @@ use an existing tag plus payload, preserve the installed ordinal order,
 all 64 bits including zero and MAX, inactive clearing and `None` distinct
 from a hole. A nominal wrapper supplies no new niche. Leave the shared
 `WideEnum::integer` storage predicate unchanged. `GetEnumPayloadRef`
-currently assumes two words for a non-root group; `PlayerId` needs one,
+previously assumed two words for a non-root group; `PlayerId` needs one,
 not the enclosing tag. Bind the variant's actual slice and the exact
 application's managed conversion together. `Some(PlayerId)` has a child
 edge where `Some(u64)` has scalar data. A [bare wide codec](../crates/kagari-runtime/src/vm/aggregate/value.rs)
@@ -1311,15 +1311,62 @@ terminal faults and banked replay. Stripped SDK product, reload, Buffer and
 cancellation cases passed locally, as did structural checks, formatting and
 workspace Clippy. LLVM compiled; no platform or offline execution claim.
 
+#### Cut 6: callback and enum results
+
+[Group discovery](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+keeps explicit closure arguments in their declared banks. Only a generated
+zero-capture body with a directly constructed small Product at every return
+can supply components. A grouped caller can receive a managed result via
+Runtime; private dispatch and expansion require matching representations.
+A root is not a one-word group. The adopted interface leaf directory does
+not prove the reply convention. Restrict indirect leaf calls there to Unit
+and scalar results; use Runtime for roots and groups until there is a proof.
+This can cost an extra dispatch even for matching implementations.
+
+[Transport](../crates/kagari-exec/src/layout/transport.rs) admits one empty
+case and a direct single-word i64/u64 Product in either ordinal order.
+Use two words, tag and bits, and project just the child. No change to
+`WideEnum::integer`, persistent niches or array storage. A managed return
+preflights the child and wrapper together and uses the supplier's epoch.
+VM and machine decoding share [enum tail checks](../crates/kagari-runtime/src/heap/storage.rs);
+physical flags distinguish tuple, struct and tagged closure shells, not
+nominal applications. Verified types still supply that identity.
+
+Independent review found that a required box could move past an effect
+when a function forwarded a callback result, returned a constructed enum
+or projected its payload. With expansion disabled and insufficient heap,
+the first two cases changed the JIT's last committed write from -1 to 2/1
+versus disabling the two new selectors. The projected return also wrote 3
+before correction. Require an adjacent construction suffix for generated
+and ProductEnum returns. For other new temporaries, follow the existing
+reaching lifetimes through projections, joins and possible direct argument
+to result forwarding. Constrain only the affected local placements; an
+escaping return keeps the managed path. The [stripped controls](../crates/kagari/tests/compact_composition/products.rs)
+now see -1 on JIT and 1/2/3 on VM. VM already carries components to static
+publication; its first real charge is later. The quota covers actual
+storage, not a synthetic charge for every logical value.
+
+The same tests check a rewritten wrong variant at the original payload PC,
+zero/MAX under zero quota, callback panic on the third element without
+replay, and a retained generated closure and named value at one call site
+across publication and GC. The retained body keeps its old constant, calls
+the updated helper, and differs from both the latest named implementation
+and a newly created closure. The update removes the named address expression.
+Local checks included expansion disabled, cancellation enabled separately,
+owner-level layout, conversion, heap, projection and machine-call tests,
+fixture formatting, structural checks, Rust formatting and workspace Clippy.
+The [work comparison](performance-baseline.md#value-transfer-consolidation-results)
+uses actual machine entries, not merely successful projection.
+
 **Design review disposition.** Independent review and cross-checks moved
 storage conversion and consumer admission ahead of group rewriting, kept
 mapped frame geometry fixed and separated callback selection from result
-publication. The asymmetric index witness and the unavailable parked watch
-are required controls, not reported runtime failures. The generic empty
-call chain, actual callback and enum allocation sites, dynamic cross-image
-comparison cost and cancellation-enabled direct read remain open until
-measured or proven. Do not close them on a local, inlined or default-mode
-success. Review a new ABI or wider transport separately if evidence requires it.
+publication. The asymmetric index and unavailable parked watch are controls,
+not reported runtime failures. Generic empty calls, non-flat Array access,
+wide VM values and cross-call materialization, dynamic cross-image comparison
+and cancellation-enabled direct reads remain outside these wins. No new
+portable format, public ABI or wider placement. Full CI and offline execution
+remain separate from this local sample.
 
 ### Mechanisms borrowed and limits
 

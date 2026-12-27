@@ -667,7 +667,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
 
 // Make the other tag reach the selected projection. The payload type is valid and the
 // program passes verification, but the branch proves a different ordinal.
-fn mismatch(
+pub(super) fn mismatch(
     product: &VerifiedCompactProgram,
     name: &str,
     opcode: Opcode,

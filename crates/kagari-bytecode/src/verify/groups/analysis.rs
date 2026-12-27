@@ -28,7 +28,7 @@ use kagari_exec::{
     },
 };
 use kagari_types::ty::Ty;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Dynamic script suppliers keep their argument ABI and can expose a
 /// grouped result. Named handles and Native callbacks require managed
@@ -116,40 +116,41 @@ pub(super) fn analyze(
                 .entry(id, body.role)
                 .filter(|_| !named.contains(&id));
             let count = program.flow(id).inputs[0] as usize;
-            let captures = if body.role == BodyRole::Captured {
-                // Removing capture roots must leave every user root at
-                // its original index. Scalar users relocate as one suffix.
-                program.closure_entry(id).and_then(|entry| {
-                    let (refs, scalars) = entry.capture_counts();
-                    (refs == count && refs != 0).then_some(scalars as u16)
-                })
-            } else {
-                None
-            };
-            if entry.is_some() || captures.is_some() {
-                let sig = &mut signatures[index];
-
-                // A contiguous suffix needs no shuffle of the remaining roots.
-                // Its members either all keep their own root or all drop it.
-                // Interface calls always stage the declared user arguments.
-                if entry != Some(EntryDemand::Interface)
-                    && let Some(params) = shapes.get(..count)
-                    && let Some(prefix) = params.iter().position(Option::is_some)
-                    && let Some(first) = params[prefix]
-                    && params[prefix..]
-                        .iter()
-                        .all(|s| s.is_some_and(|shape| shape.has_root() == first.has_root()))
-                {
-                    sig.prefix = prefix as u16;
-                    sig.capture_at = captures;
-                    sig.params = graph.node();
-                }
-                if entry.is_some()
-                    && let Some(layout) = shape(&body.signature.result)
-                {
-                    sig.result = graph.node();
-                    sig.shape = Some(layout);
-                }
+            let closure = program.closure_entry(id);
+            // Removing capture roots must leave every user root at
+            // its original index. Scalar users relocate as one suffix.
+            let captures = closure.and_then(|entry| {
+                let (refs, scalars) = entry.capture_counts();
+                (refs == count && refs != 0).then_some(scalars as u16)
+            });
+            let sig = &mut signatures[index];
+            // A contiguous suffix needs no shuffle of the remaining roots.
+            // Its members either all keep their own root or all drop it.
+            // Dynamic calls always stage the declared user arguments.
+            if (entry == Some(EntryDemand::DirectOnly) || captures.is_some())
+                && let Some(params) = shapes.get(..count)
+                && let Some(prefix) = params.iter().position(Option::is_some)
+                && let Some(first) = params[prefix]
+                && params[prefix..]
+                    .iter()
+                    .all(|s| s.is_some_and(|shape| shape.has_root() == first.has_root()))
+            {
+                sig.prefix = prefix as u16;
+                sig.capture_at = captures;
+                sig.params = graph.node();
+            }
+            // A generated entry keeps the declared explicit argument banks,
+            // even when its return can use the private product handoff.
+            let generated = body.role == BodyRole::Captured
+                && closure.is_some_and(|entry| entry.captures().is_empty())
+                && !ingress.external.contains(&id)
+                && !named.contains(&id);
+            if (entry.is_some() || generated)
+                && let Some(layout) = shape(&body.signature.result)
+                && (!generated || matches!(layout, GroupLayout::Product(_)))
+            {
+                sig.result = graph.node();
+                sig.shape = Some(layout);
             }
         }
         if !shapes.is_empty() || signatures[index].result != EXTERNAL {
@@ -197,6 +198,7 @@ fn discover(
     // use the declared ABI, with no private placement in this binding pass.
     let signature = |target: u32| signatures.get(target as usize).copied().unwrap_or_default();
     let mut managed_return = false;
+    let mut temporaries = Vec::new();
     // The sealed Buffer helper invokes the recursive storage codec.
     let buffer_element = |ty: &Ty| {
         matches!(
@@ -238,6 +240,20 @@ fn discover(
             }
             let op = &flow.operands.operations[i];
             match code[i].operands {
+                // A managed observer may still require a box at return. Do
+                // not defer it across any intervening effect or incoming edge.
+                Operands::A { a }
+                    if code[i].opcode == Opcode::ReturnRef
+                        && frame.signature.result != EXTERNAL
+                        && (body.role == BodyRole::Captured
+                            || matches!(
+                                frame.signature.shape,
+                                Some(GroupLayout::ProductEnum { .. })
+                            ))
+                        && !immediate_result(&code[range.start..i], a, frame.signature.shape) =>
+                {
+                    graph.join(frame.signature.result, EXTERNAL);
+                }
                 Operands::A { a }
                     if code[i].opcode == Opcode::ReturnRef
                         && frame.signature.result == EXTERNAL
@@ -473,7 +489,26 @@ fn discover(
                 Operands::MakeClosure { target, .. } | Operands::MakeFuture { target, .. } => {
                     let sig = signature(target);
                     graph.join(sig.params, EXTERNAL);
-                    graph.join(sig.result, EXTERNAL);
+                    // Taking a named address fixes its managed result ABI. A
+                    // generated closure retains its own checked entry instead.
+                    if code[i].opcode == Opcode::MakeFuture
+                        || program
+                            .closure_entry(FunctionRef::new(target as usize))
+                            .is_none()
+                    {
+                        graph.join(sig.result, EXTERNAL);
+                    }
+                }
+                Operands::CallClosure {
+                    result: ResultSlot::Ref(dst),
+                    ..
+                } if matches!(op.outgoing, Outgoing::Consume { .. })
+                    && matches!(
+                        frame.shapes.get(dst as usize),
+                        Some(Some(GroupLayout::Product(_)))
+                    ) =>
+                {
+                    frame.sites.entry(i).or_default().value = graph.node();
                 }
                 Operands::CallInterface {
                     result: ResultSlot::Ref(dst),
@@ -510,16 +545,28 @@ fn discover(
                         site.target[1] = sig.result;
                     }
                 }
+                Operands::AggregateRead {
+                    receiver,
+                    member: AggregateMember::Payload { variant, field },
+                    dst,
+                    ..
+                } if code[i].opcode == Opcode::GetEnumPayloadRef
+                    && !frame.mixed(receiver as usize) =>
+                {
+                    // Structural verification fixes the exact field type. Only
+                    // retire its root for a complete, matching child group.
+                    if field == 0
+                        && let Some(child) = frame.payload_group(receiver, variant)
+                        && frame.shapes[dst as usize] == Some(child)
+                    {
+                        frame.sites.entry(i).or_default().value = graph.node();
+                    }
+                }
                 Operands::Construct {
                     dst,
                     variant: Some(tag),
                     ..
-                } if staged == Some(1)
-                    && matches!(
-                        frame.shapes.get(dst as usize),
-                        Some(Some(GroupLayout::Nested { outer,.. })) if outer.nested_width(u64::from(tag)) == Some(2)
-                    ) =>
-                {
+                } if staged == Some(1) && frame.payload_group(dst, tag).is_some() => {
                     let node = graph.node();
                     frame.stage(flow, range.start..i, node, Snapshot::Suffix(0), cancel)?;
                     if let Some(site) = frame.sites.get_mut(&i) {
@@ -532,6 +579,13 @@ fn discover(
                             && frame.mixed_constructor(flow, &code[range.start..=i], i));
                     frame.local(flow, i, code[i].opcode, can_construct, graph);
                 }
+            }
+            if let Some(Slot::Root(dst)) = op.write
+                && frame.temporary(&code[i..range.end], dst)
+                && let Some(site) = frame.sites.get(&i)
+                && site.value != EXTERNAL
+            {
+                temporaries.push(site.value);
             }
             match op.outgoing {
                 Outgoing::Move(Slot::Root(_)) => staged = staged.map(|n| n + 1),
@@ -546,11 +600,115 @@ fn discover(
     }
     if !frame.shapes.is_empty() && (!frame.sites.is_empty() || frame.signature.params != EXTERNAL) {
         frame.connect(flow, graph, cancel)?;
+        frame.keep_local(code, temporaries, graph, cancel)?;
     }
     Ok(())
 }
 
+// A returned nominal payload needs both objects at a managed boundary.
+// Require its child construction, staging and wrapper to be one suffix.
+fn immediate_result(block: &[DecodedInstruction], slot: u32, shape: Option<GroupLayout>) -> bool {
+    let Some((last, prior)) = block.split_last() else {
+        return false;
+    };
+    let Operands::Construct { dst, variant, .. } = last.operands else {
+        return false;
+    };
+    if dst != slot {
+        return false;
+    }
+    let (Some(tag), Some(GroupLayout::ProductEnum { product_tag, .. })) = (variant, shape) else {
+        return variant.is_none();
+    };
+    if tag != u32::from(product_tag) {
+        return true;
+    }
+    matches!(prior, [.., child, stage]
+        if stage.opcode == Opcode::MoveToOutRef && matches!((child.operands, stage.operands),
+            (Operands::Construct { dst, variant: None, .. }, Operands::Ab { b, .. }) if dst == b))
+}
+
 impl Frame {
+    fn temporary(&self, suffix: &[DecodedInstruction], dst: u16) -> bool {
+        let opcode = suffix[0].opcode;
+        if opcode == Opcode::CallClosure {
+            return true;
+        }
+        let Some(Some(GroupLayout::ProductEnum { product_tag, .. })) =
+            self.shapes.get(usize::from(dst))
+        else {
+            return false;
+        };
+        match suffix[0].operands {
+            Operands::CallDirect { .. } | Operands::CallInterface { .. } => true,
+            // An immediate return is already guarded by immediate_result.
+            Operands::Construct {
+                variant: Some(tag), ..
+            } if tag == u32::from(*product_tag) => !suffix.get(1).is_some_and(|next| {
+                next.opcode == Opcode::ReturnRef
+                    && matches!(next.operands, Operands::A { a } if a == u32::from(dst))
+            }),
+            _ => false,
+        }
+    }
+
+    // A managed observer can require a box at an outer return. Elide a
+    // temporary only if its lifetime (including projections and moves) stays
+    // local. A direct call may forward an argument into its own result; tie
+    // those two caller placements, never the callee or its other callers.
+    fn keep_local(
+        &self,
+        code: &[DecodedInstruction],
+        mut pending: Vec<usize>,
+        graph: &mut Components,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut forwards = HashMap::<usize, Vec<usize>>::new();
+        for (&i, site) in &self.sites {
+            cancel.check()?;
+            if site.target[0] != EXTERNAL
+                && matches!(
+                    code[i].operands,
+                    Operands::CallDirect {
+                        result: ResultSlot::Ref(_),
+                        ..
+                    }
+                )
+                && let arguments = graph.root(site.arguments)
+                && arguments != EXTERNAL
+            {
+                forwards
+                    .entry(arguments)
+                    .or_default()
+                    .push(graph.root(site.value));
+            }
+        }
+        // Use pre-join representatives throughout the walk. Remove each
+        // outgoing list once, including across loop-carried assignments.
+        let returned = graph.root(self.signature.result);
+        for value in &mut pending {
+            cancel.check()?;
+            *value = graph.root(*value);
+        }
+        while let Some(value) = pending.pop() {
+            cancel.check()?;
+            if value == returned {
+                graph.join(value, EXTERNAL);
+            }
+            if let Some(results) = forwards.remove(&value) {
+                for result in results {
+                    cancel.check()?;
+                    graph.join(value, result);
+                    pending.push(result);
+                }
+            }
+        }
+        Ok(())
+    }
+
     // A managed consumer can return a tested empty alternative without
     // forcing the producer to allocate on the other edge. Keep this proof
     // local to the test, its branch and a single-entry return. Neither the
@@ -648,6 +806,10 @@ impl Frame {
 
     fn eligible(&self, slot: u32) -> bool {
         self.shapes.get(slot as usize).is_some_and(Option::is_some)
+    }
+
+    fn payload_group(&self, slot: u32, tag: u32) -> Option<GroupLayout> {
+        self.shapes.get(slot as usize)?.as_ref()?.payload_group(tag)
     }
 
     fn mixed(&self, slot: usize) -> bool {

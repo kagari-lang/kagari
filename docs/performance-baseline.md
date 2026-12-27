@@ -210,6 +210,41 @@ for `updates`, `storage` and `advance`. That does not mean they were optimal:
   rule](../crates/kagari-exec/src/layout/transport.rs) recognizes raw i64/u64,
   not a nominal wrapper. Keep the original extreme-value assertions.
 
+### Value transfer consolidation results
+
+Follow-up to the [paired audit](#value-transfer-audit-after-the-range-migration)
+on the same Windows host, Rust toolchain, test profile, default jobs and
+cached work build. Use [transfer](../crates/kagari/tests/fixtures/measurements/value-transfers.kgr)
+and VL5 stripped inputs and the persistent dynamic-index controls above.
+Compare the [observed producers](value-layout-design.md#cut-1-observed-materialization-sites)
+and the [same-build Buffer control](value-layout-design.md#cut-5-installed-product-access)
+with the six cuts. Serial calls exclude build and link. Work is managed
+allocations / charged bytes unless otherwise noted. No release timing,
+retained memory or isolated instruction-cost inference.
+
+| Operation | Earlier | After | Scope |
+| --- | ---: | ---: | --- |
+| `nested(1024)` | 1025 / 32800 | 0 / 0 | VM and JIT |
+| Initialized empty Array dead read | 1 / 16 | 0 / 0 | Both; bounds still checked |
+| Wrapped Buffer or Vec, 1024 updates and tail reads | 2050 helpers | 0 helpers | JIT, default expansion; both zero allocations |
+| `updates(1024)` | 4107 helpers | 4 helpers | JIT, setup remains |
+| `callback(0)` | 4 / 96 | 4 / 96 | JIT |
+| `callback(128)` | 132 / 5232 | 4 / 1136 | JIT |
+| `callback(1024)` | 1028 / 41184 | 4 / 8416 | JIT; now matches VM |
+| `storage(128)` | 282 / 46136 | 278 / 46072 | JIT; now matches VM |
+| `storage(129)` | 284 / 46264 | 280 / 46200 | JIT; now matches VM |
+
+The final 17 cases ran on VM and eager JIT with expansion on and off
+(`kagari-codegen/jit-call-controls`, `KAGARI_JIT_NO_INLINE=1`). All 34
+machine samples entered JIT once without interpreter entry. Expansion did
+not change the measured allocations. The callback returns two scalar words
+to `from_fn` for a direct Product write. One Buffer creation helper remains;
+at 1024 steps private calls were 1026/3079 and the outer callback workload
+body occupied 6024/5056 machine bytes (on/off, including its applicable
+adapters and fallback). `storage` still adds two 64 B objects per additional
+wide element. `advance(1024)` remains 2053 / 131456 on VM and 4 / 320 on JIT.
+See [remaining limits](value-layout-design.md#cut-6-callback-and-enum-results).
+
 ## Step 20 on Windows
 
 First integration sample for [step 20](implementation-roadmap.md#scale-and-sustained-operation).

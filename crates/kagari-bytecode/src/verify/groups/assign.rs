@@ -242,6 +242,7 @@ impl Frame {
                 }
                 Operands::CallNative { result, .. }
                 | Operands::CallDirect { result, .. }
+                | Operands::CallClosure { result, .. }
                 | Operands::CallInterface { result, .. } => {
                     let result = if grouped {
                         let ResultSlot::Ref(slot) = result else {
@@ -354,6 +355,7 @@ impl Frame {
                 let payload = match layout(dst) {
                     GroupLayout::RootEnum { root_tag, .. } => u16::from(tag != root_tag),
                     GroupLayout::Enum(shape) => u16::from(shape.has_payload(tag)),
+                    GroupLayout::ProductEnum { product_tag, .. } => u16::from(tag == product_tag),
                     GroupLayout::Nested { outer, .. } => outer
                         .nested_width(u64::from(tag))
                         .expect("verified inhabited constructor"),
@@ -412,19 +414,15 @@ impl Frame {
                     }
                     AggregateMember::Payload { variant, .. } => {
                         let total = layout(receiver).width() as u16;
-                        let width = if inst.opcode == Opcode::GetEnumPayloadRef {
-                            2
+                        let (dst, width) = if inst.opcode == Opcode::GetEnumPayloadRef {
+                            (home(dst), layout(dst).width() as u16)
                         } else {
-                            1
+                            (dst, 1)
                         };
                         Action::Payload {
                             src,
                             offset: total - width,
-                            dst: if inst.opcode == Opcode::GetEnumPayloadRef {
-                                home(dst)
-                            } else {
-                                dst
-                            },
+                            dst,
                             tag: variant as u16,
                             width,
                         }

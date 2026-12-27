@@ -517,6 +517,8 @@ fn reused_closure_tag_does_not_merge_live_selections() {
         assert_eq!(heap.live_bytes(), before);
         let new = allocate(&mut heap, &selected);
         assert_eq!(heap.layout_tag(old), Ok(1));
+        assert!(heap.fields(old, Some(1)).is_none());
+        assert!(heap.boxed_enum_tail(old).unwrap().is_none());
         assert_eq!(heap.layout_tag(new), Ok(0));
         assert!(heap.generated_target(old, selected.image_id()).is_none());
         assert!(heap.generated_target(new, unit.image_id()).is_none());
@@ -899,8 +901,10 @@ fn wide_tail_counts_preserve_parked_references_and_mixed_scalars() {
         let scalars = vec![42; usize::from(u16::MAX) + 1];
         let wide = heap.alloc(9, &[child], &scalars).unwrap();
         heap.collect(&[wide]).unwrap();
-        assert_eq!(heap.refs(wide).unwrap(), &[child]);
-        assert_eq!(heap.scalars(wide).unwrap(), scalars);
+        let (tag, edges, words) = heap.boxed_enum_tail(wide).unwrap().unwrap();
+        assert_eq!(tag, 9);
+        assert_eq!(edges, &[child]);
+        assert_eq!(words, scalars);
         assert_eq!(heap.scalars(child), Ok(&[31][..]));
     }
 }
@@ -1001,6 +1005,10 @@ fn nullable_slots_are_empty_roots_and_invalid_objects() {
     unsafe {
         assert_eq!(heap.layout_tag(GcSlot::NULL), Err(GcError::InvalidSlot));
         assert_eq!(
+            heap.enum_tail(GcSlot::NULL, &mut None),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(
             heap.value_scalars(GcSlot::NULL, &mut 0),
             Err(GcError::InvalidSlot)
         );
@@ -1033,6 +1041,10 @@ fn inline_enum_preserves_empty_signed_and_unsigned_payloads() {
             let slot = GcSlot::inline_enum(u16::MAX, Some(bits)).unwrap();
             assert!(slot.is_inline());
             assert_eq!(heap.layout_tag(slot), Ok(u16::MAX));
+            assert_eq!(
+                heap.enum_tail(slot, &mut None),
+                Ok(Some((u16::MAX, &[][..], &[bits][..])))
+            );
             assert_eq!(heap.value_scalars(slot, &mut scratch), Ok(&[bits][..]));
             assert_eq!(scratch, bits);
         }

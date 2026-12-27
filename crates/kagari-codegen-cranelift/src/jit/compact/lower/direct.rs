@@ -138,13 +138,19 @@ impl BodyLowering<'_> {
         let pc = site.pc as usize;
         let replay =
             |this: &mut Self| this.replay(pc, site.args, site.result, site.self_tail, cancel);
-        let (receiver, ancestor, method) = match site.target {
-            CallTarget::Interface {
-                receiver,
-                ancestor,
-                method,
-                ..
-            } if self.plan.direct_heap => (receiver, ancestor, method),
+        // An interface slot proves the semantic result, not whether the
+        // selected leaf takes a reply pointer. Root and group destinations
+        // both need Runtime to reconcile the independently chosen transports.
+        let (receiver, ancestor, method) = match (site.target, site.result) {
+            (
+                CallTarget::Interface {
+                    receiver,
+                    ancestor,
+                    method,
+                    ..
+                },
+                JitSlot::Empty | JitSlot::Scalar(_),
+            ) if self.plan.direct_heap => (receiver, ancestor, method),
             _ => {
                 self.prepare_outgoing()?;
                 return replay(self);

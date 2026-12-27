@@ -33,6 +33,7 @@ pub(super) mod arrays;
 pub(crate) mod native;
 
 type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
+type EnumTail<'a> = (u16, &'a [GcSlot], &'a [u64]);
 
 // Ordinary enum and struct tags can have the same numeric value.
 const SHARED_CLOSURE: u8 = 1 << 6;
@@ -114,6 +115,14 @@ struct ObjHeader {
 }
 
 impl ObjHeader {
+    // Typed inputs establish the nominal enum. Only exclude representations
+    // distinguishable in the header; untagged objects can share this shape.
+    fn variant_tag(&self) -> Option<u16> {
+        (matches!(self.kind, ObjKind::Fields | ObjKind::WithTailHeader)
+            && self.gc_color & (heap::STRUCT | TUPLE_VALUE | SHARED_CLOSURE) == 0)
+            .then_some(self.layout_tag)
+    }
+
     fn ref_shape(&self) -> (usize, usize) {
         match self.kind {
             ObjKind::String | ObjKind::HostHandle | ObjKind::Native | ObjKind::RetiredNative => {
@@ -335,6 +344,45 @@ impl GcHeap {
         (header.gc_color & heap::STRUCT != 0).then_some(header.layout_tag)
     }
 
+    /// Borrow a typed enum's tag and tails, using caller storage for immediates.
+    /// A mismatched header returns `None`; null remains an invalid slot.
+    ///
+    /// # Safety
+    /// The supplying owner must keep the slot live throughout the loan.
+    #[inline]
+    pub(crate) unsafe fn enum_tail<'a>(
+        &'a self,
+        slot: GcSlot,
+        inline: &'a mut Option<u64>,
+    ) -> Result<Option<EnumTail<'a>>, GcError> {
+        if let Some((tag, payload)) = slot.inline_parts() {
+            *inline = payload;
+            return Ok(Some((tag, &[], inline.as_slice())));
+        }
+        // SAFETY: the caller keeps the boxed input live.
+        unsafe { self.boxed_enum_tail(slot) }
+    }
+
+    /// Borrow a compact or wide variant. Null and immediates have no object storage.
+    ///
+    /// # Safety
+    /// The supplying owner must keep the object live throughout the loan.
+    #[inline]
+    pub(crate) unsafe fn boxed_enum_tail(
+        &self,
+        slot: GcSlot,
+    ) -> Result<Option<EnumTail<'_>>, GcError> {
+        let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
+        // SAFETY: the initialized header and both tails stay readable under
+        // the heap borrow, which excludes mutation and collection.
+        unsafe {
+            let header = &*ptr.0.as_ptr();
+            Ok(header
+                .variant_tag()
+                .map(|tag| (tag, ptr.refs(), ptr.scalars())))
+        }
+    }
+
     /// Borrow a compact struct or the requested boxed variant. A wider
     /// allocation or failed tag check takes the general effect path.
     ///
@@ -350,10 +398,9 @@ impl GcHeap {
         let ptr = parent.ptr()?;
         // SAFETY: the rooted object has a readable header.
         let header = unsafe { &*ptr.0.as_ptr() };
-        let shape = header.gc_color & (heap::STRUCT | TUPLE_VALUE);
         let valid = match variant {
-            Some(tag) => shape == 0 && header.layout_tag == tag,
-            None => shape == heap::STRUCT,
+            Some(tag) => header.variant_tag() == Some(tag),
+            None => header.gc_color & (heap::STRUCT | TUPLE_VALUE) == heap::STRUCT,
         };
         if !matches!(header.kind, ObjKind::Fields) || !valid {
             return None;

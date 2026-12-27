@@ -77,7 +77,7 @@ impl Value {
         root: GcSlot,
         to: &mut Registers<'_>,
     ) -> Result<(), Fault> {
-        let mut inline = 0;
+        let mut inline = None;
         let tail = Tail::read(heap, &home.layout, root, &mut inline)?;
         if let Some(first) = tail.case.copy_at {
             let dst = to.prepare_copy(home, tail.tag, first, tail.case.tail);
@@ -200,23 +200,23 @@ impl<'a> Tail<'a> {
         heap: &'a GcHeap,
         layout: &'a Layout,
         root: GcSlot,
-        inline: &'a mut u64,
+        inline: &'a mut Option<u64>,
     ) -> Result<Self, Fault> {
         // SAFETY: the input stays live in its owner throughout these
         // non-collecting reads, including every recursive descent.
         let (tag, roots, scalars) = unsafe {
-            let (tag, refs) = if layout.tagged() {
-                (heap.layout_tag(root)?, heap.refs(root)?)
-            } else if layout.product() {
-                heap.struct_tag(root).ok_or(Fault::InvalidAggregateLayout)?;
-                (0, heap.refs(root)?)
+            if layout.tagged() {
+                heap.enum_tail(root, inline)?
+                    .ok_or(Fault::InvalidAggregateLayout)?
             } else {
-                (
-                    0,
-                    heap.tuple_refs(root).ok_or(Fault::InvalidAggregateLayout)?,
-                )
-            };
-            (tag, refs, heap.value_scalars(root, inline)?)
+                let refs = if layout.product() {
+                    heap.struct_tag(root).ok_or(Fault::InvalidAggregateLayout)?;
+                    heap.refs(root)?
+                } else {
+                    heap.tuple_refs(root).ok_or(Fault::InvalidAggregateLayout)?
+                };
+                (0, refs, heap.scalars(root)?)
+            }
         };
         let Some(case) = layout.case(tag) else {
             return Err(Fault::InvalidAggregateLayout);
@@ -274,7 +274,7 @@ impl<'a> Tail<'a> {
                         self.scalars[usize::from(field.argument.scalars)];
                 }
                 Part::Value(child) => {
-                    let mut inline = 0;
+                    let mut inline = None;
                     let nested = Tail::read(heap, child, self.roots[index], &mut inline)?;
                     value.insert(field.first, child.width, nested.gather(heap, child)?);
                 }
