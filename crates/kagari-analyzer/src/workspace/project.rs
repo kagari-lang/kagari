@@ -462,6 +462,7 @@ impl Projection<'_> {
                     dependency_aliases: dependency_aliases.into(),
                     prelude: None,
                     selection_fingerprint: None,
+                    test: false,
                 },
             );
         }
@@ -481,6 +482,7 @@ impl Projection<'_> {
                     dependency_aliases: dependency_aliases.into(),
                     prelude: None,
                     selection_fingerprint: Some(selection.fingerprint()),
+                    test: false,
                 },
             );
         }

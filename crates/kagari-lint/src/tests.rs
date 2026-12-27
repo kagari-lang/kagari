@@ -4,12 +4,13 @@ use crate::{
     usage::binding_usage,
 };
 
-use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
+use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity, PackageId};
 use kagari_core_source::include_foundation;
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     diagnostic::Severity,
     error_codes,
+    package::{PackageEnvironment, PackageScope},
     presentation::LabelStyle,
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
@@ -75,6 +76,14 @@ fn with_core_future(source: SourceSnapshot) -> SourceSnapshot {
 
 fn codes(records: &[DiagnosticRecord], code: &str) -> usize {
     records.iter().filter(|record| record.code == code).count()
+}
+
+fn with_tests(source: SourceSnapshot) -> SourceSnapshot {
+    let scope = PackageScope {
+        test: true,
+        ..Default::default()
+    };
+    source.with_packages(PackageEnvironment::new([(PackageId::new("test"), scope)].into()).unwrap())
 }
 
 fn default_records(snapshot: &ProjectView, root: FileId) -> Vec<DiagnosticRecord> {
@@ -517,6 +526,8 @@ fn declaration_naming_and_trait_contracts() {
 #[case::local_function_usage_and_lexical_policy(include_str!("../tests/fixtures/rules/local-function-usage-and-lexical-policy.kgr"), &[("unused_binding", 1), ("unused_parameter", 2), ("non_snake_case", 1)], identity)]
 #[case::eligible_static_initializers(include_str!("../tests/fixtures/rules/eligible-static-initializers.kgr"), &[("non_upper_case_globals", 1), ("non_snake_case", 1), ("unused_binding", 1), ("unnecessary_var", 1), ("KG_LINT_POLICY", 0)], identity)]
 #[case::valid_names_and_malformed_policy(include_str!("../tests/fixtures/rules/valid-names-and-malformed-policy.kgr"), &[("KG_LINT_POLICY", 5), ("non_upper_camel_case", 0), ("non_upper_case_globals", 0), ("non_snake_case", 1), ("unused_parameter", 1), ("unused_binding", 1)], identity)]
+#[case::test_selection_normal(include_str!("../tests/fixtures/rules/test-selection.kgr"), &[("non_snake_case", 1), ("non_upper_camel_case", 0), ("KG_LINT_POLICY", 0)], identity)]
+#[case::test_selection_test(include_str!("../tests/fixtures/rules/test-selection.kgr"), &[("non_snake_case", 4), ("non_upper_camel_case", 1), ("KG_LINT_POLICY", 1)], with_tests)]
 fn ordinary_rules(
     #[case] source: &str,
     #[case] expected: &[(&str, usize)],

@@ -44,6 +44,7 @@ use kagari_syntax::ast::{
     },
     misc::{FieldList, GenericParamList, ParamList, TraitRef as AstTraitRef, WhereClause},
     module::ModuleSyntax,
+    selection::test_only,
     views::{ExprView, ItemView},
 };
 use kagari_types::{variant::VariantShape, visibility::Visibility};
@@ -82,10 +83,13 @@ impl Lowerer {
     }
 
     /// Collects top-level declarations; cancellation leaves partial work for the caller to reject.
-    pub(crate) fn lower_module(&mut self, module: &ModuleSyntax) {
+    pub(crate) fn lower_module(&mut self, module: &ModuleSyntax, test: bool) {
         for item in module.items() {
             if self.cancel.check().is_err() {
                 break;
+            }
+            if !test && test_only(item) {
+                continue;
             }
             match item {
                 ItemView::Error(_) => {}

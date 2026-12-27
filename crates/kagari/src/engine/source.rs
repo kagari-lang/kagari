@@ -495,6 +495,11 @@ impl SourceSession {
         driver: Driver<'_>,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
+        if source.packages().scopes().values().any(|scope| scope.test) {
+            return Err(inputs::source_error(
+                "a test snapshot requires test suite preparation",
+            ));
+        }
         let snapshot = self.analyze_inputs(source, false, driver, cancel)?;
         SourceAnalysis::capture(snapshot, file, None, self.source_providers.clone(), None)
     }

@@ -7,14 +7,14 @@ use crate::{
         AssociatedDefault, AssociatedType, FunctionBody, ImplBlock, ImplTrait, Member, MethodDef,
         Supertraits, TraitDef,
     },
-    parser::core::Parser,
+    parser::{core::Parser, grammar::attributes::Target},
     token::TokenKind,
 };
 
 impl Parser<'_> {
     pub(crate) fn parse_trait(&mut self) -> TraitDef {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::TraitKw, DiagnosticKind::ExpectedTraitKeyword);
         let name = self.parse_name(DiagnosticKind::ExpectedTraitName);
@@ -45,7 +45,7 @@ impl Parser<'_> {
 
     pub(crate) fn parse_impl(&mut self) -> ImplBlock {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let keyword = self.expect(TokenKind::ImplKw, DiagnosticKind::ExpectedImplKeyword);
         let generics = self.parse_generic_params();
         let trait_clause = self.impl_target_followed_by_for().then(|| {
@@ -113,7 +113,7 @@ impl Parser<'_> {
 
     fn parse_method(&mut self, allow_visibility: bool) -> MethodDef {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Nested);
         if !allow_visibility && self.at(TokenKind::PubKw) {
             self.error_here(DiagnosticKind::UnexpectedToken);
         }
@@ -159,7 +159,7 @@ impl Parser<'_> {
 
     fn parse_associated_type(&mut self) -> AssociatedType {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Nested);
         if self.at(TokenKind::PubKw) {
             self.error_here(DiagnosticKind::UnexpectedToken);
         }

@@ -18,6 +18,9 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Debug, Clone, Default)]
 pub struct ProjectOptions {
     pub selection: MemberSelection,
+    /// Enable test-only items in each selected root. Dependencies always
+    /// retain their ordinary selection, even if also selected as roots.
+    pub test: bool,
     /// Explicit immutable providers; dependency keys never initiate remote lookup.
     pub hosts: BTreeMap<String, Arc<HostPackage>>,
     pub resolution: ResolutionOptions,
@@ -86,6 +89,7 @@ impl ProjectDiscovery {
                 .into_iter()
                 .map(|(directory, _)| path::relative(&workspace.directory, directory)),
             options.module_limits,
+            options.test,
             cancel,
         )?;
         cancel.check()?;

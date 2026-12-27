@@ -300,9 +300,10 @@ work and acceptance criteria.
   pending CI.
 
 
-- [Script testing](script-testing-design.md): proposed `kg test`, source-owned
-  `#[test]` functions and host-orchestrated fixtures; design only, separate from
-  formatter/checker/linter implementation.
+- [Script testing](script-testing-design.md) covers private `#[test]`
+  functions, root-only test selection, an in-memory SDK suite and serial
+  `kg test`. See the [reviewed implementation sequence](script-testing-design.md#implementation-gates-and-acceptance)
+  for current progress, tooling and parallel execution gates.
 - [Toolchain distribution and remaining modes](implementation-roadmap.md#toolchain-distribution-and-modes):
   SDK/CLI distribution and the separate REPL proposal; source packages are
   specified above.

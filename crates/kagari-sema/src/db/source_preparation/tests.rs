@@ -644,6 +644,62 @@ fn separately_supplied_extent_keeps_its_own_revision_and_root_error() {
 }
 
 #[test]
+fn test_selection_reuses_syntax_but_rebuilds_logical_owners() {
+    let cancel = CancellationToken::default();
+    let owner = PackageId::new("rules");
+    let root = Arc::new(
+        SourceFile::new_in_module(
+            "rules.kgr",
+            include_str!("../../../tests/fixtures/selection/root.kgr"),
+            ModuleIdentity::root(owner.clone()),
+        )
+        .unwrap(),
+    );
+    let inputs = |test| {
+        SourceSnapshot::single_file(root.clone()).with_packages(
+            PackageEnvironment::new(
+                [(
+                    owner.clone(),
+                    PackageScope {
+                        test,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            )
+            .unwrap(),
+        )
+    };
+    let mut db = SemanticDb::default();
+    let normal = db.snapshot(inputs(false), &cancel).unwrap();
+    let selected = normal
+        .source_reuse()
+        .snapshot(&mut db, inputs(true), &cancel)
+        .unwrap();
+    let again = selected
+        .source_reuse()
+        .snapshot(&mut db, inputs(false), &cancel)
+        .unwrap();
+    for view in [&normal, &again] {
+        assert_eq!(user_files(view, root.id()).count(), 1);
+        let module = view.module(root.id()).unwrap();
+        assert_eq!(module.items().functions.len(), 1);
+        assert_eq!(module.items().functions[0].name, "rule");
+        assert!(module.items().type_aliases.is_empty());
+        assert_eq!(view.check_root(root.id(), &cancel).unwrap().errors, 0);
+    }
+    let module = selected.module(root.id()).unwrap();
+    assert!(std::ptr::eq(
+        module.entry.parsed.physical(),
+        normal.module(root.id()).unwrap().entry.parsed.physical()
+    ));
+    assert_eq!(user_files(&selected, root.id()).count(), 2);
+    assert_eq!(module.items().functions.len(), 2);
+    assert_eq!(module.items().type_aliases[0].name, "Count");
+    assert_eq!(selected.check_root(root.id(), &cancel).unwrap().errors, 0);
+}
+
+#[test]
 fn changing_only_package_environment_reuses_source_products_not_imports() {
     let cancel = CancellationToken::default();
     let app = PackageId::new("app");

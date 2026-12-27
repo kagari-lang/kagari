@@ -167,10 +167,10 @@ They have no relation to the build-speed measurement in step 04.
   [distribution checks](stdlib-expansion-plan.md#distribution-acceptance).
   Measure optional dependency and image costs separately from idle and
   active service memory. Do not activate future libraries for the baseline.
-* **Test tooling** can start once the assertion contract is stable.
-  Pair [source-owned tests](script-testing-design.md) with the CLI work
-  after 06. Add deterministic time and service fixtures with their owners.
-  The runner stays independent of the frozen benchmark and service APIs.
+* **Test tooling** can use the existing [assertion contract](spec/failure-semantics.md#explicit-script-failures).
+  Follow the [source-owned tests plan](script-testing-design.md#implementation-gates-and-acceptance)
+  for selection and analysis isolation. Keep the runner independent
+  of the frozen benchmark and later time and service fixtures.
 * **After 06**, deliver the next four rows in order. If an application case
   hits the known trait-order bug or another compiler blocker, pull its
   correctness fix forward from 07. Retain the failing case and the frozen
@@ -4239,12 +4239,13 @@ with no unique behavior to transfer. No code was copied; the old workspace decla
 private/deleted/wiki/project material before deletion; no remote mutation has been
 performed and no build/test depends on that repository.
 
-The [script testing design](script-testing-design.md) proposes `kg test` with
-source-owned private `#[test]` functions, limited `#[cfg(test)]` selection,
-verified test entries and per-case runtime isolation. Ordinary tests use the
-default CLI environment; hosts orchestrate custom-service fixtures through shared
-testing capabilities. Design is authorized; implementation is unstarted and
-separate from TT01-TT05. Test-mode check/lint options belong to that later work.
+The [script testing plan](script-testing-design.md) is active.
+ST01–ST04 cover mode-aware discovery, a
+checked inventory, in-memory SDK suites and serial `kg test`. Only the
+selected root enables test items. Each case gets a fresh actor on the
+same linked image. ST05 covers dual-mode check and lint. ST06 depends
+on measured benefit and isolated case output. The [acceptance gates](script-testing-design.md#implementation-gates-and-acceptance)
+are independent of GC and observability work.
 
 `kg repl` remains a separate unimplemented mode, now specified in the
 [interactive REPL design](repl-design.md) (`R01`–`R02`, sharing

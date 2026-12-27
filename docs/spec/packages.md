@@ -391,6 +391,19 @@ dependencies. Formatting uses this policy; ordinary resolution uses
 `WithLocalDependencies`. This is one manifest/member loader with an explicit policy,
 not a separate interpretation of package syntax. See [source-tool selection](toolchain-tools.md#commands-and-selection).
 
+## Test selection
+
+Ordinary requests exclude test declarations. A test request enables them
+only for its selected root. Each selected workspace member is a separate
+root with ordinary dependencies, even when a dependency is also selected.
+Mode participates in discovery and analysis reuse without changing package
+identity or lock resolution. An excluded external module is never probed
+by compilation. A selected one follows the usual ambiguity, containment
+and input checks. Project formatting follows all authored member modules.
+See [test attributes](syntax.md#test-selection) and the
+[implementation plan](../script-testing-design.md#implementation-gates-and-acceptance)
+for availability of test tooling.
+
 ## Checking and host entries
 
 Package acquisition follows declared dependencies. Module discovery follows `mod`

@@ -15,7 +15,7 @@ use kagari_source::{
     identity::FileSpan,
     presentation::{DiagnosticLabel, LabelStyle},
 };
-use kagari_syntax::ast::{borrow::Ast, misc::ParamList, visit::NodeRef};
+use kagari_syntax::ast::{borrow::Ast, misc::ParamList, selection::test_only, visit::NodeRef};
 use kagari_types::language::Protocol;
 
 pub(crate) fn collect(
@@ -45,11 +45,11 @@ pub(crate) fn collect(
     if declarations_eligible {
         derived_hash(snapshot, facts, out, cancel)?;
     }
-    let syntax = file.syntax();
-    for node in syntax.descendants() {
-        cancel.check()?;
-        // Module traversal excludes child bodies; bodyless callable parameters
-        // have their known owner here instead of recovering it through parents.
+    let mut check_node = |node: NodeRef<'_>| {
+        // Inline bodies belong to their own logical modules.
+        if matches!(node, NodeRef::ModuleBody(_)) || cancel.check().is_err() {
+            return false;
+        }
         if declarations_eligible {
             match node {
                 NodeRef::FnDef(function) if function.body().is_none() => {
@@ -66,7 +66,7 @@ pub(crate) fn collect(
             _ => node.declaration_name(),
         };
         let Some(name) = name else {
-            continue;
+            return true;
         };
         let span = name.body_span();
         let id = match node {
@@ -87,12 +87,20 @@ pub(crate) fn collect(
             {
                 LintId::NonSnakeCase
             }
-            _ => continue,
+            _ => return true,
         };
         if let Some(location) = file.source().span(span) {
             naming(id, name.source_text(), location, out);
         }
+        true
+    };
+    for item in file.syntax().items() {
+        cancel.check()?;
+        if facts.lowered.test || !test_only(item) {
+            NodeRef::from(item).visit(&mut check_node);
+        }
     }
+    cancel.check()?;
 
     for binding in usage::binding_usage(file, cancel)? {
         cancel.check()?;

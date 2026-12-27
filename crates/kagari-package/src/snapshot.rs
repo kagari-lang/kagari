@@ -26,6 +26,7 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct CapturedPackage {
     tree: Arc<ModuleTree>,
+    test: bool,
     source_bytes: usize,
     fingerprint: String,
     dependencies: BTreeMap<String, PackageSelection>,
@@ -117,6 +118,7 @@ impl ProgramInputs {
             scopes.insert(
                 id.clone(),
                 PackageScope {
+                    test: package.test,
                     dependency_aliases: package
                         .dependencies
                         .iter()
@@ -153,6 +155,11 @@ impl ProgramInputs {
 
     pub fn root(&self) -> &PackageSelection {
         &self.root
+    }
+
+    /// Whether this capture includes test-only declarations in its root.
+    pub fn is_test(&self) -> bool {
+        self.packages[&self.root].test
     }
 
     pub fn packages(&self) -> &BTreeMap<PackageSelection, Arc<CapturedPackage>> {
@@ -221,7 +228,7 @@ impl ResolvedGraph {
         limits: ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<ProgramCapture, PackageError> {
-        self.capture_root(input, root, limits, cancel, None)
+        self.capture_root(input, root, limits, false, cancel, None)
     }
 }
 
@@ -239,11 +246,16 @@ impl Discovery {
         package: &ResolvedPackage,
         input: &impl SourceInput,
         limits: ModuleLimits,
+        test: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
         let (discovery, directory) = match &package.source {
             PackageSource::Local { directory } => (
-                ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?,
+                if test {
+                    ModuleDiscovery::load_authored(input, &package.manifest.root, limits, cancel)?
+                } else {
+                    ModuleDiscovery::load(input, &package.manifest.root, limits, cancel)?
+                },
                 directory.as_str(),
             ),
             PackageSource::Host(host) => (
@@ -252,7 +264,11 @@ impl Discovery {
             ),
         };
         let captured = if let Ok(tree) = discovery.complete_tree() {
-            let mut content = Hasher::new_derive_key("kagari package source snapshot v1");
+            let mut content = Hasher::new_derive_key(if test {
+                "kagari test package source snapshot v1"
+            } else {
+                "kagari package source snapshot v1"
+            });
             hash_field(
                 &mut content,
                 path::relative(directory, &package.manifest.root).as_bytes(),
@@ -272,6 +288,7 @@ impl Discovery {
             }
             Some(Arc::new(CapturedPackage {
                 tree: Arc::clone(tree),
+                test,
                 source_bytes,
                 fingerprint: content.finalize().to_hex().to_string(),
                 dependencies: package.dependencies.clone(),
@@ -292,13 +309,14 @@ impl ResolvedGraph {
         input: &impl InputTree,
         members: impl ExactSizeIterator<Item = String>,
         limits: ModuleLimits,
+        test: bool,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<String, ProgramCapture>, PackageError> {
         let mut shared = (members.len() > 1 && input.stable_during_capture()).then(BTreeMap::new);
         let mut roots = BTreeMap::new();
         for member in members {
             let root = &self.members()[&member];
-            let result = self.capture_root(input, root, limits, cancel, shared.as_mut())?;
+            let result = self.capture_root(input, root, limits, test, cancel, shared.as_mut())?;
             roots.insert(member, result);
         }
         Ok(roots)
@@ -309,6 +327,7 @@ impl ResolvedGraph {
         input: &impl SourceInput,
         root: &PackageSelection,
         limits: ModuleLimits,
+        test: bool,
         cancel: &CancellationToken,
         mut shared: Option<&mut BTreeMap<&'a PackageSelection, Discovery>>,
     ) -> Result<ProgramCapture, PackageError> {
@@ -321,14 +340,17 @@ impl ResolvedGraph {
         for selection in self.closure(root, cancel)? {
             cancel.check()?;
             let package = &self.packages[&selection];
-            let found = match shared.as_deref_mut() {
+            // A selected test root occurs once. Only Normal discoveries
+            // can be shared with other roots in this request.
+            let root_tests = test && &selection == root;
+            let found = match shared.as_deref_mut().filter(|_| !root_tests) {
                 Some(table) => match table.entry(package.selection()) {
                     Entry::Occupied(entry) => entry.get().clone(),
                     Entry::Vacant(entry) => entry
-                        .insert(Discovery::load(package, input, limits, cancel)?)
+                        .insert(Discovery::load(package, input, limits, false, cancel)?)
                         .clone(),
                 },
-                None => Discovery::load(package, input, limits, cancel)?,
+                None => Discovery::load(package, input, limits, root_tests, cancel)?,
             };
             discoveries.insert(selection.clone(), found.report);
             let Some(captured) = found.package else {

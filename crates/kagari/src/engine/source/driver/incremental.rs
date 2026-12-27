@@ -456,6 +456,7 @@ impl Driver<'_> {
         let _stage = observe::span("driver.build");
         let cancel = &options.lowering.cancel;
         let mut request = inputs.into();
+        PackageBuildInput::require_normal(request.inputs)?;
         let require_entry = request.require_entry;
         let mut previous = request.previous.take();
         if let Some(previous) = &mut previous {
@@ -567,6 +568,7 @@ impl Driver<'_> {
         cancel: &CancellationToken,
     ) -> CompileResult<Option<Generation>> {
         let request = inputs.into();
+        PackageBuildInput::require_normal(request.inputs)?;
         let bodies = queries
             .map(|q| q.start(session, request.inputs, cancel))
             .transpose()?;

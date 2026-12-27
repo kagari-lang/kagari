@@ -141,6 +141,7 @@ pub mod format;
 pub mod item;
 pub mod misc;
 pub mod module;
+pub mod selection;
 pub mod site;
 pub mod stmt;
 pub mod tokens;

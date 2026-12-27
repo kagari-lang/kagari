@@ -1722,6 +1722,18 @@ place_suffix    ::= "." IDENT
 
 This category is used by semantic rules, even where the grammar above still permits a broader `expr`.
 
+## Test selection
+
+Outer `#[test]` marks a module-level Script function for the test variant.
+Outer `#[cfg(test)]` selects a module-level item, including an import or
+an entire module, only in that variant. A function can carry both controls.
+Each control can occur once. Reject arguments on the marker, other
+predicates, additional arguments, malformed forms and unsupported targets.
+These controls use the existing grammar. Inspect all syntax and control
+forms in opened files, including excluded inline bodies. Only active items
+participate in name collection, type checking, implementation selection
+and executable lowering. See [package selection](packages.md#test-selection).
+
 ## Non-Grammatical Constraints
 
 The following rules are part of the language design, but cannot be fully expressed in EBNF alone:

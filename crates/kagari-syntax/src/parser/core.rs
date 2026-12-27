@@ -5,7 +5,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     literal::decode_string_literal_with_cancellation,
@@ -351,6 +351,13 @@ impl<'a> Parser<'a> {
             if let Some(reason) = reason {
                 kind = DiagnosticKind::InvalidLiteral { reason };
             }
+        }
+        self.error_at(kind, span);
+    }
+
+    pub(crate) fn error_at(&mut self, kind: DiagnosticKind, span: Span) {
+        if self.stopped.is_some() {
+            return;
         }
         if self.diagnostics.len() < self.limits.max_diagnostics {
             self.diagnostics

@@ -19,7 +19,10 @@ use crate::{
     parser::{
         core::{Built, Parser},
         grammar::{
-            attributes::AttributedItemKind::{Keyword, ModifiedStruct, UnrecognizedPrefixedItem},
+            attributes::{
+                AttributedItemKind::{Keyword, ModifiedStruct, UnrecognizedPrefixedItem},
+                Target,
+            },
             signature::PathContext,
         },
     },
@@ -90,10 +93,12 @@ impl Parser<'_> {
                 .with_nesting(Self::parse_module_def)
                 .map(|node| Item::ModuleDef(Box::new(node))),
             Some(TokenKind::UseKw) => Some(Item::UseDecl(Box::new(self.parse_use()))),
-            Some(TokenKind::FnKw | TokenKind::AsyncKw) => match self.parse_function().node {
-                Required::Present(function) => Some(Item::FnDef(Box::new(function))),
-                Required::Missing { .. } => None,
-            },
+            Some(TokenKind::FnKw | TokenKind::AsyncKw) => {
+                match self.parse_function(Target::Function).node {
+                    Required::Present(function) => Some(Item::FnDef(Box::new(function))),
+                    Required::Missing { .. } => None,
+                }
+            }
             Some(TokenKind::ConstKw) => Some(Item::ConstDef(Box::new(self.parse_const(false)))),
             Some(TokenKind::StaticKw) => Some(Item::StaticDef(Box::new(self.parse_static()))),
             Some(TokenKind::StructKw) => Some(self.parse_struct(None)),
@@ -147,7 +152,7 @@ impl Parser<'_> {
 
     fn parse_module_def(&mut self) -> ModuleDef {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::ModKw, DiagnosticKind::ExpectedModuleKeyword);
         let name = self.parse_name(DiagnosticKind::ExpectedModuleName);
@@ -173,9 +178,9 @@ impl Parser<'_> {
         }
     }
 
-    pub(crate) fn parse_function(&mut self) -> Built<FnDef> {
+    pub(super) fn parse_function(&mut self, target: Target) -> Built<FnDef> {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(target);
         let visibility = self.parse_visibility();
         let native_keyword = self.eat(TokenKind::NativeKw);
         let async_keyword = self.eat(TokenKind::AsyncKw);
@@ -218,7 +223,11 @@ impl Parser<'_> {
 
     pub(crate) fn parse_const(&mut self, associated: bool) -> ConstDef {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(if associated {
+            Target::Nested
+        } else {
+            Target::Item
+        });
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::ConstKw, DiagnosticKind::ExpectedConstKeyword);
         let name = self.parse_name(DiagnosticKind::ExpectedConstName);
@@ -254,7 +263,7 @@ impl Parser<'_> {
 
     pub(crate) fn parse_static(&mut self) -> StaticDef {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::StaticKw, DiagnosticKind::UnexpectedToken);
         let binding = self.parse_binding_kind(DiagnosticKind::ExpectedBindingKeyword);
@@ -343,7 +352,7 @@ impl Parser<'_> {
 
     fn parse_field(&mut self) -> Built<Field> {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Nested);
         let visibility = self.parse_visibility();
         let binding = self.parse_binding_kind(DiagnosticKind::ExpectedFieldBinding);
         let name = self.parse_name(DiagnosticKind::ExpectedFieldName);
@@ -366,7 +375,7 @@ impl Parser<'_> {
 
     fn parse_struct(&mut self, modifier_index: Option<usize>) -> Item {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         // Prefix recovery can leave us elsewhere or stop with an unparsed suffix.
         // Consume only the exact modifier selected by lookahead.
@@ -528,7 +537,7 @@ impl Parser<'_> {
 
     fn parse_enum(&mut self) -> EnumDef {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::EnumKw, DiagnosticKind::ExpectedEnumKeyword);
         let name = self.parse_name(DiagnosticKind::ExpectedEnumName);
@@ -566,7 +575,7 @@ impl Parser<'_> {
 
     fn parse_module_type(&mut self) -> TypeAlias {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::TypeKw, DiagnosticKind::UnexpectedToken);
         let name = self.parse_name(DiagnosticKind::ExpectedFunctionName);
@@ -610,7 +619,7 @@ impl Parser<'_> {
 
     fn parse_use(&mut self) -> UseDecl {
         let mark = self.begin();
-        let attributes = self.parse_attributes();
+        let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
         let keyword = self.expect(TokenKind::UseKw, DiagnosticKind::ExpectedUseKeyword);
         let tree = self.parse_use_tree().node;

@@ -1,0 +1,19 @@
+fn rule() -> i32 {
+    42
+}
+
+#[cfg(test)]
+type Count = i32;
+
+#[test]
+fn local() {
+    val count: Count = rule();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nested() {
+        super::local();
+    }
+}

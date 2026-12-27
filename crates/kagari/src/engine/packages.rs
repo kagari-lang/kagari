@@ -19,11 +19,21 @@ pub struct PackageBuildInput {
 }
 
 impl PackageBuildInput {
+    pub(super) fn require_normal(source: &ProgramInputs) -> CompileResult<()> {
+        if source.is_test() {
+            return Err(EmbeddingError::Source {
+                message: "a test root requires test suite preparation".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn capture(
         session: &SourceSession,
         source: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
+        Self::require_normal(source)?;
         Ok(Self {
             fingerprint: session.package_fingerprint(source, cancel)?,
             source: source.clone(),

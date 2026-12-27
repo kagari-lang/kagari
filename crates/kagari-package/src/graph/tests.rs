@@ -939,6 +939,54 @@ impl InputTree for Changing<'_> {
 }
 
 #[test]
+fn test_roots_do_not_share_normal_dependency_discovery() {
+    let cancel = CancellationToken::default();
+    let mut input = local_sources("#[cfg(test)] mod cases;");
+    input.files.insert(
+        "tool/Kagari.toml".into(),
+        "[package]\nname='tool'\nversion='1.0.0'\n[dependencies]\nshared={path='../shared'}".into(),
+    );
+    input.files.insert("tool/src/lib.kgr".into(), "".into());
+    input.files.insert("shared/src/cases.kgr".into(), "".into());
+    // Members are selected by directory. Exercise the shared package as
+    // a dependency before its own test suite, then in the opposite order.
+    for consumer in ["game", "tool"] {
+        let options = ProjectOptions {
+            selection: MemberSelection::Names(vec![consumer.into(), "shared".into()]),
+            test: true,
+            ..Default::default()
+        };
+        let project = ProjectInputs::load(&input, "", &options, &cancel).unwrap();
+        let app = &project.programs()[consumer];
+        let suite = &project.programs()["shared"];
+        let dependency = &app.packages()[suite.root()];
+        let selected = &suite.packages()[suite.root()];
+        assert_eq!(dependency.tree().files.len(), 1);
+        assert!(selected.tree().files.contains_key("shared/src/cases.kgr"));
+
+        let mut database = SourceDatabase::default();
+        let first = app.source_snapshot(&mut database, &cancel).unwrap();
+        let second = suite.source_snapshot(&mut database, &cancel).unwrap();
+        let shared = suite.root().family.package_id();
+        assert!(!first.packages().scope(&shared).unwrap().test);
+        assert!(second.packages().scope(&shared).unwrap().test);
+
+        // The consumer itself has identical input bytes in both modes.
+        let ordinary = project
+            .graph()
+            .capture(&input, app.root(), options.module_limits, &cancel)
+            .unwrap();
+        assert!(app.is_test());
+        assert!(!ordinary.is_test());
+        assert_ne!(app.fingerprint(), ordinary.fingerprint());
+        assert_eq!(
+            dependency.fingerprint(),
+            ordinary.packages()[suite.root()].fingerprint()
+        );
+    }
+}
+
+#[test]
 fn shared_discovery_has_one_request_lifetime_and_independent_root_reports() {
     let cancel = CancellationToken::default();
     let mut input = local_sources("mod leaf;");
