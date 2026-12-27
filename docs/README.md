@@ -366,8 +366,8 @@ work and acceptance criteria.
   and a fast text-IR `MockBuilder` become thin mechanical translators; not
   implemented.
 - [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
-  cover actor data, callback lifetimes and owned resources. See the
-  [embedding API](spec/embedding-api.md) for current behavior and
+  cover callback lifetimes and owned resources. See the
+  [embedding API](spec/embedding-api.md#actor-data) for actor data and
   [Host interop measurements](../benchmarks/README.md#host-interop) for costs.
 - [Compiler diagnostics](spec/error-reporting.md#source-tool-diagnostics)
   cover stable codes, source revisions and recovery. See [CLI output](spec/toolchain-tools.md#output-contracts)

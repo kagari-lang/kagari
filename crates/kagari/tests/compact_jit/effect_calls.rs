@@ -187,6 +187,7 @@ impl HostFn for Drive {
             state.attempts += 1;
             (state.producer, state.swallowed.clone(), state.attempts)
         })?;
+        *ctx.actor_data_mut::<i32>()? = seed;
         let result = ctx.reenter(producer, (seed,));
         match mode {
             1 if EXECUTION_CANCELLATION => {
@@ -194,15 +195,27 @@ impl HostFn for Drive {
                     panic!("nested producer did not return an execution error: {result:?}");
                 };
                 assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+                // Even a wrong-type lookup must report the original reentry failure.
+                for fault in [
+                    ctx.actor_data::<bool>().unwrap_err(),
+                    ctx.actor_data_mut::<i32>().unwrap_err(),
+                ] {
+                    assert!(matches!(fault, NativeFault::Execution(e) if Arc::ptr_eq(&e, &error)));
+                }
                 swallowed.store(true, Ordering::Relaxed);
                 Ok(999)
             }
             1 => {
                 assert_eq!(result?, 5);
+                assert_eq!(*ctx.actor_data::<i32>()?, 5);
                 Ok(999)
             }
             2 => panic_any(ProviderPanic(result?)),
-            _ => Ok(result? + attempts),
+            _ => {
+                let output = result?;
+                assert_eq!(*ctx.actor_data::<i32>()?, seed);
+                Ok(output + attempts)
+            }
         }
     }
 }
@@ -215,6 +228,8 @@ impl NativeFn for CancelHere {
 
     fn call(ctx: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
         // Cancel from inside the producer, after its JIT frame has been entered.
+        assert_eq!(*ctx.actor_data::<i32>()?, -2);
+        *ctx.actor_data_mut::<i32>()? = 5;
         ctx.cancel().cancel();
         Ok(5)
     }
@@ -373,7 +388,8 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     .unwrap();
     let program = super::mixed_engine(engine, &product, "interpreted")
         .link(product, &cancel)
-        .unwrap();
+        .unwrap()
+        .into_shared();
     let run = program
         .bind::<(HostRoot<Driver>, i32, i32), i32>("run")
         .unwrap();
@@ -381,11 +397,12 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .bind_async::<(HostRoot<Driver>, i32, i32), i32>("scheduled_run")
         .unwrap();
     let committed = program.bind::<(), i32>("committed").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
+    let limits = RuntimeLimits {
         // Force collections during the reentered allocation loop.
         max_heap_bytes: 32 * 1024,
         ..Default::default()
-    });
+    };
+    let mut actor = program.runtime_with_data(limits, 0_i32);
     // The public-entry control warms all three frame windows.
     // The first child returns zero. Only its sibling reaches the Native callback.
     let trace = program.bind::<(), i32>("trace_entry").unwrap();
@@ -446,6 +463,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         2,
         "cancelled producer entered JIT"
     );
+    assert_eq!(actor.actor_data::<i32>(), Some(&5));
     let committed_after_attempt = if EXECUTION_CANCELLATION { 22 } else { 999 };
     assert_eq!(
         actor.call_with_cancel(committed, (), &cancel).unwrap(),
@@ -462,6 +480,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         Some(&ProviderPanic(15))
     );
     assert_eq!(actor.jit_entries() - before, 2);
+    assert_eq!(actor.actor_data::<i32>(), Some(&7));
     assert_eq!(
         actor.call_with_cancel(committed, (), &cancel).unwrap(),
         committed_after_attempt
@@ -474,6 +493,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         14
     );
     assert_eq!(actor.jit_entries() - before, 2);
+    assert_eq!(actor.actor_data::<i32>(), Some(&3));
     assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 11);
 
     let before = actor.jit_entries();
@@ -521,6 +541,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         3,
         "Future construction, run and the reentered producer enter JIT"
     );
+    assert_eq!(actor.actor_data::<i32>(), Some(&5));
     assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 17);
 
     // JIT → interpreter → Host → JIT. The suspended array and the

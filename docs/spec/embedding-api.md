@@ -146,6 +146,77 @@ alive. A `NativeRef<'call, T>` lasts only for the callback. A
 [Shared snapshot](#rust-snapshot-ownership) has its own Rust owner and can
 outlive the actor.
 
+## Actor data
+
+Give each live actor a Rust value when one installed callback needs
+different state in different instances. Provider captures can still hold
+shared services. The script calls the same function with the same signature
+in both rooms. Entity storage, identity and validity stay with the host.
+
+```rust
+use kagari::prelude::*;
+
+struct Room { score: i32 }
+
+fn example() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .module("game", |m| {
+            m.func_with_ctx("add_score", |cx: &mut NativeCtx<'_, '_>, n: i32| {
+                let room = cx.actor_data_mut::<Room>()?;
+                room.score = room.score.saturating_add(n);
+                Ok::<_, NativeFault>(room.score)
+            })
+        })?
+        .build()?;
+    let program = engine.compile(
+        "use game::add_score; pub fn reward(n: i32) -> i32 { add_score(n) }"
+    )?;
+    let reward = program.bind::<(i32,), i32>("reward")?;
+    let mut a = program.actor_with_data(Room { score: 0 });
+    let mut b = program.actor_with_data(Room { score: 100 });
+    assert_eq!(a.call(reward, (5,))?, 5);
+    assert_eq!(b.call(reward, (5,))?, 105);
+    assert_eq!(a.actor_data::<Room>().map(|r| r.score), Some(5));
+    Ok(())
+}
+```
+
+Choose presence and exact type at creation. The value must be
+`Send + 'static`. The Runtime can move between threads and needs neither
+`Sync` nor `Clone` on the data. `actor_with_limits_and_data(limits, data)`
+overrides execution limits. Both constructors inherit the engine's value
+conversion limits. Plain actors, fixed actors and script test cases start
+without data. An explicit `()` is a value.
+
+| Receiver | `actor_data::<T>()` | `actor_data_mut::<T>()` |
+| --- | --- | --- |
+| `Runtime` | `Option<&T>` | `Option<&mut T>` |
+| `NativeCtx`, `HostCtx` | `Result<&T, NativeFault>` | `Result<&mut T, NativeFault>` |
+
+Lookup happens on demand. Missing or mismatched data yields `None` on the
+Runtime. In callbacks the corresponding `NativeFault::Failed` messages are
+`actor has no data` and `actor data type mismatch`. Propagating the fault
+with `?` produces `RuntimeErrorKind::HostCallFailure`. Existing terminal
+reentry failures take precedence. Unrelated calls can still run.
+
+Use `func_with_ctx` or `host_func` for synchronous access. Any trusted
+provider with a context can request the exact type. Prefer a private
+application type. A downcast provides no isolation between providers.
+Scripts see only exposed operations. Host reservations, payload checks
+and reentry permissions still apply.
+
+A reference borrows the accessor receiver. End the borrow before reentry
+or suspension. During an async drive a synchronous callback can start a
+producer with owned inputs or cloned handles. Detached workers cannot
+borrow the actor. Edit the data between manual drives and reacquire it in
+the next callback. A pending `call_async` borrowing the Runtime excludes
+direct access until completion or drop.
+
+Writes take effect immediately and survive traps, cancellation and compatible
+reloads. Actor teardown retires outstanding tasks before dropping the value.
+Shared producers may outlive an individual wait. GC does not trace Rust
+data. Retained script handles still require roots and the correct actor.
+
 ## Registering modules and values
 
 ```rust

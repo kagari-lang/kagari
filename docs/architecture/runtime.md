@@ -29,6 +29,24 @@ If you are new to the runtime codebase, start with the
 3-stage core file path, noise zones to skip, and a step-by-step memory
 walkthrough.
 
+## Actor-owned Rust data
+
+Each [VM](../../crates/kagari-runtime/src/vm.rs) owns one optional
+`Box<dyn Any + Send>` outside the GC and independent of the Host store.
+A data-free actor allocates nothing for this slot. Ordinary calls, scoped
+Host entry and task drives lend the slot to the same execution context.
+Native dispatch borrows the value by exact type on demand. The context
+borrow enforces exclusivity across reentry without a lock. A parked frame
+retains no such borrow. Publication replaces code and leaves data in place.
+Drop order retires tasks before releasing Rust state.
+
+Like Wasmtime 36's [Store](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Store.html)
+and [Caller](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Caller.html),
+the current invocation lends access to instance state. Kagari keeps
+the [actor data](../spec/embedding-api.md#actor-data) type out of the
+Runtime signature, installation and JIT ABI. Actors sharing one installation
+can supply different types.
+
 ## Single Runtime and preparation boundary
 
 Source acquisition and checking belong to `SourceSession`. The compiler lowers

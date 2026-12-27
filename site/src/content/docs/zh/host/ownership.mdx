@@ -7,13 +7,26 @@ import { source, zhPage } from '@site/links.mjs';
 
 向脚本暴露 Rust 状态之前，先明确**谁拥有这份状态**。Kagari 的 GC 只管理脚本堆对象，绝不扫描任意 Rust 内存，也不会绕过 Rust 的别名与借用规则。
 
-## 三种宿主数据策略选型
+## 宿主数据策略选型
 
 | 策略 | 所有者 | 脚本侧体验 | 适用场景 |
 | --- | --- | --- | --- |
 | **DTO 值转换**（`KagariSchema` / 基本类型） | 两侧各自独立拷贝 | 普通脚本值 | 请求参数、配置、事件、轻量返回值 |
 | **托管原生对象**（`pub native struct` + `NativeRoot<T>`） | Kagari GC 堆 | 带声明方法的共享对象 | 由脚本创建、内部封装不透明 Rust 载荷的实体 |
 | **作用域宿主对象**（`pub host struct` + `Runtime::scope_host`） | 外部 Rust 宿主 | 仅在调用作用域内有效的受控句柄 | 在单次调用期间借出 `&mut World`、游戏状态或会话句柄 |
+| **Actor 数据**（`Program::actor_with_data`） | 单个跟随热更新的 Runtime | 仅能调用宿主开放的操作 | 多个房间或会话使用相同回调，各自保存状态 |
+
+## 在同步回调里访问 Actor 数据
+
+用 `program.actor_with_data(Room { score: 0 })` 和
+`program.actor_with_data(Room { score: 100 })` 创建两个房间。
+只需注册一次 `func_with_ctx` 回调，在回调中通过
+`cx.actor_data_mut::<Room>()?` 借用当前房间。`host_func` 回调也能使用同一接口。
+Rust 可以在两次调用之间通过 `actor.actor_data::<Room>()` 查看房间。
+热更新会保留分数，销毁 Actor 时房间随之释放。
+
+建议用满足 `Send + 'static` 的私有类型。所有拿到上下文的受信任提供方都能请求该类型。
+重入或挂起前结束借用。给后台任务发送它能独立持有的参数，恢复执行时重新借用状态。
 
 ## 托管原生对象与借用检查
 

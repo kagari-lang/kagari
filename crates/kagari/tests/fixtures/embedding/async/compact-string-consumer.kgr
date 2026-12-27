@@ -19,9 +19,10 @@ pub async fn receive(pending: Future<String>) -> String {
         input.await
     };
     val child = wait(pending);
-    val text = async {
-        child.await
-    }.await;
+    val text =
+        async {
+            child.await
+        }.await;
     RESUMES += 1;
     text
 }
@@ -30,6 +31,7 @@ pub async fn scoped(scope: TaskScope, pending: Future<String>) -> String {
     match scope.spawn(pending) {
         Ok(task) => {
             val text = task.await;
+            request(22).await;
             RESUMES += 1;
             text
         },

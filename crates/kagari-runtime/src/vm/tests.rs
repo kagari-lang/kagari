@@ -674,6 +674,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
         }
     };
     let mut execution = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,
@@ -747,6 +748,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         }
     };
     let mut execution = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,
@@ -843,6 +845,7 @@ fn cancelled_reference_entry_obeys_execution_policy() {
         dispatched = true;
     };
     let mut execution = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,

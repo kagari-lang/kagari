@@ -78,6 +78,55 @@ impl Program {
             .with_conversion_limits(self.limits.conversion)
     }
 
+    /// Create a live actor owning one Rust value. Synchronous callbacks
+    /// receiving a context can borrow the value by its exact type. Reload
+    /// preserves it. The value is dropped with the actor, outside the GC.
+    ///
+    /// ```
+    /// # #[cfg(feature = "source")]
+    /// # fn main() -> kagari::Result<()> {
+    /// use kagari::prelude::*;
+    ///
+    /// struct Room { score: i32 }
+    ///
+    /// let engine = Engine::builder()
+    ///     .module("game", |m| {
+    ///         m.func_with_ctx("add_score", |cx: &mut NativeCtx<'_, '_>, n: i32| {
+    ///             let room = cx.actor_data_mut::<Room>()?;
+    ///             room.score = room.score.saturating_add(n);
+    ///             Ok::<_, NativeFault>(room.score)
+    ///         })
+    ///     })?
+    ///     .build()?;
+    /// let program = engine.compile(
+    ///     "use game::add_score; pub fn reward(n: i32) -> i32 { add_score(n) }"
+    /// )?;
+    /// let reward = program.bind::<(i32,), i32>("reward")?;
+    /// let mut a = program.actor_with_data(Room { score: 0 });
+    /// let mut b = program.actor_with_data(Room { score: 100 });
+    /// assert_eq!(a.call(reward, (5,))?, 5);
+    /// assert_eq!(b.call(reward, (5,))?, 105);
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "source"))]
+    /// # fn main() {}
+    /// ```
+    pub fn actor_with_data<T: Any + Send>(&self, data: T) -> Runtime {
+        self.actor_with_limits_and_data(self.limits.runtime, data)
+    }
+
+    /// Supply Rust data and override execution limits for this actor only.
+    /// Value conversions still use the engine's conversion limits.
+    pub fn actor_with_limits_and_data<T: Any + Send>(
+        &self,
+        limits: RuntimeLimits,
+        data: T,
+    ) -> Runtime {
+        self.inner
+            .runtime_with_data(limits, data)
+            .with_conversion_limits(self.limits.conversion)
+    }
+
     /// Start a fresh Runtime pinned to the current code. No heap or
     /// static state is copied, and later publications have no effect.
     pub fn fixed_actor(&self) -> Runtime {

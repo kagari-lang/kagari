@@ -118,6 +118,7 @@ impl Vm {
                 args.push(Argument::Ref(&proxy));
                 args.extend_from_slice(arguments);
                 Execution {
+                    actor_data: &mut self.actor_data,
                     conversion_limits: self.conversion_limits,
                     image: &self.active,
                     scratch,

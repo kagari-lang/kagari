@@ -5916,31 +5916,18 @@ checked scoped arguments and snapshots. The [boundary measurements](../benchmark
 compare per-object and batch updates. Full platform and backend matrices
 remain with CI. Keep these extensions separate from incremental builds.
 
-PG01 unified the SDK around one [live program](spec/embedding-api.md#source-updates).
-The [entry and retention measurements](performance-baseline.md#fixed-and-live-actor-entry-on-windows)
-support pooled synchronous scratch for live actors and an explicit
-fixed actor for hosts that must retain an older image. The private
-test suite keeps the underlying fixed program directly. AD01 adds
-per-actor Rust data after the SDK cutover.
+Use a [live program](spec/embedding-api.md#source-updates) with
+[actor data](spec/embedding-api.md#actor-data) for independent Rust state.
+Entity lookup, identity, validity and storage belong to the host.
 
-PG01 owner checks covered fixed and live handles, competing drafts and
-final adoption after dropping both publishers, cached package edits,
-retained JIT closures, standalone Core-only artifact publication and
-CLI script tests and watch. SDK callers migrated to inherent methods.
-Full workspace tests and exhaustive feature and platform coverage stay
-in CI.
-
-1. **Actor data for synchronous Host functions.** See the
-   [proposed API](#actor-data-for-synchronous-host-functions). The host
-   owns entity lookup, identity, validity and storage.
-2. **Callbacks and subscriptions.** Check installation, signature, actor and
+1. **Callbacks and subscriptions.** Check installation, signature, actor and
    capture eligibility before rooting a callable. Reject scoped Host captures.
    Dispatch by generation, release payload loans before calls and release
    callback roots once on cancellation or owner teardown. Preserve admitted
    invocations independently. Extend the [window scenario](../crates/kagari/tests/sdk_values/ui.rs)
    to check that a named handler selects new code after reload while an existing
    closure retains its body and capture. Discard queued clicks after slot reuse.
-3. **UI and owned resources.** Keep thread-affine command application on the
+2. **UI and owned resources.** Keep thread-affine command application on the
    owning loop and handle a closed loop explicitly. Before allowing general
    non-Copy resources, define indirect allocation accounting, retained edges,
    exclusive edits and non-reentrant teardown on the correct thread. Extend
@@ -5948,127 +5935,6 @@ in CI.
    image buffer, an owned snapshot for saving and idempotent close during a
    save. Check no borrow spans the wait, later edits fail and storage releases
    once, including GC fallback.
-
-### Actor data for synchronous Host functions
-
-**Proposed SDK extension.** Two actors running the same script should be
-able to call one installed Rust function against different application
-state. Today a provider capture is shared and an explicit scoped argument
-changes the script signature. Keep shared services in captures. Give each
-participating actor one owned Rust value whose fields the host chooses.
-Entity identity, lookup, invalidation and storage stay in the application.
-This proposal adds no request context, entity API or type registry.
-
-#### Proposed API
-
-Rust sketch using the existing [embedding API](spec/embedding-api.md#getting-started).
-This sketch uses the [single SDK program](spec/embedding-api.md#source-updates)
-and adds data to live actors. Fixed execution remains available through
-its explicit constructors. No family of fixed data overloads is proposed.
-
-```text
-use kagari::prelude::*;
-
-struct Room { score: i32 }
-
-fn example() -> kagari::Result<()> {
-    let engine = Engine::builder()
-        .module("game", |m| {
-            m.func_with_ctx("add_score",
-                |cx: &mut NativeCtx<'_, '_>, n: i32| -> Result<i32, NativeFault> {
-                    let room = cx.actor_data_mut::<Room>()?;
-                    room.score = room.score.saturating_add(n);
-                    Ok(room.score)
-                })
-        })?
-        .build()?;
-    let program = engine.compile(
-        "use game::add_score; pub fn reward(n: i32) -> i32 { add_score(n) }"
-    )?;
-    let reward = program.bind::<(i32,), i32>("reward")?;
-    let mut a = program.actor_with_data(Room { score: 0 });
-    let mut b = program.actor_with_data(Room { score: 100 });
-    assert_eq!(a.call(reward, (5,))?, 5);
-    assert_eq!(b.call(reward, (5,))?, 105);
-    assert_eq!(a.actor_data::<Room>().map(|r| r.score), Some(5));
-    Ok(())
-}
-```
-
-All data methods require `T: Send + 'static`. Exclusive driving allows
-moving the Runtime between threads without requiring `Sync` or `Clone`.
-
-| Receiver | Proposed methods | Behavior |
-| --- | --- | --- |
-| `Program` | `actor_with_data<T>(&self, data: T)`, `actor_with_limits_and_data<T>(&self, limits: RuntimeLimits, data: T)` | Return the existing `Runtime`. Preserve engine conversion limits and inherit execution limits unless explicitly overridden. |
-| `Runtime` | `actor_data<T>(&self) -> Option<&T>`, `actor_data_mut<T>(&mut self) -> Option<&mut T>` | Inspect or edit from Rust when the actor is available. Absent or wrong type yields `None`. |
-| `NativeCtx`, `HostCtx` | `actor_data<T>(&self) -> Result<&T, NativeFault>`, `actor_data_mut<T>(&mut self) -> Result<&mut T, NativeFault>` | Borrow for the lifetime of the accessor receiver. Propagate failures with `?`. |
-
-Bind presence and concrete type at creation. Avoid a consuming setter on
-`Runtime` because a movable actor may already hold suspended work. Existing
-constructors and [script test cases](../crates/kagari/src/engine/source/testing.rs)
-continue to create actors without data. No implicit defaults or test factory.
-The host may mutate the value, including replacing fields, between manual
-drives. A pending `call_async` future that borrows the actor still excludes
-direct access.
-
-#### Access and ownership
-
-- Reuse [`func_with_ctx` and `host_func`](../crates/kagari/src/module.rs).
-  Every trusted Rust provider given a `NativeCtx` can request the exact
-  type, including typed Native operations. [`HostCtx`](../crates/kagari-runtime/src/vm/native/host.rs)
-  delegates just these two methods to its private context. Existing
-  handle reservations, access checks and reentry permissions still apply.
-  A downcast checks the type and provides no provider isolation. Prefer
-  a private application type over a common primitive. Scripts have access
-  only through the operations the host exposes.
-- No change to plain `func`, receiver methods or detached producers.
-  Synchronous callbacks during an async script drive may borrow the data,
-  including while creating a pending operation. Release the borrow before
-  reentry or suspension and reacquire it on the next callback. Only owned
-  inputs or explicitly shared handles may leave for a worker.
-- Return references tied to `&self` or `&mut self`, never to the full VM
-  or call lifetime. Rust excludes a live mutable loan across other context
-  operations and any live loan across `HostCtx::reenter`. Preserve existing
-  Host reservations through nested calls. Check prior terminal reentry
-  failure before lookup. Use distinct `NativeFault::Failed` messages for
-  missing data and type mismatch. Propagated errors surface as
-  `RuntimeErrorKind::HostCallFailure` under the existing error precedence.
-  Lookup is lazy. Linking and unrelated calls still work without data.
-- Rust writes take effect immediately and survive later traps, cancellation
-  and compatible reloads. Drop the owned value with the actor. The GC
-  does not trace the Rust value. Existing root and actor identity rules
-  apply to any retained script handles. Explicitly shared resources remain
-  under host control.
-
-#### Implementation and acceptance
-
-1. Add `runtime_with_data(limits, data)` to the underlying
-   [live program](../crates/kagari-runtime/src/api/program.rs).
-   Wire the [SDK constructors](../crates/kagari/src/program.rs) through them.
-   Keep one optional `Box<dyn Any + Send>` in [`Vm`](../crates/kagari-runtime/src/vm.rs)
-   independent of the optional Host store. A data-free actor needs no
-   additional allocation. Borrow the same slot in ordinary execution,
-   [scoped entry](../crates/kagari-runtime/src/vm/host.rs) and
-   [task drives](../crates/kagari-runtime/src/vm/driver.rs).
-2. Share checked access at the slot. Downcast only on request. Use the
-   existing [Native dispatch](../crates/kagari-runtime/src/vm/native.rs)
-   across backends. No new lock, dynamic borrow tracker, callback adapter,
-   script parameter, Host contract field, artifact format or JIT ABI.
-   [Wasmtime 36 Store](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Store.html)
-   and [Caller](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Caller.html)
-   also lend instance state through the current call. Kagari keeps
-   `Runtime` and installed callbacks independent of the application's
-   data type so actors sharing one installation can differ.
-3. Extend [SDK coverage](../crates/kagari/tests/sdk.rs) with the two-room
-   example, custom limits, absent and mismatched data, drop and reload.
-   Reuse [source-free callbacks](../crates/kagari/src/module/tests.rs),
-   [JIT reentry](../crates/kagari/tests/compact_jit/effect_calls.rs) and
-   [async execution](../crates/kagari/tests/async_execution.rs) to cover
-   scoped entry, nested effects, access without Host handles and observing
-   intervening edits on resume. Check cleanup on traps and cancellation.
-   Use compile-fail examples to reject escaping references and loans
-   live across reentry.
 
 ## Async blocks, structured concurrency and Runtime API
 

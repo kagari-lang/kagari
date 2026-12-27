@@ -126,6 +126,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
                 }
             };
             let mut execution = Execution {
+                actor_data: &mut Default::default(),
                 conversion_limits: Default::default(),
                 native: None,
                 observation: None,
@@ -235,6 +236,7 @@ fn formatter_poll_and_limit_precede_the_join() {
                 }
             };
             let result = Execution {
+                actor_data: &mut Default::default(),
                 conversion_limits: Default::default(),
                 native: None,
                 observation: None,

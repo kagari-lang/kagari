@@ -750,6 +750,7 @@ impl Task {
         };
         let mut loan = Loan::take_chain(vm.limits.max_stack_bytes, banks, frames, images);
         let mut execution = Execution {
+            actor_data: &mut vm.actor_data,
             conversion_limits: vm.conversion_limits,
             image: &vm.active,
             scratch: loan.scratch(),

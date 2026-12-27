@@ -44,6 +44,19 @@ impl Runtime {
         Self { vm, watchdog: None }
     }
 
+    /// Borrow the Rust value supplied at construction. Returns `None` if this
+    /// actor has no data or its concrete type differs from `T`.
+    pub fn actor_data<T: Any + Send>(&self) -> Option<&T> {
+        self.vm.actor_data.get().ok()
+    }
+
+    /// Edit this actor's Rust value between drives. Returns `None` for absent
+    /// data or a different concrete type. A borrowed call retains the actor
+    /// until completion or drop.
+    pub fn actor_data_mut<T: Any + Send>(&mut self) -> Option<&mut T> {
+        self.vm.actor_data.get_mut().ok()
+    }
+
     /// Set the bounds applied to each owned value conversion on this actor.
     pub fn with_conversion_limits(mut self, limits: ConversionLimits) -> Self {
         self.vm.conversion_limits = limits;

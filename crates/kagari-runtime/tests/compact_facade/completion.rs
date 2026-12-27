@@ -9,7 +9,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{
-    CompactProviders, Completion, DriveStatus, FutureRoot, Program, RuntimeLimits, StringRoot,
+    CompactProviders, Completion, DriveStatus, FutureRoot, Program, RuntimeLimits, StringRoot, Task,
 };
 use kagari_source::source::SourceFile;
 
@@ -121,6 +121,25 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
     assert_eq!(wake.count(), 1);
 }
 
+#[derive(Default)]
+struct WatchTask(Option<Arc<Task<StringRoot>>>);
+
+impl Drop for WatchTask {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            assert_eq!(
+                task.outcome()
+                    .expect("task retired before actor data")
+                    .result()
+                    .err()
+                    .unwrap()
+                    .code(),
+                "KG_RUNTIME_CANCELLED"
+            );
+        }
+    }
+}
+
 #[test]
 fn dropping_string_producer_cancels_wait_but_producer_does_not_keep_actor_alive() {
     let cancel = CancellationToken::default();
@@ -128,7 +147,9 @@ fn dropping_string_producer_cancels_wait_but_producer_does_not_keep_actor_alive(
     let receive = program
         .bind_async::<(FutureRoot<StringRoot>,), StringRoot>("receive")
         .unwrap();
-    let mut actor = program.runtime(RuntimeLimits::default());
+    let mut actor = program
+        .into_shared()
+        .runtime_with_data(RuntimeLimits::default(), WatchTask::default());
     let (input, complete) = actor.pending::<String>().unwrap();
     let task = actor
         .submit_with_cancel(receive, (&input,), &cancel)
@@ -147,15 +168,18 @@ fn dropping_string_producer_cancels_wait_but_producer_does_not_keep_actor_alive(
     );
 
     let (input, complete) = actor.pending::<String>().unwrap();
-    let task = actor
-        .submit_with_cancel(receive, (&input,), &cancel)
-        .unwrap();
+    let task = Arc::new(
+        actor
+            .submit_with_cancel(receive, (&input,), &cancel)
+            .unwrap(),
+    );
     drop(input);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let wake = Arc::new(WakeCount::default());
     let armed = Arc::downgrade(&wake);
     actor.set_task_waker(Waker::from(wake));
     assert!(armed.upgrade().is_some());
+    actor.actor_data_mut::<WatchTask>().unwrap().0 = Some(task.clone());
     drop(actor);
     assert!(armed.upgrade().is_none());
     assert_eq!(

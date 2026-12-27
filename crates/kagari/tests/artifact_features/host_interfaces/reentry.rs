@@ -44,6 +44,7 @@ impl HostFn for ReentrantRead {
         ctx: &mut HostCtx<'_, 'call, '_>,
         (receiver, amount): (NativeRef<'call, SharedHost<Counter, CounterState>>, i32),
     ) -> Result<i32, NativeFault> {
+        ctx.actor_data_mut::<Vec<i32>>()?.push(amount);
         match amount {
             -1 => Err(NativeFault::Failed("expected host trap")),
             21 => {
@@ -66,6 +67,8 @@ impl HostFn for ReentrantRead {
                     RuntimeErrorKind::HostBorrowConflict,
                     "{error}"
                 );
+                // A recoverable conflict leaves the outer callback usable.
+                assert_eq!(ctx.actor_data::<Vec<i32>>()?.last(), Some(&amount));
                 Ok(amount)
             }
             23 => {
@@ -149,10 +152,11 @@ fn exercise(
     let mutate = program.bind::<HostArgument, i32>("mutate").unwrap();
     let answer = program.bind::<(), i32>("answer").unwrap();
 
-    let mut actor = program.runtime(RuntimeLimits {
+    let limits = RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
-    });
+    };
+    let mut actor = program.runtime_with_data(limits, Vec::<i32>::new());
     let retained = RetainedRoot::default();
     let next = compact::decode(second, &cancel);
     let index = next
@@ -214,6 +218,7 @@ fn exercise(
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(error.to_string().contains("expected host trap"), "{error}");
     check_frames(&mut actor, 1, "read_saved trap");
+    assert_eq!(actor.actor_data::<Vec<i32>>().unwrap(), &[21, 22, -1]);
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -246,6 +251,11 @@ fn exercise(
         "{revoked}"
     );
     check_frames(&mut actor, 1, "read_saved after revocation");
+    assert_eq!(
+        actor.actor_data::<Vec<i32>>().unwrap(),
+        &[21, 22, -1, 23, 21, 21],
+        "reload preserves the history and revocation rejects before the callback"
+    );
     actor.call_with_cancel(clear, (), &cancel).unwrap();
     assert_eq!(actor.call_with_cancel(saved, (21,), &cancel).unwrap(), -1);
 }

@@ -30,7 +30,7 @@ pub(crate) mod watchdog;
 #[cfg(test)]
 mod tests;
 
-use std::{ops::ControlFlow, sync::Arc};
+use std::{any::Any, ops::ControlFlow, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::ResultSlot;
@@ -412,6 +412,36 @@ pub(super) struct Vm {
     observation: Option<BackendCounts>,
     limits: RuntimeLimits,
     pub(super) conversion_limits: ConversionLimits,
+    // Drop after tasks so pending waits retire and task outcomes are
+    // published before Rust state begins its own teardown.
+    pub(super) actor_data: ActorData,
+}
+
+/// Rust-owned state independent of the script heap and optional Host store.
+/// A drive borrows this slot, never a pointer retained in a parked frame.
+#[derive(Default)]
+pub(super) struct ActorData(Option<Box<dyn Any + Send>>);
+
+impl ActorData {
+    pub(super) fn new<T: Any + Send>(value: T) -> Self {
+        Self(Some(Box::new(value)))
+    }
+
+    pub(super) fn get<T: Any + Send>(&self) -> Result<&T, NativeFault> {
+        self.0
+            .as_deref()
+            .ok_or(NativeFault::Failed("actor has no data"))?
+            .downcast_ref()
+            .ok_or(NativeFault::Failed("actor data type mismatch"))
+    }
+
+    pub(super) fn get_mut<T: Any + Send>(&mut self) -> Result<&mut T, NativeFault> {
+        self.0
+            .as_deref_mut()
+            .ok_or(NativeFault::Failed("actor has no data"))?
+            .downcast_mut()
+            .ok_or(NativeFault::Failed("actor data type mismatch"))
+    }
 }
 
 impl Vm {
@@ -430,6 +460,7 @@ impl Vm {
             heap: GcHeap::with_limit(limits.max_heap_bytes),
             conversion_limits: ConversionLimits::default(),
             limits,
+            actor_data: ActorData::default(),
         }
     }
 
@@ -447,6 +478,7 @@ impl Vm {
             heap: GcHeap::with_limit(limits.max_heap_bytes),
             conversion_limits: ConversionLimits::default(),
             limits,
+            actor_data: ActorData::default(),
         }
     }
 
@@ -600,6 +632,7 @@ impl Vm {
             loan.scratch()
         };
         let mut execution = Execution {
+            actor_data: &mut self.actor_data,
             conversion_limits: self.conversion_limits,
             image: &self.active,
             scratch,
@@ -751,6 +784,7 @@ enum RunOutcome<T = Value> {
 }
 
 struct Execution<'a> {
+    actor_data: &'a mut ActorData,
     image: &'a Arc<ProgramImage>,
     scratch: &'a mut Scratch,
     heap: &'a mut GcHeap,
