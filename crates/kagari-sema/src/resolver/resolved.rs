@@ -294,6 +294,10 @@ impl ResolvedNames {
         }
     }
 
+    pub(crate) fn has_binding_conflicts(&self, owner: BodyOwner) -> bool {
+        self.lexical.binding_conflicts.contains_key(&owner)
+    }
+
     pub(crate) fn binding_conflicts(
         &self,
         module: &Module,

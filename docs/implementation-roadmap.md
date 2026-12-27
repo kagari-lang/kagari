@@ -6305,8 +6305,13 @@ payloads. Group child patterns by projection; use declared tuple slots and
 concrete alias applications before inferring gaps. Without a complete shape,
 keep minimum tuple arity. The existing divergent literal regression also
 requires a scalar context; preserve suffixes and apply numeric defaults last.
-PB3 owns
-reuse and reload; PB4 owns Analyzer and focused lint; PB5 migrates remaining
+PB3 reproduced a disk hit hiding both E0307 and E0108. The direct body
+key now declines a constructor or lexical conflict: two affected functions
+rechecked and one unrelated function still hit. The Type-only control reused
+all three. Source compiler identity changed; rebuild cached source products
+and compiler-bound contracts, not executable ABI. Selected Sema update and
+cache checks (13) and SDK reload controls (3) passed. PB4 owns Analyzer
+and focused lint; PB5 migrates remaining
 fixtures and validates execution. Intermediate checkpoints are not release
 candidates: ordinary binding consumers and fast reuse assumptions must migrate
 together before final acceptance. Rebase the [local edit

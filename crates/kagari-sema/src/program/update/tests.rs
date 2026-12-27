@@ -205,7 +205,8 @@ fn adding_a_unit_constructor_rechecks_a_provisional_alias_pattern() {
     let root = insert_import_test_source(
         &mut sources,
         "app",
-        "use pkg::api::Token as Key; fn read(n: i32) -> i32 { match n { Key => 1 } }",
+        "use pkg::api::Token as Key; fn read(n: i32) -> i32 { match n { Key => 1 } } \
+         fn unread() { val Key = 1; } fn parameter(Key: i32) {}",
     );
     insert_import_test_source(&mut sources, "api", "pub struct Token {}");
     let view = db.snapshot(sources.snapshot(), &cancel).unwrap();
@@ -229,10 +230,27 @@ fn adding_a_unit_constructor_rechecks_a_provisional_alias_pattern() {
     let ProgramCheckError::Diagnostics(errors) = error else {
         panic!("{error:?}");
     };
-    assert!(errors.iter().any(|error| error.file == root && matches!(
-        &error.diagnostic.kind,
-        DiagnosticKind::PatternTypeMismatch { expected, found } if expected == "i32" && found.contains("Key")
-    )), "{errors:?}");
+    let mut sites = errors
+        .iter()
+        .map(|error| {
+            assert_eq!(error.file, root);
+            (
+                error.diagnostic.span.unwrap().start,
+                error.diagnostic.kind.code(),
+            )
+        })
+        .collect::<Vec<_>>();
+    sites.sort_unstable();
+    let text = before.root().lowered.source.text();
+    assert_eq!(
+        sites,
+        [
+            (text.find("Key =>").unwrap(), "E0307"),
+            (text.find("Key = 1").unwrap(), "E0307"),
+            (text.find("Key:").unwrap(), "E0108"),
+        ],
+        "{errors:?}"
+    );
 }
 
 #[test]

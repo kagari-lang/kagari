@@ -1,0 +1,19 @@
+mod api;
+
+use crate::api::*;
+
+static var COUNT: i32 = {
+    val Token = 1;
+    0
+};
+
+static var STEP: i32 = {
+    val Key = api::Key {};
+    1
+};
+
+pub fn next() -> i32 {
+    COUNT += STEP;
+    STEP += 1;
+    COUNT
+}

@@ -610,6 +610,63 @@ fn category_only_edit_invalidates_identity_on_an_imported_alias() {
 }
 
 #[test]
+fn disk_direct_bodies_recheck_bindings_after_unit_import() {
+    let bodies = include_str!("../../../tests/fixtures/analysis/incremental/direct_bindings.kgr");
+    let cancel = CancellationToken::default();
+    let check = |text: &str, previous: Option<&[u8]>| {
+        let mut sources = SourceDatabase::default();
+        insert_import_test_source(
+            &mut sources,
+            "provider",
+            "pub struct Token; pub type Scalar = i32;",
+        );
+        let client = insert_import_test_source(&mut sources, "client", text);
+        let package = PackageId::new("pkg");
+        let session = BodySession::new(
+            [1; 32],
+            package.clone(),
+            [package].into(),
+            previous,
+            BTreeMap::new(),
+            &cancel,
+        )
+        .unwrap();
+        let view = SemanticDb::default()
+            .snapshot_with_session(sources.snapshot(), Some(&session), &cancel)
+            .unwrap();
+        let diagnostics = view.diagnostics(client, &cancel).unwrap();
+        (diagnostics, session)
+    };
+
+    let (initial, session) = check(bodies, None);
+    assert!(initial.is_empty(), "{initial:?}");
+    assert_eq!(session.stats().retained, 3);
+    let frame = session.encode(&cancel).unwrap().root;
+
+    // Changing imports rules out the workspace key. A type-only Token leaves
+    // both Value lookups untouched, so all three direct bodies must still hit.
+    let type_only = format!("use pkg::provider::Scalar as Token;\n{bodies}");
+    let (valid, session) = check(&type_only, Some(&frame));
+    assert!(valid.is_empty(), "{valid:?}");
+    assert_eq!(session.stats().reused, 3);
+
+    let unit = format!("use pkg::provider::Token;\n{bodies}");
+    let (cold, _) = check(&unit, None);
+    let errors = cold
+        .iter()
+        .map(|d| {
+            let span = d.span.unwrap();
+            (d.kind.code(), &unit[span.start..span.end])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(errors, [("E0307", "Token"), ("E0108", "Token")]);
+    let (restored, session) = check(&unit, Some(&frame));
+    let stats = session.stats();
+    assert_eq!(restored, cold, "{stats:?}");
+    assert_eq!((stats.checked, stats.reused), (2, 1));
+}
+
+#[test]
 fn cached_argument_evidence_follows_the_current_parameter_site() {
     let mut sources = SourceDatabase::default();
     let provider =

@@ -13,7 +13,8 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::source::text_fingerprint;
-use std::collections::HashSet;
+use rstest::rstest;
+use std::{collections::HashSet, path::Path};
 
 #[test]
 fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
@@ -47,6 +48,42 @@ fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
     program.reload_source(nested)?;
     assert_eq!(actor.call(run, (false,))?, 12);
     assert_eq!(actor.call(run, (true,))?, 13);
+    Ok(())
+}
+
+#[rstest]
+#[case::mismatch("Token", "unit struct pattern `Token`")]
+#[case::same_type("Key", "unit constructor `Key` introduces no binding")]
+fn unit_constructor_import_rechecks_unchanged_static_binding(
+    #[case] name: &str,
+    #[case] reason: &str,
+) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/static-binding");
+    let program = Engine::builder()
+        .build()?
+        .compile_package(root)?
+        .into_shared();
+    let predecessor = program.patch_predecessor().unwrap();
+    let next = program.bind::<(), i32>("next")?;
+    let mut actor = program.actor();
+    assert_eq!(actor.call(next, ())?, 1);
+
+    // Neither local is read. Only its pattern needs the new Value lookup.
+    let api = include_str!("../../../tests/fixtures/sdk/static-binding/src/api.kgr");
+    let edited = api.replace(&format!("{name} {{}}"), &format!("{name};"));
+    let error = program.reload_files([("src/api.kgr", edited)]).unwrap_err();
+    let Some(report) = error.diagnostics() else {
+        panic!("expected a pattern diagnostic before patch preparation: {error:?}");
+    };
+    let [diagnostic] = report.records() else {
+        panic!("expected one pattern diagnostic: {error:?}");
+    };
+    assert_eq!(diagnostic.code, "E0307");
+    assert!(diagnostic.message.contains(reason), "{diagnostic:?}");
+    assert_eq!(report.excerpt(diagnostic.span.unwrap()), Some(name));
+    assert_eq!(program.patch_predecessor(), Some(predecessor));
+    assert_eq!(actor.call(next, ())?, 3);
+    assert_eq!(program.actor().call(next, ())?, 1);
     Ok(())
 }
 

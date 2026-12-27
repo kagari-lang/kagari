@@ -241,6 +241,11 @@ fn direct_key(
     let BodyOwner::Function(slot) = owner else {
         return None;
     };
+    // A parameter can newly hide a constructor even when the body never
+    // reads its name. Such a function must report the fresh lexical error.
+    if names.has_binding_conflicts(owner) {
+        return None;
+    }
     let block = module.block(module.function_body(slot)?);
     for statement in block.statements() {
         indexes.cancel.check().ok()?;
@@ -251,7 +256,8 @@ fn direct_key(
                 ty: None,
                 else_block: None,
                 ..
-            } if matches!(module.pattern(pattern).kind, PatternKind::Name { .. }) => {}
+            } if matches!(module.pattern(pattern).kind, PatternKind::Name { .. })
+                && names.pattern_constructor(pattern).is_none() => {}
             _ => return None,
         }
     }

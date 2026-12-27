@@ -1,0 +1,10 @@
+fn f() {
+    val Token = 1;
+}
+
+fn p(Token: i32) {}
+
+fn unrelated(n: i32) -> i32 {
+    val copy = n;
+    copy
+}
