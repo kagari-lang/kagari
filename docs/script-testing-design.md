@@ -352,6 +352,11 @@ Keep full workspace tests and exhaustive matrices in CI.
   paths, malformed controls, alias and inline lowering, reusing a primed
   session across mode changes, ordinary SDK rejection and formatter writeback.
   Editor completion of the new controls remains with ST05.
+- ST02 derives the inventory from checked attribute targets and declaration
+  IDs, independently of exported names. The source driver exposes only the
+  list, preserving the checked closure privately. The displayed range covers
+  the identifier in its physical file. Tests cover visibility, ordering,
+  aliases, signature diagnostics and rejection at ordinary product boundaries.
 
 ## Deferred scope and status
 

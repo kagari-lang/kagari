@@ -1734,6 +1734,12 @@ forms in opened files, including excluded inline bodies. Only active items
 participate in name collection, type checking, implementation selection
 and executable lowering. See [package selection](packages.md#test-selection).
 
+A test requires a synchronous Script body with no generic parameters,
+no arguments and a checked unit result. The root entry `main` cannot
+be a test. Visibility is unchanged. A re-export has no separate test
+identity. An invalid test declaration reports E0064. Validate the
+whole selected variant before filtering cases.
+
 ## Non-Grammatical Constraints
 
 The following rules are part of the language design, but cannot be fully expressed in EBNF alone:

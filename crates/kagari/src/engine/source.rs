@@ -11,6 +11,7 @@ pub(crate) mod inputs;
 pub mod observer;
 pub(crate) mod replay;
 pub mod standalone;
+pub mod testing;
 pub mod units;
 pub mod watch;
 

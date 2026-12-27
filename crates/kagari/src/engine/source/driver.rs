@@ -202,7 +202,7 @@ impl<'a> Driver<'a> {
         )
     }
 
-    fn package_snapshot(
+    pub(super) fn package_snapshot(
         self,
         session: &SourceSession,
         inputs: &ProgramInputs,

@@ -1,0 +1,17 @@
+pub use self::alpha::same as alias;
+
+mod zeta {
+    #[test]
+    fn same() {}
+}
+
+#[test]
+fn top() {}
+
+mod alpha {
+    #[test]
+    pub fn same() {}
+
+    #[test]
+    fn main() {}
+}
