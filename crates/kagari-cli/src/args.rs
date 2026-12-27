@@ -45,7 +45,7 @@ pub(crate) struct Cli {
 #[group(id = "diagnostics", multiple = true)]
 #[command(next_help_heading = "Diagnostic output")]
 pub(crate) struct OutputOptions {
-    /// Select the diagnostic format. Check, lint, build and compile support newline-delimited JSON.
+    /// Select the diagnostic format. Check, lint, test, build and compile support newline-delimited JSON.
     #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
     pub message_format: MessageFormat,
 
@@ -132,6 +132,11 @@ pub(crate) enum Command {
     },
     CheckProject {
         project: ProjectArgs,
+    },
+    Test {
+        project: ProjectArgs,
+        filter: Option<String>,
+        list: bool,
     },
     Clean {
         project: ProjectArgs,
@@ -233,6 +238,7 @@ Core:
   build    Compile to a .kbc package or a .kapp application
   compile  Compile an explicit root without project discovery
   check    Check source without building or running it
+  test     Run or list project tests
   clean    Remove managed project build outputs
 
 Code Quality:
@@ -293,6 +299,11 @@ enum Operation {
     },
     /// Check source without building or running it.
     Check(CheckArgs),
+    /// Check the selected packages and run matching tests serially.
+    #[command(
+        after_help = "Use `kg test --list` to check and list tests without running them. A filter must match at least one test across the selected packages."
+    )]
+    Test(TestArgs),
     /// Remove managed project build outputs.
     #[command(
         after_help = "By default, clean all workspace members in both dev and release. Use -p NAME to select members. Cleanup preserves copies exported with -o."
@@ -641,6 +652,30 @@ struct CheckArgs {
 }
 
 #[derive(Args)]
+struct TestArgs {
+    /// Case-sensitive substring of the package-qualified test name.
+    #[arg(value_name = "FILTER", value_parser = NonEmptyStringValueParser::new())]
+    filter: Option<String>,
+
+    /// List matching checked names without compiling executable code.
+    #[arg(long)]
+    list: bool,
+
+    /// Maximum concurrent compilation workers (defaults to available CPUs).
+    #[arg(short = 'j', long, value_name = "N")]
+    jobs: Option<NonZeroUsize>,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
+
+    #[command(flatten)]
+    selection: Selection,
+
+    #[command(flatten)]
+    resolution: Resolution,
+}
+
+#[derive(Args)]
 struct FmtArgs {
     /// One source file or '-' for stdin. Omit for the nearest project.
     /// For a directory use --manifest-path <project>/Kagari.toml.
@@ -751,6 +786,17 @@ impl Cli {
                 diagnostics,
             } => (diagnostics, Command::Compile(compiler)),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
+            Operation::Test(args) => (
+                args.diagnostics,
+                Command::Test {
+                    project: ProjectArgs {
+                        jobs: args.jobs,
+                        ..args.selection.project(args.resolution)
+                    },
+                    filter: args.filter,
+                    list: args.list,
+                },
+            ),
             Operation::Clean {
                 status,
                 selection,

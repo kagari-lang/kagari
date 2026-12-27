@@ -1,0 +1,5 @@
+#[test]
+fn skipped(value: i32) {}
+
+#[test]
+fn valid() {}

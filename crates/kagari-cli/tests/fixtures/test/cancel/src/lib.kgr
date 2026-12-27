@@ -1,0 +1,10 @@
+use control::stop;
+
+#[test]
+fn first() {
+    stop();
+    stop();
+}
+
+#[test]
+fn second() {}

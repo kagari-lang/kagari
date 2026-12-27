@@ -6,7 +6,7 @@ use crate::{
     compact::source_session,
     embedding_error,
     progress::Request,
-    project::{Acquisition, incomplete, project_jobs, store::Target},
+    project::{Acquisition, CaptureMode, incomplete, project_jobs, store::Target},
     read_source,
     report::Report,
     tool_config::ToolConfig,
@@ -179,7 +179,7 @@ fn project_into(
     request: &Request,
 ) -> Result<(), CliError> {
     let cancel = &request.cancel;
-    let acquired = Acquisition::load(args, cwd, request, true)?;
+    let acquired = Acquisition::load(args, cwd, request, CaptureMode::Check)?;
     let project = &acquired.project;
     let workspace = acquired.workspace();
     let config = ToolConfig::load(&workspace)?;
@@ -283,7 +283,7 @@ fn project_into(
     Ok(())
 }
 
-fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {
+pub(crate) fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {
     if let Some(diagnostics) = error.diagnostics() {
         report.extend(context, diagnostics);
     } else {

@@ -324,8 +324,8 @@ mutate the corresponding decoded contract at its admission owner. A
 source rejection alone cannot exercise that boundary. For a new call
 route, assert target selection separately from a successful result.
 
-The separate [script testing proposal](script-testing-design.md) does not provide
-an implemented `kg test` runner and is not a prerequisite for these patterns.
+Use [`kg test`](spec/toolchain-tools.md#script-testing) for script-owned
+package tests. Rust tests still own compiler facts and host lifecycle checks.
 
 ### Generated Compact checks
 

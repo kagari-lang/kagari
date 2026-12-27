@@ -1,7 +1,7 @@
 //! One invocation owns an immutable package followed by ordered binary updates.
 //! The consumer supplies its own Host callbacks and module publication authority.
 
-use super::{Acquisition, io_error, locate, package_error, project_jobs};
+use super::{Acquisition, CaptureMode, io_error, locate, package_error, project_jobs};
 use crate::{
     CliError,
     args::{OutputOptions, ProjectArgs},
@@ -34,7 +34,7 @@ pub(crate) fn run(
 ) -> Result<i32, CliError> {
     options.progress = Progress::Never;
     let request = Request::new(Operation::Diagnostics, options);
-    let initial = Acquisition::load(args, cwd, &request, true)?;
+    let initial = Acquisition::load(args, cwd, &request, CaptureMode::Check)?;
     let inputs = selected(&initial)?;
     let providers = compact::source_session(&request.cancel)?;
     let session = initial.bind(providers.new_session(), args, cwd, &request)?;
@@ -148,7 +148,8 @@ impl Poller {
     ) -> Result<Option<(PatchCompiler, Vec<u8>)>, CliError> {
         let (mut source, directory) = locate(args, cwd)?;
         source.reuse_outlines(self.outlines.clone());
-        let acquired = Acquisition::discover(args, request, source, &directory, true)?;
+        let acquired =
+            Acquisition::discover(args, request, source, &directory, CaptureMode::Check)?;
         self.outlines = outlines(&acquired);
         let inputs = selected(&acquired)?;
         let session = acquired.bind(self.providers.new_session(), args, cwd, request)?;

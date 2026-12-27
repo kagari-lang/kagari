@@ -34,6 +34,7 @@ use kagari_source::{
     diagnostic::Severity,
     presentation::{DiagnosticRecord, DiagnosticReport},
 };
+use kagari_syntax::parser::Parse;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -123,7 +124,12 @@ fn run_from(
         (None, Profile::Release) => Reuse::Exact,
         _ => Reuse::Incremental,
     };
-    let acquired = Acquisition::load(&args, cwd, request, reuse == Reuse::Bypass)?;
+    let mode = if reuse == Reuse::Bypass {
+        CaptureMode::Check
+    } else {
+        CaptureMode::Reuse
+    };
+    let acquired = Acquisition::load(&args, cwd, request, mode)?;
     let project = &acquired.project;
     let total = project.roots.len();
     if (matches!(action, ProjectAction::Run) || args.output.is_some()) && total != 1 {
@@ -352,6 +358,14 @@ fn blocking_dependencies(inputs: &ProgramInputs, report: &DiagnosticReport) -> O
     (!blocked.is_empty()).then(|| blocked.into_iter().collect::<Vec<_>>().join(", "))
 }
 
+/// Choose the root variant and whether to retain parses for immediate checking.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureMode {
+    Check,
+    Reuse,
+    Tests,
+}
+
 /// Capture once. The command chooses whether incomplete inputs block all roots.
 pub(crate) struct Acquisition {
     source: FilesystemSources,
@@ -364,12 +378,12 @@ impl Acquisition {
         args: &ProjectArgs,
         cwd: &Path,
         request: &Request,
-        need_syntax: bool,
+        mode: CaptureMode,
     ) -> Result<Self, CliError> {
         let _stage = observe::span("project.acquire");
         request.selecting();
         let (source, directory) = locate(args, cwd)?;
-        Self::discover(args, request, source, &directory, need_syntax)
+        Self::discover(args, request, source, &directory, mode)
     }
 
     fn discover(
@@ -377,15 +391,16 @@ impl Acquisition {
         request: &Request,
         mut source: FilesystemSources,
         directory: &str,
-        need_syntax: bool,
+        mode: CaptureMode,
     ) -> Result<Self, CliError> {
         source.set_jobs(project_jobs(args.jobs));
         // Delivery hits never enter Sema. Retaining the full syntax tree
         // speculatively raises their peak even if dropped before verification.
-        if need_syntax {
+        if mode != CaptureMode::Reuse {
             source.collect_parses();
         }
         let options = ProjectOptions {
+            test: mode == CaptureMode::Tests,
             selection: if args.workspace {
                 MemberSelection::Workspace
             } else if args.packages.is_empty() {
@@ -411,6 +426,11 @@ impl Acquisition {
             resolution: options.resolution,
             project,
         })
+    }
+
+    /// Drain successful discovery parses for the selected roots.
+    pub fn take_parses(&self) -> Vec<Parse> {
+        self.source.take_parses()
     }
 
     pub fn workspace(&self) -> PathBuf {
@@ -439,7 +459,7 @@ impl Acquisition {
         cwd: &Path,
         request: &Request,
     ) -> Result<SourceSession, CliError> {
-        session.configure_batch(project_jobs(args.jobs), self.source.take_parses());
+        session.configure_batch(project_jobs(args.jobs), self.take_parses());
         let boundary = args.input_root.as_ref().map(|_| self.source.root());
         args.contracts
             .bind(&mut session, cwd, boundary, &request.cancel)?;

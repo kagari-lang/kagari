@@ -1,6 +1,6 @@
 # Toolchain tools
 
-Run `kg` with an explicit subcommand such as `run`, `build`, `compile`, `check`,
+Run `kg` with an explicit subcommand such as `run`, `build`, `compile`, `test`, `check`,
 `fmt`, `lint`, `explain` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list.
 `kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
 help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
@@ -299,6 +299,46 @@ acquires current sources and checks its own closure. Checking never
 accepts an executable hit, emits code or publishes a build manifest.
 Lint still consumes the analysis it checked.
 
+## Script testing
+
+`kg test [FILTER]` uses project selection, including `--manifest-path`,
+`--input-root`, repeated `-p` or `--workspace`, and the normal resolution
+and lock flags. Publish a lock only for a complete capture. Each selected
+member is checked separately with [test items](syntax.md#test-selection)
+enabled only in that root. A production check is still a separate operation.
+No source-file mode, host contract, watch, compiled delivery or build cache
+is involved. Use [SDK suites](embedding-api.md#script-test-suites) to
+provide real host bindings. The CLI installs its standard services.
+
+Process roots in member directory order. Check the entire variant before
+matching a nonempty case-sensitive substring against the package-qualified
+names. Order cases by module segments then function name. `--list` stops
+after checking. Skip executable preparation for a root without matches.
+Otherwise bind the entire inventory before running any selected case.
+Use the interpreter and development arithmetic. Run serially with a fresh
+actor for each invocation. `-j N` / `--jobs N` bounds compilation only.
+Continue after a failed case or independent root failure. On cancellation
+stop scheduling and apply the usual [cancellation contract](execution.md#opt-in-execution-cancellation).
+
+Text lists and results go to stdout. Quiet preserves names in list mode,
+failures and the case summary. Report script output on failures and
+cancellation. Retain at most the first 64 KiB of complete UTF-8 characters
+per invocation across text and enabled log output. Truncation never fails
+a write. Successful output is discarded.
+
+JSON streams one `test` record per selected checked case. Each carries
+`context`, `name`, `location` (path and half-open `byte_start`, `byte_end`),
+`status`, `error`, `output` and `output_truncated`. Only attempted cases
+include `elapsed_ns`. An error includes the actual kind, code, message
+and nullable fault location. A final summary includes the ordinary root
+counts plus `cases` with `listed`, `passed`, `failed`, `cancelled`,
+`not_run` and `filtered_out`. A checked case skipped after failed preparation
+or cancellation is `not_run`. Unchecked roots contribute no cases.
+Failed checks, preparation and cases fail their root. Incomplete capture
+and cancellation count as incomplete. Exit 1 also applies when an explicit
+filter matches nothing across a completely checked selection, including
+listing. Zero cases without a filter succeeds. Usage errors exit 2.
+
 ## Exact build reuse
 
 Project `kg build` and `kg run` share the selected root's package and
@@ -467,6 +507,8 @@ kg fmt -p app --max-width 80
 kg fmt script.kgr              # standalone file; no project discovery
 kg fmt - < script.kgr > formatted.kgr
 kg check --workspace --message-format json
+kg test -p app --list
+kg test --workspace damage --message-format json
 kg check script.kgr
 kg check --syntax-only script.kgr
 kg lint -p app -D warnings
@@ -506,7 +548,7 @@ before semantic checking. CLI source commands analyze Native registrations direc
 check and lint do not publish generated declaration files or emit executables.
 
 Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
-and diagnostics to stderr. It rejects `--check` with stdin. The `check`, `lint`,
+and diagnostics to stderr. It rejects `--check` with stdin. The `check`, `lint`, `test`,
 `build` and `compile` commands support `--message-format human|short|json`.
 Run accepts human and short diagnostics during compilation. These commands
 accept `--color auto|always|never`,
@@ -816,7 +858,7 @@ boolean `truncated` means a producer exceeded its diagnostic collection
 budget. In that case the totals cover the collected records only. A display
 limit never sets this flag.
 
-The summary counts selected roots for check, lint and build. Both `kg compile`
+The summary counts selected roots for check, lint, test and build. Both `kg compile`
 and `kg build FILE` report `"command":"build"`. One compilation counts once
 even with several outputs. Formatting counts captured files. Incomplete
 formatting operations and discovery have separate counts. Configuration

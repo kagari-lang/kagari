@@ -1,5 +1,6 @@
 //! Terminal and JSON rendering use only presentation records and retained text.
 
+pub(crate) mod cases;
 mod human;
 pub(crate) mod product;
 pub(crate) mod terminal;
@@ -123,6 +124,8 @@ pub(crate) struct Summary {
     warnings_by_code: BTreeMap<String, usize>,
     truncated: bool,
     pub exit_code: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cases: Option<cases::Counts>,
 }
 
 impl Summary {
@@ -214,6 +217,7 @@ impl Report {
                 warnings_by_code: BTreeMap::new(),
                 truncated: false,
                 exit_code: 0,
+                cases: None,
             },
         }
     }
@@ -406,7 +410,15 @@ impl Report {
             .sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
         match request.options.message_format {
             MessageFormat::Json => self.write_json(io::stdout().lock()),
-            MessageFormat::Human | MessageFormat::Short => self.write_terminal(request, true),
+            MessageFormat::Human | MessageFormat::Short => {
+                self.write_terminal(request, self.summary.cases.is_none())
+                    .map_err(write_error)?;
+                if let Some(cases) = &self.summary.cases {
+                    cases.summary()
+                } else {
+                    Ok(())
+                }
+            }
         }
         .map_err(write_error)?;
         match self.summary.exit_code {
@@ -478,7 +490,7 @@ impl Report {
             if concise || request.options.quiet || request.options.message_format == MessageFormat::Short {
                 return Ok(());
             }
-            if self.summary.command != "fmt" {
+            if self.summary.command != "fmt" && (self.summary.cases.is_none() || !self.records.is_empty()) {
                 self.summary.write_counts(output,omitted)?;
             }
             if show_summary {

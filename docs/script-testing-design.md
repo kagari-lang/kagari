@@ -1,6 +1,6 @@
 # Source-owned script tests and `kg test`
 
-**Active implementation plan.**
+**ST01–ST04 implemented. ST05 is next. ST06 remains conditional.**
 The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 owns scheduling. ST01–ST04 deliver the first serial runner. ST05 covers
 dual-mode tooling. ST06 is conditional parallel execution. None requires
@@ -363,6 +363,17 @@ Keep full workspace tests and exhaustive matrices in CI.
   remain unchanged. SDK tests cover collisions, a foreign inventory, a
   private nested case, real host events, limits, location retention on traps,
   cancellation, repeat runs and isolation from ordinary builds and caches.
+- ST04 runs cases serially with a shared installation and per-invocation
+  output capture. The CLI drops the checked graph before the first run.
+  Process tests cover lists, independent failures, global filters, lock
+  publication, skipped cases, callback traps, UTF-8 truncation and JSON
+  totals. A CLI unit test cancels from a real host callback. A two-member
+  workspace probe in both directory orders confirmed that a dependency's
+  test-only public helper was visible only to its own suite.
+
+Local validation used focused owner tests, a source-free consumer, forged
+export rejection, CLI process tests and the repository checkpoint checks.
+The full workspace and exhaustive feature and platform matrices remain in CI.
 
 ## Deferred scope and status
 

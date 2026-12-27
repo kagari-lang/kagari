@@ -12,6 +12,7 @@ mod progress;
 mod project;
 mod report;
 mod standalone;
+mod testing;
 mod tool_config;
 mod toolchain;
 mod writeback;
@@ -117,6 +118,17 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
             let request = Request::new(Operation::Lint, cli.output);
             checking::source_report(&source, Some(&policy), &request).complete(&request)
         }
+        Command::Test {
+            project,
+            filter,
+            list,
+        } => testing::run(
+            &project,
+            &current_dir()?,
+            filter.as_deref(),
+            list,
+            cli.output,
+        ),
         Command::CheckProject { project } => {
             let request = Request::new(Operation::Check, cli.output);
             checking::project_report(&project, &current_dir()?, None, &request).complete(&request)

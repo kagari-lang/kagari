@@ -300,9 +300,9 @@ work and acceptance criteria.
   pending CI.
 
 
-- [Script testing](script-testing-design.md) covers private `#[test]`
-  functions, root-only test selection, an in-memory SDK suite and serial
-  `kg test`. See the [reviewed implementation sequence](script-testing-design.md#implementation-gates-and-acceptance)
+- [Script testing](spec/toolchain-tools.md#script-testing) supports private `#[test]`
+  functions, root-only test selection, [SDK suites](spec/embedding-api.md#script-test-suites)
+  and serial `kg test`. See the [implementation sequence](script-testing-design.md#implementation-gates-and-acceptance)
   for current progress, tooling and parallel execution gates.
 - [Toolchain distribution and remaining modes](implementation-roadmap.md#toolchain-distribution-and-modes):
   SDK/CLI distribution and the separate REPL proposal; source packages are

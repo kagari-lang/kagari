@@ -4,7 +4,7 @@ use crate::{
     checking,
     compact::runtime_engine,
     progress::{Operation, Request},
-    project::{Acquisition, build_roots, locate},
+    project::{Acquisition, CaptureMode, build_roots, locate},
     report::{Report, product::Product},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -420,7 +420,7 @@ fn cancellation_after_admission_stops_the_remaining_roots() {
         ..Default::default()
     };
     let request = Request::new(Operation::Build(Default::default()), Default::default());
-    let acquired = Acquisition::load(&args, &directory, &request, true).unwrap();
+    let acquired = Acquisition::load(&args, &directory, &request, CaptureMode::Check).unwrap();
     let mut report = Report::new("build");
     let mut admitted = Vec::new();
     let roots = acquired

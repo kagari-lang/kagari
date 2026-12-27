@@ -8,7 +8,7 @@ use kagari_bytecode::artifact::ArtifactKind;
 use kagari_format::IndentStyle;
 use kagari_lint::{policy::Level, registry::LintId};
 use rstest::rstest;
-use std::iter;
+use std::{iter, num::NonZeroUsize};
 
 fn parse(args: &[&str]) -> Result<Cli, Error> {
     Cli::parse(iter::once("kg").chain(args.iter().copied()))
@@ -73,6 +73,20 @@ fn argument_errors_do_not_echo_control_characters(#[case] args: &[&str]) {
 #[rstest]
 #[case::frozen_build(&["build", "--frozen", "-p", "game", "--manifest-path", "project/Kagari.toml"], Command::Project { action: ProjectAction::Build(ArtifactKind::Package), options: ProjectArgs { packages: vec!["game".into()], locked: true, offline: true, manifest: Some("project/Kagari.toml".into()), ..Default::default() } })]
 #[case::project_check(&["check", "--workspace"], Command::CheckProject { project: ProjectArgs { workspace: true, ..Default::default() } })]
+#[case::project_test(
+    &["test", "pkg::works", "--list", "-p", "pkg", "-p", "other", "-j2", "--frozen"],
+    Command::Test {
+        project: ProjectArgs {
+            packages: vec!["pkg".into(), "other".into()],
+            locked: true,
+            offline: true,
+            jobs: NonZeroUsize::new(2),
+            ..Default::default()
+        },
+        filter: Some("pkg::works".into()),
+        list: true,
+    }
+)]
 #[case::fmt_dash(&["fmt", "-", "--max-width", "80", "--indent-style", "tabs"], Command::Format { source: "-".into(), options: FormatArgs { max_width: Some(80), indent_style: Some(IndentStyle::Tabs), ..Default::default() } })]
 #[case::fmt_stdin_flag(&["fmt", "--stdin"], Command::Format { source: "-".into(), options: FormatArgs::default() })]
 fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Command) {
@@ -198,6 +212,13 @@ fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case]
 #[case::leading_option(&["--frozen", "build"])]
 #[case::check_file_jobs(&["check", "main.kgr", "--jobs", "2"])]
 #[case::check_syntax_store(&["check", "--syntax-only", "main.kgr", "--incremental"])]
+#[case::empty_test_filter(&["test", ""])]
+#[case::extra_test_filter(&["test", "one", "two"])]
+#[case::test_jobs_zero(&["test", "-j0"])]
+#[case::test_selection_conflict(&["test", "-p", "game", "--workspace"])]
+#[case::test_rejects_contracts(&["test", "--host-contract", "api=game"])]
+#[case::test_rejects_reuse(&["test", "--incremental"])]
+#[case::test_rejects_profile(&["test", "--release"])]
 #[case::check_jobs_zero(&["check", "--jobs", "0"])]
 #[case::check_conflicting_store(&["check", "--incremental", "--no-incremental"])]
 #[case::source_with_lock(&["check", "main.kgr", "--locked"])]

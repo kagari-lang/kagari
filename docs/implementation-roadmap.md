@@ -4239,9 +4239,10 @@ with no unique behavior to transfer. No code was copied; the old workspace decla
 private/deleted/wiki/project material before deletion; no remote mutation has been
 performed and no build/test depends on that repository.
 
-The [script testing plan](script-testing-design.md) is active.
-ST01–ST04 cover mode-aware discovery, a
-checked inventory, in-memory SDK suites and serial `kg test`. Only the
+The [script testing plan](script-testing-design.md) has reached ST04.
+ST01–ST04 implement mode-aware discovery, a checked inventory,
+[in-memory SDK suites](spec/embedding-api.md#script-test-suites) and
+serial [`kg test`](spec/toolchain-tools.md#script-testing). Only the
 selected root enables test items. Each case gets a fresh actor on the
 same linked image. ST05 covers dual-mode check and lint. ST06 depends
 on measured benefit and isolated case output. The [acceptance gates](script-testing-design.md#implementation-gates-and-acceptance)
