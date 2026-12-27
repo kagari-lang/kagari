@@ -39,6 +39,18 @@ use core::cmp::PartialEq;
 /// ```
 pub native fn panic(message: String) -> !;
 
+/// Marks unfinished code. If reached, stops execution with `ScriptPanic`
+/// and the message `not yet implemented`. Replace this call before shipping.
+pub fn todo() -> ! {
+    panic("not yet implemented")
+}
+
+/// Marks a branch that an invariant should rule out. This is a checked
+/// failure even in release builds, not a promise to the optimizer.
+pub fn unreachable() -> ! {
+    panic("entered unreachable code")
+}
+
 native fn failed_assertion(message: String) -> !;
 
 /// Checks a condition in debug and release builds.

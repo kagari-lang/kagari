@@ -13,6 +13,11 @@ A stripped or tail-elided frame has no invented source location. Keep up to
 4096 UTF-8 bytes of diagnostic text on a character boundary so a failure
 does not retain an arbitrary Script string after cleanup.
 
+`core::panic::todo() -> !` marks unfinished code. `core::panic::unreachable() -> !`
+marks a branch excluded by a program invariant. Both use `panic`, reporting
+`ScriptPanic` with `not yet implemented` and `entered unreachable code`
+respectively. Neither permits the optimizer to assume the call cannot be reached.
+
 Assertions remain active in Release. Evaluate operands once in source order
 and compare once using PartialEq. A failed comparison does not format
 operands implicitly. `assert_with`, `assert_eq_with` and `assert_ne_with`

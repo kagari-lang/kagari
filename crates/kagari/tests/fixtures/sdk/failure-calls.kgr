@@ -22,6 +22,12 @@ pub fn check(kind: i32) -> i32 {
     if kind == 3 {
         return result.unwrap();
     }
+    if kind == 4 {
+        core::panic::todo();
+    }
+    if kind == 5 {
+        core::panic::unreachable();
+    }
     assert(true);
     assert_ne(completed, 0);
     val other: Result<i32, i32> = Ok(4);

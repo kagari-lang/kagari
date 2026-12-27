@@ -48,6 +48,7 @@ unit-returning append and put operations.
 ```text
 core::panic
   panic(message: String) -> !
+  todo() -> !                     unreachable() -> !
   assert(condition: bool) -> ()
   assert_eq<T: PartialEq>(left: T, right: T) -> ()
   assert_ne<T: PartialEq>(left: T, right: T) -> ()

@@ -6217,6 +6217,24 @@ retained `insert`, `get` and `len` on the unconstrained map. Fixture format,
 structure, workspace formatting, strict workspace Clippy and diff checks
 passed. No editor launch, plugin installation or exhaustive CI run.
 
+### Everyday editing follow-ups
+
+Four separate checkpoints precede expression rewriting. Use focused SDK and
+source-free checks for library behavior, applied edits for analyzer changes,
+and independent review per checkpoint. Keep editor launches out of the loop;
+full suites and backend matrices remain CI-only.
+
+- E1: [Checked placeholders](spec/failure-semantics.md#explicit-script-failures)
+  reuse Core panic and Std prelude bindings. No new Native callback or ABI.
+  SDK coverage passed for both messages, caller location, preserved writes
+  and actor reuse. Refreshed image pairs passed freshness checks. Independent
+  review found no blocker; bare prelude usage is exercised by E2.
+- E2: Generate the checked placeholder in trait repairs and completions
+  without capturing a user's function or parameter.
+- E3: Read-only map and deque indexing; preserve recoverable `get` and
+  distinguish key absence from an invalid position.
+- E4: Pattern-binding condition and early-exit templates. No postfix rewrites.
+
 ### Expression editing and generic help
 
 **Design review, not implementation.** [Editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)

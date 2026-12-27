@@ -34,7 +34,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::cmp` | PartialEq, Eq, PartialOrd, Ord and Ordering |
 | `core::hash` | Hash |
 | `core::fmt` | Debug, Display, Number, Radix and Real |
-| `core::panic` | `panic`, `assert`, `assert_eq`, `assert_ne`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
+| `core::panic` | `panic`, `todo`, `unreachable`, `assert`, `assert_eq`, `assert_ne`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
 | `core::convert` | From, Into, TryFrom and TryInto |
 | `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and authored lazy adapter types |
 | `core::str` | FromStr |
@@ -73,7 +73,7 @@ describes the full prelude. Collections supplies `Vec` and Math supplies
 
 `std::prelude` explicitly exports Vec, Iterator, Iterable, IteratorExt, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
-Ok, Err, String, Future, Task, TaskScope, SpawnError, FloatMath, panic, assert,
+Ok, Err, String, Future, Task, TaskScope, SpawnError, FloatMath, panic, todo, unreachable, assert,
 assert_eq, assert_ne, assert_with, assert_eq_with and assert_ne_with. `join` and `try_join`
 require an explicit import or qualified call. Iterable is a retained Kagari extension.
 The selected prelude participates as a module dependency. Its public type and value

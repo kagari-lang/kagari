@@ -39,6 +39,8 @@ pub use core::option::Option::{None, Some};
 
 pub use core::panic::{
     panic,
+    todo,
+    unreachable,
     assert,
     assert_eq,
     assert_ne,

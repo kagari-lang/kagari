@@ -890,6 +890,8 @@ fn core_failures_preserve_commits_and_release_the_actor() -> kagari::Result<()> 
         (1, RuntimeErrorKind::AssertionFailed, "assert_eq failed"),
         (2, RuntimeErrorKind::WrongVariant, "missing input"),
         (3, RuntimeErrorKind::WrongVariant, "Result.unwrap on Err"),
+        (4, RuntimeErrorKind::ScriptPanic, "not yet implemented"),
+        (5, RuntimeErrorKind::ScriptPanic, "entered unreachable code"),
     ] {
         let error = actor.call(check, (input,)).unwrap_err();
         assert_eq!(error.kind(), kind, "{error:?}");
@@ -899,7 +901,7 @@ fn core_failures_preserve_commits_and_release_the_actor() -> kagari::Result<()> 
             Some("check")
         );
     }
-    assert_eq!(actor.call(check, (4,))?, 14);
+    assert_eq!(actor.call(check, (6,))?, 16);
 
     let diagnostic = program.bind::<(i32,), i32>("diagnostic")?;
     assert_eq!(actor.call(diagnostic, (0,))?, 0);
