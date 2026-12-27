@@ -9,8 +9,8 @@ use crate::compact::graph::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallTarget, Constructor, ConstructorKind, FieldShape, Home, JitBody, JitCapacity, JitSlot,
-    ProductTransfer, Transfer,
+    CallTarget, Constructor, ConstructorKind, FieldShape, Home, InstalledOp, JitBody, JitCapacity,
+    JitSlot, ProductTransfer, Transfer,
     rename::{self, Rename},
     working::{InlineScope, WorkingSet},
 };
@@ -574,6 +574,7 @@ pub(super) fn verify(
                 (op, actual)
             };
             let key = identity(op);
+            let scope = work.scope(pc);
             let mut matched = false;
             for &(source, original) in ops.get(&pc).into_iter().flatten() {
                 budget.spend(1, 0)?;
@@ -582,19 +583,28 @@ pub(super) fn verify(
                     break;
                 }
                 let mut expected = identity(original);
-                if let Some(scope) = work.scope(pc) {
+                if let Some(scope) = scope {
                     relocate(&mut expected, pc - WorkingSet::word(pc), scope.operands);
                 }
                 let original = Values::instruction(original, source, budget)?;
-                // A matching integer type cannot distinguish an enum tag
-                // from a payload of the same width.
-                if matches!(op, Op::Enum { .. })
-                    && let Some(scope) = work.scope(pc)
+                // Equal scalar types cannot distinguish a tag from its payload,
+                // or a Buffer index from a field or another component.
+                let product = matches!(
+                    op,
+                    Op::Primitive {
+                        kind: InstalledOp::ReadProduct { .. } | InstalledOp::WriteProduct { .. },
+                        ..
+                    }
+                );
+                if (product || (matches!(op, Op::Enum { .. }) && scope.is_some()))
                     && !original
                         .reads
                         .iter()
                         .chain(&original.writes)
-                        .map(|&(id, _)| scope.definition(id, &body.ssa.operands))
+                        .map(|&(id, _)| match scope {
+                            Some(scope) => scope.definition(id, &body.ssa.operands),
+                            None => Some(id),
+                        })
                         .eq(actual
                             .reads
                             .iter()

@@ -1,3 +1,5 @@
+mod product;
+
 use super::*;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_codegen::compact::graph::{Binding, Graph};

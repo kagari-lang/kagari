@@ -11,12 +11,20 @@ use super::{
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::{SlotType, ValueType, builtin_representation},
-    jit::{
-        BlockParams, DirectCall, EnumOp, Home, JitBody, JitInstruction as Op, JitSlot, JitTrap,
-        JumpKind, ScalarCondition, ScalarTerminator as Term,
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{SlotType, ValueType, builtin_representation},
     },
+    declarations::native::is_buffer_declaration,
+    heap::ArrayKind,
+    jit::{
+        BlockParams, CallArgs, DirectCall, EnumOp, Home, InstalledOp, JitBody,
+        JitInstruction as Op, JitSlot, JitTrap, JumpKind, ScalarCondition,
+        ScalarTerminator as Term,
+    },
+    layout::{logical::Kind, transport::GroupLayout},
 };
+use kagari_types::ty::TyKind;
 use std::result;
 
 type Result<T> = result::Result<T, BackendCompileError>;
@@ -101,6 +109,118 @@ impl Definitions<'_> {
             )))
         }
     }
+}
+
+/// Check installed bindings once, before deriving effects or bounds even in
+/// release builds. Edits must preserve the original binding and mapped lanes.
+pub(super) fn projection(body: &JitBody, cancel: &CancellationToken) -> Result<()> {
+    let local = || invalid("native projection contains compilation-local state");
+    if body.ssa.working != Default::default() {
+        return Err(local());
+    }
+    for block in &body.blocks {
+        check_cancel(cancel)?;
+        for op in &block.instructions {
+            match op {
+                Op::FrameFits { .. } | Op::Probe { .. } | Op::ReleaseWindow => return Err(local()),
+                Op::Primitive {
+                    kind, args, result, ..
+                } => {
+                    installed(body, kind, *args, *result)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn installed(body: &JitBody, kind: &InstalledOp, args: CallArgs, result: JitSlot) -> Result<()> {
+    let (element, layout) = match kind {
+        InstalledOp::ReadProduct { element, layout }
+        | InstalledOp::WriteProduct { element, layout } => (element, layout),
+        InstalledOp::Read(ArrayKind::Product) | InstalledOp::Write(ArrayKind::Product) => {
+            return Err(invalid("missing installed Product Buffer recipe"));
+        }
+        _ => return Ok(()),
+    };
+    let window = || invalid("invalid installed Product Buffer window");
+    let first = args.scalars.first as usize;
+    let count = usize::from(args.scalars.count);
+    let root = usize::from(args.ref_base).checked_sub(body.refs.len());
+    let scalars = usize::from(args.scalars.base).checked_sub(body.slots.len());
+    // Only deferred receivers are bound to the SSA operand checked by origins.
+    if !args.deferred
+        || args.roots != 1
+        || root.is_none_or(|offset| offset >= body.outgoing_refs)
+        || scalars.is_none_or(|offset| offset + count > body.outgoing_scalars)
+    {
+        return Err(window());
+    }
+    let operands = body
+        .ssa
+        .operands
+        .get(first..)
+        .and_then(|inputs| inputs.get(..count + 1))
+        .ok_or_else(window)?;
+    let [index, suffix @ .., receiver] = operands else {
+        return Err(window());
+    };
+    if body.value_type(*index) != Some(ValueType::U64)
+        || !matches!(body.ssa.homes.get(*receiver as usize), Some(Home::Root(_)))
+    {
+        return Err(window());
+    }
+    let owner = || invalid("invalid installed Product Buffer application");
+    let Some(SlotType::Value(ty)) = body.root_type(*receiver) else {
+        return Err(owner());
+    };
+    let TyKind::NativeObject(buffer) = ty.kind() else {
+        return Err(owner());
+    };
+    if !is_buffer_declaration(&buffer.declaration)
+        || !buffer.associated_types.is_empty()
+        || buffer.single_argument() != Some(element)
+    {
+        return Err(owner());
+    }
+    let ids = match (kind, &result) {
+        (InstalledOp::ReadProduct { .. }, JitSlot::Group(ids, None))
+            if !EXECUTION_CANCELLATION && suffix.is_empty() =>
+        {
+            ids.as_slice()
+        }
+        (InstalledOp::WriteProduct { .. }, JitSlot::Empty) => suffix,
+        _ => return Err(window()),
+    };
+    let components = || invalid("invalid installed Product Buffer components");
+    let values = &body.ssa.applications.as_ref().ok_or_else(owner)?.values;
+    let Ok(GroupLayout::Product(_)) = values.transport(element, true, ids.len()) else {
+        return Err(components());
+    };
+    // Transport bounds the child chain, but flattens padding boundaries.
+    // Only a sole Product child shares its parent's storage recipe.
+    let mut logical = &values.get(element).ok_or_else(components)?.cases[0].fields;
+    while let [child] = logical.as_ref()
+        && child.kind == Kind::Product
+    {
+        logical = &values.get(&child.ty).ok_or_else(components)?.cases[0].fields;
+    }
+    let fields = layout.scalar_fields().ok_or_else(components)?;
+    if fields.len() != ids.len()
+        || logical.len() != ids.len()
+        || fields
+            .zip(logical)
+            .zip(ids)
+            .any(|(((_, kind), field), &id)| {
+                !matches!(field.kind, Kind::Scalar(ty)
+                if kind == ArrayKind::for_element(&field.ty)
+                    && body.value_type(id) == Some(builtin_representation(ty)))
+            })
+    {
+        return Err(components());
+    }
+    Ok(())
 }
 
 fn declarations(body: &JitBody, cancel: &CancellationToken) -> Result<()> {

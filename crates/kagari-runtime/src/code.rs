@@ -562,12 +562,12 @@ impl StagedProgram {
             index.assign(&mut bodies, &mut projected, cancel)?;
         }
         let leaves = code.initial_leaves(&projected, &slots.wire_to_stable, &interfaces, cancel)?;
-        code.specialize(
+        natives.dispatch.specialize(
             &mut projected,
             &bodies,
             &slots.wire_to_stable,
             |slot| leaves.as_ref().is_none_or(|needed| needed[slot.index()]),
-            &natives.dispatch,
+            &storage_layouts,
             cancel,
         )?;
         let interface_slots = interface_link.finish();

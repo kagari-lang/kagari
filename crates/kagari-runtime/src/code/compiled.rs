@@ -1,4 +1,5 @@
 mod extents;
+mod product;
 
 use std::{
     cmp::Ordering,
@@ -21,10 +22,10 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp,
-        JitBody, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
+        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, JitBody,
+        JitInstruction, JitSlot, LeafExport, NativeSsa, ScalarTerminator,
     },
-    layout::transport::ScalarGroup,
+    layout::{storage::StorageLayouts, transport::ScalarGroup},
     native_bundle::UpdateMode,
 };
 
@@ -322,7 +323,9 @@ impl CodePreparation<'_> {
         }
         Ok(Some(needed))
     }
+}
 
+impl NativeDispatch {
     /// Only linked sites identify the installed primitive and the exact
     /// physical constructor representation.
     /// Keep the original call PC and outgoing banks for retained activations.
@@ -332,7 +335,7 @@ impl CodePreparation<'_> {
         bodies: &[PreparedFunc],
         slots: &WireSlots,
         uniform: impl Fn(FunctionRef) -> bool,
-        natives: &NativeDispatch,
+        layouts: &StorageLayouts,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
@@ -433,7 +436,7 @@ impl CodePreparation<'_> {
                             // Linking remaps the module import to its installed slot.
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
-                            let linked = natives.get(slot);
+                            let linked = self.get(slot);
                             if offset == 0
                                 && let ScalarTerminator::Trap { pc: trap_pc } = block.terminator
                                 && matches!(linked.invoker, NativeInvoker::Failure(_))
@@ -442,9 +445,14 @@ impl CodePreparation<'_> {
                                 failure = Some(ScalarTerminator::NativeFailure { pc, trap_pc });
                             } else {
                                 lengths.record(index, end - offset, site, &linked.invoker);
-                                if let Some(kind) =
-                                    linked.primitive(slot, result, args, &mut leaves)
-                                {
+                                if let Some(kind) = linked.primitive(
+                                    slot,
+                                    site,
+                                    &mut leaves,
+                                    prepared,
+                                    &body.ssa,
+                                    layouts,
+                                ) {
                                     *op = JitInstruction::Primitive {
                                         pc,
                                         kind,
@@ -475,10 +483,13 @@ impl PreparedNativeCall {
     fn primitive(
         &self,
         slot: u32,
-        result: JitSlot,
-        args: CallArgs,
+        site: CallSite,
         leaves: &mut usize,
+        prepared: &PreparedFunc,
+        ssa: &NativeSsa,
+        layouts: &StorageLayouts,
     ) -> Option<InstalledOp> {
+        let CallSite { args, result, .. } = site;
         if let JitSlot::Scalar(_) = result {
             return self.invoker.scalar_op();
         }
@@ -488,13 +499,21 @@ impl PreparedNativeCall {
         {
             return Some(kind);
         }
-        // The leaf constructor and scalar operations require fixed-width
-        // tails. Only the checked range mover accepts a product bitmap.
+        // Never fall through to a fixed-width constructor or reference access.
         if let NativeInvoker::Buffer(buffer) = &self.invoker
             && buffer.storage.physical() == ArrayKind::Product
             && !buffer.is_move()
         {
-            return None;
+            let (instruction, action) = prepared.native_site(prepared.exec_pc(site.pc as usize));
+            return product::bind(
+                self,
+                *buffer,
+                site,
+                [instruction.a(), instruction.b()],
+                action?,
+                ssa,
+                layouts,
+            );
         }
         let direct = matches!(
             self.result,

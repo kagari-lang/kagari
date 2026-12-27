@@ -494,6 +494,16 @@ the zero-stride Unit case. For verified String operands
 and installed String length, the extent counts initialized UTF-8 bytes,
 including immutable literals.
 
+For a grouped root-free Product Buffer, the installed operation retains
+its exact application and physical field recipe. A proven in-range index
+can omit the comparison, not the capacity needed to locate the occupancy
+bitmap after the payload. Test occupancy before a read, including when
+stride is zero. Commit all fields before setting the corresponding bit,
+preserving neighboring bits. No miss, poll or collection can split this
+write. A direct read must preserve any required pre-publication check;
+otherwise use the checked grouped call. The general entry still uses the
+original banked Native operation and its fault location.
+
 A fixed-width Buffer constructor can pass the linked physical kind and
 original u64 count to a noncollecting reservation. It must produce
 fresh initialized, vacant storage even at length zero or replay without

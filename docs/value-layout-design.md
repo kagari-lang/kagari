@@ -1280,6 +1280,37 @@ check or the real calls. Review isolated the writer-only case from staging
 and the empty rank table from frame elimination in the source-free iteration
 controls. Retain the mixed-window, nested await and stripped range tests.
 
+#### Cut 5: installed Product access
+
+Bind sealed Product reads and writes at initial installation and patch
+specialization. Share the installed recipe by `Arc` and preserve the nominal
+application. The graph checks the snapshot and component order before
+lowering. Review identified two cases not established by matching register
+types: a multi-child nested product cannot borrow a flat recipe with the
+same leaves but different padding; a staged receiver can differ from the
+snapshot. Admit only flat recipes (including unary transparent chains)
+and deferred receivers here. Others retain the original grouped helper.
+Reads with execution cancellation enabled also keep that helper's exit
+check. Writes commit the payload then the occupancy bit. The general entry
+retains banked replay. Offline projection gains no installed authority.
+
+Windows audit work features and cached test profile, serial warmed calls
+on the original stripped dynamic workload: both wrapped Buffer and Vec
+at 0/1,024 steps returned 127/67,199 with **zero** JIT helpers, private
+calls and managed allocations. In a same-build diagnostic control restoring
+only those verified calls with identical SSA operands and homes, helpers
+were 2/2,050, and Vec private calls 2/3,074. Rechecked after the receiver
+restriction. Raw controls still had no helpers. `updates(1024)` retained
+four setup helpers, not a per-element crossing. No interpreter entry in
+these JIT samples. The SDK callback still passed a managed result to each
+write. These are call counts, not a per-helper speed estimate.
+
+Focused graph, Runtime binding and Cranelift controls covered origin edits,
+capacity with proven bounds, zero stride with Unit words, bitmap neighbors,
+terminal faults and banked replay. Stripped SDK product, reload, Buffer and
+cancellation cases passed locally, as did structural checks, formatting and
+workspace Clippy. LLVM compiled; no platform or offline execution claim.
+
 **Design review disposition.** Independent review and cross-checks moved
 storage conversion and consumer admission ahead of group rewriting, kept
 mapped frame geometry fixed and separated callback selection from result

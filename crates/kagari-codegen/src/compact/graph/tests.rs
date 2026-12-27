@@ -5,11 +5,16 @@ use kagari_exec::{
     abi::representation::{SlotType, ValueType},
     jit::{
         BlockParams, BodyLayouts, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind,
-        DirectCall, FieldLayout, FieldShape, Home, JitSlot, NativeSsa, ScalarCondition, Transfer,
+        DirectCall, FieldLayout, FieldShape, Home, InstalledOp, JitSlot, NativeEffect, NativeSsa,
+        ScalarCondition, ScalarSnapshot, Transfer,
     },
     layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+    visibility::Visibility,
+};
 
 #[test]
 fn checked_edits_rebuild_edges_and_keep_the_original_recoverable() {
@@ -604,27 +609,220 @@ fn replacement_charges_all_temporary_definitions_before_publishing() {
     }
 }
 
-#[test]
-fn private_array_copy_keeps_both_fault_sites_and_the_escaping_read() {
-    let cancel = CancellationToken::default();
+fn product(name: &str, fields: &[(&str, Ty)]) -> StructLayout {
     let declaration = DefinitionId::root(ModuleIdentity::single_file("array.kgr"))
         .unwrap()
-        .child(DefinitionKind::Struct, "Quad", 0)
+        .child(DefinitionKind::Struct, name, 0)
         .unwrap();
-    let record = StructLayout {
-        fields: ["x", "y", "z", "w"]
-            .map(|name| StructFieldLayout {
+    StructLayout {
+        fields: fields
+            .iter()
+            .map(|(name, ty)| StructFieldLayout {
                 visibility: Visibility::Public,
                 declaration: declaration.child(DefinitionKind::Field, name, 0).unwrap(),
-                name: name.into(),
-                ty: Ty::builtin(BuiltinType::F64),
+                name: (*name).into(),
+                ty: ty.clone(),
                 mutable: false,
             })
-            .into(),
+            .collect(),
         declaration,
         arguments: vec![],
         is_value: true,
+    }
+}
+
+#[test]
+fn installed_buffer_preserves_nominal_storage_and_equal_carrier_lane_order() {
+    let cancel = CancellationToken::default();
+    let byte = Ty::builtin(BuiltinType::U8);
+    let short = Ty::builtin(BuiltinType::U16);
+    let pair = product("Pair", &[("x", short.clone()), ("y", byte.clone())]);
+    let nested = product(
+        "Nested",
+        &[("pair", pair.application()), ("z", byte.clone())],
+    );
+    let flat = product(
+        "Flat",
+        &[
+            ("x", short.clone()),
+            ("y", byte.clone()),
+            ("z", byte.clone()),
+        ],
+    );
+    let wrapper = product("Wrapper", &[("inner", flat.application())]);
+    let other = product("Other", &[("x", byte.clone()), ("y", short), ("z", byte)]);
+    let element = wrapper.application();
+    let records = [&pair, &nested, &flat, &wrapper, &other];
+    let mut values = Applications::derive(
+        records.into_iter().map(StructLayout::application),
+        |ty| {
+            records
+                .into_iter()
+                .find(|record| &record.application() == ty)
+        },
+        |_| None,
+        [].into_iter(),
+        &cancel,
+    )
+    .unwrap();
+    values.bind_products(|_, _| true, &cancel).unwrap();
+    assert_eq!(
+        values.transport(&nested.application(), true, 3).unwrap(),
+        values.transport(&element, true, 3).unwrap()
+    );
+    let storage = StorageLayouts::default()
+        .with_products(&values, &cancel)
+        .unwrap();
+    let buffer = |item| {
+        Ty::native_object(NominalTy {
+            declaration: DefinitionId::root(
+                ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap(),
+            )
+            .and_then(|root| root.child(DefinitionKind::NativeType, "Buffer", 0))
+            .unwrap(),
+            arguments: vec![item],
+            associated_types: Default::default(),
+        })
     };
+    let body = JitBody {
+        overflow: Default::default(),
+        group_result: None,
+        export_leaf: None,
+        scalar_receiver: false,
+        slots: vec![
+            ValueType::U64,
+            ValueType::I64,
+            ValueType::I64,
+            ValueType::I64,
+        ],
+        param_count: 4,
+        refs: Box::new([SlotType::Value(buffer(element.clone()))]),
+        ref_count: 1,
+        outgoing_refs: 1,
+        outgoing_scalars: 4,
+        ssa: NativeSsa {
+            homes: Box::new([
+                Home::Scalar(0),
+                Home::Scalar(1),
+                Home::Scalar(2),
+                Home::Scalar(3),
+                Home::Root(0),
+            ]),
+            operands: Box::new([0, 1, 2, 3, 4]),
+            applications: Some(Arc::new(BodyLayouts {
+                values: Arc::new(values),
+                groups: Box::new([]),
+            })),
+            ..Default::default()
+        },
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![JitInstruction::Primitive {
+                pc: 3,
+                kind: InstalledOp::WriteProduct {
+                    element: element.clone(),
+                    layout: storage.shared_product(&element).unwrap().clone(),
+                },
+                args: CallArgs {
+                    deferred: true,
+                    roots: 1,
+                    ref_base: 1,
+                    scalars: ScalarSnapshot {
+                        first: 0,
+                        base: 4,
+                        count: 4,
+                    },
+                },
+                result: JitSlot::Empty,
+            }],
+            terminator: ScalarTerminator::Return {
+                pc: 4,
+                value: JitSlot::Empty,
+            },
+        }],
+    };
+    assert_eq!(body.blocks[0].instructions[0].effect(), NativeEffect::Store);
+    let source = [Some(body.clone())];
+    let mut graph = Graph::new(&source, OptConfig::default(), &cancel).unwrap();
+    let err = graph
+        .edit(0, EditCost::default(), &cancel, |body, _| {
+            body.ssa.operands.swap(1, 2)
+        })
+        .unwrap_err();
+    assert!(err.diagnostics[0].message.contains("signature or origin"));
+    let reject = |owner: Ty, element, recipe: &Ty, reason: &str| {
+        let mut invalid = body.clone();
+        invalid.refs[0] = SlotType::Value(buffer(owner));
+        let JitInstruction::Primitive { kind, .. } = &mut invalid.blocks[0].instructions[0] else {
+            unreachable!()
+        };
+        *kind = InstalledOp::WriteProduct {
+            element,
+            layout: storage.shared_product(recipe).unwrap().clone(),
+        };
+        let input = [Some(invalid)];
+        let err = Graph::new(&input, OptConfig::default(), &cancel)
+            .err()
+            .unwrap();
+        assert!(err.diagnostics[0].message.contains(reason));
+    };
+    reject(
+        element.clone(),
+        flat.application(),
+        &flat.application(),
+        "Buffer application",
+    );
+    reject(
+        element.clone(),
+        element,
+        &other.application(),
+        "Buffer components",
+    );
+    // The nested pair pads to four bytes, so z is at offset 4, not 3.
+    reject(
+        nested.application(),
+        nested.application(),
+        &flat.application(),
+        "Buffer components",
+    );
+
+    let mut staged = body;
+    let ops = &mut staged.blocks[0].instructions;
+    let JitInstruction::Primitive { args, .. } = &mut ops[0] else {
+        unreachable!()
+    };
+    args.deferred = false;
+    let args = *args;
+    ops.insert(0, JitInstruction::StageRoot { src: 4, dst: 1 });
+    let input = [Some(staged.clone())];
+    let err = Graph::new(&input, OptConfig::default(), &cancel)
+        .err()
+        .unwrap();
+    assert!(err.diagnostics[0].message.contains("Buffer window"));
+    staged.blocks[0].instructions[1] = JitInstruction::Call(CallSite {
+        pc: 3,
+        target: CallTarget::Native(0),
+        self_tail: false,
+        args,
+        result: JitSlot::Empty,
+    });
+    let input = [Some(staged)];
+    assert_eq!(
+        Graph::new(&input, OptConfig::default(), &cancel)
+            .unwrap()
+            .bodies(),
+        input
+    );
+}
+
+#[test]
+fn private_array_copy_keeps_both_fault_sites_and_the_escaping_read() {
+    let cancel = CancellationToken::default();
+    let record = product(
+        "Quad",
+        &["x", "y", "z", "w"].map(|name| (name, Ty::builtin(BuiltinType::F64))),
+    );
     let ty = record.application();
     let values = Applications::derive(
         [ty.clone()].into_iter(),

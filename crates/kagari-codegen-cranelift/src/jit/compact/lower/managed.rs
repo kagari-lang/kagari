@@ -376,7 +376,7 @@ impl BodyLowering<'_> {
     pub(super) fn primitive(
         &mut self,
         pc: usize,
-        kind: InstalledOp,
+        kind: &InstalledOp,
         mut args: CallArgs,
         result: JitSlot,
     ) -> Result<(), BackendCompileError> {
@@ -388,15 +388,15 @@ impl BodyLowering<'_> {
         }
         self.poll_call(pc)?;
         if let (InstalledOp::Intrinsic(op), JitSlot::Scalar(dst)) = (kind, result) {
-            self.intrinsic(pc, op, args, dst)?;
+            self.intrinsic(pc, *op, args, dst)?;
             return self.retire_staged();
         }
         if let InstalledOp::IntegerPair { contract, some } = kind {
-            integer_pair(self, contract, some, args.scalars, result)?;
+            integer_pair(self, *contract, *some, args.scalars, result)?;
             return self.retire_staged();
         }
         if let InstalledOp::CopyRange { element, within } = kind {
-            self.copy_range(pc, args, element, within)?;
+            self.copy_range(pc, args, *element, *within)?;
             return self.retire_staged();
         }
         let receiver = u32::from(args.ref_base);
@@ -423,14 +423,14 @@ impl BodyLowering<'_> {
                 self.short_slice(args, dst, miss.expect("slice can miss"))?
             }
             (InstalledOp::StringCompare(words), JitSlot::Root(dst)) => {
-                self.compare_text(args, dst, words, miss.expect("comparison can miss"))?
+                self.compare_text(args, dst, *words, miss.expect("comparison can miss"))?
             }
             (InstalledOp::NewBuffer(kind), JitSlot::Root(dst)) => {
                 let miss = miss.expect("constructor can miss");
                 let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, new_buffer));
                 self.require(leaf, miss);
                 let count = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
-                let kind = self.builder.ins().iconst(types::I16, kind as i64);
+                let kind = self.builder.ins().iconst(types::I16, *kind as i64);
                 let sig = abi::import_callback(
                     self.module,
                     &mut self.builder,
@@ -442,7 +442,7 @@ impl BodyLowering<'_> {
                 self.store_root(dst, result)?;
             }
             (InstalledOp::UnitLeaf(slot), JitSlot::Empty) => {
-                self.unit_leaf(slot, args, miss.expect("leaf can miss"))?;
+                self.unit_leaf(*slot, args, miss.expect("leaf can miss"))?;
             }
             _ => access::buffer(
                 self,

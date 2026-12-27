@@ -220,7 +220,9 @@ impl Solver<'_> {
                     state.equal(dst, owner, 0);
                 }
             }
-            Op::Primitive { pc, kind, args, .. } if kind.indexed() => {
+            Op::Primitive {
+                pc, ref kind, args, ..
+            } if kind.indexed() => {
                 let inputs = &self.body.ssa.operands;
                 if let Some(&owner) = args.deferred_roots(inputs).first()
                     && args.scalars.count != 0
