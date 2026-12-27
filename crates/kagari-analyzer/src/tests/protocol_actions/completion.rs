@@ -677,6 +677,13 @@ fn module_declarations_follow_physical_files_and_live_overlays() {
     assert_eq!(item.label, "draft");
     let edited = apply_completion(&text, item);
     client.change(&file, 2, &edited);
+    for spelling in ["draft;", "draft::"] {
+        assert_eq!(
+            client.definition(&file, find_range(&edited, spelling).start),
+            Some(Location::new(draft.clone(), Range::default())),
+            "{spelling}"
+        );
+    }
     assert_eq!(
         client.definition(&file, find_range(&edited, "helper").start),
         Some(Location::new(draft.clone(), find_range(API, "helper")))
@@ -703,14 +710,23 @@ fn module_declarations_follow_physical_files_and_live_overlays() {
     let [item] = items(&mut client, &file, find_range(nested, "mod in").end)
         .try_into()
         .unwrap();
+    let completed = apply_completion(nested, item);
     assert_eq!(
-        apply_completion(nested, item),
+        completed,
         "mod tools { struct Inbox {} mod taken; pub mod inbox; }"
     );
+    client.change(&file, 6, &completed);
+    assert_eq!(
+        client.definition(&file, find_range(&completed, "inbox;").start),
+        Some(Location::new(
+            file_uri(&root.join("tools/inbox/mod.kgr")),
+            Range::default()
+        ))
+    );
     for (version, recover, anchor) in [
-        (6, "mod tools { struct inbox {} mod inb; }", "mod inb"),
-        (7, "mod pub mod next;", "mod "),
-        (8, "mod value struct T {}", "mod "),
+        (7, "mod tools { struct inbox {} mod inb; }", "mod inb"),
+        (8, "mod pub mod next;", "mod "),
+        (9, "mod value struct T {}", "mod "),
     ] {
         client.change(&file, version, recover);
         assert!(

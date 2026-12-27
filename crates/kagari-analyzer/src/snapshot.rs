@@ -8,14 +8,20 @@ use crate::{
     sites::SourceSites,
     staged::{DeclaredParameter, declared_parameter_at},
 };
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
 use kagari_hir::{
     hir::{
         attribute::AttributeTarget,
-        ids::{BodyOwner, HirOwner},
+        ids::{BodyOwner, HirOwner, ModuleId},
         item::Item,
     },
-    imports::{NamespaceId, ResolvedTarget, SourceItem, declared::DeriveRequest},
+    imports::{
+        BindingOrigin, NamespaceId, ResolvedTarget, SourceItem, SourceUnit, declared::DeriveRequest,
+    },
 };
 use kagari_sema::{
     aggregates::implementations::ImplementationSignature,
@@ -31,6 +37,7 @@ use kagari_sema::{
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_types::{
     language::Protocol,
+    names::NameNamespace,
     ty::{Ty, TyKind},
 };
 use std::{cell::RefCell, collections::HashMap};
@@ -46,6 +53,22 @@ pub(crate) enum CursorTarget<'a> {
     Derived(Declaration, &'a ImplementationSignature, &'a Declaration),
     Parameter(DeclaredParameter<'a>),
     Namespace(NamespaceId),
+}
+
+/// A header must select a single source module, not a namesake from a glob
+/// or an implicit package binding when the child is missing.
+fn module_binding(parent: ModuleView<'_>, name: &str) -> Option<(ModuleId, SourceUnit)> {
+    let entry = parent.names().items.entry(name, NameNamespace::Type)?;
+    let [binding] = entry.strong.as_slice() else {
+        return None;
+    };
+    let BindingOrigin::ModuleDeclaration { module, .. } = binding.origin else {
+        return None;
+    };
+    let ResolvedTarget::Namespace(NamespaceId::Module(child)) = binding.resolution.target()? else {
+        return None;
+    };
+    Some((module, *child))
 }
 
 /// Editor queries and query-local indexes tied to one exact snapshot.
@@ -125,23 +148,54 @@ impl<'a> SnapshotQueries<'a> {
         }
     }
 
-    /// Returns an authored navigation destination without allocating a parameter binding ID.
+    /// Returns the physical definition site. External module names open the
+    /// source file; inline module names select the parent's `mod` header.
     pub fn definition_location(
         &self,
         file: FileId,
         offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<FileSpan>, AnalysisError> {
-        Ok(
-            match self.target_at(file, offset, MethodTarget::Definition, cancel)? {
-                Some((
-                    _,
-                    CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, ..),
-                )) => declaration.source_location(),
-                Some((_, CursorTarget::Parameter(site))) => Some(site.origin),
-                _ => None,
-            },
-        )
+        let Some((module, target)) =
+            self.target_at(file, offset, MethodTarget::Definition, cancel)?
+        else {
+            return Ok(None);
+        };
+        Ok(match target {
+            CursorTarget::Declaration(declaration) | CursorTarget::Derived(declaration, ..) => {
+                if let DeclarationId::Definition(id) = &declaration.id
+                    && id.kind() == Some(DefinitionKind::Module)
+                {
+                    module_binding(module, &declaration.name)
+                        .and_then(|(_, unit)| self.module_location(unit))
+                } else {
+                    declaration.source_location()
+                }
+            }
+            CursorTarget::Parameter(site) => Some(site.origin),
+            CursorTarget::Namespace(NamespaceId::Module(unit)) => self.module_location(unit),
+            CursorTarget::Namespace(_) => None,
+        })
+    }
+
+    fn module_location(&self, unit: SourceUnit) -> Option<FileSpan> {
+        let module = self.analysis.module(unit.file)?;
+        if !unit.matches(module.lowered(), &self.analysis.module_graph().catalog) {
+            return None;
+        }
+        if module.source().inline_range().is_none() {
+            return module.source().span(Span::new(0, 0));
+        }
+        let identity = module.identity();
+        let parent = self.analysis.module_by_identity(&identity.parent()?)?;
+        let (slot, child) = module_binding(parent, identity.segments().next_back()?)?;
+        if child != unit {
+            return None;
+        }
+        parent
+            .declarations()
+            .target(ResolvedName::Module(slot))?
+            .source_location()
     }
 
     pub(crate) fn target_at(

@@ -4176,9 +4176,8 @@ editor work adds no gate to step 04.
   selection require preservation guarantees from the formatter.
 - **Editor integration.** Linked editing remains open. A Run lens needs
   an explicit user gesture and a verified package, entry point and working
-  directory. Module qualifiers can have references and rename edits
-  without a Go to Definition destination. Map source-backed namespaces
-  to unambiguous declarations. Keep manifest schema support in the client.
+  directory. See [module navigation](#module-definition-navigation) for
+  source-backed qualifiers. Keep manifest schema support in the client.
   Launching Zed 1.33 during extension indexing can require restarting
   the language server. A signature request can precede the second edit of an
   auto-import. See the [Zed guide](../editors/zed/README.md#prerequisites)
@@ -6290,6 +6289,17 @@ follow-up on the findings. This is not a release, host sign-off or a clean
 workspace validation result. Generic signature help remains separate from
 type argument insertion. See [remaining work](#toolchain-distribution-and-modes)
 for larger refactors and postfix rewrites.
+
+#### Module definition navigation
+
+The installed server returned the `mod helper;` header itself and no location
+for `helper` in `crate::helper::answer()`. [Definition navigation](lsp-architecture-design.md#navigation-and-trait-fixes)
+now projects the checked module binding or namespace to its source. Headless
+stdio replay reached `helper.kgr` from both names and the exact `answer`
+range from the function. Focused tests cover live overlays, nested `mod.kgr`,
+inline headers, alias navigation after file rename, and missing or ambiguous
+children. No GUI or full CI matrix. This does not change path resolution
+or the set of prefixes with semantic evidence.
 
 #### Initial member completion before a call
 

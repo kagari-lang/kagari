@@ -1097,6 +1097,13 @@ LSP message deduplication nor diagnostic state supplies type evidence.
 
 #### Navigation and trait fixes
 
+[Go to Definition](../crates/kagari-analyzer/src/snapshot.rs) on `mod node;`
+follows the parent’s unique module binding to the start of the child file.
+A resolved module path segment uses the same source destination, including
+through an alias. For inline modules select the name in the parent’s `mod`
+header. Do not probe paths on disk, pick a namesake for a missing child or
+redirect references and rename edits away from their declaration sites.
+
 Definition can follow a checked concrete dispatch to its implementation;
 references and hierarchy keep the trait identity. Dynamic and generic
 calls still navigate to the contract. Constructor and pattern labels use

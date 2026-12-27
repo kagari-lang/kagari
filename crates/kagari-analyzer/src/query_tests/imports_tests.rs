@@ -1,5 +1,5 @@
 use crate::{AnalyzerQueries, file::FileQueries, query_tests::with_foundation};
-use kagari_base::identity::*;
+use kagari_base::{identity::*, span::Span};
 use kagari_hir::imports::*;
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
@@ -32,7 +32,8 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
     let mut db = SourceDatabase::default();
     let text = "// 中文😀\r\nmod child {
     use super::*; pub fn value() -> i32 { 42 } pub fn call() -> i32 { value() }
-    mod nested { fn inner() {} } }";
+    mod nested { fn inner() {} } }
+    fn call_child() -> i32 { child::call() }";
     let root = insert(&mut db, "root", text);
     let mut analysis = SemanticDb::default();
     let first = analysis
@@ -40,6 +41,17 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
         .unwrap();
     let child = identity("root::child");
     let child_id = first.module_graph().node(&child).unwrap().file;
+    let header = text.find("child").unwrap();
+    assert_eq!(
+        first
+            .queries()
+            .definition_location(root, text.find("child::").unwrap(), &Default::default())
+            .unwrap(),
+        first
+            .source(root)
+            .unwrap()
+            .span(Span::new(header, header + "child".len()))
+    );
     let nested = first
         .queries()
         .analysis_at(root, text.find("inner").unwrap())
@@ -101,6 +113,33 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
         second.module(child_id).unwrap().source().text().find("41"),
         text.find("42")
     );
+}
+
+#[test]
+fn unresolved_module_headers_never_jump_to_themselves_or_a_namesake() {
+    let mut db = SourceDatabase::default();
+    let text = "use pkg::other::*; mod missing; mod duplicate; mod duplicate;";
+    let root = insert(&mut db, "root", text);
+    insert(&mut db, "other", "pub mod missing;");
+    insert(&mut db, "other::missing", "");
+    insert(&mut db, "root::duplicate", "");
+    let view = analyze(&db);
+    let queries = view.queries();
+    for (start, _) in text.match_indices("mod ") {
+        let offset = start + "mod ".len();
+        assert!(
+            queries
+                .definition_at(root, offset, &Default::default())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            queries
+                .definition_location(root, offset, &Default::default())
+                .unwrap(),
+            None
+        );
+    }
 }
 
 #[test]

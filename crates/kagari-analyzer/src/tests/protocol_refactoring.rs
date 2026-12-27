@@ -17,9 +17,9 @@ use kagari_source::{
 use lsp_server::ErrorCode;
 use lsp_types::{
     DidChangeWatchedFilesParams, FileChangeType, FileEvent, FileRename, GotoDefinitionResponse,
-    NumberOrString, Position, ReferenceContext, ReferenceParams, RenameFilesParams, RenameParams,
-    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
-    WorkspaceSymbolParams,
+    Location, NumberOrString, Position, Range, ReferenceContext, ReferenceParams,
+    RenameFilesParams, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit,
+    Uri, WorkspaceEdit, WorkspaceSymbolParams,
     notification::DidChangeWatchedFiles,
     request::{
         GotoImplementation, PrepareRenameRequest, References, Rename, WillRenameFiles,
@@ -255,6 +255,13 @@ fn implementations_and_same_parent_file_rename_round_trip() {
         })
         .unwrap()
         .unwrap();
+    for marker in ["calc as m", "m::sum()", "calc::Amount"] {
+        assert_eq!(
+            client.definition(&project.app_file, position(&app, marker)),
+            Some(Location::new(new_uri.clone(), Range::default())),
+            "{marker}"
+        );
+    }
     for marker in ["sum() +", "sum()\n"] {
         let destination = client
             .definition(&project.app_file, position(&app, marker))
