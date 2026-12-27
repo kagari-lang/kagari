@@ -1,21 +1,25 @@
 mod list_witness {
     use core::cmp::{Less, Ordering};
     use std::collections::{List, MutableList};
-    use std::ops::Index;
+    use std::ops::{Index, IndexSet};
+
     // Fixed-capacity storage isolates the collection interfaces from optional providers.
     pub struct Sequence<T> {
         val items: [T],
         var length: u64,
         var generation: u64,
     }
+
     pub fn sequence<T>(items: [T], length: u64) -> Sequence<T> {
         Sequence { items, length, generation: 0 }
     }
+
     pub struct Cursor<T> {
         val source: Sequence<T>,
         val generation: u64,
         var index: u64,
     }
+
     impl<T> Iterator for Cursor<T> {
         type Item = T;
 
@@ -31,12 +35,14 @@ mod list_witness {
             Some(item)
         }
     }
+
     // Give invalidation its own trap site, distinct from element access.
     fn structurally_modified_iterator<T>() -> Option<T> {
         val zero = 0;
         val fail = 1 / zero;
         None
     }
+
     impl<T> Iterable for Sequence<T> {
         type Item = T;
         type Iter = Cursor<T>;
@@ -45,6 +51,7 @@ mod list_witness {
             Cursor { source: self, generation: self.generation, index: 0 }
         }
     }
+
     impl<T> Index<u64> for Sequence<T> {
         type Output = T;
 
@@ -57,6 +64,13 @@ mod list_witness {
             self.items[slot]
         }
     }
+
+    impl<T> IndexSet<u64, T> for Sequence<T> {
+        fn index_set(self, key: u64, value: T) {
+            self.set(key, value);
+        }
+    }
+
     impl<T> List<T> for Sequence<T> {
         fn dyn_iter(self) -> Iterator<Item = T> {
             self.iter()
@@ -78,6 +92,7 @@ mod list_witness {
             }
         }
     }
+
     impl<T> MutableList<T> for Sequence<T> {
         fn push(self, value: T) {
             self.insert(self.length, value);

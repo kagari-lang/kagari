@@ -2,12 +2,14 @@ use core::cmp::PartialOrd;
 
 use core::fmt::Display;
 
+use core::ops::{Index, IndexSet};
+
 use effect_probe::{Driver, caller_pc, cancel_here, drive};
 
 static var COMMITTED: i32 = 0;
 
 struct Player {
-    var hp: i32
+    var hp: i32,
 }
 
 static val PLAYER: Player = Player { hp: 7 };
@@ -18,13 +20,17 @@ pub fn produce(seed: i32) -> i32 {
     } else if seed == 27 {
         PLAYER.hp = 19;
         3
-    } else if seed == 23 {
+    } else if seed == 23 || seed == 29 {
         var index = 0;
         while index < 4096 {
             val garbage = [index; seed as u64];
             index = garbage[0] + 1;
         }
-        index + seed + trace_tail(2)
+        if seed == 23 {
+            index + seed + trace_tail(2)
+        } else {
+            index + seed
+        }
     } else {
         seed * 2 + 1
     }
@@ -64,6 +70,34 @@ pub fn read_across_host(driver: Driver) -> i32 {
     val before = p.hp;
     val result = interpreted(driver, 27);
     before + p.hp + result
+}
+
+struct Slot {
+    val position: u64,
+}
+
+struct Scores {
+    val values: [i32],
+}
+
+impl Index<Slot> for Scores {
+    type Output = i32;
+
+    fn index(self, key: Slot) -> i32 {
+        1 / 0
+    }
+}
+
+impl IndexSet<Slot, i32> for Scores {
+    fn index_set(self, key: Slot, value: i32) {
+        self.values[key.position] = value;
+    }
+}
+
+pub fn indexed(driver: Driver, position: u64) -> i32 {
+    val scores = Scores { values: [7, 0] };
+    scores[Slot { position: position }] = drive(driver, 0, 29);
+    scores.values[1]
 }
 
 fn trace_tail(n: i32) -> i32 {

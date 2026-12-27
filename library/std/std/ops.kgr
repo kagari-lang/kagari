@@ -17,6 +17,7 @@ pub use core::ops::{
     Fn,
     FromResidual,
     Index,
+    IndexSet,
     Mul,
     Neg,
     Not,
@@ -31,5 +32,5 @@ pub use core::ops::{
     Shl,
     Shr,
     Sub,
-    Try
+    Try,
 };

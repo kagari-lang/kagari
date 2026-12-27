@@ -174,10 +174,23 @@ fn source_free_hash_collections_dispatch_through_dynamic_views() {
         .bind::<(), i32>("required_hash_collections")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let missing = program.bind::<(), i32>("missing_map_key").unwrap();
-    let error = actor.call_with_cancel(missing, (), &cancel).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
-    assert!(error.to_string().contains("map key not found"), "{error}");
+    for name in ["missing_map_key", "missing_map_compound"] {
+        let missing = program.bind::<(), i32>(name).unwrap();
+        let error = actor.call_with_cancel(missing, (), &cancel).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            RuntimeErrorKind::ScriptPanic,
+            "{name}: {error}"
+        );
+        assert!(
+            error.to_string().contains("map key not found"),
+            "{name}: {error}"
+        );
+    }
+    let state = program
+        .bind::<(), bool>("missing_map_compound_state")
+        .unwrap();
+    assert!(actor.call_with_cancel(state, (), &cancel).unwrap());
     assert_eq!(
         actor.call_with_cancel(collections, (), &cancel).unwrap(),
         4313
@@ -208,6 +221,14 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
         ),
         (
             "invalid_deque_index",
+            "native call failed: collection index out of bounds",
+        ),
+        (
+            "deque_end_write",
+            "native call failed: collection index out of bounds",
+        ),
+        (
+            "invalid_deque_write",
             "native call failed: collection index out of bounds",
         ),
         (

@@ -2,6 +2,8 @@ use core::cmp::Ordering;
 
 use std::collections::{List, MutableList};
 
+use std::ops::IndexSet;
+
 mod storage {
     use std::ops::Index;
 
@@ -44,6 +46,12 @@ impl List<i32> for Sequence {
 
     fn get(self, index: u64) -> Option<i32> {
         self.items.get(index)
+    }
+}
+
+impl IndexSet<u64, i32> for Sequence {
+    fn index_set(self, key: u64, value: i32) {
+        self.set(key, value);
     }
 }
 

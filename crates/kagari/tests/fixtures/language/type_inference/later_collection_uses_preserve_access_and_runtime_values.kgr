@@ -23,5 +23,8 @@ fn main() -> i32 {
             1 / zero;
         }
     };
-    values[0] + values[1]
+    val totals = HashMap::new();
+    totals[1] = 20;
+    totals[1] += map["answer"];
+    totals[1]
 }

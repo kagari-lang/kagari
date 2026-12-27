@@ -787,8 +787,9 @@ reusing frames. A failed inner call must not release an outer probe.
 collection interfaces and explicitly re-exports the public names of private
 submodules. For example, callers import `std::collections::Vec`, but the
 canonical definition belongs to `kagari-std::collections::sequence::vec`.
-The interface `MutableList` stays in `collections`, including for
-[index assignment](../../crates/kagari-sema/src/typeck/body/places.rs).
+`MutableList` and `MutableMap` inherit [Core's `IndexSet`](../../library/core/core/ops.kgr)
+for their key and value types. Their `List` and `Map` views expose only
+`Index` for subscripts. Neither protocol requires a Runtime collection kind.
 
 Keep each container, its cursor and its implementations together. Put shared
 policies in the closest common parent: [sequence](../../library/std/std/collections/sequence.kgr)
@@ -800,21 +801,30 @@ public cursors, while concrete formatters read their own storage directly.
 
 The containers are shared Script structs with private fields. Inherent, generic
 and interface calls use ordinary checked methods. Runtime has no Vec, deque,
-table or cursor storage codec.
+table or cursor storage codec. During [indexed replacement](../spec/value-semantics.md#evaluation-and-assignment),
+evaluated roots and keys stay live across calls and GC. No storage borrow,
+probe or physical address spans the RHS. Each getter and setter selects the
+[current implementation](../spec/module-activation.md#live-installations-and-call-selection)
+through ordinary dispatch. A prior read does not authorize a later write.
 
 - [Vec](../../library/std/std/collections/sequence/vec.kgr) owns length and
-  revision. Its stable merge sort stages a run in a second buffer before
+  revision. `set` and `index_set` share `replace_at`, which checks the write
+  guard and current bounds without changing the revision. Its stable merge
+  sort stages a run in a second buffer before
   copying a complete permutation back. A later comparison failure
   can leave earlier merges in place, never a lost or duplicated element.
   `retain` and `dedup` preserve completed removals. The first committed reorder
   or removal invalidates old cursors, not entry to the guarded method.
 - [VecDeque](../../library/std/std/collections/sequence/deque.kgr) owns the
-  head and circular addressing. Growth copies the live runs in logical order;
-  removal releases the vacated edge.
+  head and circular addressing. `index_set` checks the write guard and logical
+  bounds before translating the offset from the current head. Replacement
+  preserves length, order and revision. Growth copies the live runs in
+  logical order; removal releases the vacated edge.
 - [HashMap](../../library/std/std/collections/hash/map.kgr) and
   [HashSet](../../library/std/std/collections/hash/set.kgr) share a Script
-  hash table (unit values for Set). The
-  current implementation probes a power-of-two row buffer with triangular
+  hash table (unit values for Set). `HashMap.index_set` delegates to `insert`
+  and discards its result, preserving probe guards and structural invalidation
+  on new keys. The table probes a power-of-two row buffer with triangular
   offsets, tracks occupied buckets with dense indices and rebuilds privately
   from stored hashes using the same probe sequence. These
   are implementation choices, not a [callback trace](../spec/value-semantics.md#hash-containers-and-user-obligations).

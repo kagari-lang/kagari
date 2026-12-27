@@ -10,12 +10,9 @@ use crate::{
         BodyTypeEnv, body::BodyChecker, completion, queries::SemaQueries, scalar::ScalarValue,
     },
     typed_imports::types::aliases::resolved_alias,
-    types::{NamedGenericParam, TyExt, TypeSubstitution},
+    types::{NamedGenericParam, TyExt},
 };
-use kagari_base::{
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-    span::Span,
-};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::hir::{
     expr::ExprKind,
     ids::{ExprId, PlaceId},
@@ -26,9 +23,14 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
     scalar::{BuiltinType, IntegerType},
-    ty::{NominalTy, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
-use std::sync::LazyLock;
+
+fn builtin_index(receiver: &Ty, key: &Ty) -> bool {
+    matches!(receiver.kind(), TyKind::Tuple(_))
+        || (matches!(receiver.kind(), TyKind::Array(_))
+            && (key.is_never() || *key == Ty::builtin(BuiltinType::U64)))
+}
 
 struct ReceiverFields<'a> {
     arguments: &'a [Ty],
@@ -85,19 +87,31 @@ impl<'a> BodyChecker<'a> {
                 let base_ty = self
                     .resolve_readable_place_type(*base, env)
                     .unwrap_or(Ty::error());
-                let context = self.index_key_context(&base_ty);
-                let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
+                let (index_ty, provisional) = self.infer_subscript(&base_ty, *index, env);
                 if base_ty.is_never() {
                     self.type_table.insert_place(place_id, base_ty.clone());
                     return Some(base_ty);
                 }
-                if !matches!((base_ty).kind(), TyKind::Array(_) | TyKind::Tuple(_)) {
+                if !builtin_index(&base_ty, &index_ty) {
+                    if let Some(value) = provisional {
+                        self.type_table.insert_place(place_id, value.clone());
+                        return Some(value);
+                    }
                     let mut requested = self.aggregates.language_trait(Protocol::Index)?;
                     requested.arguments.push(index_ty.clone());
                     let (read, item) = self.select_operator(&base_ty, requested)?;
                     self.type_table.insert_place_index(place_id, read);
                     self.type_table.insert_place(place_id, item.clone());
-                    let (write, method) = self.select_index_write(&base_ty, &index_ty, &item)?;
+                    let mut requested = self.aggregates.language_trait(Protocol::IndexSet)?;
+                    requested.arguments.extend([index_ty, item.clone()]);
+                    let write = self.select_protocol(&base_ty, requested)?;
+                    let method = self
+                        .queries()
+                        .trait_signature(&write.declaration)?
+                        .methods
+                        .first()?
+                        .id
+                        .clone();
                     self.type_table
                         .insert_place_index_write(place_id, write, method);
                     return Some(item);
@@ -122,59 +136,6 @@ impl<'a> BodyChecker<'a> {
         }
 
         ty
-    }
-
-    /// Preserve the installed list assignment spelling as a checked method call.
-    /// Index reads are general; a coincidentally named `set` on another interface
-    /// does not acquire assignment syntax or native storage authority.
-    fn select_index_write(
-        &self,
-        receiver: &Ty,
-        index: &Ty,
-        item: &Ty,
-    ) -> Option<(NominalTy, DefinitionId)> {
-        static MODULE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
-            ModuleIdentity::new("kagari-std", ["collections"]).expect("fixed collections module")
-        });
-        let owner = self
-            .declarations
-            .top_level(&MODULE, DefinitionKind::Trait, "MutableList")?;
-        let member = self
-            .declarations
-            .member(owner, DefinitionKind::Method, "set", 0)?;
-        let mut candidates = self
-            .trait_bounds_for(receiver, Some(owner))
-            .into_iter()
-            .filter(|bound| bound.arguments.as_slice() == [item.clone()]);
-        let interface = candidates.next()?;
-        if candidates.next().is_some() {
-            return None;
-        }
-        let contract = self.queries().trait_signature(owner)?;
-        let method = self.queries().trait_method(member)?;
-        if method.generic_params != contract.generic_params
-            || method.bounds.values().any(|bounds| !bounds.is_empty())
-        {
-            return None;
-        }
-        let mut substitution: TypeSubstitution = contract
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(interface.arguments.iter().cloned())
-            .collect();
-        substitution.insert_receiver(owner.clone(), receiver.clone());
-        let apply = |ty: &Ty| {
-            self.semantic_type(
-                &ty.substitute(&substitution)
-                    .with_associated_types(&interface, receiver),
-            )
-        };
-        let parameters: Vec<_> = method.params.iter().map(|param| apply(&param.ty)).collect();
-        (parameters == [receiver.clone(), index.clone(), item.clone()]
-            && *index == Ty::builtin(BuiltinType::U64)
-            && apply(&method.return_type) == Ty::builtin(BuiltinType::Unit))
-        .then_some((interface, member.clone()))
     }
 
     pub(super) fn resolve_readable_place_type(
@@ -224,9 +185,8 @@ impl<'a> BodyChecker<'a> {
                 let base_ty = self
                     .resolve_readable_place_type(*base, env)
                     .unwrap_or(Ty::error());
-                let context = self.index_key_context(&base_ty);
-                let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
-                if !matches!((base_ty).kind(), TyKind::Array(_) | TyKind::Tuple(_))
+                let (index_ty, _) = self.infer_subscript(&base_ty, *index, env);
+                if !builtin_index(&base_ty, &index_ty)
                     && let Some(requested) =
                         self.aggregates
                             .language_trait(Protocol::Index)
@@ -462,19 +422,7 @@ impl<'a> BodyChecker<'a> {
     // A failed overload search only has an expected key if the receiver
     // provides a single contract. Never suggest an arbitrary overload.
     fn index_key_mismatch(&self, receiver: &Ty, found: &Ty) -> Option<(String, String)> {
-        let expected = if matches!(receiver.kind(), TyKind::Array(_)) {
-            Ty::builtin(BuiltinType::U64)
-        } else {
-            let mut keys = self
-                .trait_bounds_for(receiver, Some(self.aggregates.protocol(Protocol::Index)?))
-                .into_iter()
-                .filter_map(|bound| bound.arguments.into_iter().next());
-            let key = keys.next()?;
-            if keys.any(|other| other != key) {
-                return None;
-            }
-            key
-        };
+        let expected = self.unique_index_key(receiver)?;
         (expected != *found && !found.is_unresolved() && !expected.is_unresolved()).then(|| {
             (
                 self.declarations.display_type(&expected),

@@ -1664,10 +1664,10 @@ recursive solver or substitute a fresh uncancellable context.
 
 [TypeTable](../../crates/kagari-sema/src/typeck/table.rs) records interface
 construction/upcast decisions and the exact applied interface/setter identity for
-indexed writes. For `values[0] = next`, checking resolves Index's output and the
-installed MutableList setter contract; lowering consumes that checked selection
-without rediscovering members or storage capabilities. Builtin Array element context
-and mutation stay independent. Registered readonly Map/Set occurrences describe
+indexed writes. For `values[key] = next`, checking resolves `Index<K>::Output`
+and the matching `IndexSet<K, Output>` application; lowering consumes that checked
+selection without rediscovering members or storage capabilities. Builtin Array
+positions use `u64`; other keys require the ordinary applied protocols. Registered readonly Map/Set occurrences describe
 host/storage types only; trait signatures carry no collection-access field.
 
 ## Optional source-tool facts

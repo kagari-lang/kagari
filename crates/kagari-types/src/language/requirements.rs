@@ -68,31 +68,21 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     if owner.module() == &Protocol::Iterator.module() {
         return iteration::valid(owner, actual);
     }
-    let generic = !matches!(
-        name,
-        "Try"
-            | "Neg"
-            | "Not"
-            | "Default"
-            | "Debug"
-            | "Display"
-            | "Hash"
-            | "FromStr"
-            | "CollectionLiteral"
-            | "FromElements"
-            | "FromEntries"
-            | "FromRepeat"
-    );
-    let param = GenericParam {
-        owner: owner.into(),
-        position: 0,
+    let arity = match name {
+        "Try" | "Neg" | "Not" | "Default" | "Debug" | "Display" | "Hash" | "FromStr"
+        | "CollectionLiteral" | "FromElements" | "FromEntries" | "FromRepeat" => 0,
+        "IndexSet" => 2,
+        _ => 1,
     };
-    let argument = param.as_type();
+    let parameter = |position| GenericParam {
+        owner: owner.into(),
+        position,
+    };
     if actual
         .generic_params
         .iter()
         .cloned()
-        .ne(generic.then_some(param))
+        .ne((0..arity).map(parameter))
         || !actual.bounds.is_empty()
         || !actual.associated_consts.is_empty()
         || actual.conversion_adapter.is_some() != (name == "TryFrom")
@@ -101,7 +91,11 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     }
     let interface = NominalTy {
         declaration: owner.clone(),
-        arguments: generic.then(|| argument.clone()).into_iter().collect(),
+        arguments: actual
+            .generic_params
+            .iter()
+            .map(GenericParam::as_type)
+            .collect(),
         associated_types: Default::default(),
     };
     let this = Ty::self_type(owner.clone());
@@ -168,6 +162,30 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
                 && method(1, "branch", &[("self", this)], &flow),
         );
     }
+    if name == "IndexSet" {
+        let [key, value] = interface.arguments.as_slice() else {
+            return None;
+        };
+        let index = Protocol::Index.definition();
+        let output = index
+            .child(DefinitionKind::AssociatedType, "Output", 0)
+            .ok()?;
+        let parent = NominalTy {
+            declaration: index,
+            arguments: vec![key.clone()],
+            associated_types: [(output, value.clone())].into(),
+        };
+        let params = [
+            ("self", this),
+            ("key", key.clone()),
+            ("value", value.clone()),
+        ];
+        return Some(
+            actual.supertraits == [parent]
+                && actual.methods.len() == 1
+                && method(0, "index_set", &params, &Ty::builtin(BuiltinType::Unit)),
+        );
+    }
     let parent = match name {
         "FromElements" | "FromEntries" => Some(Protocol::CollectionLiteral),
         "FromRepeat" => Some(Protocol::FromElements),
@@ -181,10 +199,11 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     if actual.supertraits != parent.as_slice() {
         return None;
     }
+    let argument = interface.single_argument().cloned();
     if name == "RangeBounds" {
         let bound = Ty::enumeration(NominalTy {
             declaration: binding::bound_declaration(),
-            arguments: vec![argument],
+            arguments: vec![argument?],
             associated_types: Default::default(),
         });
         let receiver = [("self", this)];
@@ -243,9 +262,9 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
             binding::result(this.clone(), projection("Err")?),
         ),
         "Default" => ("default", vec![], this),
-        "From" => ("from", vec![("value", argument)], this),
-        "FromResidual" => ("from_residual", vec![("residual", argument)], this),
-        "Into" => ("into", vec![("self", this)], argument),
+        "From" => ("from", vec![("value", argument?)], this),
+        "FromResidual" => ("from_residual", vec![("residual", argument?)], this),
+        "Into" => ("into", vec![("self", this)], argument?),
         "TryFrom" => {
             let adapter = actual.conversion_adapter.as_ref()?;
             if !adapter.valid_in(owner, actual) || binding::result_declaration() != adapter.result {
@@ -253,21 +272,21 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
             }
             (
                 "try_from",
-                vec![("value", argument)],
+                vec![("value", argument?)],
                 actual.methods.first()?.signature.return_type.clone(),
             )
         }
         "TryInto" => (
             "try_into",
             vec![("self", this.clone())],
-            binding::result(argument, projection("Error")?),
+            binding::result(argument?, projection("Error")?),
         ),
         _ if role.is_some_and(Protocol::operator) => {
             let (selector, operand) = role?.operator_method()?;
             let result = projection("Output")?;
             let mut params = vec![("self", this)];
             if let Some(operand) = operand {
-                params.push((operand, argument));
+                params.push((operand, argument?));
             }
             (selector, params, result)
         }

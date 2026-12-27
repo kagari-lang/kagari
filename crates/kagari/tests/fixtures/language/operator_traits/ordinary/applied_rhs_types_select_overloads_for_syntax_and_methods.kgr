@@ -1,11 +1,52 @@
-use std::ops::{Add};
+use std::ops::{Add, Index, IndexSet};
 
 struct Number {
-    val value: i32
+    var value: i32,
+}
+
+impl Index<u64> for Number {
+    type Output = bool;
+
+    fn index(self, key: u64) -> bool {
+        self.value == key as i32
+    }
+}
+
+impl Index<i32> for Number {
+    type Output = i32;
+
+    fn index(self, key: i32) -> i32 {
+        self.value + key
+    }
+}
+
+impl IndexSet<i32, i32> for Number {
+    fn index_set(self, key: i32, value: i32) {
+        self.value = value - key;
+    }
+}
+
+struct Counter {
+    var count: i32,
+}
+
+impl<K> Index<K> for Counter {
+    type Output = i32;
+
+    fn index(self, key: K) -> i32 {
+        self.count
+    }
+}
+
+impl<K> IndexSet<K, i32> for Counter {
+    fn index_set(self, key: K, value: i32) {
+        self.count = value;
+    }
 }
 
 impl Add<i32> for Number {
     type Output = i32;
+
     fn add(self, rhs: i32) -> i32 {
         self.value + rhs
     }
@@ -13,6 +54,7 @@ impl Add<i32> for Number {
 
 impl Add<Number> for Number {
     type Output = Number;
+
     fn add(self, rhs: Number) -> Number {
         Number { value: self.value + rhs.value }
     }
@@ -30,7 +72,13 @@ fn main() -> i32 {
     val a = Number { value: 21 };
     val b = a + identity(scalar());
     if b == 42 && a.add(scalar()) == 42 && a.add(a).value == 42 {
-        42
+        a[1] += 20;
+        if !a[41u64] {
+            return 0;
+        }
+        val counter = Counter { count: 0 };
+        counter[true] = a[1];
+        counter[a]
     } else {
         0
     }

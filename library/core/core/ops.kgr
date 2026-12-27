@@ -227,6 +227,14 @@ pub trait Index<Key> {
     fn index(self, key: Key) -> Self::Output;
 }
 
+/// Defines `bag[key] = value`. The value must have the same type as a read
+/// through `Index<Key>`. Plain assignment does not read the old value.
+#[lang = "index_set"]
+pub trait IndexSet<Key, Value>: Index<Key, Output = Value> {
+    /// Writes the value after the right-hand side has been evaluated.
+    fn index_set(self, key: Key, value: Value);
+}
+
 /// Makes a value callable with `f(args...)`. The trait takes one tuple type:
 /// `Fn<(i32,)>` accepts one integer, whereas `Fn<()>` takes no arguments.
 /// Calls evaluate arguments left to right, once each. Use a callable bound

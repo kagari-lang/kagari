@@ -2,11 +2,15 @@ use core::cmp::Ordering;
 
 use std::collections::{List, MutableList, Set, list_content_equal};
 
+use std::ops::IndexSet;
+
 mod storage {
     use std::ops::Index;
+
     pub struct Sequence {
-        pub val items: Vec<i32>
+        pub val items: Vec<i32>,
     }
+
     impl Index<u64> for Sequence {
         type Output = i32;
 
@@ -14,6 +18,7 @@ mod storage {
             self.items[index]
         }
     }
+
     impl Iterable for Sequence {
         type Item = i32;
         type Iter = std::collections::VecIter<i32>;
@@ -41,6 +46,12 @@ impl List<i32> for Sequence {
 
     fn get(self, index: u64) -> Option<i32> {
         self.items.get(index)
+    }
+}
+
+impl IndexSet<u64, i32> for Sequence {
+    fn index_set(self, key: u64, value: i32) {
+        self.set(key, value);
     }
 }
 
@@ -83,7 +94,7 @@ fn replace<T, C: MutableList<T>>(xs: C, value: T) {
 }
 
 struct Singleton {
-    val value: f64
+    val value: f64,
 }
 
 impl PartialEq for Singleton {
@@ -134,7 +145,8 @@ fn main() -> i32 {
     val copied_view: List<i32> = copy;
     val other_sequence: List<i32> = Sequence { items: Vec::from([7, 35]) };
     if !(
-        list_content_equal(view, view) && list_content_equal(view, other_sequence) &&
+        list_content_equal(view, view) &&
+            list_content_equal(view, other_sequence) &&
             list_content_equal(other_sequence, view)
     ) {
         return 0;

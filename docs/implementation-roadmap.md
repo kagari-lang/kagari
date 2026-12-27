@@ -196,7 +196,7 @@ The checked source-to-MIR/bytecode pipeline, source-free loading, explicit nativ
 registration, nominal enums/propagation, runtime-owned roots, pinned reload,
 typed host access and host-driven async execution are implemented. Builtin `[T]`
 arrays have construction-time fixed length. The [authored language core](../library/core/)
-provides 30 language protocols, twelve ordinary traits, `Option` and `Result` without
+provides 31 language protocols, thirteen ordinary traits, `Option` and `Result` without
 stdlib. `Iterable` supplies `iter`; `Iterator` supplies lazy adapters and terminals.
 Third-party collections can support direct `for` and `collect` with their own storage.
 Native operations require a matching installed provider, not just a declaration.
@@ -3386,6 +3386,98 @@ projections require shared Compact work. The current instruction addresses
 The [representation plan](module-identity-representation-design.md#local-outcome-and-remaining-acceptance)
 records the migrated callers, local validation, and three outstanding package-test
 failures. Full workspace and platform tests remain pending CI.
+
+## Indexed replacement protocol
+
+**IX1–IX3 implemented; full CI pending.** The former `BodyChecker::select_index_write` recognized
+`kagari-std::collections::MutableList.set`, including a hard-coded `u64` key.
+The checked place and [lowering](../crates/kagari-compiler/src/source/lower/place.rs)
+already separate an intermediate getter from a destination with a setter.
+Remove that Std dependency, not the distinction. Rust 1.101.0
+[`IndexMut: Index`](https://doc.rust-lang.org/1.101.0/src/core/ops/index.rs.html#170-180)
+shares the indexed output but gives the caller an exclusive `&mut` location.
+Kagari permits shared aliases and reentry. Keep no borrow, element address or
+probe over the RHS. Commit through an ordinary method returning unit.
+
+```text
+#[lang = "index_set"]
+pub trait IndexSet<Key, Value>: Index<Key, Output = Value> {
+    fn index_set(self, key: Key, value: Value);
+}
+```
+
+A local `Store<K>: Index<K>` probe with `value: Self::Output` fails on
+`Store<i32, Output = i32>` (E0206, inherited binding) and a dynamic child
+(E0227). `Store<K, V>: Index<K, Output = V>` executed both the generic and
+diamond-shaped dynamic call. V is constrained by the parent, not a second
+associated type. Do not change inherited binding syntax or interface rules.
+No write-only protocol, overloadable compound arithmetic or `IndexMut` loan.
+
+- **IX1 — Core and selection.** Add the exact reserved Core role, verify
+  binders, applied parent and method at the shared declaration boundary.
+  Select the exact `IndexSet<K, V>` from the checked Index key and output;
+  named `set` or `index_set` alone grants nothing. Replace the list bridge
+  atomically with migration of MutableList, Vec and custom list providers.
+  Keep the named list API. Explicit/generic array writes use a Script impl
+  whose body uses intrinsic array assignment, not a callback or recursion.
+  Keep tuple and direct array rules, Host restrictions and ordinary access.
+- **IX2 — Additional consumers.** MutableMap inherits the matching setter;
+  HashMap delegates to `insert` and discards its old value. Deque replacement
+  checks the current guard and logical bounds before ring addressing, does
+  not change length/order or structurally invalidate cursors. List and Map
+  remain read-only. No arbitrary container setter discovery.
+- **IX3 — Execution evidence.** Preserve [assignment order](spec/value-semantics.md#evaluation-and-assignment):
+  root and key once, RHS once, then resolve the current location. Plain `=`
+  skips the final getter and can insert a missing key. Compound reads once
+  after RHS (1 changed to 10 by RHS returning 2 becomes 12), computes with
+  existing numeric rules, then calls one setter. A failed read, RHS or
+  arithmetic skips the setter. Completed effects survive a trap. An
+  intermediate getter for `a[k].field` still captures the object before RHS
+  and must not write it back. Preserve tuple reconstruction, root identity,
+  current slot revalidation, checked dispatch, GC roots and current body
+  selection across calls. No new opcode, portable field or ABI identifier.
+
+Three independent design reviews agreed on the split. IX1 must append
+serialized discriminants, not shift them; the setter is a source operation,
+not an intrinsic operator. Check two exact binders and the applied parent,
+not a method name. Select by the full application even for generic impls
+not determined by the receiver. Do not pick the first of multiple key types
+as literal context. Reserve intrinsic array writes for `u64`; allow custom
+keys with a matching checked implementation. A tuple component update such
+as `a[k][0] = rhs()` needs the enclosing getter after RHS to preserve current
+siblings, even for plain `=`. All five independent MutableList providers
+must migrate without losing their own guards, trapping getters or counters.
+
+Exercise malformed role and mismatched output, denied writes, custom types
+without Std collection semantics, generic and dynamic dispatch, alias and
+trap order, array and list regressions, source-free linkage, selected real
+native, GC and reload paths. Regenerate affected images with the existing
+producer. Record local samples separately from unrun CI matrices. Review
+before implementation and at migration boundaries.
+
+**Implementation review and local acceptance.** Three independent reviewers
+retested and closed their findings. During solving, only a unique matching
+Index header supplies the provisional key and RHS constraints. A lone setter
+cannot bias literal selection; final checking still requires both applications.
+`val m = HashMap::new(); m[1] = 3;` runs without another use or annotation.
+Explicit method selection waits for unresolved overloads. Array `id(custom_key)`
+keeps its own type; a diverging key retains its `!` expression fact while the
+unique contract supplies the request. Interface discovery includes exact
+`where` assumptions on composite receivers. No lowering or VM changes.
+
+Focused role, negative and recovery tests, lowering/ABI, analyzer inventory,
+collection probes and cursor checks passed. Inferred and annotated overloads
+agreed for both syntax and methods. The stripped VM/JIT samples cover generic,
+dynamic, tuple and captured destinations, plus RHS, getter and arithmetic traps.
+A collecting Host reentry workload observed three JIT entries and no VM/AOT
+entries. After reload the parked caller returned 197 and a fresh caller 157
+with the new methods. Core and Std image checks and the frontend-free Std
+consumer passed. The isolated `custom-list-receiver.kgr` fragment imports a
+non-standalone `test::probe` provider (E0101 outside its context); only syntax
+and a separate script callback control were checked for that fragment, not its
+Native provider. Other authored custom list providers ran in the focused tests.
+Structure, formatting, workspace Clippy and diff checks passed. Workspace tests,
+exhaustive backend and platform matrices remain CI-only.
 
 ## Source-defined language core: pending CI
 

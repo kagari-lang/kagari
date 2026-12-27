@@ -75,7 +75,9 @@ pub fn required_hash_collections() -> i32 {
     }
     val writable_map: MutableMap<i32, i32> = table;
     val map: Map<i32, i32> = writable_map;
-    writable_map.insert(3, 7);
+    writable_map[3] = 1;
+    // The RHS replaces 1 with 6 and returns 1. The compound read must see 6.
+    writable_map[3] += writable_map.insert(3, 6).unwrap_or(0);
     if writable_map.insert(2, 11) != Some(10) {
         return 0;
     }
@@ -142,6 +144,14 @@ pub fn required_deque_random_math() -> bool {
     for item in deque {
         order = order * 10 + item;
     }
+    val live = deque.iter();
+    alias[1] += 5;
+    if deque.len() != 3 ||
+        live.next() != Some(1) ||
+        live.next() != Some(7) ||
+        live.next() != Some(3) {
+        return false;
+    }
     val rng = Rng::from_seed(0u64);
     val values = Vec::from([0, 1, 2, 3, 4]);
     val cursor = values.iter();
@@ -168,16 +178,48 @@ pub fn missing_map_key() -> i32 {
     0
 }
 
-pub fn deque_end_index() -> bool {
-    val deque: VecDeque<i32> = VecDeque::with_capacity(2);
+static val COMPOUND_MAP: HashMap<String, i32> = HashMap::new();
+
+pub fn missing_map_compound() -> i32 {
+    val map: MutableMap<String, i32> = COMPOUND_MAP;
+    map["coffee"] += map.insert("tea", 3).unwrap_or(1);
+    0
+}
+
+pub fn missing_map_compound_state() -> bool {
+    COMPOUND_MAP.len() == 1 &&
+        COMPOUND_MAP.get("tea") == Some(3) &&
+        COMPOUND_MAP.get("coffee").is_none()
+}
+
+fn wrapped_deque(capacity: u64) -> VecDeque<i32> {
+    val deque: VecDeque<i32> = VecDeque::with_capacity(capacity);
     deque.push_front(1);
     deque.push_back(2);
+    deque
+}
+
+pub fn deque_end_index() -> bool {
+    val deque = wrapped_deque(2);
     deque[deque.len()] == 1
 }
 
 pub fn invalid_deque_index() -> bool {
     val deque = VecDeque::[1, 2];
     deque[18446744073709551615u64] == 1
+}
+
+pub fn deque_end_write() -> bool {
+    // The first spare slot is physically writable but outside the logical sequence.
+    val deque = wrapped_deque(3);
+    deque[deque.len()] = 3;
+    true
+}
+
+pub fn invalid_deque_write() -> bool {
+    val deque = wrapped_deque(2);
+    deque[18446744073709551615u64] = 3;
+    true
 }
 
 pub fn invalid_deque_cursor() -> bool {

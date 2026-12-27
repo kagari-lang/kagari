@@ -455,6 +455,8 @@ fn terminating_indexes_preserve_receiver_rules_without_requiring_an_index_value(
         "array[INDEX] = 7;",
         "array[INDEX] += 7;",
         "tuple[INDEX] = 7;",
+        "val xs = Vec::from([1]); xs[INDEX] += 7;",
+        "val xs = Vec::from([1]); xs[INDEX];",
     ] {
         for (index, valid) in [
             ("if true { return 42; } else { return 7; }", true),
@@ -478,7 +480,11 @@ fn terminating_indexes_preserve_receiver_rules_without_requiring_an_index_value(
             assert_eq!(analysis.into_codegen().is_ok(), valid, "{statement}");
         }
     }
-    for statement in ["true[INDEX];", "val tuple = (1, true); tuple[INDEX] = 7;"] {
+    for statement in [
+        "true[INDEX];",
+        "val tuple = (1, true); tuple[INDEX] = 7;",
+        "val xs: std::collections::List<i32> = Vec::from([1]); xs[INDEX] = 7;",
+    ] {
         let statement = statement.replace("INDEX", "if true { return 42; } else { return 7; }");
         let analysis = analyze_with_standard(&SourceFile::new(
             "index-target-invalid.kgr",

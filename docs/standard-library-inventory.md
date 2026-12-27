@@ -139,8 +139,8 @@ for the error type when a conversion cannot return an error. Implementations are
 type-specific: the existence of `Default` or `FromStr` does not give every type
 that capability.
 
-**Implemented** — operator/call/index protocols. Each declares `type Output`;
-this compact listing shows its method, not a single combined trait.
+**Implemented** — operator, call and indexed read protocols. Each trait in
+this block declares `type Output`:
 
 ```text
 Add<Rhs>      add(self, rhs: Rhs) -> Self::Output
@@ -155,12 +155,22 @@ Shl<Rhs>      shl(self, rhs: Rhs) -> Self::Output
 Shr<Rhs>      shr(self, rhs: Rhs) -> Self::Output
 Neg           neg(self) -> Self::Output
 Not           not(self) -> Self::Output
-Index<I>      index(self, index: I) -> Self::Output
+Index<Key>    index(self, key: Key) -> Self::Output
 Fn<Args>      call(self, args: Args) -> Self::Output
 ```
 
 `Args` is a tuple. Identity operators remain distinct from value equality. User
 structs/enums do not receive an implicit identity-based Eq/Hash implementation.
+
+**Implemented** — [indexed replacement](spec/builtins.md#indexing-protocols).
+`core::ops::IndexSet`, re-exported by `std::ops`, binds the read output rather
+than declaring another associated type:
+
+```text
+trait IndexSet<Key, Value>: Index<Key, Output = Value> {
+    index_set(self, key: Key, value: Value) -> ()
+}
+```
 
 **Draft — gap** — comparison conveniences:
 
@@ -532,7 +542,7 @@ trait List<T>: Index<u64, Output = T> {
     is_empty(self) -> bool
     get(self, index: u64) -> Option<T>
 }
-trait MutableList<T>: List<T> {
+trait MutableList<T>: List<T> + IndexSet<u64, T> {
     push(self, value: T) -> ()
     pop(self) -> Option<T>
     insert(self, index: u64, value: T) -> ()
@@ -548,7 +558,7 @@ trait Map<K, V>: Index<K, Output = V> {
     contains_key(self, key: K) -> bool
     get(self, key: K) -> Option<V>
 }
-trait MutableMap<K, V>: Map<K, V> {
+trait MutableMap<K, V>: Map<K, V> + IndexSet<K, V> {
     insert(self, key: K, value: V) -> Option<V>
     remove(self, key: K) -> Option<V>
     clear(self) -> ()
@@ -565,6 +575,10 @@ trait MutableSet<T>: Set<T> {
     clear(self) -> ()
 }
 ```
+
+`List` and `Map` expose indexed reads only. `MutableList` and `MutableMap`
+inherit indexed replacement. The named `set` method remains a separate list
+API; it does not enable subscript assignment by itself.
 
 Each of these six applied interfaces implements `Iterable` through
 `dyn_iter`. Concrete collections implement `Iterable` with their own
@@ -641,14 +655,17 @@ array::from_fn<T>(count: u64, make: fn(u64) -> T) -> [T]
     copy(self) -> [T]
     copy_from(self, source: [T])
     copy_within(self, source: u64, target: u64, count: u64)
-    index(self, index: u64) -> T
+    index(self, key: u64) -> T
+    index_set(self, key: u64, value: T) -> ()
     eq(self, other: [T]) -> bool where T: PartialEq
 }
 ```
 
 Repetition shares a value. `from_fn` computes each element in order.
 [Bulk copies](spec/value-semantics.md#repeat-arrays-and-bulk-replacement) are shallow.
-Indexed assignment uses language syntax.
+Builtin `u64` assignment takes priority. The Script `IndexSet<u64, T>` method
+uses that direct store. [Custom keys](spec/collection-access.md#shared-interface-surface)
+use the matching protocols.
 Core supplies array `Iterable`; arrays are not `List`/`MutableList`. They have
 no installed `new`/`from`/`default`/`from_iter`/`get`/`set` methods or `Eq`/`Hash`.
 
@@ -740,8 +757,10 @@ HashSet<T: Eq + Hash> {
 ```
 
 `map[key]` reads a required value and traps on a miss. Use `get` for a
-recoverable lookup and `insert` for writes. Map insert returns the previous
-value, if any. Set insert reports new membership. Clear returns unit.
+recoverable lookup. `HashMap` implements `IndexSet<K, V>`: `map[key] = value`
+inserts or replaces without a prior read. Use `insert` to obtain the previous
+value, if any. Compound assignment reads after the RHS and traps if the key
+is then absent. Set insert reports new membership. Clear returns unit.
 Map remove returns Option<V>; set remove returns bool. Traversal order is unspecified;
 equal map keys keep the last inserted value. HashMap supports shallow array
 snapshots through `from_entries` and `to_entries`. Both hash collections
@@ -767,6 +786,9 @@ Concrete Vec, HashMap and HashSet support conditional content PartialEq
 and Eq. None supplies content Hash. See the [bounds](spec/collection-access.md#content-protocols-and-helpers).
 
 ## 7. IndexMap and IndexSet
+
+The proposed ordered set `IndexSet<T>` is unrelated to the implemented
+[`core::ops::IndexSet<Key, Value>` trait](spec/builtins.md#indexing-protocols).
 
 **Draft — requested**, not implemented. Implement MutableMap/MutableSet and
 Iterable, reusing the shared signatures rather than adding Runtime container cases.
@@ -912,9 +934,11 @@ VecDeque<T> {
 }
 ```
 
-Deque implements `Index<u64, Output = T>`, `Iterable`, `FromIterator` and `Default`, with `PartialEq`,
-`Eq` and `Debug` conditional on the corresponding element protocols. It does
-not implement `List` or `MutableList`. See the [collection contract](spec/collection-access.md#concrete-std-surface).
+Deque implements `Index<u64, Output = T>` and `IndexSet<u64, T>` without
+implementing `List` or `MutableList`. [Replacement](spec/collection-access.md#vecdequet)
+uses a logical offset from the front and preserves cursor validity. Deque also
+implements `Iterable`, `FromIterator` and `Default`, with `PartialEq`, `Eq`
+and `Debug` conditional on the corresponding element protocols.
 
 ### BinaryHeap
 

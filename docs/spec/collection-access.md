@@ -5,15 +5,15 @@ interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`
 and their cursors. The containers are shared Script structs with private fields. They use
 [Alloc storage and guards](builtins.md#backing-storage-and-guards), not a Rust
 layout selected by an interface. Custom Script collections can implement Core's
-`Iterable`, `Iterator` and `FromIterator` without Std. See also
+`Index`, `IndexSet`, `Iterable`, `Iterator` and `FromIterator` without Std. See also
 [value semantics](value-semantics.md).
 
 ## Types
 
 | Read-only interface | Writable interface | Canonical default implementation |
 | --- | --- | --- |
-| `List<T>` | `MutableList<T>: List<T>` | `Vec<T>` |
-| `Map<K, V>` | `MutableMap<K, V>: Map<K, V>` | `HashMap<K, V>` |
+| `List<T>` | `MutableList<T>: List<T> + IndexSet<u64, T>` | `Vec<T>` |
+| `Map<K, V>` | `MutableMap<K, V>: Map<K, V> + IndexSet<K, V>` | `HashMap<K, V>` |
 | `Set<T>` | `MutableSet<T>: Set<T>` | `HashSet<T>` |
 
 These are ordinary installed trait contracts, usable as generic bounds or
@@ -26,7 +26,7 @@ arrays; their length is established at construction and is absent from the type.
 Arrays permit bounded element replacement and share identity through assignment,
 arguments and returns. They do not implement List/MutableList or expose growth,
 removal, capacity or detached sequence edits. [Core](../../library/core/core/array.kgr) supplies
-`len`, `is_empty`, `Index` and `Iterable` independently of Vec.
+`len`, `is_empty`, `Index<u64>`, `IndexSet<u64, T>` and `Iterable` independently of Vec.
 A fresh array cursor reads the array's current elements without copying it.
 
 `Vec<T>` is a distinct Script type implementing List and MutableList.
@@ -155,12 +155,12 @@ Views do not copy collection storage.
 
 ## Shared interface surface
 
-| Interface | Members, in addition to its parents |
+| Interface | Members and indexing protocols |
 | --- | --- |
 | `List<T>` | `len`, `is_empty`, `get`, `dyn_iter` and inherited `Index<u64, Output=T>` |
-| `MutableList<T>` | `push`, `pop`, `insert`, `remove`, `clear`, `set`, `sort_by` |
+| `MutableList<T>` | `push`, `pop`, `insert`, `remove`, `clear`, `set`, `sort_by` and inherited `IndexSet<u64, T>` |
 | `Map<K,V>` | `len`, `is_empty`, `contains_key`, `get`, `dyn_iter` and inherited `Index<K, Output=V>` |
-| `MutableMap<K,V>` | `insert`, `remove`, `clear` |
+| `MutableMap<K,V>` | `insert`, `remove`, `clear` and inherited `IndexSet<K, V>` |
 | `Set<T>` | `len`, `is_empty`, `contains`, `dyn_iter` |
 | `MutableSet<T>` | `insert`, `remove`, `clear` |
 
@@ -181,30 +181,41 @@ conversion and each pull use the concrete `VecIter<T>` methods. A custom
 container can provide an independent `Iterable` implementation in the same way.
 
 Standard collection lengths, capacities and positions use `u64`. Array,
-List and Vec subscripts provide that context to unsuffixed integer literals
-for reads and writes, including compound assignments. For example, `a[0]`
-is valid. An unconstrained local initialized with `0` can also infer
-`u64` from its subscript use. A binding already typed `i32` requires an
-explicit conversion or a change to `u64`, as in `val i = 0u64;`. Check the
-domain before converting signed positions. Tuple selectors, map keys and custom `Index<Key>`
-implementations retain their own contracts. Vec uses its checked `Index<u64>`
-implementation.
+list, Vec and VecDeque positions supply that context to unsuffixed integer
+literals for reads and permitted writes, including compound assignments.
+An unconstrained local initialized with `0` can also infer `u64` from its
+subscript use. An `i32` does not implicitly convert to a `u64` position.
+Check the domain before converting signed positions. Tuple selectors, map
+keys and custom `Index<Key>` implementations retain their own contracts.
+
+`List` and `Map` expose reads, not indexed replacement. Their mutable children
+require the matching [Core setter](traits.md#indexed-replacement) in addition
+to their named methods. `MutableList.set` remains callable but does not grant
+subscript assignment. Vec uses the same guarded replacement for `set` and
+`index_set`: check the current length and write the current backing slot
+without invalidating cursors. See [assignment order](value-semantics.md#evaluation-and-assignment).
 
 `Map<K, V>` requires `Index<K, Output = V>`. Custom maps must supply a
 read consistent with their own lookup policy, trapping on absence. For
 `HashMap` (including through `Map` and `MutableMap`), `map[key]` performs
 one lookup and reports `ScriptPanic` with `map key not found` on a miss.
-Use `get(key)` for `Option<V>` and `insert(key, value)` to replace a value.
-Neither a map nor a deque permits indexed replacement or compound assignment.
+Use `get(key)` for `Option<V>`. Through `HashMap` or `MutableMap`, plain
+`map[key] = value` skips the getter. `HashMap.index_set` calls `insert` and
+discards the previous-value result. An equal key keeps the original key and
+preserves cursors; a new key invalidates them. Compound assignment reads after
+the RHS, so a key still missing then traps before any setter call. The usual
+probe guards apply to each operation.
 
-For `a: [T]` with concrete `T` other than `!`, `a[i]` with a `u64`
-index reads storage directly, just as assignment writes it. Evaluate the
-receiver and index once in order and check bounds. This does
-not select a replaceable Index provider or introduce Native call cancellation
-points. Loop polls still apply. Explicit `a.index(i)`, non-integer keys and
-protocol calls through bounds or interfaces keep method selection. The
-checker keeps its existing resolution for unresolved element types and
-`[!]`, where a read must evaluate its index before failing.
+For `a: [T]`, a `u64` position takes precedence over protocol dispatch for
+assignment and, for concrete `T` other than `!`, for reads. Direct accesses
+check bounds without a replaceable provider or Native call cancellation point.
+Loop polls still apply. Reads with unresolved element types retain normal
+resolution; a `[!]` read must evaluate its index before failing. Explicit
+`a.index(i)` and `a.index_set(i, value)` and calls through bounds or interfaces
+use checked methods. Core's Script setter uses builtin `self[key] = value`,
+not a recursive call. Other key types use ordinary protocol selection: a
+custom key needs `Index<K>` for reads and the matching `IndexSet<K, V>` for
+replacement. It does not change builtin `u64` access.
 
 Storage access checks bounds before conversion to a machine
 position; large indices must not wrap to a smaller valid position. Allocation
@@ -279,8 +290,11 @@ the commit changes neither value nor cursor revision.
 ### `VecDeque<T>`
 
 A deque is a shared double-ended sequence, not a `List` or `MutableList`.
-`Index<u64, Output = T>` reads a zero-based offset from the front, even
-across a wrap. Offsets at or beyond `len()` trap with `HostCallFailure`.
+`Index<u64, Output = T>` and `IndexSet<u64, T>` use a zero-based offset from
+the front, even across a wrap. Replacement checks the current write guard and
+logical bounds before computing the physical slot from the current head and
+capacity. It preserves length, order and cursor revision. Reads and writes at
+offsets at or beyond `len()` trap with `HostCallFailure`.
 `get` uses the same offset; missing entries, including the
 front or back of an empty deque, return `None`. Pushes return `()`.
 A successful push or pop, or any successful `clear`, invalidates cursors; an
@@ -469,8 +483,8 @@ source items' shared identity and checks source revisions before subsequent read
 ## Compiler, artifacts and host boundaries
 
 The six authored Std traits own their methods and parents. Navigation resolves
-the List and Map `Index` parents, each `dyn_iter` and the six `Iterable` implementations
-to their authored declarations. Runtime implements shared storage operations.
+the `Index` and `IndexSet` parents, each `dyn_iter` and the six `Iterable`
+implementations to their authored declarations. Runtime implements shared storage operations.
 Sema checks coercions and implementation selection.
 Completion exposes only
 the members of the visible type. Native entries are checked against concrete

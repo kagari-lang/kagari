@@ -39,7 +39,7 @@ use core::cmp::Ordering;
 
 use core::iter::{Iterable, Iterator};
 
-use core::ops::Index;
+use core::ops::{Index, IndexSet};
 
 use core::option::Option;
 
@@ -108,7 +108,7 @@ pub trait List<T>: Index<u64, Output = T> {
 
 /// A writable sequence view. Length-changing edits invalidate existing cursors.
 /// Each completed write remains visible through all aliases.
-pub trait MutableList<T>: List<T> {
+pub trait MutableList<T>: List<T> + IndexSet<u64, T> {
     /// Appends a value and returns unit.
     ///
     /// # Examples
@@ -322,7 +322,7 @@ pub trait Map<K, V>: Index<K, Output = V> {
 
 /// A writable table view. Lookup callbacks may read the table, but a write
 /// to the table during an active probe traps.
-pub trait MutableMap<K, V>: Map<K, V> {
+pub trait MutableMap<K, V>: Map<K, V> + IndexSet<K, V> {
     /// Stores a value and reports the previous one. Adding a key returns `None`.
     /// An equal key retains the original stored key.
     ///

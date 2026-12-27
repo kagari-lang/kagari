@@ -30,7 +30,7 @@ identities, including associated members, constructors, documentation and naviga
 
 | Canonical module | Declarations |
 | --- | --- |
-| `core::ops` | Operator traits, Index, Fn, Try, FromResidual, ControlFlow, RangeBounds, range types and Bound |
+| `core::ops` | Operator traits, Index, IndexSet, Fn, collection literal protocols, Try, FromResidual, ControlFlow, RangeBounds, range types and Bound |
 | `core::cmp` | PartialEq, Eq, PartialOrd, Ord and Ordering |
 | `core::hash` | Hash |
 | `core::fmt` | Debug, Display, Number, Radix and Real |
@@ -41,7 +41,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::default` | Default |
 | `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
 | `core::char` | CharTryFromError, conversions, predicates, widths, digits and case mappings |
-| `core::array` | Fixed-length array `from_fn`, `fill`, `copy`, `copy_from`, `copy_within`, `len`, `is_empty`, `Index<u64>`, `Iterable` and conditional `PartialEq` |
+| `core::array` | Fixed-length array `from_fn`, `fill`, `copy`, `copy_from`, `copy_within`, `len`, `is_empty`, `Index<u64>`, `IndexSet<u64, T>`, `Iterable` and conditional `PartialEq` |
 | `core::option`, `core::result` | Option and Result |
 | `core::future` | Cold single-drive Future |
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
@@ -122,20 +122,21 @@ cycle checks, bounds, shared Task waits and cancellation ownership.
 
 ## Foundation trait inventory
 
-Core supplies 38 traits without optional stdlib. Stdlib adds six collection
-interfaces and the `FloatMath` extension trait. Declaration availability does not
+Core supplies 44 traits without optional stdlib. The table also lists the six
+Std collection interfaces and `FloatMath`. Declaration availability does not
 by itself imply a matching executable binding.
 
 | Family | Traits |
 | --- | --- |
 | Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, FloatMath |
-| Iteration | Iterator, Iterable |
+| Iteration | Iterator, Iterable, IteratorExt |
 | Equality and hashing | PartialEq, Eq, Hash |
 | Ordering | PartialOrd, Ord |
 | Arithmetic | Add, Sub, Mul, Div, Rem |
 | Bitwise and shifts | BitAnd, BitOr, BitXor, Shl, Shr |
 | Unary operators | Neg, Not |
-| Indexing and calls | Index, Fn |
+| Indexing and calls | Index, IndexSet, Fn |
+| Collection literals | CollectionLiteral, FromElements, FromEntries, FromRepeat |
 | Ranges | RangeBounds |
 | Formatting | Debug, Display, Number, Radix, Real |
 | Conversion | From, Into, TryFrom, TryInto |
@@ -144,7 +145,7 @@ by itself imply a matching executable binding.
 | Construction and aggregation | Default, FromIterator, Sum, Product |
 
 The [foundation ownership partition](../architecture.md#core-trait-inventory) has
-26 compiler-recognized core traits, twelve ordinary core traits and six optional
+31 compiler-recognized core traits, thirteen ordinary core traits and six optional
 collection interfaces. `FloatMath` is an ordinary std extension trait, not a
 language role. Sema checks role identity and shape on the authored declarations.
 Providers can reference these traits and supply closed Native implementations
@@ -803,26 +804,40 @@ all bits of the declared width. Custom outputs may differ
 from the receiver. `&&`/`||` remain bool-only short-circuit operators.
 
 
-## Read-only indexing protocol
+## Indexing protocols
 
-`core::ops::Index<Key>` declares `type Output` and `fn index(self, key: Key) ->
-Self::Output`. Protocol subscripts and explicit `container.index(i)` calls use
-the selected method. For a [builtin array](collection-access.md) with a
-concrete element type other than `!`, a `u64` subscript accesses the
-array directly. Other integer widths and signed indices require an explicit
-conversion. Tuple indexing retains its specialized rules. Std supplies
-[map and deque reads](collection-access.md#shared-interface-surface);
-String does not supply indexing.
-Returned values obey ordinary value semantics. A returned ordinary Struct shares its
-object identity: `container[i].field = value` requires a writable field but no
-container setter or writeback. A custom getter runs once during target preparation,
-and its returned object remains the target even if RHS code changes container
-contents. Existing native location revalidation semantics are unchanged.
-A value struct result is a snapshot, including when read from Vec.
-Index does not permit replacing `container[i]` or mutating a returned Tuple value
-in place. Methods may trap, and their completed effects are not rolled back.
-Use an explicit Option-returning get method for recoverable lookup failure.
-See [index.kgr](../../examples/syntax/index.kgr).
+[Core](../../library/core/core/ops.kgr) declares two traits, also re-exported by
+[`std::ops`](../../library/std/std/ops.kgr):
+
+```text
+pub trait Index<Key> {
+    type Output;
+    fn index(self, key: Key) -> Self::Output;
+}
+
+pub trait IndexSet<Key, Value>: Index<Key, Output = Value> {
+    fn index_set(self, key: Key, value: Value);
+}
+```
+
+A protocol subscript `container[key]` reads a value, not a writable reference.
+Replacing it requires
+[the matching `IndexSet` implementation](traits.md#indexed-replacement).
+Plain `=` calls the setter without reading the old value. Compound assignment
+reads after the RHS and calls the setter only if computation succeeds.
+An `Index` getter alone suffices for `container[key].field = value` when it
+returns a shared object with a writable field. The object is captured before
+the RHS and is not written back. A value struct result is a snapshot; updating
+a tuple component requires replacing the enclosing tuple. See
+[assignment order](value-semantics.md#evaluation-and-assignment) and the
+[shared object example](../../examples/syntax/index.kgr).
+
+For [arrays](collection-access.md#shared-interface-surface), builtin `u64`
+access takes priority for writes and for reads of concrete elements other
+than `!`. Other keys require a matching protocol; there is no implicit
+integer conversion. Tuple positions remain constant selectors. String supplies
+neither protocol. For recoverable lookup use an `Option`-returning method such
+as `get` where available.
 
 These operator/ordering traits use the standard protocol identities described in
 [traits](traits.md#standard-protocol-identities). The [package orphan rule](traits.md#coherence-guidance)

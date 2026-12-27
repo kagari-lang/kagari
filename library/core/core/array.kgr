@@ -10,7 +10,7 @@ use core::cmp::PartialEq;
 
 use core::iter::{Iterable, Iterator};
 
-use core::ops::Index;
+use core::ops::{Index, IndexSet};
 
 use core::option::{Option, Some, None};
 
@@ -117,10 +117,17 @@ impl<T> Index<u64> for [T] {
     native fn index(self, key: u64) -> T;
 }
 
+impl<T> IndexSet<u64, T> for [T] {
+    /// Replace the element at the given index; an out-of-bounds index traps.
+    fn index_set(self, key: u64, value: T) {
+        self[key] = value;
+    }
+}
+
 /// A shared position in an array. Call `values.iter()` to start at index zero.
 pub struct ArrayCursor<T> {
     val values: [T],
-    var index: u64
+    var index: u64,
 }
 
 impl<T> Iterator for ArrayCursor<T> {

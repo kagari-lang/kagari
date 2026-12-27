@@ -110,7 +110,9 @@ impl CatalogView<'_> {
                 roots.push(applied.clone());
             }
         }
-        if open_receiver {
+        // A where clause can constrain a concrete receiver through its trait arguments.
+        if open_receiver || (!matches!(ty.kind(), TyKind::Trait(_)) && assumptions.contains_key(ty))
+        {
             roots.extend(self.assumed_interfaces(ty, assumptions, cancel)?);
         }
         if let Some(id) = requested {
@@ -119,27 +121,35 @@ impl CatalogView<'_> {
         self.checked_refinements(roots, search)
     }
 
-    /// Find a key context for a partially inferred receiver, not evidence for a checked call.
-    pub(crate) fn index_key_for_inference(
+    /// Supply key and output constraints, never evidence for a checked call.
+    pub(crate) fn index_for_inference(
         &self,
         receiver: &Ty,
         assumptions: &GenericBounds,
         limits: ImplementationSearchLimits,
         cancel: &CancellationToken,
-    ) -> Option<Ty> {
+    ) -> Option<(Ty, Ty)> {
         let mut requested = self.unique_header_for_inference(Protocol::Index, receiver, cancel)?;
-        let [key] = requested.arguments.as_slice() else {
-            return None;
-        };
-        if key.is_unresolved() {
-            return None;
-        }
-        // The key is an input; its context need not wait for the output to be
-        // inferred. Still require unique, bound-checked applicability of the inputs.
-        requested.associated_types.retain(|_, ty| !ty.has_infer());
-        self.concrete_interface_implementation(&requested, receiver, assumptions, limits, cancel)
+        let key = requested.single_argument()?.clone();
+        let member = self.associated_member(&requested.declaration, "Output")?;
+        let output = requested.associated_types.get(member)?.clone();
+        // An unknown key can itself be needed to prove the bounds. A known
+        // key may guide a literal only after checking input applicability.
+        if !key.has_infer() {
+            if key.is_unresolved() {
+                return None;
+            }
+            requested.associated_types.retain(|_, ty| !ty.has_infer());
+            self.concrete_interface_implementation(
+                &requested,
+                receiver,
+                assumptions,
+                limits,
+                cancel,
+            )
             .ok()??;
-        Some(key.clone())
+        }
+        Some((key, output))
     }
 
     /// Substitute the sole matching impl header for inference. Its bounds
@@ -196,7 +206,7 @@ impl CatalogView<'_> {
         requested
     }
 
-    /// Return direct, projected-member and inherited assumptions for an open
+    /// Return direct, projected-member and inherited assumptions for the exact
     /// receiver. Unlike member discovery, this cannot label a selected blanket
     /// implementation as a caller-provided interface witness.
     pub(crate) fn assumed_interfaces(

@@ -14,7 +14,7 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{CollectionLiteral, FromElements, Index};
+use core::ops::{CollectionLiteral, FromElements, Index, IndexSet};
 
 use core::option::{Option, Some, None};
 
@@ -371,6 +371,16 @@ impl<T> Index<u64> for VecDeque<T> {
             alloc::buffer::fail_bounds();
         }
         self.item_at(key)
+    }
+}
+
+impl<T> IndexSet<u64, T> for VecDeque<T> {
+    fn index_set(self, key: u64, value: T) {
+        self.guard.check_write();
+        if key >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        self.buffer.write(deque_slot(self.head, key, self.buffer.capacity()), value);
     }
 }
 

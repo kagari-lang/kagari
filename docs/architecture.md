@@ -1577,7 +1577,7 @@ at the target type and insertions at the item or entry. Repeat uses ordinary
 call completion. No intermediate array, pair object, privileged Buffer
 access or additional Compact instruction is needed for these operations.
 
-The 30 language roles refer to ordinary trait declarations in packaged Kagari
+The 31 language roles refer to ordinary trait declarations in packaged Kagari
 source. Their signatures and documentation come from that source, not a Native
 registration or a generated view. The optional stdlib implements or re-exports
 these contracts without redeclaring them.
@@ -2720,7 +2720,7 @@ Ordinary library traits require no global protocol enum.
 
 #### Core trait inventory
 
-The source-defined core has 30 language traits.
+The source-defined core has 31 language traits.
 Try/FromResidual supply propagation. From supplies checked implicit identity and
 lossless conversion adapters. Other roles select syntax or implicit value implementations. Their declarations are ordinary foundation source, analyzed
 through parser/HIR. Language roles select those declarations; builtin or native
@@ -2733,7 +2733,7 @@ view analysis and library capability/adapter records.
 | BitAnd, BitOr, BitXor, Shl, Shr | 5 | Bitwise and shift operators |
 | Neg, Not | 2 | Unary negation and logical/bitwise negation |
 | PartialEq, PartialOrd | 2 | Equality and relational operators |
-| Index | 1 | Indexed reads; writable indexing keeps its separate checked bridge |
+| Index, IndexSet | 2 | Indexed reads and replacement through matching applied traits |
 | Fn | 1 | Existing callable/closure trait semantics |
 | Iterator, Iterable | 2 | Iteration and `for` lowering |
 | CollectionLiteral, FromElements, FromEntries, FromRepeat | 4 | Static calls for empty, element, entry and repeat literals |
@@ -2751,7 +2751,7 @@ Explicit implementations take precedence where specified. The subsequent
 changes equality eligibility separately; it does not require moving every
 remaining intrinsic protocol implementation into a library.
 
-The other 18 foundation traits do not carry a language role:
+The following 19 foundation traits do not carry a language role:
 
 | Library traits | Count | Ownership reason |
 | --- | --- | --- |
@@ -2760,9 +2760,10 @@ The other 18 foundation traits do not carry a language role:
 | Into, TryFrom, TryInto | 3 | Ordinary conversion APIs; Result FromResidual selects From |
 | FromStr | 1 | Parsing API |
 | Number, Radix, Real | 3 | Static interpolation lowers to ordinary Core calls with these bounds |
+| IteratorExt | 1 | Iterator extension methods |
 | Default, FromIterator, Sum, Product | 4 | Construction and aggregation APIs |
 
-Only the six collection interfaces in this table require stdlib. The other twelve
+Only the six collection interfaces in this table require stdlib. The other thirteen
 are ordinary core traits available without installation. `core::convert` owns
 the [conditional `Into` and `TryInto` impls](spec/builtins.md#conversion-protocols).
 Sema selects the blanket method; lowering emits that Script body and its ordinary
@@ -2781,11 +2782,18 @@ module placement, to classify ownership.
 
 Type/member bindings are a separate list: String literal representation,
 ControlFlow variants for `?`, Option iterator results, Ordering results, range
-construction, builtin Array protocol bindings and writable indexed access.
+construction and builtin Array bindings.
 These bindings select checked declarations/members or intrinsic representations;
 they do not justify adding all library traits to a language-role enum. Array literals
 construct the builtin array independently of Vec/List declarations. String methods
-remain ordinary library implementations. IndexMut is not introduced.
+remain ordinary library implementations.
+
+The [`index_set` role](../library/core/core/ops.kgr) is a source operation,
+not an intrinsic operator implementation. The [shared requirements](../crates/kagari-types/src/language/requirements.rs)
+check two ordered binders, the applied parent `Index<Key, Output = Value>`
+and the sole unit-returning `index_set(self, key: Key, value: Value)` method.
+The role is appended to the existing inventories without renumbering earlier
+entries. It introduces no Compact instruction, portable field or ABI identifier.
 
 Nominal enums use ordinary library declarations and pinned layouts. For `?`,
 [Sema](../crates/kagari-sema/src/typeck/body/standard.rs) checks `Try::Output`,
@@ -2857,8 +2865,8 @@ identifiers, without routine unpublished-version bumps.
 
 Sema, contract and execution consumers read nominal implementation headers,
 declared parents and checked members. Trait declarations carry no storage-access
-marker. The language Protocol inventory contains 30 core roles. Storage,
-inference, readonly matching, identity and interface dispatch do not recognize
+marker. The [Core role inventory](#core-trait-inventory) is independent of Std.
+Storage, inference, readonly matching, identity and interface dispatch do not recognize
 collection names. [Source analysis](../crates/kagari-sema/src/language/types.rs)
 checks canonical String and range constructors. Ordinary Native providers
 require closed types. Host schemas, paths and receiver loans are executable
@@ -2959,11 +2967,23 @@ operator lowering; proving a trait requirement alone never supplies a callable
 witness or authorizes unchecked arithmetic.
 
 Builtin Array typing and MakeArray/RepeatArray lowering own fixed-length syntax
-and element context. Array indexing and indexed assignment carry intrinsic checked
-facts; assignment does not require MutableList. `Ty::array_element` extracts the
-intrinsic element type for contextual inference; it does not consult library interfaces.
-Vec and List indexing use checked `Index` calls. `MutableList.set` replaces a slot. Place lowering
-preserves once-only root/index/RHS evaluation and completed effects.
+and element context. `Ty::array_element` extracts the intrinsic element type
+without consulting library interfaces. A `u64` array index selects direct
+storage for writes and for reads when the element type is concrete and not
+Never. [Core's Script setter](../library/core/core/array.kgr)
+uses that direct store. Custom keys use checked protocol selection; tuple
+positions remain constant selectors.
+
+Under the [indexed replacement protocol](implementation-roadmap.md#indexed-replacement-protocol),
+[Sema](../crates/kagari-sema/src/typeck/body/places.rs) must select the exact
+`IndexSet<K, V>` application from the checked `Index<K, Output = V>`, not a
+Std collection or a method spelling. [Place lowering](../crates/kagari-compiler/src/source/lower/place.rs)
+separates a getter that captures an object before the RHS from a destination
+resolved after it. A whole store skips the final getter; a compound operation
+or tuple reconstruction reads the current value before one setter call.
+The [evaluation rules](spec/value-semantics.md#evaluation-and-assignment)
+preserve once-only root, key and RHS evaluation and completed effects.
+No mutable loan or slot address spans the RHS.
 
 The [shared array layout](architecture/runtime.md#arrays-buffers-and-guards)
 uses packed scalar or managed slots. Repetition stores one evaluated value.

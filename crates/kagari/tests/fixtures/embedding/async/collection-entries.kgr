@@ -1,6 +1,6 @@
 use core::future::Future;
 
-use core::ops::{CollectionLiteral, FromEntries};
+use core::ops::{CollectionLiteral, FromEntries, Index, IndexSet};
 
 static var WRITES: i32 = 0;
 
@@ -31,6 +31,44 @@ impl FromEntries for Tally {
         }
         self.total = self.total * 10 + key.n + value;
     }
+}
+
+static var STEPS: i32 = 0;
+
+pub fn steps() -> i32 {
+    STEPS
+}
+
+fn weight(n: i32) -> Weight {
+    STEPS = STEPS * 10 + 1;
+    Weight { n: n }
+}
+
+impl Index<Weight> for Tally {
+    type Output = i32;
+
+    fn index(self, key: Weight) -> i32 {
+        STEPS = STEPS * 10 + 3;
+        self.total + key.n
+    }
+}
+
+impl IndexSet<Weight, i32> for Tally {
+    fn index_set(self, key: Weight, value: i32) {
+        STEPS = STEPS * 10 + 4;
+        self.total = value * 10 + key.n;
+    }
+}
+
+pub async fn adjust(input: Future<i32>) -> i32 {
+    val tally = Tally { first: Weight { n: 0 }, total: 7 };
+    tally[weight(tally.total)] += {
+        val delta = input.await;
+        tally.total = 10;
+        STEPS = STEPS * 10 + 2;
+        delta
+    };
+    tally.total
 }
 
 pub fn writes() -> i32 {

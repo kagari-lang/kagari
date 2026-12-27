@@ -38,7 +38,12 @@ fn map_collisions() -> i32 {
     val map: HashMap<Key, i32> = HashMap::new();
     val original = key(3);
     map.insert(key(1), 10);
-    map.insert(key(2), 20);
+    HASH_CALLS = 0;
+    EQ_CALLS = 0;
+    map[key(2)] = 20;
+    if HASH_CALLS != 1 || EQ_CALLS != 1 {
+        return 1;
+    }
     map.insert(original, 30);
     map.insert(key(4), 40);
     if map.len() != 4 || map.get(key(3)) != Some(30) {
@@ -60,7 +65,11 @@ fn map_collisions() -> i32 {
     if map.get(key(2)) != None {
         return 5;
     }
-    map.insert(key(3), 33);
+    HASH_CALLS = 0;
+    map[key(3)] = 33;
+    if HASH_CALLS != 1 {
+        return 6;
+    }
     HASH_CALLS = 0;
     if map[key(3)] != 33 || HASH_CALLS != 1 || map.get(original) != Some(33) {
         return 6;

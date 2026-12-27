@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
     db::SemanticDb,
+    language::semantics::intrinsic_holds,
     tests::{edit_source, with_foundation_sources},
 };
 use kagari_core_source::packaged_modules;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_types::language::Protocol;
+use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 use std::sync::Arc;
 
 fn check_core(mutate_source: impl Fn(&mut String)) -> DiagnosticBuffer {
@@ -34,8 +35,20 @@ fn check_core(mutate_source: impl Fn(&mut String)) -> DiagnosticBuffer {
 
 #[test]
 fn every_core_role_is_collected_from_source_and_has_a_checked_shape() {
-    assert_eq!(LangRole::ALL.len(), 30);
+    assert_eq!(LangRole::ALL.len(), 31);
     assert!(check_core(|_| {}).is_empty());
+}
+
+#[test]
+fn index_set_requires_a_declared_implementation() {
+    assert!(!Protocol::IndexSet.operator());
+    assert!(!intrinsic_holds(
+        Protocol::IndexSet,
+        &Ty::builtin(BuiltinType::I32),
+        None,
+        &Default::default(),
+        &Default::default(),
+    ));
 }
 
 #[test]
@@ -97,6 +110,37 @@ fn incorrect_role_visibility_binders_parents_and_members_are_rejected() {
         ("pub trait Hash", "trait Hash", "hash"),
         ("pub trait Add<Rhs>", "pub trait Add<Rhs, Extra>", "add"),
         ("pub trait Eq: PartialEq", "pub trait Eq", "eq"),
+        (
+            "pub trait IndexSet<Key, Value>",
+            "pub trait IndexSet<Key, Value, Extra>",
+            "index_set",
+        ),
+        (
+            "pub trait IndexSet<Key, Value>",
+            "pub trait IndexSet<Value, Key>",
+            "index_set",
+        ),
+        (": Index<Key, Output = Value>", ": Index<Key>", "index_set"),
+        (
+            ": Index<Key, Output = Value>",
+            ": Index<Value, Output = Value>",
+            "index_set",
+        ),
+        (
+            ": Index<Key, Output = Value>",
+            ": Index<Key, Output = Key>",
+            "index_set",
+        ),
+        (
+            "fn index_set(self, key: Key, value: Value);",
+            "fn index_set(self, key: Key, value: Key);",
+            "index_set",
+        ),
+        (
+            "fn index_set(self, key: Key, value: Value);",
+            "fn index_set(self, key: Key, value: Value) -> Value;",
+            "index_set",
+        ),
         (
             "fn next(self) -> Option<Self::Item>;",
             "fn before(self) {} fn next(self) -> Option<Self::Item>;",

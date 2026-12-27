@@ -12,12 +12,11 @@ use crate::{
     typed_imports::types::{ImportedTypes, aliases::resolved_alias},
     types::NamedGenericParam,
 };
+#[cfg(test)]
+use kagari_base::identity::ModuleIdentity;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId,
-        references::DefinitionReferenceError,
-    },
+    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
     span::Span,
 };
 use kagari_hir::{
@@ -606,6 +605,7 @@ impl Declarations {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn top_level(
         &self,
         module: &ModuleIdentity,

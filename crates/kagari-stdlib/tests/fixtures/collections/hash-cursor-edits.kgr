@@ -11,7 +11,7 @@ pub fn edit_map(edit: i32) -> bool {
     val read: Map<i32, i32> = write;
     MAP_CURSOR = Some(read.iter());
     if edit == 0 {
-        write.insert(2, 20);
+        write[2] = 20;
         return read.len() == 2 && read.get(1) == Some(10) && read.get(2) == Some(20);
     }
     if edit == 1 {

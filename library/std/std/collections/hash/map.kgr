@@ -18,7 +18,7 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{CollectionLiteral, FromEntries, Index};
+use core::ops::{CollectionLiteral, FromEntries, Index, IndexSet};
 
 use core::option::{Option, Some, None};
 
@@ -306,6 +306,12 @@ impl<K, V> Index<K> for HashMap<K, V> where K: Eq + Hash {
             Some(value) => value,
             None => core::panic::panic("map key not found"),
         }
+    }
+}
+
+impl<K, V> IndexSet<K, V> for HashMap<K, V> where K: Eq + Hash {
+    fn index_set(self, key: K, value: V) {
+        self.insert(key, value);
     }
 }
 

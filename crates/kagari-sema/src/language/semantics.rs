@@ -321,6 +321,7 @@ fn intrinsic_shape_holds(
                 | Protocol::FromElements
                 | Protocol::FromEntries
                 | Protocol::FromRepeat
+                | Protocol::IndexSet
         )
     {
         return false;

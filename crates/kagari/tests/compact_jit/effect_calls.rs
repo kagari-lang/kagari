@@ -559,6 +559,23 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         actor.call_with_cancel(read, (&root,), &cancel).unwrap(),
         7 + 19 + 3 + 9
     );
+
+    // Only the pending assignment holds the Slot across collecting reentry.
+    // Plain assignment must skip the trapping getter and enter the setter once.
+    let indexed = program
+        .bind::<(HostRoot<Driver>, u64), i32>("indexed")
+        .unwrap();
+    actor.set_public_jit_entries(true);
+    actor.start_backend_observation();
+    assert_eq!(
+        actor
+            .call_with_cancel(indexed, (&root, 1), &cancel)
+            .unwrap(),
+        4096 + 29 + 10
+    );
+    actor.set_public_jit_entries(false);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {

@@ -485,7 +485,7 @@ at (10, 3), let `f()` replace it with (40, 7) and yield 2, and let
 A projected assignment through a value slot resolves that slot at
 commit. If `swap()` rebinds a value wrapper from Vec A to Vec B,
 `s.set(0, swap())` acts on A and `s.items[0] = swap()` on B.
-With the selected MutableList setter, `s[0] = swap()` also acts on B.
+With a matching `IndexSet` implementation, `s[0] = swap()` also acts on B.
 An Index getter alone cannot replace an element. A getter used to
 obtain an object captures that object during target evaluation.
 In `a[index()] = a[index()].shifted(delta())` each written index runs
@@ -498,7 +498,8 @@ effects. Failure before publication leaves completed effects intact.
 Operands, receivers, arguments, and dynamic indexes evaluate left to right,
 exactly once. Short-circuit operators evaluate only the selected operand.
 
-For `root()[index()].field += rhs()`, projected-location evaluation is:
+For `root()[index()].field += rhs()` with a builtin array subscript,
+projected-location evaluation is:
 
 1. Evaluate the root and indexes and retain a location description.
 2. Evaluate the right-hand side.
@@ -507,24 +508,53 @@ For `root()[index()].field += rhs()`, projected-location evaluation is:
 5. Commit one modification.
 
 Plain assignment follows the same order without reading the old destination
-value. Intermediate identity-bearing projections are read from the current
-location at commit, not pinned before the RHS. If RHS execution removes that
+value. Intermediate builtin projections are read from the current location
+at commit, not pinned before the RHS. If RHS execution removes that
 location, the final write fails and completed RHS effects remain visible.
 A direct Host field set does not call its getter; intermediate Host field reads
 can return ordinary managed objects or independent Host handles. A mutation of a
 returned object does not copy it back into the Host field. No mutable Host loan
-for the write spans RHS execution. Host fields do not support compound assignment;
-see [Host interop](host-interop.md#kagari-side-semantics).
+for the write spans RHS execution. A direct Host field write requires a writable
+handle and installed setter; neither compound assignment nor tuple writeback
+through a Host field is supported. See [Host interop](host-interop.md#kagari-side-semantics).
 
 Arithmetic compound forms are `+=`, `-=`, `*=`, `/=` and `%=` with matching
 numeric operands. Bitwise forms are `&=`, `|=` and `^=` with matching integer
-operands; `<<=` and `>>=` accept an integer count of any width. The root of a mutable object location retains the identity evaluated
-before the RHS; rebinding the root variable does not retarget it. Captured indexes
-are applied to the current contents after the RHS, so replacing an intermediate
-element changes which current field is modified. A local scalar or tuple slot is
-read after the RHS. Updating a tuple member prepares a new tuple value and thus
-requires a writable enclosing slot; modifying a mutable object referenced by a
-tuple does not replace the tuple.
+operands; `<<=` and `>>=` accept an integer count of any width.
+
+The root of a mutable object location retains the identity evaluated before
+the RHS; rebinding the root variable does not retarget it. Captured array
+positions are applied to the current contents after the RHS, so replacing an
+intermediate array element changes which current field is modified. A local
+scalar or tuple slot is read after the RHS. Updating a tuple member constructs
+a new tuple and requires a writable enclosing slot. Modifying a mutable object
+referenced by a tuple does not replace the tuple.
+
+### Protocol subscripts
+
+For `a[key()] = rhs()` or `a[key()] += rhs()`, evaluate the root, key and RHS
+once each, in that order. Retain the root and key, not an element address,
+storage borrow or lookup result. Resolve the current destination after the RHS.
+The [selected methods](builtins.md#indexing-protocols) are ordinary calls:
+
+- **Whole replacement:** `=` calls `index_set` once without calling `index`.
+  For example, a `HashMap` can insert a missing key.
+- **Compound assignment:** call `index` once, compute with the current numeric
+  rules, then call `index_set` once. If the value starts at 1 and the RHS
+  stores 10 at that key and returns 2, `+=` stores 12. A missing map key
+  traps on the read rather than inserting it.
+- **Tuple reconstruction:** `a[k][0] = rhs()` for a tuple element needs the
+  enclosing `index` read even for `=`. Read once after the RHS, preserve the
+  current siblings and pass the rebuilt tuple to `index_set` once.
+- **Shared object:** in `a[k].field = rhs()` an intermediate `Index` getter
+  runs once **before** the RHS. Its result becomes the object root, even if
+  the RHS replaces the entry. Only the field is written; no container setter
+  is required or called.
+
+A failed target evaluation skips the RHS. A failed RHS, required read or
+arithmetic operation skips the setter. Each call checks its own access and
+current storage; a successful read does not reserve a slot for a later write.
+Completed effects survive traps, including effects inside a failing method.
 
 ### Static roots
 

@@ -4,7 +4,7 @@ use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::ids::FunctionRef;
-use kagari_runtime::compact::Engine;
+use kagari_runtime::{compact::Engine, error::RuntimeErrorKind};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{language::Protocol, ty::TyKind};
@@ -149,6 +149,42 @@ fn scalar_contracts(#[case] family: &str) {
         }
     }
     assert_ne!(count, 0, "empty family {family}");
+}
+
+#[test]
+fn operator_traits_traps_skip_index_set_and_preserve_rhs_effects() {
+    let path = concat!(
+        "language/operator_traits/ordinary/",
+        "operator_operands_and_index_getters_evaluate_once_in_order.kgr"
+    );
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let bytes = build(&session, &format!("memory://{path}"), &input(path))
+        .to_bytes(&cancel)
+        .unwrap();
+    for (engine, jit) in engines(|| standard(&cancel)) {
+        let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let divide = linked.bind::<(i32, i32, i32), ()>("divide").unwrap();
+        let snapshot = linked.bind::<(), (i32, i32)>("snapshot").unwrap();
+        // Trace digits: root 1, key 2, getter 3, RHS 4, setter 5.
+        for (args, kind, trace) in [
+            ((0, 1, 0), RuntimeErrorKind::ScriptTrap, 124),
+            ((1, 1, 1), RuntimeErrorKind::IndexOutOfBounds, 1243),
+            ((0, 0, 1), RuntimeErrorKind::ScriptTrap, 1243),
+        ] {
+            let mut actor = linked.runtime(Default::default());
+            actor.start_backend_observation();
+            let fault = actor.call(divide, args).unwrap_err();
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!(counts.jit > 0, jit, "{counts:?}");
+            assert_eq!(counts.interpreted > 0, !jit, "{counts:?}");
+            assert_eq!(fault.kind(), kind, "{args:?}");
+            if kind == RuntimeErrorKind::ScriptTrap {
+                assert_eq!(fault.to_string(), "integer division by zero");
+            }
+            assert_eq!(actor.call(snapshot, ()).unwrap(), (trace, 10), "{args:?}");
+        }
+    }
 }
 
 #[test]

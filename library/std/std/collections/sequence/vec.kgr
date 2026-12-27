@@ -18,7 +18,7 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{CollectionLiteral, FromElements, FromRepeat, Index};
+use core::ops::{CollectionLiteral, FromElements, FromRepeat, Index, IndexSet};
 
 use core::option::{Option, Some, None};
 
@@ -713,6 +713,12 @@ impl<T> Index<u64> for Vec<T> {
             alloc::buffer::fail_bounds();
         }
         self.buffer.read(key)
+    }
+}
+
+impl<T> IndexSet<u64, T> for Vec<T> {
+    fn index_set(self, key: u64, value: T) {
+        self.replace_at(key, value);
     }
 }
 

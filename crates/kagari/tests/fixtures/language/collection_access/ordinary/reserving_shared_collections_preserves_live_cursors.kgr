@@ -30,11 +30,13 @@ fn main() -> bool {
     if queue[0] != 1 || queue[2] != 3 {
         return false;
     }
+    val alias = queue;
+    alias[2] = 4;
     queue.reserve(9);
-    if queue[1] != 2 || queue[2] != 3 {
+    if queue.len() != 3 || queue[1] != 2 || queue[2] != 4 {
         return false;
     }
-    if queue.capacity() < 12u64 || read.fold(0, |a, n| a * 10 + n) != 123 {
+    if queue.capacity() < 12u64 || read.fold(0, |a, n| a * 10 + n) != 124 {
         return false;
     }
     val map: HashMap<i32, i32> = HashMap::with_capacity(8);

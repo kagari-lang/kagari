@@ -5,7 +5,7 @@ This document defines Kagari traits and their use as interface value types.
 The main goal is to preserve useful abstraction mechanisms from Rust-like languages while keeping the script-facing model closer to Kotlin interfaces than Rust trait objects.
 
 Reflection rules are defined separately in [reflection.md](reflection.md).
-The 30 language traits are declared in [authored core source](../../library/core/),
+The 31 language traits are declared in [authored core source](../../library/core/),
 in the `ops`, `cmp`, `hash`, `fmt`, `iter` and `convert` modules. They are checked
 as ordinary source traits, whether or not the host installs stdlib. Reserved
 `#[lang = "role"]` attributes identify declarations for syntax and implicit value
@@ -801,9 +801,9 @@ body alone does not make the public interface incompatible.
 
 Kagari's PartialEq is incompatible because `eq` takes `other: Self`; Eq is
 incompatible through that parent. Debug, Display and Hash are checked by their
-actual signatures, not rejected by reserved identity. `Iterator`, `Iterable` and
-`Index` must satisfy the same exact applied-output and parent checks, without a
-name exemption. For example, `Iterable<Item = i32>` is a useful generic
+actual signatures, not rejected by reserved identity. `Iterator`, `Iterable`,
+`Index` and `IndexSet` must satisfy the same exact applied-output and parent
+checks, without a name exemption. For example, `Iterable<Item = i32>` is a useful generic
 bound. As a value it lacks `Iter`. The view
 `Iterable<Item = i32, Iter = Cursor>` requires proof of
 `Cursor: Iterator<Item = i32>`. A dynamic `iter()` then returns precisely
@@ -1337,8 +1337,33 @@ For example, `Result<T, E>` still requires `F: From<E>` to propagate into
 A custom `Try` or a custom `R` accepting `Result<!, E>` still uses the selected
 protocol methods. Explicit calls use ordinary static dispatch on both source
 and registered native carriers.
-Clone, writable indexing, compound-assignment overrides and Error context are later
-extensions over this shared identity and bound infrastructure.
+Clone, compound-assignment overrides and Error context are later extensions
+over this shared identity and bound infrastructure.
+
+### Indexed replacement
+
+The reserved `index_set` role identifies exactly
+[`core::ops::IndexSet<Key, Value>`](builtins.md#indexing-protocols). Its two
+ordered parameters determine its sole parent `Index<Key, Output = Value>`
+and its required method `fn index_set(self, key: Key, value: Value)` returning
+unit. `Value` binds the parent's output; it is not a second associated type.
+There is no write-only protocol or `IndexMut` loan.
+
+For a protocol subscript, check `Index<K>` on the receiver and resolve its
+`Output` to `V`. Replacement requires that same receiver to satisfy
+`IndexSet<K, V>`. Select the full application, including when the receiver alone
+does not determine a generic implementation's arguments. When several key
+types are possible, declaration order cannot decide a literal's type. A method
+named `set` or `index_set` alone grants no write, nor does an implementation
+for a different key or value type.
+
+A bound or interface `IndexSet<K, V>` provides both operations. The inherited
+`Index<K, Output = V>` is the same requirement even when another parent such
+as `Map<K, V>` also provides it. Upcasting to the read-only parent drops the
+setter from the visible surface. Ordinary coherence, access and interface
+checks apply; external Host receivers cannot implement either indexing role.
+[Assignment](value-semantics.md#evaluation-and-assignment) uses the existing
+numeric operations, not an overload of compound assignment.
 
 ## Unified callable protocol
 

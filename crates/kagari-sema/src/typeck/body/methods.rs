@@ -738,23 +738,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
-        // Explicit array methods select Index for the actual argument even
-        // when the corresponding integer subscript uses builtin storage.
-        if matches!((receiver_ty).kind(), TyKind::Array(_)) && name == "index" && args.len() == 1 {
-            let context = self.index_key_context(&receiver_ty);
-            let index_ty = self.infer_expr_type_expected(
-                args.get(0).expect("one argument"),
-                env,
-                context.as_ref(),
-            );
-            let protocol = Protocol::Index;
-            let mut requested = self.aggregates.language_trait(protocol)?;
-            requested.arguments.push(index_ty);
-            if let Some((interface, _)) = self.select_operator(&receiver_ty, requested) {
-                trait_types.retain(|candidate| candidate.declaration != interface.declaration);
-                trait_types.push(interface);
-            }
-        }
+
         let mut candidates = Vec::new();
         for interface in trait_types {
             if let Some(contract) = self.queries().trait_signature(&interface.declaration) {
@@ -775,29 +759,54 @@ impl<'a> BodyChecker<'a> {
         if candidates.is_empty() && deferred.is_empty() {
             return None;
         }
-        // Applied standard protocols can select a unique RHS implementation.
-        // Unrelated same-named traits retain ordinary ambiguity diagnostics.
-        if candidates.len() > 1
-            && args.len() == 1
-            && let Some(protocol) = Protocol::from_definition(&candidates[0].1.declaration)
-            && (protocol.binary_operator() || protocol == Protocol::Index)
-            && candidates.iter().all(|(_, interface)| {
-                Protocol::from_definition(&interface.declaration) == Some(protocol)
-            })
-        {
-            let argument = self.infer_expr_type(args.get(0).expect("one argument"), env);
-            let applicable: Vec<_> = candidates
+        // A known key can disambiguate setter applications before the value
+        // has a type. Unrelated same-named traits keep ordinary ambiguity.
+        if let Some((_, first)) = candidates.first()
+            && let Some(protocol) = Protocol::from_definition(&first.declaration)
+            && let Some(input) = args.get(0)
+            && match (protocol, args.len()) {
+                (Protocol::Index, 1) | (Protocol::IndexSet, 2) => {
+                    candidates.len() > 1 || self.mode.is_solving()
+                }
+                (_, 1) => candidates.len() > 1 && protocol.binary_operator(),
+                _ => false,
+            }
+            && candidates
                 .iter()
-                .filter(|(_, interface)| {
-                    interface
-                        .arguments
-                        .first()
-                        .is_some_and(|input| !self.conflicts(input, &argument))
-                })
-                .cloned()
-                .collect();
-            if !applicable.is_empty() {
-                candidates = applicable;
+                .all(|(_, interface)| interface.declaration == first.declaration)
+        {
+            let indexing = matches!(protocol, Protocol::Index | Protocol::IndexSet);
+            let argument = if indexing && matches!(receiver_ty.kind(), TyKind::Array(_)) {
+                self.infer_subscript(&receiver_ty, input, env).0
+            } else {
+                self.infer_expr_type(input, env)
+            };
+            if indexing
+                && self.mode.is_solving()
+                && receiver_ty.has_infer()
+                && argument.has_infer()
+                && self
+                    .aggregates
+                    .unique_header_for_inference(protocol, &receiver_ty, self.cancel)
+                    .is_none()
+            {
+                // A specialized impl can still appear when the receiver resolves.
+                self.infer_call_args(args.iter().skip(1), env);
+                return Some(Ty::unknown());
+            }
+            let applicable = |(_, interface): &(_, NominalTy)| {
+                interface
+                    .arguments
+                    .first()
+                    .is_some_and(|input| !self.conflicts(input, &argument))
+            };
+            if candidates.iter().any(applicable) {
+                candidates.retain(applicable);
+            } else if self.mode.is_solving() && indexing {
+                // For [?T] only the blanket u64 impl may be visible so far.
+                // Do not bind its element to a different key's value or result.
+                self.infer_call_args(args.iter().skip(1), env);
+                return Some(Ty::unknown());
             }
         }
         if candidates.len() <= 1 && !deferred.is_empty() {

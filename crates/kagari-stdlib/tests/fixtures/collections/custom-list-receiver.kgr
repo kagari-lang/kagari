@@ -2,12 +2,12 @@ use core::cmp::Ordering;
 
 use std::collections::{List, MutableList};
 
-use std::ops::{Index};
+use std::ops::{Index, IndexSet};
 
 use test::probe::{keep, tick};
 
 struct Sequence {
-    val items: Vec<i32>
+    val items: Vec<i32>,
 }
 
 impl Index<u64> for Sequence {
@@ -15,6 +15,12 @@ impl Index<u64> for Sequence {
 
     fn index(self, index: u64) -> i32 {
         self.items[index]
+    }
+}
+
+impl IndexSet<u64, i32> for Sequence {
+    fn index_set(self, key: u64, value: i32) {
+        self.set(key, value);
     }
 }
 

@@ -1,4 +1,4 @@
-use std::ops::{Add, Index};
+use std::ops::{Add, Index, IndexSet};
 
 struct State {
     var steps: i32,
@@ -8,39 +8,80 @@ struct Item {
     var value: i32,
 }
 
-struct Bag {
-    var item: Item,
+struct Bag<T> {
+    val items: [T],
     val state: State,
 }
 
-impl Index<i32> for Bag {
-    type Output = Item;
+fn mark(s: State, digit: i32) {
+    s.steps = s.steps * 10 + digit;
+}
 
-    fn index(self, rhs: i32) -> Item {
-        self.state.steps = self.state.steps * 10 + 3;
-        self.item
+impl<T> Index<i32> for Bag<T> {
+    type Output = T;
+
+    fn index(self, key: i32) -> T {
+        mark(self.state, 3);
+        self.items[key as u64]
     }
 }
 
-static var BAGS: ([Bag], i32) = ([], 0);
+impl<T> IndexSet<i32, T> for Bag<T> {
+    fn index_set(self, key: i32, value: T) {
+        mark(self.state, 5);
+        self.items[key as u64] = value;
+    }
+}
 
-fn install(b: Bag) -> u64 {
-    b.state.steps = b.state.steps * 10 + 1;
+static var BAGS: ([Bag<Item>], i32) = ([], 0);
+
+fn install(b: Bag<Item>) -> u64 {
+    mark(b.state, 1);
     BAGS = ([b], 1);
     0
 }
 
 fn index(s: State) -> i32 {
-    s.steps = s.steps * 10 + 2;
+    mark(s, 2);
     BAGS = ([], -1);
     0
 }
 
-fn rhs(b: Bag) -> i32 {
-    b.state.steps = b.state.steps * 10 + 4;
+fn rhs(b: Bag<Item>) -> i32 {
+    mark(b.state, 4);
     BAGS = ([], 2);
-    b.item = Item { value: 99 };
+    b.items[0] = Item { value: 99 };
     42
+}
+
+fn root<T>(b: Bag<T>) -> Bag<T> {
+    mark(b.state, 1);
+    b
+}
+
+fn key(s: State, slot: i32) -> i32 {
+    mark(s, 2);
+    slot
+}
+
+fn change<T>(b: Bag<T>, value: T, result: i32) -> i32 {
+    mark(b.state, 4);
+    b.items[0] = value;
+    result
+}
+
+fn accumulate<K, C: IndexSet<K, i32>>(target: C, slot: K, amount: i32) {
+    target[slot] += amount;
+}
+
+static val NUMBERS: Bag<i32> = Bag { items: [1], state: State { steps: 0 } };
+
+pub fn divide(slot: i32, numerator: i32, denominator: i32) {
+    root(NUMBERS)[key(NUMBERS.state, slot)] /= change(NUMBERS, 10, numerator) / denominator;
+}
+
+pub fn snapshot() -> (i32, i32) {
+    (NUMBERS.state.steps, NUMBERS.items[0])
 }
 
 struct Number {
@@ -56,17 +97,42 @@ impl Add<Number> for Number {
 }
 
 fn number(s: State, digit: i32) -> Number {
-    s.steps = s.steps * 10 + digit;
+    mark(s, digit);
     Number { value: 21 }
 }
 
 fn main() -> i32 {
     val s = State { steps: 0 };
     val old = Item { value: 0 };
-    val b = Bag { item: old, state: s };
+    val b = Bag { items: [old], state: s };
     BAGS[0][install(b)][index(s)].value = rhs(b);
-    if !(s.steps == 1234 && old.value == 42 && b.item.value == 99 && BAGS[1] == 2) {
-        return 0;
+    if !(s.steps == 1234 && old.value == 42 && b.items[0].value == 99 && BAGS[1] == 2) {
+        return 1;
+    }
+    s.steps = 0;
+    val values = Bag { items: [0, 7], state: s };
+    root(values)[key(s, 0)] = change(values, 10, 1);
+    if s.steps != 1245 || values.items[0] != 1 {
+        return 2;
+    }
+    s.steps = 0;
+    root(values)[key(s, 0)] += change(values, 10, 2);
+    if s.steps != 12435 || values.items[0] != 12 {
+        return 3;
+    }
+    s.steps = 0;
+    val view: IndexSet<i32, i32> = values;
+    view[1] = 20;
+    accumulate(values, 1, 1);
+    view[1] *= 2;
+    if s.steps != 53535 || values.items[1] != 42 || values.items[0] != 12 {
+        return 4;
+    }
+    s.steps = 0;
+    val pairs = Bag { items: [(1, 7)], state: s };
+    root(pairs)[key(s, 0)][0] = change(pairs, (10, 40), 2);
+    if s.steps != 12435 || pairs.items[0][0] != 2 || pairs.items[0][1] != 40 {
+        return 5;
     }
     s.steps = 0;
     val sum = number(s, 1) + number(s, 2);

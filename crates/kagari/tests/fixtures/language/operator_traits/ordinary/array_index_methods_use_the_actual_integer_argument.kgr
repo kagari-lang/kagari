@@ -1,7 +1,7 @@
-use core::ops::Index;
+use core::ops::{Index, IndexSet};
 
 struct Key {
-    val slot: u64
+    val slot: u64,
 }
 
 impl Index<Key> for [i32] {
@@ -12,11 +12,48 @@ impl Index<Key> for [i32] {
     }
 }
 
+impl IndexSet<Key, bool> for [i32] {
+    fn index_set(self, key: Key, value: bool) {
+        self[key.slot] = if value {
+            42
+        } else {
+            0
+        };
+    }
+}
+
+fn replace<K, V, C: IndexSet<K, V>>(target: C, key: K, value: V) {
+    target[key] = value;
+}
+
+fn write<K>(target: [i32], key: K) where [i32]: IndexSet<K, bool> {
+    target[key] = !target[key];
+}
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
 fn main() -> i32 {
-    val a = [42];
+    val a = [1, 2];
     val zero = a.len() - a.len();
-    if a[Key { slot: zero }] {
-        a.index(zero)
+    val key = Key { slot: zero };
+    a.index_set(key, true);
+    if !a[identity(key)] || a.index(zero) != 42 || a[1u64] != 2 {
+        return 1;
+    }
+    write(a, key);
+    if a[zero] != 0 {
+        return 2;
+    }
+    a[identity(key)] = true;
+    if a[zero] != 42 {
+        return 3;
+    }
+    replace(a, 1u64, 40);
+    a.index_set(0, 2);
+    if a[1u64] == 40 && a[zero] == 2 {
+        a.index(zero) + a.index(1u64)
     } else {
         0
     }

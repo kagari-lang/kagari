@@ -182,8 +182,7 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
     ) -> Ty {
         let receiver_ty = self.infer_expr_type(*receiver, env);
-        let context = self.index_key_context(&receiver_ty);
-        let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
+        let (index_ty, _) = self.infer_subscript(&receiver_ty, *index, env);
         if self.operand_completes(*receiver, &receiver_ty) {
             // A u64 subscript reads the same fixed storage that
             // assignment writes. Keep protocol selection for other key types
@@ -211,25 +210,58 @@ impl BodyChecker<'_> {
         }
     }
 
-    pub(super) fn index_key_context(&mut self, receiver: &Ty) -> Option<Ty> {
+    pub(super) fn unique_index_key(&self, receiver: &Ty) -> Option<Ty> {
         if matches!(receiver.kind(), TyKind::Array(_)) {
             return Some(Ty::builtin(BuiltinType::U64));
         }
-        let context = self
+        let mut keys = self
             .trait_bounds_for(receiver, Some(self.aggregates.protocol(Protocol::Index)?))
             .into_iter()
-            .next()
-            .and_then(|bound| bound.arguments.into_iter().next());
-        if context.is_some() || !self.mode.is_solving() || !receiver.has_infer() {
-            return context;
+            .filter_map(|bound| bound.arguments.into_iter().next());
+        let key = keys.next()?;
+        keys.all(|other| other == key).then_some(key)
+    }
+
+    /// Return the key for selection and, during solving only, a provisional
+    /// RHS context from the same read contract. A setter cannot select a key.
+    pub(super) fn infer_subscript(
+        &mut self,
+        receiver: &Ty,
+        index: ExprId,
+        env: &mut BodyTypeEnv,
+    ) -> (Ty, Option<Ty>) {
+        let array = matches!(receiver.kind(), TyKind::Array(_));
+        // A partially known receiver can hide more specific impls. Only a
+        // unique matching header may supply context before it resolves.
+        let (context, output) = if !array && self.mode.is_solving() && receiver.has_infer() {
+            self.inference.pending_receiver(receiver);
+            self.aggregates
+                .index_for_inference(
+                    receiver,
+                    self.scope.assumptions(),
+                    BODY_SEARCH_LIMITS,
+                    self.cancel,
+                )
+                .unzip()
+        } else {
+            (self.unique_index_key(receiver), None)
+        };
+        // Array positions default to u64, but an expression like id(custom_key)
+        // must be able to determine its own type before applying that default.
+        let expected = context.as_ref().filter(|_| {
+            !array || matches!(self.lowered.module.expr(index).kind, ExprKind::Literal(_))
+        });
+        let key = self.infer_expr_type_expected(index, env, expected);
+        if array && matches!(key.kind(), TyKind::Infer(_)) {
+            self.constrain_types(&key, &Ty::builtin(BuiltinType::U64));
+            return (self.semantic_type(&key), None);
         }
-        self.inference.pending_receiver(receiver);
-        self.aggregates.index_key_for_inference(
-            receiver,
-            self.scope.assumptions(),
-            BODY_SEARCH_LIMITS,
-            self.cancel,
-        )
+        // For a non-completing operand, select the unique contract without
+        // changing the expression's Never fact. No key or call is emitted.
+        if key.is_never() && !array {
+            return (context.unwrap_or(key), output);
+        }
+        (key, output)
     }
 }
 

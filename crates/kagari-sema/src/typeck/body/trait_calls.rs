@@ -90,6 +90,25 @@ impl BodyChecker<'_> {
                     return available;
                 }
             }
+            // A generic impl such as IndexSet<K, u64> may be invisible to
+            // receiver-only lookup. Its parent supplies the value context,
+            // never proof of the setter application checked below.
+            if self.mode.is_solving()
+                && args.len() == 2
+                && Protocol::from_definition(&contract.id) == Some(Protocol::IndexSet)
+                && let [key, value] = contract.generic_params.as_slice()
+                && substitution.get(value).is_none_or(Ty::is_unresolved)
+                && let Some(key) = substitution.get(key).filter(|ty| !ty.is_unresolved())
+                && !available.iter().any(|interface| {
+                    interface.declaration == contract.id && interface.arguments.first() == Some(key)
+                })
+                && let Some(mut read) = self.aggregates.language_trait(Protocol::Index)
+            {
+                read.arguments.push(key.clone());
+                if let Some((_, output)) = self.select_operator(&site.receiver_type, read) {
+                    substitution.insert(value.clone(), output);
+                }
+            }
             let Some(arguments) = contract
                 .generic_params
                 .iter()

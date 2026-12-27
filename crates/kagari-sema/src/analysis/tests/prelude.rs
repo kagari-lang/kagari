@@ -306,8 +306,8 @@ fn positions_require_u64_for_reads_and_both_assignment_forms() {
 }
 
 #[test]
-fn map_and_deque_index_reads_do_not_grant_replacement() {
-    for (container, key) in [("MutableMap<i32, i32>", "i32"), ("VecDeque<i32>", "u64")] {
+fn readonly_map_and_list_index_reads_do_not_grant_replacement() {
+    for (container, key) in [("Map<i32, i32>", "i32"), ("List<i32>", "u64")] {
         let source = format!(
             "use std::collections::*; fn check(a: {container}, k: {key}) {{
                 val value: i32 = a[k]; a[k] = value; a[k] += 1;
@@ -323,6 +323,36 @@ fn map_and_deque_index_reads_do_not_grant_replacement() {
                 if reason == "indexed assignment requires an applicable write operation"),
                 "{error:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn indexed_replacement_requires_the_selected_key_and_output() {
+    let text = include_str!("../../../tests/fixtures/typeck/index-replacement.kgr");
+    let analysis =
+        crate::tests::analyze_with_standard(&SourceFile::new("index.kgr", text)).unwrap();
+    let errors = analysis.diagnostics();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for error in errors {
+        let span = error.span.unwrap();
+        let site = &text[span.start..span.end];
+        match &error.kind {
+            DiagnosticKind::InvalidAssignmentTarget { reason } => {
+                assert_eq!(site, "bag[0]");
+                assert_eq!(
+                    reason,
+                    "indexed assignment requires an applicable write operation"
+                );
+            }
+            DiagnosticKind::InvalidTraitImpl {
+                trait_name, reason, ..
+            } => {
+                assert!(site.starts_with("impl IndexSet<i32, i32>"));
+                assert_eq!(trait_name, "IndexSet");
+                assert!(reason.contains("required supertrait `Index<i32, Output = i32>`"));
+            }
+            _ => panic!("{error:?}"),
         }
     }
 }

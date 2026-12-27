@@ -155,6 +155,10 @@ fn parked_collection_keeps_the_receiver_and_key_but_selects_the_current_put() {
         .bind_async::<(FutureRoot<i32>,), i32>("build")
         .unwrap();
     let writes = shared.bind::<(), i32>("writes").unwrap();
+    let adjust = shared
+        .bind_async::<(FutureRoot<i32>,), i32>("adjust")
+        .unwrap();
+    let steps = shared.bind::<(), i32>("steps").unwrap();
     let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
@@ -163,7 +167,12 @@ fn parked_collection_keeps_the_receiver_and_key_but_selects_the_current_put() {
     let (other, discarded) = actor.pending::<i32>().unwrap();
     let task = actor.submit_with_cancel(build, (&input,), &cancel).unwrap();
     let cancelled = actor.submit_with_cancel(build, (&other,), &cancel).unwrap();
+    let (delta, resume) = actor.pending::<i32>().unwrap();
+    let adjustment = actor
+        .submit_with_cancel(adjust, (&delta,), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.call(steps, ()).unwrap(), 1, "only the key ran");
     assert_eq!(actor.call(writes, ()).unwrap(), 2);
     assert!(actor.parked_location(cancelled.debug_target(), 0).is_some());
     cancelled.cancel();
@@ -182,9 +191,13 @@ fn parked_collection_keeps_the_receiver_and_key_but_selects_the_current_put() {
     }
     let successor = source
         .replace("key.n + value", "key.n + value + 100")
-        .replace("tally.total + 10", "tally.total + 99");
+        .replace("tally.total + 10", "tally.total + 99")
+        .replace("STEPS * 10 + 3", "STEPS * 10 + 5")
+        .replace("STEPS * 10 + 4", "STEPS * 10 + 6")
+        .replace(")] += {", ")] -= {");
     editor(&first, &lowering)(&shared, &successor);
     assert!(done.complete(5).unwrap());
+    assert!(resume.complete(2).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     // The first put produced 23. The second uses the new +100, the caller keeps +10.
     assert_eq!(
@@ -192,6 +205,22 @@ fn parked_collection_keeps_the_receiver_and_key_but_selects_the_current_put() {
         23 * 10 + 4 + 5 + 100 + 10 + 1
     );
     assert_eq!(actor.call(writes, ()).unwrap(), 3);
+    // Key 7, completed RHS, then the current getter and setter. The parked body keeps +=.
+    assert_eq!(actor.call(steps, ()).unwrap(), 1256);
+    assert_eq!(
+        adjustment.outcome().unwrap().result().unwrap(),
+        (10 + 7 + 2) * 10 + 7
+    );
+    let (new_delta, complete) = actor.pending::<i32>().unwrap();
+    let fresh = actor
+        .submit_with_cancel(adjust, (&new_delta,), &cancel)
+        .unwrap();
+    assert!(complete.complete(2).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(
+        fresh.outcome().unwrap().result().unwrap(),
+        (10 + 7 - 2) * 10 + 7
+    );
 }
 
 #[test]

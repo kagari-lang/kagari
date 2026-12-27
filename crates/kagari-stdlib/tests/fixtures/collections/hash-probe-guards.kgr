@@ -4,7 +4,7 @@ use std::hash::Hash;
 
 struct Key {
     val number: i32,
-    val mode: i32
+    val mode: i32,
 }
 
 static var TABLE: HashMap<Key, i32> = HashMap::new();
@@ -29,7 +29,7 @@ impl PartialEq for Key {
             NESTED_READ_OK = read.get(key(0)) == Some(10);
             // Returning from the nested read must not release the outer guard.
             EQ_EFFECT = true;
-            alias.insert(key(0), 99);
+            alias[key(0)] = 99;
         }
         if self.mode == 2 || other.mode == 2 {
             EQ_EFFECT = true;
@@ -60,10 +60,10 @@ pub fn attempt(guarded_write: bool) {
     } else {
         2
     };
-    TABLE.insert(key(mode), 20);
+    TABLE[key(mode)] = 20;
 }
 
-pub fn effects() ->(bool, bool) {
+pub fn effects() -> (bool, bool) {
     (EQ_EFFECT, NESTED_READ_OK)
 }
 
@@ -72,7 +72,7 @@ pub fn original_value_is_live() -> bool {
 }
 
 pub fn overwrite_and_read() -> Option<i32> {
-    TABLE.insert(key(0), 42);
+    TABLE[key(0)] = 42;
     if val Some(cursor) = CURSOR {
         if val Some((_, value)) = cursor.next() {
             return Some(value);
