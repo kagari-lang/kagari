@@ -6229,8 +6229,11 @@ full suites and backend matrices remain CI-only.
   SDK coverage passed for both messages, caller location, preserved writes
   and actor reuse. Refreshed image pairs passed freshness checks. Independent
   review found no blocker; bare prelude usage is exercised by E2.
-- E2: Generate the checked placeholder in trait repairs and completions
-  without capturing a user's function or parameter.
+- E2: [Trait repairs and completions](lsp-architecture-design.md#navigation-and-trait-fixes)
+  now prefer `todo()` and qualify it when necessary. Nine focused analyzer
+  and protocol tests passed, including re-resolving generated calls and
+  retaining unrelated members when Core is unavailable. Independent review
+  found no blocker. A `core` type binder conservatively blocks qualification.
 - E3: Read-only map and deque indexing; preserve recoverable `get` and
   distinguish key absence from an invalid position.
 - E4: Pattern-binding condition and early-exit templates. No postfix rewrites.

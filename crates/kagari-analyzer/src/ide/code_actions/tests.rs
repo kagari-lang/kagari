@@ -452,6 +452,7 @@ fn trait_stub_resolves_string_and_both_binder_levels_at_the_destination() {
         definition(fixed.rfind("String").unwrap()).id,
         DeclarationId::Definition(NativeTypeConstructor::String.declaration())
     );
+    assert_eq!(fixed.matches("core::panic::todo()").count(), 2);
     let generated = fixed.rfind("fn take").unwrap();
     let at = |fragment: &str| {
         generated + fixed[generated..].find(fragment).unwrap() + fragment.len() - 1
@@ -461,6 +462,40 @@ fn trait_stub_resolves_string_and_both_binder_levels_at_the_destination() {
         fixed.find("impl<V").unwrap() + 5
     );
     assert_eq!(definition(at("other: U")).origin.range.start, at("take<U"));
+}
+
+#[test]
+fn trait_stub_avoids_capture_by_destination_values_and_new_parameters() {
+    let cancel = CancellationToken::default();
+    let source = DESTINATION.replace("value: T", "todo: T");
+    let imported = repair(&format!("use core::panic::todo;\n{source}"), "E0228").unwrap();
+    assert!(imported.contains("{ todo() }"), "{imported}");
+    assert!(imported.contains("{ core::panic::todo() }"), "{imported}");
+    let shadowed = repair(
+        &format!("fn todo() -> ! {{ loop {{}} }}\n{source}"),
+        "E0228",
+    )
+    .unwrap();
+    assert_eq!(shadowed.matches("core::panic::todo()").count(), 2);
+    for fixed in [imported, shadowed] {
+        let (view, id) = analyze(&fixed, &cancel);
+        let diagnostics = view.diagnostics(id, &cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{fixed}\n{diagnostics:?}");
+        for (at, _) in fixed.match_indices("todo() }") {
+            let target = view
+                .queries()
+                .definition_at(id, at, &cancel)
+                .unwrap()
+                .unwrap();
+            let DeclarationId::Definition(definition) = &target.id else {
+                panic!("{target:?}")
+            };
+            assert_eq!(
+                definition.module(),
+                &fixture_module("kagari-core", &["panic"])
+            );
+        }
+    }
 }
 
 #[test]

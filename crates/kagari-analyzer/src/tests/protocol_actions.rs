@@ -116,8 +116,7 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
         );
     }
     assert!(
-        implemented
-            .contains("type Item = ();\n    fn read(self, value: i32) -> i32 { return loop {}; }"),
+        implemented.contains("type Item = ();\n    fn read(self, value: i32) -> i32 { todo() }"),
         "{implemented}"
     );
     assert!(implemented.contains("const LIMIT: i32 = 0;"));
@@ -389,7 +388,7 @@ fn trait_fixes_admit_only_requested_siblings_before_grouping_and_replay() {
         let edited = resolve_and_apply(&mut client, &file, INPUT, single);
         assert!(edited.contains("const OK: bool = false;"), "{edited}");
         assert!(
-            edited.contains("fn read(self) -> bool { return loop {}; }"),
+            edited.contains("fn read(self) -> bool { todo() }"),
             "{edited}"
         );
         assert_eq!(edited.matches("const MAX").count(), 1);

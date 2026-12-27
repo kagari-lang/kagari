@@ -1,5 +1,5 @@
 use super::{CompletionKind, CompletionList, CompletionRelevance};
-use crate::AnalyzerQueries;
+use crate::{AnalyzerQueries, query_tests::with_foundation};
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     identity::FileId,
@@ -69,7 +69,13 @@ fn braced_fields_use_the_selected_owner_and_hide_written_or_private_fields() {
 
 #[test]
 fn impl_completion_offers_missing_stubs_with_declared_identity() {
-    let (view, file) = snapshot(SOURCE);
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set("members.kgr", SOURCE.into(), SourceLayer::Base)
+        .unwrap();
+    let view = SemanticDb::default()
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
     let offset =
         SOURCE.find("impl Measure for Reader {").unwrap() + "impl Measure for Reader {".len();
     let list = candidates(&view, file, offset);
@@ -88,11 +94,27 @@ fn impl_completion_offers_missing_stubs_with_declared_identity() {
             "Item" => assert_eq!(insertion, "type Item = ();"),
             "LIMIT" => assert_eq!(insertion, "const LIMIT: i32 = 0;"),
             "measure" => assert!(
-                insertion.starts_with("fn measure(self) -> ") && insertion.contains("::Item")
+                insertion.starts_with("fn measure(self) -> ")
+                    && insertion.contains("::Item")
+                    && insertion.ends_with("{ core::panic::todo() }")
             ),
             _ => panic!("unrecognized stub {}", stub.label),
         }
     }
+}
+
+#[test]
+fn absent_placeholder_only_suppresses_method_stubs() {
+    let (view, file) = snapshot(SOURCE);
+    let offset =
+        SOURCE.find("impl Measure for Reader {").unwrap() + "impl Measure for Reader {".len();
+    let list = candidates(&view, file, offset);
+    let labels: Vec<_> = list
+        .candidates
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Item", "LIMIT"]);
 }
 
 #[test]

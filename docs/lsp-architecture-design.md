@@ -1113,7 +1113,11 @@ reads retain expression types and destructured locals remain separate.
 Generate missing trait members in the destination scope, not the trait's
 scope. Require an absent, renderable member for a diagnostic-driven fix,
 then group by implementation. Withhold unsafe spellings, including builtin
-names captured by type parameters.
+names captured by type parameters. Both completion and quick fixes use
+`todo()` only when it resolves to Core's placeholder and is not captured
+by a new parameter. Otherwise use a verified `core::panic::todo()` or
+withhold that method if neither spelling is safe. Independent constants
+and associated types remain eligible.
 
 #### Semantic highlighting
 
