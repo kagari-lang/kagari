@@ -911,7 +911,25 @@ uses the shared catalog lookup and checks terminal agreement with the selected d
 Intermediate navigation uses Type; a named terminal retains eligible Type/Value results,
 while a glob selects Type. Generated native imports retain their category restrictions.
 `SnapshotQueries::source_targets_at` preserves categories and origins at the most specific
-site; `source_target_at` does not choose between dual-category hits.
+site; `source_target_at` does not choose between dual-category hits. Definition
+navigation can return a single site if both hits identify the same declaration.
+
+A [unit-like Script struct](../spec/syntax.md#unit-like-script-structs) has one
+`SourceDeclRef` and two roles: `Source(Struct)` in Type and `UnitConstructor`
+in Value. A semicolon changes the source header fingerprint, not the live
+layout contract. Track lookup hits and misses per namespace; a Value-only
+route is not evidence of Type visibility. In `Tag::<T>` the name belongs to
+Value and only `T` contributes a Type lookup. The checked expression uses
+ordinary `StructInit` facts. A selected unit pattern has an empty field list,
+not an enum variant or local. Static initializer commitments retain the
+selected declaration even when matching emits no operations.
+
+Completion preserves an existing argument suffix and inserts a bare constructor
+in operand and pattern positions. Imports and renames must account for both
+introducing and uncovering a constructor: in `match x { Token => Token }`,
+changing a binding to a pattern can replace the original object with a fresh
+one. Qualify an import or withhold an unsafe edit. Withhold qualifier edits
+on grouped or glob imports when their full binding changes cannot be proved.
 
 Recovery retains only available syntax: no root tree means no leaf, and recovered
 empty leaves can have no sites. An empty unaliased path has `local_name() == None`;

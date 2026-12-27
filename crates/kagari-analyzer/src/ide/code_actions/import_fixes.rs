@@ -18,10 +18,10 @@ use kagari_sema::{
     db::{ModuleView, ProjectView},
     typeck::{GenericBounds, members::MemberQuery},
 };
-use kagari_source::{identity::FileSpan, source::SourceFile};
+use kagari_source::{diagnostic::DiagnosticKind, identity::FileSpan, source::SourceFile};
 use kagari_syntax::ast::{
     borrow::Ast,
-    expr::CallExpr,
+    expr::{CallExpr, PathExpr},
     misc::{Name, Path},
     module::ModuleSyntax,
     views::{ExprView, TypeView},
@@ -33,7 +33,8 @@ enum Usage<'a> {
     Value,
     Shorthand,
     Type,
-    Applied(usize),
+    AppliedType(usize),
+    AppliedConstructor(usize),
     Associated(&'a str, CallArity),
 }
 
@@ -41,7 +42,7 @@ pub(super) fn plans(
     view: &ProjectView,
     source: &SourceFile,
     span: Span,
-    namespace: NameNamespace,
+    diagnostic: &DiagnosticKind,
     search: imports::Search<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<EditPlan>, AnalysisError> {
@@ -49,14 +50,15 @@ pub(super) fn plans(
         return Ok(Vec::new());
     };
     let syntax = module.syntax();
-    let Some((query, usage)) = missing_head(module, &syntax, span, namespace, cancel)? else {
+    let Some((query, usage)) = missing_head(module, &syntax, span, diagnostic, cancel)? else {
         return Ok(Vec::new());
     };
     let mut plans = Vec::new();
     for candidate in imports::suggestions(view, source, query, search, cancel)? {
         cancel.check()?;
         let member = match usage {
-            Usage::Applied(arity) => {
+            Usage::AppliedConstructor(_) if !candidate.unit_constructor => continue,
+            Usage::AppliedType(arity) | Usage::AppliedConstructor(arity) => {
                 let Some(owner) = view.module_by_identity(candidate.target.module()) else {
                     continue;
                 };
@@ -112,7 +114,7 @@ fn missing_head<'a>(
     module: ModuleView<'_>,
     syntax: &'a ModuleSyntax,
     span: Span,
-    namespace: NameNamespace,
+    diagnostic: &DiagnosticKind,
     cancel: &CancellationToken,
 ) -> Result<Option<(ImportQuery<'a>, Usage<'a>)>, Cancelled> {
     let mut generics = GenericScopes::default();
@@ -123,8 +125,13 @@ fn missing_head<'a>(
             return false;
         }
         generics.enter(node);
-        match (namespace, node) {
-            (NameNamespace::Type, NodeRef::Type(_)) if range == span => {
+        match (diagnostic, node) {
+            (
+                DiagnosticKind::UnknownType { .. }
+                | DiagnosticKind::UnknownTypeAnnotation { .. }
+                | DiagnosticKind::UnknownConstType { .. },
+                NodeRef::Type(_),
+            ) if range == span => {
                 // A signature diagnostic covers the entire outer type, even
                 // when only a nested argument has no binding.
                 node.visit(&mut |child| {
@@ -137,19 +144,19 @@ fn missing_head<'a>(
                     true
                 });
             }
-            (NameNamespace::Value, NodeRef::CallExpr(call))
+            (DiagnosticKind::UnknownName { .. }, NodeRef::CallExpr(call))
                 if let Some(head) = call_head(call, span) =>
             {
                 heads.push(head);
             }
-            (NameNamespace::Value, NodeRef::FieldInit(field))
+            (DiagnosticKind::UnknownName { .. }, NodeRef::FieldInit(field))
                 if field.is_shorthand()
                     && let Some(name) = field.name()
                     && name.body_span() == span =>
             {
                 heads.push((name, Usage::Shorthand));
             }
-            (NameNamespace::Value, NodeRef::PathExpr(expr)) if range == span => {
+            (DiagnosticKind::UnknownName { .. }, NodeRef::PathExpr(expr)) if range == span => {
                 if let Some(path) = expr.path()
                     && path.body_span() == span
                     && matches!(path.data(), Path::Single(_))
@@ -157,6 +164,12 @@ fn missing_head<'a>(
                 {
                     heads.push((name, Usage::Value));
                 }
+            }
+            (DiagnosticKind::InvalidValueTarget { .. }, NodeRef::PathExpr(expr))
+                if range == span
+                    && let Some(head) = constructor_head(expr) =>
+            {
+                heads.push(head);
             }
             _ => return true,
         }
@@ -171,8 +184,8 @@ fn missing_head<'a>(
         let spelling = head.source_text();
         let span = head.body_span();
         let namespace = match usage {
-            Usage::Value | Usage::Shorthand => NameNamespace::Value,
-            _ => NameNamespace::Type,
+            Usage::Value | Usage::Shorthand | Usage::AppliedConstructor(_) => NameNamespace::Value,
+            Usage::Type | Usage::AppliedType(_) | Usage::Associated(..) => NameNamespace::Type,
         };
         if !is_identifier(spelling)
             || namespace == NameNamespace::Type
@@ -200,6 +213,22 @@ fn missing_head<'a>(
         }
     }
     Ok(missing)
+}
+
+// An unresolved `Tag::<T>` falls through to enum checking. Repair only
+// that Value head, not an applied owner like `Tag<T>::item`.
+fn constructor_head(expr: Ast<'_, PathExpr>) -> Option<(Ast<'_, Name>, Usage<'_>)> {
+    let PathExpr::Applied(application) = expr.data() else {
+        return None;
+    };
+    application.application_separator.as_ref()?;
+    application.arguments.close.as_ref()?;
+    let path = expr.path()?;
+    if application.member.is_some() || !matches!(path.data(), Path::Single(_)) {
+        return None;
+    }
+    let arity = application.arguments.arguments.entries.len();
+    Some((path.terminal()?, Usage::AppliedConstructor(arity)))
 }
 
 fn call_head(call: Ast<'_, CallExpr>, span: Span) -> Option<(Ast<'_, Name>, Usage<'_>)> {
@@ -231,7 +260,7 @@ fn type_head(node: NodeRef<'_>) -> Option<(Ast<'_, Name>, Usage<'_>)> {
             args.close.as_ref()?;
             (
                 application.path()?,
-                Usage::Applied(args.arguments.entries.len()),
+                Usage::AppliedType(args.arguments.entries.len()),
             )
         }
         _ => return None,

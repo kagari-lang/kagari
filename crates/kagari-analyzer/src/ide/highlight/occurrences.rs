@@ -287,11 +287,8 @@ impl Projection<'_> {
                 }
                 ExprKind::StructInit { .. } => {
                     if let Some(init) = types.struct_init(id) {
-                        self.push(
-                            Some(Symbol::definition(&init.structure)),
-                            span,
-                            OccurrenceKind::Text,
-                        );
+                        // Navigation owns the written Type path (possibly an alias).
+                        // The expanded struct supplies only the field identities here.
                         if let Some(spans) = self.sites.struct_field_spans(id) {
                             for (span, id) in spans.iter().copied().zip(&init.fields) {
                                 cancel.check()?;
@@ -323,6 +320,10 @@ impl Projection<'_> {
                     let Some(call) = types.call_resolution(id) else {
                         continue;
                     };
+                    // In `Token()` the callee names the receiver, not Fn::call.
+                    if call.receiver == Some(callee) {
+                        continue;
+                    }
                     let target = match call.target {
                         CallTarget::SourceFunction(id)
                         | CallTarget::TraitMethod { method: id, .. } => {
@@ -388,20 +389,42 @@ impl Projection<'_> {
             if let PatternKind::Or(branches) = pattern.kind {
                 alternatives.record(nodes, branches, || cancel.check())?;
             }
+            let constructor = match facts.names.pattern_constructor(id) {
+                Some(ResolvedName::UnitConstructor(structure)) => Some(structure),
+                _ => types.pattern_variant(id),
+            };
             self.push(
-                types.pattern_variant(id).map(Symbol::definition),
+                constructor.map(Symbol::definition),
                 self.sites.pattern_reference_span(id),
                 OccurrenceKind::Read,
             );
-            if let Some(ids) = types.pattern_fields(id) {
+            if let PatternKind::Struct { fields, .. } = pattern.kind
+                && let Some(ids) = types.pattern_fields(id)
+            {
+                let mut children = fields.iter();
                 for (span, field) in self.sites.pattern_fields(id, ids) {
                     cancel.check()?;
+                    // A shorthand constructor owns the token. Keep the implicit
+                    // field reference for search and joint-edit rejection.
+                    let child = children
+                        .find(|child| nodes.pattern_span(child.pattern).start >= span.start);
+                    let kind = if child.is_some_and(|child| {
+                        nodes.pattern_span(child.pattern) == span
+                            && matches!(
+                                facts.names.pattern_constructor(child.pattern),
+                                Some(ResolvedName::UnitConstructor(_))
+                            )
+                    }) {
+                        OccurrenceKind::Text
+                    } else {
+                        OccurrenceKind::Read
+                    };
                     if let Some(site) = facts.lowered.source.span(span) {
                         self.occurrences.push_physical(
                             self.document,
                             Symbol::definition(field),
                             site,
-                            OccurrenceKind::Read,
+                            kind,
                         );
                     }
                 }
@@ -455,7 +478,7 @@ impl Projection<'_> {
 
     fn name(&self, name: ResolvedName) -> Option<Symbol> {
         match name {
-            ResolvedName::Definition(id) => {
+            ResolvedName::Definition(id) | ResolvedName::UnitConstructor(id) => {
                 Some(Symbol::Declaration(DeclarationId::Definition(id)))
             }
             ResolvedName::Namespace(id) => self.path_target(&ResolvedTarget::Namespace(id)),

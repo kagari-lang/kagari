@@ -33,7 +33,6 @@ use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     token::TokenKind,
 };
-use kagari_types::names::NameNamespace;
 use std::collections::{HashMap, hash_map::Entry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,13 +99,12 @@ pub fn semantic_fixes(
                 .into_iter()
                 .collect(),
         ),
-        DiagnosticKind::UnknownName { .. } => {
-            import_fixes::plans(view, source, span, NameNamespace::Value, search, cancel)
-        }
-        DiagnosticKind::UnknownType { .. }
+        DiagnosticKind::UnknownName { .. }
+        | DiagnosticKind::InvalidValueTarget { .. }
+        | DiagnosticKind::UnknownType { .. }
         | DiagnosticKind::UnknownTypeAnnotation { .. }
         | DiagnosticKind::UnknownConstType { .. } => {
-            import_fixes::plans(view, source, span, NameNamespace::Type, search, cancel)
+            import_fixes::plans(view, source, span, &diagnostic.kind, search, cancel)
         }
         DiagnosticKind::InvalidAssignmentTarget { .. } => {
             Ok(bindings::allow_assignment(view, source, span, cancel)?

@@ -1,0 +1,62 @@
+pub struct Token;
+
+type Alias = Token;
+
+fn make() -> Alias {
+    Alias {}
+}
+
+fn keep(x: Token) -> Token {
+    val Token = x;
+    match x {
+        Token => Token,
+    }
+}
+
+fn plain(x: Token) -> Token {
+    val Token = x;
+    val Token = Token;
+    Token
+}
+
+impl Token {
+    fn keep(self) -> Token {
+        fn Token() {}
+        match self {
+            Token => Token,
+        }
+    }
+}
+
+mod api {
+    pub use crate::Token;
+}
+
+mod facade {
+    pub use crate::api::*;
+
+    pub fn Token() {}
+}
+
+mod downstream {
+    use crate::facade::*;
+
+    fn keep(x: Token) -> Token {
+        match x {
+            Token => Token,
+        }
+    }
+}
+
+fn other() {}
+
+mod named {
+    use crate::api::*;
+    use crate::other as Token;
+
+    fn keep(x: Token) -> Token {
+        match x {
+            Token => Token,
+        }
+    }
+}

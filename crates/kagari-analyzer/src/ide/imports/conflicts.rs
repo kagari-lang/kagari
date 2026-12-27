@@ -102,7 +102,7 @@ pub(in crate::ide) fn scope_has_name(module: ModuleView<'_>, name: &str) -> bool
     })
 }
 
-/// A bare variant can silently turn an existing binding into a test.
+/// A variant or unit constructor can silently replace a pattern binding.
 pub(in crate::ide) fn pattern_names<'a, 'c>(
     module: ModuleView<'a>,
     cancel: &'c CancellationToken,
@@ -119,23 +119,28 @@ pub(in crate::ide) fn pattern_names<'a, 'c>(
     })
 }
 
-/// One completion or quick-fix query can offer many private named imports.
-/// All have the same downstream scopes. Only variants need pattern names.
-pub(super) struct PrivateImports<'a> {
+/// Candidates at one import site share the same visibility and downstream
+/// scopes. Only constructors need pattern names.
+pub(super) struct NamedImports<'a> {
     scopes: Option<Vec<ModuleView<'a>>>,
     patterns: Option<HashSet<&'a str>>,
     named_reads: HashSet<&'a str>,
 }
 
-impl<'a> PrivateImports<'a> {
-    pub(super) fn new(
+impl<'a> NamedImports<'a> {
+    pub(super) fn prepare<'s>(
+        slot: &'s mut Option<Self>,
         view: &'a ProjectView,
         importer: ModuleView<'_>,
+        visibility: Visibility,
         cancel: &CancellationToken,
-    ) -> Result<Self, Cancelled> {
+    ) -> Result<&'s mut Self, Cancelled> {
+        if let Some(checks) = slot {
+            return Ok(checks);
+        }
         let root = Export {
             owner: importer.identity(),
-            visibility: Visibility::Private,
+            visibility,
             enumeration: None,
         };
         let scopes = destinations(view, vec![root], cancel)?;
@@ -183,11 +188,11 @@ impl<'a> PrivateImports<'a> {
                 }
             }
         }
-        Ok(Self {
+        Ok(slot.insert(Self {
             scopes,
             patterns: None,
             named_reads,
-        })
+        }))
     }
 
     pub(super) fn scopes(&self) -> Option<&[ModuleView<'a>]> {
@@ -197,7 +202,7 @@ impl<'a> PrivateImports<'a> {
     pub(super) fn captures(
         &mut self,
         name: &str,
-        variant: bool,
+        pattern_constructor: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         let Some(scopes) = &self.scopes else {
@@ -213,7 +218,7 @@ impl<'a> PrivateImports<'a> {
                 return Ok(true);
             }
         }
-        if !variant {
+        if !pattern_constructor {
             return Ok(false);
         }
         let names = match &self.patterns {

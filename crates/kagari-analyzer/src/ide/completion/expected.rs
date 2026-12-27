@@ -12,8 +12,9 @@ use kagari_sema::{
 };
 use kagari_syntax::{
     ast::{
-        borrow::AstNode,
+        borrow::{Ast, AstNode},
         expr::BinaryOp,
+        misc::GenericArgList,
         stmt::AssignmentOp,
         views::{ConditionView, ExprView, TypeView},
         visit::NodeRef,
@@ -363,24 +364,28 @@ fn same_expression(expression: Option<ExprView<'_>>, value: Option<Span>) -> boo
     expression.map(|expression| expression.body_span()) == value
 }
 
-/// Only the edited function's own list constrains its value. An application
-/// on a qualifier (e.g. `Box<T>::make`) belongs to receiver lookup instead.
+/// An application on a qualifier (e.g. `Box<T>::make`) belongs to receiver
+/// lookup, not the edited function or constructor value.
+pub(super) fn path_arguments<'a>(site: &CompletionSite<'a>) -> Option<Ast<'a, GenericArgList>> {
+    let NodeRef::PathExpr(path) = site
+        .enclosing
+        .iter()
+        .rev()
+        .copied()
+        .find(|node| node.expression().is_some())?
+    else {
+        return None;
+    };
+    path.generic_args().filter(|_| path.name().is_none())
+}
+
 pub(super) fn explicit_arguments(
     module: ModuleView<'_>,
     site: &CompletionSite<'_>,
     body: Option<&FileQueries<'_>>,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<Ty>>, AnalysisError> {
-    let Some(NodeRef::PathExpr(path)) = site
-        .enclosing
-        .iter()
-        .rev()
-        .copied()
-        .find(|node| node.expression().is_some())
-    else {
-        return Ok(None);
-    };
-    let Some(list) = path.generic_args().filter(|_| path.name().is_none()) else {
+    let Some(list) = path_arguments(site) else {
         return Ok(None);
     };
     let mut types = Vec::new();

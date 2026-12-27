@@ -620,6 +620,181 @@ fn rename_checks_changed_imports_and_globs_without_analyzing_untouched_bodies() 
     );
 }
 
+const UNIT_SHADOWS: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-unshadow.kgr");
+
+#[test]
+fn rename_cannot_reveal_a_constructor_behind_a_pattern_binding() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(
+        &mut sources,
+        "lib.kgr",
+        ModuleIdentity::root("lib"),
+        UNIT_SHADOWS,
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset| {
+        queries
+            .rename(file, offset, Some("saved"), |_| true, &cancel)
+            .unwrap()
+    };
+    for text in ["val Token", "fn Token", "pub fn Token", "as Token"] {
+        let offset = UNIT_SHADOWS.find(text).unwrap() + text.len() - "Token".len();
+        assert!(
+            queries
+                .rename(file, offset, None, |_| true, &cancel)
+                .unwrap()
+                .is_some(),
+            "{text}"
+        );
+        assert!(rename(offset).is_none(), "{text}");
+    }
+    // A declaration without else always binds, even if a constructor is visible.
+    let plain = UNIT_SHADOWS.rfind("Token = x").unwrap();
+    let changes = rename(plain).unwrap().changes;
+    assert_eq!(
+        changes.iter().map(|s| s.range.start).collect::<Vec<_>>(),
+        [
+            plain,
+            UNIT_SHADOWS.find("Token = Token;").unwrap() + "Token = ".len()
+        ]
+    );
+}
+
+#[test]
+fn braced_literal_references_only_the_written_type_alias() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(
+        &mut sources,
+        "lib.kgr",
+        ModuleIdentity::root("lib"),
+        UNIT_SHADOWS,
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let literal = UNIT_SHADOWS.find("Alias {}").unwrap();
+    let expected = UNIT_SHADOWS
+        .match_indices("Alias")
+        .map(|(start, name)| {
+            physical_span(
+                physical.file(file).unwrap(),
+                Span::new(start, start + name.len()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        queries.references(file, literal, true, &cancel).unwrap(),
+        expected
+    );
+    let plan = queries
+        .rename(file, literal, Some("Label"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.changes, expected);
+}
+
+#[test]
+fn unit_constructor_rename_preserves_aliases_and_downstream_pattern_bindings() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-rename.kgr");
+    const READER: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-reader.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let reader = put(
+        &mut sources,
+        "reader.kgr",
+        ModuleIdentity::new("lib", ["reader"]).unwrap(),
+        READER,
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, Some(name), |_| true, &cancel)
+            .unwrap()
+    };
+    let declaration = INPUT.find("Marker;").unwrap();
+    let alias = INPUT.find("Token =>").unwrap();
+    // Neither old spelling occurs in the reader. A capture here would return a
+    // new object in place of the input or its stored field, without a type error.
+    assert!(rename(declaration, "held").is_none());
+    assert!(rename(alias, "stored").is_none());
+    assert!(rename(alias, "Item").is_none());
+    assert!(
+        views[0]
+            .module(reader)
+            .unwrap()
+            .checked_analysis()
+            .is_none()
+    );
+
+    let sites = |name: &str| {
+        INPUT
+            .match_indices(name)
+            .map(|(start, _)| {
+                physical_span(
+                    physical.file(file).unwrap(),
+                    Span::new(start, start + name.len()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut expected = sites("Marker");
+    assert_eq!(rename(declaration, "Stamp").unwrap().changes, expected);
+    // The callee spells the constructor, not the implicit Fn::call method.
+    let plan = rename(INPUT.find("Token()").unwrap(), "Mint").unwrap();
+    assert_eq!(plan.changes, sites("Token"));
+    expected.extend_from_slice(&plan.changes);
+    expected.sort_by_key(|site| site.range.start);
+    assert_eq!(
+        queries.references(file, alias, true, &cancel).unwrap(),
+        expected
+    );
+    let mut edited = INPUT.to_owned();
+    for site in plan.changes.iter().rev() {
+        edited.replace_range(site.range.start..site.range.end, "Mint");
+    }
+    sources
+        .set("lib.kgr", edited.clone(), SourceLayer::Base)
+        .unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    for input in [file, reader] {
+        let diagnostics = after.diagnostics(input, &cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+    let snapshot = after.queries();
+    let origin = snapshot
+        .definition_location(file, declaration, &cancel)
+        .unwrap()
+        .unwrap();
+    for (offset, _) in edited.match_indices("Mint") {
+        assert_eq!(
+            snapshot.definition_location(file, offset, &cancel).unwrap(),
+            Some(origin)
+        );
+    }
+    for binding in ["held", "stored"] {
+        let read = READER.rfind(binding).unwrap();
+        let target = snapshot
+            .definition_at(reader, read, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(target.id, DeclarationId::Binding(_)));
+        assert_eq!(
+            target.origin.range.start,
+            READER[..read].rfind(binding).unwrap()
+        );
+    }
+}
+
 #[test]
 fn variant_patterns_follow_import_routes_without_capturing_new_bindings() {
     const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/variant-alias.kgr");

@@ -9,7 +9,7 @@ use crate::{
     types::{TyExt, TypeSubstitution},
 };
 use kagari_hir::hir::{
-    expr::{ExprKind, ExprList},
+    expr::{ExprKind, ExprList, ExprPath},
     ids::{ExprId, TypeRefId},
     ty::TypeKind,
 };
@@ -312,6 +312,9 @@ impl BodyChecker<'_> {
         let ExprKind::Name { path } = &self.lowered.module.expr(expr).kind else {
             return None;
         };
+        if matches!(path, ExprPath::Applied { member: None, .. }) {
+            return None;
+        }
         let explicit = path.explicit_type();
         let (receiver_type, name, interface) = match explicit
             .map(|id| self.lowered.module.type_ref(id).kind)

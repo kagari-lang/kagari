@@ -22,6 +22,7 @@ use kagari_hir::{
         expr::{ExprKind, ExprPath, FieldInits},
         ids::ExprId,
         path::PathNames,
+        ty::TypeKind,
     },
 };
 use kagari_types::{
@@ -104,6 +105,30 @@ impl<'a> BodyChecker<'a> {
                         ))
                 {
                     return None;
+                }
+                // A terminal `::<...>` applies a Value, not an enum owner.
+                // Check its arguments for recovery without recording a spurious
+                // Type reference to a same-spelled record or alias.
+                if let ExprPath::Applied {
+                    application,
+                    member: None,
+                } = path
+                {
+                    let module = &self.lowered.module;
+                    if let TypeKind::Generic { arguments, .. } = module.type_ref(*application).kind
+                    {
+                        for argument in arguments.positional() {
+                            self.annotation(argument);
+                        }
+                    }
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::InvalidValueTarget {
+                            name: path.names(&module.nodes).to_string(),
+                        })
+                        .with_span(module.expr_span(callee)),
+                    );
+                    self.infer_call_args(args, env);
+                    return Some(Ty::error());
                 }
                 ty.map(|ty| self.annotation(ty))
             }

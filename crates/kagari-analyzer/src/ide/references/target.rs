@@ -60,10 +60,15 @@ impl Target {
                 };
                 let owner = definition.module();
                 let declaration = declaration(view, id, owner, cancel)?;
-                let scope = if definition
-                    .parent()
-                    .is_some_and(|parent| parent.kind() == Some(DefinitionKind::Function))
-                {
+                let scope = if matches!(
+                    definition.parent().and_then(DefinitionId::kind),
+                    Some(
+                        DefinitionKind::Function
+                            | DefinitionKind::Method
+                            | DefinitionKind::Const
+                            | DefinitionKind::Static
+                    )
+                ) {
                     Scope::Local(document.id())
                 } else {
                     Scope::Visible {

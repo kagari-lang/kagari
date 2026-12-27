@@ -1619,6 +1619,9 @@ an overload or a constructor call. No import is required. A local `Range`
 can change what a written type or literal names, never what `a..b` constructs.
 An expected type cannot change the form: `val r: core::ops::Range<i32> = 1..=2;`
 is invalid. `..` is `RangeFull`, with no inferred or implicit type argument.
+Core deliberately declares `RangeFull` with braces. Explicitly importing it
+therefore leaves a same-named function in Value scope unaffected. Write `..`
+or `RangeFull {}`, not bare `RangeFull`.
 
 Both `a..=` and `..=` are errors: `..=` always requires an end. Preserve the
 operator, the missing position and any start for diagnostics and completion;

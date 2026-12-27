@@ -189,6 +189,15 @@ impl ResolvedTarget {
         }
     }
 
+    /// Whether this Value can displace a provisional name in a pattern.
+    pub fn is_pattern_constructor(&self) -> bool {
+        match self {
+            Self::UnitConstructor(_) => true,
+            Self::Source(source) => matches!(source.item, SourceItem::Variant(_)),
+            Self::Namespace(_) => false,
+        }
+    }
+
     /// Shared declaration for ownership and navigation, not role-sensitive lookup.
     pub fn source(&self) -> Option<&SourceDeclRef> {
         match self {

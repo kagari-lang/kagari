@@ -1,10 +1,11 @@
 //! Edit admission for identifier and same-parent file renames.
 
 mod imports;
+mod patterns;
 
 use super::{
     BindingRenames, RenamePlan, WorkspaceQueries, location_key, physical_span, spelling,
-    target::Target,
+    target::{Scope, Target},
 };
 use crate::{
     file::FileQueries,
@@ -337,7 +338,7 @@ impl WorkspaceQueries<'_> {
                     if let Some(replacement) = replacement
                         && collides_with_uses(
                             module,
-                            target.origin,
+                            target,
                             document,
                             &matches,
                             replacement,
@@ -494,7 +495,17 @@ impl<'a> BindingRenames<'a> {
             return Ok(None);
         }
         if let Some(name) = replacement {
-            if scope_has_name(self.file.module, name) {
+            let Some(old) = spelling(self.document, origin) else {
+                return Ok(None);
+            };
+            if scope_has_name(self.file.module, name)
+                || patterns::removing_local(
+                    &self.file,
+                    old,
+                    cancel,
+                    |id| matches!(id, DeclarationId::Binding(other) if other == binding),
+                )?
+            {
                 return Ok(None);
             }
             // A new identifier absent from the whole source cannot
@@ -636,7 +647,7 @@ fn collides_with_syntax(
 
 fn collides_with_uses(
     module: ModuleView<'_>,
-    origin: Option<FileSpan>,
+    target: &Target,
     document: &SourceFile,
     sites: &EditSet,
     name: &str,
@@ -647,6 +658,13 @@ fn collides_with_uses(
     let tokens = lex(document.text());
     let mut previous = None;
     let queries = FileQueries::new(module, cancel)?;
+    // Hoisted local functions and local statics have definition IDs, not BindingIds.
+    if let (Scope::Local(_), Symbol::Declaration(id @ DeclarationId::Definition(_))) =
+        (&target.scope, &target.symbol)
+        && patterns::removing_local(&queries, &target.name, cancel, |other| other == id)?
+    {
+        return Ok(true);
+    }
     for token in tokens.iter() {
         cancel.check()?;
         if matches!(
@@ -662,7 +680,8 @@ fn collides_with_uses(
             let scope = queries.bindings_in_scope(token.span.start, token.span.start);
             let local = scope.occupied.contains(name)
                 && !scope.visible.iter().any(|other| {
-                    other.declaration.name == name && Some(other.declaration.origin) == origin
+                    other.declaration.name == name
+                        && Some(other.declaration.origin) == target.origin
                 });
             if local || scope_has_name(module, name) {
                 // The name after a group brace can be just as qualified

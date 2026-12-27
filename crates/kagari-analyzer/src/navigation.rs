@@ -200,12 +200,12 @@ fn body_hits(
         let selected = names.pattern_constructor(id);
         match pattern.kind {
             PatternKind::Name { local } => {
-                if let Some(variant) = selected {
+                if let Some(constructor) = selected {
                     let path = PathNames::single(nodes.local(local).name);
                     record(
                         path,
                         &[nodes.local_span(local)],
-                        selected_value(path, variant),
+                        selected_value(path, constructor),
                     )?;
                 }
             }
@@ -225,7 +225,7 @@ fn body_hits(
             }
             PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => {
                 let hit = match selected {
-                    Some(variant) => selected_value(path, variant),
+                    Some(constructor) => selected_value(path, constructor),
                     None if matches!(pattern.kind, PatternKind::Struct { .. }) => qualify(path),
                     None => None,
                 };

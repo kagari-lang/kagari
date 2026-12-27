@@ -1,6 +1,6 @@
 //! Identify the module bindings changed by the actual rename edits.
 
-use super::EditSet;
+use super::{EditSet, patterns};
 use crate::ide::{
     highlight::occurrences::Symbol,
     imports::conflicts::{Export, destinations, pattern_names, scope_has_name},
@@ -10,8 +10,13 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_hir::imports::ImportKind;
-use kagari_sema::{analysis::error::AnalysisError, db::ProjectView, declarations::DeclarationId};
+use kagari_hir::imports::{BindingCandidate, ImportKind, ResolvedTarget};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
+};
+use kagari_types::names::NameNamespace;
 
 pub(super) fn captures(
     view: &ProjectView,
@@ -87,22 +92,97 @@ pub(super) fn captures(
         }
     }
 
+    // Check the binding being renamed, not just the declaration kind. A
+    // facade can forward a struct's Type and a different item's Value.
+    let constructor = match &target.symbol {
+        Symbol::Declaration(DeclarationId::Definition(id))
+            if id.kind() == Some(DefinitionKind::Struct) =>
+        {
+            view.module_by_identity(owner).is_some_and(|module| {
+                let names = module.names();
+                let value = names
+                    .items
+                    .lookup(old, NameNamespace::Value)
+                    .and_then(|hit| hit.target());
+                matches!(value, Some(ResolvedTarget::UnitConstructor(source))
+                        if names.catalog.source_definition(&source) == Some(id))
+            })
+        }
+        _ => variant.is_some(),
+    };
     let Some(modules) = destinations(view, pending, cancel)? else {
         return Ok(true);
     };
+    let mut revealed = Vec::new();
     for module in modules {
         cancel.check()?;
         // An existing type import can start binding a value under its alias.
         if scope_has_name(module, new) {
             return Ok(true);
         }
-        if variant.is_some() {
+        if constructor {
             for binding in pattern_names(module, cancel) {
                 if binding? == new {
                     return Ok(true);
                 }
             }
+            continue;
+        }
+
+        // A revealed constructor can have wider visibility than the old binding.
+        for candidate in fallback_values(module, old, &target.symbol) {
+            cancel.check()?;
+            if candidate
+                .resolution
+                .target()
+                .is_some_and(ResolvedTarget::is_pattern_constructor)
+            {
+                revealed.push(Export {
+                    owner: module.identity(),
+                    visibility: candidate.visibility,
+                    enumeration: None,
+                });
+            }
+        }
+    }
+    let Some(readers) = destinations(view, revealed, cancel)? else {
+        return Ok(true);
+    };
+    for reader in readers {
+        if patterns::captures(reader, old, cancel, |_| true)? {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Only a displaced Value can expose the next tier. In particular, a Type
+/// namesake or an unrelated strong binding in a glob reader stays put.
+fn fallback_values<'a>(
+    module: ModuleView<'a>,
+    old: &str,
+    symbol: &Symbol,
+) -> &'a [BindingCandidate] {
+    let Symbol::Declaration(DeclarationId::Definition(id)) = symbol else {
+        return &[];
+    };
+    let names = module.names();
+    let Some(entry) = names.items.entry(old, NameNamespace::Value) else {
+        return &[];
+    };
+    let next = if !entry.strong.is_empty() && !entry.globs.is_empty() {
+        &entry.globs
+    } else {
+        &entry.implicit
+    };
+    if !next.is_empty()
+        && let Some(ResolvedTarget::Source(source)) = names
+            .items
+            .lookup(old, NameNamespace::Value)
+            .and_then(|hit| hit.target())
+        && names.catalog.source_definition(&source) == Some(id)
+    {
+        return next;
+    }
+    &[]
 }

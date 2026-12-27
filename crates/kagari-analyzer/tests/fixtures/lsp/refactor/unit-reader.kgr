@@ -1,0 +1,17 @@
+use crate::bridge::*;
+
+struct Box {
+    val stored: Item,
+}
+
+fn identity(x: Item) -> Item {
+    match x {
+        held => held,
+    }
+}
+
+fn extract(x: Box) -> Item {
+    match x {
+        Box { stored } => stored,
+    }
+}

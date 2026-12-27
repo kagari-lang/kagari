@@ -611,7 +611,9 @@ impl<'a> FileQueries<'a> {
                     CallTarget::SourceFunction(function) => {
                         Some((callee_span, self.source_function(&function)?.site, None))
                     }
-                    CallTarget::TraitMethod { method, interface } => {
+                    CallTarget::TraitMethod { method, interface }
+                        if call.receiver != Some(*callee) =>
+                    {
                         let receiver = match call.receiver {
                             Some(expr) => table.expr_type(expr),
                             None => table.protocol_receiver(id).cloned(),
@@ -630,8 +632,16 @@ impl<'a> FileQueries<'a> {
             });
         let patterns = facts.lowered.module.nodes.patterns().filter_map(|(id, _)| {
             let span = sites.pattern_reference_span(id)?;
-            let variant = facts.typed.type_table().pattern_variant(id)?;
-            Some((span, &facts.aggregates.variant(variant)?.declaration))
+            let target = match facts.names.pattern_constructor(id) {
+                Some(ResolvedName::UnitConstructor(structure)) => {
+                    &facts.aggregates.structure(structure)?.declaration
+                }
+                _ => {
+                    let variant = facts.typed.type_table().pattern_variant(id)?;
+                    &facts.aggregates.variant(variant)?.declaration
+                }
+            };
+            Some((span, target))
         });
         expressions
             .chain(patterns)

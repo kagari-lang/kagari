@@ -1,0 +1,46 @@
+mod api {
+    use core::ops::Fn;
+
+    pub struct Marker;
+
+    impl Fn<()> for Marker {
+        type Output = i32;
+
+        fn call(self, args: ()) -> i32 {
+            1
+        }
+    }
+}
+
+mod facade {
+    pub use crate::api::Marker as Token;
+    pub use crate::api::*;
+
+    pub type Item = Marker;
+}
+
+mod bridge {
+    pub use crate::facade::*;
+}
+
+mod client {
+    use crate::bridge::*;
+
+    fn fresh(x: Token) -> Token {
+        match x {
+            Token => Token,
+        }
+    }
+
+    fn invoke() -> i32 {
+        Token()
+    }
+
+    fn qualified(x: Marker) -> Marker {
+        match x {
+            crate::bridge::Token => crate::bridge::Token,
+        }
+    }
+}
+
+mod reader;

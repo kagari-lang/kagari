@@ -1,7 +1,9 @@
 use crate::{
     AnalyzerQueries,
+    file::SelectedBody,
     ide::{
         code_actions::{EditPlan, EditTarget, semantic_fixes, trait_members::TraitFixes},
+        completion::{InsertionStyle, agreement},
         imports::{self, ImportQuery, shared::SharedRoutes},
     },
     query_tests::{
@@ -13,6 +15,7 @@ use kagari_core_source::include_foundation;
 use kagari_sema::{
     db::{ProjectView, SemanticDb},
     declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
 };
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
@@ -405,6 +408,364 @@ fn a_named_import_must_not_turn_a_pattern_binding_into_a_variant_test() {
             .iter()
             .any(|item| item.label == "_active" && item.import.is_some())
     );
+}
+
+fn assert_unit_expression(view: &ProjectView, file: FileId, path: &str, declaration: &str) {
+    let cancel = CancellationToken::default();
+    let text = view.source(file).unwrap().text();
+    let start = text.rfind(path).unwrap();
+    let module = view.queries().analysis_at(file, start).unwrap();
+    let body = SelectedBody::at(module, start, &cancel).unwrap().unwrap();
+    let query = body.queries(&cancel);
+    let facts = query.facts();
+    let (expr, _) = facts
+        .lowered
+        .module
+        .nodes
+        .body_expression_sites(query.body_owner().unwrap())
+        .find(|(_, span)| *span == Span::new(start, start + path.len()))
+        .unwrap();
+    let Some(ResolvedName::UnitConstructor(id)) = facts.names.expr_resolution(expr) else {
+        panic!("{path} did not select a unit constructor");
+    };
+    assert_eq!(id.name(), Some(declaration));
+    let init = facts.typed.type_table().struct_init(expr).unwrap();
+    assert_eq!(init.structure, id);
+}
+
+const UNIT_IMPORT: &str = include_str!("../../../tests/fixtures/lsp/actions-unit-import.kgr");
+
+fn assert_preserved_patterns(view: &ProjectView, file: FileId) {
+    let cancel = CancellationToken::default();
+    let source = view.source(file).unwrap().text();
+    for (pattern, name) in [("Token =>", "Token"), ("Stored } =>", "Stored")] {
+        let read = source.find(&format!("=> {name}")).unwrap() + 3;
+        let binding = view
+            .queries()
+            .definition_location(file, read, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.range.start, source.find(pattern).unwrap());
+    }
+}
+
+#[test]
+fn unit_import_preserves_local_and_glob_reader_pattern_identity() {
+    let cancel = CancellationToken::default();
+    let (view, file) = analyze(UNIT_IMPORT, &cancel);
+    let diagnostics = view.diagnostics(file, &cancel).unwrap();
+    let mut applied = UNIT_IMPORT.to_owned();
+    for (name, at, value) in [
+        ("Stored", UNIT_IMPORT.rfind("Stored").unwrap(), true),
+        ("Token", UNIT_IMPORT.rfind("Token").unwrap(), true),
+        ("Token", UNIT_IMPORT.find("Token)").unwrap(), false),
+    ] {
+        let span = Span::new(at, at + name.len());
+        let diagnostic = diagnostics.iter().find(|d| d.span == Some(span)).unwrap();
+        let plans = semantic_fixes(
+            &view,
+            view.source(file).unwrap(),
+            diagnostic,
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
+        // Only the separate API fixture's braced Token introduces no Value.
+        let plan = match plans.as_slice() {
+            [plan] if value => plan,
+            [record, plan] if !value && record.title == "Import crate::api::Token" => plan,
+            _ => panic!("{diagnostic:?}: {plans:?}"),
+        };
+        let path = format!("crate::factory::{name}");
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        assert_eq!(edit.span, span);
+        assert_eq!(edit.text, path);
+        let list = view
+            .queries()
+            .completion(file, at + 3, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        let [route] = list
+            .imports
+            .iter()
+            .filter(|route| route.path == edit.text)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(route.unit_constructor, value, "{diagnostic:?}: {route:?}");
+        assert!(route.import.is_none());
+        assert_eq!(route.replacement, edit.text);
+        applied.replace_range(edit.span.start..edit.span.end, &route.replacement);
+    }
+    let (updated, file) = analyze(&applied, &cancel);
+    let errors = updated.diagnostics(file, &cancel).unwrap();
+    assert!(errors.is_empty(), "{applied}: {errors:?}");
+    assert_preserved_patterns(&updated, file);
+    for name in ["Token", "Stored"] {
+        assert_unit_expression(&updated, file, &format!("crate::factory::{name}"), "Marker");
+    }
+}
+
+#[test]
+fn unit_import_uses_the_value_winner_for_explicit_arguments() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/actions-unit-application.kgr");
+    let cancel = CancellationToken::default();
+    for conflict in ["", "struct Tag {}\n"] {
+        let mut text = format!("{conflict}{SOURCE}");
+        let (view, file) = analyze(&text, &cancel);
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        let plan = import_plan(&view, file, &diagnostics);
+        let [edit] = plan.edits.as_slice() else {
+            panic!("{plan:?}")
+        };
+        let at = text.rfind("Tag::<").unwrap();
+        let list = view
+            .queries()
+            .completion(file, at + 2, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        let route = list
+            .imports
+            .iter()
+            .find(|route| route.path == "crate::facade::Tag")
+            .unwrap();
+        assert!(route.unit_constructor);
+        assert_eq!(route.target.name(), Some("Original"));
+        assert_eq!(list.replacement, Span::new(at, at + 3));
+        if let Some(import) = &route.import {
+            assert_eq!(import, edit);
+            assert_eq!(route.replacement, "Tag");
+        } else {
+            assert_eq!(list.replacement, edit.span);
+            assert_eq!(route.replacement, edit.text);
+        }
+        text.replace_range(edit.span.start..edit.span.end, &edit.text);
+        let path = if conflict.is_empty() {
+            assert!(text.contains("use crate::facade::Tag;"));
+            "Tag::<i32>"
+        } else {
+            "crate::facade::Tag::<i32>"
+        };
+        let (updated, file) = analyze(&text, &cancel);
+        let errors = updated.diagnostics(file, &cancel).unwrap();
+        assert!(errors.is_empty(), "{text}: {errors:?}");
+        assert_unit_expression(&updated, file, path, "Original");
+        let root = updated.module(file).unwrap();
+        let ty = imports::resolve(root, "Tag", NameNamespace::Type, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ty.name(), Some("Tag"));
+        assert_eq!(ty.module() == root.identity(), !conflict.is_empty());
+    }
+    for invalid in [
+        SOURCE.replace("::<i32>", "::<i32, bool>"),
+        SOURCE.replace("build()", "build(Tag: i32)"),
+    ] {
+        assert!(repair(&invalid, "E0205").is_none(), "{invalid}");
+    }
+}
+
+#[test]
+fn explicit_unit_import_checks_the_introduced_spelling_in_glob_readers() {
+    let cancel = CancellationToken::default();
+    let (bindings, _) = UNIT_IMPORT.split_once("fn make").unwrap();
+    for (draft, label, safe) in [
+        ("use crate::factory::To;", "Token", false),
+        ("use crate::factory::Ma as Token;", "Marker", false),
+        ("use crate::factory::Ma as Stored;", "Marker", false),
+        ("use crate::factory::To as held;", "Token", true),
+        (
+            "mod relay { pub use crate::factory::Ma as Stored; }",
+            "Marker",
+            false,
+        ),
+    ] {
+        let mut source = format!("{draft}\n{bindings}");
+        if draft.starts_with("mod relay") {
+            source = source.replace("use super::*;", "use super::relay::*;");
+        }
+        let (view, file) = analyze(&source, &cancel);
+        let menu = agreement::complete(
+            &[&view],
+            file,
+            draft.rfind("::").unwrap() + 4,
+            None,
+            InsertionStyle::Plain,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        let item = menu.candidates.iter().find(|group| group[0].label == label);
+        assert_eq!(item.is_some(), safe, "{source}");
+        if let Some(group) = item {
+            source.replace_range(
+                menu.replacement.start..menu.replacement.end,
+                &group[0].label,
+            );
+            let (updated, file) = analyze(&source, &cancel);
+            let errors = updated.diagnostics(file, &cancel).unwrap();
+            assert!(errors.is_empty(), "{source}: {errors:?}");
+            assert_preserved_patterns(&updated, file);
+        }
+    }
+}
+
+#[test]
+fn explicit_import_edits_preserve_the_effective_pattern_target() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/actions-unit-masks.kgr");
+    let cancel = CancellationToken::default();
+    for (draft, unsafe_label, safe_label, constructor) in [
+        ("use crate::a¦::Token;", "api_markers", "mask", false),
+        (
+            "mod relay { pub use crate::api_markers::*; use crate::api_markers::To¦; } use crate::relay::*;",
+            "Token",
+            "TokenRecord",
+            true,
+        ),
+        (
+            "mod relay { pub use crate::api_markers::*; use crate::mask::Token¦; } use crate::relay::*;",
+            "Tokens",
+            "Token",
+            false,
+        ),
+        (
+            "use crate::api_markers::*; use crate::mask::To¦;",
+            "Token",
+            "Tokens",
+            true,
+        ),
+        (
+            "use crate::api_markers::*; use crate::mask::Token¦;",
+            "Tokens",
+            "Token",
+            false,
+        ),
+        (
+            "use crate::api_markers::*; use crate::mask::Token¦ as Token;",
+            "TokenType",
+            "Tokens",
+            false,
+        ),
+    ] {
+        let source = format!("{}\n{SOURCE}", draft.replace('¦', ""));
+        let (view, file) = analyze(&source, &cancel);
+        let menu = agreement::complete(
+            &[&view],
+            file,
+            draft.find('¦').unwrap(),
+            None,
+            InsertionStyle::Plain,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        let check_target = |view: &ProjectView, file, text: &str, constructor: bool| {
+            let read = text.find("=> Token").unwrap() + 3;
+            let selected = view
+                .queries()
+                .definition_location(file, read, &cancel)
+                .unwrap()
+                .unwrap();
+            let expected = if constructor {
+                text.find("struct Token;").unwrap() + 7
+            } else {
+                text.find("Token =>").unwrap()
+            };
+            assert_eq!(selected.range.start, expected, "{text}");
+        };
+        check_target(&view, file, &source, constructor);
+        let candidate = |label| menu.candidates.iter().find(|group| group[0].label == label);
+        assert!(candidate(unsafe_label).is_none(), "{draft}: {unsafe_label}");
+        let item = &candidate(safe_label).unwrap_or_else(|| panic!("{draft}: {safe_label}"))[0];
+        // Even the withheld edit type-checks. Only the arm's target detects the change.
+        for (label, expected) in [
+            (item.label.as_str(), constructor),
+            (unsafe_label, !constructor),
+        ] {
+            let mut applied = source.clone();
+            applied.replace_range(menu.replacement.start..menu.replacement.end, label);
+            let (updated, file) = analyze(&applied, &cancel);
+            let errors = updated.diagnostics(file, &cancel).unwrap();
+            assert!(errors.is_empty(), "{applied}: {errors:?}");
+            check_target(&updated, file, &applied, expected);
+        }
+    }
+}
+
+#[test]
+fn explicit_split_struct_leaf_requires_agreement_on_both_targets() {
+    const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/actions-unit-split.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), SOURCE);
+    let packages = ["left", "right"];
+    let providers = packages.map(|package| {
+        set_fixture(
+            &mut sources,
+            package,
+            fixture_module(package, &[]),
+            "pub struct Tag<T>;",
+        )
+    });
+    let project = |sources: &SourceDatabase, package| {
+        SemanticDb::default()
+            .snapshot(
+                project_packages(sources.snapshot(), &[("app", "dep", package)]),
+                &cancel,
+            )
+            .unwrap()
+    };
+    let views = packages.map(|package| project(&sources, package));
+    let complete = |owners: &[_]| {
+        agreement::complete(
+            owners,
+            file,
+            SOURCE.find("Ta as").unwrap() + 2,
+            None,
+            InsertionStyle::Plain,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let menus = views.each_ref().map(|view| complete(&[view]));
+    for menu in &menus {
+        let [group] = menu.candidates.as_slice() else {
+            panic!("{:?}", menu.candidates)
+        };
+        assert_eq!(group[0].label, "Tag");
+        assert!(group[0].bindings.is_some());
+    }
+    // The Type site is shared, but each view would import a different constructor.
+    let [left, right] = menus.each_ref().map(|menu| &menu.candidates[0][0]);
+    assert_eq!(left.origin, right.origin);
+    assert_ne!(left.bindings, right.bindings);
+    assert!(complete(&[&views[0], &views[1]]).candidates.is_empty());
+    let mut edited = SOURCE.to_owned();
+    let span = menus[0].replacement;
+    edited.replace_range(span.start..span.end, &menus[0].candidates[0][0].label);
+    set_fixture(&mut sources, "app", fixture_module("app", &[]), &edited);
+    let updated = project(&sources, packages[0]);
+    let errors = updated.diagnostics(file, &cancel).unwrap();
+    assert!(errors.is_empty(), "{edited}: {errors:?}");
+    let definition = |at| {
+        updated
+            .queries()
+            .definition_location(file, at, &cancel)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        definition(edited.find("Split)").unwrap()).range.start,
+        edited.find("Tag {}").unwrap()
+    );
+    assert_eq!(
+        definition(edited.find("Split::").unwrap()).file,
+        providers[0]
+    );
+    assert_unit_expression(&updated, file, "Split::<i32>", "Tag");
 }
 
 #[test]

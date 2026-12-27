@@ -1,0 +1,112 @@
+mod api {
+    use core::ops::Fn;
+
+    pub struct Token;
+
+    pub value struct Tag<T>;
+
+    pub struct Tandem<A, B>;
+
+    pub struct Tally;
+
+    struct Private {}
+
+    pub fn hidden() -> Tag<Private> {
+        Tag
+    }
+
+    impl Fn<()> for Token {
+        type Output = i32;
+
+        fn call(self, args: ()) -> i32 {
+            42
+        }
+    }
+
+    impl Fn<()> for Tag<i32> {
+        type Output = i32;
+
+        fn call(self, args: ()) -> i32 {
+            1
+        }
+    }
+
+    impl Token {
+        pub fn make() -> Token {
+            Token
+        }
+    }
+}
+
+mod split {
+    use crate::api;
+    use crate::api::*;
+
+    struct Token {}
+
+    type Tag = Token;
+
+    fn choose() {
+        val by_value: api::Token = Token;
+        val by_type: Token = Token {};
+        val from_glob: api::Tag<i32> = Tag;
+        val from_alias: Tag = Tag {};
+    }
+}
+
+mod search {
+    use crate::api::*;
+
+    fn create() {
+        val single = Tag::<i32>;
+        val pair = Tandem::<i32, bool>;
+        val applied = Tag::<i32>();
+    }
+}
+
+use crate::api::{Tag, Token};
+use crate::api::Token as Marker;
+
+struct Packet {
+    val Token: Token,
+}
+
+fn construct() {
+    val called = Token();
+    val explicit = Tag::<i32>;
+    val inferred: Tag<i32> = Tag;
+    val wrapped: Option<Token> = Some(Token);
+    val Token = Token;
+    val stored: Token = Token;
+    val fresh = Token::make();
+    val record = Token {};
+    val qualified = api::Token;
+}
+
+fn private_argument() {
+    var value = api::hidden();
+    value = Tag;
+    match value {
+        Tag => true,
+    };
+}
+
+fn inspect(input: Option<Token>, tag: Tag<i32>) {
+    match input {
+        Some(Token) => true,
+        None => false,
+    };
+    match tag {
+        Tag => true,
+    };
+    for Tag in [tag] {}
+    val api::Tag = tag;
+}
+
+fn fields(packet: Packet) -> Token {
+    match packet {
+        Packet { Token: _ } => Token,
+    };
+    val Packet { Token } = packet;
+    Token
+}

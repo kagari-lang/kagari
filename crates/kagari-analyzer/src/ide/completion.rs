@@ -15,6 +15,7 @@ mod postfix;
 mod qualifiers;
 mod struct_fields;
 mod templates;
+mod units;
 
 #[cfg(test)]
 mod specialized_tests;
@@ -192,6 +193,8 @@ pub struct CompletionCandidate {
     pub trait_import: Option<(Arc<TraitImport>, ImportRank)>,
     pub(crate) bindings: Option<Bindings>,
     pub(crate) application: Option<Box<MethodApplication>>,
+    // Struct Type and constructor Value hits share a declaration and display kind.
+    unit_constructor: bool,
     /// An authored replacement when the source insertion differs from the label.
     pub insertion: Option<String>,
     pub choice: Insertion,
@@ -213,6 +216,7 @@ impl CompletionCandidate {
             trait_import: None,
             bindings: None,
             application: None,
+            unit_constructor: false,
             choice: Insertion::Plain,
             ty: None,
             detail: None,
@@ -532,8 +536,20 @@ impl SnapshotQueries<'_> {
         if let SiteKind::Names(role) | SiteKind::Path { role, .. } = site.kind {
             if role == NameRole::Literal {
                 names::literal_heads(module, &site, &mut candidates, cancel)?;
-            } else if role.is_value() {
-                candidates.retain(|item| qualifiers::accepts(value_use, item.kind));
+            } else if role.is_value() || role == NameRole::Pattern {
+                units::select(
+                    self.analysis,
+                    &site,
+                    value_use,
+                    suffix,
+                    &mut candidates,
+                    cancel,
+                )?;
+            }
+            if role.is_value() {
+                candidates.retain(|item| {
+                    item.unit_constructor || qualifiers::accepts(value_use, item.kind)
+                });
                 if suffix == Suffix::GenericCall {
                     qualifiers::generic_calls(self.analysis, &site, &mut candidates, &mut imports);
                 }

@@ -647,6 +647,7 @@ mod patterns;
 mod postfix;
 mod qualifiers;
 mod slots;
+mod units;
 
 #[test]
 fn literal_heads_and_joint_leaves_obey_distinct_namespace_rules() {

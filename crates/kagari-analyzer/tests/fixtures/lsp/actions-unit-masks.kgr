@@ -1,0 +1,23 @@
+mod a {
+    pub struct Token {}
+}
+
+mod api_markers {
+    pub struct Token;
+
+    pub struct TokenRecord {}
+}
+
+mod mask {
+    pub fn Token() {}
+
+    pub fn Tokens() {}
+
+    pub struct TokenType {}
+}
+
+fn keep(x: api_markers::Token) -> api_markers::Token {
+    match x {
+        Token => Token,
+    }
+}

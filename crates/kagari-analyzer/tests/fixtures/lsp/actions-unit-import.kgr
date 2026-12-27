@@ -1,0 +1,34 @@
+mod factory {
+    pub struct Marker;
+
+    pub use self::Marker as Token;
+    pub use self::Marker as Stored;
+}
+
+fn keep(x: factory::Marker) -> factory::Marker {
+    match x {
+        Token => Token,
+    }
+}
+
+mod consumer {
+    use super::*;
+
+    struct Box {
+        val Stored: crate::factory::Marker,
+    }
+
+    fn unpack(x: Box) -> crate::factory::Marker {
+        match x {
+            Box { Stored } => Stored,
+        }
+    }
+}
+
+fn make(x: Token) -> factory::Marker {
+    Token
+}
+
+fn another() -> factory::Marker {
+    Stored
+}
