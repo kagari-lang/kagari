@@ -5,7 +5,7 @@ use super::{
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
     CompletionTriggerKind, DiagnosticSeverity, DidChangeConfigurationParams, DocumentSymbolParams,
-    DocumentSymbolResponse, InsertTextFormat, Position, Range, SignatureHelpParams,
+    DocumentSymbolResponse, InsertTextFormat, Location, Position, Range, SignatureHelpParams,
     TextDocumentIdentifier, TextDocumentPositionParams, Uri,
     notification::DidChangeConfiguration,
     request::{Completion, DocumentSymbolRequest, SignatureHelpRequest},
@@ -585,6 +585,89 @@ fn control_flow_edits_bind_the_new_names_without_changing_the_next_call() {
         assert_eq!(
             client.definition(&file, find_range(&text, site).start),
             Some(target)
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
+fn pattern_templates_bind_the_new_name_in_the_success_scope() {
+    let scratch = Scratch::new();
+    let root = scratch.package("patterns", "");
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 1, "");
+    for (version, prefix, label, template, body, suffix) in [
+        (
+            2,
+            "if",
+            "if val",
+            "if val $1 = $2 {\r\n        $0\r\n    }",
+            "use_it(n);",
+            "",
+        ),
+        (
+            4,
+            "wh",
+            "while val",
+            "while val $1 = $2 {\r\n        $0\r\n    }",
+            "use_it(n); break;",
+            "",
+        ),
+        (
+            6,
+            "va",
+            "val else",
+            "val $1 = $2 else {\r\n        $0\r\n    }",
+            "return;",
+            ";\r\n    use_it(n);",
+        ),
+    ] {
+        let input = format!(
+            "fn use_it(x: i32) {{}}\r\nfn f(input: Option<i32>) {{\r\n    {prefix}{suffix}\r\n}}"
+        );
+        client.change(&file, version, &input);
+        let mut item = items(&mut client, &file, Position::new(2, 6))
+            .into_iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("{label}: {input}"));
+        check_primary(&item, true, template, "");
+        let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit else {
+            unreachable!()
+        };
+        edit.new_text = edit
+            .new_text
+            .replace("$1", "Some(n)")
+            .replace("$2", "input")
+            .replace("$0", body);
+        let edited = apply_completion(&input, item);
+        assert!(!edited.contains(";;"), "{edited}");
+        client.change(&file, version + 1, &edited);
+        let checked = client.wait_publication(|p| p.uri == file && p.version == Some(version + 1));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Some(DiagnosticSeverity::ERROR)),
+            "{edited}: {checked:?}"
+        );
+        let start = find_range(&edited, "Some(").end;
+        assert_eq!(
+            client.definition(&file, find_range(&edited, "n);").start),
+            Some(Location::new(
+                file.clone(),
+                Range::new(start, Position::new(start.line, start.character + 1))
+            )),
+            "{edited}"
         );
     }
     client.shutdown();

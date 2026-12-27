@@ -189,7 +189,13 @@ fn call_slots_and_indented_templates_respect_negotiation_and_existing_punctuatio
         let list = items(&mut client, &file, Position::new(1, 5));
         let branch = list.iter().find(|item| item.label == "if").unwrap();
         check_primary(branch, snippets, "if $1 {\r\n        $0\r\n    }", "if");
-        assert_eq!(list.iter().any(|item| item.label == "if else"), snippets);
+        for label in ["if else", "if val", "while val", "val else"] {
+            assert_eq!(
+                list.iter().any(|item| item.label == label),
+                snippets,
+                "{label}"
+            );
+        }
 
         let argument = "fn apply(f: fn(i32, bool) -> i32) {} fn main() { apply(cl); }";
         client.change(&file, 3, argument);

@@ -55,6 +55,9 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
     let expression_slot = accepts_expression(site);
     let mut async_fn = None;
     let mut if_else = None;
+    let mut if_val = None;
+    let mut while_val = None;
+    let mut val_else = None;
     for item in candidates
         .iter_mut()
         .filter(|item| item.kind == CompletionKind::Keyword)
@@ -78,6 +81,13 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
             "impl" if end || sibling => "impl $1 {\n    $0\n}",
             "val" | "var" => {
                 if let Some(template) = binding(site, role, item.label == "var", end, sibling) {
+                    if statement && item.label == "val" {
+                        val_else = Some(if semicolon {
+                            "val $1 = $2 else {\n    $0\n}"
+                        } else {
+                            "val $1 = $2 else {\n    $0\n};"
+                        });
+                    }
                     item.choice = Insertion::Template(template.into());
                 }
                 continue;
@@ -85,17 +95,27 @@ pub(super) fn attach(site: &CompletionSite<'_>, candidates: &mut Vec<CompletionC
             // A match guard and an impl's 'for' only continue the existing head.
             "if" if expression && (role.is_value() || previous == Some(TokenKind::ElseKw)) => {
                 if_else = Some("if $1 {\n    $2\n} else {\n    $0\n}");
+                if_val = Some("if val $1 = $2 {\n    $0\n}");
                 "if $1 {\n    $0\n}"
             }
             "for" if role.is_value() && expression => "for $1 in $2 {\n    $0\n}",
-            "while" if expression => "while $1 {\n    $0\n}",
+            "while" if expression => {
+                while_val = Some("while val $1 = $2 {\n    $0\n}");
+                "while $1 {\n    $0\n}"
+            }
             "loop" if expression => "loop {\n    $0\n}",
             "match" if expression => "match $1 {\n    $2 => {\n        $0\n    },\n}",
             _ => continue,
         };
         item.choice = Insertion::Template(template.into());
     }
-    for (label, snippet) in [("async fn", async_fn), ("if else", if_else)] {
+    for (label, snippet) in [
+        ("async fn", async_fn),
+        ("if else", if_else),
+        ("if val", if_val),
+        ("while val", while_val),
+        ("val else", val_else),
+    ] {
         if let Some(snippet) = snippet {
             let mut item = CompletionCandidate::plain(label, CompletionKind::Snippet);
             item.choice = Insertion::Template(snippet.into());

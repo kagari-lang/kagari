@@ -6241,7 +6241,18 @@ full suites and backend matrices remain CI-only.
   assignment rejection and standalone Std contracts passed. Independent
   review prompted separate hit/miss witnesses, collision hash counts and
   exact-end plus maximum deque offsets. Those checks passed. No ABI change.
-- E4: Pattern-binding condition and early-exit templates. No postfix rewrites.
+- E4: `if val`, `while val` and local `val else` share the existing
+  template slots. Independent review found that an assignment RHS block
+  leaked statement choices before its semicolon. Reproduced and fixed at
+  the continuation owner, retaining legal `else`. Replay each prefix
+  separately rather than creating ambiguous adjacent unfinished heads.
+  Thirteen slot and five protocol tests passed; re-review found no blocker.
+  Postfix edits remain separate.
+
+All four checkpoints passed structure, formatting, workspace Clippy and diff
+checks locally. A fresh `kg` executed a combined source witness with a trait
+stub, inferred HashMap, Map and deque reads and all three binding forms.
+Rebuild existing CLI installations to pick up the embedded library changes.
 
 ### Expression editing and generic help
 

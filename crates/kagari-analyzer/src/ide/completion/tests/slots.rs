@@ -74,7 +74,7 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
         ("fn f(callback: fn() ¦)", &[]),
         ("fn f(callback: fn()) ¦", &["where"]),
         ("fn f() { for (a,b) i¦", &["in"]),
-        ("fn f() { if yes {} else ¦", &["if", "if else"]),
+        ("fn f() { if yes {} else ¦", &["if", "if else", "if val"]),
         ("fn f() { val Some(x) = next() el¦", &["as", "else"]),
         ("fn f() { match x { Some(y) ¦", &["if"]),
         ("fn f() { match x { Some(Some(y) ¦", &[]),
@@ -94,7 +94,7 @@ fn declarations_offer_only_valid_starts_and_modifier_tails() {
             "{source}"
         );
         for item in &list.candidates {
-            if matches!(item.label.as_str(), "async fn" | "if else") {
+            if matches!(item.label.as_str(), "async fn" | "if else" | "if val") {
                 assert_eq!(item.kind, CompletionKind::Snippet, "{source}");
                 assert!(item.choice.template().is_some(), "{source}");
             } else {
@@ -171,6 +171,16 @@ fn templates_preserve_existing_declarations_delimiters_and_continuations() {
         ("static ¦", "val", Some("val $1: $2 = $3;$0")),
         ("fn f() { if v¦ {} }", "val", Some("val $1 = $2$0")),
         ("fn f() { va¦; }", "val", Some("val $1 = $2")),
+        (
+            "fn f() { val¦; }",
+            "val else",
+            Some("val $1 = $2 else {\n    $0\n}"),
+        ),
+        (
+            "fn f() { va¦ work(); }",
+            "val else",
+            Some("val $1 = $2 else {\n    $0\n};"),
+        ),
         ("fn f() { if true {} va¦ }", "var", Some("var $1 = $2;$0")),
         ("fn f() { match x { Some(y) ¦", "if", None),
         ("impl Read f¦", "for", None),
@@ -311,7 +321,10 @@ fn conditional_heads_keep_the_existing_operand_and_body() {
         let item = list.candidates.iter().find(|it| it.label == label).unwrap();
         assert_eq!(item.choice.template(), None, "{source}");
         assert!(
-            !list.candidates.iter().any(|it| it.label == "if else"),
+            !list
+                .candidates
+                .iter()
+                .any(|it| matches!(it.label.as_str(), "if else" | "if val" | "while val")),
             "{source}"
         );
         let mut edited = source.replace('¦', "");
@@ -321,6 +334,26 @@ fn conditional_heads_keep_the_existing_operand_and_body() {
         let (prefix, typed) = before.rsplit_once(' ').unwrap();
         assert!(label.starts_with(typed));
         assert_eq!(edited, format!("{prefix} {label}{after}"));
+    }
+}
+
+#[test]
+fn assignment_rhs_blocks_do_not_open_statement_slots_before_the_semicolon() {
+    for (rhs, allow_else) in [("{ 1 }", false), ("if true { 1 }", true)] {
+        let source = format!("fn f() {{ var n = 0; n = {rhs} ¦; }}");
+        let list = complete(&source);
+        let items = list
+            .as_ref()
+            .map_or(&[][..], |list| list.candidates.as_slice());
+        assert!(
+            items.iter().all(|it| it.choice.template().is_none()),
+            "{source}"
+        );
+        assert_eq!(
+            items.iter().any(|it| it.label == "else"),
+            allow_else,
+            "{source}"
+        );
     }
 }
 
@@ -386,19 +419,50 @@ fn structural_choices_follow_the_replaced_words_grammar_slot() {
         (
             "fn f() { ¦ }",
             &[
-                "async fn", "fn", "for", "if", "if else", "loop", "match", "val", "var", "while",
+                "async fn",
+                "fn",
+                "for",
+                "if",
+                "if else",
+                "if val",
+                "loop",
+                "match",
+                "val",
+                "val else",
+                "var",
+                "while",
+                "while val",
             ],
         ),
         (
             "fn f() { call(¦, 1); }",
-            &["for", "if", "if else", "loop", "match", "while"],
+            &[
+                "for",
+                "if",
+                "if else",
+                "if val",
+                "loop",
+                "match",
+                "while",
+                "while val",
+            ],
         ),
         (
             "fn f() { val x = ¦; }",
-            &["for", "if", "if else", "loop", "match", "while"],
+            &[
+                "for",
+                "if",
+                "if else",
+                "if val",
+                "loop",
+                "match",
+                "while",
+                "while val",
+            ],
         ),
         ("fn f() { val y = \"{x¦}\"; }", &[]),
         ("fn f() { if¦ ready {} }", &[]),
+        ("fn f() { val¦ Some(x) = next() else { return; }; }", &[]),
     ] {
         let list = complete(source).unwrap_or_else(|| panic!("missing completion at {source}"));
         let templates: Vec<_> = list

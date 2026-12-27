@@ -1039,7 +1039,11 @@ uses the same access rules for reachable workspace, Core and Std declarations.
      - [Templates](../crates/kagari-analyzer/src/ide/completion/templates.rs)
        extend legal keyword entries at open slots. Retain surrounding
        punctuation and line endings. Leave base indentation to clients
-       that adjust it. Plain clients receive the keyword only. Postfix
+       that adjust it. `if val` and `while val` share their ordinary head's
+       continuation checks. Offer `val else` only for a new local binding;
+       preserve an existing semicolon. Leave the last stop inside the block
+       rather than guessing a valid return, break or other diverging expression.
+       Plain clients receive the keyword only. Postfix
        `.await` keeps the receiver intact and uses Sema's installed
        `Future` or `Task` result in the nearest async context.
      - VS Code attaches its own parameter-hint command on the initial list

@@ -523,6 +523,11 @@ fn continuation<'a>(
             {
                 return body_start(parent);
             }
+            // A closing RHS block does not terminate its enclosing assignment.
+            NodeRef::AssignStmt(_) if next_statement => {
+                operand = true;
+                break;
+            }
             NodeRef::BlockExpr(_) if next_statement => {
                 if after_if {
                     NameRole::AfterIf
