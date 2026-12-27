@@ -40,14 +40,14 @@ fn shorthand(b: Box) -> Token {
 }
 
 fn ordinary(b: Box) -> Token {
-    val Box { Token, .. } = b;
-    Token
+    val Box { Token: saved, .. } = b;
+    saved
 }
 
 fn shadow() -> i32 {
-    val Token = Token;
-    match 1 {
-        Token => Token,
+    val Alias = 1;
+    match Alias {
+        Alias => Alias,
     }
 }
 

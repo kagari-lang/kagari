@@ -274,7 +274,7 @@ impl<'a> BodyResolver<'a> {
                 if let Some(block) = else_block {
                     self.resolve_block(*block);
                 }
-                self.resolve_pattern_constructors(*pattern, else_block.is_some());
+                self.resolve_pattern_constructors(*pattern);
                 self.bind_pattern_locals(*pattern, *writeability);
             }
             StmtKind::Assign { target, value, .. } => {
@@ -520,17 +520,17 @@ impl<'a> BodyResolver<'a> {
     }
 
     fn bind_pattern(&mut self, pattern: PatternId) {
-        self.resolve_pattern_constructors(pattern, true);
+        self.resolve_pattern_constructors(pattern);
         self.bind_pattern_locals(pattern, Writeability::Val);
     }
 
-    fn resolve_pattern_constructors(&mut self, pattern: PatternId, bare_constructors: bool) {
+    fn resolve_pattern_constructors(&mut self, pattern: PatternId) {
         self.assert_current_owner(pattern.owner());
         if self.cancel.check().is_err() {
             return;
         }
         match self.module.pattern(pattern).kind {
-            PatternKind::Name { local } if bare_constructors => {
+            PatternKind::Name { local } => {
                 self.record_pattern_constructor(
                     pattern,
                     PathNames::single(self.module.nodes.local(local).name),
@@ -539,7 +539,7 @@ impl<'a> BodyResolver<'a> {
             PatternKind::EnumVariant { path, fields } => {
                 self.record_pattern_constructor(pattern, path);
                 for field in fields.elements.iter() {
-                    self.resolve_pattern_constructors(field, bare_constructors);
+                    self.resolve_pattern_constructors(field);
                 }
             }
             PatternKind::Or(fields)
@@ -547,7 +547,7 @@ impl<'a> BodyResolver<'a> {
                 elements: fields, ..
             }) => {
                 for field in fields.iter() {
-                    self.resolve_pattern_constructors(field, bare_constructors);
+                    self.resolve_pattern_constructors(field);
                 }
             }
             PatternKind::Struct { path, fields, .. } => {
@@ -562,7 +562,7 @@ impl<'a> BodyResolver<'a> {
                     }
                 }
                 for field in fields.iter() {
-                    self.resolve_pattern_constructors(field.pattern, bare_constructors);
+                    self.resolve_pattern_constructors(field.pattern);
                 }
             }
             _ => {}

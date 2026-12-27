@@ -755,16 +755,15 @@ inference, arity and bounds apply; unresolved arguments are errors. An explicit
 construct once and apply the [callable protocol](traits.md#unified-callable-protocol).
 Without `Fn<()>`, use `Token` instead.
 
-In `match`, binding conditions, `for` and declarations with `else`, a visible
-unit constructor can win wherever a bare unit variant could. Qualified paths
+In every pattern, including declaration leaves and field shorthand, a visible
+unit constructor wins wherever a bare unit variant would. Qualified paths
 are explicit patterns. The selected constructor must match the scrutinee's
 nominal type with its inferred arguments. It is irrefutable on that type,
 binds nothing and performs no construction or comparison. A mismatch is not
 a binder. Neither `Token()` nor explicit `Tag::<bool>` is a unit pattern.
-Without `else`, `val Token = Token;` binds a new local after evaluating the RHS.
 For `struct Box { val Token: Token }`, `match b { Box { Token } => Token }`
 returns a fresh object; `Box { Token: t } => t` returns the stored object.
-`val Box { Token } = b;` binds the stored object.
+Use `val Box { Token: t } = b;` to bind that object in a declaration.
 
 #### Value structs
 
@@ -1241,9 +1240,13 @@ The annotation describes the whole initializer and supplies its inference/coerci
 context. Leaf types come from checked projections, without per-leaf conversions.
 The initializer resolves in the previous lexical scope and executes exactly once;
 all new leaves become visible together after declaration completion. Thus RHS `x`
-in `val (x, y) = (x + 1, 3);` denotes the previous binding. Without `else`, bare names and shorthand
-bind even when shadowing constants or constructors such as `None`. With `else`,
-bare variants and unit constructors resolve as in `match` and binding conditions.
+in `val (x, y) = (x + 1, 3);` denotes the previous binding. As in `match`,
+`for` and binding conditions, each bare name (including a shorthand leaf)
+selects a visible Value constructor before introducing a local. A selected
+variant or unit struct never binds, even on a payload or type mismatch.
+Neither a Type-only alias nor a constant is such a constructor. Ordinary
+locals may shadow other locals. This selection does not depend on `else`,
+capitalization, mutability or the initializer type.
 `_` creates no local. The outer `val`/`var` controls every real leaf; rebinding an
 extracted leaf does not write back to the source object. Object leaves retain shared
 identity, and captured `var` leaves use shared cells.

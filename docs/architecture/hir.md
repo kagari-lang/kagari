@@ -768,8 +768,9 @@ statement-level representation. Pattern leaves own local identities. For example
 a struct pattern, whose field child owns the other local. Rest is a boolean on the
 struct pattern, not a field or binding.
 
-Resolution visits the initializer before publishing any leaf. Declaration bare
-names always bind; other pattern contexts retain their constructor policy. The
+Resolution visits the initializer and any failure block before publishing
+leaves. A name leaf's `LocalId` is provisional: every pattern uses the same
+pre-binding Value lookup, and selected constructors introduce no locals. The
 shared checker records nominal field identities and leaf types, checks access and
 completeness recursively, and requires conservative declaration irrefutability.
 The whole annotation contextualizes the initializer rather than converting leaves.

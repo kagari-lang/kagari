@@ -73,11 +73,11 @@ fn unit_patterns_preserve_applications_and_bind_only_ordinary_names() {
         for (id, span) in module.nodes.body_pattern_sites(owner) {
             let spelling = &source[span.start..span.end];
             if let PatternKind::Name { local } = module.pattern(id).kind
-                && spelling == "Token"
+                && matches!(spelling, "Token" | "saved" | "Alias")
             {
                 assert_eq!(
                     table.local_type(local).is_some(),
-                    matches!(name, "ordinary" | "shadow"),
+                    spelling != "Token",
                     "{name}"
                 );
             }
@@ -123,7 +123,9 @@ fn unit_patterns_preserve_applications_and_bind_only_ordinary_names() {
             let bindings = module
                 .nodes
                 .body_expression_sites(owner)
-                .filter(|(_, span)| &source[span.start..span.end] == "Token")
+                .filter(|(_, span)| {
+                    matches!(&source[span.start..span.end], "Token" | "saved" | "Alias")
+                })
                 .map(|(id, _)| facts.names.expr_resolution(id).unwrap())
                 .collect::<Vec<_>>();
             assert!(
@@ -131,10 +133,7 @@ fn unit_patterns_preserve_applications_and_bind_only_ordinary_names() {
                     (name, bindings.as_slice()),
                     ("shorthand", [ResolvedName::UnitConstructor(_)])
                         | ("ordinary", [ResolvedName::Local(_)])
-                        | (
-                            "shadow",
-                            [ResolvedName::UnitConstructor(_), ResolvedName::Local(_)]
-                        )
+                        | ("shadow", [ResolvedName::Local(_), ResolvedName::Local(_)])
                 ),
                 "{name}: {bindings:?}"
             );
@@ -185,6 +184,21 @@ fn unit_patterns_reject_wrong_owners_and_positional_forms_without_binding() {
             assert!(table.local_type(local).is_none());
         }
     }
+}
+
+#[test]
+fn ordinary_declarations_do_not_rebind_visible_constructors_on_mismatch() {
+    for (pattern, init) in [("marker", "1"), ("(marker, x)", "(1, 2)")] {
+        let source = format!(
+            "mod api {{ pub struct Token; }} use self::api::Token as marker; \
+             fn f() {{ var {pattern} = {init}; }}"
+        );
+        assert_pattern_diagnostics(&source, &["unit struct pattern `marker`"]);
+    }
+    assert_pattern_diagnostics(
+        "fn f(x: Option<i32>) { val None = x; }",
+        &["refutable pattern"],
+    );
 }
 
 #[test]
