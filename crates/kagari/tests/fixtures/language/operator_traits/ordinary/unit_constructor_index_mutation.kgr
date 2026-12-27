@@ -1,0 +1,48 @@
+use std::ops::{Index, IndexSet};
+
+struct Token;
+
+static var LAST: Token = Token {};
+static var VALUE: i32 = 0;
+static var TRACE: i32 = 0;
+
+fn mark(digit: i32, result: i32) -> i32 {
+    TRACE = TRACE * 10 + digit;
+    result
+}
+
+impl Index<i32> for Token {
+    type Output = i32;
+
+    fn index(self, key: i32) -> i32 {
+        assert(self !== LAST);
+        LAST = self;
+        mark(3, VALUE)
+    }
+}
+
+impl IndexSet<i32, i32> for Token {
+    fn index_set(self, key: i32, value: i32) {
+        assert(key == 0);
+        VALUE =
+            mark(
+                if self === LAST {
+                    4
+                } else {
+                    5
+                },
+                value,
+            );
+        LAST = self;
+    }
+}
+
+fn main() -> i32 {
+    Token {}[0] = 1;
+    Token[0] = 40;
+    Token[mark(1, 0)] += mark(2, 2);
+    assert(TRACE == 551234);
+    var Token = (0, 7);
+    Token[0] = VALUE;
+    Token[0]
+}

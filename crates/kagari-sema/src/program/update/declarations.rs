@@ -21,6 +21,7 @@ use kagari_hir::{
     },
     imports::{
         NamespaceId, ResolvedTarget,
+        bindings::PerNamespace,
         catalog::NamespaceCatalog,
         scope::{NameResolution, NameTable},
     },
@@ -30,7 +31,7 @@ use std::{hash::Hash, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Lookups {
-    members: HashSet<String>,
+    members: PerNamespace<HashSet<String>>,
     fresh: HashSet<DefinitionId>,
     receivers: Vec<DefinitionId>,
 }
@@ -292,15 +293,30 @@ impl Lookups {
             for ns in NameNamespace::ALL {
                 let prev = target(&before.items, &before.catalog, name, ns);
                 let next = target(&names.items, &names.catalog, name, ns);
+                // A facade can withdraw access without changing the local
+                // target. Only qualified readers depend on that access.
+                let access = |table: &NameTable| {
+                    let owner = old.lowered.source.module_identity();
+                    let (candidates, _) = table.candidates(name, ns)?;
+                    candidates
+                        .iter()
+                        .map(|item| item.visibility)
+                        .reduce(|a, b| {
+                            if a.allows_reexport(owner, b, owner) {
+                                a
+                            } else {
+                                b
+                            }
+                        })
+                };
+                if prev != next || access(&before.items) != access(&names.items) {
+                    self.members[ns].insert(name.to_owned());
+                }
                 if prev != next {
-                    // A client can reach this binding through a module alias
-                    // without ever binding its final name locally.
-                    self.members.insert(name.to_owned());
-                    for &owner in before.root_users(name) {
+                    for &owner in before.root_users(name, ns) {
                         check(cancel)?;
                         changed.insert(owner_key(old, owner).clone());
                     }
-                    break;
                 }
             }
         }
@@ -335,10 +351,10 @@ impl Lookups {
         changed: &mut HashSet<DefinitionId>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if !self.members.is_empty() {
+        for (ns, members) in self.members.iter().filter(|(_, names)| !names.is_empty()) {
             for old in modules.clone() {
                 check(cancel)?;
-                intersect(&self.members, old.names.member_users(), cancel, |owners| {
+                intersect(members, old.names.member_users(ns), cancel, |owners| {
                     for &owner in owners {
                         check(cancel)?;
                         changed.insert(owner_key(old, owner).clone());
@@ -453,6 +469,7 @@ fn target<'a>(
     match names.lookup(name, ns) {
         Some(NameResolution::Unique(
             ResolvedTarget::Source(source)
+            | ResolvedTarget::UnitConstructor(source)
             | ResolvedTarget::Namespace(NamespaceId::Associated(source)),
         )) => catalog
             .source_definition(&source)

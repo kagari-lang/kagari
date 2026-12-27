@@ -3,6 +3,7 @@
 //! types are finalized; source diagnostics retain unresolved or conflicting uses.
 
 use crate::{
+    resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{
         BodyTypeEnv,
@@ -56,41 +57,82 @@ impl BodyChecker<'_> {
         if env.exprs.contains_key(&site) {
             return;
         }
-        let (callee, types, path_args) = match self.lowered.module.expr(site).kind {
+        let (callee, types, path_args, unit) = match self.lowered.module.expr(site).kind {
             ExprKind::Call {
                 callee,
                 type_args: Some(types),
                 ..
-            } => (callee, Some(types), None),
+            } => {
+                let unit = matches!(
+                    self.names.expr_resolution(callee),
+                    Some(ResolvedName::UnitConstructor(_))
+                );
+                let module = &self.lowered.module;
+                if unit
+                    && let ExprKind::Name {
+                        path: ExprPath::Applied { application, .. },
+                    } = module.expr(callee).kind
+                {
+                    // In `(Tag::<T>)::<U>()` the path owns the substitution.
+                    // Check the rejected list without installing it on the callee.
+                    let span = types
+                        .get(0)
+                        .map_or_else(|| module.expr_span(site), |ty| module.type_ref_span(ty));
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::RepeatedConstructorTypeArguments)
+                            .with_span(span)
+                            .with_related(module.type_ref_span(application)),
+                    );
+                    for ty in types.iter() {
+                        self.annotation(ty);
+                    }
+                    return;
+                }
+                (callee, Some(types), None, unit)
+            }
             expression => {
                 let callee = match expression {
                     ExprKind::Call { callee, .. } => callee,
                     _ => site,
                 };
-                let ExprKind::Name {
-                    path: ExprPath::Applied { application, .. },
-                } = &self.lowered.module.expr(callee).kind
+                let module = &self.lowered.module;
+                let ExprKind::Name { path } = module.expr(callee).kind else {
+                    return;
+                };
+                let ExprPath::Applied {
+                    application,
+                    member,
+                } = path
                 else {
                     return;
                 };
-                if self.named_function_target(callee).is_none() {
-                    return;
-                }
-                let TypeKind::Generic { arguments, .. } =
-                    self.lowered.module.type_ref(*application).kind
-                else {
+                // A unit constructor is itself evaluated as the callee. Prepare
+                // its path arguments on that visit, not also on the outer call.
+                let unit = match self.names.expr_resolution(callee) {
+                    Some(ResolvedName::UnitConstructor(_)) if site == callee => true,
+                    _ if self.named_function_target(callee).is_some() => false,
+                    _ => return,
+                };
+                let TypeKind::Generic { arguments, .. } = module.type_ref(application).kind else {
                     return;
                 };
-                if arguments.bindings().next().is_some() {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::InvalidCallTarget {
+                if arguments.bindings().next().is_some() || unit && member.is_some() {
+                    let kind = if unit {
+                        DiagnosticKind::InvalidStructInitializer {
+                            struct_name: path.names(&module.nodes).to_string(),
+                            reason: "expected positional type arguments on the constructor name"
+                                .into(),
+                        }
+                    } else {
+                        DiagnosticKind::InvalidCallTarget {
                             type_name: "function values accept positional type arguments only"
                                 .into(),
-                        })
-                        .with_span(self.lowered.module.expr_span(callee)),
-                    );
+                        }
+                    };
+                    self.diagnostics
+                        .push(Diagnostic::error(kind).with_span(module.expr_span(callee)));
                 }
-                (callee, None, Some(arguments))
+                (callee, None, Some(arguments), unit)
             }
         };
         let mut arguments = Vec::new();
@@ -99,7 +141,7 @@ impl BodyChecker<'_> {
             .flat_map(CallTypeArgs::iter)
             .chain(path_args.into_iter().flat_map(TypeArguments::positional))
         {
-            arguments.push(self.annotation(ty));
+            arguments.push(self.annotation_with_binding(ty, unit.then_some(callee)));
         }
         self.explicit_arguments.insert(callee, arguments);
         self.used_explicit_arguments.remove(&callee);

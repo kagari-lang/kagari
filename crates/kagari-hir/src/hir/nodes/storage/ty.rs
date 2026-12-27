@@ -5,7 +5,7 @@ use kagari_base::span::Span;
 use crate::hir::{
     ids::{HirOwner, LoweringId, TypeRefId},
     nodes::storage::{Rows, SpanRows, fingerprint::BodyEncoder},
-    path::{NameStorage, Symbol},
+    path::{NameStorage, PathNames, Symbol},
     stmt::{IdRange, LocalSlot},
     ty::{
         LoweredType, LoweredTypeArgument, StoredTypeArgument, TypeArguments, TypeKind, TypeList,
@@ -20,6 +20,8 @@ enum TypeRef {
         path: IdRange<Symbol>,
         arguments: IdRange<StoredTypeArgument>,
         callable_syntax: bool,
+        // Derived from the owning Name expression, which already fingerprints this edge.
+        value_application: bool,
     },
     Projection {
         arguments: IdRange<StoredTypeArgument>,
@@ -76,6 +78,7 @@ impl TypeBuilder {
                     path,
                     arguments,
                     callable_syntax,
+                    value_application: false,
                 }
             }
             LoweredType::Projection {
@@ -99,6 +102,16 @@ impl TypeBuilder {
             },
         };
         TypeRefId::new(arena, owner, self.rows.push(row, span))
+    }
+
+    pub(super) fn mark_value_application(&mut self, slot: TypeSlot) {
+        let TypeRef::Generic {
+            value_application, ..
+        } = self.rows.get_mut(slot.index())
+        else {
+            unreachable!("applied expression paths own a generic type row");
+        };
+        *value_application = true;
     }
 
     pub(in crate::hir::nodes) fn len(&self) -> usize {
@@ -129,6 +142,7 @@ impl TypeStorage {
                 path,
                 arguments,
                 callable_syntax,
+                ..
             } => {
                 e.tag(1);
                 e.path(path);
@@ -175,6 +189,22 @@ impl TypeStorage {
         self.rows.len()
     }
 
+    pub(in crate::hir::nodes) fn lookup_path<'a>(
+        &self,
+        id: TypeRefId,
+        names: &'a NameStorage,
+    ) -> Option<PathNames<'a>> {
+        match self.rows[id.index()] {
+            TypeRef::Named(path)
+            | TypeRef::Generic {
+                path,
+                value_application: false,
+                ..
+            } => Some(names.path(path)),
+            _ => None,
+        }
+    }
+
     pub(in crate::hir::nodes) fn view<'a>(
         &'a self,
         id: TypeRefId,
@@ -190,6 +220,7 @@ impl TypeStorage {
                 path: segments,
                 arguments,
                 callable_syntax,
+                ..
             } => TypeKind::Generic {
                 path: path(segments),
                 arguments: args(arguments),

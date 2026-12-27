@@ -181,6 +181,14 @@ contracts remain installation-owned.
 
 ## Public namespace continuity
 
+Source reload preserves public unit constructor paths and their nominal targets,
+including re-exports. Changing `pub struct Token;` to `pub struct Token {}`
+removes a Value path and is incompatible. The reverse can add a binding after
+checking conflicts, readers and static commitments. Private form changes need
+those checks too. Form alone is not a layout change; changing the `value`
+category remains incompatible. Constructor bindings are not executable exports
+and impose no additional requirements on independent bytecode.
+
 **Patch rule.** Keep every installed path bound to its original resolved
 target. If `hit` aliases `damage`, adding a second alias is allowed.
 Reject a patch redirecting `hit` to an identically typed `heal`. Fresh and

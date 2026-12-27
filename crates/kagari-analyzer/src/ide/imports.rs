@@ -557,7 +557,9 @@ pub(super) fn resolve(
 
 fn definition<'a>(importer: ModuleView<'a>, target: &ResolvedTarget) -> Option<&'a DefinitionId> {
     match target {
-        ResolvedTarget::Source(target) => importer.names().catalog.source_definition(target),
+        ResolvedTarget::Source(target) | ResolvedTarget::UnitConstructor(target) => {
+            importer.names().catalog.source_definition(target)
+        }
         ResolvedTarget::Namespace(_) => None,
     }
 }

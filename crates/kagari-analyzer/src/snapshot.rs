@@ -467,14 +467,20 @@ impl<'a> SnapshotQueries<'a> {
         }
         let hits = cursor_hits(module, names, table, offset, sites, cancel)?;
         let targets = selected_targets(module, &hits, offset, cancel)?;
-        let [target] = targets.as_slice() else {
+        let [target, rest @ ..] = targets.as_slice() else {
             return Ok(None);
         };
+        // A unit struct imports two lookup roles but has one declaration site.
+        if rest.iter().any(|other| {
+            target.target.source().is_none() || target.target.source() != other.target.source()
+        }) {
+            return Ok(None);
+        }
         let target = match target.target {
             ResolvedTarget::Namespace(namespace) => {
                 return Ok(Some(CursorTarget::Namespace(namespace)));
             }
-            ResolvedTarget::Source(target) => target,
+            ResolvedTarget::Source(target) | ResolvedTarget::UnitConstructor(target) => target,
         };
         let Some(target_module) = self.analysis.module(target.unit.file) else {
             return Ok(None);

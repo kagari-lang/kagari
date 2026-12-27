@@ -306,7 +306,7 @@ fn pattern_fields<'a>(
             PatternKind::Name { local }
                 if let Some(site) = shorthand
                     && module.local_span(local) != site.replacement
-                    && facts.names.pattern_variant(id).is_none() =>
+                    && facts.names.pattern_constructor(id).is_none() =>
             {
                 // The nearest shared pattern distinguishes simultaneous
                 // siblings (x, S { x }) from alternatives A(x) | B(x).

@@ -7,8 +7,8 @@ use crate::source::elaborate::{
     ElaborationError,
     build::Builder,
     model::{
-        CheckedBlock, CheckedLocal, CheckedPattern, CheckedPatternKind, CheckedPlace,
-        CheckedPlaceKind, CheckedStmt, CheckedStmtKind, IndexWrite,
+        CheckedBlock, CheckedExprKind, CheckedLocal, CheckedPattern, CheckedPatternKind,
+        CheckedPlace, CheckedPlaceKind, CheckedStmt, CheckedStmtKind, IndexWrite,
     },
 };
 use kagari_base::span::Span;
@@ -161,6 +161,11 @@ impl Builder<'_, '_> {
             match node.kind {
                 PatternKind::Missing => return Err(self.error(Some(span), "missing pattern")),
                 PatternKind::Wildcard => CheckedPatternKind::Wildcard,
+                PatternKind::Name { .. } | PatternKind::EnumVariant { .. }
+                    if facts.fields == Some(&[]) =>
+                {
+                    CheckedPatternKind::Struct(Vec::new())
+                }
                 PatternKind::Name { local } => {
                     CheckedPatternKind::Binding(self.local(local, span)?)
                 }
@@ -302,8 +307,13 @@ impl Builder<'_, '_> {
                 CheckedPlaceKind::Binding(self.value_binding(&binding, span)?)
             }
             PlaceKind::Expr(expr) => {
-                self.expression(expr)?;
-                CheckedPlaceKind::Value(expr)
+                let result = self.expression(expr)?;
+                // Keep a slot for tuple writeback and post-RHS value reads. A
+                // constructor, unlike a binding read, evaluates once up front.
+                match &self.body.operation(result).kind {
+                    CheckedExprKind::Read(binding) => CheckedPlaceKind::Binding(binding.clone()),
+                    _ => CheckedPlaceKind::Value(expr),
+                }
             }
             PlaceKind::Field { base, .. } => {
                 self.place(base)?;

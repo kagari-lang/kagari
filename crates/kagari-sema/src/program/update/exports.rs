@@ -32,8 +32,11 @@ pub(super) fn compare(
         if ptr::eq(before, after.as_ref()) {
             continue;
         }
+        // The successor retains new constructors for the next source comparison.
+        // They introduce no executable path or materialization request.
         let mut added = ExportNamespace::default();
-        if !additions(&before.modules, &after.modules, &mut added.modules, cancel)?
+        if !preserves(&before.constructors, &after.constructors, cancel)?
+            || !additions(&before.modules, &after.modules, &mut added.modules, cancel)?
             || !additions(
                 &before.functions,
                 &after.functions,
@@ -67,10 +70,9 @@ pub(super) fn compare(
     Ok(())
 }
 
-fn additions<T: Clone + Eq>(
+fn preserves<T: Eq>(
     before: &BTreeMap<String, T>,
     after: &BTreeMap<String, T>,
-    added: &mut BTreeMap<String, T>,
     cancel: &CancellationToken,
 ) -> Result<bool> {
     for (name, target) in before {
@@ -78,6 +80,18 @@ fn additions<T: Clone + Eq>(
         if after.get(name) != Some(target) {
             return Ok(false);
         }
+    }
+    Ok(true)
+}
+
+fn additions<T: Clone + Eq>(
+    before: &BTreeMap<String, T>,
+    after: &BTreeMap<String, T>,
+    added: &mut BTreeMap<String, T>,
+    cancel: &CancellationToken,
+) -> Result<bool> {
+    if !preserves(before, after, cancel)? {
+        return Ok(false);
     }
     if before.len() != after.len() {
         for (name, target) in after {

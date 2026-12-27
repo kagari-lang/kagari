@@ -1,0 +1,29 @@
+use core::ops::Fn;
+
+struct Token;
+
+impl Fn<()> for Token {
+    type Output = i32;
+
+    fn call(self, args: ()) -> i32 {
+        42
+    }
+}
+
+struct Generic<T>;
+
+impl Fn<()> for Generic<i32> {
+    type Output = i32;
+
+    fn call(self, args: ()) -> i32 {
+        7
+    }
+}
+
+fn calls() -> (i32, i32, i32, i32) {
+    (Token(), (Token)(), Generic::<i32>(), (Generic::<i32>)())
+}
+
+fn shadow(Token: fn() -> bool) -> bool {
+    Token()
+}

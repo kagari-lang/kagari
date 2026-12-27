@@ -27,6 +27,13 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum PathUse {
+    Expression,
+    Pattern,
+    Interpolation,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExprPosition {
     Operand,
     Statement,
@@ -680,11 +687,11 @@ impl Parser<'_> {
         self.at(TokenKind::ColonColon) && self.nth_nontrivia_kind(1) == Some(TokenKind::LBracket)
     }
 
-    pub(crate) fn parse_path_expr(&mut self) -> Built<PathExpr> {
-        self.parse_path_with_suffix(false)
+    pub(super) fn parse_pattern_path(&mut self) -> Built<PathExpr> {
+        self.parse_path_with_suffix(PathUse::Pattern)
     }
 
-    fn parse_path_with_suffix(&mut self, allow_collection: bool) -> Built<PathExpr> {
+    fn parse_path_with_suffix(&mut self, usage: PathUse) -> Built<PathExpr> {
         if self.at(TokenKind::Lt) {
             let mark = self.begin();
             let (qualified, _) = self.parse_qualified_type();
@@ -704,21 +711,30 @@ impl Parser<'_> {
         let applied = angle
             && self.skip_angle_group(&mut cursor)
             && if separator {
-                self.nth_nontrivia_kind_from(&mut cursor) != Some(TokenKind::LParen)
+                // A call owns `::<T>` before `(`, but a positional pattern has
+                // no call node. Keep its arguments on the path for diagnostics.
+                usage == PathUse::Pattern
+                    || self.nth_nontrivia_kind_from(&mut cursor) != Some(TokenKind::LParen)
             } else {
                 self.nth_nontrivia_kind_from(&mut cursor) == Some(TokenKind::ColonColon)
             };
         if applied {
             let application_separator = if separator { Some(self.take()) } else { None };
+            if usage == PathUse::Pattern {
+                self.error_here(DiagnosticKind::UnsupportedSyntax {
+                    feature: "explicit type arguments in patterns",
+                });
+            }
             let (arguments, _) = self.parse_generic_arg_list();
-            let member = if allow_collection && !separator && self.at_collection_suffix() {
-                None
-            } else {
-                self.eat(TokenKind::ColonColon).map(|separator| PathMember {
-                    separator,
-                    name: self.parse_name(DiagnosticKind::ExpectedFunctionName),
-                })
-            };
+            let member =
+                if usage == PathUse::Expression && !separator && self.at_collection_suffix() {
+                    None
+                } else {
+                    self.eat(TokenKind::ColonColon).map(|separator| PathMember {
+                        separator,
+                        name: self.parse_name(DiagnosticKind::ExpectedFunctionName),
+                    })
+                };
             let site = self.end(mark);
             Built::present(
                 PathExpr::Applied(Box::new(AppliedPath {
@@ -737,7 +753,7 @@ impl Parser<'_> {
     }
 
     fn parse_path_or_struct(&mut self) -> Built<Expr> {
-        let path = self.parse_path_with_suffix(true);
+        let path = self.parse_path_with_suffix(PathUse::Expression);
         if self.at_collection_suffix()
             && match &path.node {
                 Required::Present(PathExpr::Plain(_)) => true,
@@ -1004,7 +1020,7 @@ impl Parser<'_> {
                 let open = self.take();
                 self.position(1, 0);
                 let expression = if self.at(TokenKind::Ident) {
-                    self.parse_path_expr().node
+                    self.parse_path_with_suffix(PathUse::Interpolation).node
                 } else {
                     self.error_here(DiagnosticKind::InvalidLiteral { reason: "interpolation requires a name with an optional format specifier. Bind expressions outside the String".into() });
                     while !self.at_any(&[

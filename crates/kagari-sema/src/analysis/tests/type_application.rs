@@ -1,7 +1,8 @@
 use crate::{
     db::{ProjectView, SemanticDb},
     declarations::DeclarationId,
-    tests::analyze_with_standard,
+    resolver::resolved::ResolvedName,
+    tests::{analyze_with_standard, import_test_identity, insert_import_test_source},
     typeck::table::ResolvedTypeTarget,
 };
 use kagari_hir::hir::{expr::ExprKind, ty::TypeKind};
@@ -202,6 +203,59 @@ fn type_bindings_shadow_standard_constructors_independently_of_value_bindings() 
         );
         assert!(analysis.into_codegen().is_err());
     }
+}
+
+#[test]
+fn unit_value_paths_do_not_reselect_a_same_named_type() {
+    let mut sources = SourceDatabase::default();
+    insert_import_test_source(&mut sources, "api", "pub value struct Tag<T>;");
+    let file = insert_import_test_source(
+        &mut sources,
+        "root",
+        include_str!("../../../tests/fixtures/analysis/unit_value_imports.kgr"),
+    );
+    let project = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = project
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let facts = analysis.facts();
+    let table = &facts.typed.type_table;
+    let module = &facts.lowered.module;
+    let mut values = Vec::new();
+    for (id, expr) in module.nodes.expressions() {
+        let init = table.struct_init(id).unwrap();
+        match expr.kind {
+            ExprKind::Name { path } => {
+                values.push(path.names(&module.nodes).to_string());
+                assert_eq!(init.structure.module(), &import_test_identity("api"));
+                assert_eq!(
+                    facts.names.expr_resolution(id),
+                    Some(ResolvedName::UnitConstructor(init.structure.clone()))
+                );
+                assert!(
+                    matches!(table.expr_type(id).unwrap().kind(), TyKind::ValueStruct(tag)
+                    if tag.declaration == init.structure && tag.arguments == [Ty::builtin(BuiltinType::I32)])
+                );
+            }
+            ExprKind::StructInit { .. } => {
+                assert_eq!(init.structure.module(), &import_test_identity("root"));
+                assert!(
+                    matches!(table.expr_type(id).unwrap().kind(), TyKind::Struct(tag)
+                    if tag.declaration == init.structure && tag.arguments.is_empty())
+                );
+            }
+            _ => panic!("unexpected expression {expr:?}"),
+        }
+    }
+    values.sort_unstable();
+    assert_eq!(values, ["Imported", "Tag", "pkg::api::Tag"]);
 }
 
 #[test]

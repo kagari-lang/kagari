@@ -1,0 +1,89 @@
+struct Token;
+
+struct Box {
+    val Token: Token,
+    val other: bool,
+}
+
+mod api {
+    pub value struct Tag<T>;
+}
+
+use self::api::Tag as Label;
+
+type Alias = Token;
+
+fn direct(a: Token) -> i32 {
+    match a {
+        Token => 1,
+    }
+}
+
+fn nested(input: Option<Token>) -> i32 {
+    match input {
+        Some(Token) => 1,
+        None => 0,
+    }
+}
+
+fn qualified(input: Option<Label<bool>>) -> i32 {
+    match input {
+        Some(api::Tag) => 1,
+        None => 0,
+    }
+}
+
+fn shorthand(b: Box) -> Token {
+    match b {
+        Box { Token, .. } => Token,
+    }
+}
+
+fn ordinary(b: Box) -> Token {
+    val Box { Token, .. } = b;
+    Token
+}
+
+fn shadow() -> i32 {
+    val Token = Token;
+    match 1 {
+        Token => Token,
+    }
+}
+
+fn alternatives(input: (Token, Token, i32)) -> i32 {
+    match input {
+        (Token, Token, n) |(_, Alias {}, n) if n > 0 => n,
+        _ => 0,
+    }
+}
+
+fn conditional(a: Token) {
+    if val Token = a {}
+}
+
+fn iterate(input: Label<i32>) {
+    for Label in [input] {}
+}
+
+fn explicit(input: Label<bool>) {
+    val api::Tag = input;
+}
+
+fn diverging_match() {
+    match loop {} {
+        Token => (),
+    }
+}
+
+fn diverging_for() {
+    for Token in loop {} {}
+}
+
+fn diverging() {
+    val (Token, api::Tag) = {
+        return;
+    } else {
+        return;
+    };
+}

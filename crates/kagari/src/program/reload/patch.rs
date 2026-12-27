@@ -51,6 +51,44 @@ fn static_grants_follow_one_owner_and_cells_survive_rejection() -> Result<()> {
 }
 
 #[test]
+fn unit_constructor_alias_survives_private_form_edits_and_rejected_removal() -> Result<()> {
+    let record = include_str!("../../../tests/fixtures/embedding/reload/unit-constructor.kgr");
+    let added = record.replace("struct Token {}", "struct Token;");
+    let private = added.replace("struct Local {}", "struct Local;");
+    let program = Engine::builder().build()?.compile(record)?.into_shared();
+    let read = program.bind::<(), bool>("read")?;
+    let mut actor = program.actor();
+    assert!(actor.call(read, ())?);
+    program.reload_source(&added)?;
+    let changed_recipe = private.replace("SAVED: Local = Local {}", "SAVED: Local = Local");
+    // A former binder becoming a constructor changes the direct reference
+    // commitment even when no initializer token or result type changes.
+    let changed_selection = added.replace("struct Probe {}", "struct Probe;");
+    for change in [changed_recipe, changed_selection] {
+        let error = program.reload_source(&change).unwrap_err();
+        assert!(
+            matches!(&error, Error::Preparation(reason) if reason.to_string().contains("installed static initializer changed")),
+            "{error:?}"
+        );
+    }
+    program.reload_source(&private)?;
+    assert!(!actor.call(read, ())?);
+    program.reload_source(&added)?;
+
+    // Only the re-export is public. A rejected body would invert the result.
+    let error = program
+        .reload_source(&record.replace("    same\n", "    !same\n"))
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Preparation(reason) if reason.to_string().contains("changed public paths")),
+        "{error:?}"
+    );
+    assert!(!actor.call(read, ())?);
+    assert!(program.actor().call(read, ())?);
+    Ok(())
+}
+
+#[test]
 fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result<()> {
     let cancel = CancellationToken::default();
     let engine = Engine::builder().build()?;

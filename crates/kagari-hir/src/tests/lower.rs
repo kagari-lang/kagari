@@ -424,6 +424,33 @@ fn body_paths_keep_constructor_members_separate_from_applied_receivers() {
 }
 
 #[test]
+fn rejected_pattern_applications_do_not_recover_as_bare_names() {
+    let source = include_str!("../../tests/fixtures/lower/structured_body_paths.kgr")
+        .replace("::Some(value)", "::Some::<i32>(Tag::<bool>)")
+        .replace("::Named { value } =>", "::Named::<u8> { value } =>")
+        .replace("::None =>", "::None::<_> =>");
+    let file = Arc::new(SourceFile::new("recover.kgr", source.as_str()));
+    let cancel = Default::default();
+    let parsed = parser::parse(&file, ParseOptions::default(), &cancel).unwrap();
+    let rejected_arguments = parsed.diagnostics().iter().map(|error| {
+        assert!(matches!(
+            error.kind,
+            DiagnosticKind::UnsupportedSyntax { .. }
+        ));
+        error.span.unwrap().start
+    });
+    assert!(rejected_arguments.eq(source.match_indices("::<").map(|(start, _)| start + 2)));
+    let lowered = crate::lower::lower_module_controlled(file, &parsed.module(), false, &cancel);
+    let nodes = &lowered.module.nodes;
+    let rejected = nodes.patterns().filter_map(|(id, pattern)| {
+        let span = nodes.pattern_span(id);
+        matches!(pattern.kind, PatternKind::Missing).then_some(&source[span.start..span.end])
+    });
+    assert!(rejected.eq(["Tag::<bool>", "api::Choice::None::<_>"]));
+    assert!(!nodes.locals().any(|(_, local)| local.name == "Tag"));
+}
+
+#[test]
 fn missing_applied_member_does_not_erase_explicit_type_syntax() {
     let text = "fn recover() { api::Choice<i32>::; }";
     let source = Arc::new(SourceFile::new("recover.kgr", text));

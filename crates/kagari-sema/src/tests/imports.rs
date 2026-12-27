@@ -551,8 +551,13 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
         (&app, "a", "use crate::facade::Item;"),
         (&app, "facade", "pub use items::api::Token as Item;"),
         (&app, "qualified", "type Qualified = items::api::Token;"),
+        (
+            &app,
+            "construct",
+            "fn make() { val t = items::api::Token; }",
+        ),
         (&app, "activate", "use extension as _;"),
-        (&inventory, "api", "pub struct Token {}"),
+        (&inventory, "api", "pub struct Token;"),
         (&extension, "api", ""),
         (&spare, "api", ""),
     ]
@@ -592,11 +597,34 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
     let api = module(&inventory, "api");
     let consumer = module(&app, "a");
     let consumer_facts = &graph.node(&consumer).unwrap().imports;
-    let Some(ResolvedTarget::Source(token)) = consumer_facts.directives[0].resolution.target()
+    let resolution = &consumer_facts.directives[0].resolution;
+    let targets = resolution.targets().copied().collect::<Vec<_>>();
+    let [
+        ResolvedTarget::Source(token),
+        ResolvedTarget::UnitConstructor(constructor),
+    ] = targets.as_slice()
     else {
-        panic!("expected re-exported Token");
+        panic!("expected both roles of re-exported Token: {targets:?}");
     };
+    assert_eq!(token, constructor);
+    assert!(matches!(token.item, SourceItem::Struct(_)));
     assert_eq!(catalog.module_for_unit(&token.unit), Some(&api));
+    assert_eq!(
+        consumer_facts.foreign_sources().collect::<Vec<_>>(),
+        [*token]
+    );
+    for target in &targets {
+        let hit = catalog
+            .resolve_name(&consumer_facts.scope, "Item", target.namespace(), &cancel)
+            .unwrap();
+        assert_eq!(hit.target, *target);
+    }
+    let construct = graph.node(&module(&app, "construct")).unwrap();
+    assert!(construct.dependencies().contains(&api));
+    assert_eq!(
+        construct.imports.foreign_sources().collect::<Vec<_>>(),
+        [*token]
+    );
 
     let qualified = graph.node(&module(&app, "qualified")).unwrap();
     let resolved = catalog
@@ -799,6 +827,7 @@ fn cycles_are_reachable_without_invalidating_dependents() {
                             .targets()
                             .map(|target| match target {
                                 ResolvedTarget::Namespace(namespace) => (
+                                    target.namespace(),
                                     graph
                                         .catalog
                                         .module_for_namespace(namespace)
@@ -806,7 +835,9 @@ fn cycles_are_reachable_without_invalidating_dependents() {
                                         .clone(),
                                     None,
                                 ),
-                                ResolvedTarget::Source(source) => (
+                                ResolvedTarget::Source(source)
+                                | ResolvedTarget::UnitConstructor(source) => (
+                                    target.namespace(),
                                     graph.catalog.module_for_unit(&source.unit).unwrap().clone(),
                                     Some(source.item),
                                 ),

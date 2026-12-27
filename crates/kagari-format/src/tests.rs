@@ -170,6 +170,7 @@ fn typed_layout_groups_items_and_keeps_hugged_and_broken_calls_distinct() {
 #[case::static_inline_module_and_block("static-inline-module-and-block", include_str!("../tests/fixtures/layout/static-inline-module-and-block.input.kgr"), include_str!("../tests/fixtures/layout/static-inline-module-and-block.expected.kgr"), 100, true, Some(30))]
 #[case::static_binding_comment("static-binding-comment", include_str!("../tests/fixtures/layout/static-binding-comment.input.kgr"), include_str!("../tests/fixtures/layout/static-binding-comment.expected.kgr"), 100, true, Some(30))]
 #[case::attributed_generic_struct("attributed-generic-struct", include_str!("../tests/fixtures/layout/attributed-generic-struct.input.kgr"), include_str!("../tests/fixtures/layout/attributed-generic-struct.expected.kgr"), 100, true, None)]
+#[case::unit_structs("unit-structs", include_str!("../tests/fixtures/layout/unit-structs.input.kgr"), include_str!("../tests/fixtures/layout/unit-structs.expected.kgr"), 100, true, Some(32))]
 #[case::enum_variants("enum-variants", include_str!("../tests/fixtures/layout/enum-variants.input.kgr"), include_str!("../tests/fixtures/layout/enum-variants.expected.kgr"), 100, true, None)]
 #[case::documented_siblings(
     "documented-siblings",
@@ -213,6 +214,35 @@ fn layout_fixtures(
             "fixture=tests/fixtures/layout/{fixture}; width={width}; narrow idempotence"
         );
     }
+}
+
+#[test]
+fn unit_struct_range_formats_only_the_selected_declaration() {
+    let text = include_str!("../tests/fixtures/layout/unit-structs.input.kgr");
+    let expected = include_str!("../tests/fixtures/layout/unit-structs.expected.kgr");
+    let cancel = CancellationToken::default();
+    let select = |text: &str| {
+        let start = text.find("where").unwrap();
+        let end = text.rfind(';').unwrap() + 1;
+        format_range(
+            &SourceFile::new("range.kgr", text),
+            Span::new(start, end),
+            Options::default(),
+            &cancel,
+        )
+        .unwrap()
+    };
+    let edit = select(text).expect("unit struct range edit");
+    let start = text.find("#[tag]").unwrap();
+    let end = text.find(" // keep").unwrap();
+    assert_eq!(edit.range, Span::new(start, end));
+    assert_eq!(
+        edit.replacement,
+        &expected[expected.find("#[tag]").unwrap()..expected.find(" // keep").unwrap()]
+    );
+    let mut updated = text.to_owned();
+    updated.replace_range(start..end, &edit.replacement);
+    assert_eq!(select(&updated), None);
 }
 
 #[rstest]

@@ -8,10 +8,15 @@ Imports bind names and create dependency edges for linking. `use path::item`, al
 
 Names occupy independent **Type** and **Value** spaces. Types, transparent type
 aliases, traits, type parameters, `Self`, modules and package aliases belong to Type.
-Functions, constants, statics, locals, parameters and existing enum constructors
-belong to Value. Type annotations,
+Functions, constants, statics, locals, parameters, enum constructors and
+[unit-like Script constructors](syntax.md#unit-like-script-structs) belong to Value.
+`pub struct Token;` adds both Type and Value with the same visibility and one
+nominal definition. `use api::Token as T;` forwards both. `type Alias = Token;`
+adds only Type (`Alias {}`); a missing Value never falls back to Type. A local
+can hide the constructor without hiding the type. Neither `Self` nor a type
+parameter provides a bare constructor. Type annotations,
 trait bounds, struct literals and struct patterns select Type; expressions, calls
-and enum patterns select Value. A struct does not introduce a positional constructor.
+and unbraced constructor patterns select Value. A struct does not introduce a positional constructor.
 Every nonterminal component of `a::b` selects Type and must denote a namespace;
 a Value named `a` does not hide a module named `a`.
 

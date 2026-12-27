@@ -384,7 +384,7 @@ impl BodyBuilder {
                 Pattern::Tuple(store_positional(pools, fields, pattern))
             }
             LoweredPattern::EnumVariant { path, fields } => {
-                let fields = store_positional(pools, fields, pattern);
+                let fields = fields.map(|fields| store_positional(pools, fields, pattern));
                 Pattern::EnumVariant {
                     path: self.names.store_path(path),
                     fields,
@@ -453,6 +453,7 @@ impl Body {
         let positional = |fields: StoredPositionalPatterns| PositionalPatterns {
             elements: children(fields.elements),
             rest: fields.rest.map(|rest| (rest.get() - 1) as usize),
+            bare: false,
         };
         let kind = match *row {
             Pattern::Missing => PatternKind::Missing,
@@ -474,7 +475,7 @@ impl Body {
             Pattern::Tuple(fields) => PatternKind::Tuple(positional(fields)),
             Pattern::EnumVariant { path, fields } => PatternKind::EnumVariant {
                 path: self.names.path(path),
-                fields: positional(fields),
+                fields: fields.map_or_else(|| PositionalPatterns::empty(id), positional),
             },
             Pattern::Struct {
                 path,

@@ -706,7 +706,7 @@ Notes:
 ### Structs and Enums
 
 ```ebnf
-struct_decl     ::= "value"? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
+struct_decl     ::= "value"? "struct" IDENT generic_param_clause? where_clause? (";" | "{" field_list? "}") ;
 
 field_list      ::= field ("," field)* (",")? ;
 
@@ -728,6 +728,43 @@ payload_field   ::= IDENT ":" type ;
 
 type_list       ::= type ("," type)* (",")? ;
 ```
+
+#### Unit-like Script structs
+
+A real `;` in place of the field list declares a unit-like struct. This is
+independent of `value`. Missing syntax, empty braces and provider declarations
+never introduce this [Value binding](modules.md).
+
+```text
+struct Token;
+value struct Tag<T>;
+fn example() {
+    val a = Token;
+    val b = Token {};
+    val c: Tag<i32> = Tag;
+    val d = Tag::<i32>;
+    val e: Tag<i32> = Tag::<_>;
+}
+```
+
+The selected Value path constructs the exact declared type. Ordinary struct
+inference, arity and bounds apply; unresolved arguments are errors. An explicit
+`::<...>` supplies the full positional list. Only the arguments use Type lookup.
+`Tag<i32> {}` is still a Type literal; bare `Tag<i32>` is not a new expression.
+`Token { ..a }` follows ordinary update rules. `Token()` is `(Token)()`:
+construct once and apply the [callable protocol](traits.md#unified-callable-protocol).
+Without `Fn<()>`, use `Token` instead.
+
+In `match`, binding conditions, `for` and declarations with `else`, a visible
+unit constructor can win wherever a bare unit variant could. Qualified paths
+are explicit patterns. The selected constructor must match the scrutinee's
+nominal type with its inferred arguments. It is irrefutable on that type,
+binds nothing and performs no construction or comparison. A mismatch is not
+a binder. Neither `Token()` nor explicit `Tag::<bool>` is a unit pattern.
+Without `else`, `val Token = Token;` binds a new local after evaluating the RHS.
+For `struct Box { val Token: Token }`, `match b { Box { Token } => Token }`
+returns a fresh object; `Box { Token: t } => t` returns the stored object.
+`val Box { Token } = b;` binds the stored object.
 
 #### Value structs
 
@@ -1206,7 +1243,7 @@ The initializer resolves in the previous lexical scope and executes exactly once
 all new leaves become visible together after declaration completion. Thus RHS `x`
 in `val (x, y) = (x + 1, 3);` denotes the previous binding. Without `else`, bare names and shorthand
 bind even when shadowing constants or constructors such as `None`. With `else`,
-bare variant names resolve as in `match` and binding conditions.
+bare variants and unit constructors resolve as in `match` and binding conditions.
 `_` creates no local. The outer `val`/`var` controls every real leaf; rebinding an
 extracted leaf does not write back to the source object. Object leaves retain shared
 identity, and captured `var` leaves use shared cells.

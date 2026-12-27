@@ -104,9 +104,21 @@ impl BodyBuilder {
                 expr: expr(value),
                 debug,
             },
-            LoweredExpr::Name { path } => Expr::Name {
-                path: encode_path(path, ty, names),
-            },
+            LoweredExpr::Name { path } => {
+                let path = encode_path(path, ty, names);
+                // `f::<T>` looks up f as a value. `Owner<T>::f` still needs Owner as a type.
+                if let StoredExprPath::Applied {
+                    application,
+                    member: None,
+                } = path
+                {
+                    self.types
+                        .as_mut()
+                        .expect("checked application slot")
+                        .mark_value_application(application);
+                }
+                Expr::Name { path }
+            }
             LoweredExpr::Literal(literal) => Expr::Literal(literal),
             LoweredExpr::Await { expr: value } => Expr::Await { expr: expr(value) },
             LoweredExpr::Propagate { expr: value } => Expr::Propagate { expr: expr(value) },

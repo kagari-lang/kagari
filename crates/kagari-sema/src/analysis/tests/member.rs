@@ -136,11 +136,18 @@ fn structured_paths_do_not_become_plain_assignment_targets_or_range_bounds() {
     let text = include_str!("../../../tests/fixtures/analysis/structured_path_restrictions.kgr");
     let source = SourceFile::new("structured-path-restrictions.kgr", text);
     let parsed = parser::parse(&source, ParseOptions::default(), &Default::default()).unwrap();
-    assert!(
-        parsed.diagnostics().is_empty(),
-        "{:?}",
-        parsed.diagnostics()
+    let [error] = parsed.diagnostics().as_slice() else {
+        panic!("{:?}", parsed.diagnostics());
+    };
+    assert_eq!(
+        error.kind,
+        DiagnosticKind::UnsupportedSyntax {
+            feature: "explicit type arguments in patterns"
+        }
     );
+    let span = error.span.unwrap();
+    assert_eq!(span.start, text.find("<i32>..=").unwrap());
+    assert_eq!(&text[span.start..span.end], "<");
     let result = analyze_with_standard(&source).unwrap();
     let diagnostics = result.diagnostics();
     let spans_for = |matches: fn(&DiagnosticKind) -> bool| {

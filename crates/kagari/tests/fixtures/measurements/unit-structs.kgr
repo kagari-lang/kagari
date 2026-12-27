@@ -1,0 +1,73 @@
+use core::ops::Fn;
+
+mod api {
+    pub struct Token;
+
+    pub value struct Tag<T>;
+}
+
+use crate::api::{Token, Tag as Label};
+
+struct Box {
+    val Token: Token,
+}
+
+static val SAVED: Token = Token;
+static var last: Token = SAVED;
+static var trace: i32 = 0;
+
+impl Fn<(i32,)> for Token {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        assert(self !== last);
+        last = self;
+        trace = trace * 10 + 3;
+        args[0]
+    }
+}
+
+fn receiver() -> Token {
+    trace = trace * 10 + 1;
+    Token
+}
+
+fn argument() -> i32 {
+    trace = trace * 10 + 2;
+    42
+}
+
+pub fn check() -> i32 {
+    val a = Token;
+    val b = a;
+    assert(a === b);
+    assert(a !== Token);
+    assert(a !== Token { ..a });
+    assert(SAVED === SAVED);
+    assert(a !== SAVED);
+    val boxed = Box { Token: a };
+    val fresh = match boxed {
+        Box { Token } => Token,
+    };
+    val stored = match boxed {
+        Box { Token: t } => t,
+    };
+    assert(fresh !== a);
+    assert(stored === a);
+    val tag: Label<i32> = Label;
+    val other = Label::<i32>;
+    val ok = match Some((tag, other, a)) {
+        Some((api::Tag, Label, Token)) => true,
+        None => false,
+    };
+    assert(ok);
+    trace = 0;
+    val answer = receiver()(argument());
+    assert(trace == 123);
+    trace = 0;
+    assert(Token(argument()) == answer);
+    assert(trace == 23);
+    val Box { Token } = boxed;
+    assert(Token === a);
+    answer
+}

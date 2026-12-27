@@ -23,6 +23,38 @@ use kagari_stdlib::portable;
 use std::{array, collections::HashSet, num::NonZeroU64};
 
 #[test]
+fn unit_constructors_preserve_identity_and_callable_evaluation() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///unit-structs.kgr",
+            include_str!("../fixtures/measurements/unit-structs.kgr"),
+        ))
+        .unwrap();
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let artifact = export(&checked, Default::default()).unwrap();
+        let bytes = artifact.to_bytes(&cancel).unwrap();
+        for input in [artifact.into_parts().0, load(&bytes, &cancel)] {
+            let program = engine.link(input, &cancel).unwrap();
+            let check = program.bind::<(), i32>("check").unwrap();
+            let mut runtime = program.runtime(RuntimeLimits::default());
+            runtime.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+            runtime.start_backend_observation();
+            assert_eq!(runtime.call(check, ()).unwrap(), 42);
+            let calls = runtime.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+            assert!(runtime.gc_stress_statistics().unwrap().completed > 0);
+        }
+    }
+}
+
+#[test]
 fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
     let cancel = CancellationToken::default();
     let session = SourceSession::standard(None, &cancel).unwrap();

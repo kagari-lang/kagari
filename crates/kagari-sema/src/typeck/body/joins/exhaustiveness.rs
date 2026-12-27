@@ -281,12 +281,7 @@ impl Coverage<'_, '_> {
     fn wildcard(&self, cell: Cell) -> bool {
         cell.is_none_or(|id| match self.kind(id) {
             PatternKind::Wildcard => true,
-            PatternKind::Name { .. } => !self
-                .checker
-                .names
-                .lexical
-                .pattern_variants
-                .contains_key(&id),
+            PatternKind::Name { .. } => self.checker.names.pattern_constructor(id).is_none(),
             _ => false,
         })
     }
@@ -511,6 +506,11 @@ impl Coverage<'_, '_> {
                     PatternKind::Name { .. } => self.positional_row(id, iter::empty(), arity),
                     _ => None,
                 }
+            }
+            (Constructor::Product, PatternKind::Name { .. } | PatternKind::EnumVariant { .. })
+                if arity == 0 && matches!(self.checker.type_table.pattern_fields(id), Some([])) =>
+            {
+                Some(vec![])
             }
             (Constructor::Product, PatternKind::Tuple(fields)) => {
                 self.positional_row(id, fields.elements.iter(), arity)

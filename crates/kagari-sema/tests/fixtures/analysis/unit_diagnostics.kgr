@@ -1,0 +1,49 @@
+use core::ops::Fn;
+
+struct Token;
+
+struct Other;
+
+struct Tag<T: Eq>;
+
+struct Pair<A, B>;
+
+type Alias = Token;
+
+impl Fn<()> for Tag<i32> {
+    type Output = i32;
+
+    fn call(self, args: ()) -> i32 {
+        42
+    }
+}
+
+impl Fn<(i32,)> for Other {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        args[0]
+    }
+}
+
+fn invalid() {
+    val missing = Tag;
+    val hole = Tag::<_>;
+    val wrong: Other = Token;
+    val conflict: Tag<bool> = Tag::<i32>;
+    val unknown: Tag<i32> = Tag::<Missing>;
+    val partial: Pair<i32, bool> = Pair::<i32>;
+    val extra = Token::<bool>;
+    val bounded = Tag::<f32>;
+    val nested = Pair::<Tag<f32>, bool>;
+    val named = Tag::<i32, Item = bool>;
+    val absent = Alias;
+    Token();
+    (Token)();
+    (Tag::<i32>)::<bool>();
+    Other();
+    Other(1, 2);
+    val saved = Other;
+    saved();
+    Token = Token;
+}

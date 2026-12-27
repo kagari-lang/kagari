@@ -229,6 +229,14 @@ impl Parser<'_> {
         })
     }
 
+    fn missing_header_entry<T>(&mut self, diagnostic: DiagnosticKind) -> ListEntry<T> {
+        self.error_here(diagnostic);
+        ListEntry {
+            element: Required::Missing { at: self.anchor() },
+            separator: None,
+        }
+    }
+
     fn generic_param_starts(&self) -> bool {
         self.at(TokenKind::Ident)
     }
@@ -252,13 +260,17 @@ impl Parser<'_> {
         }
         let mark = self.begin();
         let open = Required::Present(self.take());
-        let (parameters, _) = self.list(
-            TokenKind::Gt,
+        let (mut parameters, _) = self.list_until(
+            |parser| parser.at(TokenKind::Gt) || parser.at_following_item(),
             Self::generic_param_starts,
             Self::parse_generic_param,
             1,
             0,
         );
+        if parameters.entries.is_empty() && self.at(TokenKind::Gt) {
+            parameters.entries =
+                Box::new([self.missing_header_entry(DiagnosticKind::ExpectedGenericParameterName)]);
+        }
         let close = self.expect(TokenKind::Gt, DiagnosticKind::ExpectedGenericParameterName);
         let site = self.end(mark);
         Some(Box::new(GenericParamList {
@@ -294,6 +306,10 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_trait_ref(&mut self) -> Built<TraitRef> {
+        if self.at_following_item() {
+            self.error_here(DiagnosticKind::ExpectedPath);
+            return Built::missing(self.anchor());
+        }
         let mark = self.begin();
         let path = self.parse_path(PathContext::Type);
         let application = if self.at(TokenKind::Lt) {
@@ -449,6 +465,9 @@ impl Parser<'_> {
             TokenKind::Eof,
         ]) && self.continue_parsing()
         {
+            if self.at_following_item() {
+                break;
+            }
             let predicate = self.parse_where_predicate();
             let separator = self.eat(TokenKind::Comma).map(Required::Present);
             let more = separator.is_some();
@@ -461,6 +480,9 @@ impl Parser<'_> {
             }
         }
 
+        if predicates.is_empty() {
+            predicates.push(self.missing_header_entry(DiagnosticKind::ExpectedType));
+        }
         let site = self.end(mark);
         Some(Box::new(WhereClause {
             site,

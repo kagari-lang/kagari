@@ -480,6 +480,7 @@ impl Projection<'_> {
         let catalog = &self.facts.names.catalog;
         match target {
             ResolvedTarget::Source(source)
+            | ResolvedTarget::UnitConstructor(source)
             | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
                 catalog.source_definition(source).map(Symbol::definition)
             }

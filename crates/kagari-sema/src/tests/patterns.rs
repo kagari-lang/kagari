@@ -1,6 +1,9 @@
-use crate::{AnalysisResult, AnalyzedModule, db::SemanticDb, tests::with_standard_sources};
+use crate::{
+    AnalysisResult, AnalyzedModule, db::SemanticDb, resolver::resolved::ResolvedName,
+    tests::with_standard_sources,
+};
 use kagari_base::span::Span;
-use kagari_hir::hir::ids::BodyOwner;
+use kagari_hir::hir::{ids::BodyOwner, pattern::PatternKind};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     source_database::{SourceDatabase, SourceLayer},
@@ -49,6 +52,139 @@ fn assert_pattern_diagnostics(source: &str, expected: &[&str]) {
         })
         .collect::<Vec<_>>();
     assert_eq!(found, expected, "{source}: {diagnostics:?}");
+}
+
+#[test]
+fn unit_patterns_preserve_applications_and_bind_only_ordinary_names() {
+    let source = include_str!("../../tests/fixtures/typeck/unit-patterns.kgr");
+    let result = analyze_source(source);
+    assert!(
+        result.diagnostics().is_empty(),
+        "{:?}",
+        result.diagnostics()
+    );
+    let facts = result.facts();
+    let module = &facts.lowered.module;
+    let table = facts.typed.type_table();
+    for function in &module.headers.functions {
+        let owner = BodyOwner::Function(function.id);
+        let name = function.name.as_str();
+        let mut units = Vec::new();
+        for (id, span) in module.nodes.body_pattern_sites(owner) {
+            let spelling = &source[span.start..span.end];
+            if let PatternKind::Name { local } = module.pattern(id).kind
+                && spelling == "Token"
+            {
+                assert_eq!(
+                    table.local_type(local).is_some(),
+                    matches!(name, "ordinary" | "shadow"),
+                    "{name}"
+                );
+            }
+            let Some(ResolvedName::UnitConstructor(selected)) = facts.names.pattern_constructor(id)
+            else {
+                continue;
+            };
+            units.push(spelling);
+            assert!(facts.names.pattern_is_irrefutable(&module.nodes, id));
+            assert!(matches!(table.pattern_fields(id), Some([])), "{name}");
+            assert!(table.pattern_variant_target(id).is_none());
+            assert!(table.pattern_slots(id).is_none());
+            let ty = table.pattern_type(id).unwrap();
+            match ty.kind() {
+                TyKind::Struct(token) => {
+                    assert_eq!(&token.declaration, selected);
+                    assert_eq!(selected.name(), Some("Token"));
+                    assert!(token.arguments.is_empty());
+                }
+                TyKind::ValueStruct(tag) => {
+                    assert_eq!(&tag.declaration, selected);
+                    assert_eq!(selected.name(), Some("Tag"));
+                    let argument = match name {
+                        "diverging" => BuiltinType::Never,
+                        "iterate" => BuiltinType::I32,
+                        _ => BuiltinType::Bool,
+                    };
+                    assert_eq!(tag.arguments, [Ty::builtin(argument)]);
+                }
+                _ => panic!("unexpected unit pattern type: {ty:?}"),
+            }
+        }
+        let expected: &[&str] = match name {
+            "ordinary" | "shadow" => &[],
+            "qualified" | "explicit" => &["api::Tag"],
+            "iterate" => &["Label"],
+            "alternatives" => &["Token", "Token"],
+            "diverging" => &["Token", "api::Tag"],
+            _ => &["Token"],
+        };
+        assert_eq!(units, expected, "{name}");
+        if matches!(name, "shorthand" | "ordinary" | "shadow") {
+            let bindings = module
+                .nodes
+                .body_expression_sites(owner)
+                .filter(|(_, span)| &source[span.start..span.end] == "Token")
+                .map(|(id, _)| facts.names.expr_resolution(id).unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                matches!(
+                    (name, bindings.as_slice()),
+                    ("shorthand", [ResolvedName::UnitConstructor(_)])
+                        | ("ordinary", [ResolvedName::Local(_)])
+                        | (
+                            "shadow",
+                            [ResolvedName::UnitConstructor(_), ResolvedName::Local(_)]
+                        )
+                ),
+                "{name}: {bindings:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unit_patterns_reject_wrong_owners_and_positional_forms_without_binding() {
+    for (ty, pattern, found) in [
+        // The local record wins Type lookup, but only the glob supplies a Value.
+        ("Token", "Token", "unit struct pattern `Token`"),
+        (
+            "api::Token",
+            "Token()",
+            "positional pattern for unit struct `Token`",
+        ),
+        (
+            "api::Token",
+            "api::Token(..)",
+            "positional pattern for unit struct `api::Token`",
+        ),
+    ] {
+        let source = format!(
+            "mod api {{ pub struct Token; }} use self::api::*; struct Token {{}} \
+             fn f(input: {ty}) {{ match input {{ {pattern} => () }} }}"
+        );
+        let result = analyze_source(&source);
+        let [diagnostic] = result.diagnostics() else {
+            panic!("{pattern}: {:?}", result.diagnostics());
+        };
+        assert!(
+            matches!(&diagnostic.kind, DiagnosticKind::PatternTypeMismatch { found: reason, .. } if reason == found),
+            "{diagnostic:?}"
+        );
+        let facts = result.facts();
+        let module = &facts.lowered.module;
+        let owner = BodyOwner::Function(module.headers.functions[0].id);
+        let (id, _) = module.nodes.body_pattern_sites(owner).next().unwrap();
+        assert!(matches!(
+            facts.names.pattern_constructor(id),
+            Some(ResolvedName::UnitConstructor(_))
+        ));
+        let table = facts.typed.type_table();
+        assert!(table.pattern_fields(id).is_none());
+        assert!(table.pattern_variant_target(id).is_none());
+        if let PatternKind::Name { local } = module.pattern(id).kind {
+            assert!(table.local_type(local).is_none());
+        }
+    }
 }
 
 #[test]

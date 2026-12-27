@@ -36,6 +36,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct ExportNamespace {
     pub modules: BTreeMap<String, ModuleIdentity>,
     pub functions: BTreeMap<String, DefinitionId>,
+    /// Source-only Value paths to unit structs. The Type winner may differ.
+    pub constructors: BTreeMap<String, DefinitionId>,
     /// Public constants and statics, including aliases of inaccessible modules.
     pub data: BTreeMap<String, DefinitionId>,
     pub types: BTreeMap<String, TypeExport>,
@@ -210,6 +212,14 @@ impl ProgramExports {
                                 ))
                             })?;
                             exported.data.insert(spelling.into(), id.clone());
+                        }
+                        ResolvedTarget::UnitConstructor(source) => {
+                            let id = catalog.source_definition(&source).ok_or_else(|| {
+                                ProgramCheckError::Exports(format!(
+                                    "missing public constructor for {identity}::{spelling}"
+                                ))
+                            })?;
+                            exported.constructors.insert(spelling.into(), id.clone());
                         }
                         ResolvedTarget::Source(source) if category == NameNamespace::Type => {
                             exported.types.insert(

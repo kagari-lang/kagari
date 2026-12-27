@@ -197,7 +197,7 @@ fn body_hits(
         if !at_offset(nodes.pattern_span(id), offset) {
             continue;
         }
-        let selected = names.pattern_variant(id);
+        let selected = names.pattern_constructor(id);
         match pattern.kind {
             PatternKind::Name { local } => {
                 if let Some(variant) = selected {

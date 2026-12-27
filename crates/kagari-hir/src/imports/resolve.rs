@@ -574,6 +574,7 @@ fn add_dependencies(
     }
     match &hit.target {
         ResolvedTarget::Source(source)
+        | ResolvedTarget::UnitConstructor(source)
         | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
             dependencies.extend(catalog.module_for_unit(&source.unit).cloned());
         }

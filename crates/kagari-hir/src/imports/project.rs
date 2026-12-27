@@ -182,7 +182,7 @@ fn anchor(namespace: NamespaceId) -> SourceUnit {
 
 fn owner(target: &ResolvedTarget) -> SourceUnit {
     match target {
-        ResolvedTarget::Source(source) => source.unit,
+        ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source) => source.unit,
         ResolvedTarget::Namespace(ns) => anchor(*ns),
     }
 }
@@ -380,12 +380,14 @@ impl Projection {
     }
 
     fn outcome(&self, outcome: &mut LookupOutcome) {
-        match outcome {
-            LookupOutcome::Resolved(ResolvedTarget::Source(source)) => {
+        let LookupOutcome::Resolved(target) = outcome else {
+            return;
+        };
+        match target {
+            ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source) => {
                 *source = self.source(*source);
             }
-            LookupOutcome::Resolved(ResolvedTarget::Namespace(ns)) => *ns = self.namespace(*ns),
-            _ => {}
+            ResolvedTarget::Namespace(ns) => *ns = self.namespace(*ns),
         }
     }
 
@@ -463,13 +465,13 @@ impl Projection {
                 Arc::make_mut(&mut result).directives[slot].resolution = resolution;
             }
         }
-        for &source in &old.foreign_sources {
+        for (&source, &roles) in &old.foreign_sources {
             cancel.check()?;
             let current = self.source(source);
             if current != source {
                 let sources = &mut Arc::make_mut(&mut result).foreign_sources;
                 sources.remove(&source);
-                sources.insert(current);
+                sources.insert(current, roles);
             }
         }
         Ok(result)
@@ -531,10 +533,10 @@ impl Projection {
                 }
             }
         }
-        let mut foreign_sources = HashSet::default();
-        for &source in &old.foreign_sources {
+        let mut foreign_sources = HashMap::default();
+        for (&source, &roles) in &old.foreign_sources {
             cancel.check()?;
-            foreign_sources.insert(self.source(source));
+            foreign_sources.insert(self.source(source), roles);
         }
         Ok(ModuleImportFacts {
             directives,
@@ -708,7 +710,7 @@ impl Readers {
                 record(owner(target));
             }
         }
-        for source in &facts.foreign_sources {
+        for source in facts.foreign_sources() {
             cancel.check()?;
             record(source.unit);
         }
@@ -919,7 +921,7 @@ impl ModuleGraph {
             };
             let facts = projection.rebind(&self.catalog.nodes[&unit].imports, cancel)?;
             if let Some(change) = &mut contract
-                && facts.foreign_sources.contains(&change.target)
+                && facts.foreign_sources.contains_key(&change.target)
             {
                 change.readers.push(unit.file);
             }

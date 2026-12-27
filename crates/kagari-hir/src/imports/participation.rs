@@ -6,7 +6,8 @@ use crate::{
     },
     imports::scope::{NameTable, lookup_named_fields},
     imports::{
-        BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem,
+        BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef,
+        SourceItem,
         catalog::{LookupHit, NamespaceCatalog, Reads},
     },
     lower::LoweredModule,
@@ -52,7 +53,8 @@ pub(super) fn add_references(
         if let Some(source) = catalog.source_item(&id)
             && Some(&source.unit) != facts.scope.source_unit()
         {
-            facts.foreign_sources.insert(source);
+            // Implicit range syntax needs the declaration without selecting a visible name.
+            facts.foreign_sources.entry(source).or_default();
             Arc::make_mut(&mut facts.dependencies).push(id.module().clone());
         }
     }
@@ -73,10 +75,10 @@ pub(super) fn add_references(
     }
     facts.participation_fingerprint = fingerprint(implicit, paths, cancel, |path| {
         if let Some(hit) = path.lookup(catalog, &facts.scope, &reads, cancel)? {
-            if let ResolvedTarget::Source(source) = hit.target
+            if let Some(source) = hit.target.source()
                 && Some(&source.unit) != facts.scope.source_unit()
             {
-                facts.foreign_sources.insert(source);
+                facts.foreign_sources.entry(*source).or_default()[hit.namespace] = true;
             }
             for origin in hit.via {
                 if let BindingOrigin::Package(package) = origin
@@ -168,10 +170,9 @@ pub(super) fn add_scope_bindings(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let unit = facts.scope.source_unit();
-    let mut add_trait = |target| {
-        if let ResolvedTarget::Source(source) = target
-            && matches!(source.item, SourceItem::Trait(_))
-            && let Some(definition) = catalog.source_definition(&source)
+    let mut add_trait = |source: &SourceDeclRef| {
+        if matches!(source.item, SourceItem::Trait(_))
+            && let Some(definition) = catalog.source_definition(source)
         {
             facts.method_traits.insert(definition.clone());
         }
@@ -181,14 +182,14 @@ pub(super) fn add_scope_bindings(
         for namespace in NameNamespace::ALL {
             let selected =
                 catalog.select_scope(&facts.scope, name.as_str(), namespace, |outcome, _| {
-                    outcome.target().copied()
+                    outcome.target().and_then(ResolvedTarget::source).copied()
                 });
-            if let Some(target @ ResolvedTarget::Source(source)) = selected {
+            if let Some(source) = selected {
                 if Some(&source.unit) != unit {
-                    facts.foreign_sources.insert(source);
+                    facts.foreign_sources.entry(source).or_default()[namespace] = true;
                 }
                 if namespace == NameNamespace::Type {
-                    add_trait(target);
+                    add_trait(&source);
                 }
             }
         }
@@ -197,8 +198,12 @@ pub(super) fn add_scope_bindings(
         cancel.check()?;
         if matches!(&directive.kind, ImportKind::Named { alias: Some(alias) } if alias.as_str() == "_")
         {
-            for &target in directive.resolution.targets() {
-                add_trait(target);
+            for source in directive
+                .resolution
+                .targets()
+                .filter_map(ResolvedTarget::source)
+            {
+                add_trait(source);
             }
         }
     }
@@ -230,7 +235,7 @@ pub(super) fn references_package(
     package: &PackageId,
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
-    for source in &facts.foreign_sources {
+    for source in facts.foreign_sources() {
         cancel.check()?;
         if catalog
             .module_for_unit(&source.unit)

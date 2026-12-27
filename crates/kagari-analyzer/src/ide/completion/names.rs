@@ -488,7 +488,9 @@ pub(super) fn in_path(
         }
     }
     let definition = match &hit.target {
-        ResolvedTarget::Source(source) => names.catalog.source_definition(source),
+        ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source) => {
+            names.catalog.source_definition(source)
+        }
         ResolvedTarget::Namespace(_) => None,
     };
     if let Some(PathOwner::Applied(span)) = owner {
@@ -1136,7 +1138,7 @@ fn target(
 ) -> Option<CompletionCandidate> {
     let catalog = &importer.names().catalog;
     let (id, kind) = match hit.target {
-        ResolvedTarget::Source(source) => {
+        ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source) => {
             let id = catalog.source_definition(&source)?;
             (Some(id), kind(id.kind()?)?)
         }

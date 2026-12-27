@@ -42,6 +42,16 @@ pub(crate) struct ImplicitTypes {
 }
 
 impl HirNodes {
+    /// Returns the path this row contributes to Type lookup. In `api::Tag::<m::T>`,
+    /// the expression owns `api::Tag` in Value and only `m::T` contributes a Type path.
+    /// Panics for an invalid or foreign type reference.
+    pub fn type_lookup_path(&self, id: TypeRefId) -> Option<PathNames<'_>> {
+        let (types, names) = self
+            .type_storage(id)
+            .expect("foreign or invalid HIR type reference");
+        types.lookup_path(id, names)
+    }
+
     /// Retain only distinct qualified path sites and their syntactic lookup roles.
     /// This is derived entirely from the immutable node arena. The import graph
     /// resolves these references independently against each current catalog.
@@ -85,9 +95,9 @@ impl QualifiedPaths {
             }
         };
         let value = PathRole::Name(NameNamespace::Value);
-        for (id, ty) in nodes.types() {
+        for (id, types, names) in nodes.type_storages() {
             cancel.check()?;
-            if let Some(path) = ty.kind.path() {
+            if let Some(path) = types.lookup_path(id, names) {
                 record(
                     path,
                     PathRole::Name(NameNamespace::Type),
@@ -159,7 +169,7 @@ impl QualifiedPaths {
 impl PathNode {
     fn path(self, nodes: &HirNodes) -> PathNames<'_> {
         match self {
-            Self::Type(id) => nodes.type_ref(id).kind.path(),
+            Self::Type(id) => nodes.type_lookup_path(id),
             Self::Expr(id) => match nodes.expr(id).kind {
                 ExprKind::Name { path } | ExprKind::StructInit { path, .. } => {
                     Some(path.names(nodes))

@@ -461,7 +461,7 @@ impl BodyEncoder<'_, '_> {
             Pattern::EnumVariant { path, fields } => {
                 self.tag(7);
                 self.path(path);
-                self.positional_patterns(fields);
+                self.optional(fields, Self::positional_patterns);
             }
         }
     }

@@ -3,10 +3,11 @@
 //! name resolution supplies identities while this stage validates type compatibility.
 
 use crate::{
+    resolver::resolved::ResolvedName,
     typeck::{BodyTypeEnv, body::BodyChecker, queries::SemaQueries, scalar::ScalarValue},
     typed_imports::types::aliases::{CanonicalAlias, resolved_alias},
 };
-use kagari_base::span::Span;
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
@@ -153,11 +154,9 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            PatternKind::Name { local }
-                if self.names.lexical.pattern_variants.contains_key(&pattern) =>
-            {
+            PatternKind::Name { local } if self.names.pattern_constructor(pattern).is_some() => {
                 let name = self.lowered.module.nodes.local(local).name;
-                self.check_enum_pattern(
+                self.check_constructor_pattern(
                     pattern,
                     PathNames::single(name),
                     PositionalPatterns::empty(pattern),
@@ -313,9 +312,46 @@ impl<'a> BodyChecker<'a> {
                 self.type_table.insert_pattern_fields(pattern, identities);
             }
             PatternKind::EnumVariant { path, fields } => {
-                self.check_enum_pattern(pattern, path, fields, expected, env);
+                self.check_constructor_pattern(pattern, path, fields, expected, env);
             }
         }
+    }
+
+    fn check_constructor_pattern(
+        &mut self,
+        pattern: PatternId,
+        path: PathNames<'_>,
+        fields: PositionalPatterns<'_>,
+        expected: &Ty,
+        env: &mut BodyTypeEnv,
+    ) {
+        let Some(ResolvedName::UnitConstructor(declaration)) =
+            self.names.pattern_constructor(pattern)
+        else {
+            self.check_enum_pattern(pattern, path, fields, expected, env);
+            return;
+        };
+        // A bare path takes all arguments from the scrutinee, not a Type namesake.
+        let (expected, found) = if !fields.is_bare() {
+            (
+                format!("unit struct pattern `{path}`"),
+                format!("positional pattern for unit struct `{path}`"),
+            )
+        } else if matches!(expected.kind(), TyKind::Struct(owner) | TyKind::ValueStruct(owner)
+            if &owner.declaration == declaration)
+        {
+            self.type_table.insert_pattern_fields(pattern, vec![]);
+            return;
+        } else {
+            (
+                self.declarations.display_type(expected),
+                format!("unit struct pattern `{path}`"),
+            )
+        };
+        self.diagnostics.push(
+            Diagnostic::error(DiagnosticKind::PatternTypeMismatch { expected, found })
+                .with_span(self.lowered.module.pattern_span(pattern)),
+        );
     }
 
     /// A diverging input constrains no field type. Retain structural context so
@@ -329,16 +365,16 @@ impl<'a> BodyChecker<'a> {
         if !expected.is_never() {
             return None;
         }
+        let constructor = self.names.pattern_constructor(pattern);
+        if let Some(ResolvedName::UnitConstructor(declaration)) = constructor {
+            return self.diverging_struct_type(declaration.clone(), expected);
+        }
         let kind = self.lowered.module.pattern(pattern).kind;
         let variant_path = match kind {
             PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => Some(path),
-            PatternKind::Name { local }
-                if self.names.lexical.pattern_variants.contains_key(&pattern) =>
-            {
-                Some(PathNames::single(
-                    self.lowered.module.nodes.local(local).name,
-                ))
-            }
+            PatternKind::Name { local } if constructor.is_some() => Some(PathNames::single(
+                self.lowered.module.nodes.local(local).name,
+            )),
             _ => None,
         };
         if let Some(path) = variant_path
@@ -372,22 +408,25 @@ impl<'a> BodyChecker<'a> {
                     .collect(),
             )),
             PatternKind::Struct { path, .. } => {
-                let declaration = self.resolve_struct_id(path)?;
-                let structure = self.queries().struct_signature(&declaration)?;
-                Some(Ty::script_struct(
-                    NominalTy {
-                        declaration,
-                        arguments: vec![expected.clone(); structure.generic_params.len()],
-                        associated_types: Default::default(),
-                    },
-                    structure.is_value,
-                ))
+                self.diverging_struct_type(self.resolve_struct_id(path)?, expected)
             }
             PatternKind::Or(alternatives) => alternatives
                 .first()
                 .and_then(|alternative| self.diverging_pattern_context(alternative, expected)),
             _ => None,
         }
+    }
+
+    fn diverging_struct_type(&self, declaration: DefinitionId, never: &Ty) -> Option<Ty> {
+        let structure = self.queries().struct_signature(&declaration)?;
+        Some(Ty::script_struct(
+            NominalTy {
+                declaration,
+                arguments: vec![never.clone(); structure.generic_params.len()],
+                associated_types: Default::default(),
+            },
+            structure.is_value,
+        ))
     }
 
     pub(super) fn pattern_binding_ids(
@@ -398,7 +437,7 @@ impl<'a> BodyChecker<'a> {
         let mut duplicate = false;
         let nodes = &self.lowered.module.nodes;
         let _: Result<(), ()> = nodes.visit_pattern_names(pattern, &mut |pattern, local| {
-            if !self.names.lexical.pattern_variants.contains_key(&pattern) {
+            if self.names.pattern_constructor(pattern).is_none() {
                 let name = nodes.local(local).name;
                 if names.contains_key(name) {
                     duplicate = true;

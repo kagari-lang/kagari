@@ -459,12 +459,18 @@ impl<'a> BodyChecker<'a> {
             return ty;
         }
         let expr = self.lowered.module.expr(expr_id);
-        if let Some(ty) = self.infer_associated_const(expr_id, env) {
-            env.exprs.insert(expr_id, ty.clone());
-            self.type_table.insert_expr(expr_id, ty.clone());
-            return ty;
-        }
         let ty = match &expr.kind {
+            ExprKind::Name { path }
+                if let Some(ResolvedName::UnitConstructor(id)) =
+                    self.names.expr_resolution(expr_id) =>
+            {
+                self.infer_unit_constructor(id, *path, expr_id, env, expected)
+            }
+            ExprKind::Name { .. } if let Some(ty) = self.infer_associated_const(expr_id, env) => {
+                env.exprs.insert(expr_id, ty.clone());
+                self.type_table.insert_expr(expr_id, ty.clone());
+                return ty;
+            }
             ExprKind::Missing => {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::ExpectedExpression)
@@ -502,6 +508,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     ResolvedName::Function(_)
+                    | ResolvedName::UnitConstructor(_)
                     | ResolvedName::Namespace(_)
                     | ResolvedName::Module(_)
                     | ResolvedName::TypeAlias(_)

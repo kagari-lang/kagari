@@ -104,6 +104,7 @@ fn project(
     let mut result = BTreeMap::new();
     for (owner, namespace) in names {
         check_cancel(cancel)?;
+        // Constructor paths are source-only. Only the Type winner can expose a layout.
         let mut projected = ExportNamespace {
             modules: namespace.modules.clone(),
             data: namespace.data.clone(),
@@ -211,4 +212,28 @@ pub(super) fn requested_types<'a>(
     }
 
     Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        source::unit,
+        tests::common::{bare_compilation, bare_program},
+    };
+
+    #[test]
+    fn unit_constructor_changes_the_library_interface_but_not_executable_exports() {
+        let cancel = CancellationToken::default();
+        let project = |text| {
+            let program = bare_program(text);
+            let checked = bare_compilation(&program);
+            let library = unit::project(&checked, checked.root().package(), &cancel).unwrap();
+            (library.interface, lower(&checked, &cancel).unwrap())
+        };
+        let (record, before) = project("pub struct Token {}");
+        let (unit, after) = project("pub struct Token;");
+        assert_ne!(record, unit);
+        assert_eq!(before, after);
+    }
 }

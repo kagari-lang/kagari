@@ -152,8 +152,8 @@ and execution are separate. Equivalent spellings and deliberate differences are 
   functions, methods, impls and aliases. Trait headers place `where` after any supertraits.
   A bound on `Box<T>` is not a bound on `T`; the [header fixture](../crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr)
   exercises both concrete application and inherited predicates. Source publication preserves them.
-- **Data declarations:** named-field and empty braced structs exist, but not tuple structs
-  (`struct PlayerId(i32);`) or unit structs (`struct Ready;`). Enum variants can be unit,
+- **Data declarations:** named-field, empty braced and [unit-like structs](spec/syntax.md#unit-like-script-structs)
+  (`struct Ready;`) exist, but not tuple structs (`struct PlayerId(i32);`). Enum variants can be unit,
   positional or [named-field](../examples/syntax/named-variants.kgr); explicit discriminant
   numbers (`Ready = 1`) are not supported.
 - **Generics and interfaces:** no default type parameter (`T = DefaultType`), const generic

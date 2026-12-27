@@ -82,6 +82,7 @@ impl Leaf {
             };
             let id = match &hit.target {
                 ResolvedTarget::Source(source)
+                | ResolvedTarget::UnitConstructor(source)
                 | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
                     catalog.source_definition(source)?.clone()
                 }

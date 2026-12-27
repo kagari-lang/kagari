@@ -19,6 +19,12 @@ shallow. There is no generic deep-copy or deep-freeze operation in v1.
 [Module statics](modules.md#persistent-module-statics) use the same value model:
 `static val` prevents rebinding its cell, not mutation through writable aliases.
 
+Each evaluation of a [unit constructor](syntax.md#unit-like-script-structs)
+has the same semantics as one empty braced construction. For `struct Token;`,
+`Token !== Token`, but `static val S: Token = Token;` gives `S === S`.
+`value struct Marker;` has no identity. Neither form implies equality, hashing,
+const eligibility or a particular allocation strategy.
+
 [Pattern-based declarations](syntax.md#blocks-and-statements) extract members under
 this same value model: scalar leaves copy values and object leaves retain shared
 identity. Destructuring neither moves members out nor implicitly clones/freezes an

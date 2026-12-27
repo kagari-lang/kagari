@@ -88,7 +88,7 @@ impl Lowerer {
                 },
                 target: stmt
                     .target()
-                    .map(|expr| self.lower_place(&expr))
+                    .map(|expr| self.lower_place(&expr, false))
                     .unwrap_or_else(|| self.synthetic_name_place("<missing>")),
                 value: stmt
                     .value()
@@ -106,16 +106,19 @@ impl Lowerer {
         self.alloc_stmt(syntax_span(stmt), kind)
     }
 
-    /// Retains field/index chains as places; general roots become expression-backed places for later validation.
-    fn lower_place(&mut self, expr: &ExprView<'_>) -> PlaceId {
+    /// An index receiver can name either storage or a constructor. Keep its
+    /// expression for Value resolution without flattening the projection chain.
+    fn lower_place(&mut self, expr: &ExprView<'_>, index_receiver: bool) -> PlaceId {
         match expr {
-            ExprView::PathExpr(path) if let Some(names) = lower_plain_path(*path) => {
+            ExprView::PathExpr(path)
+                if !index_receiver && let Some(names) = lower_plain_path(*path) =>
+            {
                 self.alloc_place(syntax_span(path), LoweredPlace::Name(names))
             }
             ExprView::FieldExpr(field) => {
                 let base = field
                     .receiver()
-                    .map(|expr| self.lower_place(&expr))
+                    .map(|expr| self.lower_place(&expr, false))
                     .unwrap_or_else(|| self.synthetic_name_place("<missing>"));
                 self.alloc_place(
                     syntax_span(field),
@@ -128,7 +131,7 @@ impl Lowerer {
             ExprView::IndexExpr(index_expr) => {
                 let base = index_expr
                     .receiver()
-                    .map(|expr| self.lower_place(&expr))
+                    .map(|expr| self.lower_place(&expr, true))
                     .unwrap_or_else(|| self.synthetic_name_place("<missing>"));
                 let index = index_expr
                     .index()
@@ -138,7 +141,7 @@ impl Lowerer {
             }
             ExprView::ParenExpr(paren) => paren
                 .expr()
-                .map(|expr| self.lower_place(&expr))
+                .map(|expr| self.lower_place(&expr, index_receiver))
                 .unwrap_or_else(|| self.synthetic_name_place("<missing>")),
             _ => {
                 let value = self.lower_expr(expr);

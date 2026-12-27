@@ -243,6 +243,10 @@ impl HeaderEncoder<'_> {
                 self.tag(6);
                 let item = &headers.structs[id.index()];
                 self.tag(u8::from(item.is_value));
+                // The constructor changes source lookup, not the live type's layout.
+                if self.type_refs.is_none() {
+                    self.tag(u8::from(item.is_unit));
+                }
                 self.name(item.visibility, &item.name);
                 self.generics(&item.generic_params, &item.bounds);
                 self.sequence(item.fields.iter(), Self::field);
@@ -495,5 +499,40 @@ impl HeaderEncoder<'_> {
                 e.ty(ty);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{hir::item::Module, lower::lower_module, tests::common::lower_ok};
+    use kagari_source::source::SourceFile;
+
+    #[test]
+    fn unit_struct_form_changes_source_lookup_but_not_live_layout() {
+        let contract =
+            |module: &Module| module.item_contract(module.headers.items[0], &mut Vec::new());
+        for (prefix, is_value) in [("", false), ("value ", true)] {
+            let header = format!("pub {prefix}struct Tag<T> where T: Read");
+            let record = lower_ok(&format!("{header} {{}}"));
+            let missing = lower_module(&SourceFile::new("missing.kgr", &header));
+            let unit = lower_ok(&format!("{header};"));
+            for (module, is_unit) in [
+                (&record.module, false),
+                (&missing.module, false),
+                (&unit.module, true),
+            ] {
+                let item = &module.headers.structs[0];
+                assert_eq!(item.is_unit, is_unit);
+                assert_eq!(item.is_value, is_value);
+                assert!(item.fields.is_empty());
+                assert_eq!(item.generic_params.len(), 1);
+                assert_eq!(item.bounds.len(), 1);
+            }
+            assert_ne!(
+                record.module.items_fingerprint(),
+                unit.module.items_fingerprint()
+            );
+            assert_eq!(contract(&record.module), contract(&unit.module));
+        }
     }
 }

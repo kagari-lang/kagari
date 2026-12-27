@@ -204,13 +204,13 @@ impl<'a> BodyResolver<'a> {
             if self.cancel.check().is_err() {
                 break;
             }
-            if let Some(path) = self.module.type_ref(id).kind.path() {
-                self.observe_path(path);
+            if let Some(path) = self.module.nodes.type_lookup_path(id) {
+                self.observe_path(path, NameNamespace::Type);
             }
         }
     }
 
-    fn observe_path(&mut self, path: PathNames<'_>) {
+    fn observe_path(&mut self, path: PathNames<'_>, terminal: NameNamespace) {
         let owner = self.scopes.last().expect("active body").owner;
         for (index, segment) in path.iter().enumerate() {
             let lookup = if index == 0 {
@@ -218,7 +218,12 @@ impl<'a> BodyResolver<'a> {
             } else {
                 Lookup::Member
             };
-            self.resolved.record_lookup(owner, segment, lookup);
+            let ns = if index + 1 == path.len() {
+                terminal
+            } else {
+                NameNamespace::Type
+            };
+            self.resolved.record_lookup(owner, segment, lookup, ns);
         }
     }
 
@@ -269,7 +274,7 @@ impl<'a> BodyResolver<'a> {
                 if let Some(block) = else_block {
                     self.resolve_block(*block);
                 }
-                self.resolve_pattern_variants(*pattern, else_block.is_some());
+                self.resolve_pattern_constructors(*pattern, else_block.is_some());
                 self.bind_pattern_locals(*pattern, *writeability);
             }
             StmtKind::Assign { target, value, .. } => {
@@ -321,7 +326,7 @@ impl<'a> BodyResolver<'a> {
             ExprKind::Name {
                 path: ExprPath::Absolute(path),
             } => {
-                self.observe_path(*path);
+                self.observe_path(*path, NameNamespace::Value);
                 if let Some(hit) = self.resolved.catalog.resolve_absolute(
                     self.names,
                     *path,
@@ -515,26 +520,26 @@ impl<'a> BodyResolver<'a> {
     }
 
     fn bind_pattern(&mut self, pattern: PatternId) {
-        self.resolve_pattern_variants(pattern, true);
+        self.resolve_pattern_constructors(pattern, true);
         self.bind_pattern_locals(pattern, Writeability::Val);
     }
 
-    fn resolve_pattern_variants(&mut self, pattern: PatternId, bare_variants: bool) {
+    fn resolve_pattern_constructors(&mut self, pattern: PatternId, bare_constructors: bool) {
         self.assert_current_owner(pattern.owner());
         if self.cancel.check().is_err() {
             return;
         }
         match self.module.pattern(pattern).kind {
-            PatternKind::Name { local } if bare_variants => {
-                self.record_pattern_variant(
+            PatternKind::Name { local } if bare_constructors => {
+                self.record_pattern_constructor(
                     pattern,
                     PathNames::single(self.module.nodes.local(local).name),
                 );
             }
             PatternKind::EnumVariant { path, fields } => {
-                self.record_pattern_variant(pattern, path);
+                self.record_pattern_constructor(pattern, path);
                 for field in fields.elements.iter() {
-                    self.resolve_pattern_variants(field, bare_variants);
+                    self.resolve_pattern_constructors(field, bare_constructors);
                 }
             }
             PatternKind::Or(fields)
@@ -542,7 +547,7 @@ impl<'a> BodyResolver<'a> {
                 elements: fields, ..
             }) => {
                 for field in fields.iter() {
-                    self.resolve_pattern_variants(field, bare_variants);
+                    self.resolve_pattern_constructors(field, bare_constructors);
                 }
             }
             PatternKind::Struct { path, fields, .. } => {
@@ -550,14 +555,14 @@ impl<'a> BodyResolver<'a> {
                     if resolved.is_variant() {
                         self.resolved
                             .lexical
-                            .pattern_variants
+                            .pattern_constructors
                             .insert(pattern, resolved);
                     } else {
                         self.resolved.lexical.struct_patterns.insert(pattern);
                     }
                 }
                 for field in fields.iter() {
-                    self.resolve_pattern_variants(field.pattern, bare_variants);
+                    self.resolve_pattern_constructors(field.pattern, bare_constructors);
                 }
             }
             _ => {}
@@ -571,14 +576,14 @@ impl<'a> BodyResolver<'a> {
         )
     }
 
-    fn record_pattern_variant(&mut self, pattern: PatternId, path: PathNames<'_>) {
+    fn record_pattern_constructor(&mut self, pattern: PatternId, path: PathNames<'_>) {
         let Some(resolved) = self.resolve_path(path, NameNamespace::Value) else {
             return;
         };
-        if resolved.is_variant() {
+        if resolved.is_variant() || matches!(resolved, ResolvedName::UnitConstructor(_)) {
             self.resolved
                 .lexical
-                .pattern_variants
+                .pattern_constructors
                 .insert(pattern, resolved);
         }
     }
@@ -591,7 +596,7 @@ impl<'a> BodyResolver<'a> {
                 && !self
                     .resolved
                     .lexical
-                    .pattern_variants
+                    .pattern_constructors
                     .contains_key(&pattern)
             {
                 self.bind_name(name, ResolvedName::Local(local), writeability);
@@ -697,11 +702,11 @@ impl<'a> BodyResolver<'a> {
                 binding,
                 Some(ResolvedName::Param(_) | ResolvedName::Local(_))
             ) {
-                self.observe_path(path);
+                self.observe_path(path, namespace);
             }
             return binding;
         }
-        self.observe_path(path);
+        self.observe_path(path, namespace);
         self.resolved
             .catalog
             .resolve_path(self.names, path, namespace, &self.cancel)

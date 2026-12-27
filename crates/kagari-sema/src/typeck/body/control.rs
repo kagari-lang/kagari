@@ -184,7 +184,7 @@ impl BodyChecker<'_> {
     ) {
         let iterable_ty = self.infer_expr_type(iterable, env);
         let element_ty = if iterable_ty.is_never() {
-            Ty::unknown()
+            iterable_ty
         } else if let ExprKind::Range {
             start,
             end: Some(end),

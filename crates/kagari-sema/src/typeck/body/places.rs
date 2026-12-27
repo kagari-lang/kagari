@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::hir::{
-    expr::ExprKind,
+    expr::{ExprKind, ExprPath},
     ids::{ExprId, PlaceId},
     path::PathNames,
     place::PlaceKind,
@@ -45,11 +45,19 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
     ) -> Option<Ty> {
         let ty = match &self.lowered.module.place(place_id).kind {
-            PlaceKind::Expr(expr) => {
+            PlaceKind::Expr(expr)
+                if !matches!(
+                    self.lowered.module.expr(*expr).kind,
+                    ExprKind::Name {
+                        path: ExprPath::Plain(_)
+                    }
+                ) =>
+            {
                 self.infer_expr_type(*expr, env);
                 None
             }
-            PlaceKind::Name(_) => {
+            // Tuple writeback reaches the receiver as an expression-backed name.
+            PlaceKind::Name(_) | PlaceKind::Expr(_) => {
                 let ty = self.resolve_readable_place_type(place_id, env);
                 let writable = self
                     .place_root_resolution(place_id)
@@ -162,6 +170,7 @@ impl<'a> BodyChecker<'a> {
                             .imported_static(&id)
                             .map(|item| self.semantic_type(&item.ty)),
                         ResolvedName::Function(_)
+                        | ResolvedName::UnitConstructor(_)
                         | ResolvedName::Namespace(_)
                         | ResolvedName::Module(_)
                         | ResolvedName::TypeAlias(_)
@@ -246,6 +255,9 @@ impl<'a> BodyChecker<'a> {
                         "`static val` binding cannot be reassigned".to_string()
                     }
                     ResolvedName::Function(_) => "function item is not assignable".to_string(),
+                    ResolvedName::UnitConstructor(_) => {
+                        "unit struct constructor is not assignable".to_string()
+                    }
                     ResolvedName::Definition(_)
                     | ResolvedName::Namespace(_)
                     | ResolvedName::Module(_) => "module item is not assignable".to_string(),
@@ -292,15 +304,13 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn place_root_resolution(&self, place_id: PlaceId) -> Option<ResolvedName> {
-        let root = self.place_root(place_id);
-        self.names.place_resolution(root)
-    }
-
-    pub(super) fn place_root(&self, place_id: PlaceId) -> PlaceId {
-        match &self.lowered.module.place(place_id).kind {
-            PlaceKind::Name(_) | PlaceKind::Expr(_) => place_id,
-            PlaceKind::Field { base, .. } | PlaceKind::Index { base, .. } => self.place_root(*base),
+    fn place_root_resolution(&self, place_id: PlaceId) -> Option<ResolvedName> {
+        match self.lowered.module.place(place_id).kind {
+            PlaceKind::Name(_) => self.names.place_resolution(place_id),
+            PlaceKind::Expr(expr) => self.names.expr_resolution(expr),
+            PlaceKind::Field { base, .. } | PlaceKind::Index { base, .. } => {
+                self.place_root_resolution(base)
+            }
         }
     }
 

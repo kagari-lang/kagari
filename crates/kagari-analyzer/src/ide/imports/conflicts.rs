@@ -25,7 +25,8 @@ impl Export<'_> {
         let catalog = &module.names().catalog;
         match target {
             ResolvedTarget::Namespace(NamespaceId::Associated(source))
-            | ResolvedTarget::Source(source) => {
+            | ResolvedTarget::Source(source)
+            | ResolvedTarget::UnitConstructor(source) => {
                 self.enumeration.is_some() && catalog.source_definition(source) == self.enumeration
             }
             ResolvedTarget::Namespace(namespace) => {

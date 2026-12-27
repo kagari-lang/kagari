@@ -20,11 +20,11 @@ pub struct PatternView<'a> {
 /// Unresolved pattern syntax. For example, `(x, .., z)` visits `x` then `z`
 /// with `rest == Some(1)`, and `Point { x, .. }` visits the shorthand `x` binding.
 /// Bare names carry provisional local IDs; resolution may select a unit variant
-/// outside ordinary declarations. Grouping adds no row.
+/// or unit struct constructor outside ordinary declarations. Grouping adds no row.
 #[derive(Debug, Clone, Copy)]
 pub enum PatternKind<'a> {
-    /// A required pattern is absent in damaged source, for example after
-    /// the colon in `Point { x: }`. This binds no name and proves no coverage.
+    /// A missing or rejected pattern, for example after the colon in `Point { x: }`
+    /// or an unsupported `Tag::<bool>`. This binds no name and proves no coverage.
     Missing,
     Wildcard,
     Or(PatternList<'a>),
@@ -43,6 +43,8 @@ pub enum PatternKind<'a> {
         fields: PatternFields<'a>,
         has_rest: bool,
     },
+    /// A qualified bare path or a positional constructor pattern. Resolution
+    /// determines the target; [`PositionalPatterns::is_bare`] distinguishes the forms.
     EnumVariant {
         path: PathNames<'a>,
         fields: PositionalPatterns<'a>,
@@ -85,14 +87,22 @@ impl<'a> PatternList<'a> {
 pub struct PositionalPatterns<'a> {
     pub elements: PatternList<'a>,
     pub rest: Option<usize>,
+    pub(super) bare: bool,
 }
 
 impl PositionalPatterns<'_> {
+    /// No argument list, including a bare name resolved as a constructor.
     pub fn empty(owner: PatternId) -> Self {
         Self {
             elements: PatternList::new(owner, &[]),
             rest: None,
+            bare: true,
         }
+    }
+
+    /// True for `api::Token`, false for `api::Token()`, `Token(..)` and tuples.
+    pub fn is_bare(self) -> bool {
+        self.bare
     }
 
     /// Maps the written children onto a known shape. No rest means exact arity.
@@ -203,11 +213,10 @@ pub(crate) enum LoweredPattern<'a> {
     },
     EnumVariant {
         path: Path<'a>,
-        fields: LoweredPositionalPatterns,
+        fields: Option<LoweredPositionalPatterns>,
     },
 }
 
-#[derive(Default)]
 pub(crate) struct LoweredPositionalPatterns {
     pub(crate) elements: SmallVec<[PatternId; 4]>,
     pub(crate) rest: Option<usize>,
@@ -245,7 +254,7 @@ pub(super) enum Pattern {
     },
     EnumVariant {
         path: IdRange<Symbol>,
-        fields: StoredPositionalPatterns,
+        fields: Option<StoredPositionalPatterns>,
     },
 }
 

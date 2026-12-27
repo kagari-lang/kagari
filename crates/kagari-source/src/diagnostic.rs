@@ -500,7 +500,7 @@ impl Display for DiagnosticKind {
                 write!(f, "expected `{{` to start function body")
             }
             Self::ExpectedStructBodyStart => {
-                write!(f, "expected `{{` to start struct body")
+                write!(f, "expected `{{` or `;` after struct header")
             }
             Self::ExpectedEnumBodyStart => write!(f, "expected `{{` to start enum body"),
             Self::ExpectedBlockEnd => write!(f, "expected `}}` to end block"),

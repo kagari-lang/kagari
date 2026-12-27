@@ -1,6 +1,6 @@
 //! Immutable import syntax, scope bindings and qualified namespace identities.
 use crate::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hir::{
         ids::{
             ConstId, EnumId, FunctionId, LoweringId, ModuleId, NativeTypeId, StaticId, StructId,
@@ -173,8 +173,10 @@ pub struct InstalledPrefixId {
 pub enum ResolvedTarget {
     /// A namespace that lookup can enter for the next path component.
     Namespace(NamespaceId),
-    /// A declaration owned by a qualified source unit.
+    /// A declaration in its primary namespace.
     Source(SourceDeclRef),
+    /// Value binding of a unit-like Script struct, sharing its Type declaration.
+    UnitConstructor(SourceDeclRef),
 }
 
 impl ResolvedTarget {
@@ -183,6 +185,15 @@ impl ResolvedTarget {
         match self {
             Self::Namespace(_) => NameNamespace::Type,
             Self::Source(source) => source.item.namespace(),
+            Self::UnitConstructor(_) => NameNamespace::Value,
+        }
+    }
+
+    /// Shared declaration for ownership and navigation, not role-sensitive lookup.
+    pub fn source(&self) -> Option<&SourceDeclRef> {
+        match self {
+            Self::Source(source) | Self::UnitConstructor(source) => Some(source),
+            Self::Namespace(_) => None,
         }
     }
 }
@@ -258,7 +269,7 @@ impl DirectiveResolution {
             .filter_map(LookupOutcome::target)
     }
 
-    /// A single-result query cannot choose between two different definitions.
+    /// Returns `None` for two resolved roles, even when they share a declaration.
     pub fn target(&self) -> Option<&ResolvedTarget> {
         let mut targets = self.targets();
         let first = targets.next()?;
@@ -371,13 +382,14 @@ pub struct ModuleImportFacts {
     /// Deduplicated module dependencies used for reachability and cache checks.
     pub dependencies: Arc<Vec<ModuleIdentity>>,
     pub(crate) participation_fingerprint: [u8; 32],
-    pub(crate) foreign_sources: HashSet<SourceDeclRef>,
+    // Ownership is shared, but only a selected Type path proves Type exposure.
+    pub(crate) foreign_sources: HashMap<SourceDeclRef, PerNamespace<bool>>,
 }
 
 impl ModuleImportFacts {
     /// Foreign declarations selected by bindings, written paths or implicit range syntax.
     pub fn foreign_sources(&self) -> impl Iterator<Item = SourceDeclRef> + '_ {
-        self.foreign_sources.iter().copied()
+        self.foreign_sources.keys().copied()
     }
 
     /// Span-free fingerprint of qualified references and implicit type participation.

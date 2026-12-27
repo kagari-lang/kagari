@@ -255,7 +255,7 @@ pub enum SyntaxKind {
     ConstDef,
     /// A module or named-function static with an explicit type and initializer. See [`StaticDef`](crate::ast::item::StaticDef).
     StaticDef,
-    /// A nominal struct declaration with named fields. See [`StructDef`](crate::ast::item::StructDef).
+    /// A unit-like or braced Script struct declaration. See [`StructDef`](crate::ast::item::StructDef).
     StructDef,
     /// A nominal enum declaration with unit or tuple-payload variants. See [`EnumDef`](crate::ast::item::EnumDef).
     EnumDef,

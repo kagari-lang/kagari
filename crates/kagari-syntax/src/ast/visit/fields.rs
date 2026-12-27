@@ -107,6 +107,7 @@ alternative_walk!(misc::GenericArgument { Type, Binding });
 alternative_walk!(misc::TraitApplication { Generic, Callable });
 alternative_walk!(item::FunctionBody { Block, Declaration });
 alternative_walk!(item::ModuleForm { External, Inline });
+alternative_walk!(item::StructForm { Unit, Record });
 alternative_walk!(item::NativeTypeModifier { Native, Host });
 
 impl Fields for SyntaxSite {
