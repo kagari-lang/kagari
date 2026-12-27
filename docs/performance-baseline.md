@@ -78,6 +78,138 @@ matched across revisions and engines. No GC occurred on the range samples.
   2996.1 → 2986.5 and 201.1 → 204.9 µs; JIT 2081.0 → 1964.1 and
   142.2 → 123.8 µs.
 
+### Value transfer audit after the range migration
+
+The previous section measures first calls. For a separate warm comparison,
+use isolated archives of `b4a18b3a2` and `f1135ba75`, the same host, toolchain,
+test profile, default jobs and separate time/work features above. Reuse each
+revision's own stripped fixed, stored and VL5 products, not each other's
+bytecode. Inputs were byte-identical across revisions. Run serial fresh
+processes with cached builds, no filesystem cache flush. Exclude compilation,
+linking, actor creation and binding. Observe the backend and check the result
+before timing, then check the batch sum. No observed JIT call entered the
+interpreter. No diagnostic invocation collected. This does not rule out GC
+in a longer timing batch. Counts are managed charges, not Rust allocations.
+
+**Paired observations.** Use one warmed actor per operation, except for 256
+fresh actors per fill/grow sequence; time those calls individually, checking
+the contents outside each interval. Fill includes lazy initialization; grow
+includes reading the last item. Times below are µs per call in the larger
+follow-up batch. The short exploratory batch and the follow-up disagreed on
+some directions, including long VM `manual`, VM `escaped`, JIT Full Vec read
+and VM `updates`. Do not infer small regressions or steady rates from them.
+
+| Input | Calls VM / JIT | VM before → after | JIT before → after | Work that changed or stayed |
+| --- | --- | --- | --- | --- |
+| `sweep(50001)` | 20 / 1200 | 6140 → 6379 | 45.7 → 43.7 | Same 50004 / 1 entries, no allocation |
+| `manual(1001)` | 2400 / 60000 | 27.4 → 32.3 | 0.72 → 0.78 | One entry, no allocation |
+| `manual(50001)` | 56 / 2400 | 1331 → 1628 | 27.4 → 24.1 | Same; result 1250025000 |
+| `escaped()` | 8192 | 2.51 → 3.45 | 1.80 → 0.38 | One fewer object; JIT helpers 8 → 3 |
+| Full bound check | 8192 | 0.52 → 0.87 | 0.80 → 0.20 | Empty object remains on VM only |
+| Array fill / read | 256 / 512 each engine | 11.1 → 15.9 / 58.3 → 103.1 | 19.2 → 1.04 / 56.5 → 0.41 | JIT read helpers 256 → 0 |
+| Vec fill / read | 256 / 512 each engine | 71.0 → 84.2 / 99.7 → 201.9 | 12.7 → 47.3 / 59.2 → 40.7 | JIT read helpers 256 → 128 |
+| Full Array fill / read | 256 / 512 each engine | 10.4 → 13.3 / 48.2 → 57.3 | 18.7 → 9.8 / 57.3 → 13.3 | Reads now allocate per item |
+| Full Vec fill / read | 256 / 512 each engine | 76.0 → 73.7 / 96.6 → 112.7 | 12.8 → 43.2 / 56.9 → 34.9 | Additional Native writes and read allocations |
+| Vec grow / Full Vec grow | 256 each | 2.50 → 3.26 / 2.88 → 2.57 | 1.32 → 2.05 / 1.44 → 1.43 | Payload 1024 → 1024 B / 1024 → 0 B |
+
+- [VM frame preparation](../crates/kagari-bytecode/src/verify/frame.rs) was
+  inspected at link, outside timing. `manual` went from no component frame
+  to one home and zero component access sites. `sweep` already had a frame:
+  one → four homes, 31 → 32 scalar slots, zero access sites either way.
+  [Dispatch](../crates/kagari-runtime/src/code/frame.rs) can consult an empty
+  access map; [calls](../crates/kagari-runtime/src/vm/call.rs) distinguish
+  mapped callers. This is not proof of their share of elapsed time. The two
+  skipped staging words execute per construction, not per yield.
+- `Range<i32>` and the former reference both use 8 B per array element.
+  [Buffer growth](../crates/kagari-runtime/src/heap/storage/arrays.rs) copies
+  payload in bulk; product storage also maintains occupancy. The Full Vec
+  growth sequence changed from 1 / 2064 B to 2 / 64 B including the indexed
+  read. After growth the Full read allocated 129 / 2064 B, ordinary read 0.
+- JIT Vec fill **route varied** between builds with the same stored bytes:
+  the earlier 260 → 262 helpers became 132 → 261 (Runtime entries 2 → 131,
+  private 258 → 129). Do not attribute the full timing delta to storage or
+  combine work counts from one build with times from another as a cost model.
+
+**Matched source controls at `f1135ba75`.** Compile to stripped Std with the
+same options. Warm the actor before both observation and timing. The following
+controls isolate work that was already present, not necessarily introduced by
+Range. Count each Runtime helper crossing separately from a general Native
+invocation or a private machine call.
+
+1. **Bounds versus fields.** Prepopulate 128 elements `x..(x+42)`. For 1024
+   iterations read once at `i % 128`, compare both ends against that index
+   and index + 42, return 42 on success and -1 otherwise (sum 43008). Use
+   the original `check` function, replace its two bound calls and enum
+   comparisons by field comparisons, then put those comparisons at the
+   read site. At 28 calls per batch VM Array took 580 / 210 / 128 µs
+   (3073 / 1025 / 1 frames), Vec 790 / 464 / 411 µs (5121 / 3073 / 2049).
+   All six had zero allocations. JIT Array used zero helpers, Vec 1024 in
+   all three variants. A separate build-and-check loop comparing `x..(x+42)`
+   to an explicit `Range` literal allocated nothing, with 1025 VM entries or
+   one JIT entry in both. Direct fields are equivalent for this concrete
+   range, not arbitrary `RangeBounds` implementations.
+2. **Replacement.** Repeat the [Point update](value-layout-design.md#whole-value-replacement-measurements)
+   at 0 and 1024 iterations. For a concrete Vec, saving `p = v[0]` and
+   writing `Point { x: p.x + 1, ..p }` through `set` or `v[0] =` gave the
+   same 5130 VM entries and 2052 JIT helpers. Explicit `y: p.y` matched.
+   Calling `p.shifted(1)` added 1024 VM frames but no JIT helpers. Reading
+   `v[0]` twice in the initializer gave 7178 VM entries and 3076 JIT helpers.
+   Every case returned 1048 including the saved point and charged only
+   3 / 96 B. A getter can observe mutation: this is not permission to merge
+   arbitrary reads. Local and Array base/full updates also had matching work.
+3. **Construction versus insertion.** Build `Vec<Range<i32>>` of length n
+   with `with_capacity(n)` and `push` or `from_fn(n, |j| ...)`; check length
+   plus both final endpoints (3112 at 1024). For 56 calls at 1024, VM took
+   678 / 267 µs and JIT 499 / 161 µs. VM charged 3 / 8400 B vs 4 / 8416 B;
+   JIT charged 3 / 8400 B vs **1028 / 41184 B**. At 128 JIT charged 3 vs
+   132 allocations. [The builder](../library/std/std/collections/sequence/vec.kgr)
+   avoids per-push metadata commits but its callback-to-Buffer path showed
+   n+1 general Native calls vs one. The allocation slope warrants tracing the
+   result handoff, not a blanket recommendation to use either spelling.
+
+**One-field control with persistent storage.** Replace only `u64` with
+`value struct PlayerId { val bits: u64 }`. Preinitialize a static Array,
+Buffer or Vec of 128 elements to their indices. Read and write once per step
+at `(37 * i) % 128`, adding one for the first half and subtracting one for the
+second. Sum the new values and read back slots 0 and 127. Expect 127 at zero
+steps and 67199 at 1024; the permutation restores all slots between calls.
+Use 52 calls, one batch, ns per step including entry and two final reads.
+Subtract the zero-step helper count only in the last column.
+
+| Container | VM raw / wrapped | JIT raw / wrapped | JIT loop helpers raw / wrapped |
+| --- | --- | --- | --- |
+| Array | 149 / 372 | 1.68 / 1.39 | 0 / 0 |
+| Buffer | 214 / 406 | 1.69 / 400 | 0 / 2048 |
+| Vec | 1093 / 1577 | 2.30 / 1195 | 0 / 2048 |
+
+No timed shape required managed allocation in the observed call. Array can
+use [direct product access](../crates/kagari-codegen/src/compact/physical/access.rs).
+[Primitive selection](../crates/kagari-runtime/src/code/compiled.rs) excludes
+non-move Product Buffer access. [Grouped calls](../crates/kagari-runtime/src/vm/jit/call.rs)
+still enter Runtime, even with zero general Native invocations. Wrapped Vec
+added three private calls per step over wrapped Buffer. The scalar loop can
+be optimized as a whole; this is neither a per-helper latency estimate nor a
+universal Vec slowdown factor.
+
+**Non-Range controls.** Both revisions had identical measured work counters
+for `updates`, `storage` and `advance`. That does not mean they were optimal:
+
+- `Wrap<u64>` local increments allocated nothing. Local `Wrap<Point>` added
+  32 B/step; replacing the first point of an array-held `Segment` added
+  2 × 48 B/step on both engines (1024 minus zero). [Frame selection](../crates/kagari-exec/src/layout/frame.rs)
+  excludes nested product fields even within the three-word limit. Segment
+  also exceeds it. Raising the limit alone would not handle nesting.
+- `advance(1024)` on two seven-field Particles returned 4100 with 2053 /
+  131456 B on VM but 4 / 320 B on JIT. `storage(128)` → `storage(129)`
+  increased both engines by 2 / 128 B with unchanged growth count. Unlike
+  direct array updates, the Vec workload constructs and reads wide elements
+  across calls. Removing either the zero or MAX `Some(PlayerId)` control from
+  a diagnostic copy reduced JIT by 2 / 32 B each, removing both by 4 / 64 B
+  to the VM total. VM charges were unchanged. This isolates the difference
+  to those expressions, not the precise allocation sites. The [wide enum
+  rule](../crates/kagari-exec/src/layout/transport.rs) recognizes raw i64/u64,
+  not a nominal wrapper. Keep the original extreme-value assertions.
+
 ## Step 20 on Windows
 
 First integration sample for [step 20](implementation-roadmap.md#scale-and-sustained-operation).

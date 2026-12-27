@@ -8,12 +8,15 @@ use kagari_bytecode::{
     verify::{Rule, VerifyError},
 };
 use kagari_runtime::{
-    compact::{DriveStatus, FutureRoot, RuntimeLimits, SharedProgram, patch::Error as PatchError},
+    compact::{
+        ArrayRoot, DriveStatus, FutureRoot, RuntimeLimits, SharedProgram,
+        patch::Error as PatchError,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use std::collections::HashSet;
+use std::{array, collections::HashSet};
 
 #[test]
 fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
@@ -90,6 +93,70 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
         );
         assert_eq!(small.call(reserve, (0,)).unwrap(), capacity);
         assert_eq!(small.call(saved, ()).unwrap(), 42);
+    }
+}
+
+#[test]
+fn value_transfers_preserve_positions_and_faults() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let bytes = build(
+        &session,
+        "memory:///value-transfers.kgr",
+        include_str!("../fixtures/measurements/value-transfers.kgr"),
+    )
+    .to_bytes(&cancel)
+    .unwrap();
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let program = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let replace = program.bind::<(u64, u64), u64>("replace").unwrap();
+        let snapshot = program.bind::<(), ArrayRoot<u64>>("snapshot").unwrap();
+        let mut actor = program.runtime(RuntimeLimits::default());
+        assert_eq!(actor.call(replace, (0, 0)).unwrap(), 127);
+        actor.start_backend_observation();
+        assert_eq!(actor.call(replace, (1024, 512)).unwrap(), 67199);
+        let calls = actor.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+
+        // Any permutation can pass the symmetric sum. Check the actual prefix
+        // via the independent Buffer-to-Array copy and a host slice.
+        assert_eq!(actor.call(replace, (3, 3)).unwrap(), 242);
+        let values = actor.call(snapshot, ()).unwrap();
+        let expected: [u64; 128] =
+            array::from_fn(|i| i as u64 + u64::from(matches!(i, 0 | 37 | 74)));
+        assert_eq!(actor.array_slice(&values).unwrap(), expected);
+
+        let nested = program.bind::<(u64,), i32>("nested").unwrap();
+        let tagged = program.bind::<(u64,), i32>("tagged").unwrap();
+        let discard = program.bind::<(u64,), i32>("discard").unwrap();
+        let callback = program.bind::<(u64,), i32>("callback").unwrap();
+        for (function, n, expected) in [
+            (nested, 1024, 1022),
+            (tagged, 0, -41),
+            (tagged, 1, -33),
+            (discard, 127, 42),
+            (callback, 0, 0),
+            (callback, 128, 424),
+            (callback, 1024, 3112),
+        ] {
+            actor.start_backend_observation();
+            assert_eq!(actor.call(function, (n,)).unwrap(), expected);
+            let calls = actor.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+        }
+        for index in [128, u64::MAX] {
+            assert_eq!(
+                actor.call(discard, (index,)).unwrap_err().kind(),
+                RuntimeErrorKind::IndexOutOfBounds
+            );
+        }
+        assert_eq!(actor.call(discard, (0,)).unwrap(), 42);
     }
 }
 

@@ -852,6 +852,385 @@ changes. Bind target width, layout policy, verified input, entry contract
 and dependencies into affected cache and AOT identities. Discard stale
 unpublished products. No per-field epoch checks or routine version bump.
 
+## Value transfer consolidation
+
+**Approved, implementation in progress.** This refines [selection](#selection-algorithm)
+for [steps 24–28](implementation-roadmap.md#value-layout-and-allocation).
+It neither changes the language nor reopens the Range migration. The
+[paired audit](performance-baseline.md#value-transfer-audit-after-the-range-migration)
+separates three costs: representation at rest, transport between operations
+and work still performed by the program. Optimize the first two at their
+owners. Do not require callers to inline methods or bypass `IndexSet`.
+
+Consider reading `PlayerId { bits: u64 }` from a prefilled Vec, incrementing
+its bits and replacing the element. The element already fits inline. A
+fixed Array can pass the bits through machine SSA, but a sealed Product
+Buffer call currently [declines primitive selection](../crates/kagari-runtime/src/code/compiled.rs)
+and [crosses Runtime](../crates/kagari-runtime/src/vm/jit/call.rs) even with
+components. The observed 2,048 extra crossings in 1,024 updates cost **no
+managed allocations**. Conversely, reading a zero-stride `RangeFull`
+allocated per element. Neither widening slots nor packing the heap more
+tightly fixes both. The goal is to keep a complete snapshot in an existing
+usable representation until a real consumer requires conversion.
+
+### Decision owners
+
+| Question | Authority and lifetime | Remove or avoid |
+| --- | --- | --- |
+| What value is this? | Exec [Applications](../crates/kagari-exec/src/layout/logical.rs) in dependency order: exact application, inhabited cases, ordered child edges, scalar domains and demand. Use the verified operand and active case to select a path. | No second type index, flattened program-wide leaf table or source-only proof. |
+| Where is it stored? | Installed owner layout, including the [Product recipe](../crates/kagari-exec/src/layout/storage/product.rs), offsets, stride and the owner's occupancy rule. Surviving storage keeps its installed encoding. | Do not recover nominal identity from offsets, stride, pointer equality or erased single-child recipes. |
+| What can move together? | Derive the bounded root-free scalar projection from existing child rows once for an eligible application. Feed [VM layouts](../crates/kagari-exec/src/layout/frame.rs) and [native carriers](../crates/kagari-exec/src/layout/transport.rs) separately. At an actual storage use pair the ordered components with the recipe for that exact application. | Replace independent direct-field tests as their consumers migrate. No new persistent IR, heap descriptor per value or recursive per-element discovery. |
+| Which positions must exist? | Bind VM offsets, stages and accesses from verified residual VM flow after iteration binding. Bind native groups and call windows in their own coordinates; use final SSA definitions and origins after expansion for physical lowering. | No second executable body, new wire field, common physical register numbering or global carrier policy. |
+| Who can commit? | The selected call, storage operation or checked adapter owns admission, original effects, status, conversion and publication. Runtime owns dynamic liveness, roots, Host authority and leases. | Do not replay effects or validate static field graphs in the hot loop. |
+
+For example, a single-child `Wrap<Point>` may share the two offsets of
+`Point`, but accessing its inner point still traverses the wrapper's field.
+Use the child's existing widths to slice the parent in declaration order;
+compose storage offsets only at the codec. A selected small use may walk
+bounded paths, not enumerate repeated subtrees to find out whether it fits.
+Reject optional projection early on indirect, uninhabited, ambiguous or
+excessive demand. Skip a proved empty subtree in constant time. Respect
+existing depth, checked arithmetic, allocation, cancellation and frame
+limits. Retain the current fallback for mixed roots and unsupported shapes.
+Keep the VM layout canonical per application within the environment. Native
+eligibility never vetoes a VM span; an unavailable VM conversion does not
+forbid private SSA or change persistent storage.
+
+#### Coordinate changes before enabling new shapes
+
+1. **Construction is not storage.** Today [nested construction](../crates/kagari-runtime/src/vm/frame.rs)
+   and [managed conversion](../crates/kagari-runtime/src/vm/frame/value.rs)
+   both use `Field.tail`. For `P { empty: Empty, p: Point, bits: u64 }`
+   with a two-scalar point, Compact takes two reference arguments and
+   one scalar. The component span has three scalars. With both children
+   inline the managed struct also has three scalars, but no child edges.
+   Keep the verified constructor bank indices (including the empty argument)
+   and component ranges distinct. Bind conversion from existing
+   [StructStorage and StoredField](../crates/kagari-bytecode/src/verify/layout.rs),
+   not a second inferred tail. Charge, pack, validate and unpack the inline
+   spans in the owner; recurse and charge a child only for a physical
+   managed edge. Keep the ordinary mapping when no field changes carrier.
+   Move this binding into the Bytecode preparation that knows both views;
+   Exec must not depend on Bytecode. Keep a shape managed until construction,
+   projection, VM and machine adapters agree. The example tests correct
+   fallback too; erasing an empty subtree cannot renumber fields.
+2. **Transport is not storage eligibility.** At step 24, before
+   [group binding](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+   retires a reference, intersect the candidate with the operation's actual
+   consumers. `Array<TaggedPoint>` with `point: Point, tag: i32` fits three
+   words but its recipe is not flat. Unlike `Wrap<Point>`, it fails the
+   [current projection](../crates/kagari-bytecode/src/native/jit/managed.rs)
+   prerequisite for grouped load/store. Keep the original connected uses
+   if any required codec, literal, repeat, projection or recovery cannot
+   consume the mapping. Never discover this via a failed `expect` after
+   rewriting. The Buffer helper can have different capabilities from direct
+   lowering. Step 25 measures storage; it does not supply missing safety
+   conditions for step 24.
+
+### Handoffs and observation
+
+Apply [split-value rules](#when-can-a-value-stay-split) to the complete
+producer-to-consumer path, including copies, joins, true calls and failures.
+Use the following distinctions in existing selectors, **not** a new runtime
+discriminant on every local:
+
+- **No payload.** Only erase a proved initialized, inhabited, root-free
+  product with no component words when all uses can preserve that fact.
+  Retain evaluation, constructors' effects, receiver/index checks, presence,
+  call polls and original error sites. A successful empty read is still a
+  definition. A zero stride alone says nothing about Unit words, Never,
+  vacancy, null, an unwritten destination or a call with no result. Start
+  with local producer/consumer chains. Keep the checked representation
+  across unsupported calls, joins, watches or suspension. No shared dummy
+  object, new marker or `ScalarGroup::Zero`.
+- **Existing direct word, span or group.** Keep legal immediate encodings
+  first. For small nested scalar products use the same projection for
+  construction, member access, snapshots, replacement, argument and return
+  placement and element codecs. Apply the coordinate changes above before
+  relaxing either selector. Keep the current three-word limits and distinct
+  VM and native root budgets.
+- **Private definitions.** Wider values can remain in existing native SSA
+  while every observer and exceptional edge is covered. Do not expand all
+  VM homes or force a new wide ABI to optimize `Particle`. At an unsupported
+  real call, escape, parked frame or external adapter, keep the checked
+  representation at its original legal materialization point. Do not sink
+  a required allocation past another fault or observable effect.
+
+Prepare the whole destination before publication. Keep old and incoming
+roots traced across admission, callbacks, collection and reentry. Reacquire
+bases after growth or collection. Preserve charge-before-pack, barriers,
+Host retention, parking and cleanup on every exit. Commit the complete
+result, clear inactive positions and retire inputs once in the order of
+[the owning boundary](#frames-calls-and-returns). Execution status, tag,
+result marker and initialization are separate. A missing optimization proof
+keeps the original checked route **before entry**; bad dynamic input still
+fails. Only a pre-commit miss with valid original state can resume the
+original operation. Never rerun earlier calls, committed mutations or polls.
+
+The ordinary [VM pack boundary](../crates/kagari-runtime/src/vm/frame/boundary.rs)
+preflights the complete charge. Running and parked watches currently call
+`pack` directly (the [GC review](gc-implementation-redteam-review.md) M3).
+Preserve each observer's error order. In particular, [parked watches](../crates/kagari-runtime/src/vm/parking.rs)
+can lack a watch-only edge filtered by Host policy. Determine the active
+case and availability of its required edges **before** heap admission:
+return `UNAVAILABLE` for that missing edge even under exhausted quota;
+do not demand inactive roots. Keep live-watch access and retention checks.
+Before expanding observed shapes, have each watch owner publish its legal
+root set, preflight under bounded heap and pending sweep, then obtain
+fresh words from the protected source for noncollecting pack. If that owner
+cannot safely poll, do not enable the new placement there. Do not insert a
+poll inside recursive pack or while borrowing a parked chain. Test a budget
+that fits only the child and a recoverable sweep with enough total space.
+
+For `Vec::from_fn` trace closure result creation, return, adaptation,
+argument staging and Buffer consumption separately at 0, 128 and 1,024.
+Locate the charged allocation and the first incompatible edge before
+changing a carrier. If supported, return into protected caller positions,
+then let the checked consumer read the completed value. Never lend a
+Buffer address to the callback. A callback may trap, reenter or collect.
+Retain selected closure body, captures, provider and environment, but
+resolve ordinary inner calls against the current installation. Preserve
+named-function and erased entries. Convert with the producing lease live
+when the actual destination differs. Invalidate dependent native products
+and discard stale artifacts under [existing update rules](#storage-lifetime-and-updates).
+
+A [CallClosure](spec/bytecode.md) result destination is not the selected
+callee ABI. [Group assignment](../crates/kagari-bytecode/src/verify/groups/assign.rs)
+does not currently bind that call and [dynamic exports](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+use managed results. If the trace implicates this edge, bind the result
+only at the verified call site with the existing call action and checked
+conversion first. A successful [reference reply](../crates/kagari-runtime/src/vm/jit.rs)
+does not write the scalar result area. Require every route to populate the
+same complete destination or keep the managed site. Only admit a direct
+component return for a proven matching entry and all its ingress paths.
+Test a retained zero-capture closure and a named function value at one site
+with expansion off: update the named implementation and remove the new
+address-taking expression. Check actual returned fields from the retained
+body versus the current named target, including a dispatch miss.
+
+Likewise, diagnose the two `Some(PlayerId)` extreme-value expressions
+before broadening any enum selection. Where a proven nested projection can
+use an existing tag plus payload, preserve the installed ordinal order,
+all 64 bits including zero and MAX, inactive clearing and `None` distinct
+from a hole. A nominal wrapper supplies no new niche. Leave the shared
+`WideEnum::integer` storage predicate unchanged. `GetEnumPayloadRef`
+currently assumes two words for a non-root group; `PlayerId` needs one,
+not the enclosing tag. Bind the variant's actual slice and the exact
+application's managed conversion together. `Some(PlayerId)` has a child
+edge where `Some(u64)` has scalar data. A [bare wide codec](../crates/kagari-runtime/src/vm/aggregate/value.rs)
+or group marker cannot reconstruct that edge. Keep managed fallback until
+both directions work, including Host return and adjacent live words.
+If a surviving wide or indirect call needs a new convention, stop and
+bring the measured edge
+back to this plan rather than adding a second calling convention here.
+
+### Installed element access
+
+Keep two origins: a verified fixed Array operation and a call to a sealed,
+actually installed Buffer provider. At linking retain the exact application,
+checked owner recipe and allowed operation. Select direct Buffer **read or
+write only** for a matching root-free grouped window, valid result and
+direct heap access. Extend the existing [installed operation and Product
+transfer](../crates/kagari-exec/src/jit.rs) path, referencing the bound recipe
+through its owner, not `ArrayKind::Product` alone. Check the origin, effect,
+window and component correspondence in the shared graph. Preserve the
+original call PC, target dependencies, poll, recovery and retirement. Do
+not relabel it as a fixed-array instruction or use Array recovery for a
+Native miss. Constructors, shift/insert, bulk movement, root conversions
+and unsupported backends retain their respective checked paths.
+
+Specifically keep `Primitive` as the call-window consumer. Use an installed
+read/write carrying a reference to the recipe in the existing installation
+scope; derive the field transfer from `CallArgs` and `JitSlot` at lowering,
+not a duplicate vector of SSA operands. Check `Action::BufferGroup` against
+one receiver and scalar index plus either a matching root-free group result
+or its staged scalar suffix and Unit result. Recover deferred roots and the
+actual remapped scalar base, not just Compact argument offsets. Treat a
+certified read as indexed `Local` and write as indexed `Store` only with
+terminal faults and no Runtime admission. The [general entry](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+must still issue the original banked call; [the helper](../crates/kagari-runtime/src/vm/jit/call.rs)
+requires a live receiver window, not a scalar-only snapshot. Keep poll
+ownership on the selected route. If the installed path cannot represent
+the required read exit check before publication, keep the helper in that
+mode. Do not infer installed authority in offline code from an import name.
+
+Share the field load/store loop in [physical access](../crates/kagari-codegen/src/compact/physical/access.rs),
+not the initialization policy. Match the independent [heap implementation](../crates/kagari-runtime/src/heap/storage/arrays.rs):
+
+1. Evaluate once, left to right. Keep the receiver rooted. Check the full
+   unsigned index before narrowing, unless the existing bounds proof
+   covers it. Out of bounds reports `ArrayIndexOutOfBounds`. A fixed
+   published Array is full. For a Buffer, `InRange` saves a comparison,
+   **not** the physical capacity needed to find the bitmap. Use the exact
+   capacity of this receiver or load it, never Vec length or a lower bound.
+2. From the admitted allocation, payload starts at `PRODUCT_DATA`; the
+   Buffer bitmap starts after `capacity * stride` bytes. Use checked target
+   offsets, `index / 8` and bit `index % 8` even at stride zero. No data
+   access for an empty payload. Test presence before decoding; an in-range
+   hole is a Script trap at the call, not a stale handle or quota failure.
+   Preserve access errors before any required wrapper allocation. A read
+   stages the complete result through its required exit poll before publish.
+3. For writes prepare every input and all checks before mutation. Preserve
+   width, signedness and floating bits. Write the complete payload and set
+   presence last, preserving adjacent bits. No failure, call, poll or
+   collection between first store and commit, no destructive exit poll or
+   miss afterwards. Never carry interior addresses across a transition.
+
+`Vec` remains Script: length, bounds, Guard, revision, growth and failed
+edits stay there. Keep calls to user `Index`, `IndexSet` and `RangeBounds`.
+Two reads can observe different mutations. The matching `set`/indexed and
+base/explicit update controls give no basis for a syntax rewrite. Reassess
+residual Std calls only after measuring the same workload on the new path.
+
+### Residual VM work
+
+Use the final [verified flow](../crates/kagari-bytecode/src/verify/frame.rs)
+to answer four independent questions. Does a staged source need a layout
+exemplar? Does any input, writer, return, watch, root or boundary need
+positions? Does any instruction need a component access lookup? Can the
+child overlap the ordinary window without overwriting live spans or staging?
+Resolve exemplar references to the existing layout before dropping any
+home used only for that purpose. Preserve exact offsets, maximum outgoing
+capacity over all writers, root clearing, stack admission and both VM and
+native coordinates. Omit empty access lookups independently of storage.
+Drop a component frame only when **all** its remaining roles disappear.
+Do not infer overlap from zero access sites. Keep private counted-loop
+bindings, original PCs and cancellation. Do not attribute ordinary same-image
+calls to reload conversion: profile projection, argument copies, frame entry
+and return separately; use the existing same-image proof where applicable.
+
+Do not introduce per-site overlap for mapped callers. [Call admission](../crates/kagari-runtime/src/vm/call.rs)
+and [parking](../crates/kagari-runtime/src/vm/parking.rs) depend on the
+same contiguous frame geometry. Preserve it through capture, restore and
+unwind. Test an async parent with dead component locals but nonempty outgoing
+space whose child suspends again. Only a fully unmapped caller regains the
+ordinary overlap policy in this proposal.
+
+Across images the current argument and return paths can recursively compare
+layouts. Two N-case enums with the same shared inner application in every
+outer case fit three words but naive equality can visit N² cases. Do not
+extend that scan to a new fast path. Check the actual binding's compatible
+application and encoding at preparation where available, visiting each
+reachable application pair once with cancellation and bounded scratch.
+Reuse only for that binding's lifetime. Do not precompute all image pairs,
+pin retired code or assume equal widths imply compatibility. For dynamic
+pairs without that proof retain the checked conversion at selection; do not
+force extra boxing merely to avoid comparison. Measure the retained-call
+control separately before changing existing dynamic comparisons.
+
+### Implementation cuts and rejection tests
+
+These are buildable cuts within the roadmap, not a bypass of earlier
+scale, verifier or execution dependencies. Carry each change through its
+consumers together. Delete displaced predicates, copies and temporary
+instrumentation with their last use. Unsupported routes remain real controls.
+
+| Step | Replacement and dependency | Gate before proceeding |
+| --- | --- | --- |
+| 24 · establish ownership | Freeze the paired workloads, actual routes and first materialization sites. Map existing producer, conversion and last observer; use temporary diagnostics outside timings. | Match results, final state, original faults, allocation sites and crossing counts. Separate callback, enum, wide, nested and empty cases. An unknown site is not permission for a speculative fix. |
+| 24 · complete small transfers | Bind construction and managed conversion first; gate group consumers before enabling nested shapes. Elide proved empty chains independently of nonempty groups. | Remove per-step wrappers on local `Wrap<Point>` and the empty control below. Check a managed round trip through an ungrouped entry, stripped three-word `TaggedPoint` Array get/set, different nominal types, Unit, repeated empty DAG, non-expanded calls and over-budget `Segment`. |
+| 25–26 · verify storage and lifetime | Measure surviving temporary and retained costs with the existing storage. Reuse checked storage facts only for their lifetime. No new heap format or collector. | Compare independent field values and occupied slots, 128/129 growth, retained bytes, quota/trap order, forced GC, aliased replacement and failed growth. Keep charged wide, mixed and escaped controls. |
+| 27 · specialize residual VM work | Remove exemplar-only storage and empty dispatch work where proved. Preserve mapped staging, checked return and actual target conversion. | Inspect `manual` and `sweep` independently; count access probes, extents, copies and frames, not just installed homes. Exercise another same-type staged local, mixed writers, debugger, parked roots, depth failure and cancellation. |
+| 28 · direct installed access | Migrate eligible Product Buffer calls through installation, graph validation and shared physical lowering, then narrow the old blanket refusal. | Target zero incremental **element** helpers for the eligible persistent `PlayerId` Buffer and Vec loop, not zero Script calls. Check Array and raw controls, capacity ≠ length, 0/7/8/last, holes, release/reuse, huge index, overlap, polls and forced fallback. |
+| 28 · close measured handoffs | Recheck callback, optional and wide paths after the shared changes. Remove only demonstrated residual conversions within existing placements. | Compare allocation slopes, private calls and code size with expansion on/off, current and retained providers, callback failure after prior effects, zero/MAX and inactive payloads. Publish remaining misses by edge, not a blanket zero-allocation claim. |
+
+Two controls prevent false acceptance:
+
+- In stripped Compact, read a **published fixed Array of empty products**
+  with a dynamic index into a dead, unwatched local. Require no per-read
+  wrapper and the original out-of-bounds trap on VM and native. This can
+  retain the access without a result carrier. Separately rerun the original
+  generic `RangeBounds<i32>` Full Array/Vec reads and Vec fill at 128 and
+  after growth. Report the first blocking call or observation, allocation
+  slope and general Native calls for each. Local success cannot close a
+  remaining 16 B/item regression. The grouped Buffer fast path does not
+  transport zero words; use the checked path for those calls.
+- Keep the symmetric `PlayerId` timing loop. A different permutation can
+  still restore every slot and return 67199. Outside timing, run just the
+  first three increments on fresh storage. Read through an independent
+  checked path: only slots 0, 37 and 74 changed, to 1, 38 and 75. Also
+  verify a successful write followed by a vacant read traps at the second
+  call with the first edit intact. Require actual installed execution and
+  identify helper sites, not just an aggregate count or a VM fallback.
+
+At every affected cut compare source and independently verified stripped
+Compact, including malformed or mismatched origins at the owning boundary.
+Exercise both VM and actual native entry, fallback and existing LLVM/AOT
+consumers as affected. Keep independent expected values and trap locations;
+never derive both oracle and lowering from the projection. Use matched
+builds and warmups, count work outside timings, report preparation time,
+peak memory, frame/code growth and individual regressions. If diagnostic
+and timed builds select different routes, report them separately. Do not
+use one route's work counts to explain another's elapsed time. Reuse the
+[measurement controls](#measurement-gates) and [baseline](performance-baseline.md#value-transfer-audit-after-the-range-migration).
+A missed gate requires diagnosis before further optimization. Sample focused
+local tests and run repository implementation checks; reserve exhaustive
+backend/platform matrices for CI and integration for step 30.
+
+#### Cut 1: observed materialization sites
+
+At `77ba8b320`, reloaded the [audit inputs](performance-baseline.md#value-transfer-audit-after-the-range-migration)
+and VL5 stripped products on the same Windows machine and toolchain.
+Instrumented temporary Runtime, Stdlib, driver and Cranelift wrapper builds
+(opt-level 0, 64 codegen units, cached compiler dependencies, work features,
+serial processes) identified successful constructor reservations, ordinary
+charges, fallback effects, machine return roots and Buffer inputs. Match
+by operation and original word within the producer, not global SSA IDs.
+Compare ordinary charges plus inline bitmap counts with invocation totals;
+leaf reservations are already ordinary charges. No timing inference. All 99
+observations matched values or expected errors and actual engines, including
+JIT with call expansion disabled. None collected, so within-call root identity
+was comparable. Seventeen matched rows per engine reproduced the previous
+work counts. No stress, offline or reload inference from this diagnostic.
+
+- `Vec::from_fn` at 1,024: the callback's `MakeStruct` produced 1,024
+  32-byte Range roots (999 bitmap, 17 successful leaf, 8 effect). Each
+  machine `ReturnRef` supplied that same root to the builder's ordinary
+  Buffer write. `CallClosure` and its private arms used root results, not
+  group destinations. No return adapter allocation. The fixed extra 16 B
+  versus push is the closure. With only the final read guarded at zero,
+  JIT charged 4/96 B, 132/5,232 B and 1,028/41,184 B at 0/128/1,024;
+  VM charged 4/96 B, 4/1,136 B and 4/8,416 B. The original unguarded
+  zero case underflows at `n - 1`.
+- In `storage`, each zero/MAX `MakeStruct` produced a 16 B ID and
+  `MakeEnum` a 16 B wrapper containing that edge. `unwrap` returned the
+  same child. Neither `None` nor `unwrap` caused the difference. The VM
+  used components. Preserve the original checks at both 128 and 129.
+- In `nested` the outer `Wrap` constructor alone charged 32 B initially
+  and per iteration on both engines. In `advance`, VM `ArrayGetRef` and
+  `MakeStruct` each charged 64 B per iteration; the JIT loop used seven
+  private SSA components. Wide Vec stores construct before the Script
+  call and reads materialize at Buffer return. Keep those real-call costs
+  separate from private SSA and do not widen the general ABI.
+- A dynamic dead read from a published empty Array charged 16 B at
+  `ArrayGetRef` on success and nothing on bounds failure (128 and MAX).
+  A later valid call still returned 42. The [transfer controls](../crates/kagari/tests/fixtures/measurements/value-transfers.kgr)
+  keep observable witnesses separate from the temporary trace.
+
+**Design review disposition.** Independent review and cross-checks moved
+storage conversion and consumer admission ahead of group rewriting, kept
+mapped frame geometry fixed and separated callback selection from result
+publication. The asymmetric index witness and the unavailable parked watch
+are required controls, not reported runtime failures. The generic empty
+call chain, actual callback and enum allocation sites, dynamic cross-image
+comparison cost and cancellation-enabled direct read remain open until
+measured or proven. Do not close them on a local, inlined or default-mode
+success. Review a new ABI or wider transport separately if evidence requires it.
+
+### Mechanisms borrowed and limits
+
+- [Swift 6.0.3 type layout](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst#L29-L45)
+  separates size, alignment and stride. Keep that distinction, not Swift's
+  padding rules or a claim that stride defines parameter passing.
+- [CoreCLR 9.0.0 return buffers](https://github.com/dotnet/runtime/blob/v9.0.0/docs/design/coreclr/botr/clr-abi.md#L101-L107)
+  distinguish result ownership and barrier assumptions. The cited optimization
+  is marked disabled. Use Kagari's protected caller positions, not a borrowed
+  heap slot or a new platform ABI.
+- [OpenJDK 25+36 C2 scalar replacement](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/macro.cpp#L871-L894)
+  backs out incomplete safepoint reconstruction. Require full observer
+  coverage up front; Kagari does not have JVM deoptimization or need to
+  build it for this change.
+
 ## Delivery sequence
 
 No VL step has passed production acceptance. Follow the [single-machine

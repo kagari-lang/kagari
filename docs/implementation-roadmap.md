@@ -3335,7 +3335,15 @@ consistent with the [installed layouts](architecture.md#value-struct-layout-and-
 The [VL5 measurements](value-layout-design.md#compact-layout-and-replacement-acceptance)
 cover VM, machine execution and the actual Std Vec path.
 
-Use the existing workload owners for the measured limits.
+The approved [value transfer consolidation](value-layout-design.md#value-transfer-consolidation)
+connects the [paired audit](performance-baseline.md#value-transfer-audit-after-the-range-migration)
+to these existing owners. Its [implementation cuts](value-layout-design.md#implementation-cuts-and-rejection-tests)
+separate bounded value transfer at 24, storage and lifetime controls at
+25–26, residual VM work at 27 and installed Product access and measured
+handoffs at 28. No new language, portable format or public ABI is proposed.
+The [first diagnostic cut](value-layout-design.md#cut-1-observed-materialization-sites)
+locates the actual allocations. These focused changes do not close the
+preceding scale work or the wider execution and performance gates.
 
 - At 24, compare surviving nested calls and temporary structural Hash
   tuples with their expanded controls. Keep wide and mixed snapshots live
@@ -3435,12 +3443,27 @@ Local coverage sampled the boundaries most likely to change:
 platform matrices. A separate existing Sema failure in
 `core_only_client_imports_the_authored_traits_selected_by_language_roles`
 uses a fixture missing `IndexSet` from the earlier indexed-write change.
-Keep the measured storage limits with [steps 24–28](#value-struct-decision):
-zero-field `RangeFull` reads now materialize 16 B per element on both engines,
-and JIT Full Vec writes use the general Native path. Measure shared empty-value
-transport, VM component transfers and Buffer helpers before changing them;
-retain occupancy, bounds, GC, cancellation and observable trap order. This
-is not a general zero-allocation or throughput claim.
+Use the [value transfer audit](performance-baseline.md#value-transfer-audit-after-the-range-migration)
+with the existing [steps 24–28](#value-struct-decision), not a Range-only
+optimization. The controls separate spelling, storage and execution:
+
+- **24–26:** trace zero-field reads (16 B per item), nested value transfers,
+  `Some(PlayerId)` and the JIT `Vec::from_fn` callback result. Separate
+  creation of a temporary carrier from storage stride and escaping identity.
+  Keep the paired 0/1024 updates and 128/129 growth controls.
+- **27:** compare VM component staging and projection against scalar calls.
+  `manual` acquired a frame with no component accesses. Establish remaining
+  layout, root and outgoing-window needs before skipping any frame work.
+- **28:** prioritize the flat Product Buffer read/write boundary. The
+  persistent single-field control isolates two JIT helper crossings per
+  update even without managed allocation. Separate Std calls from Buffer
+  work and record actual routes: Vec fill entry selection differed between
+  builds. Keep Array, scalar Buffer, direct Vec and callback controls.
+
+Retain Guard, occupancy, bounds, aliasing, GC, cancellation, reload and
+observable trap order. The [layout references](value-layout-design.md#reference-mechanisms)
+separate storage and call representation; they do not determine these
+costs. No timing sample alone justifies changing the ABI or the language.
 
 ## Indexed replacement protocol
 
