@@ -5,29 +5,33 @@ use crate::{Error, Result as SdkResult};
 use blake3::{Hash, Hasher};
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::storage::{Error as StoreError, Store, directory, file, publication::Staged};
+use kagari_sema::db::persistence::BodySession;
 use std::{
     fs::File,
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Seek},
+    iter,
     path::{Path, PathBuf},
 };
 
 const DELIVERY: &str = "delivery.bin";
 const OWNER: &str = "owner";
-
-type Delivery = ([u8; 32], Vec<u8>);
+// Seal, exact input identity, delivery length and previous generation seal.
+const HEADER_BYTES: u64 = 32 + 32 + 8 + 32;
 
 pub(super) struct Ticket {
     store: Store,
     directory: PathBuf,
     scope: [u8; 32],
     predecessor: Option<Hash>,
-    pub(super) previous: Option<Delivery>,
+    pub(super) previous: Option<Vec<u8>>,
+    pub(super) history: Vec<Vec<u8>>,
 }
 
 impl Ticket {
     pub(super) fn open(
         root: &Path,
         scope: [u8; 32],
+        exact: [u8; 32],
         cancel: &CancellationToken,
     ) -> SdkResult<Option<Self>> {
         cancel.check()?;
@@ -44,50 +48,87 @@ impl Ticket {
                 scope,
                 predecessor: None,
                 previous: None,
+                history: Vec::new(),
             };
             if let Some((seal, mut input)) = ticket.current(false)? {
                 ticket.predecessor = Some(seal);
-                ticket.previous = ticket.read(seal, &mut input, cancel)?;
+                ticket.read(seal, &mut input, exact, cancel)?;
             }
             Ok(ticket)
         })
     }
 
+    // A stale delivery can be skipped without reading its packages. Exact
+    // hits need no query bytes. BodySession checks each hint's own seal and
+    // compilation domain, independently of the delivery checksum.
     fn read(
-        &self,
+        &mut self,
         seal: Hash,
         input: &mut File,
+        exact: [u8; 32],
         cancel: &CancellationToken,
-    ) -> Result<Option<Delivery>, StoreError> {
+    ) -> Result<(), StoreError> {
         let mut identity = [0; 32];
+        let mut len = [0; 8];
         let path = self.directory.join(DELIVERY);
-        if !read_header(input, &path, &mut identity)? {
-            return Ok(None);
+        let mut prior = [0; 32];
+        if !read_header(input, &path, &mut identity)?
+            || !read_header(input, &path, &mut len)?
+            || !read_header(input, &path, &mut prior)?
+        {
+            return Ok(());
         }
-        let mut checksum = self.checksum(&identity);
-        let mut data = Vec::new();
-        let mut chunk = [0; 16 * 1024];
-        loop {
-            check(cancel)?;
-            let len = input
-                .read(&mut chunk)
+        let size = u64::from_le_bytes(len);
+        let total = input
+            .metadata()
+            .map_err(|error| access(&path, error))?
+            .len();
+        if size > total.saturating_sub(HEADER_BYTES) {
+            return Ok(());
+        }
+        if identity == exact {
+            let mut checksum = self.checksum(&identity, &len, &prior);
+            let Some(data) = read_frame(input, &path, size, cancel, |chunk| {
+                checksum.update(chunk);
+            })?
+            else {
+                return Ok(());
+            };
+            if checksum.finalize() == seal {
+                self.previous = Some(data);
+                return Ok(());
+            }
+        } else {
+            let Ok(offset) = i64::try_from(size) else {
+                return Ok(());
+            };
+            input
+                .seek_relative(offset)
                 .map_err(|error| access(&path, error))?;
-            if len == 0 {
+        }
+        for _ in 0..2 {
+            let mut size = [0; 4];
+            if !read_header(input, &path, &mut size)? {
                 break;
             }
-            if data.try_reserve(len).is_err() {
-                return Ok(None);
+            let bytes = u32::from_le_bytes(size);
+            if bytes == 0 || bytes as usize > BodySession::MAX_LAYER_BYTES {
+                break;
             }
-            data.extend_from_slice(&chunk[..len]);
-            checksum.update(&chunk[..len]);
+            let Some(frame) = read_frame(input, &path, u64::from(bytes), cancel, |_| {})? else {
+                break;
+            };
+            self.history.push(frame);
         }
-        Ok((checksum.finalize() == seal).then_some((identity, data)))
+        Ok(())
     }
 
-    fn checksum(&self, identity: &[u8; 32]) -> Hasher {
+    fn checksum(&self, identity: &[u8; 32], len: &[u8; 8], prior: &[u8; 32]) -> Hasher {
         let mut checksum = Hasher::new();
         checksum.update(&self.scope);
         checksum.update(identity);
+        checksum.update(len);
+        checksum.update(prior);
         checksum
     }
 
@@ -97,10 +138,21 @@ impl Ticket {
         self,
         identity: [u8; 32],
         parts: &[&[u8]],
+        query: &[u8],
         cancel: &CancellationToken,
     ) -> SdkResult<()> {
         optional(|| {
-            let mut checksum = self.checksum(&identity);
+            let Some(size) = parts
+                .iter()
+                .try_fold(0u64, |size, part| size.checked_add(part.len() as u64))
+            else {
+                return Ok(());
+            };
+            let len = size.to_le_bytes();
+            // A -> B -> A must invalidate an outstanding writer for the
+            // first A even if the last delivery contains identical bytes.
+            let prior = self.predecessor.as_ref().map_or(&[0; 32], Hash::as_bytes);
+            let mut checksum = self.checksum(&identity, &len, prior);
             for chunk in parts.iter().flat_map(|part| part.chunks(64 * 1024)) {
                 check(cancel)?;
                 checksum.update(chunk);
@@ -108,14 +160,30 @@ impl Ticket {
             let seal = checksum.finalize();
             let mut frames: Vec<&[u8]> = Vec::new();
             if frames
-                .try_reserve_exact(parts.len().saturating_add(2))
+                .try_reserve_exact(parts.len().saturating_add(8))
                 .is_err()
             {
                 return Ok(());
             }
             frames.push(seal.as_bytes());
             frames.push(&identity);
+            frames.push(&len);
+            frames.push(prior);
             frames.extend_from_slice(parts);
+
+            let mut lengths = [[0; 4]; 2];
+            let current = iter::once(query)
+                .filter(|q| !q.is_empty() && q.len() <= BodySession::MAX_LAYER_BYTES);
+            let prior = self
+                .history
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|q| *q != query);
+            for (prefix, frame) in lengths.iter_mut().zip(current.chain(prior)) {
+                *prefix = (frame.len() as u32).to_le_bytes();
+                frames.push(prefix);
+                frames.push(frame);
+            }
             let _writer = self.store.try_write(cancel)?;
             let observed = self.current(true)?.map(|(seal, _)| seal);
             if self.predecessor == observed {
@@ -174,7 +242,31 @@ impl Ticket {
     }
 }
 
-fn read_header(input: &mut File, path: &Path, buffer: &mut [u8; 32]) -> Result<bool, StoreError> {
+fn read_frame(
+    input: &mut File,
+    path: &Path,
+    size: u64,
+    cancel: &CancellationToken,
+    mut visit: impl FnMut(&[u8]),
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let mut input = input.take(size);
+    let mut data = Vec::new();
+    let mut chunk = [0; 16 * 1024];
+    while input.limit() != 0 {
+        check(cancel)?;
+        let len = input
+            .read(&mut chunk)
+            .map_err(|error| access(path, error))?;
+        if len == 0 || data.try_reserve(len).is_err() {
+            return Ok(None);
+        }
+        data.extend_from_slice(&chunk[..len]);
+        visit(&chunk[..len]);
+    }
+    Ok(Some(data))
+}
+
+fn read_header(input: &mut File, path: &Path, buffer: &mut [u8]) -> Result<bool, StoreError> {
     match input.read_exact(buffer) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(false),
@@ -207,49 +299,93 @@ mod tests {
     use super::*;
     use std::{fs, process};
 
-    #[test]
-    fn only_the_current_owned_delivery_can_be_replaced() -> SdkResult<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    fn store_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .unwrap()
             .join("target")
-            .join(format!("sdk-store-{}-{}", process::id(), fastrand::u64(..)));
+            .join(format!("sdk-store-{}-{}", process::id(), fastrand::u64(..)))
+    }
+
+    #[test]
+    fn misses_rotate_two_hint_frames_and_hits_ignore_a_truncated_history() -> SdkResult<()> {
+        let root = store_root();
         let cancel = CancellationToken::default();
-        let open = || Ticket::open(&root, [1; 32], &cancel).map(Option::unwrap);
+        let open = |exact| Ticket::open(&root, [1; 32], [exact; 32], &cancel).map(Option::unwrap);
+        open(2)?.publish([2; 32], &[b"first"], b"q1", &cancel)?;
+        let second = open(3)?;
+        assert!(second.previous.is_none());
+        assert_eq!(second.history, [b"q1".to_vec()]);
+        second.publish([3; 32], &[b"second"], b"q2", &cancel)?;
+        open(4)?.publish([4; 32], &[b"third"], b"q3", &cancel)?;
+        let next = open(5)?;
+        assert_eq!(next.history, [b"q3".to_vec(), b"q2".to_vec()]);
+        let path = next.directory.join(DELIVERY);
+        let mut damaged = fs::read(&path)?;
+        damaged.pop();
+        fs::write(&path, &damaged)?;
+        let hit = open(4)?;
+        assert_eq!(hit.previous.as_deref(), Some(b"third".as_slice()));
+        assert!(hit.history.is_empty());
+        assert_eq!(open(5)?.history, [b"q3".to_vec()]);
+
+        // An overflowing seek would turn a recoverable miss into an I/O
+        // bypass, preventing this package from ever repairing its store.
+        damaged[64..72].copy_from_slice(&i64::MAX.to_le_bytes());
+        fs::write(&path, damaged)?;
+        let repair = open(5)?;
+        assert!(repair.history.is_empty());
+        repair.publish([5; 32], &[b"next"], b"q4", &cancel)?;
+        assert_eq!(open(5)?.previous, Some(b"next".to_vec()));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_current_owned_delivery_can_be_replaced() -> SdkResult<()> {
+        let root = store_root();
+        let cancel = CancellationToken::default();
+        let open = || Ticket::open(&root, [1; 32], [2; 32], &cancel).map(Option::unwrap);
         let stale = open()?;
         let first = open()?;
         let path = first.directory.join(DELIVERY);
         let owner = first.directory.join(OWNER);
-        first.publish([2; 32], &[b"one", b"two"], &cancel)?;
-        stale.publish([3; 32], &[b"late"], &cancel)?;
+        first.publish([2; 32], &[b"one", b"two"], &[], &cancel)?;
+        stale.publish([3; 32], &[b"late"], &[], &cancel)?;
         let good = open()?;
-        assert_eq!(good.previous, Some(([2; 32], b"onetwo".to_vec())));
+        assert_eq!(good.previous, Some(b"onetwo".to_vec()));
+
+        let stale = open()?;
+        open()?.publish([3; 32], &[b"second"], &[], &cancel)?;
+        open()?.publish([2; 32], &[b"onetwo"], &[], &cancel)?;
+        stale.publish([4; 32], &[b"obsolete"], &[], &cancel)?;
+        assert_eq!(open()?.previous, Some(b"onetwo".to_vec()));
 
         let busy = good.store.write(&cancel).unwrap();
-        assert!(Ticket::open(&root, [1; 32], &cancel)?.is_none());
+        assert!(Ticket::open(&root, [1; 32], [2; 32], &cancel)?.is_none());
         drop(busy);
         let stopped = CancellationToken::default();
         stopped.cancel();
         assert!(matches!(
-            good.publish([4; 32], &[b"new"], &stopped),
+            good.publish([4; 32], &[b"new"], &[], &stopped),
             Err(Error::Cancelled)
         ));
-        assert_eq!(open()?.previous, Some(([2; 32], b"onetwo".to_vec())));
+        assert_eq!(open()?.previous, Some(b"onetwo".to_vec()));
 
         let mut damaged = fs::read(&path)?;
         *damaged.last_mut().unwrap() ^= 1;
         fs::write(&path, damaged)?;
         let repair = open()?;
         assert!(repair.previous.is_none());
-        repair.publish([2; 32], &[b"fixed"], &cancel)?;
-        assert_eq!(open()?.previous, Some(([2; 32], b"fixed".to_vec())));
+        repair.publish([2; 32], &[b"fixed"], &[], &cancel)?;
+        assert_eq!(open()?.previous, Some(b"fixed".to_vec()));
 
         let candidate = open()?;
         fs::remove_file(owner)?;
         let original = fs::read(&path)?;
         assert!(matches!(
-            candidate.publish([5; 32], &[b"unowned"], &cancel),
+            candidate.publish([5; 32], &[b"unowned"], &[], &cancel),
             Err(Error::Configuration(_))
         ));
         assert_eq!(fs::read(path)?, original);

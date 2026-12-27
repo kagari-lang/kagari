@@ -681,6 +681,8 @@ explicit exports and artifact loads do not consult this store.
 
 Every compile captures current source and resolves dependencies. Exact
 reuse verifies the complete package and links the current Host callbacks.
+After an edit the compiler can reuse checked bodies from the last two
+generations. These private records can contain source text.
 Missing or corrupt entries permit a rebuild. Invalid ownership and unsafe
 paths are errors. The program retains its startup inputs for first-edit
 recovery, even if files change or the cache disappears before the edit.

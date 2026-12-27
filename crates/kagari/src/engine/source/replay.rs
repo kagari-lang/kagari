@@ -197,10 +197,18 @@ impl Engine {
             });
         }
         cancel.check()?;
-        let analysis = Driver::default().analyze_capture(&session, inputs, cancel)?;
-        Edit(analysis, Origin::Package(location))
-            .check(cancel)?
-            .install(self, cache, cancel)
+        let queries = cache
+            .as_ref()
+            .map(|request| request.queries(&session, &inputs, cancel))
+            .transpose()?;
+        let analysis = Driver::default()
+            .with_bodies(queries.as_ref())
+            .analyze_capture(&session, inputs, cancel)?;
+        let candidate = Edit(analysis, Origin::Package(location)).check(cancel)?;
+        if let (Some(request), Some(bodies)) = (&mut cache, queries) {
+            request.record(bodies, cancel)?;
+        }
+        candidate.install(self, cache, cancel)
     }
 
     fn project(&self, manifest: &Path, cancel: &CancellationToken) -> Result<Candidate> {
@@ -382,55 +390,7 @@ mod tests {
     use crate::{error::EmbeddingError, program::Executable};
     use kagari_hir::hir::ids::BodyOwner;
     use kagari_sema::{program::CheckedProgram, typeck::table::BodyCheckResult};
-    use std::{env, fs, process::Command, ptr, thread};
-
-    #[test]
-    fn split_cache_across_processes() -> Result<()> {
-        const CHILD: &str = "KAGARI_TEST_CHILD_CACHE_ID";
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let graph = workspace.join("tests/fixtures/sdk/graph");
-        let child = env::var(CHILD).ok().and_then(|id| id.parse::<u64>().ok());
-        let id = child.unwrap_or_else(|| fastrand::u64(..));
-        let cache = workspace
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("target")
-            .join(format!("sdk-hit-{id}"));
-        let engine = Engine::builder().with_compile_cache_dir(&cache).build()?;
-        if child.is_some() {
-            let warm = engine.compile_package(&graph)?;
-            assert!(matches!(warm.replay, Some(SourceState::Captured(_))));
-            let score = warm.bind::<(), i32>("score")?;
-            assert_eq!(warm.actor().call(score, ())?, 42);
-            return Ok(());
-        }
-        let stopped = CancellationToken::default();
-        stopped.cancel();
-        assert!(matches!(
-            engine.compile_package_with_cancel(&graph, &stopped),
-            Err(Error::Cancelled)
-        ));
-        assert!(!cache.exists());
-        let cold = engine.compile_package(graph.join("Kagari.toml"))?;
-        assert!(matches!(cold.replay, Some(SourceState::Checked(_))));
-        assert!(
-            Command::new(env::current_exe()?)
-                .args(["--exact", thread::current().name().unwrap()])
-                .env(CHILD, id.to_string())
-                .status()?
-                .success()
-        );
-        let wrapping = Engine::builder()
-            .with_compile_cache_dir(&cache)
-            .with_overflow_checks(false)
-            .build()?
-            .compile_package(&graph)?;
-        assert!(!wrapping.overflow_checks());
-        assert!(matches!(wrapping.replay, Some(SourceState::Checked(_))));
-        fs::remove_dir_all(cache)?;
-        Ok(())
-    }
+    use std::ptr;
 
     fn score_body(program: &CheckedProgram) -> &BodyCheckResult {
         let root = program.root();

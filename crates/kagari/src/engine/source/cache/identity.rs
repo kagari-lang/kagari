@@ -11,6 +11,7 @@ use kagari_types::arithmetic::OverflowPolicy;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Identity {
+    pub(super) toolchain: [u8; 32],
     pub(super) scope: [u8; 32],
     pub(super) exact: [u8; 32],
 }
@@ -31,16 +32,18 @@ impl Identity {
         // The captured fingerprint includes source bytes, aliases, provider
         // declarations and query settings. Output origins are physical.
         let mut exact = Hasher::new_derive_key("kagari SDK installed package");
-        exact.update(&Self::toolchain(overflow));
+        let toolchain = Self::toolchain(overflow);
+        exact.update(&toolchain);
         exact.update(input.fingerprint().as_bytes());
         inputs.hash_origins(&mut exact, cancel)?;
         Ok(Self {
+            toolchain,
             scope: *scope.finalize().as_bytes(),
             exact: *exact.finalize().as_bytes(),
         })
     }
 
-    pub(super) fn toolchain(overflow: OverflowPolicy) -> [u8; 32] {
+    fn toolchain(overflow: OverflowPolicy) -> [u8; 32] {
         let mut hash = Hasher::new_derive_key("kagari SDK package queries");
         hash.update(env!("KAGARI_SOURCE_BUILD_CONTRACT").as_bytes());
         hash.update(&[u8::from(overflow.is_checked())]);

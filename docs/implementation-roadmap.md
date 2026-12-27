@@ -3688,7 +3688,7 @@ currently compiles one selected root from a manifest in memory.
 owns the SDK work. PL01 implements directory input and opt-in
 `EngineBuilder` cache policy to `Engine::compile_package`, sharing store
 mechanisms with the CLI. Exact hits must preserve source reload on the
-first edit. PL02 connects persisted compiler queries. PL03 adds
+first edit. PL02 reuses persisted checked bodies on content changes. PL03 adds
 `SharedProgram::reload_changed` and refreshes eligible disk deliveries
 after successful publication. PL04 covers external CLI watch delivery.
 Explicit workspace selection remains a source input concern. Deployment

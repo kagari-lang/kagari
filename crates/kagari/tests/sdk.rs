@@ -11,6 +11,7 @@ use kagari::{
     advanced::{CancellationToken, LinkError, PreparedUpdate},
     prelude::*,
 };
+use kagari_base::observe;
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
     patch::Patch,
@@ -22,15 +23,14 @@ use kagari_source::declaration_tree;
 use kagari_source::identity::{FileId, FileSpan, Revision};
 #[cfg(feature = "stdlib")]
 use std::sync::{Arc, Mutex};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use std::time::{Duration, Instant};
 use std::{
     collections::BTreeSet,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
-};
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use std::{
+    process::Command,
     thread,
-    time::{Duration, Instant},
 };
 
 const ADD: &str = include_str!("fixtures/sdk/add.kgr");
@@ -649,6 +649,82 @@ fn project_copy(name: &str) -> kagari::Result<PathBuf> {
         }
     }
     Ok(project)
+}
+
+#[test]
+fn cached_package_across_processes() -> kagari::Result<()> {
+    const CHILD: &str = "KAGARI_TEST_CHILD_CACHE_ID";
+    let child = env::var(CHILD).ok().and_then(|id| id.parse::<u64>().ok());
+    let id = child.unwrap_or_else(|| fastrand::u64(..));
+    let name = format!("sdk-hit-{id}");
+    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    let cache = project.join("store");
+    let engine = Engine::builder().with_compile_cache_dir(&cache).build()?;
+    if child.is_some() {
+        let recording = observe::start().unwrap();
+        let warm = engine.compile_package(&project)?.into_shared();
+        drop(recording);
+        let score = warm.bind::<(), i32>("score")?;
+        let forced = Engine::builder().build()?.compile_package(&project)?;
+        let expected = forced.actor().call(forced.bind::<(), i32>("score")?, ())?;
+        let mut actor = warm.actor();
+        assert_eq!(actor.call(score, ())?, expected);
+        let combat = "combat/src/lib.kgr";
+        warm.reload_files([(
+            combat,
+            fs::read_to_string(project.join(combat))?.replace("19", "20"),
+        )])?;
+        assert_eq!(actor.call(score, ())?, expected + 1);
+        return Ok(());
+    }
+    project_copy(&name)?;
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(matches!(
+        engine.compile_package_with_cancel(&project, &stopped),
+        Err(Error::Cancelled)
+    ));
+    assert!(!cache.exists());
+    let cold = engine.compile_package(project.join("Kagari.toml"))?;
+    assert!(cold.overflow_checks());
+    let trace = |filename| -> kagari::Result<String> {
+        let metrics = project.join(filename);
+        assert!(
+            Command::new(env::current_exe()?)
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, id.to_string())
+                .env("KAGARI_OBSERVE", &metrics)
+                .status()?
+                .success()
+        );
+        Ok(fs::read_to_string(metrics)?)
+    };
+    let hit = trace("exact.csv")?;
+    assert!(!hit.contains("driver.emit") && !hit.contains("session.encode"));
+    let file = project.join("loot/src/lib.kgr");
+    fs::write(&file, fs::read_to_string(&file)?.replace("21", "24"))?;
+    let partial = trace("leaf.csv")?;
+    let count = |metric| {
+        partial
+            .lines()
+            .find_map(|line| line.strip_prefix(metric))
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+    };
+    assert!(count("session.body_hits,") > 0);
+    assert!(count("session.checked,") > 0);
+    let wrapping = Engine::builder()
+        .with_compile_cache_dir(&cache)
+        .with_overflow_checks(false)
+        .build()?
+        .compile_package(&project)?;
+    assert!(!wrapping.overflow_checks());
+    fs::remove_dir_all(project)?;
+    Ok(())
 }
 
 #[test]

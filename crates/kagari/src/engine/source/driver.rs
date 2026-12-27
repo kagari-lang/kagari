@@ -84,6 +84,10 @@ impl<'a> Driver<'a> {
         Self { suppliers, ..self }
     }
 
+    pub(super) fn with_bodies(self, bodies: Option<&'a BodySession>) -> Self {
+        Self { bodies, ..self }
+    }
+
     /// Notify the observer at a stage boundary, including caller-owned linking.
     /// A cancelled request admits no further stages.
     pub fn stage(self, stage: CompileStage, cancel: &CancellationToken) -> CompileResult<()> {

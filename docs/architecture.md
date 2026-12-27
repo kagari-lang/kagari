@@ -771,6 +771,15 @@ source, query settings and physical origins. Only an encoded graph that
 round-trips to the verified source graph can become a delivery. The reader
 verifies the complete package set before linking.
 
+An SDK miss skips the executable section and offers up to two private
+body-only frames to the same compiler session used for CLI query reuse.
+The selected root owns these frames, including dependencies. Sema checks
+the query domain and observed reads and detaches the request's session
+from the retained edit base. The SDK publishes the delivery and histories
+in one replacement under the store lock, conditional on its predecessor.
+The delivery checksum includes the previous seal to distinguish repeated
+builds of the same text. Query frames carry independent compiler seals.
+
 On a hit the source coordinator retains the immutable acquisition and
 provider snapshot. First edit recovers the checked program and admission
 baseline from those inputs outside the publication lock. It swaps the

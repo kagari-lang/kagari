@@ -4,7 +4,7 @@
 mod identity;
 mod store;
 
-use super::SourceSession;
+use super::{SourceSession, driver::incremental::QueryInputs};
 use crate::{Engine, Result, engine::packages::PackageBuildInput};
 use identity::Identity;
 use kagari_base::cancellation::CancellationToken;
@@ -12,6 +12,7 @@ use kagari_bytecode::{
     artifact::{CompactArtifact, PackageBytes, verify_executable},
     verify::VerifiedCompactProgram,
 };
+use kagari_sema::db::persistence::BodySession;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -41,6 +42,7 @@ impl Policy {
 pub(super) struct Request {
     ticket: Ticket,
     identity: Identity,
+    generation: Vec<u8>,
 }
 
 impl Request {
@@ -57,14 +59,41 @@ impl Request {
             Policy::Directory(root) => root,
         };
         let identity = Identity::capture(session, inputs, engine.0.overflow, cancel)?;
-        Ok(Ticket::open(root, identity.scope, cancel)?.map(|ticket| Self { ticket, identity }))
+        Ok(
+            Ticket::open(root, identity.scope, identity.exact, cancel)?.map(|ticket| Self {
+                ticket,
+                identity,
+                generation: Vec::new(),
+            }),
+        )
+    }
+
+    pub(super) fn queries(
+        &self,
+        session: &SourceSession,
+        inputs: &PackageBuildInput,
+        cancel: &CancellationToken,
+    ) -> Result<BodySession> {
+        let queries = QueryInputs {
+            toolchain: self.identity.toolchain,
+            previous: self.ticket.history.as_slice().into(),
+            suppliers: Default::default(),
+        }
+        .start(session, inputs.sources(), cancel)?;
+        Ok(queries)
+    }
+
+    pub(super) fn record(
+        &mut self,
+        queries: BodySession,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.generation = queries.encode(cancel)?.root;
+        Ok(())
     }
 
     pub(super) fn load(&mut self, cancel: &CancellationToken) -> Option<VerifiedCompactProgram> {
-        let (identity, bytes) = self.ticket.previous.take()?;
-        if identity != self.identity.exact {
-            return None;
-        }
+        let bytes = self.ticket.previous.take()?;
         let mut packages = Vec::new();
         let mut input = bytes.as_slice();
         while !input.is_empty() {
@@ -144,8 +173,11 @@ impl Pending {
             parts.push(size.as_slice());
             parts.push(file.bytes.as_slice());
         }
-        self.request
-            .ticket
-            .publish(self.request.identity.exact, &parts, cancel)
+        self.request.ticket.publish(
+            self.request.identity.exact,
+            &parts,
+            &self.request.generation,
+            cancel,
+        )
     }
 }

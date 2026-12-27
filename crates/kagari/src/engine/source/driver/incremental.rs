@@ -361,7 +361,7 @@ fn notify(observer: &mut Option<&dyn CompileObserver>, stage: CompileStage) {
 }
 
 impl QueryInputs<'_> {
-    fn start(
+    pub(in crate::engine::source) fn start(
         self,
         session: &SourceSession,
         inputs: &ProgramInputs,
@@ -464,10 +464,7 @@ impl Driver<'_> {
         let bodies = queries
             .map(|q| q.start(session, request.inputs, cancel))
             .transpose()?;
-        let driver = Driver {
-            bodies: bodies.as_ref(),
-            ..self
-        };
+        let driver = self.with_bodies(bodies.as_ref());
         let mut prior = previous.zip(bodies.as_ref());
         let mut output_inputs = None;
         let mut optimizer = self.observer;
@@ -573,10 +570,7 @@ impl Driver<'_> {
         let bodies = queries
             .map(|q| q.start(session, request.inputs, cancel))
             .transpose()?;
-        let driver = Driver {
-            bodies: bodies.as_ref(),
-            ..self
-        };
+        let driver = self.with_bodies(bodies.as_ref());
         request.check(driver, session, false, cancel)?;
         Generation::finish(bodies, cancel)
     }
