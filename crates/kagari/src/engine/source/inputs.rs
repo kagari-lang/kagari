@@ -112,6 +112,7 @@ impl CheckedInputs {
         &self.environment
     }
 
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &ModuleIdentity {
         &self.root
     }

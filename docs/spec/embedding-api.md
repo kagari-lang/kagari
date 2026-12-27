@@ -876,7 +876,15 @@ publication boundary. Clones coordinate through the same revision.
 | `reload_source(text)` | Replace the sole loose document and preserve its identity. |
 | `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the active manifest directory. Unknown, ambiguous, duplicate and provider targets fail the batch. |
 | `reload_package()` | Reacquire the manifest and dependency closure from disk, replacing in-memory edits. |
+| `reload_changed()` | Poll a source package. Return `false` without publishing if the selected disk inputs and physical origins are unchanged. Otherwise publish the new disk version, replacing in-memory edits, and return `true`. |
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
+
+Polling works with or without a disk cache. The comparison point is the
+last successful disk capture. `reload_files` leaves it and the disk cache
+alone. A failed poll can be retried. Use `reload_changed_with_cancel` for
+cooperative cancellation. The host schedules polls. A successful package
+update may synchronously export a complete restart delivery when caching
+is enabled. Optional export failure cannot undo publication.
 
 Each successful source publication advances the checked source capture
 and its concrete application index. Recheck touched declarations and

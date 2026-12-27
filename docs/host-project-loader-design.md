@@ -1,6 +1,6 @@
 # Host package compilation and persistent cache (PL01–PL04)
 
-**PL01–PL02 implemented locally. PL03–PL04 queued.** The Rust SDK keeps one
+**PL01–PL03 implemented locally. PL04 queued.** The Rust SDK keeps one
 package entry point, `Engine::compile_package`. The engine owns the disk
 cache policy. A successful call returns the same source-backed `Program`
 with or without reuse. Its actors, bindings, diagnostics, cancellation,
@@ -215,6 +215,16 @@ The [compiler session contract](architecture.md#local-compiler-sessions)
 persists checked bodies and supports separate verified output rewriting.
 There is no cross-process unoptimized MIR store. Use the checked-body
 path for PL02. The external performance workloads and full CI are pending.
+
+PL03 compares disk provenance before recovering a cached baseline. Tests
+cover unchanged polls, unsaved edits, same-size changes with preserved
+timestamps, cancellation, failed retries, staged directories and exact
+restart. Review identified physical origin changes, redundant re-export
+of an existing delivery and live implementation order. Keep the complete
+delivery when it already matches. Skip write-back for staged identities
+and realigned implementations. For eligible misses, synchronous export
+uses the checked successor after publication and can add lowering and
+encoding time to a reload. No background service runs in the SDK.
 
 | Phase | Deliverable and distinguishing checks |
 | --- | --- |

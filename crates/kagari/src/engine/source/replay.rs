@@ -7,7 +7,7 @@ use super::{
     cache::Request,
     driver::Driver,
     exports,
-    inputs::{CheckedInputs, SourceEdit, copy_source_text, source_error},
+    inputs::{SourceEdit, copy_source_text, source_error},
 };
 use crate::{
     Engine, Error, Program, Result,
@@ -17,7 +17,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{CompactArtifact, PackageBytes};
 use kagari_compiler::source::admission::Baseline;
-use kagari_sema::{db::ProjectView, program::CheckedProgram};
+use kagari_sema::db::ProjectView;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
@@ -57,7 +57,8 @@ impl Capture {
     pub(crate) fn recover(&self, cancel: &CancellationToken) -> Result<Arc<Replay>> {
         let session = SourceSession::new(Some("/"), self.providers.clone())?;
         let analysis = Driver::default().analyze_capture(&session, self.inputs.clone(), cancel)?;
-        let mut candidate = Edit(analysis, Origin::Package(self.location.clone())).check(cancel)?;
+        let mut candidate =
+            Edit::new(analysis, Origin::Package(self.location.clone())).check(cancel)?;
         candidate.2 = candidate.2.into_edit_base(cancel)?;
         let admission = candidate
             .0
@@ -69,18 +70,33 @@ impl Capture {
 }
 
 pub(crate) struct Replay {
-    inputs: Arc<CheckedInputs>,
+    checked: CheckedModule,
     origin: Origin,
-    program: CheckedProgram,
     snapshot: ProjectView,
     admission: Baseline,
 }
 
-pub(crate) struct Edit(SourceAnalysis, Origin);
+pub(crate) struct Edit {
+    analysis: SourceAnalysis,
+    origin: Origin,
+    pub(crate) refresh: Option<Request>,
+}
 
 impl Edit {
+    fn new(analysis: SourceAnalysis, origin: Origin) -> Self {
+        Self {
+            analysis,
+            origin,
+            refresh: None,
+        }
+    }
+
     fn check(self, cancel: &CancellationToken) -> Result<Candidate> {
-        Ok(Candidate(self.0.check(cancel)?, self.1, self.0.snapshot))
+        Ok(Candidate(
+            self.analysis.check(cancel)?,
+            self.origin,
+            self.analysis.snapshot,
+        ))
     }
 }
 
@@ -179,11 +195,19 @@ impl Engine {
         cancel: &CancellationToken,
     ) -> Result<Program> {
         cancel.check()?;
-        let location = Location::project(path.as_ref())?;
+        let mut location = Location::project(path.as_ref())?;
+        location.cache = self.0.cache.clone();
         let session = self.source_session(Some("/"))?;
         let inputs =
             PackageBuildInput::capture(&session, &location.capture(None, cancel)?, cancel)?;
-        let mut cache = Request::open(self, &location.directory, &session, &inputs, cancel)?;
+        let mut cache = Request::open(
+            &location.cache,
+            self.0.overflow,
+            &location.directory,
+            &session,
+            &inputs,
+            cancel,
+        )?;
         if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
             let inner = self.0.engine.link(verified, cancel)?;
             return Ok(Program {
@@ -204,7 +228,7 @@ impl Engine {
         let analysis = Driver::default()
             .with_bodies(queries.as_ref())
             .analyze_capture(&session, inputs, cancel)?;
-        let candidate = Edit(analysis, Origin::Package(location)).check(cancel)?;
+        let candidate = Edit::new(analysis, Origin::Package(location)).check(cancel)?;
         if let (Some(request), Some(bodies)) = (&mut cache, queries) {
             request.record(bodies, cancel)?;
         }
@@ -215,7 +239,7 @@ impl Engine {
         cancel.check()?;
         let location = Location::new(manifest, None)?;
         location
-            .acquire(&self.source_session(Some("/"))?, None, cancel)?
+            .acquire(&self.source_session(Some("/"))?, cancel)?
             .check(cancel)
     }
 
@@ -311,10 +335,11 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<Edit> {
         let analysis = self
+            .checked
             .inputs
             .with_edits(edits, cancel)?
             .analyze_after(Some(&self.snapshot), cancel)?;
-        Ok(Edit(analysis, self.origin.clone()))
+        Ok(Edit::new(analysis, self.origin.clone()))
     }
 
     pub(crate) fn replace(&self, text: &str, cancel: &CancellationToken) -> Result<Edit> {
@@ -336,7 +361,7 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<Edit> {
         let mut batch = Vec::new();
-        let mut slots = self.inputs.replacement_slots(cancel);
+        let mut slots = self.checked.inputs.replacement_slots(cancel);
         for (path, text) in edits {
             cancel.check()?;
             if slots.next().transpose()?.is_none() {
@@ -357,30 +382,25 @@ impl Replay {
         self.edited(batch, cancel)
     }
 
-    pub(crate) fn package(
+    /// Publication already succeeded. A failed optional export cannot roll
+    /// back live code or turn a successful reload into an error.
+    pub(crate) fn refresh(
         &self,
-        manifest: Option<&Path>,
+        cache: Request,
+        overflow: OverflowPolicy,
         cancel: &CancellationToken,
-    ) -> Result<Edit> {
-        let Origin::Package(base) = &self.origin else {
-            return Err(Error::Configuration("expected a package".into()));
-        };
-        let location = match manifest {
-            Some(path) => Location::new(path, Some(base))?,
-            None => base.clone(),
-        };
-        let mut session = SourceSession::new(Some("/"), self.inputs.source_providers.clone())?;
-        session
-            .analysis
-            .get_mut()
-            .set_semantic_reuse(&self.inputs.semantic_reuse);
-        let candidate = location.acquire(&session, Some(&self.inputs), cancel)?;
-        if candidate.0.inputs().root() != self.inputs.root() {
-            return Err(Error::Configuration(
-                "staged package changed the selected root".into(),
-            ));
+    ) {
+        for module in self.checked.program().modules() {
+            if cancel.check().is_err() || module.declarations.reordered_impls() {
+                return;
+            }
         }
-        Ok(candidate)
+        if let Ok(artifact) = exports::export(
+            &self.checked,
+            ArtifactOptions::with_policy(overflow, cancel),
+        ) {
+            let _ = cache.refresh(&artifact, cancel);
+        }
     }
 }
 
@@ -440,15 +460,30 @@ mod tests {
             [("combat/src/lib.kgr", combat.replace("19", "21"))],
             &cancel,
         )?;
-        let file = edit.0.snapshot().physical_sources().edited_file().unwrap();
+        let file = edit
+            .analysis
+            .snapshot()
+            .physical_sources()
+            .edited_file()
+            .unwrap();
         let location =
             |snapshot: &ProjectView| snapshot.physical_sources().file(file).unwrap().revision();
-        assert_ne!(location(&first.snapshot), location(edit.0.snapshot()));
-        assert_ne!(location(other.0.snapshot()), location(edit.0.snapshot()));
+        assert_ne!(
+            location(&first.snapshot),
+            location(edit.analysis.snapshot())
+        );
+        assert_ne!(
+            location(other.analysis.snapshot()),
+            location(edit.analysis.snapshot())
+        );
         let (update, second) = first.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
         runtime.publish(update)?;
         assert_eq!(actor.call(score, ())?, 43);
-        let edit = second.package(None, &cancel)?;
+        let state = SourceState::checked(second);
+        let edit = state.disk(None, false, policy, &cancel)?.unwrap();
+        let SourceState::Checked(second) = state else {
+            unreachable!()
+        };
         let (update, acquired) =
             second.prepare_change(edit, runtime.patch_base(), policy, &cancel)?;
         runtime.publish(update)?;
@@ -458,14 +493,14 @@ mod tests {
         session
             .analysis
             .get_mut()
-            .set_semantic_reuse(&acquired.inputs.semantic_reuse);
-        let fresh = Location::new(&manifest, None)?.acquire(&session, None, &cancel)?;
+            .set_semantic_reuse(&acquired.checked.inputs.semantic_reuse);
+        let fresh = Location::new(&manifest, None)?.acquire(&session, &cancel)?;
         let (_, independent) =
             acquired.prepare_change(fresh, runtime.patch_base(), policy, &cancel)?;
-        let first = &first.program;
-        let second = &second.program;
-        let acquired = &acquired.program;
-        let independent = &independent.program;
+        let first = first.checked.program();
+        let second = second.checked.program();
+        let acquired = acquired.checked.program();
+        let independent = independent.checked.program();
         assert!(Arc::ptr_eq(&first.root().lowered, &second.root().lowered));
         assert!(Arc::ptr_eq(
             &second.root().lowered,

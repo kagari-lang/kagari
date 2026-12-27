@@ -60,9 +60,8 @@ impl Candidate {
 
     pub(super) fn installed(self, admission: Baseline) -> Replay {
         Replay {
-            inputs: self.0.inputs,
+            checked: self.0,
             origin: self.1,
-            program: self.0.program,
             snapshot: self.2,
             admission,
         }
@@ -107,7 +106,7 @@ impl Replay {
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> Result<(Update, Replay)> {
-        let (checked, changes) = edit.0.check_update(&self.program, cancel)?;
+        let (checked, changes) = edit.analysis.check_update(self.checked.program(), cancel)?;
         if let Some(libraries) = &checked.inputs().libraries {
             libraries.check_policy(overflow)?;
         }
@@ -136,7 +135,12 @@ impl Replay {
         )?;
         Ok((
             update,
-            Candidate(checked, edit.1, edit.0.snapshot.into_edit_base(cancel)?).installed(next),
+            Candidate(
+                checked,
+                edit.origin,
+                edit.analysis.snapshot.into_edit_base(cancel)?,
+            )
+            .installed(next),
         ))
     }
 }

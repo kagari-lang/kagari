@@ -334,6 +334,10 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     let shared = program.into_shared();
     let mut actor = shared.actor();
     let bump = shared.bind::<(), i32>("bump")?;
+    assert!(matches!(
+        shared.reload_changed(),
+        Err(Error::Configuration(_))
+    ));
     assert_eq!(actor.call(bump, ())?, 1);
     let bytes = engine.export_bytes(V1)?;
     let cancel = CancellationToken::default();
@@ -462,6 +466,8 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     assert!(matches!(broken, Error::Preparation(_)));
     assert_eq!(actor.call(value, ())?, 90);
     shared.reload_files([("src/a.kgr", a)])?;
+    // A failed staged switch leaves the v2 disk comparison point intact.
+    assert!(!shared.reload_changed()?);
     assert_eq!(actor.call(value, ())?, 30);
     shared.reload_package()?;
     assert_eq!(actor.call(value, ())?, 90);
@@ -663,6 +669,7 @@ fn cached_package_across_processes() -> kagari::Result<()> {
     if child.is_some() {
         let recording = observe::start().unwrap();
         let warm = engine.compile_package(&project)?.into_shared();
+        assert!(!warm.reload_changed()?);
         drop(recording);
         let score = warm.bind::<(), i32>("score")?;
         let forced = Engine::builder().build()?.compile_package(&project)?;
@@ -699,8 +706,20 @@ fn cached_package_across_processes() -> kagari::Result<()> {
         );
         Ok(fs::read_to_string(metrics)?)
     };
-    let hit = trace("exact.csv")?;
-    assert!(!hit.contains("driver.emit") && !hit.contains("session.encode"));
+    let expect_exact = |filename| -> kagari::Result<()> {
+        let hit = trace(filename)?;
+        for stage in ["hir.lower", "sema.program", "driver.emit", "session.encode"] {
+            assert!(
+                !hit.contains(stage),
+                "unexpected {stage} during startup or unchanged poll: {hit}"
+            );
+        }
+        Ok(())
+    };
+    expect_exact("exact.csv")?;
+    // An explicit reload of the same package must preserve the earlier
+    // checked-body history for the following partial build.
+    cold.into_shared().reload_package()?;
     let file = project.join("loot/src/lib.kgr");
     fs::write(&file, fs::read_to_string(&file)?.replace("21", "24"))?;
     let partial = trace("leaf.csv")?;
@@ -717,12 +736,72 @@ fn cached_package_across_processes() -> kagari::Result<()> {
     };
     assert!(count("session.body_hits,") > 0);
     assert!(count("session.checked,") > 0);
+
+    // The live override affects both clients but must stay out of the store.
+    let live = engine.compile_package(&project)?.into_shared();
+    let score = live.bind::<(), i32>("score")?;
+    let mut actor = live.actor();
+    assert_eq!(actor.call(score, ())?, 45);
+    live.reload_files([(
+        "rules/src/lib.kgr",
+        include_str!("fixtures/sdk/rules-v2.kgr"),
+    )])?;
+    let edited = live.patch_predecessor();
+    assert!(!live.reload_changed()?);
+    assert_eq!(live.patch_predecessor(), edited);
+    assert_eq!(actor.call(score, ())?, 47);
+    expect_exact("overlay.csv")?;
+
+    // Change only the disk contents. A successful poll replaces the override
+    // and leaves a complete delivery for a process with no replay history.
+    let before = fs::metadata(&file)?;
+    fs::write(&file, fs::read_to_string(&file)?.replace("24", "25"))?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(before.modified()?)?;
+    let after = fs::metadata(&file)?;
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified()?, before.modified()?);
+    assert!(matches!(
+        live.reload_changed_with_cancel(&stopped),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(live.patch_predecessor(), edited);
+    assert!(live.reload_changed()?);
+    assert_eq!(actor.call(score, ())?, 46);
+    assert!(!live.reload_changed()?);
+    expect_exact("refreshed.csv")?;
+
     let wrapping = Engine::builder()
         .with_compile_cache_dir(&cache)
         .with_overflow_checks(false)
         .build()?
         .compile_package(&project)?;
     assert!(!wrapping.overflow_checks());
+    fs::remove_dir_all(project)?;
+    Ok(())
+}
+
+#[test]
+fn cached_package_restart_after_impl_reordering_uses_authored_identities() -> kagari::Result<()> {
+    let project = project_copy(&format!("sdk-order-{}", fastrand::u64(..)))?;
+    let file = project.join("combat/src/lib.kgr");
+    let text = include_str!("fixtures/sdk/derive-incremental.kgr");
+    fs::write(&file, text)?;
+    let cached = Engine::builder().with_compile_cache().build()?;
+    let live = cached.compile_package(&project)?.into_shared();
+    let start = text.find("impl Policy for Mode").unwrap();
+    let end = text[start..].find('}').unwrap() + start + 1;
+    let moved = &text[start..end];
+    let mut reordered = text.replace(moved, "");
+    reordered.insert_str(text.find("impl PartialEq").unwrap(), moved);
+    fs::write(file, reordered)?;
+    assert!(live.reload_changed()?);
+    let restarted = cached.compile_package(&project)?;
+    let fresh = Engine::builder().build()?.compile_package(&project)?;
+    assert!(fresh.patch_predecessor().is_some());
+    assert_eq!(restarted.patch_predecessor(), fresh.patch_predecessor());
     fs::remove_dir_all(project)?;
     Ok(())
 }
@@ -924,8 +1003,11 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     );
     assert_eq!(shared.patch_predecessor(), before);
     assert_eq!(actor.call(score, ())?, 42);
+    let failed = shared.reload_changed().unwrap_err();
+    assert_eq!(failed.diagnostics().unwrap().records()[0].code, "E0229");
+    assert_eq!(shared.patch_predecessor(), before);
     fs::write(loot, original_loot)?;
-    shared.reload_package()?;
+    assert!(shared.reload_changed()?);
     assert_eq!(actor.call(score, ())?, 43);
     fs::write(combat, original_combat)?;
     shared.reload_package()?;
@@ -959,6 +1041,10 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
     assert!(matches!(
         shared.reload_package(),
+        Err(Error::MissingCompilationContext)
+    ));
+    assert!(matches!(
+        shared.reload_changed(),
         Err(Error::MissingCompilationContext)
     ));
     assert!(matches!(

@@ -5,7 +5,7 @@ mod identity;
 mod store;
 
 use super::{SourceSession, driver::incremental::QueryInputs};
-use crate::{Engine, Result, engine::packages::PackageBuildInput};
+use crate::{Result, engine::packages::PackageBuildInput};
 use identity::Identity;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -13,13 +13,14 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
 };
 use kagari_sema::db::persistence::BodySession;
+use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     env,
     path::{Path, PathBuf},
 };
 use store::Ticket;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::engine) enum Policy {
     #[default]
     Disabled,
@@ -39,7 +40,7 @@ impl Policy {
     }
 }
 
-pub(super) struct Request {
+pub(crate) struct Request {
     ticket: Ticket,
     identity: Identity,
     generation: Vec<u8>,
@@ -47,18 +48,19 @@ pub(super) struct Request {
 
 impl Request {
     pub(super) fn open(
-        engine: &Engine,
+        policy: &Policy,
+        overflow: OverflowPolicy,
         directory: &Path,
         session: &SourceSession,
         inputs: &PackageBuildInput,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>> {
-        let root = match &engine.0.cache {
+        let root = match policy {
             Policy::Disabled => return Ok(None),
             Policy::Workspace => &directory.join("target/kagari"),
             Policy::Directory(root) => root,
         };
-        let identity = Identity::capture(session, inputs, engine.0.overflow, cancel)?;
+        let identity = Identity::capture(session, inputs, overflow, cancel)?;
         Ok(
             Ticket::open(root, identity.scope, identity.exact, cancel)?.map(|ticket| Self {
                 ticket,
@@ -107,6 +109,25 @@ impl Request {
         }
         let (root, deps) = packages.split_first()?;
         verify_executable(root, deps, cancel).ok()
+    }
+
+    pub(super) fn needs_refresh(&self) -> bool {
+        self.ticket.previous.is_none()
+    }
+
+    pub(super) fn refresh(
+        self,
+        artifact: &CompactArtifact,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if let Some(files) = exact_packages(artifact, cancel) {
+            Pending {
+                request: self,
+                files,
+            }
+            .publish(cancel)?;
+        }
+        Ok(())
     }
 
     /// The live program always consumes the original verified graph. A change

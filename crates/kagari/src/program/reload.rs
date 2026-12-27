@@ -8,6 +8,8 @@ use crate::engine::source::replay::{Edit, Replay, SourceState};
 use crate::{Error, Result, RuntimeErrorKind};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_runtime::compact::Update;
+#[cfg(feature = "source")]
+use kagari_runtime::compact::patch::PatchBase;
 use std::collections::HashSet;
 #[cfg(feature = "source")]
 use std::{
@@ -87,19 +89,21 @@ impl SharedProgram {
             .expect("publication coordinator poisoned")
     }
 
-    fn revise(
-        &self,
-        cancel: &CancellationToken,
-        acquire: impl FnOnce(&Replay) -> Result<Edit>,
-    ) -> Result<()> {
+    fn source_base(&self, cancel: &CancellationToken) -> Result<(SourceState, PatchBase)> {
         cancel.check()?;
         // Take both facts under the coordinator, then release it before IO,
         // callbacks or compilation. A competing publication makes this draft stale.
-        let (replay, base) = {
-            let current = self.current();
-            let replay = current.as_ref().ok_or(Error::MissingCompilationContext)?;
-            (replay.clone(), self.inner.patch_base())
-        };
+        let current = self.current();
+        let replay = current.as_ref().ok_or(Error::MissingCompilationContext)?;
+        Ok((replay.clone(), self.inner.patch_base()))
+    }
+
+    fn revise(
+        &self,
+        (replay, base): (SourceState, PatchBase),
+        cancel: &CancellationToken,
+        acquire: impl FnOnce(&Replay) -> Result<Edit>,
+    ) -> Result<()> {
         let replay = match replay {
             SourceState::Checked(ready) => ready,
             SourceState::Captured(capture) => {
@@ -114,16 +118,22 @@ impl SharedProgram {
                 ready
             }
         };
-        let edit = acquire(&replay)?;
-        let (update, next) =
-            replay.prepare_change(edit, base, self.inner.overflow_policy(), cancel)?;
+        let mut edit = acquire(&replay)?;
+        let refresh = edit.refresh.take();
+        let overflow = self.inner.overflow_policy();
+        let (update, next) = replay.prepare_change(edit, base, overflow, cancel)?;
+        let next = Arc::new(next);
         self.publish_with_cancel(
             PreparedUpdate {
                 update,
-                replay: Some(SourceState::checked(next)),
+                replay: Some(SourceState::Checked(Arc::clone(&next))),
             },
             cancel,
-        )
+        )?;
+        if let Some(cache) = refresh {
+            next.refresh(cache, overflow, cancel);
+        }
+        Ok(())
     }
 
     /// Replace the sole loose source, preserving its document identity.
@@ -133,7 +143,9 @@ impl SharedProgram {
 
     /// Check a loose document and commit only if the base remains current.
     pub fn reload_source_with_cancel(&self, text: &str, cancel: &CancellationToken) -> Result<()> {
-        self.revise(cancel, |base| base.replace(text, cancel))
+        self.revise(self.source_base(cancel)?, cancel, |base| {
+            base.replace(text, cancel)
+        })
     }
 
     /// Replace existing physical files together in the last committed capture.
@@ -150,7 +162,37 @@ impl SharedProgram {
         edits: impl IntoIterator<Item = (P, S)>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        self.revise(cancel, |base| base.files(edits, cancel))
+        self.revise(self.source_base(cancel)?, cancel, |base| {
+            base.files(edits, cancel)
+        })
+    }
+
+    fn reload_disk(
+        &self,
+        manifest: Option<&Path>,
+        changed_only: bool,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        let base = self.source_base(cancel)?;
+        let Some(edit) =
+            base.0
+                .disk(manifest, changed_only, self.inner.overflow_policy(), cancel)?
+        else {
+            return Ok(false);
+        };
+        self.revise(base, cancel, |_| Ok(edit))?;
+        Ok(true)
+    }
+
+    /// Poll the selected package. Unchanged disk inputs keep any in-memory edits.
+    /// Return true only after publishing a complete replacement from disk.
+    pub fn reload_changed(&self) -> Result<bool> {
+        self.reload_changed_with_cancel(&CancellationToken::default())
+    }
+
+    /// As [Self::reload_changed], with cooperative cancellation before publication.
+    pub fn reload_changed_with_cancel(&self, cancel: &CancellationToken) -> Result<bool> {
+        self.reload_disk(None, true, cancel)
     }
 
     /// Read the current manifest and its full dependency closure again.
@@ -160,7 +202,7 @@ impl SharedProgram {
 
     /// Reacquire from disk, replacing in-memory edits only on successful commit.
     pub fn reload_package_with_cancel(&self, cancel: &CancellationToken) -> Result<()> {
-        self.revise(cancel, |base| base.package(None, cancel))
+        self.reload_disk(None, false, cancel).map(|_| ())
     }
 
     /// Switch to a staged directory with the same package identity.
@@ -174,6 +216,7 @@ impl SharedProgram {
         manifest: impl AsRef<Path>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        self.revise(cancel, |base| base.package(Some(manifest.as_ref()), cancel))
+        self.reload_disk(Some(manifest.as_ref()), false, cancel)
+            .map(|_| ())
     }
 }

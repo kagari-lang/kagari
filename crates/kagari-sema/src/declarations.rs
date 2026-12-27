@@ -482,7 +482,9 @@ impl Declarations {
         TypeConstructor::declaration(declaration.clone(), self.parameters_of(declaration).len())
     }
 
-    pub(crate) fn reordered_impls(&self) -> bool {
+    /// Whether anonymous implementations were realigned to a live predecessor.
+    /// An export for an independent restart must use fresh source order.
+    pub fn reordered_impls(&self) -> bool {
         self.module
             .source
             .as_ref()

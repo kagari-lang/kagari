@@ -786,6 +786,14 @@ baseline from those inputs outside the publication lock. It swaps the
 recovered state in only for that same capture. A failed edit can reuse it.
 A successful binary publication discards either form of source state.
 
+The [disk poll](../crates/kagari/src/engine/source/replay/package.rs)
+compares the original package provenance and physical origin bindings
+before recovering the checked baseline. In-memory edits retain provenance.
+Only a winning package publication can refresh a missing delivery. Export
+from that revision's checked program outside the publication lock. Skip
+staged families and live realignments of anonymous implementations because
+their identities can differ from a fresh build of the same files.
+
 [Project checks](spec/toolchain-tools.md#project-checking) and
 [incremental builds](spec/toolchain-tools.md#exact-build-reuse) start with
 current source discovery. A successful physical parse can move into Sema
