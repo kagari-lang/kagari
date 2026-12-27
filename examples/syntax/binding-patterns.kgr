@@ -37,6 +37,6 @@ fn main() -> i32 {
     val (reader, wide): (Read, i64) = (shared, 4);
     if wide != 4i64 { return -1; }
     val _ = { calls[0] += 1; () };
-    val (None, LIMIT) = (0, 1);
-    total + read_chosen() + reader.read() + calls[0] + None + LIMIT
+    val (offset, LIMIT) = (0, 1);
+    total + read_chosen() + reader.read() + calls[0] + offset + LIMIT
 }

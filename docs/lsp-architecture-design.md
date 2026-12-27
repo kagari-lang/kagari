@@ -1917,8 +1917,8 @@ can accept a call or a static read and is **not** a movement proof.
   trivia that cannot stay with their owner. Generate a deterministic valid
   `extracted` or suffixed name absent from visible bindings, module names,
   patterns and all written uses in its visibility region, including nested
-  scopes. Avoid collisions with visible unit variants as a naming policy:
-  [plain `val` binds even when shadowing one](spec/syntax.md#L1203-L1209).
+  scopes. Avoid visible variants and unit struct constructors:
+  [plain `val` resolves constructors before binding](spec/syntax.md#blocks-and-statements).
   A fresh declaration must not capture even an unedited later read,
   including interpolation holes.
 - Inline only a simple unannotated immutable `val` with exactly one semantic

@@ -67,7 +67,14 @@ pub fn check() -> i32 {
     trace = 0;
     assert(Token(argument()) == answer);
     assert(trace == 23);
-    val Box { Token } = boxed;
-    assert(Token === a);
+    val Box { Token: saved } = boxed;
+    assert(saved === a);
+    trace = 0;
+    val api::Token = receiver();
+    assert(trace == 1);
+    for api::Token in [a, saved] {
+        trace += 1;
+    }
+    assert(trace == 3);
     answer
 }

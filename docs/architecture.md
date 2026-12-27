@@ -1013,9 +1013,14 @@ using only literals, local and parameter reads and direct calls can use
 its resolved signature in place of the workspace digest. Both ends of
 each call must have only builtins or type parameters and no bounds.
 Parameter names and order belong to the owner's signature. The current
-resolver still chooses every callee and checks access. Other bodies also
-require the workspace declarations, participation, imports and constant
-prerequisites, including scalar operations that use protocols.
+resolver still chooses every callee and checks access. A name-shaped pattern
+must resolve to a local, not a constructor, and no lexical declaration may
+conflict with a visible constructor. An import can invalidate `val Token = 1;`
+or `fn f(Token: i32) {}` even without a read of `Token`. Track Value lookup
+misses as well as hits and decline the signature-only key in either conflict.
+Other bodies also require the workspace declarations, participation,
+imports and constant prerequisites, including scalar operations that use
+protocols.
 
 Sema validates [query answers](../crates/kagari-sema/src/typeck/queries.rs)
 in first-read order, including absence and complete candidate buckets.

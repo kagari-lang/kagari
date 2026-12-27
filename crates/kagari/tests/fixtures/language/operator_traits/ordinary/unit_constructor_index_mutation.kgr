@@ -42,7 +42,7 @@ fn main() -> i32 {
     Token[0] = 40;
     Token[mark(1, 0)] += mark(2, 2);
     assert(TRACE == 551234);
-    var Token = (0, 7);
-    Token[0] = VALUE;
-    Token[0]
+    var pair = (0, 7);
+    pair[0] = VALUE;
+    pair[0]
 }
