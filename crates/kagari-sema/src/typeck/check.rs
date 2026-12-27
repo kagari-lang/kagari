@@ -548,6 +548,9 @@ pub(crate) fn check_bodies_controlled(
             }
             for const_item in &lowered.module.headers.consts {
                 cancel.check()?;
+                diagnostics.extend(
+                    names.binding_conflicts(&lowered.module, BodyOwner::Const(const_item.id)),
+                );
                 let initializer = lowered.module.const_initializer(const_item.id);
                 let ty = if let Some(ty) = top_level_index.consts.get(&const_item.id) {
                     ty.clone()

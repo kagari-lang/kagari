@@ -9,6 +9,7 @@ use kagari_hir::{
             BodyOwner, ConstId, EnumId, ExprId, FunctionId, LocalId, LoweringId, ModuleId,
             NativeTypeId, ParamId, PatternId, PlaceId, StaticId, StructId, TraitId, TypeAliasId,
         },
+        item::{Item, Module},
         nodes::HirNodes,
         path::PathNames,
         pattern::PatternKind,
@@ -22,6 +23,7 @@ use kagari_hir::{
         scope::{DeclarationNames, NameTable},
     },
 };
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::names::NameNamespace;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -87,6 +89,14 @@ pub enum ResolvedName {
 impl ResolvedName {
     pub(crate) fn is_variant(&self) -> bool {
         matches!(self, Self::Definition(id) if id.kind() == Some(DefinitionKind::Variant))
+    }
+
+    pub(super) fn pattern_constructor_id(&self) -> Option<&DefinitionId> {
+        match self {
+            Self::UnitConstructor(id) => Some(id),
+            Self::Definition(id) if self.is_variant() => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -206,6 +216,7 @@ pub(crate) struct LexicalNames {
     pub(crate) spellings: HashMap<ExprId, String>,
     pub(crate) struct_patterns: HashSet<PatternId>,
     pub(crate) pattern_constructors: HashMap<PatternId, ResolvedName>,
+    pub(super) binding_conflicts: HashMap<BodyOwner, Vec<(ResolvedName, DefinitionId)>>,
 }
 
 impl ResolvedNames {
@@ -278,8 +289,37 @@ impl ResolvedNames {
                 spellings: HashMap::default(),
                 struct_patterns: HashSet::default(),
                 pattern_constructors: HashMap::default(),
+                binding_conflicts: HashMap::default(),
             },
         }
+    }
+
+    pub(crate) fn binding_conflicts(
+        &self,
+        module: &Module,
+        owner: BodyOwner,
+    ) -> impl Iterator<Item = Diagnostic> {
+        self.lexical
+            .binding_conflicts
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(binding, constructor)| {
+                let span = match *binding {
+                    ResolvedName::Param(id) => module.parameter_site(id).name_or_full(),
+                    ResolvedName::Local(id) => module.local_span(id),
+                    ResolvedName::Function(id) => {
+                        module.item_site(Item::Function(id)).name_or_full()
+                    }
+                    ResolvedName::Static(id) => module.item_site(Item::Static(id)).name_or_full(),
+                    _ => unreachable!("only explicit lexical declarations can hide constructors"),
+                };
+                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                    name: self.lexical.bindings[binding].name.clone(),
+                })
+                .with_span(span)
+                .with_member(constructor.clone())
+            })
     }
 
     pub(crate) fn record_lookup(

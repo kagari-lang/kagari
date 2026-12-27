@@ -1,9 +1,13 @@
 use crate::{
     resolver::resolved::ResolvedName, tests::analyze_with_standard, typeck::table::CallTarget,
 };
-use kagari_hir::hir::expr::ExprKind;
-use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_hir::hir::{expr::ExprKind, ids::BodyOwner};
+use kagari_source::{
+    diagnostic::{DiagnosticKind, Evidence},
+    source::SourceFile,
+};
 use kagari_types::{
+    names::NameNamespace,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -54,7 +58,7 @@ fn unit_paths_share_struct_application_and_later_constraints() {
 }
 
 #[test]
-fn unit_calls_use_the_constructed_receiver_unless_shadowed() {
+fn unit_calls_use_the_constructed_receiver_but_type_aliases_allow_parameters() {
     let source = SourceFile::new(
         "unit_callable.kgr",
         include_str!("../../../../tests/fixtures/analysis/unit_callable.kgr"),
@@ -100,6 +104,65 @@ fn unit_calls_use_the_constructed_receiver_unless_shadowed() {
         receivers,
         ["Generic", "Generic", "Token", "Token", "parameter"]
     );
+}
+
+#[test]
+fn explicit_bindings_report_visible_constructors_once_in_the_declaring_body() {
+    let source = SourceFile::new(
+        "conflicts.kgr",
+        include_str!("../../../../tests/fixtures/analysis/unit_callable/conflicts.kgr"),
+    );
+    let analysis = analyze_with_standard(&source).unwrap();
+    let facts = analysis.facts();
+    let module = &facts.lowered.module;
+    let mut sites = Vec::new();
+    for diagnostic in analysis.diagnostics() {
+        let DiagnosticKind::DuplicateDeclaration { name } = &diagnostic.kind else {
+            panic!("unexpected {diagnostic:?}");
+        };
+        let Some(Evidence::Member(target)) = diagnostic.evidence.as_deref() else {
+            panic!("missing constructor for {name}");
+        };
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&source.text()[span.start..span.end], name);
+        sites.push((name.as_str(), target.name().unwrap()));
+    }
+    sites.sort_unstable();
+    assert_eq!(
+        sites,
+        [
+            ("None", "None"),
+            ("Some", "Some"),
+            ("Token", "Token"),
+            ("field", "Named")
+        ]
+    );
+    for function in &module.headers.functions {
+        let owner = BodyOwner::Function(function.id);
+        let body = facts.typed.type_table.detached_body(owner).unwrap();
+        if function.name == "conflicts" {
+            assert!(!body.is_valid());
+            assert_eq!(body.diagnostics().len(), sites.len());
+            for (name, _) in &sites {
+                assert!(
+                    facts
+                        .names
+                        .root_users(name, NameNamespace::Value)
+                        .contains(&owner)
+                );
+            }
+        } else {
+            assert!(body.is_valid(), "{}", function.name);
+            assert!(body.diagnostics().is_empty());
+            if function.name == "ordinary" {
+                assert_eq!(
+                    facts.names.root_users("fresh", NameNamespace::Value),
+                    &[owner]
+                );
+            }
+        }
+    }
+    assert!(analysis.into_codegen().is_err());
 }
 
 #[test]

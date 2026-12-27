@@ -6299,7 +6299,13 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 **Approved PB1–PB5, in progress.** PB1 unifies constructor-first resolution
 (B) and the [pattern contract](spec/syntax.md#blocks-and-statements).
-PB2 owns explicitness, shadowing and divergent alternatives; PB3 owns
+PB2 enforces explicitness and lexical constructor conflicts. Independent
+review found missing constraints under declared tuple rest and uninhabited
+payloads. Group child patterns by projection; use declared tuple slots and
+concrete alias applications before inferring gaps. Without a complete shape,
+keep minimum tuple arity. The existing divergent literal regression also
+requires a scalar context; preserve suffixes and apply numeric defaults last.
+PB3 owns
 reuse and reload; PB4 owns Analyzer and focused lint; PB5 migrates remaining
 fixtures and validates execution. Intermediate checkpoints are not release
 candidates: ordinary binding consumers and fast reuse assumptions must migrate

@@ -765,6 +765,14 @@ For `struct Box { val Token: Token }`, `match b { Box { Token } => Token }`
 returns a fresh object; `Box { Token: t } => t` returns the stored object.
 Use `val Box { Token: t } = b;` to bind that object in a declaration.
 
+In an ordinary `val`/`var` without `else` or in `for`, a unit struct
+constructor pattern must be explicit, even in a tuple, alternative or field
+shorthand. `val Token = t;` and `for Token in xs {}` would silently bind
+nothing. Use a fresh name to retain the value, `_` to discard it, or a
+qualified pattern such as `self::Token` to match the constructor. A braced
+`Token {}` pattern uses Type lookup. This restriction does not apply to
+`match`, binding conditions or a declaration with `else`.
+
 #### Value structs
 
 In a Script declaration, contextual `value` can appear immediately before
@@ -1385,7 +1393,10 @@ literal can still receive its result type from its expected callable signature.
 `Result<T, !>` can contain `Ok(T)` but cannot contain an `Err` value. Empty matches
 can eliminate a value of an uninhabited type. User-defined zero-variant enums
 remain distinct types. No arbitrary trait obligations
-are waived because a value or expression is uninhabited.
+are waived because a value or expression is uninhabited. For an input of
+`!`, alternatives of one pattern must agree on structural context regardless
+of order. A wildcard supplies no constraint; `(_ | A | B)` cannot reconcile
+distinct unit struct owners `A` and `B`. This does not reorder matching.
 
 Loops and recursive calls returning Never retain cooperative cancellation,
 execution storage limits, roots and cleanup. It does not change trap
@@ -1856,6 +1867,12 @@ inc();                    // n is now 2
 - ordinary object mutation follows type, field, and host policy
 
 ### Ordinary Parameter Semantics
+
+Function and closure parameters, block-local functions and local statics
+introduce names, not patterns. They cannot hide a visible Value constructor
+(unit struct or enum variant). Check before installing the name, including
+functions visible throughout the block. This does not reserve field labels,
+Type-only names or ordinary local names.
 
 Ordinary parameters use the language's ordinary value model:
 

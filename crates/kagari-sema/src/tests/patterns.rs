@@ -13,6 +13,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
+mod diverging;
+
 const POINT: &str = "struct Point { val x: i32, val y: i32 }";
 const NESTED: &str = "
 struct Inner<T> { val value: T, val spare: bool }
@@ -112,8 +114,8 @@ fn unit_patterns_preserve_applications_and_bind_only_ordinary_names() {
         }
         let expected: &[&str] = match name {
             "ordinary" | "shadow" => &[],
-            "qualified" | "explicit" => &["api::Tag"],
-            "iterate" => &["Label"],
+            "qualified" | "explicit" | "iterate" => &["api::Tag"],
+            "diverging_for" => &["self::Token"],
             "alternatives" => &["Token", "Token"],
             "diverging" => &["Token", "api::Tag"],
             _ => &["Token"],
@@ -199,6 +201,33 @@ fn ordinary_declarations_do_not_rebind_visible_constructors_on_mismatch() {
         "fn f(x: Option<i32>) { val None = x; }",
         &["refutable pattern"],
     );
+}
+
+#[test]
+fn irrefutable_sites_require_explicit_unit_constructors_even_in_alternatives() {
+    for body in [
+        "val token = t;",
+        "var (n, token) = (1, t);",
+        "val Box { token } = b;",
+        "val (_ | token) = t;",
+        "for token in [t] {}",
+    ] {
+        let source = format!(
+            "mod api {{ pub struct Token; }} use self::api::Token as token; \
+             struct Box {{ val token: token }} fn f(t: token, b: Box) {{ {body} }}"
+        );
+        let diagnostics = check_source(&source);
+        let [d] = diagnostics.as_slice() else {
+            panic!("{body}: {diagnostics:?}")
+        };
+        let span = d.span.unwrap();
+        assert_eq!(&source[span.start..span.end], "token");
+        assert!(
+            matches!(&d.kind, DiagnosticKind::PatternTypeMismatch { found, .. }
+            if found.contains("introduces no binding")),
+            "{body}: {d:?}"
+        );
+    }
 }
 
 #[test]

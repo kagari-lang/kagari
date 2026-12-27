@@ -63,7 +63,7 @@ fn conditional(a: Token) {
 }
 
 fn iterate(input: Label<i32>) {
-    for Label in [input] {}
+    for api::Tag in [input] {}
 }
 
 fn explicit(input: Label<bool>) {
@@ -77,7 +77,7 @@ fn diverging_match() {
 }
 
 fn diverging_for() {
-    for Token in loop {} {}
+    for self::Token in loop {} {}
 }
 
 fn diverging() {

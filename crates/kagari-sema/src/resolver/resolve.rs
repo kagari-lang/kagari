@@ -179,7 +179,7 @@ impl<'a> BodyResolver<'a> {
         self.scopes = self.local_scopes.remove(&function).unwrap_or_default();
         self.begin_body(BodyOwner::Function(function));
         for (name, id) in params {
-            self.bind_name(name, ResolvedName::Param(id), Writeability::Val);
+            self.bind_explicit_name(name, ResolvedName::Param(id), Writeability::Val);
         }
         self.resolve_block(body);
         self.pop_scope();
@@ -237,7 +237,7 @@ impl<'a> BodyResolver<'a> {
             }
             if let StmtKind::Function(id) = self.module.stmt(stmt).kind {
                 let function = &self.module.headers.functions[id.index()];
-                self.bind_name(
+                self.bind_explicit_name(
                     &function.name,
                     ResolvedName::Function(id),
                     Writeability::Val,
@@ -284,7 +284,7 @@ impl<'a> BodyResolver<'a> {
             StmtKind::Expr(expr) => self.resolve_expr(*expr),
             StmtKind::Static(id) => {
                 let item = self.module.static_item(*id);
-                self.bind_name(&item.name, ResolvedName::Static(*id), item.writeability);
+                self.bind_explicit_name(&item.name, ResolvedName::Static(*id), item.writeability);
                 // Preserve lexical visibility for earlier statics and local functions.
                 // The fresh owner blocks reads of parameters and automatic locals.
                 self.resolve_initializer(
@@ -507,7 +507,7 @@ impl<'a> BodyResolver<'a> {
         self.closures.push((expr_id, outer, Vec::new()));
         self.push_child_scope();
         for param in params.iter() {
-            self.bind_name(
+            self.bind_explicit_name(
                 self.module.nodes.local(param.local).name,
                 ResolvedName::Local(param.local),
                 Writeability::Val,
@@ -580,7 +580,7 @@ impl<'a> BodyResolver<'a> {
         let Some(resolved) = self.resolve_path(path, NameNamespace::Value) else {
             return;
         };
-        if resolved.is_variant() || matches!(resolved, ResolvedName::UnitConstructor(_)) {
+        if resolved.pattern_constructor_id().is_some() {
             self.resolved
                 .lexical
                 .pattern_constructors
@@ -717,6 +717,28 @@ impl<'a> BodyResolver<'a> {
                     self.names.source_unit(),
                 )
             })
+    }
+
+    /// Unlike a pattern, a name-only declaration still binds for error recovery.
+    fn bind_explicit_name(
+        &mut self,
+        name: &str,
+        resolved: ResolvedName,
+        writeability: Writeability,
+    ) {
+        if !name.is_empty()
+            && let Some(outer) = self.resolve_path(PathNames::single(name), NameNamespace::Value)
+            && let Some(constructor) = outer.pattern_constructor_id()
+        {
+            let owner = self.scopes.last().expect("active body").owner;
+            self.resolved
+                .lexical
+                .binding_conflicts
+                .entry(owner)
+                .or_default()
+                .push((resolved.clone(), constructor.clone()));
+        }
+        self.bind_name(name, resolved, writeability);
     }
 
     /// Publishes one canonical binding and updates the disposable lexical frame.

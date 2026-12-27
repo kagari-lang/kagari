@@ -24,6 +24,8 @@ fn calls() -> (i32, i32, i32, i32) {
     (Token(), (Token)(), Generic::<i32>(), (Generic::<i32>)())
 }
 
-fn shadow(Token: fn() -> bool) -> bool {
-    Token()
+type Alias = Token;
+
+fn shadow(Alias: fn() -> bool) -> bool {
+    Alias()
 }
