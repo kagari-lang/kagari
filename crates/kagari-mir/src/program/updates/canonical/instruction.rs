@@ -88,13 +88,10 @@ pub(super) enum InstructionRecord {
     // Preserve the positional discriminants of the canonical evidence format.
     #[serde(skip_serializing)]
     #[allow(dead_code, reason = "reserves an evidence tag")]
-    ReservedRangeBound,
-    MakeRange {
-        dst: MirValue,
-        start: Option<MirValue>,
-        end: Option<MirValue>,
-        ty: WireType,
-    },
+    Reserved13,
+    #[serde(skip_serializing)]
+    #[allow(dead_code, reason = "reserves an evidence tag")]
+    Reserved14,
     RepeatArray {
         element: WireType,
         dst: MirValue,
@@ -277,17 +274,6 @@ impl InstructionRecord {
                 dst: *dst,
                 elements: elements.clone(),
             },
-            Instruction::MakeRange {
-                dst,
-                start,
-                end,
-                ty,
-            } => Self::MakeRange {
-                dst: *dst,
-                start: *start,
-                end: *end,
-                ty: WireType::encode(ty, encoding, cancel)?,
-            },
             Instruction::RepeatArray {
                 element,
                 dst,
@@ -456,30 +442,33 @@ mod tests {
     use kagari_base::identity::wire::PortableDefinitionTable;
     use kagari_exec::abi::representation::ValueType;
     use kagari_exec::canonical::bytes;
-    use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::Ty};
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     #[test]
     fn canonical_instruction_bytes_keep_positional_tags() {
         let encoding = PortableDefinitionTable::encode([]).unwrap();
         let cancel = Default::default();
         let record = InstructionRecord::encode(
-            &Instruction::MakeRange {
+            &Instruction::RepeatArray {
+                element: Ty::builtin(BuiltinType::I32),
                 dst: MirValue {
                     temp: TempId::new(0),
                     ty: ValueType::HeapObject,
                 },
-                start: Some(MirValue {
+                value: MirValue {
                     temp: TempId::new(1),
                     ty: ValueType::I32,
-                }),
-                end: None,
-                ty: Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From),
+                },
+                count: MirValue {
+                    temp: TempId::new(2),
+                    ty: ValueType::U64,
+                },
             },
             &encoding,
             &cancel,
         )
         .unwrap();
-        assert_eq!(bytes(&record).unwrap()[..4], 14u32.to_le_bytes());
+        assert_eq!(bytes(&record).unwrap()[..4], 15u32.to_le_bytes());
 
         let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
         let record = CallTargetRecord::encode(&target, &cancel).unwrap();

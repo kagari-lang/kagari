@@ -22,7 +22,6 @@ use kagari_sema::{aggregates::traits::MethodDefault, db::SemanticDb, typeck::sca
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::{Protocol, binding, constructors::NativeTypeConstructor, schema::CoreEnum},
-    range::RangeKind,
     scalar::IntegerType,
     ty::{NominalTy, Ty, TyKind, inheritance::trait_closure},
 };
@@ -109,10 +108,6 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
 
     let language_types = [
         ("String", TypeDefKind::Native(NativeTypeConstructor::String)),
-        (
-            "Range",
-            TypeDefKind::Native(NativeTypeConstructor::Range(RangeKind::Exclusive)),
-        ),
         (
             "Future",
             TypeDefKind::NativeStorage(NativeStorageLayout::Future),

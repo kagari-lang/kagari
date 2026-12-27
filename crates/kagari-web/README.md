@@ -82,8 +82,10 @@ fn main() -> u64 {
 - `f32`, `f64`: string `value`; Rust's shortest display, including `NaN`, `inf`,
   `-inf` and `-0`. Consumers choose whether/how to turn these into JS numbers.
 - `string`: string `value`, boolean `truncated`.
-- `opaque`: `kind` only (`char`, `tuple`, `range`, `array`, `enum`, `struct`,
+- `opaque`: `kind` only (`char`, `tuple`, `array`, `enum`, `struct`,
   `value_struct`, `gc_handle`, `interface`, `closure`, `host_root`).
+  All six Core range forms, including `..`, return
+  `{"tag":"opaque","kind":"value_struct"}` without exposing endpoints.
   No graph traversal, heap addresses or retained JS object handles.
 
 Values remain rooted through conversion, then the root and terminal execution

@@ -23,9 +23,9 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
-    layout::storage::StorageLayouts, native_import::foundation::FoundationNative,
+    layout::storage::StorageLayouts,
 };
-use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind};
+use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use rpds::{HashTrieMapSync, HashTrieSetSync, VectorSync};
 
 use crate::{
@@ -64,12 +64,6 @@ impl NativeSlots {
         })?;
         self.retained_members.contains(slot).then_some(*slot)
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum NativeAdmission {
-    Ordinary(u32),
-    RangeBound(RangeKind),
 }
 
 #[derive(Debug)]
@@ -133,7 +127,8 @@ impl ProgramImage {
 }
 
 pub(super) struct AdmittedNatives {
-    pub(super) imports: Vec<Box<[NativeAdmission]>>,
+    /// Module-local import ordinals mapped to admitted lineage slots.
+    pub(super) imports: Vec<Box<[u32]>>,
     pub(super) slots: NativeSlots,
     pub(super) dispatch: NativeDispatch,
 }
@@ -190,9 +185,7 @@ impl AdmittedNatives {
     /// Register the importer-owned witness while relocating the call.
     /// A later replacement may remove the site while the handle survives.
     pub(super) fn direct_call(&mut self, owner: usize, module: &CompactModule, import: u32) -> u32 {
-        let NativeAdmission::Ordinary(slot) = self.imports[owner][import as usize] else {
-            unreachable!("verified ordinary native operand and linked import");
-        };
+        let slot = self.imports[owner][import as usize];
         let id = &module.native_imports[import as usize].instance.declaration;
         if id.kind() == Some(DefinitionKind::Method) && !self.slots.retained_members.contains(&slot)
         {
@@ -219,12 +212,7 @@ impl AdmittedNatives {
             pending
                 .try_reserve(1)
                 .map_err(|_| LinkError::Allocation("native imports"))?;
-            if let Some(FoundationNative::RangeBound(kind)) =
-                FoundationNative::for_id(&import.instance.declaration)
-            {
-                pending.push(PendingImport::Resolved(NativeAdmission::RangeBound(kind)));
-                continue;
-            }
+
             if let Some(base) = providers.patch {
                 // Installed descriptors in this program need not repeat their
                 // callbacks or adapter. Both remain in the dispatch prefix.
@@ -233,7 +221,7 @@ impl AdmittedNatives {
                     instance: import.instance.clone(),
                 };
                 if let Some(&slot) = base.reload.native_slots.by_import.get(&key) {
-                    pending.push(PendingImport::Resolved(NativeAdmission::Ordinary(slot)));
+                    pending.push(PendingImport::Resolved(slot));
                     continue;
                 }
                 if providers.bindings.is_some_and(|b| b.storage().has_buffer()) {
@@ -300,10 +288,7 @@ impl AdmittedNatives {
         for ((importer, import), entry) in imports(program).zip(&pending) {
             poll(cancel)?;
             let slot = match entry {
-                PendingImport::Resolved(admission) => {
-                    admissions.push(*admission);
-                    continue;
-                }
+                PendingImport::Resolved(slot) => *slot,
                 PendingImport::Ordinary(_) => {
                     let key = Import {
                         importer: importer.clone(),
@@ -319,7 +304,7 @@ impl AdmittedNatives {
                     slot
                 }
             };
-            admissions.push(NativeAdmission::Ordinary(slot));
+            admissions.push(slot);
         }
         let mut calls = providers
             .patch
@@ -573,7 +558,7 @@ impl PendingCall {
     fn relocate(
         self,
         import: &Native,
-        admissions: &[NativeAdmission],
+        admissions: &[u32],
         cancel: &CancellationToken,
     ) -> Result<PreparedNativeCall, LinkError> {
         // Verify every dependency, even when no adapter retains an ordinal table.
@@ -583,12 +568,7 @@ impl PendingCall {
             poll(cancel)?;
             let _target = match target {
                 PendingCallback::Script(target) => InterfaceTarget::Script(target),
-                PendingCallback::Native(index) => {
-                    let NativeAdmission::Ordinary(slot) = admissions[index] else {
-                        return Err(DefinitionReferenceError::InvalidContract.into());
-                    };
-                    InterfaceTarget::Native(slot)
-                }
+                PendingCallback::Native(index) => InterfaceTarget::Native(admissions[index]),
             };
             #[cfg(test)]
             selected.push((_target, None));
@@ -615,12 +595,12 @@ impl PendingCall {
 
 enum PendingImport {
     Ordinary(PendingCall),
-    Resolved(NativeAdmission),
+    Resolved(u32),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InterfaceTarget, NativeAdmission, PendingCall, PendingCallback, PendingImport};
+    use super::{InterfaceTarget, PendingCall, PendingCallback, PendingImport};
     use crate::{
         native::binding::{NativeFault, NativeInvoker, NativeOutput, PreparedNativeResult},
         vm::native::NativeCtx,
@@ -678,13 +658,7 @@ mod tests {
             panic!("installed cycles must be admitted");
         };
         let import = import(&ModuleIdentity::root("provider"));
-        let call = first
-            .relocate(
-                &import,
-                &[NativeAdmission::Ordinary(19), NativeAdmission::Ordinary(4)],
-                &cancel,
-            )
-            .unwrap();
+        let call = first.relocate(&import, &[19, 4], &cancel).unwrap();
         assert!(matches!(
             call.selected.as_ref(),
             [

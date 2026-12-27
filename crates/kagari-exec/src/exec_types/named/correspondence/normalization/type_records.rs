@@ -370,8 +370,6 @@ impl Types<'_, '_> {
                 result: Box::new(self.ty(result, depth + 1)?),
             }),
             TyKind::Array(ty) => Ty::array(Box::new(self.ty(ty, depth + 1)?)),
-
-            TyKind::Range(ty, kind) => Ty::range(Box::new(self.ty(ty, depth + 1)?), *kind),
             TyKind::Struct(ty) => Ty::structure(self.nominal(ty, depth)?),
             TyKind::ValueStruct(ty) => Ty::value_struct(self.nominal(ty, depth)?),
             TyKind::NativeObject(ty) => Ty::native_object(self.nominal(ty, depth)?),

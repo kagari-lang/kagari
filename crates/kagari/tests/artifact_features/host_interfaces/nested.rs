@@ -1,12 +1,21 @@
 use super::compact::{self, Counter};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    edit::rewrite,
+    program::CompactProgram,
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
+use kagari_exec::abi::representation::SlotType;
 use kagari_runtime::{
     compact::{
         CompactProviders, HostCtx, HostDeclaration, HostFn, HostOutput, HostPackage, HostRoot,
-        NativeFault, NativeRef, RegisteredHost, SharedHost,
+        HostSchema, NativeFault, NativeRef, Program, RegisteredHost, SharedHost,
     },
     error::RuntimeErrorKind,
 };
+use kagari_types::ty::Ty;
 use std::{
     slice,
     sync::{
@@ -67,9 +76,13 @@ fn interface_method_results_validate_nested_host_roots() {
         },
     )
     .unwrap();
-    let program = engine
-        .link(compact::decode(&bytes, &cancel), &cancel)
-        .unwrap();
+    let product = compact::decode(&bytes, &cancel);
+    let draft = product.program().clone();
+    let program = engine.link(product, &cancel).unwrap();
+    let limit = program.public_type("CounterLimit", &[]).unwrap().ty;
+    let edited = with_range_store(draft, limit, &cancel);
+    let storing = engine.link(edited, &cancel).unwrap();
+    check_range_store(&program, &storing, &schema);
     let run = program.bind::<(HostRoot<Counter>,), i32>("run").unwrap();
     let project = program
         .bind::<(HostRoot<Counter>,), HostRoot<Counter>>("project")
@@ -164,4 +177,92 @@ fn interface_method_results_validate_nested_host_roots() {
         42
     );
     assert_eq!(original_calls.load(Ordering::SeqCst), 8);
+}
+
+// The source only projects a tuple. Independently add a store of the same
+// argument into the exported RangeTo before that scalar projection.
+fn with_range_store(
+    mut draft: CompactProgram,
+    limit: Ty,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let types = &mut draft.modules[draft.root.index()].structures;
+    let layout = types.iter().position(|ty| ty == &limit).unwrap_or_else(|| {
+        types.push(limit.clone());
+        types.len() - 1
+    });
+    let body = draft
+        .functions
+        .iter_mut()
+        .find(|f| f.identity.declaration.name() == Some("inspect_endpoint"))
+        .unwrap();
+    assert_eq!(body.max_out_refs, 0);
+    let dst = u32::try_from(body.refs.len()).unwrap();
+    body.refs.push(SlotType::Value(limit));
+    body.max_out_refs = 1;
+    let store = Operands::Construct {
+        ref_base: dst + 1,
+        scalar_base: 0,
+        dst,
+        layout: u32::try_from(layout).unwrap(),
+        variant: None,
+    };
+    rewrite(body, cancel, |op| {
+        let original = (op.opcode, op.operands);
+        if op.start_pc == 0 {
+            vec![
+                (Opcode::MoveToOutRef, Operands::Ab { a: dst + 1, b: 0 }),
+                (Opcode::MakeStruct, store),
+                original,
+            ]
+        } else {
+            vec![original]
+        }
+    })
+    .unwrap();
+    let edited = VerifiedCompactProgram::new(draft, cancel).unwrap();
+    let packages = CompactArtifact::from_verified(edited, cancel)
+        .unwrap()
+        .to_packages(cancel)
+        .unwrap();
+    compact::decode(&packages, cancel)
+}
+
+fn check_range_store(original: &Program, storing: &Program, schema: &Arc<HostSchema>) {
+    let inspect = original
+        .bind_scoped::<CounterState, (), i32>("inspect_counter", schema)
+        .unwrap();
+    assert_eq!(
+        original
+            .runtime(Default::default())
+            .scope_host(&inspect, &mut CounterState::default(), ())
+            .unwrap(),
+        42
+    );
+    let scoped = storing
+        .bind_scoped::<CounterState, (), i32>("inspect_counter", schema)
+        .unwrap();
+    let durable = storing
+        .bind::<(HostRoot<Counter>,), i32>("inspect_counter")
+        .unwrap();
+    let mut actor = storing.runtime(Default::default());
+    let loan = actor
+        .scope_host(&scoped, &mut CounterState::default(), ())
+        .unwrap_err();
+    let registered = actor
+        .register_host::<Counter, _>(schema, CounterState::default())
+        .unwrap();
+    let root = actor.root_host(&registered).unwrap();
+    let owned = actor.call(durable, (&root,)).unwrap_err();
+    for error in [loan, owned] {
+        assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
+        assert_eq!(
+            error.to_string(),
+            "direct Host capabilities cannot enter ordinary script storage"
+        );
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("inspect_endpoint"));
+        assert_eq!(at.word_pc(), 1);
+    }
+    actor.remove_host::<Counter>(&registered).unwrap();
 }

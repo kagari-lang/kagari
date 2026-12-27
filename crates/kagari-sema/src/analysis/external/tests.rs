@@ -19,6 +19,7 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceSnapshot},
 };
 use kagari_types::{
+    language::binding,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -259,13 +260,14 @@ fn authored_signatures_recognize_reserved_constructors_by_owner() {
         .iter()
         .find(|function| function.name == "range")
         .unwrap();
+    let TyKind::ValueStruct(application) = range.return_type.kind() else {
+        panic!("re-exported Core value struct");
+    };
     assert_eq!(
-        range.return_type,
-        Ty::range(
-            Box::new(Ty::builtin(BuiltinType::I32)),
-            RangeKind::Exclusive
-        )
+        application.declaration,
+        binding::range_declaration(RangeKind::Exclusive)
     );
+    assert_eq!(application.arguments, [Ty::builtin(BuiltinType::I32)]);
     assert_eq!(range.params[0].ty, range.return_type);
     let (_, nominal, _, _) = analyze(
         include_str!("../../../tests/fixtures/analysis/external/nominal_string.kgr"),
@@ -315,20 +317,28 @@ fn reserved_constructors_require_the_declared_shape() {
         (
             "core",
             "ops",
-            "pub native struct Range<T>;",
+            "pub value struct Range<T> {",
             &[
-                "pub native struct Range;",
-                "pub native struct Range<T> { pub val value: i32 }",
-                "pub native struct Range<T: RangeBounds<T>>;",
+                "",
+                "pub use other::Range;",
+                "pub native struct Range<T>;",
+                "pub struct Range<T> { pub val start: T, pub val end: T }",
+                "value struct Range<T> { pub val start: T, pub val end: T }",
+                "pub value struct Range<T: Ord> { pub val start: T, pub val end: T }",
+                "pub value struct Range<T> where T: Ord { pub val start: T, pub val end: T }",
+                "pub value struct Range<T> { pub val end: T, pub val start: T }",
+                "pub value struct Range<T> { pub val start: T, val end: T }",
+                "pub value struct Range<T> { pub var start: T, pub val end: T }",
+                "pub value struct Range<T> { pub val start: T, pub val end: T, val flag: bool }",
             ][..],
         ),
         (
             "core",
             "ops",
-            "pub native struct RangeFull;",
+            "pub value struct RangeFull {}",
             &[
-                "pub native struct RangeFull<T>;",
-                "pub native struct RangeFull { pub val value: i32 }",
+                "pub value struct RangeFull<T> {}",
+                "pub value struct RangeFull { pub val value: i32 }",
             ][..],
         ),
     ] {
@@ -341,8 +351,13 @@ fn reserved_constructors_require_the_declared_shape() {
         let inputs = with_foundation_sources(SourceSnapshot::default());
         for text in invalid {
             let (edited, _) = edit_source(&inputs, bundled, |source| {
-                assert!(source.contains(valid));
-                source.replace(valid, text)
+                let start = source.find(valid).unwrap();
+                let end = if valid.ends_with('{') {
+                    start + source[start..].find('}').unwrap() + 1
+                } else {
+                    start + valid.len()
+                };
+                source.replace(&source[start..end], text)
             });
             let result = shapes.snapshot(edited, &Default::default());
             assert!(
@@ -350,6 +365,49 @@ fn reserved_constructors_require_the_declared_shape() {
                 "{text}: {result:?}"
             );
         }
+    }
+}
+
+#[test]
+fn range_fields_require_the_owner_parameter_after_alias_expansion() {
+    let mut db = SemanticDb::default();
+    let cancel = Default::default();
+    let inputs = with_foundation_sources(SourceSnapshot::default());
+    let owner = binding::range_declaration(RangeKind::Exclusive);
+    let ops = inputs.module(owner.module()).unwrap();
+    let (aliased, _) = edit_source(&inputs, ops, |text| {
+        text.replacen("pub val end: T,", "pub val end: core::cmp::Identity<T>,", 1)
+    });
+    let cmp = aliased
+        .module(&ModuleIdentity::new("kagari-core", ["cmp"]).unwrap())
+        .unwrap();
+    let (valid, alias) = edit_source(&aliased, cmp, |text| {
+        format!("{text}\npub type Identity<U> = U;\n")
+    });
+    let project = db.snapshot(valid, &cancel).unwrap();
+    let signatures = project.signature_facts(&cancel).unwrap();
+    let range = signatures.aggregates.structure(&owner).unwrap();
+    assert_eq!(
+        range.fields[1].ty,
+        Ty::parameter(range.generic_params[0].identity.clone())
+    );
+    assert_clean(&project);
+
+    let reuse = project.source_reuse();
+    let (changed, _) = edit_source(project.physical_sources(), &alias, |text| {
+        text.replace("Identity<U> = U;", "Identity<U> = i32;")
+    });
+    let (fixed, _) = edit_source(&inputs, ops, |text| {
+        text.replacen("pub val end: T,", "pub val end: i32,", 1)
+    });
+    for invalid in [changed, aliased, fixed] {
+        let rejected = reuse.snapshot(&mut db, invalid, &cancel).unwrap();
+        let error = rejected.signature_facts(&cancel).unwrap_err();
+        assert!(
+            matches!(&error, AnalysisError::NativeApi(error) if error.0 == "invalid language constructor declaration shape for core::ops::Range"),
+            "{error}"
+        );
+        assert!(rejected.signature_reuse().is_none());
     }
 }
 

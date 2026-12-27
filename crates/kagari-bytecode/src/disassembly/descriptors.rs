@@ -40,8 +40,8 @@ impl Table {
     }
 }
 
-fn references(instruction: &DecodedInstruction) -> [Option<(Table, u32)>; 2] {
-    let reference = match (instruction.opcode, instruction.operands) {
+fn reference(instruction: &DecodedInstruction) -> Option<(Table, u32)> {
+    Some(match (instruction.opcode, instruction.operands) {
         (
             Opcode::LoadConst | Opcode::LoadConstWide | Opcode::LoadString | Opcode::LoadStringWide,
             Operands::Index { index, .. },
@@ -76,15 +76,8 @@ fn references(instruction: &DecodedInstruction) -> [Option<(Table, u32)>; 2] {
             Operands::Field { field, .. },
         ) => (Table::HostField, field),
         (_, Operands::CallNative { import, .. }) => (Table::Native, import),
-        (_, Operands::RangeBound { import, layout, .. }) => {
-            return [
-                Some((Table::Native, import)),
-                Some((Table::Enumeration, layout)),
-            ];
-        }
-        _ => return [None, None],
-    };
-    [Some(reference), None]
+        _ => return None,
+    })
 }
 
 pub(super) fn write_operand_names(
@@ -93,7 +86,7 @@ pub(super) fn write_operand_names(
     owner: usize,
     instruction: &DecodedInstruction,
 ) -> io::Result<()> {
-    for (table, slot) in references(instruction).into_iter().flatten() {
+    if let Some((table, slot)) = reference(instruction) {
         write!(writer, " ; @{owner}:{}#{slot}", table.label())?;
     }
     match instruction.operands {
@@ -138,7 +131,7 @@ pub(super) fn write(
             .instructions(function)
             .expect("verified body index")
         {
-            for (table, slot) in references(instruction).into_iter().flatten() {
+            if let Some((table, slot)) = reference(instruction) {
                 let first = entries
                     .insert((owner, table, slot as usize), function)
                     .is_none();

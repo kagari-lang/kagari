@@ -38,7 +38,7 @@ fn visit_types(
                 append(params.iter(), next, &mut pending)?;
                 pending.push((result, next));
             }
-            TyKind::Range(item, _) | TyKind::Array(item) => pending.push((item, next)),
+            TyKind::Array(item) => pending.push((item, next)),
 
             TyKind::Host(ty)
             | TyKind::NativeObject(ty)

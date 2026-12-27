@@ -172,7 +172,7 @@ pub enum CheckedExprKind {
         operation: IndexRead,
     },
     HostRead(HostField<ExprId>),
-    Struct {
+    StructInit {
         fields: Vec<(DefinitionId, ExprId)>,
         base: Option<ExprId>,
         base_fields: Vec<DefinitionId>,
@@ -195,11 +195,6 @@ pub enum CheckedExprKind {
         // Keep the full written length for the hint, even when evaluation exits early.
         operands: Vec<ExprId>,
         protocol: Box<ResolvedCollection>,
-    },
-    Range {
-        start: Option<ExprId>,
-        end: Option<ExprId>,
-        inclusive: bool,
     },
     InterpolatedString(Vec<ExprId>),
     Format {

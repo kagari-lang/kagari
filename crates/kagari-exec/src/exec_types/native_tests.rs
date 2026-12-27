@@ -9,119 +9,68 @@ use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     declaration::VariantDef,
     language::{binding, constructors::NativeTypeConstructor},
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
     variant::VariantShape,
     visibility::Visibility,
 };
 
-fn declaration(kind: NativeTypeConstructor) -> (ModuleIdentity, TypeDef) {
-    let path = kind.declaration();
-    let owner = path.clone();
-    let generic_params: Vec<_> = (0..kind.arity())
-        .map(|position| GenericParam {
-            owner: (&owner).into(),
-            position,
-        })
-        .collect();
-    let variants = Vec::new();
-    (
-        path.module().clone(),
-        TypeDef {
-            name: path.name().unwrap().to_owned(),
-            kind: TypeDefKind::Native(kind),
-            generic_params,
-            bounds: Vec::new(),
-            fields: Vec::new(),
-            variants,
-        },
-    )
-}
-
 #[test]
-fn native_type_templates_validate_arity_owner_and_physical_shape() {
-    let constructors = [
-        NativeTypeConstructor::String,
-        NativeTypeConstructor::Range(RangeKind::Exclusive),
-        NativeTypeConstructor::Range(RangeKind::Inclusive),
-        NativeTypeConstructor::Range(RangeKind::From),
-        NativeTypeConstructor::Range(RangeKind::To),
-        NativeTypeConstructor::Range(RangeKind::ToInclusive),
-        NativeTypeConstructor::Range(RangeKind::Full),
-    ];
-    for kind in constructors {
-        let (module, ty) = declaration(kind);
-        let declaration = kind.declaration();
-        assert_eq!(declaration.depth(), 1);
-        assert_eq!(declaration.kind(), Some(DefinitionKind::NativeType));
-        let valid = |ty: TypeDef| {
-            verify::validate(&[PublicItem::Type(ty)], &module, &Default::default()).is_ok()
-        };
-        assert!(valid(ty.clone()), "{kind:?}");
-        if kind == NativeTypeConstructor::String {
-            let other = ModuleIdentity::single_file("other.kgr");
-            let root = DefinitionId::root(other.clone()).unwrap();
-            root.child(kind.declaration_kind(), &ty.name, 0).unwrap();
-            assert!(
-                verify::validate(&[PublicItem::Type(ty.clone())], &other, &Default::default())
-                    .is_err(),
-                "correct shape, foreign owner"
-            );
-            let mut ordinary = ty.clone();
-            ordinary.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Opaque);
-            assert!(
-                !valid(ordinary),
-                "canonical definition cannot claim opaque storage"
-            );
-        }
-        let mut wrong = ty.clone();
-        wrong.fields.push(FieldDef {
-            host_policy: None,
-            visibility: Visibility::Public,
-            name: "injected".into(),
-            ty: Ty::builtin(BuiltinType::I32),
-            mutable: false,
-        });
-        assert!(
-            !valid(wrong),
-            "{kind:?}: fields cannot replace native storage"
-        );
-        let mut wrong = ty.clone();
-        wrong.variants.push(VariantDef {
-            shape: Default::default(),
-            name: "extra".into(),
-            payload: Vec::new(),
-        });
-        assert!(!valid(wrong), "{kind:?}: variant count");
-        if let Some(parameter) = ty.generic_params.first() {
-            let mut wrong = ty.clone();
-            wrong.generic_params.pop();
-            assert!(!valid(wrong), "{kind:?}: missing generic argument");
-            let mut wrong = ty.clone();
-            wrong.generic_params[0].owner = DefinitionId::root(module.clone())
-                .unwrap()
-                .child(DefinitionKind::Struct, &ty.name, 0)
-                .unwrap()
-                .into();
-            assert!(!valid(wrong), "{kind:?}: binder owner");
-            let mut wrong = ty.clone();
-            wrong.generic_params.push(parameter.clone());
-            assert!(!valid(wrong), "{kind:?}: extra generic argument");
-        } else {
-            let mut wrong = ty.clone();
-            wrong.generic_params.push(GenericParam {
-                owner: DefinitionId::root(module.clone()).unwrap().into(),
-                position: 0,
-            });
-            assert!(!valid(wrong), "{kind:?}: unexpected generic argument");
-        }
-        for index in 0..ty.variants.len() {
-            let mut wrong = ty.clone();
-            wrong.variants[index].payload = vec![Ty::builtin(BuiltinType::Bool)];
-            assert!(!valid(wrong), "{kind:?}: payload slot {index}");
-        }
-    }
+fn string_requires_its_exact_owner_and_native_shape() {
+    let kind = NativeTypeConstructor::String;
+    let declaration = kind.declaration();
+    assert_eq!(declaration.depth(), 1);
+    assert_eq!(declaration.kind(), Some(DefinitionKind::NativeType));
+    let ty = TypeDef {
+        name: "String".into(),
+        kind: TypeDefKind::Native(kind),
+        generic_params: vec![],
+        bounds: vec![],
+        fields: vec![],
+        variants: vec![],
+    };
+    let valid = |ty: TypeDef| {
+        verify::validate(
+            &[PublicItem::Type(ty)],
+            declaration.module(),
+            &Default::default(),
+        )
+        .is_ok()
+    };
+    assert!(valid(ty.clone()));
+    let other = ModuleIdentity::single_file("other.kgr");
+    assert!(
+        verify::validate(&[PublicItem::Type(ty.clone())], &other, &Default::default()).is_err(),
+        "correct shape, foreign owner"
+    );
+    let mut ordinary = ty.clone();
+    ordinary.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Opaque);
+    assert!(
+        !valid(ordinary),
+        "canonical definition cannot claim opaque storage"
+    );
+    let mut wrong = ty.clone();
+    wrong.fields.push(FieldDef {
+        host_policy: None,
+        visibility: Visibility::Public,
+        name: "injected".into(),
+        ty: Ty::builtin(BuiltinType::I32),
+        mutable: false,
+    });
+    assert!(!valid(wrong), "fields cannot replace native storage");
+    let mut wrong = ty.clone();
+    wrong.variants.push(VariantDef {
+        shape: Default::default(),
+        name: "extra".into(),
+        payload: vec![],
+    });
+    assert!(!valid(wrong), "unexpected variant");
+    let mut wrong = ty;
+    wrong.generic_params.push(GenericParam {
+        owner: (&declaration).into(),
+        position: 0,
+    });
+    assert!(!valid(wrong), "unexpected generic argument");
 }
 
 #[test]

@@ -1,8 +1,7 @@
 # Kagari Compact bytecode
 
-**ISA 2.** Chapters 1–14 define the executable contract. The
-[current implementation](#current-implementation) uses the same ordered
-records for the compiler, independent producers and editing tools.
+**ISA 2.** Chapters 1–14 define the executable contract. The compiler,
+independent producers and editing tools share one set of ordered records.
 The [acceptance plan](../native-execution-architecture-design.md#na05-c-p2b-v-compact-verification)
 tracks V6 validation. The [architecture](../architecture.md#compact-verification-boundary)
 defines ownership. Rebuild earlier unpublished products with the current writer.
@@ -202,6 +201,17 @@ to [native projections](codegen-backend.md). No live handle, machine
 address, heap content, prepared dispatch tag or backend cache is a
 portable input.
 
+For example, replacing private range iteration with a counted loop
+requires evidence for both the installed Core protocol and the caller.
+Match the exact bounded value declaration (which determines inclusivity),
+integer width and signedness, ordered fields and closed `iter` and `next`
+targets, including their code and transitive dependencies such as
+`end_bound`. Prove which staged slots supply the endpoints at construction
+and that the range and cursor uses permit the substitution. Preserve
+snapshots, independent opens, faults, roots and cancellation polls.
+These are installation facts, not wire hints or conditions of portable
+validity. Without proof, keep ordinary execution subject to B2.
+
 ## Linking
 
 **10. B1.** Decode the exact supplied package graph. Resolve imports
@@ -239,6 +249,12 @@ validated application, including the full reachable graph relied on
 for a fixed optimization. Visit pairs once to handle cycles. Refuse
 unauthorized platform bindings. If only an optimization lacks evidence,
 use normal checked execution. Pool identity never suffices for either.
+
+For example, authorize a fixed integer range implementation **before**
+considering a counted loop. A changed transitive call or layout after
+relocation fails B2 even with an unchanged pool, ordinal and signature.
+An authorized local Script implementation instead runs its own code.
+Offline verification needs neither Core source nor an optimization witness.
 
 **B3.** A fresh installation may run without a reload contract. Only a
 base with [eligible evidence](bytecode/patches.md#eligibility) can accept
@@ -281,7 +297,7 @@ may interleave the passes. No entry can be exposed on partial success.
 | V-FILE | Chapter 13 sizes, framing, indices, relocation and limits | Truncation, overflow, unbounded work, wrong supplier |
 | V-TYPE | T1–T3 and M1–M4 for every record | Unknown carrier, missing layout, ambiguous access or launch |
 | V-LINK | L1–L4, D1 and B1 offline, plus B2 at binding | Invalid object access, forged service or incompatible target |
-| V-WORD | I1–I9 for all words, including unreachable ones | Ambiguous decode, hidden operand or invalid operation |
+| V-WORD | I1–I8 for all instructions, including unreachable ones | Ambiguous decode, hidden operand or invalid operation |
 | V-EDGE | Target and successor rules below | Jump into data, lost poll or fall off end |
 | V-FLOW | Fixed point below, C1–C5 | Uninitialized local, stale window or invalid suspended state |
 | V-ROOT | G1–G2 and dynamic checks below | Corrupt root, escaped loan, invalid native assumption |
@@ -366,6 +382,8 @@ destinations, extension operands and supplier-qualified targets. Render
 source ranges and local names only as annotations. A disassembler must
 resolve references within the selected image without executing it.
 Print unreachable instructions and actual owner-qualified table indices.
+Show [range construction](bytecode/instructions.md#ranges) as the actual
+moves and MakeStruct, never as a derived loop or a source expression.
 An interface descriptor names a slot. Never infer a unique runtime
 target from it. Escape each untrusted name, path, URI, literal and
 annotation separately, including controls, line breaks, delimiters
@@ -469,19 +487,16 @@ slot types, outgoing bank sizes, words, switches and interface call sites.
 Debug locations and watches are optional. Runtime prepares links and
 native witnesses from independently verified facts.
 
-### Native iteration instructions
+### Iteration and installed optimization
 
 A `for` loop calls the selected `Iterable::iter` once and keeps its
 `Iter` result live across pulls. Each method uses its own ordinary direct
 or interface call. For a closed view returning a concrete cursor this can
 be a dynamic conversion followed by a direct `next`. Sema checks sibling constraints.
 Linked verification checks closed outputs and parent edges even when
-an interface appears only in a value slot. An array or range boxed
-as a view retains its exact element and range kind where applicable.
+an interface appears only in a value slot. Boxing preserves the exact
+concrete receiver, not just its field shape or element width.
 
-A private integer loop can use the [installed range proof](../native-runtime-workloads-plan.md#w2-route-b-integration).
-Its verified direct targets, staging, lifetime and current Core dependencies
-are installation facts. They add no wire hint or iterator instruction.
 Core adapters such as `MapIterator` and bundled array, bounded integer range,
 String and Std collection cursors compile to ordinary Script structs and
 methods. Cursor invalidation is library policy, not a bytecode rule. The existing JIT

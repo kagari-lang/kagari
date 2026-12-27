@@ -159,9 +159,11 @@ value is not another construction, and a dynamic method call does not inherently
 rebox its receiver. A generic trait bound alone does not construct an interface.
 Keep representation and performance claims separate from the type syntax.
 
-[Collection conversions](collection-access.md#conversion-and-dispatch) use the
-same supplied-target rule. A generic bound authorizes a compatible conversion at
-these sites; it does not cause interface allocation when no conversion is requested.
+[Collection conversions](collection-access.md#conversion-and-dispatch) and
+[range endpoints](syntax.md#range-expressions) use the same supplied-target
+rule. An interface-typed endpoint does not supply context to its sibling.
+A generic bound authorizes a compatible conversion at these sites; it does
+not cause interface allocation when no conversion is requested.
 
 ## Associated Constants
 

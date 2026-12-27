@@ -261,97 +261,104 @@ pub trait RangeBounds<T> {
 
 /// The half-open range `start..end`: includes `start` and excludes `end`.
 /// For example, `2..5` describes the integers `2`, `3`, and `4`.
-pub native struct Range<T>;
+pub value struct Range<T> {
+    /// The included lower endpoint.
+    pub val start: T,
+    /// The excluded upper endpoint.
+    pub val end: T,
+}
 
 /// The closed range `start..=end`: includes both endpoints. Use `2..=5`
 /// rather than `2..5` when `5` itself belongs in the interval.
-pub native struct RangeInclusive<T>;
+pub value struct RangeInclusive<T> {
+    /// The included lower endpoint.
+    pub val start: T,
+    /// The included upper endpoint.
+    pub val end: T,
+}
 
 /// The range `start..` includes `start` and has no upper bound. For example,
 /// `2..` describes an interval starting at `2` without specifying its end.
-pub native struct RangeFrom<T>;
+pub value struct RangeFrom<T> {
+    /// The included lower endpoint.
+    pub val start: T,
+}
 
 /// The range `..end` has no lower bound and excludes `end`. It describes
 /// a prefix, not an iterator starting at zero.
-pub native struct RangeTo<T>;
+pub value struct RangeTo<T> {
+    /// The excluded upper endpoint.
+    pub val end: T,
+}
 
 /// The range `..=end` has no lower bound and includes `end`. Use `..=4`
 /// rather than `..4` when the prefix should include `4`.
-pub native struct RangeToInclusive<T>;
+pub value struct RangeToInclusive<T> {
+    /// The included upper endpoint.
+    pub val end: T,
+}
 
 /// The range `..` leaves both endpoints unbounded. It stores no endpoint
 /// value and can be used as `RangeBounds<T>` for any endpoint type `T`.
-pub native struct RangeFull;
-
-native fn range_bound<T>(range: Range<T>, upper: bool) -> Bound<T>;
-
-native fn inclusive_bound<T>(range: RangeInclusive<T>, upper: bool) -> Bound<T>;
-
-native fn from_bound<T>(range: RangeFrom<T>, upper: bool) -> Bound<T>;
-
-native fn to_bound<T>(range: RangeTo<T>, upper: bool) -> Bound<T>;
-
-native fn to_inclusive_bound<T>(range: RangeToInclusive<T>, upper: bool) -> Bound<T>;
-
-native fn full_bound<T>(range: RangeFull, upper: bool) -> Bound<T>;
+pub value struct RangeFull {}
 
 impl<T> RangeBounds<T> for Range<T> {
     fn start_bound(self) -> Bound<T> {
-        range_bound(self, false)
+        Included(self.start)
     }
 
     fn end_bound(self) -> Bound<T> {
-        range_bound(self, true)
+        Excluded(self.end)
     }
 }
 
 impl<T> RangeBounds<T> for RangeInclusive<T> {
     fn start_bound(self) -> Bound<T> {
-        inclusive_bound(self, false)
+        Included(self.start)
     }
 
     fn end_bound(self) -> Bound<T> {
-        inclusive_bound(self, true)
+        Included(self.end)
     }
 }
 
 impl<T> RangeBounds<T> for RangeFrom<T> {
     fn start_bound(self) -> Bound<T> {
-        from_bound(self, false)
+        Included(self.start)
     }
 
     fn end_bound(self) -> Bound<T> {
-        from_bound(self, true)
+        Unbounded
     }
 }
 
 impl<T> RangeBounds<T> for RangeTo<T> {
     fn start_bound(self) -> Bound<T> {
-        to_bound(self, false)
+        Unbounded
     }
 
     fn end_bound(self) -> Bound<T> {
-        to_bound(self, true)
+        Excluded(self.end)
     }
 }
 
 impl<T> RangeBounds<T> for RangeToInclusive<T> {
     fn start_bound(self) -> Bound<T> {
-        to_inclusive_bound(self, false)
+        Unbounded
     }
 
     fn end_bound(self) -> Bound<T> {
-        to_inclusive_bound(self, true)
+        Included(self.end)
     }
 }
 
 impl<T> RangeBounds<T> for RangeFull {
     fn start_bound(self) -> Bound<T> {
-        full_bound::<T>(self, false)
+        Unbounded
     }
 
     fn end_bound(self) -> Bound<T> {
-        full_bound::<T>(self, true)
+        Unbounded
     }
 }
 
@@ -457,20 +464,12 @@ impl<T: RangeStep> Iterable for RangeCursor<T> {
     }
 }
 
-fn range_cursor<T: RangeStep>(start: Bound<T>, end: Bound<T>) -> RangeCursor<T> {
-    val current = match start {
-        Included(item) => Some(item),
-        _ => None,
-    };
-    RangeCursor<T> { current, end }
-}
-
 impl<T: RangeStep> Iterable for Range<T> {
     type Item = T;
     type Iter = RangeCursor<T>;
 
     fn iter(self) -> RangeCursor<T> {
-        range_cursor(self.start_bound(), self.end_bound())
+        RangeCursor<T> { current: Some(self.start), end: self.end_bound() }
     }
 }
 
@@ -479,7 +478,7 @@ impl<T: RangeStep> Iterable for RangeInclusive<T> {
     type Iter = RangeCursor<T>;
 
     fn iter(self) -> RangeCursor<T> {
-        range_cursor(self.start_bound(), self.end_bound())
+        RangeCursor<T> { current: Some(self.start), end: self.end_bound() }
     }
 }
 

@@ -2,8 +2,6 @@
 
 use std::{mem::offset_of, ops::Range};
 
-use kagari_types::range::RangeKind;
-
 use super::{
     CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot, form::Form,
 };
@@ -82,23 +80,6 @@ impl Lanes {
 pub struct Extension(pub CompactOp);
 
 impl Extension {
-    /// Encode start presence, end presence, and upper inclusion in bits 0–2.
-    pub fn for_range(kind: RangeKind) -> Self {
-        Self(CompactOp(
-            u32::from(kind.has_start())
-                | (u32::from(kind.has_end()) << 1)
-                | (u32::from(kind.inclusive()) << 2),
-        ))
-    }
-
-    pub fn range_kind(self) -> Option<RangeKind> {
-        let bits = self.bits();
-        if bits > 7 {
-            return None;
-        }
-        RangeKind::from_parts(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0)
-    }
-
     #[inline]
     pub fn bits(self) -> u32 {
         self.0.0

@@ -1,0 +1,21 @@
+use alloc::string::String;
+
+use core::ops::{Range, RangeFull, RangeInclusive};
+
+pub type TextRange = Range<String>;
+
+pub type InclusiveTextRange = RangeInclusive<String>;
+
+pub type Everything = RangeFull;
+
+pub fn between(start: String, end: String) -> TextRange {
+    start..end
+}
+
+pub fn upper(span: TextRange) -> String {
+    span.end
+}
+
+pub fn inclusive() -> InclusiveTextRange {
+    "a"..="z"
+}

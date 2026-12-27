@@ -28,7 +28,6 @@ use kagari_hir::{
 };
 use kagari_types::{
     language::Protocol,
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -52,6 +51,7 @@ mod direct;
 mod methods;
 mod patterns;
 mod places;
+mod ranges;
 mod statements;
 mod trait_calls;
 
@@ -161,6 +161,10 @@ pub(crate) struct BodyChecker<'a> {
     /// Call-site type arguments retained across inference/recheck passes.
     explicit_arguments: HashMap<ExprId, Vec<Ty>>,
     used_explicit_arguments: HashSet<ExprId>,
+    /// Expanded binding annotations before any initializer member solves a shared hole.
+    binding_targets: HashMap<ExprId, Ty>,
+    /// Partially supplied constructor targets before field inference fills their holes.
+    struct_targets: HashMap<ExprId, Ty>,
     /// Deferred propagation output/residual defaults awaiting inference resolution.
     propagation_defaults: Vec<(Ty, Ty)>,
 }
@@ -291,6 +295,8 @@ impl<'a> BodyChecker<'a> {
             needs_inference: false,
             explicit_arguments: Default::default(),
             used_explicit_arguments: Default::default(),
+            binding_targets: Default::default(),
+            struct_targets: Default::default(),
             propagation_defaults: Vec::new(),
         }
     }
@@ -605,36 +611,7 @@ impl<'a> BodyChecker<'a> {
                 start,
                 end,
                 inclusive,
-            } => {
-                let kind = RangeKind::from_parts(start.is_some(), end.is_some(), *inclusive)
-                    .unwrap_or(RangeKind::Full);
-                let mut element = match (expected).map(Ty::kind) {
-                    Some(TyKind::Range(item, _)) => Some((**item).clone()),
-                    _ => None,
-                };
-                for operand in start.iter().chain(end) {
-                    let actual = self.infer_expr_with_coercion(*operand, env, element.as_ref());
-                    if let Some(expected) = &mut element {
-                        if self.conflicts(expected, &actual) {
-                            self.diagnostics.push(
-                                Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
-                                    operator: "range",
-                                    expected: self.declarations.display_type(expected),
-                                    found: self.declarations.display_type(&actual),
-                                })
-                                .with_span(self.lowered.module.expr_span(*operand)),
-                            );
-                        }
-                        expected.recover_from(&actual);
-                    } else {
-                        element = Some(actual);
-                    }
-                }
-                Ty::range(
-                    Box::new(element.unwrap_or(Ty::builtin(BuiltinType::Unit))),
-                    kind,
-                )
-            }
+            } => self.infer_range(expr_id, *start, *end, *inclusive, env, expected),
             ExprKind::Binary { lhs, op, rhs } => {
                 self.infer_binary_operator(expr_id, lhs, op, rhs, env, expected)
             }

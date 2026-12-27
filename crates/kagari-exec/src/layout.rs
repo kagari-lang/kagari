@@ -274,8 +274,7 @@ pub fn validate_enum_layouts<'a>(
                 pending.extend(params.iter().map(|ty| (ty, schema)));
                 pending.push((result, schema));
             }
-            TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push((ty, schema)),
-
+            TyKind::Array(ty) => pending.push((ty, schema)),
             TyKind::Struct(instance)
             | TyKind::ValueStruct(instance)
             | TyKind::NativeObject(instance)

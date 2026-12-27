@@ -12,7 +12,7 @@ use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
     declarations::callable::CallableImplementation,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem},
-    native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
+    native_import::callables::NativeCallableOrigin,
     operations::BinaryOp,
 };
 use kagari_types::{
@@ -95,9 +95,6 @@ pub(super) fn validate<'a, I: Iterator<Item = &'a MirModule>>(
         return Ok(false);
     }
     for import in caller.native_applications() {
-        if !FoundationNative::import_allowed(import, &caller.identity) {
-            return Ok(false);
-        }
         let Some(owner) = owner(import.instance.declaration.module()) else {
             return Ok(false);
         };
@@ -110,11 +107,6 @@ pub(super) fn validate<'a, I: Iterator<Item = &'a MirModule>>(
             return Ok(false);
         };
         if !import.matches_application(declaration, cancel)? {
-            return Ok(false);
-        }
-        if let Some(entry) = FoundationNative::for_id(&import.binding)
-            && !entry.declaration_matches(declaration)
-        {
             return Ok(false);
         }
     }

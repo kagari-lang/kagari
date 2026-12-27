@@ -45,7 +45,17 @@ impl<'a> BodyChecker<'a> {
                 initializer,
                 else_block,
             } => {
-                let annotation = ty.map(|ty| self.annotation(ty));
+                let annotation = ty.map(|ty| {
+                    self.type_table.solving_binding_annotation = self.mode.is_solving();
+                    let annotation = self.annotation(ty);
+                    self.type_table.solving_binding_annotation = false;
+                    if annotation.has_infer() {
+                        self.binding_targets
+                            .entry(*initializer)
+                            .or_insert_with(|| annotation.clone());
+                    }
+                    annotation
+                });
                 if let Some(reference) = ty {
                     self.forward_annotation(*reference, *initializer);
                 }

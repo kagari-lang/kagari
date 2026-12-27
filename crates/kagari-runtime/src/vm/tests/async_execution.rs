@@ -784,6 +784,21 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(parked_task.outcome().is_none());
 
+    // Keep only weak identities across publication, not the debugger's range root.
+    let [start, end] = {
+        let bounds = vm.watch_parked(&parked_task, 0, "bounds").unwrap();
+        let slot = vm.heap.root_slot(bounds.root().unwrap().root()).unwrap();
+        // SAFETY: the watch roots the range and both of its Ticket fields.
+        unsafe {
+            let &[start, end] = vm.heap.refs(slot).unwrap() else {
+                panic!("expected two range endpoints");
+            };
+            assert_eq!(vm.heap.scalars(start).unwrap(), &[23]);
+            assert_eq!(vm.heap.scalars(end).unwrap(), &[41]);
+            [start, end]
+        }
+    };
+
     let mut previous = RELOAD.to_owned();
     for (offset, (helper_delta, resume_delta)) in
         [(20, 200), (25, 250), (30, 300)].into_iter().enumerate()
@@ -835,6 +850,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
         assert!(live(0, slot("stamp")));
         assert!(!live(1, slot("stamp")));
         assert!(live(0, slot("ticket")));
+        assert!(live(0, slot("bounds")));
     }
 
     // Reads of the v1 homes after v4 adoption materialize watch
@@ -858,7 +874,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     };
     let abandoned_slot = vm.heap.root_slot(abandoned.root()).unwrap();
     drop((stamp, ticket, abandoned));
-    // SAFETY: all four weak keys were live when observed. Automatic sweeps
+    // SAFETY: all weak keys were live when observed. Automatic sweeps
     // are disabled and no dead key is reused after this collection.
     unsafe {
         vm.heap.collect_with_weak(&[], |marked| {
@@ -872,6 +888,8 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
                 "watch retained its result wrapper"
             );
             assert!(marked.is_marked(owner), "parked Ticket was lost");
+            assert!(marked.is_marked(start), "parked range lost its start");
+            assert!(marked.is_marked(end), "parked range lost its end");
         })
     }
     .unwrap();
@@ -881,14 +899,17 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     // values and their selected edges survive in the continuation.
     let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
     let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
+    let bounds = vm.watch_parked(&parked_task, 0, "bounds").unwrap();
     let stamp_slot = vm.heap.root_slot(stamp.root().unwrap().root()).unwrap();
     let ticket_slot = vm.heap.root_slot(ticket.root().unwrap().root()).unwrap();
-    // SAFETY: these new watch roots and the parked edge are all live.
+    let bounds_slot = vm.heap.root_slot(bounds.root().unwrap().root()).unwrap();
+    // SAFETY: these new watch roots and the parked edges are all live.
     unsafe {
         assert_eq!(vm.heap.scalars(stamp_slot).unwrap(), &[i64::MIN as u64]);
         assert_eq!(vm.heap.refs(ticket_slot).unwrap(), &[owner]);
+        assert_eq!(vm.heap.refs(bounds_slot).unwrap(), &[start, end]);
     }
-    drop((stamp, ticket));
+    drop((stamp, ticket, bounds));
     assert!(resume_parked.complete(Value::Scalar(5)).unwrap());
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert_scalar_outcome(&parked_task, 135); // v4 helper (+30), v1 resume (+100).
@@ -897,11 +918,11 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
         "the never-admitted cold Future still owns v1"
     );
 
-    // SAFETY: the new watch wrappers and Ticket were live after the
+    // SAFETY: the new watch wrappers and Tickets were live after the
     // last sweep. Automatic collection is disabled.
     unsafe {
         vm.heap.collect_with_weak(&[], |marked| {
-            for slot in [stamp_slot, ticket_slot, owner] {
+            for slot in [stamp_slot, ticket_slot, bounds_slot, owner, start, end] {
                 assert!(
                     !marked.is_marked(slot),
                     "completed task retained a parked value"

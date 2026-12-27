@@ -93,6 +93,7 @@ pub fn receiver_owner(ty: &Ty) -> Option<ModuleIdentity> {
     let path = match ty.kind() {
         TyKind::NativeObject(nominal)
         | TyKind::Struct(nominal)
+        | TyKind::ValueStruct(nominal)
         | TyKind::Enum(nominal)
         | TyKind::Trait(nominal) => {
             return Some(nominal.declaration.module().clone());
@@ -101,8 +102,6 @@ pub fn receiver_owner(ty: &Ty) -> Option<ModuleIdentity> {
         TyKind::Builtin(BuiltinType::Char) => "char",
         TyKind::Builtin(_) => "num",
         TyKind::Array(..) => "array",
-
-        TyKind::Range(..) => "ops",
         _ => return None,
     };
     Some(module("core", path).expect("bundled receiver module path fits"))

@@ -197,12 +197,6 @@ impl Scope<'_> {
                 refs.push(self.import(*import)?);
                 *import = 0;
             }
-            Operands::RangeBound { import, layout, .. } => {
-                refs.push(self.import(*import)?);
-                refs.push(self.layout(*layout, false)?);
-                *import = 0;
-                *layout = 0;
-            }
             Operands::MakeInterface { table, .. } => {
                 let item = self
                     .product
@@ -260,7 +254,6 @@ impl Scope<'_> {
             | Operands::Await { .. }
             | Operands::MakeArray { .. }
             | Operands::StrConcatN { .. }
-            | Operands::MakeRange { .. }
             | Operands::MakeTuple { .. }
             | Operands::TupleField { .. } => {}
         }

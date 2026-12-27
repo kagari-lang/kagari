@@ -716,8 +716,8 @@ impl VerifiedCompactProgram {
         if group_values {
             groups::bind(&mut self, named, has_buffer, cancel)?;
         }
-        // Frame positions depend only on application layouts. A shared
-        // heap cell's chosen storage also fixes its conversion boundary.
+        // VM homes use the post-iteration flow. Group binding keeps its
+        // expanded native coordinates separate in native_inputs.
         self.frames = frame::prepare(&self, cancel)?;
         let prepared = prepare(&self)?;
         Ok((self.into_parts(), prepared))

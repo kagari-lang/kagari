@@ -85,7 +85,7 @@ fn validate_type_access(
                 pending.push(receiver);
                 pending.extend(arguments);
             }
-            TyKind::Array(target) | TyKind::Range(target, _) => pending.push(target),
+            TyKind::Array(target) => pending.push(target),
             TyKind::Tuple(items) => pending.extend(items),
             TyKind::Function { params, result } => {
                 pending.extend(params);
@@ -544,7 +544,7 @@ fn mentions_binder(ty: &Ty, owner: &DefinitionId) -> bool {
                 pending.extend(&interface.arguments);
                 pending.extend(interface.associated_types.values());
             }
-            TyKind::Array(target) | TyKind::Range(target, _) => pending.push(target),
+            TyKind::Array(target) => pending.push(target),
             TyKind::Tuple(items) => pending.extend(items),
             TyKind::Function { params, result } => {
                 pending.extend(params);

@@ -24,7 +24,6 @@ use kagari_types::{
         constructors::{NativeTypeConstructor, language_type},
         operation::NativeCallableRequirement,
     },
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty, TyKind,
@@ -94,11 +93,7 @@ fn script_method_signatures_require_exact_nominal_kinds_without_source() {
         .child(DefinitionKind::AssociatedType, "Element", 0)
         .unwrap();
     let string = NativeTypeConstructor::String;
-    let range = NativeTypeConstructor::Range(RangeKind::Exclusive);
     let string_id = string.declaration();
-    let range_id = range.declaration();
-    let integer = Ty::builtin(BuiltinType::I32);
-    let range_value = Ty::range(Box::new(integer), RangeKind::Exclusive);
     let wrap = |params| {
         Ty::new(TyKind::Function {
             params,
@@ -127,17 +122,17 @@ fn script_method_signatures_require_exact_nominal_kinds_without_source() {
                 Ty::host(host.clone()),
                 Ty::native_object(bare_nominal(storage)),
                 Ty::builtin(BuiltinType::String),
-                range_value,
+                Ty::value_struct(NominalTy {
+                    declaration: definition(DefinitionKind::Struct, "Pair"),
+                    arguments: vec![Ty::builtin(BuiltinType::String)],
+                    associated_types: Default::default(),
+                }),
             ]),
         },
     };
     assert_eq!(
         NativeTypeConstructor::from_definition(&string_id),
         Some(string)
-    );
-    assert_eq!(
-        NativeTypeConstructor::from_definition(&range_id),
-        Some(range)
     );
     assert!(language_type(
         &string_id,
@@ -151,16 +146,13 @@ fn script_method_signatures_require_exact_nominal_kinds_without_source() {
         |function: &FnDecl| function_valid(function, &owner, &Parameters::new(), None, &cancel);
     assert!(valid(&method));
     for invalid in [
+        Ty::value_struct(bare_nominal(host.clone())),
         Ty::structure(bare_nominal(host)),
         Ty::enumeration(bare_nominal(plain.clone())),
         Ty::interface(bare_nominal(plain.clone())),
         Ty::host(plain),
         Ty::native_object(bare_nominal(associated)),
         Ty::native_object(bare_nominal(string_id)),
-        Ty::native_object(NominalTy {
-            arguments: vec![Ty::builtin(BuiltinType::I32)],
-            ..bare_nominal(range_id)
-        }),
     ] {
         method.signature.return_type = wrap(vec![invalid.clone()]);
         assert!(!valid(&method), "{invalid:?}");

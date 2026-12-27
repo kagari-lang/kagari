@@ -14,7 +14,7 @@ use crate::{
     },
     analysis::error::AnalysisError,
     declarations::Declarations,
-    language::items as language_items,
+    language::{items as language_items, types::validate_range_types},
     program::CheckedProgram,
     resolver::resolved::ResolvedNames,
     semantic::{body::ModuleFacts, signatures::BodySignatures},
@@ -176,11 +176,12 @@ impl SignedModule {
         aggregates: &CatalogView<'_>,
         overlaps: &mut ImplementationOverlapIndex<'_>,
         cancel: &CancellationToken,
-    ) -> Result<Option<Arc<AnalysisResult<ModuleSignatures>>>, Cancelled> {
+    ) -> Result<Option<Arc<AnalysisResult<ModuleSignatures>>>, AnalysisError> {
         cancel.check()?;
         if !self.lowered.source.module_identity().within_path_limit() {
             return Ok(None);
         }
+        validate_range_types(self.source().module_identity(), aggregates, cancel)?;
         let mut diagnostics = mem::take(&mut self.diagnostics);
         language_items::validate_shapes(
             &self.lowered,

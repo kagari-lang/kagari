@@ -116,12 +116,34 @@ is sufficient. They are not available for provider registration or replacement.
   declares the foundation `from_fn`, `fill`, `copy`, `copy_from`, `copy_within`,
   `len` and `Index<u64>::index` operations. `is_empty`,
   `Iterable`, the cursor and ordered `PartialEq` have Script bodies.
-- The range constructors and private [endpoint helpers](../../library/core/core/ops.kgr)
-  have exact language identities. Bounded integer traversal is Script.
 - `alloc::buffer::Buffer<T>` is fixed-capacity backing storage. Its opaque ABI
   classification does not permit ordinary generic opaque storage. `Guard` is a
   separate Script object with VM-managed synchronous access scopes, not a
   generic receiver loan. See [Runtime ownership](../architecture/runtime.md#arrays-buffers-and-guards).
+
+### Range declaration bindings
+
+[Range syntax](syntax.md#range-expressions) binds the six exact type
+identities in `kagari-core::ops` (source `core::ops`). Check each required
+declaration at binding, independently of visible names or Std installation.
+It must be a public Script value struct with the
+[specified fields](builtins.md#range-values-and-bounds).
+Require one unrestricted parameter except on `RangeFull`, which has none.
+Check the complete ordered field identities, visibility, `val` and exact
+parameter type. No extra fields or constraints are permitted.
+
+For example, `pub value struct Range<T> { pub val start: T, pub val end: T }`
+meets the shape. Reject a missing owner, a re-export in place of the defining
+declaration, an ordinary or Native struct, `T: Ord`, swapped declarations,
+a private `end`, a `var` field, a fixed `i32` field or an extra flag. An
+unrelated user `Range` is neither a substitute nor a binding error.
+
+These are type bindings, not trait roles or Native registrations. The
+`RangeBounds` implementations construct `Bound<T>` in Script. Construction,
+projection and iteration require only ordinary checked fields, enum variants
+and Script calls. A helper name grants no import authority. The binding check
+is a source requirement, not a demand for Core source when loading an
+independently authored executable.
 
 ### Core image and bindings
 
@@ -149,9 +171,7 @@ owns the regeneration and freshness-check workflow.
 
 Bootstrap and application linking use normal declaration, storage, callable and
 access validation; the image does not grant a bypass. Runtime does not depend on
-`.kgr` source, HIR, the compiler or stdlib to consume it. Only the private
-range endpoint helpers in `core::ops` use `FoundationNative::RangeBound`.
-Ordinary core/alloc bindings do not become private intrinsics.
+`.kgr` source, HIR, the compiler or stdlib to consume it.
 
 ### Numeric declaration boundary
 
@@ -295,10 +315,9 @@ type parameters on Host and ordinary Native declarations. The Host category pers
 signatures and field results without changing runtime behavior or installation
 requirements.
 
-Builtin `String` and Range constructors also use `DefinitionKind::NativeType`, but
-have reserved canonical identities. Their portable forms are
-`Ty::Builtin(BuiltinType::String)` and `Ty::Range`, respectively. A raw
-`Ty::NativeObject` that names any of these reserved identities is invalid.
+Builtin `String` uses `DefinitionKind::NativeType` with a reserved canonical
+identity. Its portable form is `TyKind::Builtin(BuiltinType::String)`.
+A raw `TyKind::NativeObject` naming that identity is invalid.
 
 Function implementation kinds are **Required**, **Script** and **Native**.
 `Read.read` is Required; `Read.answer` is a complete Script default; the impl's
@@ -352,9 +371,9 @@ interface results are executable evidence, not editor annotations. A trait
 bound alone does not select a Rust callback. [Executable contracts](#checked-executable-contracts)
 are checked independently of exported text.
 
-String and range constructors require the exact canonical definition and a public,
-unbounded, fieldless Native declaration with the required arity. Another declaration
-owner cannot acquire this interpretation.
+String requires the exact canonical definition and a public, fieldless Native
+declaration with no type parameters or bounds. Another declaration owner cannot
+acquire this interpretation.
 [Reserved language roles](../../crates/kagari-sema/src/language/items.rs) require their
 canonical owners and independent visibility/binder/parent/member-shape checks,
 uniqueness and completeness, not an origin-granted foundation privilege. The canonical

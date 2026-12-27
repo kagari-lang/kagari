@@ -1,7 +1,6 @@
-//! Syntax-independent identities for the six standard range forms.
-use serde::{Deserialize, Serialize};
+//! Source forms used to bind range expressions to Core value structs.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RangeKind {
     Exclusive,
     Inclusive,

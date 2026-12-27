@@ -70,7 +70,8 @@
 //! origin at the logical start identifies the update. The required
 //! origin at the offset extension identifies the original back-edge poll;
 //! that word is never a branch target.
-//! Tag `0x1c` is reserved and invalid, including after a `Wide` prefix.
+//! Unassigned tags (including `0x1c`, `0x5f` and `0x60`) are invalid at every
+//! primary, including after a `Wide` prefix.
 //! A recognized format does not imply executable support.
 //!
 //! Aggregate layouts are indexed in the executing body's owning module. Constructors
@@ -138,7 +139,7 @@
 //! See [`encode`] for width selection and [`decode_at`] for scanning boundaries.
 
 use kagari_exec::{abi::representation::SlotBank, operations::LoopPredicate};
-use kagari_types::{range::RangeKind, scalar::BuiltinType};
+use kagari_types::scalar::BuiltinType;
 use std::fmt;
 use thiserror::Error;
 
@@ -342,8 +343,6 @@ opcodes! {
     GetTupleFieldScalar  = 0x5c: Field,
     GetTupleFieldRef     = 0x5d: Field,
     CallNative           = 0x5e: Call,
-    MakeRange            = 0x5f: MakeRange,
-    RangeBound           = 0x60: RangeBound,
     UpcastInterface      = 0x61: Ab,
     FormatBuiltin        = 0x62: Abc,
     IdentityEq           = 0x63: Abc,
@@ -568,21 +567,6 @@ pub enum Operands {
         dst: u32,
         layout: u32,
         variant: Option<u32>,
-    },
-    /// Local scalar endpoints, present exactly as specified by `kind`.
-    MakeRange {
-        dst: u32,
-        start: Option<u32>,
-        end: Option<u32>,
-        kind: RangeKind,
-    },
-    /// Fixed Core native import with its exact owning-module Bound layout.
-    RangeBound {
-        dst: u32,
-        range: u32,
-        upper: u32,
-        import: u32,
-        layout: u32,
     },
     MakeTuple {
         ref_base: u32,

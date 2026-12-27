@@ -193,6 +193,56 @@ image, caller body and typed receiver slot. Read the actual receiver's
 captures and check stack capacity and cancellation on each call. Sweeping
 the last key drops its proof. Named functions use active dispatch.
 
+### Private integer range loops
+
+Ordinary execution constructs a value and calls Script `iter` and `next`.
+The optional counted plan has two proof owners. Neither proof changes what
+an independently authored program may encode.
+
+1. **Runtime selects installed methods.** First enforce [B2](../spec/bytecode.md#linking)
+   on the relocated dependency graph. A changed fixed dependency rejects
+   publication atomically even if its pool, ordinal and signature match.
+   For an authorized product, [fixed selection](../../crates/kagari-runtime/src/code/fixed/ranges.rs)
+   can compare against the official Core image. Match the exact bounded
+   value declaration, ordered fields, closed integer width and signedness,
+   concrete cursor and applied direct `iter`/`next` targets. Compare their
+   code and transitive calls and layouts, including `end_bound` and stepping.
+   The owner determines inclusivity, not a two-field shape or a body hash.
+   The image covers sixteen opens and eight shared pulls without interface
+   boxing. An authorized local rewrite must execute its own behavior.
+   [Publication](runtime/reload.md#preparing-a-change) can reuse proved slot
+   pairs only within the unchanged fixed installation. A new specialization
+   needs its own authorized realization; absent a proved pair, run Script.
+   Ordinary calls inside retained closures still select current user code.
+2. **Iteration binding proves private uses.** The [binder](../../crates/kagari-bytecode/src/verify/iteration.rs)
+   requires a single-entry sequence in one block: two scalar moves from
+   locals and their matching `MakeStruct`, no reference inputs, intervening
+   work or alternate entry. Map each verified relative field slot to its
+   unique reaching local read. Outgoing indices are not locals. Either move
+   order can describe the same fields and `x..=x` can read one local twice.
+   Anchor [lifetime analysis](../../crates/kagari-bytecode/src/verify/iteration/lifetimes.rs)
+   at the first move and claim offsets `[0, 1, 2]` together. Substitute
+   `Skip, Skip, Bounds` at the original PCs or retain all three. With no
+   intervening clobber this snapshots both values at construction, not when
+   `iter()` runs. For `var n = 3; val r = 1..n; n = 5;`, each open must still
+   yield only 1 and 2.
+
+Prove connected lifetimes across joins, repeated opens and slot reuse. Each
+open has private progress. Match the pull, option test and success-only
+payload. Escaped aliases, alternate pulls, mixed uses, resume bodies, bank
+capacity failures or missing proof keep ordinary execution before entry.
+Cancellation aborts preparation rather than disabling the optimization.
+Preserve checks, trap order, backedge polls and polls at displaced calls.
+
+Bind iteration before [grouping](../../crates/kagari-bytecode/src/verify/groups/windows.rs).
+Exclude every claimed ordinal from group windows. Inserting scalar locals
+shifts absolute outgoing bases, not relative slots. Compare staging moves
+and consumers in the same coordinates, including for an unrelated grouped
+call in the same body. Update parameter insertion, uses, frame positions and
+root maps together for each projection. VM and native execution must agree
+on results, not physical indices. The [preparation gate](../../crates/kagari-runtime/src/code/compiled.rs)
+does not require this optimization for AOT.
+
 ### Constructor diagnostics
 
 [Core `Result`](../../library/core/core/result.kgr) is an ordinary enum.

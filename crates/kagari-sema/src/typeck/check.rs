@@ -1027,7 +1027,6 @@ pub(crate) fn possibly_overlapping_impls(left: &Ty, right: &Ty) -> bool {
         (TyKind::Function { params: left, .. }, TyKind::Function { params: right, .. }) => {
             left.len() == right.len()
         }
-        (TyKind::Range(_, left), TyKind::Range(_, right)) => left == right,
 
         (TyKind::Array(_), TyKind::Array(_)) => true,
         _ => false,

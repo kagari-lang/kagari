@@ -56,14 +56,6 @@ impl Instruction {
             | Self::UpcastInterface { value, .. }
             | Self::TestEnumVariant { value, .. }
             | Self::ReadEnumPayload { value, .. } => rewrite(value),
-            Self::MakeRange { start, end, .. } => {
-                if let Some(value) = start {
-                    rewrite(value);
-                }
-                if let Some(value) = end {
-                    rewrite(value);
-                }
-            }
             Self::RepeatArray { value, count, .. } => {
                 rewrite(value);
                 rewrite(count);

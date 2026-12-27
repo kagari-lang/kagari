@@ -22,7 +22,6 @@ use kagari_exec::{
 };
 use kagari_types::{
     language::binding,
-    range::RangeKind,
     ty::{NominalTy, Ty, TyKind},
 };
 use rpds::HashTrieMapSync;
@@ -37,10 +36,6 @@ pub(crate) enum AggregateSite {
     WideField {
         offset: usize,
         layout: InlineField,
-    },
-    RangeBound {
-        kind: RangeKind,
-        inline: bool,
     },
     Construct {
         tag: u16,
@@ -483,13 +478,6 @@ impl ModuleAggregates {
                 _ => 0,
             };
             *primary = CompactOp::from_le_bytes([op, a, b, marker]);
-        }
-    }
-
-    pub(super) fn range_bound(&self, kind: RangeKind, layout: u32) -> AggregateSite {
-        AggregateSite::RangeBound {
-            kind,
-            inline: self.enums[layout as usize].storage == EnumStorage::Scalar,
         }
     }
 

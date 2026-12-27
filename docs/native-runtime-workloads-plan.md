@@ -3552,13 +3552,11 @@ The Java key covers the vendored sources, harness and tool settings.
 
 ## W2. Remove integer iteration overhead at the source
 
-Keep the six existing Native range representations and [Script cursors](../library/core/core/ops.kgr).
-After NA09, revisit moving ranges to KGR using the
-[VL5 results](value-layout-design.md#vl5-explicit-value-structs).
-Ordinary structs retain identity even with all fields declared `val`. The [repeat rule](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
-now permits shared objects. Eligibility for repetition cannot prove value
-semantics. Leave observable iterator objects, custom iterators and collection
-traversal on their normal routes.
+[Core](../library/core/core/ops.kgr) declares all six ranges as Script value
+structs. For bounded integer ranges, each `iter()` constructs a fresh
+`RangeCursor<T>` from `Some(self.start)` and `self.end_bound()`. Aliases of
+that cursor share progress. Leave observable iterator objects, custom
+iterators and collection traversal on their normal routes.
 
 **Decision, 2026-12-16.** Use the shared [fixed infrastructure proof](native-execution-architecture-design.md#fixed-infrastructure-across-updates).
 The [iteration protocol](spec/builtins.md#iteration-protocols) still defines
@@ -3587,8 +3585,8 @@ captures declaration contracts and exports. Ordinary [source records](../crates/
 omit body tokens. The [source manifest](../crates/kagari-exec/src/source/manifest.rs)
 does not authenticate executable bodies. The missing fact belongs to
 installation and NA05-C. Keep shipping the protocol until the shared proof
-covers the actual methods and dependencies, including `cmp`, bounds,
-`range_cursor`, `next` and `successor`, across retained and new applications.
+covers `iter`, `next` and their dependencies, including `end_bound`, `cmp`
+and `successor`, across retained and new applications.
 If the fact arrives only after binding, specialize the bound loop there.
 Do not add a second implementation in source or change this language rule.
 

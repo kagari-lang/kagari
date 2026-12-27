@@ -6,17 +6,14 @@ use std::{collections::HashMap, slice};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::code,
+    program::contract::Layout,
     verify::VerifiedCompactProgram,
-    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
+    word::{DecodedInstruction, Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity,
-    ids::FunctionRef,
-    layout::{EnumLayout, StructLayout},
-};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 use kagari_types::{
-    language::binding::{bound_declaration, option},
-    ty::TyKind,
+    language::binding::{bound_declaration, bounded_range, option},
+    ty::{Ty, TyKind},
 };
 
 use crate::code::{LinkError, poll};
@@ -37,6 +34,15 @@ pub(in crate::code) fn admit(
     Ok(result.unwrap_or_default())
 }
 
+fn integer_item(range: &Ty) -> Option<&Ty> {
+    let (item, _) = bounded_range(range)?;
+    let TyKind::Builtin(ty) = item.kind() else {
+        return None;
+    };
+    ty.integer_layout()?;
+    Some(item)
+}
+
 fn compare(
     product: &VerifiedCompactProgram,
     official: &VerifiedCompactProgram,
@@ -47,7 +53,7 @@ fn compare(
     for body in &product.program().functions {
         cancel.check().ok()?;
         if body.identity.module() == bound.module()
-            && matches!(body.signature.params.as_slice(), [ty] if matches!(ty.kind(), TyKind::Range(..)))
+            && matches!(body.signature.params.as_slice(), [ty] if integer_item(ty).is_some())
             && matches!(body.signature.result.kind(), TyKind::Struct(_))
         {
             candidate_found = true;
@@ -126,14 +132,16 @@ impl Index<'_> {
             let [range] = source.signature.params.as_slice() else {
                 return None;
             };
-            let TyKind::Range(item, _) = range.kind() else {
+            let item = integer_item(range)?;
+            let TyKind::Struct(result) = source.signature.result.kind() else {
                 return None;
             };
             if stage.opcode != Opcode::MoveToOutRef
                 || !matches!(stage.operands, Operands::Ab { a, b } if a == ref_base && b == cursor)
                 || call.opcode != Opcode::CallDirect
+                || result.single_argument() != Some(item)
                 || next.signature.params.as_slice() != slice::from_ref(&source.signature.result)
-                || next.signature.result != option((**item).clone())
+                || next.signature.result != option(item.clone())
                 || roots
                     .insert(source.identity.clone(), (open, pull))
                     .is_some()
@@ -169,23 +177,19 @@ impl Index<'_> {
             {
                 Dependency::Call(FunctionRef::new(target as usize))
             }
-            Operands::Construct {
-                layout,
-                variant: None,
-                ..
-            }
-            | Operands::StructFieldWrite { layout, .. }
-            | Operands::AggregateRead {
-                layout,
-                member: AggregateMember::Field(_),
-                ..
-            } => Dependency::Struct(self.product.struct_layout(id, layout)?),
-            // RangeBound is a separately verified protocol primitive. Canonical
-            // evidence includes its binding, application and destination type.
-            Operands::RangeBound { layout, .. }
-            | Operands::Construct { layout, .. }
-            | Operands::AggregateRead { layout, .. } => {
-                Dependency::Enum(self.product.enum_layout(id, layout)?)
+            // I6 ties the local to the exact application. Normalized code fixes
+            // its identity and selector, not the definition (including the
+            // ordered fields read by iter and end_bound).
+            Operands::Construct { dst: slot, .. }
+            | Operands::StructFieldWrite { receiver: slot, .. }
+            | Operands::AggregateRead { receiver: slot, .. } => {
+                let ty = self
+                    .product
+                    .function(id)?
+                    .refs
+                    .get(slot as usize)?
+                    .semantic_type();
+                Dependency::Layout(self.product.layout_definition(ty)?)
             }
             _ if matches!(
                 op.opcode,
@@ -231,8 +235,7 @@ impl Index<'_> {
 #[derive(PartialEq)]
 enum Dependency<'a> {
     Local,
-    Struct(&'a StructLayout),
-    Enum(&'a EnumLayout),
+    Layout(&'a Layout),
     Call(FunctionRef),
 }
 

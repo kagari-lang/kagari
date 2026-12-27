@@ -39,8 +39,7 @@ use kagari_stdlib::{
     selection::{Selection, StdModule},
 };
 use kagari_types::{
-    language::binding::{bound_declaration, future_declaration, option},
-    range::RangeKind,
+    language::binding::{bound_declaration, bounded_range, future_declaration, option},
     ty::TyKind,
     visibility::Visibility,
 };
@@ -170,20 +169,18 @@ fn check_range_witnesses(product: &VerifiedCompactProgram) {
         let [receiver] = open.signature.params.as_slice() else {
             panic!("iter receiver")
         };
-        let TyKind::Range(item, kind) = receiver.kind() else {
-            panic!("range receiver")
-        };
+        let (item, inclusive) = bounded_range(receiver).expect("bounded Core range receiver");
         let TyKind::Builtin(integer) = item.kind() else {
             panic!("integer item")
         };
-        assert!(seen.insert((integer.integer_layout().unwrap(), *kind)));
+        assert!(seen.insert((integer.integer_layout().unwrap(), inclusive)));
 
         let TyKind::Struct(cursor) = open.signature.result.kind() else {
             panic!("concrete cursor")
         };
         assert_eq!(cursor.declaration.module(), bound.module());
         assert_eq!(cursor.declaration.name(), Some("RangeCursor"));
-        assert_eq!(cursor.arguments.as_slice(), slice::from_ref(item.as_ref()));
+        assert_eq!(cursor.arguments.as_slice(), slice::from_ref(item));
         let body = product.function(next).unwrap();
         assert_eq!(body.identity.module(), bound.module());
         assert_eq!(body.identity.declaration.name(), Some("next"));
@@ -191,33 +188,22 @@ fn check_range_witnesses(product: &VerifiedCompactProgram) {
             body.signature.params.as_slice(),
             slice::from_ref(&open.signature.result)
         );
-        assert_eq!(body.signature.result, option((**item).clone()));
+        assert_eq!(body.signature.result, option(item.clone()));
         pulls.insert(next);
 
-        let helper = product
-            .instructions(iter)
-            .unwrap()
-            .iter()
-            .find_map(|op| {
-                let Operands::CallDirect { target, .. } = op.operands else {
-                    return None;
-                };
-                let id = FunctionRef::new(target as usize);
-                (product.function(id)?.identity.declaration.name() == Some("range_cursor"))
-                    .then_some(id)
-            })
-            .expect("concrete range_cursor");
-        assert_eq!(
-            product.function(helper).unwrap().signature.result,
-            open.signature.result
-        );
-        assert!(
-            product
-                .instructions(helper)
-                .unwrap()
-                .iter()
-                .all(|op| op.opcode != Opcode::MakeInterface)
-        );
+        let conversion = product.instructions(iter).unwrap();
+        assert!(conversion.iter().any(|op| {
+            matches!(op.operands, Operands::Construct { layout, .. }
+                if op.opcode == Opcode::MakeStruct
+                    && product.struct_layout(iter, layout).is_some_and(|s| s.declaration == cursor.declaration && s.arguments == cursor.arguments))
+        }));
+        for id in [iter, next] {
+            assert!(
+                product.instructions(id).unwrap().iter().all(|op| {
+                    !matches!(op.opcode, Opcode::MakeInterface | Opcode::CallInterface)
+                })
+            );
+        }
     }
     assert_eq!(
         pulls.len(),
@@ -226,8 +212,9 @@ fn check_range_witnesses(product: &VerifiedCompactProgram) {
     );
     for width in [8, 16, 32, 64] {
         for signed in [false, true] {
-            assert!(seen.remove(&((width, signed), RangeKind::Exclusive)));
-            assert!(seen.remove(&((width, signed), RangeKind::Inclusive)));
+            for inclusive in [false, true] {
+                assert!(seen.remove(&((width, signed), inclusive)));
+            }
         }
     }
     assert!(seen.is_empty());

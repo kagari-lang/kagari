@@ -16,9 +16,7 @@ use crate::{
     verify::{Record, Rule, VerifiedVTableAbi, VerifyError},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity, native_import::foundation::FoundationNative,
-};
+use kagari_exec::exec_types::ConcreteFunctionIdentity;
 use kagari_types::{callable::Signature, visibility::Visibility};
 
 pub(super) struct AdmittedCatalog<'a> {
@@ -130,22 +128,7 @@ pub(super) fn ordinary_native<'a>(
         .modules
         .get(owner)
         .and_then(|module| module.native_imports.get(index as usize))
-        .filter(|import| FoundationNative::for_id(&import.instance.declaration).is_none())
         .ok_or(Rule::Link.invalid("ordinary native call import"))
-}
-
-pub(super) fn range_bound_import(
-    module: &CompactModule,
-    index: u32,
-) -> Result<&Native, VerifyError> {
-    module
-        .native_imports
-        .get(index as usize)
-        .filter(|import| {
-            FoundationNative::for_id(&import.instance.declaration).is_some()
-                && *import.instance.module() == module.identity
-        })
-        .ok_or(Rule::Link.invalid("RangeBound native import"))
 }
 
 pub(super) fn target<'a>(

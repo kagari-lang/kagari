@@ -1,7 +1,7 @@
 use crate::db::SemanticDb;
 use crate::tests::{authored_sources, with_standard_sources};
 use crate::{declarations::DeclarationId, typeck::table::CallTarget};
-use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::DefinitionKind;
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -141,41 +141,6 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         Ty::builtin(BuiltinType::String)
     );
     assert!(old.diagnostics().is_empty());
-}
-
-#[test]
-fn range_projection_helpers_are_private_to_the_core_ops_owner() {
-    let mut sources = SourceDatabase::default();
-    sources
-        .bind_module("ops.kgr", ModuleIdentity::new("client", ["ops"]).unwrap())
-        .unwrap();
-    let name = "range_bound";
-    let file = sources
-        .set(
-            "ops.kgr",
-            format!("use core::ops::{name} as private_start; fn {name}() -> i32 {{ 42 }} fn lower() -> i32 {{ {name}() }}"),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut db = SemanticDb::default();
-
-    let snapshot = db
-        .snapshot(
-            with_standard_sources(sources.snapshot()),
-            &Default::default(),
-        )
-        .unwrap();
-    let diagnostics = snapshot
-        .module(file)
-        .unwrap()
-        .analyze(&Default::default())
-        .unwrap()
-        .diagnostics();
-    assert!(
-        matches!(diagnostics, [diagnostic] if matches!(&diagnostic.kind,
-            DiagnosticKind::ImportNotPublic { path } if path == "core::ops::range_bound")),
-        "{diagnostics:?}"
-    );
 }
 
 #[test]

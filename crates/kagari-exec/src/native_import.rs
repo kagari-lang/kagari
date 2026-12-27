@@ -26,7 +26,6 @@ use kagari_types::{
 };
 
 pub mod callables;
-pub mod foundation;
 pub mod result;
 
 /// An installed declaration names an entry within its module's binding namespace.

@@ -52,7 +52,6 @@ Type      = 00 Bool | 01 I8 | 02 I16 | 03 I32 | 04 I64
           | 0b Char | 0c Unit | 0d String | 0e Never
           | 0f Array(element:T) | 10 Tuple(fields:[T])
           | 11 Function(params:[T] result:T)
-          | 12 Range(kind:b element:T only when kind != 0)
           | 13 Struct(key:Key) | 14 Enum(key:Key)
           | 15 Interface(key:Key outputs:[Binding])
           | 16 NativeObject(key:Key) | 17 Host(key:Key)
@@ -61,17 +60,16 @@ Binding   = member:S actual:T
 Slot      = 00 Value(type:T) | 01 Cell(payload:T)
 ```
 
-**T1.** Type table references point to earlier entries. Intern equal
-types once. Equality is structural for primitives, arrays, tuples,
-ranges and functions. Nominal equality includes the kind and full key,
-plus ordered bindings for interface views. Sort bindings by the UTF-8
-bytes of the qualified member key, with unique keys. The member's owner
-is encoded in that opaque key when inherited names collide. Recursive
-nominal fields refer back through a separate layout table. No recursive
-expansion of type bodies is required. Reject a cycle in the type table
-itself. Range kind uses the [endpoint flags](instructions.md#ranges).
-Kind zero denotes the single parameterless RangeFull. Every other
-kind requires an integer element type.
+**T1.** Reject any unlisted Type tag, including unassigned `12` (hex):
+there is no payload grammar or carrier for it. Type table references
+point to earlier entries. Intern equal types once. Equality is structural
+for primitives, arrays, tuples and functions. Nominal equality includes
+the kind and full key, plus ordered bindings for interface views.
+Sort bindings by the UTF-8 bytes of the qualified member key, with
+unique keys. Encode the member's owner in that opaque key when inherited
+names collide. Recursive nominal fields refer back through a separate
+layout table. No recursive expansion of type bodies is required. Reject
+a cycle in the type table itself.
 
 Tags 13 and 18 use the same struct symbol namespace. Across the
 executable graph every occurrence of a given struct owner and symbol must select
@@ -272,6 +270,25 @@ Otherwise a field store could mutate a retained snapshot. Require the
 exact application for every referenced nominal, including phantom
 arguments, so type reconstruction and binding have complete definitions.
 
+For example, the [Core range values](../builtins.md#range-values-and-bounds)
+use tag 18 (hex), distinct declaration keys in `kagari-core::ops` and
+these public read-only Struct fields in order. A re-export selects the
+same application.
+
+| Declaration | Key arguments | Fields |
+| --- | --- | --- |
+| `Range`, `RangeInclusive` | `[T]` | `start: T`, `end: T` |
+| `RangeFrom` | `[T]` | `start: T` |
+| `RangeTo`, `RangeToInclusive` | `[T]` | `end: T` |
+| `RangeFull` | `[]` | none |
+
+Equal field lists do not make two keys interchangeable. There is no
+kind byte, placeholder field, implicit Unit argument or iteration role. T
+follows ordinary field rules, including for String and other managed
+values. This example does not reserve names or impose a Core schema on
+independent definitions. Check the supplied layouts and [operations](instructions.md#ranges);
+B2 separately checks any claim to a fixed definition.
+
 **L2.** Layouts describe logical values. Derive tag storage, niche,
 stride, hidden fields, offsets, alignment, roots and frame representation
 from the checked concrete graph and installed schema. Reading a variant
@@ -306,13 +323,13 @@ Host parameter's passing style and the complete effect summary from the
 trusted binding, independently of receiver access. This includes a
 borrowed String without a receiver. Before binding assume maximal effects
 and no permission to borrow or invoke. Enforce the installed importer's
-constraints on each use, callback and adapter. A dedicated RangeBound
-import may appear only for I9. Reject it as a general call, callback,
-dispatch target or export. A result adapter
-is legal only for a provider returning the row's concrete receiver
-instead of the declared interface result. Require the row's view to
-equal that result and its receiver to equal the actual supplier output. Host field rights are bit 0
-read and bit 1 write, at least one set and no other bits. The installed
+constraints on each call, callback, adapter, dispatch target and export.
+A helper name or a matching signature never authorizes an import.
+A result adapter is legal only for a provider returning the row's
+concrete receiver instead of the declared interface result. Require the
+row's view to equal that result and its receiver to equal the actual
+supplier output. Host field rights are bit 0 read and bit 1 write, at
+least one set and no other bits. The installed
 schema must authorize the requested operations on the exact declared
 Host type. Omitted required adapters or callbacks fail binding. No
 field, name or digest supplies a capability.

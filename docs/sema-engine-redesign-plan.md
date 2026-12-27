@@ -318,11 +318,10 @@ pattern:
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TypeHead {
     Builtin(BuiltinType),
-    Nominal(DefinitionId), // Struct | Enum | NativeType | HostType | Trait
+    Nominal(DefinitionId), // Struct | ValueStruct | Enum | NativeType | HostType | Trait
     Array,
     Tuple(u32),            // arity-bucketed tuple head
     Function(u32),         // arity-bucketed function head
-    Range(RangeKind),
 }
 
 /// Dense canonical index into `CatalogIndexes::impls` (sorted by `(ModuleIdx, DefinitionId)`).
@@ -403,11 +402,11 @@ struct CatalogIndexes {
 - Classify receiver `ty: &Ty` via `type_head(ty) -> Option<TypeHead>`:
   - `TyKind::Builtin(b)` → `Some(Builtin(b))`
   - `TyKind::Struct(n) | Enum(n) | NativeObject(n) | Trait(n)` → `Some(Nominal(n.declaration.clone()))`
+  - `TyKind::ValueStruct(n)` → `Some(Nominal(n.declaration.clone()))`, including all six Core range types.
   - `TyKind::Host(id)` → `Some(Nominal(id.clone()))`
   - `TyKind::Array(_)` → `Some(Array)`
   - `TyKind::Tuple(items)` → `Some(Tuple(items.len() as u32))`
   - `TyKind::Function { params, .. }` → `Some(Function(params.len() as u32))`
-  - `TyKind::Range(_, kind)` → `Some(Range(kind))`
   - `TyKind::Parameter(_) | SelfType(_) | Projection { .. } | Infer(_) | Unknown | Error` → `None`
 - **Lookup query rule (on `CatalogView<'a>`):**
   - When `type_head(ty)` is `Some(head)`: 2-way merge-iterate **both**

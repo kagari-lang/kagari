@@ -30,7 +30,7 @@ impl ShapeBudget {
                 owner.validate()?;
                 0
             }
-            TyKind::Range(..) | TyKind::Array(_) => 1,
+            TyKind::Array(_) => 1,
 
             TyKind::Tuple(elements) => elements.len(),
             TyKind::Function { params, .. } => params.len().saturating_add(1),
@@ -82,9 +82,7 @@ impl ShapeBudget {
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(TypeTransformError::InvalidContract);
             }
-            TyKind::Range(target, _) | TyKind::Array(target) => {
-                self.visit(target, depth + 1, cancel)?
-            }
+            TyKind::Array(target) => self.visit(target, depth + 1, cancel)?,
 
             TyKind::Tuple(elements) => {
                 for element in elements {

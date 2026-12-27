@@ -12,7 +12,6 @@ use kagari_base::{
     },
 };
 use kagari_types::{
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{
         GenericParam, NominalTy, Ty, TyKind,
@@ -25,6 +24,11 @@ use kagari_types::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, vec::IntoIter};
 
+// Serde uses positional indices in both Postcard and canonical identity keys.
+// Keep slot 6 uninhabited so later tags never acquire a different meaning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum Unassigned {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Node {
     Host(PortableDefinitionRef),
@@ -36,10 +40,8 @@ enum Node {
     Builtin(BuiltinType),
     Tuple(u32),
     Function(u32),
-
-    Range(RangeKind),
+    Unassigned(Unassigned),
     Array,
-
     Struct(PortableDefinitionRef, u32),
     NativeObject(PortableDefinitionRef, u32),
     Enum(PortableDefinitionRef, u32),
@@ -163,11 +165,6 @@ fn wire_nodes(
                 pending.extend(params.iter().rev().map(|ty| (ty, depth + 1)));
                 Node::Function(params.len() as u32)
             }
-            TyKind::Range(element, kind) => {
-                pending.push((element, depth + 1));
-                Node::Range(*kind)
-            }
-
             TyKind::Array(element) => {
                 pending.push((element, depth + 1));
                 Node::Array
@@ -258,10 +255,8 @@ fn build(
             params: children(nodes, count, depth, decoding, cancel)?,
             result: Box::new(build(nodes, depth + 1, decoding, cancel)?),
         }),
-        Node::Range(kind) => Ty::range(Box::new(build(nodes, depth + 1, decoding, cancel)?), kind),
-
+        Node::Unassigned(never) => match never {},
         Node::Array => Ty::array(Box::new(build(nodes, depth + 1, decoding, cancel)?)),
-
         Node::Struct(id, count) => Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
@@ -437,6 +432,9 @@ mod tests {
 
     #[test]
     fn abi_type_wire_rejects_malformed_and_oversized_nodes() {
+        // An unassigned node must fail during deserialization, not become Array.
+        assert!(from_bytes::<WireType>(&[1, 6, 0]).is_err());
+        assert_eq!(to_allocvec(&Node::Array).unwrap(), [7]);
         let decoding = PortableDefinitionTable::encode([])
             .unwrap()
             .table

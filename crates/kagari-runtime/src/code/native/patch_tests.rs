@@ -168,10 +168,7 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
         AdmittedNatives::patch(patch, &base, &targets, &cancel)
     };
     let linked = prepare(&patch).unwrap();
-    assert!(matches!(
-        linked.imports[0].as_ref(),
-        [NativeAdmission::Ordinary(0), NativeAdmission::Ordinary(1)]
-    ));
+    assert_eq!(linked.imports[0].as_ref(), &[0, 1]);
     assert_eq!(linked.slots.by_import.size(), 2);
     assert_eq!(linked.dispatch.calls.len(), 2);
     assert_eq!(base.reload.native_slots.by_import.size(), 1);

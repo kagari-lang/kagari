@@ -990,13 +990,6 @@ fn jit_projection_effects_keep_typed_local_roles_and_missing_inputs() {
             JitSlot::Root(1),
         ),
         (
-            Opcode::MakeRange,
-            [None, scalar, None],
-            root,
-            [empty, s, empty],
-            r,
-        ),
-        (
             Opcode::ArraySetScalar,
             [root, scalar, other],
             None,

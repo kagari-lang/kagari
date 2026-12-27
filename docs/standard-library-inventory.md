@@ -1163,9 +1163,12 @@ a..     : RangeFrom<T>
 ..      : RangeFull
 ```
 
-Construction is syntax, not a registered constructor. RangeFull is not generic.
-[Core](../library/core/core/ops.kgr) supplies independent Script cursors for
-bounded integer ranges. Open-ended ranges support bound inspection only.
+[Range syntax](spec/builtins.md#range-values-and-bounds) constructs Script
+value structs with a public `val` field for each supplied endpoint (`start`,
+`end` or both). `RangeFull` has no fields or type parameter. Construction and
+`RangeBounds<T>` do not require ordering or stepping. Only `Range<T>` and
+`RangeInclusive<T>` over the eight fixed-width integers support Core iteration.
+Each `iter()` creates an independent `RangeCursor<T>`.
 
 **Draft — gap**:
 
@@ -1178,8 +1181,8 @@ RangeInclusive<T> { is_empty(self) -> bool where T: PartialOrd }
 ```
 
 Partial-order incomparability must be specified. Collection range consumers have
-their own units and ownership contracts. **Deferred:** general user-type stepping,
-floating ranges and bound-transformation utilities without a concrete consumer.
+their own units and ownership contracts. **Deferred:** stepping over user-defined
+or floating-point types and bound-transformation utilities without a concrete consumer.
 
 ## 12. Async, time and randomness
 

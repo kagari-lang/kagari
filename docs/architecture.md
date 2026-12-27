@@ -230,6 +230,40 @@ the setter commits only after successful evaluation. The compiler preserves
 the target and index evaluation rules even if a callback replaces the
 destination or changes its contents.
 
+### Range construction and iteration
+
+For `lo()..=hi()`, [HIR](architecture/hir.md#range-expression-facts) retains
+both operands and Sema selects the [Core value declaration](spec/standard-declarations.md#range-declaration-bindings)
+and its `start` and `end` fields. The checked input to lowering is the same
+nominal application and field mapping as for an explicit literal. The six
+forms matter for source binding and diagnostics, not for a second semantic
+type family. MIR, executable identities, exports and dependency graphs use
+ordinary value structs. `RangeFull` has no unit argument or spare storage
+fields. A managed endpoint uses the same traced edges as any other field.
+
+[Compact](spec/bytecode/instructions.md#ranges) carries the nominal
+definition and arguments, `MakeStruct`, field
+reads, enum construction and Script calls. Even a surviving type without a
+constructor needs its definition, locally or through the verified installed
+patch base. Source-free verification checks access and initialized, correctly
+typed final field slots, not source evaluation history. For example, staging
+`end` first is legal; swapping two same-typed inputs builds a different valid
+value. A missing field or an attempted field write is not legal. Neither a
+special import nor a loop hint is part of the contract.
+
+Core owns the [bounds and cursor policy](spec/builtins.md#range-values-and-bounds).
+`for` uses ordinary trait selection. Only after independent verification and
+installation checks can a [private counted loop](architecture/runtime.md#private-integer-range-loops)
+replace this work. Escaping values and cursors retain ordinary behavior;
+inline storage and allocation elimination are not language guarantees.
+
+This separation follows the distinction between [range expressions](https://doc.rust-lang.org/1.101.0/reference/expressions/range-expr.html),
+[values](https://doc.rust-lang.org/1.101.0/src/core/range.rs.html) and
+[iterators](https://doc.rust-lang.org/1.101.0/src/core/range/iter.rs.html)
+in Rust 1.101.0. Kagari has one family, returns bounds by value and uses
+shared mutable cursors. It does not copy Rust's borrowed bounds, legacy
+inclusive exhaustion flag or unbounded iteration.
+
 ## Browser hosting
 
 [`kagari-web`](../crates/kagari-web/README.md) compiles the existing compiler and
@@ -251,7 +285,9 @@ between platforms, but narrowing never silently wraps. Language contracts remain
 in [builtins](spec/builtins.md), not in a separate browser typechecker.
 
 The adapter owns engine/session, prepared program, owned execution and rooted
-result conversion. A module Worker owns one adapter instance and task-based driving;
+result conversion. A [range result](#range-construction-and-iteration) uses
+the opaque `value_struct` kind, including `RangeFull`; it exposes no heap handle.
+A module Worker owns one adapter instance and task-based driving;
 the main thread owns only bounded text/protocol data. The sole browser output
 provider queues text in Rust and never invokes JS during a runtime borrow.
 Cancellation/retirement at a responsive lifecycle boundary uses the SDK. Even with
@@ -511,7 +547,7 @@ See [publication](architecture/runtime/reload.md).
 | Crate | Current responsibility |
 | --- | --- |
 | kagari-base | Portable definition identities and their codec, debug spans, identifiers, cancellation and shared bounded-decoding mechanisms |
-| kagari-types | Source-independent types and semantic declaration headers, generic checks, language roles and numeric/range semantics |
+| kagari-types | Source-independent types and semantic declaration headers, generic checks, language roles, symbolic type bindings and numeric semantics |
 | kagari-source | Source documents/revisions, immutable package scopes, diagnostics, literal grammar, line indices and navigation provenance |
 | kagari-syntax | Lexer, parser, CST and AST views |
 | kagari-package | Compilation-only manifests/workspaces, source-derived package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
@@ -1252,7 +1288,7 @@ Application and library providers bind [closed declarations](spec/standard-decla
 An open impl or method is not eligible even if only one instantiation is used.
 A Script algorithm may specialize normally and call concrete Native helpers.
 The [foundation roles](spec/standard-declarations.md#language-owned-contracts)
-for Future, tasks, arrays, ranges and Alloc storage require exact independent
+for Future, tasks, arrays and Alloc storage require exact independent
 evidence. They do not authorize generic providers, storage templates or overrides.
 
 [`library/core`](../library/core/) is the sole source owner of `kagari-core` and
@@ -1281,8 +1317,7 @@ publishing its bindings.
 It does not require source, HIR, compiler, stdlib or application bytes to bootstrap
 core. Application linking still checks actual Native imports against installed
 implementations. This is an ordinary verified executable product, not a separate
-binary declaration format. Private `FoundationNative` is unchanged and is not the
-mechanism for the ordinary core/alloc bindings.
+binary declaration format.
 
 See the [core image and binding contract](spec/standard-declarations.md#core-image-and-bindings)
 and the [native registration guide](native-registration.md) for supported authoring
@@ -1721,7 +1756,7 @@ patterns, native enum argument access and raw enum type checks borrow immutable
 tag/payload storage. A field read copies one Value without cloning the payload list.
 The enclosing frame/native argument retains the root, and the borrow ends before
 collection, heap allocation or callbacks. Intrinsic enum equality, ordering,
-formatting, range-bound reads and error previews use immutable views. Script
+formatting and error previews use immutable views. Script
 hash tables retain their typed keys, not extracted Rust lookup tokens.
 Reflection copies the type name and releases the view
 before allocating the returned script string. Host nominal validation and SDK
@@ -2781,8 +2816,8 @@ Hash and Ord participate in implicit eligibility. Use this behavior, rather than
 module placement, to classify ownership.
 
 Type/member bindings are a separate list: String literal representation,
-ControlFlow variants for `?`, Option iterator results, Ordering results, range
-construction and builtin Array bindings.
+ControlFlow variants for `?`, Option iterator results, Ordering results,
+[range value declarations](#range-construction-and-iteration) and builtin Array bindings.
 These bindings select checked declarations/members or intrinsic representations;
 they do not justify adding all library traits to a language-role enum. Array literals
 construct the builtin array independently of Vec/List declarations. String methods
@@ -2868,7 +2903,7 @@ declared parents and checked members. Trait declarations carry no storage-access
 marker. The [Core role inventory](#core-trait-inventory) is independent of Std.
 Storage, inference, readonly matching, identity and interface dispatch do not recognize
 collection names. [Source analysis](../crates/kagari-sema/src/language/types.rs)
-checks canonical String and range constructors. Ordinary Native providers
+checks the canonical String constructor. Ordinary Native providers
 require closed types. Host schemas, paths and receiver loans are executable
 evidence, not additional editor inputs. A new Script container needs no new
 execution variant or Native storage registration.
@@ -2999,12 +3034,6 @@ all keys, including scalars. The [key contract](spec/value-semantics.md#hash-con
 requires stable equality and hashes, not a particular probe order, operand,
 callback count or cache strategy. Explicit comparisons retain their own order.
 
-Existing range syntax remains supported, including `1..3`, `1..=3` and open-bound
-forms. `1..=3` constructs RangeInclusive<i32> under ordinary integer inference;
-the authored `RangeBounds` implementation returns included bounds for both ends.
-The compiler needs range construction/type bindings, not a `RangeBounds` language
-role. Core supplies Script iteration for bounded integer ranges.
-
 ### Declaration preparation and dependency direction
 
 ```text
@@ -3042,7 +3071,8 @@ indices and literal grammar. Frontend consumers import that owner directly;
 compiler/SDK dependencies are gated by `source`, and backend/VM test dependencies
 do not enter their production graphs. Portable definition identities, debug spans,
 cancellation and shared bounded decoding stay in `kagari-base`. `kagari-types` owns
-shared numeric and range semantics; executable Host schemas stay in `kagari-exec`.
+shared numeric semantics and symbolic type identities; executable Host schemas
+stay in `kagari-exec`.
 Neither `kagari-exec` nor runtime requires source analysis or a concrete library API
 catalog to consume those facts.
 
@@ -3053,9 +3083,9 @@ Source-free loading and reload consume executable evidence for core and validate
 native dependencies against the actual installation. They do not require a native
 registration of every core trait.
 
-Runtime primitives are checked execution helpers, including value comparison,
-formatting and range endpoint projection. Their signatures,
-effects and operand facts belong to contract/MIR verification; Rust bodies belong
+Runtime primitives are checked execution helpers, including value comparison
+and formatting. Their signatures, effects and operand facts belong to
+contract/MIR verification; Rust bodies belong
 to runtime and physical helper calls to ABI/backend. No primitive owns or defines
 a source trait. Existing storage layouts, roots, scoped host borrows, cancellation
 and exact admitted computation ownership retain their current owners.

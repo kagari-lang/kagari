@@ -57,10 +57,7 @@ use self::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
     machine::Addresses,
-    native::{
-        AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
-        NativeTargets,
-    },
+    native::{AdmittedNatives, NativeDispatch, NativeProviders, NativeSlots, NativeTargets},
     reload::{Catalog, descriptions::Labels},
     slots::BindingPages,
     statics::StaticSlots,
@@ -539,8 +536,7 @@ impl StagedProgram {
             )?,
             cancel,
         )?;
-        let interfaces =
-            interface_link.resolve(&parts.program.modules, &natives.imports, cancel)?;
+        let interfaces = interface_link.resolve(&natives.imports, cancel)?;
 
         let prepared = preparation::Batch {
             slots: &slots.wire_to_stable,
@@ -810,7 +806,7 @@ impl PreparedFunc {
         let mut interface_views = Vec::new();
         let mut host_fields = BodyHostFields::default();
         let mut tuple_sites = TupleSites::default();
-        for instruction in facts.decoded {
+        for (ordinal, instruction) in facts.decoded.iter().enumerate() {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
                 // The verifier treats CaptureRef/Scalar as a prefix declaration,
@@ -928,13 +924,15 @@ impl PreparedFunc {
                 }
                 operands => {
                     let site = match operands {
-                        Operands::RangeBound { import, layout, .. } => {
-                            let NativeAdmission::RangeBound(kind) =
-                                link.natives.imports[link.owner][import as usize]
-                            else {
-                                unreachable!("verified fixed RangeBound import");
-                            };
-                            Some(link.linked.aggregates.range_bound(kind, layout))
+                        // Counted constructors and pulls use scalar lanes, not
+                        // linked aggregate sites or relocated field selectors.
+                        Operands::Construct { .. } | Operands::AggregateRead { .. }
+                            if facts
+                                .iteration
+                                .and_then(|plan| plan.action(ordinal))
+                                .is_some() =>
+                        {
+                            None
                         }
                         Operands::MakeTuple { .. } | Operands::TupleField { .. } => {
                             tuple_sites.site(&body.refs, operands, cancel)?

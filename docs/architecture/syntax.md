@@ -127,6 +127,10 @@ In struct patterns, repeated rest markers and fields following `..` belong to
 the `close` slot, after the retained rest marker. Rejected pattern fields retain
 their source coverage rather than entering the earlier typed field list. These
 positions keep recovery traversal in authored order.
+In a `RangeExpr`, the `..` or `..=` operator separates two expression
+positions. `a..` omits the end; `a..=` retains a missing required end at the
+insertion point. A filtered accessor alone cannot distinguish them. Preserve
+that distinction in [HIR](hir.md#range-expression-facts).
 Range-pattern endpoints admit only literals and paths. If a parsed wildcard or
 compound pattern is followed by `..` or `..=`, its rejected lexical coverage
 belongs to `RangePattern.start`, before the operator; the required start remains

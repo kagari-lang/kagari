@@ -412,6 +412,9 @@ providers supply overlapping impls, checking reports the overlap. Compiler and
 editor use the same HIR graph. Its participating packages contribute all their
 modules, not only the one that supplied the referenced name. An acquired but
 unreferenced dependency can have file diagnostics without blocking this program.
+A [range expression](syntax.md#range-expressions) implicitly references its
+Core type owner, even in a package without Std or a written import. This
+neither selects a same-named local declaration nor imports `RangeBounds`.
 Package participation does not put trait names in lexical scope; unqualified
 ordinary trait calls also follow the [receiver lookup rules](traits.md#receiver-model).
 

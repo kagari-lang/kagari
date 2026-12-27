@@ -363,7 +363,7 @@ impl Layouts {
                     pending.extend(params.into_iter().map(|ty| (ty, site.clone())));
                     pending.push_back((*result, site));
                 }
-                TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push_back((*ty, site)),
+                TyKind::Array(ty) => pending.push_back((*ty, site)),
 
                 TyKind::NativeObject(nominal) | TyKind::Trait(nominal) => {
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, site.clone())));

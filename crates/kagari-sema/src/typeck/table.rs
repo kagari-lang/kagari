@@ -117,6 +117,7 @@ pub struct ResolvedStructInit {
     /// Canonical struct definition identity.
     pub structure: DefinitionId,
     /// Explicit source order, including holes for unknown initializer fields.
+    /// For ranges, one checked field per present operand (start then end).
     pub fields: Vec<Option<DefinitionId>>,
     /// Omitted accessible fields supplied by the update base, in declaration order.
     /// Empty without a base or when every field is explicitly initialized. The
@@ -980,9 +981,6 @@ pub(crate) fn match_implementation_header(
             ) if left.len() == right.len() => {
                 pending.push((left_result, right_result));
                 pending.extend(left.iter().zip(right));
-            }
-            (TyKind::Range(left, a), TyKind::Range(right, b)) if a == b => {
-                pending.push((left, right))
             }
             (TyKind::Array(left), TyKind::Array(right)) => pending.push((left, right)),
 

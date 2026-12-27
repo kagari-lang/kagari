@@ -49,7 +49,6 @@ impl Instruction {
                 smallvec::smallvec![*src]
             }
             Instruction::Unary { operand, .. } => smallvec::smallvec![*operand],
-            Instruction::MakeRange { start, end, .. } => start.iter().chain(end).copied().collect(),
             Instruction::RepeatArray { value, count, .. } => smallvec::smallvec![*value, *count],
             Instruction::Binary { lhs, rhs, .. } => smallvec::smallvec![*lhs, *rhs],
             Instruction::Call { callee, args, .. } => {
@@ -110,7 +109,6 @@ impl Instruction {
             | Instruction::MakeTuple { dst, .. }
             | Instruction::MakeArray { dst, .. }
             | Instruction::RepeatArray { dst, .. }
-            | Instruction::MakeRange { dst, .. }
             | Instruction::MakeFuture { dst, .. }
             | Instruction::MakeSourceFunction { dst, .. }
             | Instruction::MakeClosure { dst, .. }

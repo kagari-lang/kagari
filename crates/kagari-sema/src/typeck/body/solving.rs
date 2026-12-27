@@ -422,7 +422,24 @@ impl BodyChecker<'_> {
         let variable = self.inference.variable(site, 0);
         if let Some(expected) = expected {
             self.constrain_types(&variable, expected);
-            return Some(self.inference.deep_resolve(expected));
+            let resolved = self.inference.deep_resolve(expected);
+            // A sibling can solve a shared hole during this pass. On later
+            // passes even the binding annotation already contains its solution.
+            if !resolved.contains_interface() {
+                return Some(resolved);
+            }
+            let supplied = self.binding_targets.get(&site).unwrap_or(expected);
+            if !supplied.has_infer() {
+                return Some(resolved);
+            }
+            return Some(map_value_targets(supplied, |part| match part.kind() {
+                TyKind::Infer(_) => {
+                    let inferred = self.inference.deep_resolve(part);
+                    Some(map_value_targets(&inferred, hide_interface))
+                }
+                TyKind::Trait(_) => Some(part.clone()),
+                _ => None,
+            }));
         }
         let inferred = self.inference.deep_resolve(&variable);
         (!matches!((inferred).kind(), TyKind::Infer(_))).then(|| inference_hint(&inferred))
@@ -467,8 +484,30 @@ impl BodyChecker<'_> {
     }
 }
 
+/// Only a function's output is initialized here. Its inputs type the closure
+/// parameters and cannot request a conversion. `substitute_once` visits the
+/// parameter subtrees before the result; replacing each skips its descendants.
+fn map_value_targets(ty: &Ty, mut replace: impl FnMut(&Ty) -> Option<Ty>) -> Ty {
+    let mut inputs = 0;
+    ty.substitute_once(|part| {
+        if inputs != 0 {
+            inputs -= 1;
+            return Some(part.clone());
+        }
+        if let TyKind::Function { params, .. } = part.kind() {
+            inputs = params.len();
+            return None;
+        }
+        replace(part)
+    })
+}
+
 /// Inferred facts refine literals and constructors but never authorize boxing.
 /// This also applies across solver rounds and inside tuples or nominal arguments.
 pub(super) fn inference_hint(ty: &Ty) -> Ty {
-    ty.substitute_once(|ty| matches!((ty).kind(), TyKind::Trait(_)).then(Ty::unknown))
+    ty.substitute_once(hide_interface)
+}
+
+fn hide_interface(ty: &Ty) -> Option<Ty> {
+    matches!(ty.kind(), TyKind::Trait(_)).then(Ty::unknown)
 }

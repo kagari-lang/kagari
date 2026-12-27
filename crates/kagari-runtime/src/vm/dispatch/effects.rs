@@ -179,20 +179,6 @@ impl Execution<'_> {
                 let linked = self.image.native_call(ext.function_target());
                 self.call_native(frame, body, instruction, linked)?;
             }
-            Opcode::MakeRange => {
-                self.make_range(
-                    frame,
-                    *instruction,
-                    ext.range_kind().expect("verified Range shape"),
-                )?;
-            }
-            Opcode::RangeBound => {
-                let AggregateSite::RangeBound { kind, inline } = body.aggregate_site(ext.bits())
-                else {
-                    unreachable!("linked RangeBound shape");
-                };
-                self.range_bound(frame, *instruction, kind, inline)?;
-            }
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
                 let slot = match body.aggregate_site(ext.bits()) {
                     AggregateSite::Mapped(storage) => self.construct_mapped(

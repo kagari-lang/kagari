@@ -539,6 +539,7 @@ impl<'a> FileQueries<'a> {
                             .typed
                             .type_table()
                             .struct_init(id)
+                            .filter(|_| matches!(expr.kind, ExprKind::StructInit { .. }))
                             .and_then(|target| facts.aggregates.structure(&target.structure))
                             .map(|structure| &structure.declaration)
                     })?;

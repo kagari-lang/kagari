@@ -43,8 +43,6 @@ pub(super) enum Form {
     StructFieldWrite,
     Array,
     Concat,
-    MakeRange,
-    RangeBound,
 }
 
 #[derive(Clone, Copy)]
@@ -72,9 +70,7 @@ impl Form {
             | Self::CallClosure
             | Self::CallInterface
             | Self::Construct
-            | Self::Concat
-            | Self::MakeRange
-            | Self::RangeBound => [Register, Register, Register],
+            | Self::Concat => [Register, Register, Register],
             Self::Index16 | Self::Imm16 | Self::Branch16 | Self::CompareBranchImm => {
                 [Register, Data, Data]
             }
@@ -107,8 +103,6 @@ impl Form {
                 | Self::StructFieldWrite
                 | Self::Array
                 | Self::Concat
-                | Self::MakeRange
-                | Self::RangeBound
                 | Self::NumericUnary
                 | Self::NumericBinary
                 | Self::NumericImm
@@ -173,40 +167,6 @@ impl Form {
             (Self::A, Operands::A { a }) => Ok(([a, 0, 0], 0)),
             (Self::Ab, Operands::Ab { a, b }) => Ok(([a, b, 0], 0)),
             (Self::Abc, Operands::Abc { a, b, c }) => Ok(([a, b, c], 0)),
-            (
-                Self::MakeRange,
-                Operands::MakeRange {
-                    dst,
-                    start,
-                    end,
-                    kind,
-                },
-            ) if kind.has_start() == start.is_some() && kind.has_end() == end.is_some() => Ok((
-                [dst, start.unwrap_or(0), end.unwrap_or(0)],
-                Extension::for_range(kind).bits(),
-            )),
-            (
-                Self::RangeBound,
-                Operands::RangeBound {
-                    dst,
-                    range,
-                    upper,
-                    import,
-                    layout,
-                },
-            ) => {
-                let import = unsigned(
-                    "compact range bound import index",
-                    import,
-                    u32::from(u16::MAX),
-                )?;
-                let layout = unsigned(
-                    "compact range bound layout index",
-                    layout,
-                    u32::from(u16::MAX),
-                )?;
-                Ok(([dst, range, upper], (layout << 16) | import))
-            }
             (Self::NumericImm, Operands::NumericImm { dst, lhs, imm, op })
                 if matches!(op, NumericOp::Binary { .. }) =>
             {
@@ -553,37 +513,6 @@ impl Form {
             Self::A => Operands::A { a },
             Self::Ab => Operands::Ab { a, b },
             Self::Abc => Operands::Abc { a, b, c },
-            Self::MakeRange => {
-                let kind = extension
-                    .range_kind()
-                    .ok_or(DecodeError::ReservedExtensionBits { opcode })?;
-                for (present, lane, register) in
-                    [(kind.has_start(), 'B', b), (kind.has_end(), 'C', c)]
-                {
-                    if !present && register != 0 {
-                        return Err(DecodeError::DirtyLane {
-                            lane,
-                            wide: register > u32::from(u8::MAX),
-                        });
-                    }
-                }
-                Operands::MakeRange {
-                    dst: a,
-                    start: kind.has_start().then_some(b),
-                    end: kind.has_end().then_some(c),
-                    kind,
-                }
-            }
-            Self::RangeBound => {
-                let (import, layout) = aggregate_indices(bits);
-                Operands::RangeBound {
-                    dst: a,
-                    range: b,
-                    upper: c,
-                    import,
-                    layout,
-                }
-            }
             Self::NumericImm => Operands::NumericImm {
                 dst: a,
                 lhs: b,

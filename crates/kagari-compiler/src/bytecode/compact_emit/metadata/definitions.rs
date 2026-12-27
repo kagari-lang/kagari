@@ -145,9 +145,6 @@ impl Links<'_> {
                     TypeDefKind::Native(NativeTypeConstructor::String) => {
                         Ty::builtin(BuiltinType::String)
                     }
-                    TypeDefKind::Native(NativeTypeConstructor::Range(kind)) => {
-                        Ty::range(Box::new(Ty::builtin(BuiltinType::Unit)), kind)
-                    }
                 };
                 types.add(&ty);
             }

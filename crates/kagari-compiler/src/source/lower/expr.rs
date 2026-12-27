@@ -373,7 +373,7 @@ impl FunctionLowerer<'_, '_> {
                 operation,
             } => return self.lower_index(expr_id, receiver, index, operation, demand),
             CheckedExprKind::HostRead(field) => self.lower_host_field_read(expr_id, field),
-            CheckedExprKind::Struct {
+            CheckedExprKind::StructInit {
                 fields,
                 base,
                 base_fields,
@@ -444,11 +444,6 @@ impl FunctionLowerer<'_, '_> {
                 });
                 Ok(Normal(dst))
             }
-            CheckedExprKind::Range {
-                start,
-                end,
-                inclusive,
-            } => self.lower_range(expr_id, start, end, inclusive),
             CheckedExprKind::InterpolatedString(parts) => {
                 let Normal(elements) = self.lower_values(&parts)? else {
                     return Ok(Diverged);

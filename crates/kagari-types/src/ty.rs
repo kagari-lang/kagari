@@ -17,7 +17,6 @@ pub mod validation;
 
 use crate::{
     language::constructors::NativeTypeConstructor,
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{binder::BinderOwner, substitution::TypeSubstitution},
 };
@@ -99,8 +98,6 @@ pub enum TyKind {
         params: Vec<Ty>,
         result: Box<Ty>,
     },
-
-    Range(Box<Ty>, RangeKind),
     Array(Box<Ty>),
 
     Struct(NominalTy),
@@ -233,10 +230,6 @@ impl Ty {
         Self::allocate(TyKind::Array(item))
     }
 
-    pub fn range(item: Box<Ty>, kind: RangeKind) -> Self {
-        Self::allocate(TyKind::Range(item, kind))
-    }
-
     pub fn structure(ty: NominalTy) -> Self {
         Self::allocate(TyKind::Struct(ty))
     }
@@ -363,7 +356,7 @@ impl TyKind {
             Self::SelfType(_) => flags = TypeFlags::HAS_SELF,
             Self::Builtin(_) => {}
             Self::Tuple(items) => combine(&mut flags, items),
-            Self::Range(item, _) | Self::Array(item) => flags = item.flags(),
+            Self::Array(item) => flags = item.flags(),
             Self::Function { params, result } => {
                 flags = result.flags();
                 combine(&mut flags, params);

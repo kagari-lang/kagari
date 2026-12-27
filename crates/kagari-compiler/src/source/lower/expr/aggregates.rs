@@ -37,34 +37,6 @@ impl FunctionLowerer<'_, '_> {
         Ok(Normal(dst))
     }
 
-    pub(super) fn lower_range(
-        &mut self,
-        expr_id: ExprId,
-        start: Option<ExprId>,
-        end: Option<ExprId>,
-        _inclusive: bool,
-    ) -> Lowered {
-        let mut values = Vec::new();
-        for expr in start.iter().chain(&end) {
-            let Normal(value) = self.lower_expr(*expr)? else {
-                return Ok(Diverged);
-            };
-            values.push(value);
-        }
-        let ty = self.expr_semantic_type(expr_id)?;
-        let mut values = values.into_iter();
-        let first = start.and_then(|_| values.next());
-        let last = end.and_then(|_| values.next());
-        let dst = self.alloc_temp(ty.clone())?;
-        self.emit(Instruction::MakeRange {
-            dst,
-            start: first,
-            end: last,
-            ty,
-        });
-        Ok(Normal(dst))
-    }
-
     pub(super) fn lower_struct_init(
         &mut self,
         expr_id: ExprId,

@@ -141,7 +141,6 @@ fn initializes_local(instruction: &Instruction, bank: SlotBank, observed_store: 
         | Instruction::ReadCell { .. }
         | Instruction::ReadEnumPayload { .. }
         | Instruction::MakeTuple { .. }
-        | Instruction::MakeRange { .. }
         | Instruction::MakeArray { .. }
         | Instruction::RepeatArray { .. }
         | Instruction::MakeStruct { .. }

@@ -15,9 +15,8 @@ use kagari_exec::{
     contracts::{self, ContractError},
     declarations::{FieldDef, TypeDefKind, host::HostFieldRef, native::NativeStorageLayout},
     exec_types::{trait_contract, type_contract},
-    native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
-    operations::{self, BinaryOp, UnaryOp, range_operands_valid},
+    operations::{self, BinaryOp, UnaryOp},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -434,12 +433,6 @@ pub(super) fn verify(
                     &args.iter().map(|v| v.ty).collect::<Vec<_>>(),
                 )
                 .map_err(contract)?;
-                if dst.value().is_none() && FoundationNative::for_id(&import.binding).is_some() {
-                    return Err(invalid_type(
-                        context,
-                        "invalid foundation native call types",
-                    ));
-                }
                 for (arg, param) in args.iter().zip(&import.signature.params) {
                     exact(*arg, param, "native call argument")?;
                 }
@@ -482,19 +475,6 @@ pub(super) fn verify(
                 call_dst(*dst, result)?;
             }
         },
-        Instruction::MakeRange {
-            dst,
-            start,
-            end,
-            ty,
-        } => {
-            context.expect(dst.ty, ValueType::HeapObject, "range destination")?;
-            if !range_operands_valid(ty, start.map(|v| v.ty), end.map(|v| v.ty)) {
-                return Err(contract(ContractError::InvalidOperation {
-                    reason: "invalid range operands",
-                }));
-            }
-        }
         Instruction::RepeatArray {
             dst,
             element,

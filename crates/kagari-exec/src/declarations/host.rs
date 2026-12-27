@@ -391,8 +391,7 @@ pub fn requires_host_policy(function: &FnDecl) -> bool {
                 pending.extend(params);
                 pending.push(result);
             }
-            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
-
+            TyKind::Array(item) => pending.push(item),
             TyKind::Struct(nominal)
             | TyKind::ValueStruct(nominal)
             | TyKind::Enum(nominal)

@@ -105,8 +105,11 @@ A definition's home supplies its declared carrier and, for local effects,
 the physical adapter offset. Reference declarations distinguish a
 [value from a cell](../../crates/kagari-exec/src/abi/representation.rs).
 Each local write defines a new ID, including a temporary array written
-before the final string. An effect preserves the position of each
-input even if a range endpoint is omitted.
+before the final string. An effect preserves the position of each input.
+[Range construction](../architecture.md#range-construction-and-iteration)
+uses the declared fields only. A counted projection must preserve the
+verified staging sources and poll origins, not infer them from physical
+outgoing indices.
 
 A local reference parameter joins definitions of the same home.
 A staged root instead records its evaluated source and its absolute

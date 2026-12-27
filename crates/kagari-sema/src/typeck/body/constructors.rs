@@ -7,7 +7,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     typeck::{
         BodyTypeEnv,
-        body::BodyChecker,
+        body::{BodyChecker, solving::inference_hint},
         completion, generic_match,
         queries::SemaQueries,
         table::{ResolvedEnumConstructor, ResolvedStructInit},
@@ -36,7 +36,7 @@ use {
 fn provider_struct_kind(ty: &Ty) -> Option<DefinitionKind> {
     match ty.kind() {
         TyKind::Host(_) => Some(DefinitionKind::HostType),
-        TyKind::NativeObject(_) | TyKind::Builtin(BuiltinType::String) | TyKind::Range(..) => {
+        TyKind::NativeObject(_) | TyKind::Builtin(BuiltinType::String) => {
             Some(DefinitionKind::NativeType)
         }
         _ => None,
@@ -389,11 +389,27 @@ impl<'a> BodyChecker<'a> {
             .as_ref()
             .or_else(|| alias.map(|alias| &alias.target).or(expected));
         let mut substitution = TypeSubstitution::default();
-        if let Some(TyKind::Struct(nominal) | TyKind::ValueStruct(nominal)) =
-            (expected).map(Ty::kind)
-            && nominal.declaration == struct_def.id
-            && nominal.arguments.len() == struct_def.generic_params.len()
+        let context = match expected.map(Ty::kind) {
+            Some(TyKind::Struct(nominal) | TyKind::ValueStruct(nominal))
+                if nominal.declaration == struct_def.id
+                    && nominal.arguments.len() == struct_def.generic_params.len() =>
+            {
+                Some(nominal)
+            }
+            _ => None,
+        };
+        // A later pass sees solved holes as concrete types, even for a
+        // whole-type `_`. Keep only the externally supplied conversion sites.
+        if base.is_none()
+            && !struct_def.generic_params.is_empty()
+            && let Some(ty) = expected.filter(|ty| ty.has_infer())
+            && (context.is_some() || matches!(ty.kind(), TyKind::Infer(_)))
         {
+            self.struct_targets
+                .entry(expr_id)
+                .or_insert_with(|| ty.clone());
+        }
+        if let Some(nominal) = context {
             substitution.extend(
                 struct_def
                     .generic_params
@@ -457,7 +473,14 @@ impl<'a> BodyChecker<'a> {
                         .ty
                         .argument_context(&substitution, &struct_def.generic_params),
                 );
-                self.semantic_type(&ty)
+                let ty = self.semantic_type(&ty);
+                if base.is_none()
+                    && ty.contains_interface()
+                    && let TyKind::Parameter(parameter) = member.ty.kind()
+                {
+                    return self.struct_field_hint(expr_id, context, parameter.position, ty);
+                }
+                ty
             });
             let actual = self.infer_expr_with_coercion(field.value, env, expected.as_ref());
             let Ok(field_completes) = completion::expr_can_complete(
@@ -470,6 +493,17 @@ impl<'a> BodyChecker<'a> {
                 return Ty::unknown();
             };
             completes &= field_completes;
+            // A later field can resolve an earlier contextual lookup even
+            // when all parameters are known by finish_inferred_arguments.
+            if self.is_direct()
+                && field_completes
+                && actual.is_unresolved()
+                && expected.as_ref().is_some_and(Ty::is_unresolved)
+                && parameter.is_some_and(|member| member.ty.contains_parameter())
+            {
+                self.require_inference();
+                return Ty::unknown();
+            }
             if base.is_some()
                 && field_completes
                 && let Some(expected) = &expected
@@ -652,6 +686,32 @@ impl<'a> BodyChecker<'a> {
 
         self.type_table.insert_struct_init(expr_id, resolved);
         result
+    }
+
+    fn struct_field_hint(
+        &self,
+        site: ExprId,
+        context: Option<&NominalTy>,
+        position: usize,
+        ty: Ty,
+    ) -> Ty {
+        let supplied = match self.struct_targets.get(&site).map(Ty::kind) {
+            Some(TyKind::Struct(owner) | TyKind::ValueStruct(owner)) => Some(owner),
+            Some(_) => None,
+            None => context,
+        };
+        let Some(target) = supplied.and_then(|owner| owner.arguments.get(position)) else {
+            return inference_hint(&ty);
+        };
+        if target == &ty {
+            return ty;
+        }
+        // Preserve the written Read in (Read, _) even when the other
+        // position independently infers the same Read.
+        let mut hint = target
+            .substitute_once(|part| matches!(part.kind(), TyKind::Infer(_)).then(Ty::unknown));
+        hint.recover_from(&inference_hint(&ty));
+        hint
     }
 
     fn check_struct_update_base(

@@ -150,6 +150,8 @@ impl<'a> Ast<'a, RangeExpr> {
         self.node.start.as_ref().map(|expr| self.with(expr).view())
     }
 
+    /// The present operand only. Inspect `data().end` for the insertion point
+    /// of a required but missing `..=` end, as opposed to a legal open end.
     pub fn end(self) -> Option<ExprView<'a>> {
         self.node
             .end

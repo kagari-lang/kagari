@@ -370,10 +370,6 @@ impl<'a, 'b> Transform<'a, 'b> {
                 params: self.many(params, depth + 1, replace)?,
                 result: Box::new(self.visit(result, depth + 1, replace)?),
             }),
-
-            TyKind::Range(ty, kind) => {
-                Ty::range(Box::new(self.visit(ty, depth + 1, replace)?), *kind)
-            }
             TyKind::Array(ty) => Ty::array(Box::new(self.visit(ty, depth + 1, replace)?)),
 
             TyKind::Struct(ty) => Ty::structure(self.nominal(ty, depth, replace)?),

@@ -3,13 +3,10 @@
 //! declaration, independently of the order in which moves appear.
 
 use super::{Frame, Site};
-use crate::{
-    verify::{
-        flow::VerifiedFlow,
-        layout::{StoredField, StructStorage},
-        operands::{Outgoing, Slot},
-    },
-    word::{DecodedInstruction, Opcode, Operands},
+use crate::verify::{
+    flow::VerifiedFlow,
+    layout::{StoredField, StructStorage},
+    operands::{Outgoing, Slot},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::abi::representation::SlotBank;
@@ -26,7 +23,6 @@ impl Frame {
     pub(super) fn stage(
         &mut self,
         flow: &VerifiedFlow,
-        code: &[DecodedInstruction],
         block: Range<usize>,
         params: usize,
         snapshot: Snapshot<'_>,
@@ -44,35 +40,15 @@ impl Frame {
         else {
             return Ok(());
         };
-        let [ref_base, scalar_base] = window.bases.map(u32::from);
+        let [root_start, offset] = window.offsets.map(usize::from);
         let mut moves = vec![usize::MAX; refs + scalars];
-        let mut offset = 0;
-        let mut root_start = 0;
         for i in start..call {
             cancel.check()?;
-            let Operands::Ab { a, .. } = code[i].operands else {
+            let Outgoing::Move(slot) = flow.operands.operations[i].outgoing else {
                 return Ok(());
             };
-            let index = match code[i].opcode {
-                Opcode::MoveToOutRef if (a.wrapping_sub(ref_base) as usize) < refs => {
-                    let Outgoing::Move(Slot::Root(slot)) = flow.operands.operations[i].outgoing
-                    else {
-                        return Ok(());
-                    };
-                    let relative = (a - ref_base) as usize;
-                    root_start = usize::from(slot) - relative;
-                    relative
-                }
-                Opcode::MoveToOutScalar if (a.wrapping_sub(scalar_base) as usize) < scalars => {
-                    let Outgoing::Move(Slot::Scalar(slot)) = flow.operands.operations[i].outgoing
-                    else {
-                        return Ok(());
-                    };
-                    let relative = (a - scalar_base) as usize;
-                    offset = usize::from(slot) - relative;
-                    refs + relative
-                }
-                _ => return Ok(()),
+            let Some(index) = window.staged_index(slot) else {
+                return Ok(());
             };
             if moves[index] != usize::MAX {
                 return Ok(());
@@ -80,10 +56,10 @@ impl Frame {
             moves[index] = i;
         }
         let source = |ordinal: usize| {
-            let Operands::Ab { b, .. } = code[ordinal].operands else {
-                unreachable!("verified move")
+            let Some(Slot::Root(src)) = flow.operands.operations[ordinal].reads[0] else {
+                return None;
             };
-            self.shapes.get(b as usize).copied().flatten()
+            self.shapes.get(usize::from(src)).copied().flatten()
         };
         let grouped = |offset| Site {
             value: params,

@@ -968,8 +968,36 @@ with `IndexOutOfBounds` before any write. Argument effects are retained.
 
 ## Ranges and interval copying
 
-Range expressions are immutable bounds values rather than arrays. See
-[range syntax and iteration](syntax.md). Iterators own their cursor; assigning a
-range copies its bounds, and iterating it twice creates independent cursors.
-`RangeBounds` is an authored Core trait. Optional interval-copy algorithms remain
-deferred and do not add methods to the foundational collection interfaces.
+A [range expression](syntax.md#range-expressions) constructs an ordinary
+[value snapshot](#value-struct-snapshots) of exactly the
+[declared fields](builtins.md#range-values-and-bounds).
+There is no enumeration, comparison, normalization or user constructor.
+Equal and reversed endpoints, floats including NaN, strings and objects
+without comparison are valid. Ordinary containment and `!` rules apply:
+`Range<!>` has no value, while `RangeFull` has one. Ranges have no identity
+and no implicit equality or hash; even `(..) === (..)` is invalid. Automatic
+Debug prints the opaque struct form, e.g. `Range { .. }` for `1..3`.
+
+`lo()..=hi()` evaluates `lo()` then `hi()`, once each, like
+`core::ops::RangeInclusive { start: lo(), end: hi() }`. A trap or early
+exit in `lo()` skips `hi()`. Keep the first value rooted across allocation,
+reentry and suspension in `hi()`. Failure of either operand skips construction,
+retains completed effects and performs normal cleanup. A missing bound in a
+legal form performs no evaluation. An explicit literal evaluates in written
+order, even when `end` precedes `start`.
+
+```text
+use core::ops::Range;
+
+val a = [1];
+var r = a..[2];
+val saved = r;
+r = Range { start: [3], ..r };
+val Range { start, .. } = saved;
+a[0] = 7;              // start[0] and saved.start[0] are 7; r.start[0] is 3.
+// r.end = [4];        // Invalid: replace the whole value, not a field.
+```
+
+A range stores no cursor or exhaustion flag. Two traversals of a bounded
+integer range have independent positions; copies of a cursor share its position.
+A range does not add slice or interval-copy operations to collections.

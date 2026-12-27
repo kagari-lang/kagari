@@ -4,7 +4,6 @@ mod closures;
 pub(super) mod control;
 mod interfaces;
 mod ops;
-mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{

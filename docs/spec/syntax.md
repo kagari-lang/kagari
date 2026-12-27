@@ -1540,17 +1540,8 @@ See [String literals](#string-literals) for decoding and delimiter rules.
   literal or local scalar `const` bounds that exactly match the scrutinee's domain.
   Byte characters keep their fixed `u8` type and support literal/alternative
   patterns, not range patterns. `..` excludes the upper bound and `..=` includes it.
-- Range expressions describe bounds without materializing an array. The forms
-  `a..b`, `a..=b`, `a..`, `..b`, `..=b` and `..` produce `Range<T>`,
-  `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>` and
-  `RangeFull`. Inclusive forms require an end expression.
-- Present bounds evaluate once, left to right, and have the same builtin integer
-  type. Context supplies an endpoint type, otherwise normal integer inference
-  applies. `RangeFull` has no type parameter. Bounds are immutable value data.
-- All six forms implement the authored `RangeBounds<T>` contract; `RangeFull`
-  implements it for any `T`. Core supplies [iteration](builtins.md#iteration-protocols)
-  for bounded integer `Range<T>` and `RangeInclusive<T>`. Each traversal
-  creates an independent cursor. Open-ended ranges describe bounds only.
+- [Range expressions](#range-expressions) construct bounds, not arrays.
+  Only bounded fixed-width integer ranges have Core `Iterable` implementations.
 - Array length is fixed at construction; there are no type-level lengths or
   borrowed slice views. Array positions take a single `u64`, not a range.
 - closure syntax is included at the surface level; capture behavior is specified in the non-grammatical constraints section.
@@ -1582,6 +1573,49 @@ the member types it needs to resolve.
 Standard bounds use the same rules in function calls and user-type applications.
 For example, a caller's `T: PartialEq` also satisfies PartialEq for `(T, i32)`;
 an unconstrained `T` does not establish that recursive requirement.
+
+### Range expressions
+
+The operator and the presence of operands select exactly one of the
+[six Core value structs](builtins.md#range-values-and-bounds). This is not
+an overload or a constructor call. No import is required. A local `Range`
+can change what a written type or literal names, never what `a..b` constructs.
+An expected type cannot change the form: `val r: core::ops::Range<i32> = 1..=2;`
+is invalid. `..` is `RangeFull`, with no inferred or implicit type argument.
+
+Both `a..=` and `..=` are errors: `..=` always requires an end. Preserve the
+operator, the missing position and any start for diagnostics and completion;
+never treat either as an open or full range. Pattern bounds, pattern rest and
+[struct update](#struct-update-expressions) use their own grammars.
+
+When an endpoint is present, infer one `T` as for ordinary value fields.
+The same types are legal in annotations, explicit literals and range syntax.
+No integer, comparison or stepping constraint applies to construction. A
+matching target, including a resolved alias, supplies `T` to each operand.
+Without that context, unify completing operands symmetrically, normalizing
+associated outputs and using ordinary nested constructor inference and literal
+defaults. Do not promote numbers or use one operand as an implicit interface
+conversion target. [Divergence](#never-type) supplies no endpoint value;
+unreachable syntax is still checked. Inference order does not change
+[evaluation order](value-semantics.md#ranges-and-interval-copying).
+
+```text
+use core::ops::{Range, RangeFull};
+
+val words = "left".."right";           // Range<String>
+val letters = 'a'..='z';               // RangeInclusive<char>, not iterable
+val bytes: Range<u8> = 1..4;           // Both literals are u8.
+val all = RangeFull {};                // Same value as ..
+val bad = 1i32..2u32;                  // Error in either order.
+val also_bad: RangeFull<i32> = ..;     // Error: no type parameter.
+```
+
+For `v: Read` and `b: B` implementing the object-safe `Read`, reject both
+`v..b` and `b..v` without context. With `type Views = Range<Read>;`,
+`val x: Views = b..v;` and `val y: Views = v..b;` apply the same
+[checked conversions](traits.md#accepted-interface-conversion-context) as
+`Range<Read> { start: b, end: v }` and its reversed literal. An unrelated
+concrete type still fails the required implementation check.
 
 ### Struct update expressions
 
@@ -1692,13 +1726,14 @@ fn classify(value: char) -> i32 {
 }
 ```
 
-These are matching predicates, not range construction or iteration. They do not
-enable `Range<char>` iteration or character range expressions outside patterns.
+These are matching predicates. In expression position the same punctuation
+constructs a [range value](#range-expressions); it does not make character
+ranges iterable.
 
 A minus may prefix an integer or float literal pattern, not an arbitrary expression.
 The signed value is checked against the target type: `-128` fits `i8`, `-129` does
 not, and even `-0` is invalid for an unsigned scrutinee. Negative `i32` bounds
-are allowed in two-ended ranges; negative floats do not introduce float ranges.
+are allowed in two-ended range patterns; float bounds are not.
 Reference and slice patterns (including slice rest) are not supported.
 Local declarations use these patterns under the irrefutability and scope
 rules in [Blocks and Statements](#blocks-and-statements).

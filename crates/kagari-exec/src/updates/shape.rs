@@ -44,10 +44,7 @@ fn type_nodes(
             return Err(UpdateError::InvalidEvidence);
         }
         TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Parameter(_) | TyKind::Builtin(_) => {}
-        TyKind::Range(target, _) | TyKind::Array(target) => {
-            type_nodes(target, depth + 1, left, cancel)?
-        }
-
+        TyKind::Array(target) => type_nodes(target, depth + 1, left, cancel)?,
         TyKind::Tuple(elements) => {
             for ty in elements {
                 type_nodes(ty, depth + 1, left, cancel)?;

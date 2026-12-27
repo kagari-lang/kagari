@@ -594,9 +594,11 @@ must be the exact immediate Ordering or Some(Ordering) from the linked
 layout. Longer common extents keep Runtime's inter-batch polls.
 
 Cell reads and scalar writes can use the field
-layout. Cell reference writes retain Runtime parkability checks. Ranges,
-strings and tuples being hashed, and checked character hashes use the
-ordinary effect callback. A verified built-in integer, boolean or
+layout. Cell reference writes retain Runtime parkability checks.
+[Range values](builtins.md#range-values-and-bounds) use ordinary struct
+operations unless the [private loop proof](../architecture/runtime.md#private-integer-range-loops)
+applies. String, tuple and checked character hashes use the ordinary effect
+callback. A verified built-in integer, boolean or
 unit hash may use the shared scalar leaf in both cancellation modes.
 It preserves the structural hash's atom tag, carrier width and count
 prefix. It cannot access Runtime or introduce a safepoint. Cancellation

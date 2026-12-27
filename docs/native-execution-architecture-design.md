@@ -567,7 +567,7 @@ and method or free function name with the `fn` and `method` rows in
 [core.map](../crates/kagari-core-image/core.map) and all seven
 [Std maps](../crates/kagari-stdlib/image/), including log. 487 matched once
 each. The six remaining functions have the private
-[RangeBound](../crates/kagari-exec/src/native_import/foundation.rs) owner.
+[RangeBound](https://github.com/kagari-lang/kagari/blob/268d36d1a1653e1ae5cf6f6ce0dc900c148c81c0/crates/kagari-exec/src/native_import/foundation.rs) owner.
 These are 493 declarations in 19 modules. The count excludes user Host
 adapters and counts no generic instantiation separately. The matching
 exercise checks coverage. Image verification still owns signatures.
@@ -2105,8 +2105,8 @@ exercises this boundary.
 
 **Integer protocol admission, 2026-12-17.** The
 [Core generator](../crates/kagari/src/engine/bundled_image/compact.rs)
-now includes actual direct iter and dynamic next calls for both bounded
-ranges of every primitive integer. The compiler selects the implementations
+includes direct `iter` and `next` calls for both bounded range value
+structs of every primitive integer. The compiler selects the implementations
 before this synthetic root is stripped. Demand all 16 pairs in the
 [image check](../crates/kagari/src/engine/bundled_image/candidate.rs).
 Rebuild products referencing the old Core supplier, including Std images.
@@ -2114,12 +2114,12 @@ KBC and native ABI identifiers are unchanged.
 
 Only installation of the [embedded, independently verified Core](../crates/kagari-core-image/src/lib.rs)
 supplies reference bodies. The [comparator](../crates/kagari-runtime/src/code/fixed/ranges.rs)
-starts at the actual iter target and the selected Iterator slot. It checks
-the interface declaration, normalized applications and authors, signatures,
-captures, canonical instruction streams, resolved layouts and transitive
-direct, helper and vtable targets, including comparison and successor.
-Range construction and bound reads still depend on independent verifier
-and provider checks. Unknown operations or absent correspondence preserve
+starts at the direct `iter` target and the `next` target on its concrete
+cursor. It checks normalized applications and authors, signatures, captures,
+canonical instruction streams, resolved layouts and transitive targets,
+including `end_bound`, comparison and successor. The [verifier](../crates/kagari-bytecode/src/verify/iteration.rs)
+checks the staged `start` and `end` fields of `MakeStruct` independently.
+Unknown operations or absent correspondence preserve
 the protocol. Publication reestablishes the proof on each prior application
 before accepting an update, covering retained callers and non-authored
 dependencies. No lookup is added to an iteration or to ordinary entry.
@@ -15128,8 +15128,8 @@ cutover. No silent rewrite of an incomplete interface to an erased one.
    every cursor is an interface in [foundation checks](../crates/kagari-sema/src/analysis/external/foundation.rs).
 2. Migrate the providers and consumers together. Keep array and range
    cursor types publicly nameable with private state. Audit their public
-   bounds, including the private RangeStep dependency. Change the
-   [range helper](../library/core/core/ops.kgr) as well as its callers.
+   bounds, including the private RangeStep dependency. Both [range `iter`
+   methods](../library/core/core/ops.kgr) construct `RangeCursor<T>` directly.
    Include both bounded ranges, arrays, Std collections, [Alloc string
    cursors](../library/core/alloc/string.kgr), custom and Native providers,
    defaults, examples and fixtures. Cursor identity implementations

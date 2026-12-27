@@ -7,7 +7,7 @@ mod tail_cases;
 mod value_products;
 
 use super::{
-    Budget, Site, VerifiedCompactProgram, VerifyError,
+    Budget, Rule, Site, VerifiedCompactProgram, VerifyError,
     operands::Slot,
     origins::Diagnostics as DiagnosticAdmission,
     product::Product,
@@ -1133,13 +1133,14 @@ fn dead_code_still_requires_known_supported_words() {
             })
         );
     }
-    for tag in [0x1c, 0xff] {
+    for tag in [0x1c, 0x5f, 0x60, 0xff] {
         program.functions[0].words[1] = CompactOp(tag);
         assert_matches!(
             check(&program),
             Err(VerifyError::InvalidProduct {
+                rule: Rule::Word,
+                site: Site { pc: Some(1), .. },
                 reason: "invalid instruction word encoding",
-                ..
             })
         );
     }

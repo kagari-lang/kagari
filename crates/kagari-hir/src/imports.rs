@@ -375,12 +375,12 @@ pub struct ModuleImportFacts {
 }
 
 impl ModuleImportFacts {
-    /// Foreign declarations selected by the source unit's direct bindings or written paths.
+    /// Foreign declarations selected by bindings, written paths or implicit range syntax.
     pub fn foreign_sources(&self) -> impl Iterator<Item = SourceDeclRef> + '_ {
         self.foreign_sources.iter().copied()
     }
 
-    /// Span-free fingerprint of qualified references and implicit Future participation.
+    /// Span-free fingerprint of qualified references and implicit type participation.
     pub fn participation_fingerprint(&self) -> [u8; 32] {
         self.participation_fingerprint
     }

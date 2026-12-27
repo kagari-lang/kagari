@@ -276,6 +276,7 @@ impl BodyChecker<'_> {
                     | ExprKind::Array {
                         elements: items, ..
                     } => items.iter().any(owns),
+                    ExprKind::Range { start, end, .. } => start.into_iter().chain(end).any(owns),
                     ExprKind::Collection {
                         target, operands, ..
                     } => written(target) || application != ty && operands.iter().any(owns),

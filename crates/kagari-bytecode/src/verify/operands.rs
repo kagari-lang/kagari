@@ -46,7 +46,7 @@ pub(crate) enum Outgoing {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Operation {
-    /// Missing operands retain their positions, e.g. an omitted lower bound.
+    /// Missing operands retain their positions.
     pub(crate) reads: [Option<Slot>; 3],
     pub(crate) temporary: Option<Slot>,
     pub(crate) write: Option<Slot>,
@@ -57,7 +57,8 @@ pub(crate) struct Operation {
 /// The ordered operands use positions relative to the outgoing windows.
 #[derive(Debug, Clone)]
 pub(crate) struct WindowRange {
-    offsets: [u16; 2],
+    /// Relative starts in the outgoing banks, invariant under local insertion.
+    pub(super) offsets: [u16; 2],
     // None denotes consecutive roots followed by consecutive scalars.
     order: Option<usize>,
     sources: Sources,
@@ -260,6 +261,17 @@ impl Operands {
 }
 
 impl WindowRange {
+    /// Index a reaching move in bank order (roots, then scalars). Neither
+    /// the move nor these offsets include the projection's local prefix.
+    pub(super) fn staged_index(&self, slot: Slot) -> Option<usize> {
+        let (bank, pos, prefix) = match slot {
+            Slot::Root(pos) => (0, pos, 0),
+            Slot::Scalar(pos) => (1, pos, self.counts[0]),
+        };
+        let index = pos.checked_sub(self.offsets[bank])?;
+        (index < self.counts[bank]).then_some(usize::from(prefix) + usize::from(index))
+    }
+
     fn argument(&self, arguments: &[Slot], i: usize) -> Slot {
         let roots = usize::from(self.counts[0]);
         let slot = match self.order {

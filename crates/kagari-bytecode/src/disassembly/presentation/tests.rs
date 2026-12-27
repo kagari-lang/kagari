@@ -3,7 +3,6 @@
 use crate::disassembly::presentation::{DisplayContext, quoted};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
 };
@@ -126,7 +125,7 @@ fn nominal_categories_and_host_identity_remain_explicit() {
 }
 
 #[test]
-fn containers_functions_and_ranges_keep_all_type_facts() {
+fn containers_and_functions_keep_all_type_facts() {
     let display = DisplayContext;
     let ty = Ty::new(TyKind::Function {
         params: vec![
@@ -137,16 +136,6 @@ fn containers_functions_and_ranges_keep_all_type_facts() {
         result: Box::new(Ty::builtin(BuiltinType::Never)),
     });
     assert_eq!(display.ty(&ty), "fn([i32], [()], (i32, bool)) -> !");
-    for (kind, expected) in [
-        (RangeKind::Exclusive, "Range<i32>"),
-        (RangeKind::Inclusive, "RangeInclusive<i32>"),
-        (RangeKind::From, "RangeFrom<i32>"),
-        (RangeKind::To, "RangeTo<i32>"),
-        (RangeKind::ToInclusive, "RangeToInclusive<i32>"),
-        (RangeKind::Full, "RangeFull<i32>"),
-    ] {
-        assert_eq!(display.ty(&Ty::range(Box::new(i32_ty()), kind)), expected);
-    }
 }
 
 #[test]

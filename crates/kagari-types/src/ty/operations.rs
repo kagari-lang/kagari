@@ -41,8 +41,6 @@ impl Ty {
     pub fn map_children(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
         match self.kind() {
             TyKind::Tuple(items) => Self::tuple(items.iter().map(map).collect()),
-
-            TyKind::Range(ty, kind) => Self::range(Box::new(map(ty)), *kind),
             TyKind::Array(ty) => Self::array(Box::new(map(ty))),
 
             TyKind::Function { params, result } => Self::new(TyKind::Function {
@@ -141,7 +139,7 @@ impl Ty {
 
         match self.kind() {
             TyKind::Tuple(items) => items.iter().for_each(visit),
-            TyKind::Array(item) | TyKind::Range(item, _) => visit(item),
+            TyKind::Array(item) => visit(item),
             TyKind::Function { params, result } => {
                 params.iter().for_each(&mut visit);
                 visit(result);
@@ -208,7 +206,6 @@ impl Ty {
             }
             TyKind::Tuple(_)
             | TyKind::Function { .. }
-            | TyKind::Range(_, _)
             | TyKind::Array(_)
             | TyKind::NativeObject(_)
             | TyKind::Struct(_)

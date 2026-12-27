@@ -6,12 +6,12 @@ use kagari_types::{
     declaration::DeclarationError, language::constructors::NativeTypeConstructor,
     ownership::receiver_owner, ty::Ty,
 };
-use std::collections::BTreeMap;
 
-/// Constructor ownership is supplied by declarations, independent of API names.
+/// String has no nominal ID in a receiver type. Only its validated declaration
+/// supplies an owner; nominal receivers carry their own identities.
 #[derive(Debug, Clone, Default)]
 pub struct ReceiverOwners {
-    constructors: BTreeMap<NativeTypeConstructor, ModuleIdentity>,
+    string: Option<ModuleIdentity>,
 }
 
 impl ReceiverOwners {
@@ -30,15 +30,7 @@ impl ReceiverOwners {
                     "invalid native constructor declaration".into(),
                 ));
             }
-            if owners
-                .constructors
-                .insert(constructor, module.clone())
-                .is_some_and(|previous| previous != *module)
-            {
-                return Err(DeclarationError(
-                    "native constructor has multiple defining modules".into(),
-                ));
-            }
+            owners.string = Some(module.clone());
         }
         Ok(owners)
     }
@@ -46,7 +38,7 @@ impl ReceiverOwners {
     /// Inspect the nominal owner or look up the declared constructor family.
     /// Callers must establish membership of nominal declarations separately.
     pub fn owner(&self, ty: &Ty) -> Option<ModuleIdentity> {
-        receiver_owner(ty, |kind| self.constructors.get(&kind).cloned())
+        receiver_owner(ty, |NativeTypeConstructor::String| self.string.clone())
     }
 }
 
@@ -56,27 +48,20 @@ mod tests {
     use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
     use kagari_types::{
         language::Protocol,
-        range::RangeKind,
         scalar::BuiltinType,
         ty::{GenericBound, GenericParam, NominalTy},
     };
 
     #[test]
-    fn native_family_ownership_comes_from_validated_bindings() {
-        let constructor = NativeTypeConstructor::Range(RangeKind::Exclusive);
+    fn string_ownership_requires_a_validated_binding() {
+        let constructor = NativeTypeConstructor::String;
         let id = constructor.declaration();
         let owner = id.module().clone();
-        let receiver = Ty::range(
-            Box::new(Ty::builtin(BuiltinType::I32)),
-            RangeKind::Exclusive,
-        );
+        let receiver = Ty::builtin(BuiltinType::String);
         let mut definition = TypeDef {
             name: id.name().unwrap().into(),
             kind: TypeDefKind::Native(constructor),
-            generic_params: vec![GenericParam {
-                owner: id.into(),
-                position: 0,
-            }],
+            generic_params: vec![],
             bounds: vec![],
             fields: vec![],
             variants: vec![],
@@ -92,11 +77,11 @@ mod tests {
             "invalid native constructor declaration"
         );
         definition.bounds.push(GenericBound {
-            ty: definition.generic_params[0].as_type(),
+            ty: receiver,
             constraints: vec![NominalTy {
                 declaration: Protocol::PartialEq.definition(),
                 arguments: vec![],
-                associated_types: BTreeMap::new(),
+                associated_types: Default::default(),
             }],
         });
         assert_eq!(
@@ -106,7 +91,10 @@ mod tests {
             "invalid native constructor declaration"
         );
         definition.bounds.clear();
-        definition.generic_params.clear();
+        definition.generic_params.push(GenericParam {
+            owner: id.into(),
+            position: 0,
+        });
         assert_eq!(
             ReceiverOwners::from_types([(&owner, &definition)])
                 .unwrap_err()
@@ -125,7 +113,7 @@ mod tests {
         let receiver = Ty::structure(NominalTy {
             declaration: id.clone(),
             arguments: vec![],
-            associated_types: BTreeMap::new(),
+            associated_types: Default::default(),
         });
         assert_eq!(owners.owner(&receiver), Some(module.clone()));
         assert_eq!(owners.owner(&Ty::host(id)), None);

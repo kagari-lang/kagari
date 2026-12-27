@@ -1,8 +1,6 @@
 use kagari_base::span::Span;
 use kagari_bytecode::word::{Opcode, Operands};
-use kagari_exec::native_import::{
-    NativeImport, callables::NativeCallableOrigin, foundation::FoundationNative,
-};
+use kagari_exec::native_import::{NativeImport, callables::NativeCallableOrigin};
 use kagari_mir::instruction::{MirValue, OperationResult};
 
 use super::Lowering;
@@ -16,11 +14,6 @@ impl Lowering<'_, '_> {
         args: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
-        if let Some(FoundationNative::RangeBound(_)) =
-            FoundationNative::for_id(&import.instance.declaration)
-        {
-            return self.range_bound(dst.value(), import, args, span);
-        }
         let index = self
             .links
             .native_import(self.module, import)

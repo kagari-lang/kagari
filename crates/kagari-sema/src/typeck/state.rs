@@ -26,6 +26,8 @@ use std::{
 pub(super) struct TypeCheckState {
     facts: TypeTable,
     pub(super) inference_holes: HashMap<TypeRefId, Ty>,
+    /// Only a local binding annotation may infer alias inputs from its initializer.
+    pub(super) solving_binding_annotation: bool,
     pub(super) resolving_types: HashSet<TypeRefId>,
 }
 

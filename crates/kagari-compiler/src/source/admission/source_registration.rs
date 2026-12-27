@@ -9,17 +9,14 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_exec::{
-    declarations::{
-        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        callable::CallableImplementation,
-        executable::ExecutableModule,
-        host::HostFieldRef,
-        native::{NativeStorageLayout, snapshot_getter},
-        reference::ReferenceAccess,
-        verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
-    },
-    native_import::foundation::FoundationNative,
+use kagari_exec::declarations::{
+    NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    executable::ExecutableModule,
+    host::HostFieldRef,
+    native::{NativeStorageLayout, snapshot_getter},
+    reference::ReferenceAccess,
+    verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
 };
 use kagari_hir::{
     collections::HashMap,
@@ -136,11 +133,6 @@ fn match_callables(
     for native in &mut callables {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         let id = &native.declaration;
-        if FoundationNative::for_id(id).is_some() {
-            return Err(AdmissionError::InvalidModule(
-                "reserved Native binding cannot take provider evidence",
-            ));
-        }
         let authored = module.authored_native(id, cancel)?;
         if native.function.implementation != CallableImplementation::Native(id.clone())
             || native.function.signature != authored.declared_signature(cancel)?.signature
@@ -165,7 +157,7 @@ fn match_callables(
         validate_callable_proofs(&authored, &native, cancel)?;
         result.insert(native.declaration.clone(), native);
     }
-    check_native_coverage(module, &mut result, cancel)?;
+    check_native_coverage(module, &result, cancel)?;
     Ok(result)
 }
 
@@ -456,7 +448,7 @@ fn match_schemas(
 
 fn check_native_coverage(
     module: &CheckedAnalysis,
-    natives: &mut HashMap<DefinitionId, NativeDeclaration>,
+    natives: &HashMap<DefinitionId, NativeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
     for function in &module.lowered.module.headers.functions {
@@ -470,10 +462,7 @@ fn check_native_coverage(
             .ok_or(AdmissionError::InvalidModule(
                 "missing authored Native identity",
             ))?;
-        if let Some(reserved) = FoundationNative::for_id(id) {
-            let declaration = validate_foundation_native(module, id, reserved, cancel)?;
-            natives.insert(id.clone(), declaration);
-        } else if !natives.contains_key(id) {
+        if !natives.contains_key(id) {
             return Err(AdmissionError::MissingNativeEvidence(id.clone()));
         }
     }
@@ -517,35 +506,4 @@ fn invalid_proof(error: NativeProofError) -> AdmissionError {
             "Native callable requirements or concrete result are not proven",
         ),
     }
-}
-
-fn validate_foundation_native(
-    module: &CheckedAnalysis,
-    id: &DefinitionId,
-    reserved: FoundationNative,
-    cancel: &CancellationToken,
-) -> Result<NativeDeclaration, AdmissionError> {
-    // A reserved name alone grants nothing. Compare the actual checked source
-    // signature with the independent runtime contract, even for packaged source.
-    let authored = module.authored_native(id, cancel)?;
-    let signature = authored.normalized_signature(cancel)?.signature;
-    let declaration = NativeDeclaration {
-        declaration: id.clone(),
-        function: FnDecl {
-            host_policy: None,
-            method_policy: Default::default(),
-            implementation: CallableImplementation::Native(authored.declaration().clone()),
-            signature,
-        },
-        concrete_result: None,
-        callable_requirements: Vec::new(),
-    };
-    if authored.header().visibility != Visibility::Private
-        || !reserved.declaration_matches(&declaration)
-    {
-        return Err(AdmissionError::InvalidModule(
-            "reserved Native declaration and runtime ABI disagree",
-        ));
-    }
-    Ok(declaration)
 }

@@ -68,7 +68,6 @@ impl DisplayContext {
                 self.push_ty(output, result);
             }
 
-            TyKind::Range(item, kind) => self.push_unary(output, kind.name(), item),
             TyKind::Array(item) => {
                 output.push('[');
                 self.push_ty(output, item);
@@ -113,13 +112,6 @@ impl DisplayContext {
             self.push_sequence(output, arguments);
             output.push('>');
         }
-    }
-
-    fn push_unary(&self, output: &mut String, name: &str, item: &Ty) {
-        output.push_str(name);
-        output.push('<');
-        self.push_ty(output, item);
-        output.push('>');
     }
 
     fn push_nominal(&self, output: &mut String, nominal: &NominalTy) {

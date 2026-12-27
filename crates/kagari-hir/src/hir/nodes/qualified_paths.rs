@@ -1,4 +1,4 @@
-//! Sparse written paths and implicit Future participation from one HIR arena.
+//! Sparse written paths and implicit language type references from one HIR arena.
 
 use crate::hir::{
     expr::{ExprKind, ExprPath},
@@ -9,7 +9,7 @@ use crate::hir::{
     place::PlaceKind,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_types::names::NameNamespace;
+use kagari_types::{names::NameNamespace, range::RangeKind};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,7 +32,13 @@ enum PathNode {
 #[derive(Clone, Debug)]
 pub(super) struct QualifiedPaths {
     paths: Box<[(PathNode, PathRole)]>,
-    constructs_future: bool,
+    implicit: ImplicitTypes,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImplicitTypes {
+    pub(crate) future: bool,
+    pub(crate) ranges: u8,
 }
 
 impl HirNodes {
@@ -42,7 +48,13 @@ impl HirNodes {
     pub(crate) fn qualified_paths(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<(bool, impl Iterator<Item = (PathNames<'_>, PathRole)>), Cancelled> {
+    ) -> Result<
+        (
+            ImplicitTypes,
+            impl Iterator<Item = (PathNames<'_>, PathRole)>,
+        ),
+        Cancelled,
+    > {
         cancel.check()?;
         if self.qualified_paths.get().is_none() {
             let paths = QualifiedPaths::collect(self, cancel)?;
@@ -54,7 +66,7 @@ impl HirNodes {
             .get()
             .expect("qualified path inventory");
         Ok((
-            paths.constructs_future,
+            paths.implicit,
             paths
                 .paths
                 .iter()
@@ -66,7 +78,7 @@ impl HirNodes {
 impl QualifiedPaths {
     fn collect<'a>(nodes: &'a HirNodes, cancel: &CancellationToken) -> Result<Self, Cancelled> {
         let mut paths = BTreeMap::new();
-        let mut constructs_future = false;
+        let mut implicit = ImplicitTypes::default();
         let mut record = |path: PathNames<'a>, role, node| {
             if !path.qualifier().is_empty() {
                 paths.entry((path, role)).or_insert(node);
@@ -94,7 +106,18 @@ impl QualifiedPaths {
                     record(path.names(nodes), PathRole::NamedFields, PathNode::Expr(id));
                 }
                 ExprKind::AsyncBlock { .. } | ExprKind::Closure { is_async: true, .. } => {
-                    constructs_future = true;
+                    implicit.future = true;
+                }
+                ExprKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } => {
+                    if let Some(kind) =
+                        RangeKind::from_parts(start.is_some(), end.is_some(), inclusive)
+                    {
+                        implicit.ranges |= 1 << kind as u8;
+                    }
                 }
                 _ => {}
             }
@@ -128,7 +151,7 @@ impl QualifiedPaths {
                 .into_iter()
                 .map(|((_, role), node)| (node, role))
                 .collect(),
-            constructs_future,
+            implicit,
         })
     }
 }

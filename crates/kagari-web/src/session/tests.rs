@@ -317,6 +317,14 @@ fn protocol_uses_lossless_integer_and_opaque_tags() {
             json!({"tag":"opaque", "kind":"value_struct"}),
         ),
         (
+            "fn main() -> core::ops::RangeInclusive<String> { \"a\"..=\"z\" }",
+            json!({"tag":"opaque", "kind":"value_struct"}),
+        ),
+        (
+            "fn main() -> core::ops::RangeFull { .. }",
+            json!({"tag":"opaque", "kind":"value_struct"}),
+        ),
+        (
             "fn main() -> char { '😀' }",
             json!({"tag":"opaque", "kind":"char"}),
         ),

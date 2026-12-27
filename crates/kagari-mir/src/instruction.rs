@@ -138,12 +138,6 @@ pub enum Instruction {
         dst: MirValue,
         elements: ValueBuffer,
     },
-    MakeRange {
-        dst: MirValue,
-        start: Option<MirValue>,
-        end: Option<MirValue>,
-        ty: Ty,
-    },
     RepeatArray {
         element: Ty,
         dst: MirValue,
@@ -397,10 +391,7 @@ impl Instruction {
             Self::LoadModule { .. } => EffectSet::module_read(),
             Self::StoreModule { .. } => EffectSet::module_write(),
             Self::Call { callee, .. } => callee.effects(),
-            // The ordinary range owns a managed endpoint pair. Only
-            // installation can prove a particular traversal needs none.
-            Self::MakeRange { .. }
-            | Self::MakeTuple { .. }
+            Self::MakeTuple { .. }
             | Self::MakeArray { .. }
             | Self::RepeatArray { .. }
             | Self::MakeFuture { .. }

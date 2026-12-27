@@ -1,0 +1,9 @@
+fn main() {
+    val closed = '😀'..='😁';
+    val prefix =..=7u8;
+    val suffix = "left"..;
+    val words = "a".."z";
+    val limit =..42;
+    val whole =..;
+    val _fields = (closed.end, prefix.end, suffix.start, words.end, limit.end, whole);
+}

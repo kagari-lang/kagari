@@ -1,6 +1,5 @@
 use super::impl_headers_overlap;
 use crate::{
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{
         GenericParam, NominalTy, Ty, TyKind,
@@ -121,11 +120,6 @@ fn impl_headers_overlap_distinguishes_rigid_structure() {
     check(
         (&function(t.clone(), t.clone()), &[]),
         (&function(int(), boolean()), &[]),
-        false,
-    );
-    check(
-        (&Ty::range(Box::new(t.clone()), RangeKind::From), &[]),
-        (&Ty::range(Box::new(int()), RangeKind::To), &[]),
         false,
     );
     check((&Ty::tuple(vec![t]), &[]), (&Ty::tuple(vec![]), &[]), false);

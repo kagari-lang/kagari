@@ -87,7 +87,7 @@ impl SourceTypes<'_> {
                     member.name()?
                 ))
             }
-            TyKind::Range(..) | TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => None,
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => None,
         }
     }
 

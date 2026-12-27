@@ -46,9 +46,10 @@ use kagari::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
+    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_derive::KagariValue;
 #[cfg(feature = "stdlib")]
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_exec::{
@@ -65,8 +66,9 @@ use kagari_runtime::compact::DebugPoint;
 use kagari_runtime::compact::Engine;
 use kagari_runtime::{
     compact::{
-        BindError, CompactProviders, DriveStatus, HostPackage, InstallError, LinkError, NativeCtx,
-        NativeFault, NativeFn, NativeLinkFault, RuntimeLimits, StructBindError, typed,
+        BindError, CompactProviders, DriveStatus, DtoSchema, HostPackage, InstallError, LinkError,
+        NativeCtx, NativeFault, NativeFn, NativeLinkFault, ReflectionAccessError, RuntimeLimits,
+        StringRoot, StructBindError, ValType, Value, gc_stress::Schedule, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -81,8 +83,10 @@ use kagari_source::{
 use kagari_stdlib::{io, portable};
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
+    language::binding::range_declaration,
+    range::RangeKind,
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{NominalTy, Ty},
 };
 #[cfg(feature = "stdlib")]
 use std::{
@@ -90,6 +94,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+use std::{num::NonZeroU64, slice};
 
 struct Number;
 
@@ -797,6 +802,106 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
             .unwrap(),
         43
     );
+}
+
+#[derive(KagariValue)]
+struct RangeFull {}
+
+impl DtoSchema for RangeFull {
+    fn declaration() -> DefinitionId {
+        range_declaration(RangeKind::Full)
+    }
+}
+
+#[test]
+fn stripped_range_exports_keep_actor_local_readonly_endpoints() {
+    let cancel = CancellationToken::default();
+    let bytes = SdkEngine::builder()
+        .build()
+        .unwrap()
+        .export_bytes(include_str!("fixtures/embedding/host/range-exports.kgr"))
+        .unwrap();
+    let load = || {
+        let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+        assert!(artifact.source_package().is_none());
+        artifact.into_parts().0
+    };
+    let program = core_engine(&cancel).unwrap().link(load(), &cancel).unwrap();
+    let make = program.function("between").unwrap();
+    let upper = program.function("upper").unwrap();
+    let range = |kind, arguments| {
+        Ty::value_struct(NominalTy {
+            declaration: range_declaration(kind),
+            arguments,
+            associated_types: Default::default(),
+        })
+    };
+    let text = Ty::builtin(BuiltinType::String);
+    let span = program.public_type("TextRange", &[]).unwrap();
+    assert_eq!(span.ty, range(RangeKind::Exclusive, vec![text.clone()]));
+    assert_eq!(make.return_type(), &ValType::Struct(span.ty));
+    assert_eq!(upper.params(), slice::from_ref(make.return_type()));
+    assert_eq!(span.fields.len(), 2);
+    for (field, name) in span.fields.iter().zip(["start", "end"]) {
+        assert_eq!(field.name, name);
+        assert_eq!(field.ty, text);
+        assert!(!field.mutable);
+    }
+
+    let mut actor = program.runtime(Default::default());
+    let args = [actor
+        .call_dynamic(
+            &make,
+            &[Value::String("left".into()), Value::String("right".into())],
+        )
+        .unwrap()];
+    // Neither endpoint is a script literal or separately rooted by Rust.
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    let inclusive = program.function("inclusive").unwrap();
+    let other = actor.call_dynamic(&inclusive, &[]).unwrap();
+    assert!(actor.gc_stress_statistics().unwrap().completed > 0);
+    assert_eq!(
+        actor.call_dynamic(&upper, &[other]).unwrap_err().kind(),
+        RuntimeErrorKind::ArgumentTypeMismatch {
+            index: 0,
+            expected: make.return_type().clone(),
+            actual: ValType::Struct(range(RangeKind::Inclusive, vec![text])),
+        }
+    );
+    let Value::Struct(root) = &args[0] else {
+        panic!("expected a rooted TextRange")
+    };
+    let start = actor
+        .reflect_get_field::<StringRoot>(root, "start", &cancel)
+        .unwrap();
+    assert_eq!(actor.string(&start).unwrap(), "left");
+    assert!(matches!(
+        actor.reflect_set_field::<StringRoot>(root, "end", &start, &cancel),
+        Err(ReflectionAccessError::ReadOnly)
+    ));
+    let mut foreign = program.runtime(Default::default());
+    assert_eq!(
+        foreign.call_dynamic(&upper, &args).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert!(matches!(actor.call_dynamic(&upper, &args).unwrap(), Value::String(s) if s == "right"));
+
+    // An alias alone retains the exact zero-field layout. A missing layout
+    // would also yield DtoSchema, but would not prove the category check.
+    let full = program.public_type("Everything", &[]).unwrap();
+    assert_eq!(full.ty, range(RangeKind::Full, vec![]));
+    assert!(full.fields.is_empty());
+    let (writable, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        &[],
+        &cancel,
+        |package| package.bind_derived_dto::<RangeFull, RangeFull>(),
+    )
+    .unwrap();
+    assert!(matches!(
+        writable.link(load(), &cancel),
+        Err(LinkError::DtoSchema(id)) if id == RangeFull::declaration()
+    ));
 }
 
 #[test]

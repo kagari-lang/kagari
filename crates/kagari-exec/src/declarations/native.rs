@@ -1,9 +1,6 @@
 //! Closed Native providers and the exact language-owned exceptions.
 
-use crate::{
-    declarations::{FnDecl, callable::CallableImplementation},
-    native_import::foundation::FoundationNative,
-};
+use crate::declarations::{FnDecl, callable::CallableImplementation};
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     language::{Protocol, binding, constructors::language_type},
@@ -76,7 +73,6 @@ pub fn is_foundation_provider(id: &DefinitionId) -> bool {
 
 #[derive(Clone, Copy)]
 enum Provider {
-    Range(FoundationNative),
     Join,
     TryJoin,
     Spawn,
@@ -108,9 +104,6 @@ pub enum BufferMethod {
 
 impl Provider {
     fn for_id(id: &DefinitionId) -> Option<Self> {
-        if let Some(range) = FoundationNative::for_id(id) {
-            return Some(Self::Range(range));
-        }
         let module = id.module();
         if module.path_len() != 1 || id.occurrence() != Some(0) {
             return None;
@@ -159,9 +152,6 @@ impl Provider {
     }
 
     fn matches(self, id: &DefinitionId, function: &FnDecl, outer: &Parameters) -> bool {
-        if let Self::Range(range) = self {
-            return outer.is_empty() && range.function_matches(id, function);
-        }
         let signature = &function.signature;
         if function.host_policy.is_some()
             || function.method_policy != Default::default()
@@ -220,7 +210,6 @@ impl Provider {
             })
         };
         let (params, result) = match self {
-            Self::Range(_) => unreachable!(),
             Self::Join | Self::TryJoin => {
                 let wrap = |ty| {
                     if matches!(self, Self::TryJoin) {

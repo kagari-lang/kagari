@@ -186,6 +186,7 @@ fn discover(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let flow = program.flow(id);
+    let iteration = program.iteration(id);
     let code = &program.decoded[id.index()];
     let body = &program.program.functions[id.index()];
     let module = program.layout(program.owners[id.index()]);
@@ -213,6 +214,11 @@ fn discover(
         let mut staged = (flow.staged_entry(block) == 0).then_some(0usize);
         for i in range.clone() {
             cancel.check()?;
+            // The private plan retired complete clean windows. Never infer
+            // another producer from a displaced constructor or protocol call.
+            if iteration.is_some_and(|plan| plan.action(i).is_some()) {
+                continue;
+            }
             let op = &flow.operands.operations[i];
             match code[i].operands {
                 Operands::A { a }
@@ -255,7 +261,6 @@ fn discover(
                     {
                         frame.stage(
                             flow,
-                            code,
                             range.start..i,
                             graph.node(),
                             Snapshot::Struct(storage),
@@ -318,14 +323,7 @@ fn discover(
                         }
                         Outgoing::Consume { .. } if staged == Some(count as usize) => {
                             let node = graph.node();
-                            frame.stage(
-                                flow,
-                                code,
-                                range.start..i,
-                                node,
-                                Snapshot::Suffix(0),
-                                cancel,
-                            )?;
+                            frame.stage(flow, range.start..i, node, Snapshot::Suffix(0), cancel)?;
                         }
                         _ => {}
                     }
@@ -370,7 +368,6 @@ fn discover(
                             if split(item) {
                                 frame.stage(
                                     flow,
-                                    code,
                                     range.start..i,
                                     graph.node(),
                                     Snapshot::Suffix(1),
@@ -405,7 +402,6 @@ fn discover(
                     // when the closure is invoked later.
                     frame.stage(
                         flow,
-                        code,
                         range.start..i,
                         sig.params,
                         Snapshot::Suffix(sig.prefix),
@@ -441,7 +437,6 @@ fn discover(
                         let params = graph.node();
                         frame.stage(
                             flow,
-                            code,
                             range.start..i,
                             params,
                             Snapshot::Suffix(sig.prefix),
@@ -471,14 +466,7 @@ fn discover(
                     ) =>
                 {
                     let node = graph.node();
-                    frame.stage(
-                        flow,
-                        code,
-                        range.start..i,
-                        node,
-                        Snapshot::Suffix(0),
-                        cancel,
-                    )?;
+                    frame.stage(flow, range.start..i, node, Snapshot::Suffix(0), cancel)?;
                     if let Some(site) = frame.sites.get_mut(&i) {
                         site.value = node;
                     }
@@ -644,11 +632,13 @@ impl Frame {
         if window.counts[0] != 1 || prior.len() < inputs.len() {
             return false;
         }
-        let moves = &prior[prior.len() - inputs.len()..];
+        let moves = &flow.operands.operations[i - inputs.len()..i];
         moves
             .iter()
-            .all(|op| matches!(op.opcode, Opcode::MoveToOutRef | Opcode::MoveToOutScalar))
-            && moves.iter().any(|op| op.opcode == Opcode::MoveToOutRef)
+            .all(|op| matches!(op.outgoing, Outgoing::Move(_)))
+            && moves
+                .iter()
+                .any(|op| matches!(op.outgoing, Outgoing::Move(Slot::Root(_))))
     }
 
     fn local(

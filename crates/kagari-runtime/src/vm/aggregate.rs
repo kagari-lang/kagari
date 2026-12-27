@@ -393,8 +393,7 @@ impl Execution<'_> {
             | AggregateSite::InlineEnum { .. }
             | AggregateSite::NestedEnum { .. }
             | AggregateSite::DirectRef
-            | AggregateSite::BoxEdge { .. }
-            | AggregateSite::RangeBound { .. } => {
+            | AggregateSite::BoxEdge { .. } => {
                 unreachable!("linked aggregate read site")
             }
         }

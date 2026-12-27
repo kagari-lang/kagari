@@ -47,9 +47,6 @@ fn pair_children<'a>(left: &'a Ty, right: &'a Ty, pending: &mut Vec<Step<'a>>) {
         (TyKind::Tuple(left), TyKind::Tuple(right)) if left.len() == right.len() => {
             pending.extend(left.iter().zip(right).map(|(a, b)| Step::Visit(a, b)));
         }
-        (TyKind::Range(left, a), TyKind::Range(right, b)) if a == b => {
-            pending.push(Step::Visit(left, right));
-        }
         (TyKind::Array(left), TyKind::Array(right)) => pending.push(Step::Visit(left, right)),
         (
             TyKind::Function {

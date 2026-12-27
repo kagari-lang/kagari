@@ -1,9 +1,11 @@
 use core::future::Future;
 
+use core::ops::RangeFrom;
+
 use core::option::{None, Option, Some};
 
 pub host struct Player {
-    pub var hp: i32
+    pub var hp: i32,
 }
 
 pub async fn update_after_wait(player: Player, pending: Future<i32>) -> i32 {
@@ -18,28 +20,39 @@ pub async fn watch_only(player: Player, marker: i32, pending: Future<i32>) -> i3
 }
 
 pub async fn watch_program_live(player: Player, marker: i32, pending: Future<i32>) -> i32 {
+    val range = capture_range(player);
     pending.await;
-    player.hp
+    val apply = range.start;
+    apply(player)
+}
+
+pub fn store_range(player: Player) -> RangeFrom<(i32, (Player, i32))> {
+    player.hp = 29;
+    (0, (player, 1))..
 }
 
 pub struct Swap {
-    val invoke: fn(Player) -> i32
+    val invoke: RangeFrom<fn(Player) -> i32>,
 }
 
-pub fn make_swap(player: Player) -> Option<Swap> {
+fn capture_range(player: Player) -> RangeFrom<fn(Player) -> i32> {
     var held = player;
     val apply = |next: Player| {
         val previous = held.hp;
         held = next;
         previous
     };
-    Some(Swap { invoke: apply })
+    apply..
+}
+
+pub fn make_swap(player: Player) -> Option<Swap> {
+    Some(Swap { invoke: capture_range(player) })
 }
 
 pub fn invoke_swap(swap: Option<Swap>, next: Player) -> i32 {
     match swap {
         Some(held) => {
-            val apply = held.invoke;
+            val apply = held.invoke.start;
             apply(next)
         },
         None => -1,

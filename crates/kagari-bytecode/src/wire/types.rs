@@ -17,7 +17,6 @@ use kagari_base::{
 use kagari_exec::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
     callable::Signature,
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -152,9 +151,6 @@ impl Pool {
             TyKind::Function { params, result } => {
                 Record::Function(params.iter().map(child).collect(), child(result))
             }
-            TyKind::Range(element, kind) => {
-                Record::Range(*kind, (*kind != RangeKind::Full).then(|| child(element)))
-            }
             TyKind::Host(item)
             | TyKind::Struct(item)
             | TyKind::ValueStruct(item)
@@ -241,7 +237,6 @@ enum Record {
     Array(u32),
     Tuple(Vec<u32>),
     Function(Vec<u32>, u32),
-    Range(RangeKind, Option<u32>),
     Nominal {
         tag: u8,
         owner: u32,
@@ -263,8 +258,8 @@ impl Record {
             limit(n, MAX_NESTED_RECORDS, EXPANDED_TYPE)
         };
         match self {
-            Self::Builtin(_) | Self::Range(_, None) => {}
-            Self::Array(t) | Self::Range(_, Some(t)) => edge(*t)?,
+            Self::Builtin(_) => {}
+            Self::Array(t) => edge(*t)?,
             Self::Tuple(fields) => {
                 for &t in fields {
                     edge(t)?;
@@ -318,16 +313,6 @@ impl Record {
                 list(out, params)?;
                 out.u(*result)
             }
-            Self::Range(kind, ty) => {
-                out.b(0x12)?;
-                out.b(u8::from(kind.has_start())
-                    | u8::from(kind.has_end()) << 1
-                    | u8::from(kind.inclusive()) << 2)?;
-                if let Some(id) = ty {
-                    out.u(*id)?;
-                }
-                Ok(())
-            }
             Self::Nominal {
                 tag,
                 owner,
@@ -360,13 +345,6 @@ impl Record {
             0x0f => Self::Array(input.u()?),
             0x10 => Self::Tuple(input.list(MAX_NESTED_RECORDS, Input::u)?),
             0x11 => Self::Function(input.list(MAX_NESTED_RECORDS, Input::u)?, input.u()?),
-            0x12 => {
-                let bits = input.b()?;
-                require(bits < 8, "range kind")?;
-                let kind = RangeKind::from_parts(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0)
-                    .ok_or(Error::Invalid("range kind"))?;
-                Self::Range(kind, if bits == 0 { None } else { Some(input.u()?) })
-            }
             0x13..=0x18 => Self::Nominal {
                 tag,
                 owner: input.u()?,
@@ -430,17 +408,6 @@ impl RawTypes {
                     params: params.into_iter().map(child).collect(),
                     result: Box::new(child(result)),
                 }),
-                Record::Range(kind, element) => {
-                    let item = element
-                        .map(child)
-                        .unwrap_or_else(|| Ty::builtin(BuiltinType::Unit));
-                    require(
-                        kind == RangeKind::Full
-                            || matches!(item.kind(),TyKind::Builtin(b) if b.integer_layout().is_some()),
-                        "range element",
-                    )?;
-                    Ty::range(Box::new(item), kind)
-                }
                 Record::Nominal {
                     tag,
                     owner,

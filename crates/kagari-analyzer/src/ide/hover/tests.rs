@@ -328,6 +328,18 @@ fn checked_calls_operators_and_constants_use_the_selected_body() {
     let record = at("Record,").unwrap();
     assert!(record.markdown.contains("pub val age: i32"), "{record:?}");
     assert!(!record.markdown.contains("secret"));
+    let annotation = SOURCE.find("start: Number").unwrap() + "start: ".len();
+    let definition = view
+        .queries()
+        .definition_location(file, annotation, &cancel)
+        .unwrap()
+        .unwrap();
+    let number = SOURCE.find("Number").unwrap();
+    assert_eq!(definition.file, file);
+    assert_eq!(definition.range, Span::new(number, number + "Number".len()));
+    let endpoint = at("1u8").unwrap();
+    assert_eq!(endpoint.markdown, "```kgr\nu8\n```");
+    assert_eq!(endpoint.declaration, None);
     let method = at("pick(n)").unwrap();
     assert!(
         method

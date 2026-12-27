@@ -1,0 +1,15 @@
+pub use core::ops::Range as Interval;
+
+use core::ops::RangeInclusive;
+
+pub fn pair(lo: i32, hi: i32) -> Interval<i32> {
+    Interval { end: lo, start: hi }
+}
+
+pub fn inclusive(lo: i32, hi: i32) -> RangeInclusive<i32> {
+    lo..=hi
+}
+
+pub fn text(lo: String, hi: String) -> Interval<String> {
+    lo..hi
+}

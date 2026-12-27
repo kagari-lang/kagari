@@ -17,18 +17,12 @@ pub struct NominalShape<'a> {
     pub variants: &'a [VariantDef],
 }
 
-/// Authored String and range constructors name value families, not external storage.
+/// The authored String constructor names a value family, not external storage.
 pub fn constructor_shape_valid(owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
     let Some(constructor) = NativeTypeConstructor::from_definition(owner) else {
         return false;
     };
-    owner.name() == Some(actual.name)
-        && constructor.shape_valid(actual)
-        && actual
-            .generic_params
-            .iter()
-            .enumerate()
-            .all(|(i, p)| p.owner.authored() == Some(owner) && p.position == i)
+    owner.name() == Some(actual.name) && constructor.shape_valid(actual)
 }
 
 /// Validate the public Future header; execution checks its installed layout separately.

@@ -10,7 +10,6 @@ use kagari_hir::hir::item::{Item, Module, function::FunctionKind};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::{Protocol, binding, constructors::language_type},
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
 };
@@ -112,7 +111,7 @@ fn foundation(
     let name = id.name()?;
     let (binder, arity) = match (id.kind()?, id.depth()) {
         (DefinitionKind::Function, 1) => match (owner, name) {
-            (("kagari-core", "ops"), _) | (("kagari-core", "array"), "from_fn") => (id, 1),
+            (("kagari-core", "array"), "from_fn") => (id, 1),
             (("kagari-core", "task"), "join") => (id, 2),
             (("kagari-core", "task"), "try_join") => (id, 3),
             _ => return None,
@@ -176,33 +175,6 @@ fn foundation(
             associated_types: Default::default(),
         })
     };
-    if owner == ("kagari-core", "ops") {
-        let kind = match name {
-            "range_bound" => RangeKind::Exclusive,
-            "inclusive_bound" => RangeKind::Inclusive,
-            "from_bound" => RangeKind::From,
-            "to_bound" => RangeKind::To,
-            "to_inclusive_bound" => RangeKind::ToInclusive,
-            "full_bound" => RangeKind::Full,
-            _ => return None,
-        };
-        let element = if kind == RangeKind::Full {
-            unit
-        } else {
-            t.clone()
-        };
-        return Some(signature(
-            &[
-                ("range", Ty::range(Box::new(element), kind)),
-                ("upper", Ty::builtin(BuiltinType::Bool)),
-            ],
-            Ty::enumeration(NominalTy {
-                declaration: binding::bound_declaration(),
-                arguments: vec![t],
-                associated_types: Default::default(),
-            }),
-        ));
-    }
     if arity > 1 {
         let b = parameter(1);
         let wrap = |value| {

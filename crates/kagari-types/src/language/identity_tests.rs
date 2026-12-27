@@ -1,5 +1,10 @@
 //! Reserved language names are recognized by their complete declaration identity.
-use crate::language::{Protocol, binding};
+use crate::{
+    language::{Protocol, binding},
+    range::RangeKind,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 #[test]
@@ -30,6 +35,53 @@ fn protocol_recognition_requires_the_exact_language_identity() {
         for impostor in [wrong_kind, duplicate, foreign, nested] {
             assert_eq!(Protocol::from_definition(&impostor), None);
         }
+    }
+}
+
+#[test]
+fn range_bindings_recognize_only_bounded_core_value_applications() {
+    let root = DefinitionId::root(ModuleIdentity::new("kagari-core", ["ops"]).unwrap()).unwrap();
+    let item = Ty::builtin(BuiltinType::String);
+    let application = |declaration| NominalTy {
+        declaration,
+        arguments: vec![item.clone()],
+        associated_types: Default::default(),
+    };
+    for (kind, name, inclusive) in [
+        (RangeKind::Exclusive, "Range", Some(false)),
+        (RangeKind::Inclusive, "RangeInclusive", Some(true)),
+        (RangeKind::From, "RangeFrom", None),
+        (RangeKind::To, "RangeTo", None),
+        (RangeKind::ToInclusive, "RangeToInclusive", None),
+        (RangeKind::Full, "RangeFull", None),
+    ] {
+        let id = root.child(DefinitionKind::Struct, name, 0).unwrap();
+        assert_eq!(binding::range_declaration(kind), id);
+        let mut nominal = application(id);
+        if kind == RangeKind::Full {
+            nominal.arguments.clear();
+        }
+        let ty = Ty::value_struct(nominal);
+        let expected = inclusive.map(|flag| (&item, flag));
+        assert_eq!(binding::bounded_range(&ty), expected);
+    }
+
+    let foreign = DefinitionId::root(ModuleIdentity::new("application", ["ops"]).unwrap()).unwrap();
+    for (parent, occurrence) in [(&foreign, 0), (&root, 1)] {
+        let id = parent
+            .child(DefinitionKind::Struct, "Range", occurrence)
+            .unwrap();
+        let ty = Ty::value_struct(application(id));
+        assert_eq!(binding::bounded_range(&ty), None);
+    }
+    let range = application(binding::range_declaration(RangeKind::Exclusive));
+    assert_eq!(binding::bounded_range(&Ty::structure(range.clone())), None);
+    for arguments in [vec![], vec![item.clone(), item.clone()]] {
+        let ty = Ty::value_struct(NominalTy {
+            arguments,
+            ..range.clone()
+        });
+        assert_eq!(binding::bounded_range(&ty), None);
     }
 }
 

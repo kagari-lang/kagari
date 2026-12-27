@@ -18,15 +18,12 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::{
-    declarations::{
-        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        callable::CallableImplementation,
-        executable::ExecutableModule,
-        native::NativeStorageLayout,
-        verify::{type_definition_valid, validate_native_declarations},
-    },
-    native_import::foundation::FoundationNative,
+use kagari_exec::declarations::{
+    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    executable::ExecutableModule,
+    native::NativeStorageLayout,
+    verify::{type_definition_valid, validate_native_declarations},
 };
 use kagari_runtime::native::bundled::{NativeModule, Target};
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
@@ -135,9 +132,7 @@ fn seal_image_providers<'a>(
         let root = DefinitionId::root(module.identity).map_err(source_error)?;
         for (id, header) in module.native_signatures {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            if FoundationNative::for_id(&id).is_none()
-                && native_signatures.insert(id, header.signature).is_some()
-            {
+            if native_signatures.insert(id, header.signature).is_some() {
                 return Err(source_error("duplicate checked Native declaration"));
             }
         }

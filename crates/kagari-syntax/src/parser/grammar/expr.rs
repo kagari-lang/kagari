@@ -26,6 +26,14 @@ use crate::{
     token::TokenKind,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprPosition {
+    Operand,
+    Statement,
+    ForIterable,
+    ForRangeEnd,
+}
+
 impl Parser<'_> {
     pub(crate) fn expr_starts(&self) -> bool {
         self.expr_path_starts()
@@ -63,12 +71,15 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_expr(&mut self) -> Built<Expr> {
-        self.with_nesting(|parser| parser.parse_range(false))
-            .unwrap_or_else(|| Built::missing(self.anchor()))
+        self.parse_expr_at(ExprPosition::Operand)
     }
 
     pub(super) fn parse_statement_expr(&mut self) -> Built<Expr> {
-        self.with_nesting(|parser| parser.parse_range(true))
+        self.parse_expr_at(ExprPosition::Statement)
+    }
+
+    fn parse_expr_at(&mut self, position: ExprPosition) -> Built<Expr> {
+        self.with_nesting(|parser| parser.parse_range(position))
             .unwrap_or_else(|| Built::missing(self.anchor()))
     }
 
@@ -133,11 +144,11 @@ impl Parser<'_> {
         (condition, body)
     }
 
-    fn parse_range(&mut self, statement: bool) -> Built<Expr> {
+    fn parse_range(&mut self, position: ExprPosition) -> Built<Expr> {
         let lhs = if self.at_any(&[TokenKind::DotDot, TokenKind::DotDotEq]) {
             None
         } else {
-            Some(self.parse_binary(0, statement))
+            Some(self.parse_binary(0, position))
         };
         if !self.at_any(&[TokenKind::DotDot, TokenKind::DotDotEq]) {
             return lhs.unwrap_or_else(|| Built::missing(self.anchor()));
@@ -155,9 +166,14 @@ impl Parser<'_> {
             },
             1,
         );
+        let rhs_position = if inclusive && position == ExprPosition::ForIterable {
+            ExprPosition::ForRangeEnd
+        } else {
+            ExprPosition::Operand
+        };
         let rhs = (inclusive
             || self.expr_starts() && (!self.at(TokenKind::LBrace) || self.allow_struct_literals))
-            .then(|| self.parse_binary(0, false));
+            .then(|| self.parse_binary(0, rhs_position));
         let site = self.end(mark);
         Built::present(
             Expr::RangeExpr(Box::new(RangeExpr {
@@ -204,8 +220,8 @@ impl Parser<'_> {
         Some((operator, 1))
     }
 
-    fn parse_binary(&mut self, minimum: u8, statement: bool) -> Built<Expr> {
-        let mut lhs = self.parse_cast(statement);
+    fn parse_binary(&mut self, minimum: u8, position: ExprPosition) -> Built<Expr> {
+        let mut lhs = self.parse_cast(position);
         while let Some((operation, pieces)) = self.binary_operator() {
             let precedence = operation.precedence();
             if precedence < minimum || !self.continue_parsing() {
@@ -217,7 +233,7 @@ impl Parser<'_> {
             }
             let mark = self.begin_at(self.first(&lhs, suffix), lhs.depth);
             let operator = Required::Present(self.operator(operation, pieces));
-            let rhs = self.parse_binary(precedence + 1, false);
+            let rhs = self.parse_binary(precedence + 1, ExprPosition::Operand);
             let depth = lhs.depth.max(rhs.depth) + 1;
             if !self.admit(depth, suffix) {
                 self.abandon(mark, suffix);
@@ -237,8 +253,8 @@ impl Parser<'_> {
         lhs
     }
 
-    fn parse_cast(&mut self, statement: bool) -> Built<Expr> {
-        let mut expression = self.parse_prefix(statement);
+    fn parse_cast(&mut self, position: ExprPosition) -> Built<Expr> {
+        let mut expression = self.parse_prefix(position);
         while self.at(TokenKind::AsKw) && self.continue_parsing() {
             let suffix = self.cursor();
             if !self.admit(expression.depth + 1, suffix) {
@@ -266,12 +282,12 @@ impl Parser<'_> {
         expression
     }
 
-    fn parse_prefix(&mut self, statement: bool) -> Built<Expr> {
-        self.with_nesting(|parser| parser.parse_prefix_inner(statement))
+    fn parse_prefix(&mut self, position: ExprPosition) -> Built<Expr> {
+        self.with_nesting(|parser| parser.parse_prefix_inner(position))
             .unwrap_or_else(|| Built::missing(self.anchor()))
     }
 
-    fn parse_prefix_inner(&mut self, statement: bool) -> Built<Expr> {
+    fn parse_prefix_inner(&mut self, position: ExprPosition) -> Built<Expr> {
         if self.at_any(&[TokenKind::Minus, TokenKind::Bang]) {
             let mark = self.begin();
             let operation = if self.at(TokenKind::Minus) {
@@ -280,7 +296,7 @@ impl Parser<'_> {
                 PrefixOp::Not
             };
             let operator = Required::Present(self.operator(operation, 1));
-            let expression = self.parse_prefix(false);
+            let expression = self.parse_prefix(ExprPosition::Operand);
             let site = self.end(mark);
             Built::present(
                 Expr::PrefixExpr(Box::new(PrefixExpr {
@@ -291,15 +307,25 @@ impl Parser<'_> {
                 self.completed_depth,
             )
         } else {
-            self.parse_postfix(statement)
+            self.parse_postfix(position)
         }
     }
 
-    fn parse_postfix(&mut self, statement: bool) -> Built<Expr> {
+    fn parse_postfix(&mut self, position: ExprPosition) -> Built<Expr> {
         let mut lhs = self.parse_atom();
-        // Only the leading bare block can end the statement before a grouped expression.
-        if statement && self.at(TokenKind::LParen) && lhs.can_omit_semicolon() {
-            return lhs;
+        if self.at(TokenKind::LParen) {
+            let ends_statement = match position {
+                ExprPosition::Statement => lhs.can_omit_semicolon(),
+                // Leave the bare block for parse_for to recover as the loop body.
+                ExprPosition::ForRangeEnd => {
+                    matches!(lhs.node, Required::Present(Expr::BlockExpr(_)))
+                        && !self.for_body_after_call()
+                }
+                ExprPosition::Operand | ExprPosition::ForIterable => false,
+            };
+            if ends_statement {
+                return lhs;
+            }
         }
         loop {
             let suffix = self.cursor();
@@ -435,13 +461,58 @@ impl Parser<'_> {
         )
     }
 
+    // In `..= { f }(x).end { ... }`, the call and its suffixes belong to the
+    // endpoint. Blocks inside arguments or indices cannot supply the loop body.
+    fn for_body_after_call(&self) -> bool {
+        let mut cursor = self.cursor();
+        let mut depth = 0usize;
+        while let Some(kind) = self.nth_nontrivia_kind_from(&mut cursor) {
+            match kind {
+                TokenKind::LBrace if depth == 0 => return true,
+                TokenKind::Semi if depth == 0 => return false,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_for(&mut self) -> Built<Expr> {
         let mark = self.begin();
         let keyword = self.take();
         let pattern = self.parse_match_pattern();
         let in_keyword = self.expect(TokenKind::InKw, DiagnosticKind::UnexpectedToken);
-        let iterable = self.parse_condition_expr();
-        let body = self.parse_block();
+        let mut iterable = self.with_struct_literals(false, |parser| {
+            parser.parse_expr_at(ExprPosition::ForIterable)
+        });
+        // A second block disambiguates a valid block-valued endpoint. With
+        // only one, keep the already parsed block in the loop's scope.
+        let body = if !self.at(TokenKind::LBrace)
+            && let Required::Present(Expr::RangeExpr(range)) = &mut iterable.node
+            && matches!(range.operator.operation, RangeOp::Inclusive)
+            && let Some(Required::Present(Expr::BlockExpr(block))) = &range.end
+            && let Required::Present(open) = &block.open
+        {
+            let index = open.index() as usize;
+            self.error_at(index, DiagnosticKind::ExpectedExpression);
+            let missing = Required::Missing {
+                at: self.lexical.offset(index),
+            };
+            let Some(Required::Present(Expr::BlockExpr(block))) = range.end.replace(missing) else {
+                unreachable!()
+            };
+            range.site.end = range.operator.end;
+            Required::Present(*block)
+        } else {
+            self.parse_block().node
+        };
         let site = self.end(mark);
         Built::present(
             Expr::ForExpr(Box::new(ForExpr {
@@ -450,7 +521,7 @@ impl Parser<'_> {
                 pattern: pattern.node,
                 in_keyword,
                 iterable: iterable.node,
-                body: body.node,
+                body,
             })),
             self.completed_depth,
         )

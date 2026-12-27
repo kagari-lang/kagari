@@ -169,9 +169,17 @@ when a key has a single match. A patch cannot replace a fixed body,
 register a service, borrow an importer's authority, create a new
 module or change installed dependency edges. First use of a fixed
 application needs the installation's approved realization and bindings.
-Check every such concrete addition, including its children, range
-operations and required transitive dependencies. An approval that
-justified one lowering supplies no authority for a different lowering.
+Check every such concrete addition, including its children and required
+transitive dependencies. An approval that justified one lowering supplies
+no authority for a different lowering.
+
+For example, a new fixed `RangeInclusive<U64>.iter` needs approval of
+that application, its value and cursor layouts and its resolved Script
+dependencies, including `end_bound`. A proved `iter`/`next` slot pair
+can be reused only within the same unchanged fixed installation. A new
+application cannot inherit another pair's proof. After B2 authorization,
+missing optimization evidence means ordinary Script execution, not a
+publication failure.
 
 **First use of an installed dependency.** M1 admits an operand edge
 from the original executable or from an independent selection for this
@@ -393,6 +401,18 @@ calls, module operands, grants, commitments or tools.
   An undeclared foreign caller fails M1. Omitting a previously installed
   `apply<I32>` entirely preserves its implementation. An unrelated
   replacement cannot cause that application to be reverified.
+* In an eligible base with an installed `Range<I32>` layout, let an
+  authorized replacement use that exact type in its Part's structs list
+  without resupplying the definition. This succeeds. For a first use of
+  `Range<String>` supply the approved owner Layout if absent. Listing
+  only the new application in `extraLayouts` cannot satisfy L1. Changing
+  a published result from `Range<I32>` to `RangeInclusive<I32>` fails
+  B3 even with identical fields.
+* Replace a fixed `end_bound` or redirect a new fixed `iter` dependency
+  to a same-signature local method. P4/B2 rejects the transaction even
+  if the loop could run without optimization. The old closure, fixed
+  bindings and predecessor remain usable. In contrast, a compatible
+  edit to an ordinary script callee is visible inside a retained closure.
 * Grant fresh `next<Bool>` access to the cell of granted `next<I32>`.
   Require successive results 1 and 2 on one actor and 1 on another.
   If the first body of `next<Bool>` ignores that cell, its grant still

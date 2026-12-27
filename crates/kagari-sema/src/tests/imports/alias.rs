@@ -413,6 +413,16 @@ fn type_alias_generic_constructors_preserve_owner_substitution_and_bounds() {
         assert!(!result.diagnostics().is_empty(), "accepted {expression}");
         assert!(result.into_codegen().is_err(), "accepted {expression}");
     }
+    let inferred =
+        format!("{prefix} fn bad() {{ Swapped<bool, _> {{ first: 42i32, second: true }}; }}");
+    let result =
+        analyze_with_standard(&SourceFile::new("alias-constructors.kgr", inferred)).unwrap();
+    assert!(
+        matches!(result.diagnostics(), [diagnostic] if matches!(&diagnostic.kind,
+        DiagnosticKind::UnknownTypeAnnotation { type_name } if type_name == "Swapped<bool, _>")),
+        "{:?}",
+        result.diagnostics()
+    );
     let erased = "trait Marker {} struct Plain {} enum Unit { Value } type StructAlias<T: Marker> = Plain; type EnumAlias<T: Marker> = Unit; fn bad() { StructAlias<i32> {}; EnumAlias<i32>::Value; }";
     let result = analyze_with_standard(&SourceFile::new("alias-constructors.kgr", erased)).unwrap();
     assert_eq!(

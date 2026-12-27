@@ -805,6 +805,25 @@ in `Point { : a, y: b }` leaves the later `y` intact. Resolved pattern field
 IDs enumerate successful selections in source order. Consumers must match
 them to their labels and require a complete mapping for coverage.
 
+### Range expression facts
+
+For [range expressions](../spec/syntax.md#range-expressions), preserve
+operand IDs, spans and the operator independently of the eventual type.
+`a..` has no end. `a..=` has a required but missing end; `..=` has that same
+hole and no start. Preserve the intended inclusive form and any known operand
+for diagnostics and completion, not a recovered `RangeFull` application. Do
+not publish executable construction facts for malformed syntax. Range patterns,
+pattern rest and struct updates do not produce these facts.
+
+The [declaration binding](../spec/standard-declarations.md#range-declaration-bindings)
+selects the exact Core owner without a written path. Record the implicit
+reference and checked field dependencies so edits invalidate affected uses
+across packages. Hover and projected-field completion use the selected
+nominal application, including through aliases and Std re-exports. Lowering
+consumes the checked field identities, conversions and operands in source
+order with their original spans; it does not synthesize written field labels
+or repeat lookup. See [range construction](../architecture.md#range-construction-and-iteration).
+
 ### Struct update facts
 
 For `Player { health: value, ..base }`, StructInit retains explicit fields in source
@@ -1449,10 +1468,10 @@ field execution remains rejected by executable lowering/admission; existing chec
 Host path routes remain distinct. Declaring a field does not enable a new Runtime route.
 
 Builtin interpretation belongs to the [language/type owner](../../crates/kagari-sema/src/language/types.rs),
-not a registration or storage classification. `String` and the Range constructors use
-`DefinitionKind::NativeType` with reserved canonical identities. Portable inputs use
-`TyKind::Builtin(BuiltinType::String)` and `TyKind::Range`, not a raw
-`TyKind::NativeObject` naming one of those identities. [Common declaration preparation](../../crates/kagari-sema/src/db/declarations.rs)
+not a registration or storage classification. `String` uses
+`DefinitionKind::NativeType` with a reserved canonical identity. Portable inputs use
+`TyKind::Builtin(BuiltinType::String)`, not a raw `TyKind::NativeObject` naming
+that identity. [Common declaration preparation](../../crates/kagari-sema/src/db/declarations.rs)
 checks constructor visibility, arity, fields, bounds and Host-category conflicts.
 The identity tags do not change Runtime Host behavior.
 

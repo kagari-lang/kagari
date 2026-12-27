@@ -181,7 +181,7 @@ pub(super) fn requested_types<'a>(
                     pending.extend(params);
                     pending.push(result);
                 }
-                TyKind::Array(target) | TyKind::Range(target, _) => pending.push(target),
+                TyKind::Array(target) => pending.push(target),
 
                 TyKind::Builtin(_) | TyKind::Host(_) => {}
                 TyKind::Parameter(_)

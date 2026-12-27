@@ -40,7 +40,7 @@ use crate::{
     },
 };
 
-use super::{assert_idle, core_native, function};
+use super::{GcSlot, assert_idle, core_native, function};
 
 const URI: &str = "compact-kernel-host.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-host.kgr");
@@ -435,7 +435,7 @@ fn scoped_script_preparation_cancellation_obeys_execution_policy() {
 }
 
 #[test]
-fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
+fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture() {
     let cancel = CancellationToken::default();
     let authored = retention_fixture(&cancel);
     let verified = authored.verify(&cancel);
@@ -547,6 +547,11 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                         captured,
                         Err(Fault::Host(HostFault::ScopedRetention))
                     ));
+                    // Restore the direct parameter. The scoped proxy must now
+                    // be reachable solely through the range's closure cell.
+                    let original = execution.heap.root_slot(durable.root()).unwrap();
+                    execution.scratch.refs[frame.ref_base as usize + index] = original;
+                    check_range_capture(&mut execution, pending.slot, original, slot);
                 } else {
                     let chain = captured.unwrap();
                     let mut watch = |name| chain.watch(execution.heap, 0, name).unwrap();
@@ -556,6 +561,53 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
             })
             .unwrap();
     }
+}
+
+fn check_range_capture(
+    execution: &mut Execution<'_>,
+    awaited: GcSlot,
+    durable: GcSlot,
+    scoped: GcSlot,
+) {
+    let frame = *execution.scratch.frames.last().unwrap();
+    let body = execution.body(frame);
+    let local = body
+        .debug_locals()
+        .iter()
+        .find(|local| {
+            local.name == "range"
+                && local.bank == SlotBank::Ref
+                && local.pcs.contains(&(body.word_pc(frame.pc) as u32))
+        })
+        .expect("range is live across Await");
+    let index = usize::from(local.slot);
+    let park = body.park(frame.pc).unwrap();
+    assert_ne!(park.words(index / 64)[0] & (1 << (index % 64)), 0);
+    let range = execution.scratch.refs[frame.ref_base as usize + index];
+    // Creation and ordinary cell writes reject scoped proxies earlier. Model
+    // the changed edge only at the real suspension boundary, after both checks.
+    // SAFETY: the intact frame roots the range, its closure and its single
+    // capture cell. Both same-actor proxies are separately rooted in scope.
+    let cell = unsafe {
+        let &[closure] = execution.heap.refs(range).unwrap() else {
+            panic!("expected one range endpoint");
+        };
+        assert!(execution.heap.callable(closure).is_some());
+        let &[cell] = execution.heap.refs(closure).unwrap() else {
+            panic!("expected one mutable capture");
+        };
+        assert_eq!(execution.heap.refs(cell).unwrap(), &[durable]);
+        execution.heap.set_ref(cell, 0, scoped).unwrap();
+        cell
+    };
+    assert!(matches!(
+        ParkedChain::capture(execution, awaited),
+        Err(Fault::Host(HostFault::ScopedRetention))
+    ));
+    // SAFETY: failed capture preserves the frame and the live cell. Restore
+    // its original edge before the scope ends and retry the identical wait.
+    unsafe { execution.heap.set_ref(cell, 0, durable) }.unwrap();
+    ParkedChain::capture(execution, awaited).unwrap();
 }
 
 #[test]
@@ -735,12 +787,17 @@ fn durable_host_survives_cold_future_and_pending_await_without_an_external_root(
 #[test]
 fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell() {
     let cancel = CancellationToken::default();
-    let (mut vm, [make, invoke], schema) =
-        retention_fixture(&cancel).link(["make_swap", "invoke_swap"], &cancel);
+    let (mut vm, [store, make, invoke], schema) =
+        retention_fixture(&cancel).link(["store_range", "make_swap", "invoke_swap"], &cancel);
     let handle = vm.insert_host(&schema, 13_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
+    let result = vm.run_named(&store, &[Argument::Ref(&player)], &cancel);
+    assert_host_storage(entry_code(&vm, &store), result, Opcode::MakeStruct);
+
     let swap = run_ref(&mut vm, &make, &[Argument::Ref(&player)], &cancel);
     drop(player);
+    // SAFETY: the VM is idle. Only the returned value roots the closure endpoint.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
     let wrapper = vm.heap.root_slot(swap.root()).unwrap();
 
     {
@@ -760,8 +817,8 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             host: Some(vm.host.as_mut().unwrap().access()),
             before_instruction: None,
         };
-        // The sole root is Option<Swap>. Its struct owns a closure whose
-        // capture cell is the last remaining path to the Host proxy.
+        // Unlike a transparent tuple, the stored range's closure can hold
+        // a proxy. Retention must still reach it through the capture cell.
         // The scalar adapters cannot reenter, so exercise the retention check
         // under a real reservation at their common VM boundary.
         execution
@@ -790,7 +847,8 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
     let next = vm.insert_host(&schema, 26_i32).unwrap();
     let next = vm.host_root(next, schema.ty()).unwrap();
     let args = [Argument::Ref(&swap), Argument::Ref(&next)];
-    assert_eq!(run_scalar(&mut vm, &invoke, &args, &cancel), 13);
+    // The store failed, not the preceding Host write.
+    assert_eq!(run_scalar(&mut vm, &invoke, &args, &cancel), 29);
     assert_eq!(run_scalar(&mut vm, &invoke, &args, &cancel), 26);
 }
 

@@ -176,7 +176,7 @@ pub(crate) fn expansion_size(
                 params.iter().for_each(&mut push);
                 push(result);
             }
-            TyKind::Array(item) | TyKind::Range(item, _) => push(item),
+            TyKind::Array(item) => push(item),
 
             TyKind::Struct(nominal)
             | TyKind::ValueStruct(nominal)

@@ -100,7 +100,6 @@ impl<'a> Comparison<'a> {
                 return Some(a == b);
             }
             (TyKind::Array(a), TyKind::Array(b)) => return child(a, b),
-            (TyKind::Range(a, ak), TyKind::Range(b, bk)) if ak == bk => return child(a, b),
             (TyKind::Tuple(a), TyKind::Tuple(b)) => (a, b),
             (
                 TyKind::Function {

@@ -10,7 +10,7 @@ use crate::{
 };
 use kagari_base::cancellation::Cancelled;
 use kagari_hir::hir::{
-    expr::Condition,
+    expr::{Condition, ExprKind},
     ids::{BlockId, BodyOwner, ExprId, HirOwner, PatternId},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -185,6 +185,18 @@ impl BodyChecker<'_> {
         let iterable_ty = self.infer_expr_type(iterable, env);
         let element_ty = if iterable_ty.is_never() {
             Ty::unknown()
+        } else if let ExprKind::Range {
+            start,
+            end: Some(end),
+            inclusive: true,
+        } = self.lowered.module.expr(iterable).kind
+            && matches!(self.lowered.module.expr(end).kind, ExprKind::Missing)
+        {
+            // Recover the binding for body diagnostics without selecting an
+            // iteration protocol for a range that cannot be constructed.
+            start
+                .and_then(|id| self.type_table.expr_type(id))
+                .unwrap_or_else(Ty::unknown)
         } else if let Some(element) = self.infer_iteration(iterable, &iterable_ty) {
             element
         } else {

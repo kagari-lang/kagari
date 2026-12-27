@@ -378,8 +378,7 @@ fn children<'a>(ty: &'a Ty, pending: &mut Vec<&'a Ty>) {
             pending.extend(params);
             pending.push(result);
         }
-        TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
-
+        TyKind::Array(item) => pending.push(item),
         TyKind::Projection {
             receiver,
             interface,

@@ -813,8 +813,6 @@ pub(crate) fn supports(opcode: Opcode) -> bool {
             | Opcode::CallNative
             | Opcode::MakeStruct
             | Opcode::MakeTuple
-            | Opcode::MakeRange
-            | Opcode::RangeBound
             | Opcode::GetTupleFieldScalar
             | Opcode::GetTupleFieldRef
             | Opcode::MakeEnum

@@ -19,7 +19,6 @@ mod jit;
 pub(crate) mod native;
 mod parking;
 pub(super) mod publication;
-mod ranges;
 mod reentry;
 mod roots;
 mod scratch;

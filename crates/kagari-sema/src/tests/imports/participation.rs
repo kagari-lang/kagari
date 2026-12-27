@@ -1,11 +1,74 @@
-use crate::db::SemanticDb;
+use crate::{db::SemanticDb, tests::authored_sources};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{CapturedSource, SourceDatabase},
 };
-use kagari_types::language::binding;
+use kagari_types::{language::binding, range::RangeKind};
+
+#[test]
+fn range_edits_track_only_the_selected_core_declaration_without_an_alias() {
+    let mut db = SemanticDb::default();
+    let mut documents = SourceDatabase::default();
+    let cancel = CancellationToken::default();
+    let client = ModuleIdentity::new("app", ["main"]).unwrap();
+    let ops = binding::range_declaration(RangeKind::Full).module().clone();
+    let owner = packaged_modules()
+        .iter()
+        .find(|file| file.module_identity() == &ops)
+        .unwrap();
+    for (body, form, installed) in [
+        ("1i32", None, true),
+        ("1i32..", Some(RangeKind::From), true),
+        ("..1i32", Some(RangeKind::To), true),
+        ("..1i32", Some(RangeKind::To), false),
+        ("..1i32", Some(RangeKind::To), true),
+        ("1i32", None, true),
+    ] {
+        let text = format!("struct RangeTo {{}} fn run() {{ val x = {body}; }}");
+        let mut inputs = authored_sources(&mut documents, [("app", "main", text.as_str())], &[]);
+        if installed {
+            inputs = inputs.include_files([owner.clone()], &cancel).unwrap();
+        }
+        let project = db.snapshot(inputs, &cancel).unwrap();
+        let graph = project.module_graph();
+        let node = graph.node(&client).unwrap();
+        let selected = form.filter(|_| installed).map(binding::range_declaration);
+        assert_eq!(node.dependencies().contains(&ops), selected.is_some());
+        assert!(
+            node.imports
+                .foreign_sources()
+                .map(|source| graph.catalog.source_definition(&source).unwrap())
+                .eq(selected.iter())
+        );
+        let analysis = project.module(node.file).unwrap().analyze(&cancel).unwrap();
+        let diagnostics = analysis.diagnostics();
+        if !installed {
+            assert!(
+                matches!(diagnostics, [error] if matches!(&error.kind,
+                DiagnosticKind::InvalidStructInitializer { struct_name, .. } if struct_name == "core::ops::RangeTo")),
+                "{diagnostics:?}"
+            );
+        } else {
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        }
+        let facts = analysis.facts();
+        assert!(
+            facts
+                .lowered
+                .module
+                .nodes
+                .expressions()
+                .filter_map(|(id, _)| facts
+                    .typed
+                    .type_table
+                    .struct_init(id)
+                    .map(|init| &init.structure))
+                .eq(selected.iter())
+        );
+    }
+}
 
 #[test]
 fn only_constructing_a_future_adds_its_canonical_owner() {

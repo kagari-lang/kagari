@@ -8,15 +8,23 @@ use crate::{
         work_metrics,
     },
     tests::{
-        common::{bare_compilation, compilation},
+        common::{bare_compilation, compilation, source_free_compact},
         standard,
     },
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{patch::Function, program::contract::BodyRole};
+use kagari_bytecode::{
+    patch::{Directory, Function},
+    program::contract::{BodyRole, ExportTarget},
+};
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::source_database::SourceDatabase;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::binding::range_declaration,
+    range::RangeKind,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 
 #[test]
 fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layout() {
@@ -123,6 +131,84 @@ fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layou
         );
     }
     assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(2));
+}
+
+#[test]
+fn range_edits_reuse_installed_layouts_and_export_new_core_applications() {
+    let mut sources = SourceDatabase::default();
+    let root = insert(
+        &mut sources,
+        "root",
+        include_str!("../../../tests/fixtures/updates/range-live.kgr"),
+    );
+    let options = MirLoweringOptions::default();
+    let cancel = &options.cancel;
+    let mut db = SemanticDb::default();
+    let old = db
+        .snapshot(standard::capture(sources.snapshot()), cancel)
+        .unwrap()
+        .check_program(root, cancel)
+        .unwrap();
+    let input = compilation(&old);
+    let baseline = input.baseline(cancel).unwrap();
+    let live = lower_program(&input, &options).unwrap();
+    let loaded = source_free_compact(&live, cancel);
+    let directory = Directory::new(&loaded, cancel).unwrap().unwrap();
+    let application = |kind, arguments| {
+        Ty::value_struct(NominalTy {
+            declaration: range_declaration(kind),
+            arguments,
+            associated_types: Default::default(),
+        })
+    };
+    let flags = application(RangeKind::Exclusive, vec![Ty::builtin(BuiltinType::Bool)]);
+    let all = application(RangeKind::Full, vec![]);
+    let string = Ty::builtin(BuiltinType::String);
+    let text = application(RangeKind::Exclusive, vec![string.clone()]);
+    let prefix = application(RangeKind::To, vec![string.clone()]);
+    let graph = loaded.program();
+    let caller = &graph.modules[graph.root.index()];
+    assert!(caller.structures.contains(&flags));
+    assert!(caller.structures.contains(&all));
+    assert!(directory.exports_type(input.root(), "All", &[]));
+    assert!(directory.has_layout(&flags));
+    assert!(!directory.has_layout(&text));
+    assert!(!directory.has_layout(&prefix));
+
+    insert(
+        &mut sources,
+        "root",
+        include_str!("../../../tests/fixtures/updates/range-candidate.kgr"),
+    );
+    let (edited, changes) = db
+        .snapshot(standard::capture(sources.snapshot()), cancel)
+        .unwrap()
+        .check_update(root, &old, cancel)
+        .unwrap();
+    let next = CheckedCompilation::for_changes(&edited, &baseline, &changes, cancel).unwrap();
+    let sparse = lower_changes(&next, &options, &directory, &changes).unwrap();
+    let patch = emit_patch(&sparse, &directory, options.optimization.level, cancel)
+        .unwrap()
+        .patch;
+    let part = |owner| {
+        &patch
+            .modules
+            .iter()
+            .find(|part| &part.module.identity == owner)
+            .unwrap()
+            .module
+    };
+    let caller = part(input.root());
+    assert!(caller.structures.contains(&flags));
+    assert!(caller.structures.contains(&text));
+    let declaration = range_declaration(RangeKind::Exclusive);
+    let core = part(declaration.module());
+    assert!(!core.layouts.iter().any(|layout| layout.ty() == flags));
+    for (name, ty, args) in [("Interval", text, vec![string]), ("Prefix", prefix, vec![])] {
+        assert!(core.layouts.iter().any(|layout| layout.ty() == ty));
+        assert!(caller.exports.iter().any(|item| item.name == name
+            && matches!(&item.target, ExportTarget::Type { ty: actual, inputs } if actual == &ty && inputs == &args)));
+    }
 }
 
 #[test]

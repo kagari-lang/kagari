@@ -13,6 +13,8 @@ fn malformed_primary_and_wide_encodings_are_rejected() {
         (&[0xff], UnknownOpcode { tag: 0xff }),
         (&[0x1c], UnknownOpcode { tag: 0x1c }),
         (&[0x0100, 0x1c], UnknownOpcode { tag: 0x1c }),
+        (&[0x0100, 0x5f, 0], UnknownOpcode { tag: 0x5f }),
+        (&[0x0100, 0x60, 0], UnknownOpcode { tag: 0x60 }),
         (&[0x0100, 0xfe], UnknownOpcode { tag: 0xfe }),
         (
             &[0x0100, 0x2c],

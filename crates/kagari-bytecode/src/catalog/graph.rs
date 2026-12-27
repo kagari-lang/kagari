@@ -16,8 +16,6 @@ use indexmap::IndexSet;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
-    range::RangeKind,
-    scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
@@ -390,19 +388,6 @@ impl<'a> Graph<'a> {
             TyKind::Builtin(_) | TyKind::Tuple(_) | TyKind::Array(_) | TyKind::Function { .. } => {
                 return Ok(());
             }
-            TyKind::Range(item, kind) => {
-                return Rule::Type.require(
-                    match kind {
-                        RangeKind::Full => {
-                            matches!(item.kind(), TyKind::Builtin(BuiltinType::Unit))
-                        }
-                        _ => {
-                            matches!(item.kind(), TyKind::Builtin(b) if b.integer_layout().is_some())
-                        }
-                    },
-                    "compact range element",
-                );
-            }
             TyKind::Trait(item) => {
                 Rule::Type.require(
                     self.views.contains_key(item),
@@ -451,8 +436,7 @@ fn validate_size(
         if sizes.contains_key(current) {
             continue;
         }
-        let full_range = matches!(current.kind(), TyKind::Range(_, RangeKind::Full));
-        if !post && !full_range {
+        if !post {
             pending.push((current, true));
             let mut too_wide = false;
             current.for_each_child(|child| {
@@ -469,9 +453,7 @@ fn validate_size(
             }
         } else {
             let mut nodes = 1usize;
-            if !full_range {
-                current.for_each_child(|child| nodes = nodes.saturating_add(sizes[child]));
-            }
+            current.for_each_child(|child| nodes = nodes.saturating_add(sizes[child]));
             if nodes > MAX_NESTED_RECORDS {
                 return Err(VerifyError::Limit("expanded type"));
             }

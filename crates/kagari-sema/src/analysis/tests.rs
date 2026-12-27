@@ -148,6 +148,7 @@ mod namespace;
 mod owner;
 mod payload;
 mod prelude;
+mod ranges;
 mod scoped_identity;
 mod signature;
 mod statics;

@@ -24,7 +24,6 @@ use crate::{
 use kagari_hir::{hir::item::Item, lower::LoweredModule};
 use kagari_types::{
     language::Protocol,
-    range::RangeKind,
     ty::{NominalTy, Ty, TyKind},
 };
 
@@ -238,7 +237,7 @@ fn validate_shape(
                 pending.push(result);
                 None
             }
-            TyKind::Array(item) | TyKind::Range(item, _) => {
+            TyKind::Array(item) => {
                 pending.push(item);
                 None
             }
@@ -500,20 +499,6 @@ fn validate_inner(
         cancel
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
-        if let TyKind::Range(element, kind) = ty.kind()
-            && *kind != RangeKind::Full
-            && element.is_concrete()
-            && !element.is_integer()
-        {
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::StandardConstraintNotSatisfied {
-                    type_name: display_type(declarations, element),
-                    constraint: "integer range endpoint".into(),
-                    reason: "range endpoints must have a builtin integer type".into(),
-                })
-                .with_span(span),
-            );
-        }
         match ty.kind() {
             TyKind::Projection {
                 receiver,
@@ -659,7 +644,7 @@ fn validate_inner(
                 pending.extend(params.iter().map(|ty| (ty, None)));
                 pending.push((result, None));
             }
-            TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push((ty, None)),
+            TyKind::Array(ty) => pending.push((ty, None)),
 
             _ => {}
         }
@@ -969,57 +954,48 @@ mod tests {
     use super::*;
     use crate::aggregates::AggregateCatalog;
     use kagari_base::cancellation::CancellationToken;
-    use kagari_types::scalar::BuiltinType;
+    use kagari_types::{language::binding, scalar::BuiltinType};
 
     #[test]
     fn deep_container_validation_uses_explicit_stack_and_honors_cancellation() {
-        let mut ty = Ty::range(
-            Box::new(Ty::builtin(BuiltinType::F32)),
-            kagari_types::range::RangeKind::Exclusive,
-        );
+        let mut ty = binding::option(Ty::builtin(BuiltinType::F32));
         for _ in 0..10_000 {
             ty = Ty::array(Box::new(ty));
         }
-        let mut diagnostics = DiagnosticBuffer::new();
         let aggregates = AggregateCatalog::default();
         let cancel = CancellationToken::default();
         let catalog = aggregates.scope(&cancel).unwrap();
         let cancelled = CancellationToken::default();
         cancelled.cancel();
-        validate(
-            ApplicationContext {
-                declarations: None,
-                catalog: &catalog,
-                receiver: None,
-            },
-            &ty,
-            &GenericBounds::default(),
-            Default::default(),
-            &mut diagnostics,
-            &cancelled,
-        );
-        let cancelled_count = diagnostics.len();
-        validate(
-            ApplicationContext {
-                declarations: None,
-                catalog: &catalog,
-                receiver: None,
-            },
-            &ty,
-            &GenericBounds::default(),
-            Default::default(),
-            &mut diagnostics,
-            &cancel,
-        );
+        let check = |cancel: &CancellationToken| {
+            let mut diagnostics = DiagnosticBuffer::new();
+            validate(
+                ApplicationContext {
+                    declarations: None,
+                    catalog: &catalog,
+                    receiver: None,
+                },
+                &ty,
+                &GenericBounds::default(),
+                Default::default(),
+                &mut diagnostics,
+                cancel,
+            );
+            diagnostics
+        };
+        let interrupted = check(&cancelled);
+        let checked = check(&cancel);
         // Drop the synthetic deep input iteratively as well: this test exercises
         // validation, not the recursive representation's destructor.
         while let TyKind::Array(inner) = ty.into_kind() {
             ty = *inner;
         }
-        assert_eq!(cancelled_count, 0);
-        assert_eq!(diagnostics.len(), 1);
-        assert!(matches!(&diagnostics[0].kind,
-            DiagnosticKind::StandardConstraintNotSatisfied { type_name, .. } if type_name == "f32"
-        ));
+        assert!(interrupted.is_empty());
+        assert!(
+            matches!(checked.as_slice(), [error] if matches!(&error.kind,
+                DiagnosticKind::StandardConstraintNotSatisfied { type_name, reason, .. }
+                    if type_name.contains("Option<f32>") && reason.contains("nominal declaration is missing")
+            ))
+        );
     }
 }

@@ -312,7 +312,7 @@ impl TyExt for Ty {
                 TyKind::Tuple(items) => {
                     pending.extend(items);
                 }
-                TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
+                TyKind::Array(item) => pending.push(item),
 
                 TyKind::Function { params, result } => {
                     pending.extend(params);
@@ -377,9 +377,6 @@ impl TyExt for Ty {
                         return true;
                     }
                     pending.extend(left.iter().zip(right).rev());
-                }
-                (TyKind::Range(left, a), TyKind::Range(right, b)) if a == b => {
-                    pending.push((left, right));
                 }
                 (TyKind::Array(left), TyKind::Array(right)) => {
                     pending.push((left, right));

@@ -1190,7 +1190,6 @@ fn instantiate(
             params: params.iter().map(&mut child).collect::<Result<_, _>>()?,
             result: Box::new(child(result)?),
         }),
-        TyKind::Range(element, kind) => Ty::range(Box::new(child(element)?), *kind),
 
         TyKind::Array(element) => Ty::array(Box::new(child(element)?)),
 

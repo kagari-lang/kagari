@@ -1,7 +1,6 @@
 //! Diagnostic spelling borrows names from the semantic snapshot that owns the IDs.
 use crate::{
     language::constructors::NativeTypeConstructor,
-    range::RangeKind,
     surface as standard_surface,
     ty::{DisplayTarget, GenericParam, NominalTy, Ty, TyKind},
 };
@@ -158,17 +157,6 @@ impl Ty {
                         pending.push(Part::Text(" as "));
                         pending.push(Part::Type(receiver));
                         pending.push(Part::Text("<"));
-                    }
-                    TyKind::Range(item, kind) => {
-                        if *kind != RangeKind::Full {
-                            pending.push(Part::Text(">"));
-                            pending.push(Part::Type(item));
-                            pending.push(Part::Text("<"));
-                        }
-                        pending.push(Part::Name(
-                            kind.name(),
-                            DisplayTarget::Native(NativeTypeConstructor::Range(*kind)),
-                        ));
                     }
                 },
             }

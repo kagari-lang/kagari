@@ -43,15 +43,20 @@ pub struct CanonicalAlias {
 
 impl CanonicalAlias {
     /// Applies exactly the declared arguments, bounding expansion before allocation.
+    /// A binding initializer can constrain local holes through the expanded target.
+    /// Final checking still rejects unsolved inputs, even if the alias erases them.
     pub(crate) fn apply(
         &self,
         arguments: &[Ty],
+        infer_inputs: bool,
         budget: &mut aliases::ExpansionBudget,
         cancel: &CancellationToken,
     ) -> Ty {
         if self.parameters.len() != arguments.len()
             || self.error.is_some()
-            || arguments.iter().any(Ty::is_unresolved)
+            || arguments
+                .iter()
+                .any(|ty| ty.has_unknown() || ty.has_error() || (!infer_inputs && ty.has_infer()))
         {
             return Ty::error();
         }

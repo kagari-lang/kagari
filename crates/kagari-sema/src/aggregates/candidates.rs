@@ -12,7 +12,6 @@ use kagari_base::{
     observe,
 };
 use kagari_types::{
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -35,7 +34,6 @@ pub(crate) enum TypeHead<Name = DefinitionId> {
     Array,
     Tuple(u32),
     Function(u32),
-    Range(RangeKind),
 }
 
 pub(crate) fn type_head(ty: &Ty) -> Option<TypeHead> {
@@ -50,7 +48,6 @@ pub(crate) fn type_head(ty: &Ty) -> Option<TypeHead> {
         TyKind::Array(_) => TypeHead::Array,
         TyKind::Tuple(items) => TypeHead::Tuple(u32::try_from(items.len()).ok()?),
         TyKind::Function { params, .. } => TypeHead::Function(u32::try_from(params.len()).ok()?),
-        TyKind::Range(_, kind) => TypeHead::Range(*kind),
         TyKind::Parameter(_)
         | TyKind::SelfType(_)
         | TyKind::Projection { .. }

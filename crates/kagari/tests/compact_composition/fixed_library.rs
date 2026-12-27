@@ -18,7 +18,11 @@ use kagari_runtime::{
 };
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use kagari_types::{language::binding::bound_declaration, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::binding::{bound_declaration, bounded_range},
+    scalar::BuiltinType,
+    ty::Ty,
+};
 
 fn reject(program: &SharedProgram, (bytes, index): &(Vec<u8>, usize), cancel: &CancellationToken) {
     let changed = load(bytes, cancel);
@@ -156,6 +160,40 @@ fn double_step(original: &VerifiedCompactProgram, cancel: &CancellationToken) ->
     )
 }
 
+fn include_end(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> (Vec<u8>, usize) {
+    let index = original
+        .program()
+        .functions
+        .iter()
+        .position(|f| {
+            f.identity.module() == bound_declaration().module()
+                && f.identity.declaration.name() == Some("end_bound")
+                && matches!(f.signature.params.as_slice(), [ty]
+                    if bounded_range(ty) == Some((&Ty::builtin(BuiltinType::I32), false)))
+        })
+        .unwrap();
+    let make = original
+        .instructions(FunctionRef::new(index))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::MakeEnum)
+        .unwrap();
+    let mut operands = make.operands;
+    let Operands::Construct {
+        ref mut variant, ..
+    } = operands
+    else {
+        unreachable!()
+    };
+    // Change only the transitive dependency, leaving iter and next untouched.
+    assert_eq!(*variant, Some(1));
+    *variant = Some(0);
+    (
+        change_instruction(original, index, make, operands, cancel),
+        index,
+    )
+}
+
 fn change_pull(original: &VerifiedCompactProgram, cancel: &CancellationToken) -> (Vec<u8>, usize) {
     let bound = bound_declaration();
     let index = original
@@ -203,6 +241,31 @@ fn change_pull(original: &VerifiedCompactProgram, cancel: &CancellationToken) ->
 }
 
 #[test]
+fn stripped_range_keeps_grouped_call_arguments_in_their_own_frame() {
+    const SOURCE: &str =
+        include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-ranges.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let bytes = build(&session, "memory:///grouped-range.kgr", SOURCE)
+        .to_bytes(&cancel)
+        .unwrap();
+    for (engine, jit) in engines(|| core_engine(&cancel).unwrap()) {
+        let program = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let counted = program.bind::<(i32, i32), i32>("counted").unwrap();
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: 0,
+            ..RuntimeLimits::default()
+        });
+        actor.start_backend_observation();
+        assert_eq!(actor.call(counted, (2, 4)).unwrap(), 30);
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(counts.jit > 0, jit);
+        assert_eq!(counts.interpreted > 0, !jit);
+        assert_eq!(counts.aot, 0);
+    }
+}
+
+#[test]
 fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
     const SOURCE: &str = include_str!("../fixtures/embedding/fixed-range.kgr");
     let cancel = CancellationToken::default();
@@ -214,12 +277,13 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
     let initial = export(&original, Default::default()).unwrap();
     let changed = double_step(initial.program(), &cancel);
     let stopped = change_pull(initial.program(), &cancel);
+    let inclusive = include_end(initial.program(), &cancel);
     let initial = initial.to_bytes(&cancel).unwrap();
     let revised = SOURCE
         .replace("n + 10", "n + 20")
         .replace("total = 0", "total = 100");
     for (engine, jit) in engines(|| core_engine(&cancel).unwrap()) {
-        for ((bytes, _), expected) in [(&changed, 11 + 13), (&stopped, 0)] {
+        for ((bytes, _), expected) in [(&changed, 11 + 13), (&stopped, 0), (&inclusive, 65)] {
             let other = engine.link(load(bytes, &cancel), &cancel).unwrap();
             let score = other.bind::<(), i32>("score").unwrap();
             let mut actor = other.runtime(Default::default());
@@ -253,10 +317,15 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
             max_heap_bytes: 0,
             ..RuntimeLimits::default()
         });
-        assert_eq!(probe.call(sweep, (50_001,)).unwrap(), 500_031);
-        assert_eq!(probe.jit_entries() > 0, jit);
         let manual = program.bind::<(i32,), i32>("manual").unwrap();
-        assert_eq!(probe.call(manual, (1001,)).unwrap(), 500_500);
+        for (function, limit, expected) in [(sweep, 50_001, 500_031), (manual, 1001, 500_500)] {
+            probe.start_backend_observation();
+            assert_eq!(probe.call(function, (limit,)).unwrap(), expected);
+            let counts = probe.take_backend_observation().unwrap();
+            assert_eq!(counts.jit > 0, jit);
+            assert_eq!(counts.interpreted > 0, !jit);
+            assert_eq!(counts.aot, 0);
+        }
         let overflow = probe.call(sweep, (65_536,)).unwrap_err();
         assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(overflow.to_string(), "integer overflow");
@@ -266,6 +335,7 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         assert_eq!(actor.call(score, ()).unwrap(), 50);
         reject(&program, &changed, &cancel);
         reject(&program, &stopped, &cancel);
+        reject(&program, &inclusive, &cancel);
         assert_eq!(actor.call(score, ()).unwrap(), 50);
         editor(&original, &options.lowering)(&program, &revised);
         // The old closure retains the zero seed and calls the new damage.

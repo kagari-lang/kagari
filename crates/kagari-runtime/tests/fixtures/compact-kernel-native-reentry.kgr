@@ -29,7 +29,14 @@ pub fn make(prefix: String, offset: i32) -> fn(i32) -> i32 {
 }
 
 pub fn dispatch(prefix: String, callback: fn(i32) -> i32, offset: i32) -> String {
-    drive(prefix, callback, offset)
+    // Only the suspended caller holds these arrays during the nested collection.
+    val bounds = [offset]..[2];
+    val result = drive(prefix, callback, offset);
+    if bounds.start[0] == offset && bounds.end[0] == 2 {
+        result
+    } else {
+        "lost range endpoints"
+    }
 }
 
 fn recover() -> String {

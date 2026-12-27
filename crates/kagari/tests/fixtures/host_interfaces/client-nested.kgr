@@ -1,3 +1,5 @@
+use core::ops::RangeTo;
+
 use demo::Counter;
 
 use interfaces::Reader;
@@ -15,4 +17,14 @@ pub fn run(counter: Counter) -> i32 {
 pub fn project(counter: Counter) -> Counter {
     val boxed: Reader<Item = (Counter, i32)> = counter;
     boxed.read(0)[0]
+}
+
+pub type CounterLimit = RangeTo<(i32, (Counter, i32))>;
+
+pub fn inspect_endpoint(point: (i32, (Counter, i32))) -> i32 {
+    point[0]
+}
+
+pub fn inspect_counter(counter: Counter) -> i32 {
+    inspect_endpoint((42, (counter, 7)))
 }

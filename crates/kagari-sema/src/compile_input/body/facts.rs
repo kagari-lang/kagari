@@ -39,6 +39,7 @@ pub struct ExpressionFacts<'a> {
     /// Canonical field declaration, independent of source spelling.
     pub field: Option<&'a DefinitionId>,
     /// Constructor fields in source order and fields supplied by an update base.
+    /// Range expressions use the same facts, aligned with `start.into_iter().chain(end)`.
     pub structure: Option<&'a ResolvedStructInit>,
     /// Selected enum owner and variant for a constructor expression.
     pub enumeration: Option<&'a ResolvedEnumConstructor>,

@@ -1,5 +1,83 @@
 # Performance Measurements
 
+## Range values on Windows
+
+Compare `b4a18b3a2` with the RG5 working tree. Windows 11 x64, i9-12900K,
+24 logical CPUs, 64 GiB, Rust 1.101.0 MSVC (LLVM 23.1.8). Default Cargo jobs,
+reused build cache, uncontrolled filesystem cache, workspace test profile
+(opt-level 1, debug info 2). Time with SDK defaults plus `stdlib,jit`;
+collect work separately with `stdlib,jit-entry-counts,kagari-runtime/jit-dump`.
+No stress schedule. These are **single samples**, not throughput estimates.
+
+Use `SourceSession::core` for [fixed](../crates/kagari/tests/fixtures/embedding/fixed-range.kgr)
+and `standard` for stored and [VL5](../crates/kagari/tests/fixtures/measurements/value-products.kgr).
+Compile unchanged inputs with default artifact options (release MIR, checked
+arithmetic), export stripped, encode once per revision. In fresh serial
+processes load the same bytes into VM then eager JIT, including for work
+counts. Times below are ms; compile and export exclude session setup and
+encoding. Link includes shared publication and machine preparation but not
+provider setup, loading or verification.
+
+| Input | Compile before → after | Export | VM link | JIT link |
+| --- | --- | --- | --- | --- |
+| Fixed | 58.81 → 58.88 | 22.24 → 20.67 | 0.97 → 0.92 | 37.08 → 35.49 |
+| Stored | 121.68 → 138.47 | 54.60 → 59.77 | 1.80 → 1.41 | 124.09 → 113.53 |
+| VL5 | 116.89 → 93.64 | 62.83 → 63.85 | 2.01 → 2.03 | 133.77 → 129.68 |
+
+Time `actor.call` only (µs), with a fresh actor per case or storage sequence.
+Work is per call, managed allocations / charged bytes, not Rust allocations,
+retained size or RSS. Both engines agreed unless split below. All observed
+JIT invocations had a native entry and no interpreter entry. Return values
+matched across revisions and engines. No GC occurred on the range samples.
+
+| Operation | VM before → after | JIT before → after | Allocations / B before → after |
+| --- | --- | --- | --- |
+| `sweep(50001)` | 5670.5 → 6092.8 | 94.4 → 86.1 | 0 / 0 → 0 / 0 |
+| `manual(1001)` | 28.1 → 31.6 | 1.7 → 2.8 | 0 / 0 → 0 / 0 |
+| `escaped()` | 55.8 → 54.1 | 41.1 → 40.2 | 3 / 80 → 2 / 48 |
+| Array fill | 40.0 → 38.6 | 37.5 → 27.1 | 130 / 5168 → 1 / 1040 |
+| Array read | 50.0 → 71.8 | 58.9 → 0.9 | 0 / 0 → 0 / 0 |
+| Vec fill | 90.2 → 95.7 | 75.5 → 100.8 | 131 / 5200 → 3 / 1120 |
+| Vec read | 105.8 → 124.6 | 55.4 → 52.4 | 0 / 0 → 0 / 0 |
+| Full bound check | 68.4 → 60.3 | 72.1 → 39.1 | 1 / 32 → VM 1 / 16, JIT 0 / 0 |
+| Full Array fill | 10.6 → 15.7 | 27.2 → 13.3 | 130 / 5168 → 130 / 2080 |
+| Full Array read | 47.3 → 54.9 | 54.2 → 13.7 | 0 / 0 → 128 / 2048 |
+| Full Vec fill | 65.7 → 71.9 | 14.1 → 44.2 | 131 / 5200 → 131 / 2144 |
+| Full Vec read | 92.0 → 103.4 | 53.5 → 34.9 | 0 / 0 → 128 / 2048 |
+
+- [Fixed controls](../crates/kagari/tests/compact_composition/fixed_library.rs):
+  `sweep` and `manual` return 500031 and 500500 with zero heap budget.
+  Runtime frame entries remained 50004 and 1 on VM, 1 each on JIT. Escaping
+  the cursor through an interface returns 64 (VM 14 → 12 entries, JIT 5 → 2).
+  In the [frame control](../crates/kagari-bytecode/src/verify/iteration/tests.rs)
+  reusing private bounds removes two duplicate scalar positions (18 → 16
+  during migration), not the component mapping or all wide Option storage.
+- Stored: initialize a lazy static `[0..0; 128]` or `Vec::with_capacity(128)`
+  and replace or push `x..(x + 42)` for each i32 index. Read with a `while`
+  loop checking both `Bound` results per element, scoring 42 apiece. Repeat
+  with `..` and generic `RangeBounds<i32>` checks for two unbounded ends.
+  Fill includes the seed and container. Also append `v[127]` to grow capacity
+  to 256 and reread 129 items; ordinary growth copied 1024 B in both versions.
+- Ordinary VM Array/Vec reads still enter 385/1028 frames respectively.
+  Instead of passing a leaf reference to a native bound reader, these calls
+  now decode and copy two components through [VM frames](../crates/kagari-runtime/src/vm/frame.rs)
+  and run Script methods. JIT Vec fill retains grouped Buffer helpers (260 →
+  262 helpers overall). No timing attribution to individual steps is implied.
+- **Zero-field regression:** storage stride is zero, but neither the
+  [VM frame](../crates/kagari-exec/src/layout/frame.rs) nor the
+  [scalar group](../crates/kagari-exec/src/layout/transport.rs) transports
+  a zero-word product. [Reading](../crates/kagari-runtime/src/vm/arrays.rs)
+  materializes one 16 B empty object per item, also 129 / 2064 after growth.
+  JIT Full Vec fill no longer uses the reference Buffer primitive (1 → 129
+  Native invocations). Empty payload does not eliminate bounds, occupancy,
+  trap order or escaping-value requirements. Keep this with the shared
+  [value transfer work](implementation-roadmap.md#range-values-and-iteration),
+  not a new range-specific representation.
+- Unchanged VL5 controls: `updates(1024)` 9 / 288 on both; `storage(128)`
+  VM 278 / 46072 and JIT 282 / 46136 on both revisions. VM times were
+  2996.1 → 2986.5 and 201.1 → 204.9 µs; JIT 2081.0 → 1964.1 and
+  142.2 → 123.8 µs.
+
 ## Step 20 on Windows
 
 First integration sample for [step 20](implementation-roadmap.md#scale-and-sustained-operation).
@@ -7384,7 +7462,7 @@ be copied to `i32`, while `i8(-1)` cannot be copied to `u32` this way.
 | Inline I32/I64 arithmetic and induction | [`drive_from`](../crates/kagari-runtime/src/vm/dispatch.rs) uses checked typed operations. A successful narrow signed result casts to `u64` from its signed type, including the checked `ForLoopI32` increment. Reduced I32 remainder produces the exact signed I32 value. I64's entire carrier space is valid. Comparison/identity opcodes write Bool 0/1. |
 | Numeric arithmetic, bitwise, shifts, negation and casts | [`NumericOp` contracts](../crates/kagari-bytecode/src/word/numeric.rs) prove exact input and result types. [`ScalarOperation`](../crates/kagari-exec/src/numeric_exec/payload/operation.rs) and the [integer kernels](../crates/kagari-exec/src/numeric_exec/payload/integer.rs) validate domains, apply numeric rules, and return the full canonical bits. [Integer operations](../crates/kagari-types/src/integer.rs) check output width or apply the defined wrap before packing. String/hash length and hash lanes return U64, and predicates return Bool. |
 | Ordinary banking, outgoing arguments, control merges, calls and returns | [Forward flow verification](../crates/kagari-bytecode/src/verify/flow.rs) requires initialized reads and exact typed staged inputs. The [runtime handoff](../crates/kagari-runtime/src/vm/call.rs) copies admitted input and result bits, including ordinary, tail and interface routing. Linked closure and Future bodies require matching capture and argument types and copy pre-existing canonical payloads. Debug observation reads a typed slot without writing it. |
-| Heap aggregate, array, Cell, enum, tuple, range and interface carriers | The verifier admits exact managed element/field/payload types. Runtime [aggregate](../crates/kagari-runtime/src/vm/aggregate.rs), [array](../crates/kagari-runtime/src/vm/arrays.rs), [Cell](../crates/kagari-runtime/src/vm/closures.rs), [range](../crates/kagari-runtime/src/vm/ranges.rs) and [interface](../crates/kagari-runtime/src/vm/interfaces.rs) paths copy those bits through typed layouts and preserve bounds, slot kind and Host storage checks. Public aggregate/DTO scalar inputs validate exact types and bits before allocating or storing. |
+| Heap aggregate, array, Cell, enum, tuple, range and interface carriers | The verifier admits exact managed element/field/payload types. Runtime [aggregate](../crates/kagari-runtime/src/vm/aggregate.rs), [array](../crates/kagari-runtime/src/vm/arrays.rs), [Cell](../crates/kagari-runtime/src/vm/closures.rs), [range value](architecture.md#range-construction-and-iteration) and [interface](../crates/kagari-runtime/src/vm/interfaces.rs) paths copy those bits through typed layouts and preserve bounds, slot kind and Host storage checks. Public aggregate/DTO scalar inputs validate exact types and bits before allocating or storing. |
 | Statics, parked frames, and asynchronous completion | [Static initialization](../crates/kagari-runtime/src/vm/statics.rs) validates exact scalar output before publication. Reads and stores keep the declared type. [Parking](../crates/kagari-runtime/src/vm/parking.rs) saves and restores the associated frame banks. [Task completions](../crates/kagari-runtime/src/task.rs) and [script task publication](../crates/kagari-runtime/src/vm/driver/script.rs) validate scalar bits against the result type before the checked await copies them. |
 | Host ingress, typed API and declared field getters | [Entry argument admission](../crates/kagari-runtime/src/vm.rs) uses `valid_scalar` before writing raw bits. [Typed Rust scalars](../crates/kagari-runtime/src/scalar.rs) use sealed concrete encoders. [Host field binding](../crates/kagari-runtime/src/host/binding.rs) fixes the exact returned type and uses the same encoding before the runtime publishes the getter result. Argument/view/ownership checks remain at the existing boundaries. |
 | Native adapters and bundled builtins | [Typed Native output](../crates/kagari-runtime/src/native/binding.rs) uses `Scalar::encode`, including boxed Option and declared Host returns. [Bundled integer methods and checked casts/parsers](../crates/kagari-runtime/src/native/bundled/numeric.rs) use bounded or wrapped arithmetic and exact parse/convert contracts before writing scalar, Option, tuple or Result payloads. Inferred scalar functions use [sealed typed scalar encoding](../crates/kagari-runtime/src/native/binding/scalar.rs). Internal raw scalar bindings supply zero constants or the valid Char-to-U32 identity. [Prepared array and reduction operations](../crates/kagari-runtime/src/vm/native.rs) copy exact array elements, compute U64/Bool lengths and predicates, or use the checked typed accumulator. Native reentry with preselected bits comes from these typed bank or receiver payload paths, while raw ingress validates as above. |

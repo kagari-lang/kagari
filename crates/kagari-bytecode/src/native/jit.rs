@@ -1006,8 +1006,6 @@ impl Projection<'_> {
             | Opcode::MakeCellRef
             | Opcode::MakeCellScalar
             | Opcode::MakeInterface
-            | Opcode::MakeRange
-            | Opcode::RangeBound
             | Opcode::ReadCellRef
             | Opcode::ReadCellScalar
             | Opcode::SetStructFieldRef

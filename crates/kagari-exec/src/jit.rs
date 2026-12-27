@@ -505,7 +505,7 @@ pub enum JitInstruction {
         args: CallArgs,
     },
     /// Runtime executes a local operation at its original PC. Inputs
-    /// retain their verified positions, including absent range endpoints.
+    /// retain their verified positions.
     Effect {
         pc: u32,
         inputs: [JitSlot; 3],

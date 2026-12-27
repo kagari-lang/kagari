@@ -119,17 +119,14 @@ directly in Rust.
 
 ### Private core Native bindings
 
-Only the private range endpoint helpers in `core::ops` use
-`FoundationNative::RangeBound`. There is no `Result` helper, second registered
-owner or duplicate HIR signature source. For example, Sema checks
-`range_bound(self, false)` by the ordinary private declaration, and the compiler
-records its applied signature and dependency. The same verified contract is used
-when loading a compiled artifact without source.
+[Range syntax](spec/standard-declarations.md#range-declaration-bindings) binds
+six Script value structs in [`core::ops`](../library/core/core/ops.kgr).
+Their `RangeBounds` methods construct `Bound<T>` in Script. Neither range
+construction nor bound inspection requires a Native binding.
 
-The loader selects these operations by canonical declaration identity.
-Normal registration cannot replace them. The other [language-owned contracts](spec/standard-declarations.md#language-owned-contracts)
-for tasks, Futures, arrays and Alloc storage are likewise not extension points.
-They are not additional range helpers or a blanket exemption for Core.
+The [language-owned contracts](spec/standard-declarations.md#language-owned-contracts)
+for tasks, Futures, arrays and Alloc storage cannot be replaced through
+normal registration.
 
 ## The standard bundle and runtime boundaries
 

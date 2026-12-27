@@ -474,29 +474,6 @@ impl Checker<'_, '_> {
                 effect = self.construct(dst, layout, variant, [ref_base, scalar_base], budget)?;
             }
             (
-                Opcode::MakeRange,
-                Operands::MakeRange {
-                    dst,
-                    start,
-                    end,
-                    kind,
-                },
-            ) => {
-                effect = self.make_range(dst, [start, end], kind)?;
-            }
-            (
-                Opcode::RangeBound,
-                Operands::RangeBound {
-                    dst,
-                    range,
-                    upper,
-                    import,
-                    layout,
-                },
-            ) => {
-                effect = self.range_bound(dst, range, upper, import, layout)?;
-            }
-            (
                 Opcode::MakeTuple,
                 Operands::MakeTuple {
                     ref_base,

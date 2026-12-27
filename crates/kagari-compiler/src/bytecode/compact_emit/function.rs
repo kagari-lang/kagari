@@ -6,7 +6,6 @@ mod host;
 mod interfaces;
 mod native;
 mod numeric;
-mod ranges;
 mod result;
 mod structural;
 
@@ -474,12 +473,6 @@ impl Lowering<'_, '_> {
                 count,
             } => self.array_repeat(dst, element, value, count, span),
             MirInstruction::MakeTuple { dst, ref elements } => self.make_tuple(dst, elements, span),
-            MirInstruction::MakeRange {
-                dst,
-                start,
-                end,
-                ref ty,
-            } => self.make_range(dst, start, end, ty, span),
         }
     }
 

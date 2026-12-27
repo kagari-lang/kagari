@@ -68,7 +68,7 @@ impl DefinitionReferences for Ty {
                     pending.extend(interface.associated_types.values());
                 }
                 TyKind::Tuple(types) => pending.extend(types),
-                TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push(ty),
+                TyKind::Array(ty) => pending.push(ty),
 
                 TyKind::Function { params, result } => {
                     pending.extend(params);

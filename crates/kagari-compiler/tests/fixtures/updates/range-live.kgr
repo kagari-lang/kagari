@@ -1,0 +1,9 @@
+pub use core::ops::{Range as Interval, RangeFull as All};
+
+pub fn all() -> All {
+    ..
+}
+
+pub fn pair(lo: bool, hi: bool) -> Interval<bool> {
+    lo..hi
+}

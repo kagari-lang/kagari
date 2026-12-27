@@ -210,7 +210,7 @@ impl StagedProgram {
             )?,
             cancel,
         )?;
-        let tables = interfaces.resolve(&parts.program.modules, &natives.imports, cancel)?;
+        let tables = interfaces.resolve(&natives.imports, cancel)?;
 
         let mut prepared = preparation::Batch {
             slots: &slots,

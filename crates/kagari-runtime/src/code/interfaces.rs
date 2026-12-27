@@ -1,8 +1,6 @@
 use super::{
-    ClosureTarget, ExecPc, LinkError, PreparedFunc, ProgramImage, StagedProgram, WireSlots,
-    native::NativeAdmission, poll,
+    ClosureTarget, ExecPc, LinkError, PreparedFunc, ProgramImage, StagedProgram, WireSlots, poll,
 };
-use crate::native::binding::NativeLinkFault;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     evidence::Dispatch,
@@ -422,8 +420,7 @@ impl InterfaceLink {
     /// admission. No table can become executable until every method is resolved.
     pub(super) fn resolve(
         &mut self,
-        modules: &[CompactModule],
-        admissions: &[Box<[NativeAdmission]>],
+        admissions: &[Box<[u32]>],
         cancel: &CancellationToken,
     ) -> Result<InterfaceTables, LinkError> {
         poll(cancel)?;
@@ -439,20 +436,9 @@ impl InterfaceLink {
                 PendingTarget::Script(slot) => {
                     Ok(InterfaceTarget::Script(ClosureTarget::Named(slot)))
                 }
-                PendingTarget::Native(row) => {
-                    let owner = row.owner.index();
-                    let import = row.index as usize;
-                    match admissions[owner][import] {
-                        NativeAdmission::Ordinary(slot) => Ok(InterfaceTarget::Native(slot)),
-                        _ => Err(LinkError::NativeImport {
-                            declaration: modules[owner].native_imports[import]
-                                .instance
-                                .declaration
-                                .clone(),
-                            source: NativeLinkFault::Unsupported,
-                        }),
-                    }
-                }
+                PendingTarget::Native(row) => Ok(InterfaceTarget::Native(
+                    admissions[row.owner.index()][row.index as usize],
+                )),
             })?;
             applications.push_back_mut(Application {
                 view,

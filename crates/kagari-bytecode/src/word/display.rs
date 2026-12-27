@@ -174,30 +174,6 @@ impl fmt::Display for DecodedInstruction {
                 }
                 Ok(())
             }
-            Operands::MakeRange {
-                dst,
-                start,
-                end,
-                kind,
-            } => {
-                write!(f, " dst=ref[{dst}], kind={}", kind.name())?;
-                for (name, endpoint) in [("start", start), ("end", end)] {
-                    if let Some(register) = endpoint {
-                        write!(f, ", {name}=scalar[{register}]")?;
-                    }
-                }
-                Ok(())
-            }
-            Operands::RangeBound {
-                dst,
-                range,
-                upper,
-                import,
-                layout,
-            } => write!(
-                f,
-                " dst=ref[{dst}], range=ref[{range}], upper=scalar[{upper}], import={import}, layout={layout}"
-            ),
             Operands::MakeTuple {
                 ref_base,
                 scalar_base,

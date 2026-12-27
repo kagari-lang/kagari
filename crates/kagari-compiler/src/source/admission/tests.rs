@@ -37,68 +37,15 @@ use kagari_mir::{
     program::{ProgramErrorKind, verify_program},
 };
 use kagari_sema::{db::SemanticDb, resolver::resolved::ResolvedName};
-use kagari_source::{
-    source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer},
-};
+use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
-    language::Protocol,
     scalar::BuiltinType,
     ty::{GenericParam, Ty, TyKind},
     visibility::Visibility,
 };
-use std::{slice, sync::Arc};
+use std::slice;
 
 const HOST_MARKER: &str = include_str!("../../../tests/fixtures/admission/host-marker.kgr");
-
-#[test]
-fn reserved_native_admission_uses_the_private_abi_not_packaged_source_bytes() {
-    let cancel = CancellationToken::default();
-    let input = include_foundation(Default::default(), &cancel).unwrap();
-    let ops = input.module(&Protocol::Add.module()).unwrap();
-    let without_ops = input
-        .project_modules(
-            |file| (file.id() != ops.id()).then(|| file.module_identity().clone()),
-            input.packages().clone(),
-            &cancel,
-        )
-        .unwrap();
-    let mut database = SemanticDb::default();
-    for (visibility, expected) in [
-        ("", None),
-        (
-            "pub(crate) ",
-            Some(AdmissionError::InvalidModule(
-                "reserved Native declaration and runtime ABI disagree",
-            )),
-        ),
-    ] {
-        assert!(ops.text().contains("native fn range_bound"));
-        let edited = ops.text().replace(
-            "native fn range_bound",
-            &format!("{visibility}native fn range_bound"),
-        );
-        let replacement = Arc::new(
-            SourceFile::new_in_module(
-                ops.name(),
-                format!("// Independently captured source.\n{edited}"),
-                ops.module_identity().clone(),
-            )
-            .unwrap(),
-        );
-        let source = without_ops
-            .clone()
-            .include_files([replacement.clone()], &cancel)
-            .unwrap();
-        let snapshot = database.snapshot(source, &cancel).unwrap();
-        let checked = snapshot.check_program(replacement.id(), &cancel).unwrap();
-        assert_eq!(
-            CheckedCompilation::from_program(&checked, &cancel).err(),
-            expected,
-            "reserved Native visibility {visibility:?}"
-        );
-    }
-}
 
 fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionId) {
     let owner = DefinitionId::root(identity.clone()).unwrap();

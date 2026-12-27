@@ -17,7 +17,7 @@ use kagari_hir::hir::{
 use kagari_sema::{
     language::semantics::callable_signature,
     resolver::resolved::ResolvedName,
-    typeck::table::{CallTarget, ResolvedCall},
+    typeck::table::{CallTarget, ResolvedCall, ResolvedStructInit},
 };
 use kagari_types::{
     language::Protocol,
@@ -280,30 +280,14 @@ impl Builder<'_, '_> {
                     operation,
                 }
             }
-            ExprKind::StructInit { fields, base, .. } => {
-                let selection = self.require(
-                    facts.structure,
-                    Some(span),
-                    "missing struct constructor selection",
-                )?;
-                if fields.len() != selection.fields.len() {
-                    return Err(self.error(Some(span), "constructor field count mismatch"));
-                }
-                let mut selected = Vec::with_capacity(fields.len());
-                for (field, declaration) in fields.iter().zip(&selection.fields) {
-                    let declaration =
-                        self.require(declaration.clone(), Some(span), "missing initializer field")?;
-                    self.expression(field.value)?;
-                    selected.push((declaration, field.value));
-                }
-                if let Some(base) = base {
-                    self.expression(base)?;
-                }
-                CheckedExprKind::Struct {
-                    fields: selected,
-                    base,
-                    base_fields: selection.base_fields.clone(),
-                }
+            ExprKind::StructInit { fields, base, .. } => self.struct_init(
+                facts.structure,
+                fields.iter().map(|field| field.value),
+                base,
+                span,
+            )?,
+            ExprKind::Range { start, end, .. } => {
+                self.struct_init(facts.structure, start.into_iter().chain(end), None, span)?
             }
             ExprKind::Tuple(elements) => {
                 self.expressions(elements.iter())?;
@@ -341,23 +325,6 @@ impl Builder<'_, '_> {
                     form,
                     operands,
                     protocol: Box::new(protocol.clone()),
-                }
-            }
-            ExprKind::Range {
-                start,
-                end,
-                inclusive,
-            } => {
-                if let Some(start) = start {
-                    self.expression(start)?;
-                }
-                if let Some(end) = end {
-                    self.expression(end)?;
-                }
-                CheckedExprKind::Range {
-                    start,
-                    end,
-                    inclusive,
                 }
             }
             ExprKind::InterpolatedString(parts) => {
@@ -506,6 +473,43 @@ impl Builder<'_, '_> {
                     captures,
                 }
             }
+        })
+    }
+
+    fn struct_init(
+        &mut self,
+        selection: Option<&ResolvedStructInit>,
+        mut values: impl Iterator<Item = ExprId>,
+        base: Option<ExprId>,
+        span: Span,
+    ) -> Result<CheckedExprKind, ElaborationError> {
+        let selection = self.require(
+            selection,
+            Some(span),
+            "missing struct constructor selection",
+        )?;
+        let mut fields = Vec::with_capacity(selection.fields.len());
+        for declaration in &selection.fields {
+            let value = self.require(
+                values.next(),
+                Some(span),
+                "constructor field count mismatch",
+            )?;
+            let declaration =
+                self.require(declaration.clone(), Some(span), "missing initializer field")?;
+            self.expression(value)?;
+            fields.push((declaration, value));
+        }
+        if values.next().is_some() {
+            return Err(self.error(Some(span), "constructor field count mismatch"));
+        }
+        if let Some(base) = base {
+            self.expression(base)?;
+        }
+        Ok(CheckedExprKind::StructInit {
+            fields,
+            base,
+            base_fields: selection.base_fields.clone(),
         })
     }
 

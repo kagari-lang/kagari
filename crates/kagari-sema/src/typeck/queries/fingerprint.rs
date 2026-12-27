@@ -353,11 +353,6 @@ impl Digest<'_> {
                 self.list(params, Self::ty)?;
                 self.ty(result)?;
             }
-            TyKind::Range(item, kind) => {
-                self.hash.number(6);
-                self.hash.number(*kind as usize);
-                self.ty(item)?;
-            }
             TyKind::Array(item) => {
                 self.hash.number(7);
                 self.ty(item)?;

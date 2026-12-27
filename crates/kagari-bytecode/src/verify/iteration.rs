@@ -5,19 +5,24 @@
 
 mod lifetimes;
 
+#[cfg(test)]
+mod tests;
+
 use super::{
     flow::VerifiedFlow,
     operands::{Outgoing, Slot},
 };
 use crate::{
-    program::CompactFunction,
-    program::contract::BodyRole,
+    program::{CompactFunction, contract::BodyRole},
     word::{AggregateMember, DecodedInstruction, MAX_BANK, Opcode, Operands, ResultSlot},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    ids::FunctionRef,
+};
 use kagari_types::{
-    range::RangeKind,
+    language::binding::bounded_range,
     scalar::{BuiltinType, IntegerType},
     ty::TyKind,
 };
@@ -52,8 +57,8 @@ pub enum Action {
     },
 }
 
-/// Extra private locals precede the outgoing window. Both execution engines
-/// see the same replacement ordinals and scalar positions.
+/// Extra private locals precede the outgoing window. Both projections own
+/// the same ordinals; grouped native parameters may shift scalar positions.
 #[derive(Debug, Default, Clone)]
 pub struct Iteration {
     locals: Vec<BuiltinType>,
@@ -67,6 +72,27 @@ impl Iteration {
 
     pub fn action(&self, ordinal: usize) -> Option<Action> {
         self.actions.get(&ordinal).copied()
+    }
+
+    /// Each replaced definition of a typed range slot uses the same pair.
+    /// The VM must still account for other lifetimes of that slot.
+    pub(super) fn bound_homes(
+        &self,
+        code: &[DecodedInstruction],
+        slots: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Option<u32>>, Cancelled> {
+        let mut homes = vec![None; slots];
+        for (&ordinal, action) in &self.actions {
+            cancel.check()?;
+            if let Action::Bounds { first, .. } = *action {
+                let Operands::Construct { dst, .. } = code[ordinal].operands else {
+                    unreachable!("bound struct constructor")
+                };
+                homes[dst as usize] = Some(first);
+            }
+        }
+        Ok(homes)
     }
 }
 
@@ -93,17 +119,50 @@ enum Site {
     },
 }
 
-fn range_type(body: &CompactFunction, slot: usize) -> Option<(BuiltinType, bool)> {
-    let TyKind::Range(item, kind @ (RangeKind::Exclusive | RangeKind::Inclusive)) =
-        body.refs.get(slot)?.semantic_type().kind()
-    else {
+fn range_type(slot: &SlotType) -> Option<(BuiltinType, bool)> {
+    let SlotType::Value(ty) = slot else {
         return None;
     };
+    let (item, inclusive) = bounded_range(ty)?;
     let TyKind::Builtin(ty) = item.kind() else {
         return None;
     };
     IntegerType::from_builtin(*ty)?;
-    Some((*ty, kind.inclusive()))
+    Some((*ty, inclusive))
+}
+
+// A clean entry and two adjacent moves let Bounds read both locals at
+// construction. Only destinations must be distinct: x..=x shares a source.
+fn bounds(body: &CompactFunction, flow: &VerifiedFlow, i: usize) -> Option<Site> {
+    let ops = &flow.operands.operations;
+    let consumer = &ops[i + 2];
+    let Some(Slot::Root(dst)) = consumer.write else {
+        return None;
+    };
+    let range = usize::from(dst);
+    range_type(&body.refs[range])?;
+    let Outgoing::Consume { id, .. } = consumer.outgoing else {
+        return None;
+    };
+    let (window, _) = flow.operands.window(id);
+    if window.counts != [0, 2] {
+        return None;
+    }
+    let mut fields = [None; 2];
+    for op in &ops[i..i + 2] {
+        let Outgoing::Move(slot @ Slot::Scalar(_)) = op.outgoing else {
+            return None;
+        };
+        let Some(Slot::Scalar(src)) = op.reads[0] else {
+            return None;
+        };
+        fields[window.staged_index(slot)?] = Some(u32::from(src));
+    }
+    Some(Site::Bounds {
+        range,
+        start: fields[0]?,
+        end: fields[1]?,
+    })
 }
 
 struct DirectCall {
@@ -224,7 +283,7 @@ fn next(
 }
 
 fn open(body: &CompactFunction, call: DirectCall, pull: FunctionRef) -> Option<Site> {
-    let (ty, inclusive) = range_type(body, call.receiver)?;
+    let (ty, inclusive) = range_type(&body.refs[call.receiver])?;
     Some(Site::Open {
         range: call.receiver,
         iterator: call.result as usize,
@@ -249,39 +308,38 @@ fn recognize(
         let mut staged = !flow.clean_entry(block);
         for i in range.clone() {
             cancel.check()?;
-            match code[i].operands {
-                Operands::MakeRange {
-                    dst,
-                    start: Some(start),
-                    end: Some(end),
-                    ..
-                } => {
-                    let range = dst as usize;
-                    if range_type(body, range).is_some() {
-                        sites.insert(i, Site::Bounds { range, start, end });
+            let slot = match flow.operands.operations[i].outgoing {
+                Outgoing::Consume { .. } => {
+                    staged = false;
+                    continue;
+                }
+                Outgoing::Move(slot) if !staged => slot,
+                _ => continue,
+            };
+            staged = true;
+            let site = match slot {
+                Slot::Scalar(_)
+                    if range.end - i >= 3 && code[i + 2].opcode == Opcode::MakeStruct =>
+                {
+                    bounds(body, flow, i)
+                }
+                Slot::Root(_) => {
+                    let Some(call) = direct_call(flow, &code[i..range.end], i) else {
+                        continue;
+                    };
+                    if let Some(&pull) = targets.get(&call.target) {
+                        open(body, call, pull)
+                    } else if range.end - i == 4 {
+                        // The connected opening must prove this exact pull.
+                        next(body, flow, &code[i + 2..], block, &incoming, call)
+                    } else {
+                        None
                     }
                 }
-                Operands::Ab { .. } if !staged && code[i].opcode == Opcode::MoveToOutRef => {
-                    if let Some(call) = direct_call(flow, &code[i..range.end], i) {
-                        let site = if let Some(&pull) = targets.get(&call.target) {
-                            open(body, call, pull)
-                        } else if range.end - i == 4 {
-                            // The connected opening must prove this exact pull.
-                            next(body, flow, &code[i + 2..], block, &incoming, call)
-                        } else {
-                            None
-                        };
-                        if let Some(site) = site {
-                            sites.insert(i, site);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            match flow.operands.operations[i].outgoing {
-                Outgoing::Move(_) => staged = true,
-                Outgoing::Consume { .. } => staged = false,
-                _ => {}
+                _ => None,
+            };
+            if let Some(site) = site {
+                sites.insert(i, site);
             }
         }
     }
@@ -291,7 +349,7 @@ fn recognize(
 impl Site {
     fn offsets(&self) -> &'static [usize] {
         match self {
-            Self::Bounds { .. } => &[0],
+            Self::Bounds { .. } => &[0, 1, 2],
             Self::Open { .. } => &[0, 1],
             Self::Next { .. } => &[0, 1, 2, 4],
         }
@@ -394,8 +452,10 @@ impl Iteration {
         match site {
             Site::Bounds { range, start, end } => {
                 let first = bases[range].expect("private range");
+                self.actions.insert(i, Action::Skip);
+                self.actions.insert(i + 1, Action::Skip);
                 self.actions.insert(
-                    i,
+                    i + 2,
                     Action::Bounds {
                         first,
                         limit: first + 1,
@@ -457,12 +517,7 @@ pub(super) fn bind(
     targets: &HashMap<FunctionRef, FunctionRef>,
     cancel: &CancellationToken,
 ) -> Result<Option<Iteration>, Cancelled> {
-    if body.role == BodyRole::Resume
-        || !body
-            .refs
-            .iter()
-            .any(|slot| matches!(slot.semantic_type().kind(), TyKind::Range(..)))
-    {
+    if body.role == BodyRole::Resume || !body.refs.iter().any(|slot| range_type(slot).is_some()) {
         return Ok(None);
     }
     let sites = recognize(body, flow, code, targets, cancel)?;

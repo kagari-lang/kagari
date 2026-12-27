@@ -90,9 +90,6 @@ pub(crate) fn infer(
                 pending.extend(expected.iter().zip(actual).rev());
             }
 
-            (TyKind::Range(expected, a), TyKind::Range(actual, b)) if a == b => {
-                pending.push((expected, actual));
-            }
             (TyKind::Array(expected), TyKind::Array(actual)) => {
                 pending.push((expected, actual));
             }

@@ -199,15 +199,6 @@ impl DecodedInstruction {
                 | Opcode::SetStructFieldRef => {}
                 _ => unreachable!("verified field operand"),
             },
-            Operands::MakeRange { start, end, .. } => {
-                if let Some(start) = start {
-                    visit(Lane::B, start);
-                }
-                if let Some(end) = end {
-                    visit(Lane::C, end);
-                }
-            }
-            Operands::RangeBound { upper, .. } => visit(Lane::C, upper),
         }
     }
 }

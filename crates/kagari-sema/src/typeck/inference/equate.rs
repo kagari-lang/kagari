@@ -115,7 +115,6 @@ fn push_children(left: &Ty, right: &Ty, pending: &mut SmallVec<[(Ty, Ty); 8]>) -
             push(ar, br);
         }
         (TyKind::Array(a), TyKind::Array(b)) => push(a, b),
-        (TyKind::Range(a, ak), TyKind::Range(b, bk)) if ak == bk => push(a, b),
         _ => return false,
     }
     true

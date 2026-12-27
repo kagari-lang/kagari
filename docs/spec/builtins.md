@@ -15,7 +15,7 @@ Core supplies array and bounded integer range iteration. Alloc owns text
 traversal and backing storage. Optional Std defines `Vec`, `VecDeque`, `HashMap`,
 `HashSet` and their cursors as ordinary Script structs. See
 [collection access](collection-access.md). The [language-owned contracts](standard-declarations.md#language-owned-contracts)
-for arrays, ranges, tasks, Futures and Alloc storage are not a generic provider API.
+for arrays, tasks, Futures and Alloc storage are not a generic provider API.
 
 ## Namespaces and prelude
 
@@ -89,7 +89,8 @@ without stdlib, import `core::future::Future` or write the qualified type path.
 Operators use their checked language roles independently of name imports; writing
 an explicit operator trait bound or implementation requires that name in scope.
 Hash, Debug, Display, operator traits other than Fn, collection interfaces,
-Ordering, ranges and error types require explicit imports.
+Ordering, range types, RangeBounds and error types require imports or qualified
+names. [Range expressions](syntax.md#range-expressions) need neither.
 New public library declarations do not automatically enter the prelude.
 In particular, text output requires an explicit [I/O provider](host-interop.md#function-registration)
 and an import such as `use std::io::println;` or a qualified call.
@@ -882,6 +883,69 @@ numeric conversion rules with `!` for lossless cases and `TryFromIntError`
 for narrowing integer cases. Optional helper methods are not required. Numeric
 `as` conversions retain their language rules.
 
+## Range values and bounds
+
+`core::ops` declares these public Script `value struct` types. `std::ops`
+re-exports the same definitions. Each listed field is `pub val` of type `T`,
+in declaration order. The last two columns give the `Bound<T>` results of
+`RangeBounds<T>` for the constructed value.
+
+| Expression | Type | Fields | `start_bound(self)` | `end_bound(self)` |
+| --- | --- | --- | --- | --- |
+| `a..b` | `Range<T>` | `start`, `end` | `Included(a)` | `Excluded(b)` |
+| `a..=b` | `RangeInclusive<T>` | `start`, `end` | `Included(a)` | `Included(b)` |
+| `a..` | `RangeFrom<T>` | `start` | `Included(a)` | `Unbounded` |
+| `..b` | `RangeTo<T>` | `end` | `Unbounded` | `Excluded(b)` |
+| `..=b` | `RangeToInclusive<T>` | `end` | `Unbounded` | `Included(b)` |
+| `..` | `RangeFull` | none | `Unbounded` | `Unbounded` |
+
+Both Script methods return `Bound<T>` by value. For example, `end_bound()`
+constructs `Excluded(self.end)` for `Range<T>` and `Included(self.end)` for
+`RangeInclusive<T>`. Neither method advances a cursor. `RangeBounds<T>`
+implies neither ordering nor iteration. `RangeFull` implements it for every
+`T`. An applied interface or explicit context must determine `T`; with only
+`RangeBounds` in scope, `val b = (..).end_bound();` has no default endpoint
+type and is rejected.
+
+```text
+use core::ops::{Bound, RangeBounds};
+
+fn upper<R: RangeBounds<u64>>(r: R) -> Bound<u64> { r.end_bound() }
+fn lower(r: RangeBounds<char>) -> Bound<char> { r.start_bound() }
+
+fn example() -> (Bound<u64>, Bound<char>, Bound<char>) {
+    // Generic bound, applied interface and reversed character bounds.
+    (upper(..), lower(..), lower('z'..'a'))  // (Unbounded, Unbounded, Included('z'))
+}
+```
+
+Of the six types, only `Range<T>` and `RangeInclusive<T>` implement Core
+`Iterable`, with the private `RangeStep` bound on `T`: `i8`, `i16`, `i32`, `i64`,
+`u8`, `u16`, `u32`, `u64`. The item type is `T`. Each `iter()` constructs a
+fresh `core::ops::RangeCursor<T>` directly with `current: Some(self.start)`
+and `end: self.end_bound()`. Both starts are included; only the upper bound
+policy differs. The cursor is a public ordinary mutable Script object with
+private state. Its own `iter()` returns `self`, so aliases share progress.
+
+```text
+use core::iter::{Iterable, Iterator};
+
+val span = 254u8..=255u8;
+val first = span.iter();
+val alias = first.iter();
+val second = span.iter();
+first.next();   // Some(254u8)
+alias.next();   // Some(255u8)
+first.next();   // None
+second.next();  // Some(254u8)
+```
+
+A reversed range yields nothing. `n..n` is empty; `n..=n` yields one item.
+An included maximum is yielded once without computing its successor, even
+with checked overflow. `for` uses the [ordinary protocol](#iteration-protocols):
+`for x in 1.. { }` and `for x in 1.0..2.0 { }` fail for lack of `Iterable`,
+not because either range is invalid data.
+
 ## Iteration protocols
 
 FromIterator<T>, Sum<T> and Product<T> are core contracts. Their static methods
@@ -1022,13 +1086,8 @@ implementations for the concrete adapters and for the applied interface
 `Iterator<Item = T>`. Each has `Iter = Self` and returns the same cursor,
 including the existing box for the interface. Copies share progress.
 
-Core arrays return `core::array::ArrayCursor<T>`. Both `Range<T>` and
-`RangeInclusive<T>` return `core::ops::RangeCursor<T>` for signed and unsigned
-8-, 16-, 32- and 64-bit integers. The cursor types are public. Their state,
-construction helpers and the integer stepping trait remain private.
-Empty and reversed ranges yield no
-items. A closed range yields its upper endpoint once, including the type's
-maximum, without incrementing past it. Unbounded ranges are not iterable.
+Core arrays return `core::array::ArrayCursor<T>`, a public cursor with private
+state. [Bounded integer ranges](#range-values-and-bounds) return `RangeCursor<T>`.
 String does not implement `Iterable`; its
 [explicit traversal methods](#explicit-string-traversal) return cursors. Optional Std
 collections and their concrete cursors implement `Iterable`. Each library
@@ -1036,7 +1095,7 @@ cursor's `iter()` retains its position. Each collection conversion creates
 an independent cursor. The [six Std interfaces](collection-access.md#shared-interface-surface)
 use an explicit erased traversal method.
 
-Iter construction retains the source and reads each slot on demand, without
+Collection iteration retains the source and reads each slot on demand, without
 copying all items. Contained objects retain their identity. Copying a cursor shares
 its position; converting a collection again creates independent progress.
 A custom iterator owns its state and consistency rules; no automatic clone,

@@ -2,8 +2,6 @@
 
 use crate::{
     language::constructors::NativeTypeConstructor,
-    range::RangeKind,
-    scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner, shape},
 };
 use kagari_base::{
@@ -267,21 +265,6 @@ fn type_valid_with<'a>(
                 pending.extend(params);
                 pending.push(result);
             }
-            TyKind::Range(ty, kind) => {
-                if *kind == RangeKind::Full {
-                    if **ty != Ty::builtin(BuiltinType::Unit) {
-                        return false;
-                    }
-                } else {
-                    match ty.as_ref().kind() {
-                        TyKind::Builtin(t) if t.integer_layout().is_some() => {}
-                        TyKind::Parameter(_) | TyKind::Projection { .. } | TyKind::SelfType(_) => {
-                            pending.push(ty)
-                        }
-                        _ => return false,
-                    }
-                }
-            }
             TyKind::Array(ty) => pending.push(ty),
             TyKind::Host(nominal)
             | TyKind::Struct(nominal)
@@ -309,6 +292,7 @@ fn type_valid_with<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scalar::BuiltinType;
     use kagari_base::identity::ModuleIdentity;
 
     fn interface(kind: DefinitionKind) -> DefinitionId {

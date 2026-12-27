@@ -1,115 +1,140 @@
-use std::assert_matches;
-use std::sync::Arc;
+use std::{assert_matches, collections::HashSet};
 
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::{
-    program::contract::Shape,
-    verify::VerifyError,
-    word::{DecodedInstruction, encode},
+    verify::{Rule, VerifyError},
+    word::{CompactOp, encode},
 };
-use kagari_core_source::include_foundation;
-use kagari_exec::native_import::foundation::FoundationNative;
-use kagari_types::{language::binding::bound_declaration, range::RangeKind, ty::TyKind};
+use kagari_exec::layout::{StructFieldLayout, StructLayout};
+use kagari_types::{language::binding::range_declaration, range::RangeKind};
 
 use super::{
-    Argument, CancellationToken, CheckedCompilation, CompactProgram, Fault, FunctionRef,
-    MirLoweringOptions, Opcode, Operands, OptLevel, RuntimeLimits, SemanticDb, SourceFile,
-    SourceSnapshot, StagedProgram, Value, VerifiedCompactProgram, Vm, compact_emit, function,
-    lower_program, wire,
+    Argument, BuiltinType, CancellationToken, CheckedCompilation, DefinitionId, DefinitionKind,
+    Fault, FunctionRef, Layout, MirLoweringOptions, ModuleRef, Opcode, Operands, OptLevel,
+    RuntimeLimits, Shape, SlotType, SourceFile, StagedProgram, Ty, Value, VerifiedCompactProgram,
+    Visibility, Vm, add_body, compact_emit, empty_product, function, link_core_fixture,
+    lower_program, parameter, verify,
+};
+use crate::{
+    api::compact_fixture::{fixture_view, foundation},
+    code::tests::source_free_product,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-ranges.kgr");
 
-fn compile(level: OptLevel, cancel: &CancellationToken) -> VerifiedCompactProgram {
-    let main = Arc::new(SourceFile::new("compact-kernel-ranges.kgr", SOURCE));
+fn compile(
+    mir_level: OptLevel,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let main = SourceFile::new("compact-kernel-ranges.kgr", SOURCE);
     let root = main.id();
-    let sources = include_foundation(SourceSnapshot::single_file(main), cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some(
-                                "result"
-                                    | "convert"
-                                    | "ops"
-                                    | "iter"
-                                    | "cmp"
-                                    | "option"
-                                    | "default"
-                            )
-                        ))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
-    let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
+    let snapshot = fixture_view(main, |module| foundation(module, &[]), cancel);
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
-    options.optimization.level = OptLevel::None;
+    options.optimization.level = mir_level;
     let mir = lower_program(&input, &options).unwrap();
-    let draft = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
-    let bytes = wire::encode(&draft, cancel).unwrap();
-    VerifiedCompactProgram::new(wire::decode(&bytes, cancel).unwrap(), cancel).unwrap()
-}
-
-fn range_bound_sites(
-    program: &VerifiedCompactProgram,
-) -> impl Iterator<Item = (FunctionRef, DecodedInstruction)> {
-    program
-        .program()
-        .functions
-        .iter()
-        .enumerate()
-        .flat_map(|(index, _)| {
-            let body = FunctionRef::new(index);
-            program
-                .instructions(body)
-                .unwrap()
-                .iter()
-                .filter_map(move |op| (op.opcode == Opcode::RangeBound).then_some((body, *op)))
-        })
+    verify(compact_emit::emit_with_level(&mir, level, cancel).unwrap())
 }
 
 #[test]
-fn authored_range_bounds_roundtrip_and_execute_without_providers() {
+fn stripped_split_range_reads_end_by_field_slot_not_staging_order() {
+    let cancel = CancellationToken::default();
+    let int = Ty::builtin(BuiltinType::I32);
+    let mut supplier = empty_product("intervals").modules.remove(0);
+    supplier.identity = ModuleIdentity::root("intervals");
+    let declaration = DefinitionId::root(supplier.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Struct, "Range", 0)
+        .unwrap();
+    let fields = ["start", "end"].map(|name| StructFieldLayout {
+        declaration: declaration.child(DefinitionKind::Field, name, 0).unwrap(),
+        name: name.into(),
+        ty: int.clone(),
+        mutable: false,
+        visibility: Visibility::Public,
+    });
+    let layout = StructLayout {
+        is_value: true,
+        declaration,
+        arguments: vec![int.clone()],
+        fields: fields.into(),
+    };
+    let range = layout.application();
+    supplier.layouts.push(Layout {
+        access: Visibility::Public,
+        shape: Shape::Structure(layout),
+    });
+
+    // Chapter 14, Range values: same destinations, exchange only s0 and s1.
+    // Neither package contains Core code, iteration evidence or optional sections.
+    let mut program = empty_product("consumer");
+    program.reload = None;
+    program.modules[0].identity = ModuleIdentity::root("consumer");
+    program.modules[0].structures.push(range.clone());
+    let cases = [
+        ("end_first", [0x0001_0307, 0x0207], 8),
+        ("exchanged", [0x0307, 0x0001_0207], 3),
+    ];
+    for (name, [end, start], _) in cases {
+        let index = add_body(&mut program, name, int.clone());
+        parameter(&mut program, index, &int);
+        parameter(&mut program, index, &int);
+        let body = &mut program.functions[index];
+        body.refs.push(SlotType::Value(range.clone()));
+        body.max_out_scalars = 2;
+        body.words = [end, start, 0x0002_002d, 0, 0x2f, 0x0001_0000, 0x1b]
+            .map(CompactOp)
+            .into();
+    }
+    program.modules.insert(0, supplier);
+    program.root = ModuleRef::new(1);
+    program.modules[1].dependencies.push(ModuleRef::new(0));
+    let product = source_free_product(program, &cancel);
+    let loaded = product.program();
+    assert!(
+        loaded.reload.is_none() && loaded.reflection.is_none() && loaded.source_manifest.is_none()
+    );
+    let cases = cases.map(|(name, _, expected)| (function(&product, name).1, expected));
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    for (id, expected) in cases {
+        let entry = image.function_ref(&id).unwrap();
+        let args = [Argument::Scalar(3), Argument::Scalar(8)];
+        let Value::Scalar(actual) = vm.run(entry, &args, &cancel).unwrap() else {
+            panic!("expected the i32 end field");
+        };
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn authored_range_bounds_roundtrip_and_execute_as_value_structs() {
     let cancel = CancellationToken::default();
     for level in [OptLevel::None, OptLevel::Release] {
-        let product = compile(level, &cancel);
-        let mut kinds = Vec::new();
-        for (body, site) in range_bound_sites(&product) {
-            let Operands::RangeBound { import, layout, .. } = site.operands else {
-                unreachable!()
-            };
-            let native = product.native_import(body, import).unwrap();
-            let Some(FoundationNative::RangeBound(kind)) =
-                FoundationNative::for_id(&native.instance.declaration)
-            else {
-                panic!("not a fixed Core RangeBound")
-            };
-            kinds.push(kind);
-            let application = &product.function(body).unwrap().identity;
-            let bound = product.enum_layout(body, layout).unwrap();
-            assert_eq!(application.module(), bound_declaration().module());
-            assert_eq!(bound.declaration, bound_declaration());
-            let TyKind::Enum(output) = native.signature.result.kind() else {
-                panic!("expected bound result")
-            };
-            assert_eq!(output.declaration, bound.declaration);
-            assert_eq!(output.arguments, bound.arguments);
-            assert!(
-                matches!(native.signature.params[0].kind(),TyKind::Range(_,actual) if *actual==kind)
-            );
+        let product = compile(OptLevel::None, level, &cancel);
+        let mut owners = HashSet::new();
+        for index in 0..product.program().functions.len() {
+            let id = FunctionRef::new(index);
+            if product.owner_module(id) != Some(product.program().root) {
+                continue;
+            }
+            for op in product.instructions(id).unwrap() {
+                if let Operands::Construct {
+                    layout,
+                    variant: None,
+                    ..
+                } = op.operands
+                {
+                    let layout = product.struct_layout(id, layout).unwrap();
+                    assert!(layout.is_value);
+                    owners.insert(layout.declaration.clone());
+                }
+            }
         }
-        kinds.sort_unstable();
-        kinds.dedup();
-        assert_eq!(kinds, RangeKind::ALL);
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        assert_eq!(owners, HashSet::from(RangeKind::ALL.map(range_declaration)));
+        let image = link_core_fixture(product, &cancel);
         let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         assert!(matches!(
             vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
@@ -122,7 +147,7 @@ fn authored_range_bounds_roundtrip_and_execute_without_providers() {
 fn authored_narrow_range_step_traps_at_the_original_checked_add() {
     let cancel = CancellationToken::default();
     for level in [OptLevel::None, OptLevel::Release] {
-        let product = compile(level, &cancel);
+        let product = compile(OptLevel::None, level, &cancel);
         let (add, add_id) = function(&product, "advance");
         let (_, range) = function(&product, "stepped_end");
         let add_pc = product
@@ -132,10 +157,9 @@ fn authored_narrow_range_step_traps_at_the_original_checked_add() {
             .find(|op| op.opcode == Opcode::NumericBinary)
             .unwrap()
             .start_pc;
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        let image = link_core_fixture(product, &cancel);
         let range = image.function_ref(&range).unwrap();
-        let add = image.function_ref(&add_id).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
         let args = |step| [Argument::Scalar(126), Argument::Scalar(step)];
         assert!(matches!(
             vm.run(range, &args(1), &cancel),
@@ -146,7 +170,8 @@ fn authored_narrow_range_step_traps_at_the_original_checked_add() {
         };
         assert!(matches!(error.fault, Fault::Overflow));
         let location = error.location.unwrap();
-        assert_eq!(location.body, image.image.body_index(add).unwrap());
+        assert_eq!(location.body_index() as usize, add.index());
+        assert_eq!(location.function(), &add_id);
         assert_eq!(location.pc, add_pc);
         let span = location.source.unwrap().span;
         assert_eq!(
@@ -157,151 +182,81 @@ fn authored_narrow_range_step_traps_at_the_original_checked_add() {
 }
 
 #[test]
-fn range_verifier_rejects_wrong_shape_width_authority_and_layout() {
+fn range_construction_requires_both_exact_field_inputs() {
     let cancel = CancellationToken::default();
-    let program = compile(OptLevel::None, &cancel);
+    let program = compile(OptLevel::None, OptLevel::None, &cancel);
     let (make, _) = function(&program, "signed_range");
-    let constructor = *program
-        .instructions(make)
-        .unwrap()
+    let code = program.instructions(make).unwrap();
+    let index = code
         .iter()
-        .find(|op| op.opcode == Opcode::MakeRange)
+        .position(|op| op.opcode == Opcode::MakeStruct)
         .unwrap();
-    let Operands::MakeRange {
-        dst,
-        start,
-        end,
-        kind,
-    } = constructor.operands
-    else {
+    let Operands::Construct { scalar_base, .. } = code[index].operands else {
         unreachable!()
     };
-    for (operands, reason) in [
-        (
-            Operands::MakeRange {
-                dst,
-                start,
-                end,
-                kind: RangeKind::Inclusive,
-            },
-            "range constructor kind",
-        ),
-        // The second scalar parameter is i16; the real end is the checked i8 conversion.
-        (
-            Operands::MakeRange {
-                dst,
-                start,
-                end: Some(1),
-                kind,
-            },
-            "local operand exact type",
-        ),
-    ] {
-        rejects(&program, make, constructor, operands, reason, &cancel);
-    }
-
-    let (body, site) = range_bound_sites(&program).next().unwrap();
-    let Operands::RangeBound {
-        dst,
-        range,
-        upper,
-        import,
-        layout,
-    } = site.operands
-    else {
+    let end = code[..index]
+        .iter()
+        .find(|op| {
+            op.opcode == Opcode::MoveToOutScalar
+                && matches!(op.operands, Operands::Ab { a, .. } if a == scalar_base + 1)
+        })
+        .unwrap();
+    let Operands::Ab { a, b } = end.operands else {
         unreachable!()
     };
-    let other_layout = range_bound_sites(&program)
-        .find_map(|(other, op)| {
-            let Operands::RangeBound {
-                layout: other_layout,
+    // Stage the unconverted i16 parameter, or overwrite start and omit end.
+    for operands in [Operands::Ab { a, b: 1 }, Operands::Ab { a: scalar_base, b }] {
+        let mut edited = program.program().clone();
+        let words = encode(end.opcode, operands).unwrap();
+        edited.functions[make.index()].words[end.start_pc..end.next_pc]
+            .copy_from_slice(words.as_words());
+        assert_matches!(
+            VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct {
+                rule: Rule::Flow,
+                reason: "uninitialized or mistyped aggregate input",
                 ..
-            } = op.operands
-            else {
-                unreachable!()
-            };
-            (other_layout != layout
-                && program.function(other).unwrap().identity.module()
-                    == program.function(body).unwrap().identity.module())
-            .then_some(other_layout)
-        })
-        .unwrap();
-    for (operands, reason) in [
-        (
-            Operands::RangeBound {
-                dst,
-                range,
-                upper,
-                import: u16::MAX.into(),
-                layout,
-            },
-            "RangeBound native import",
-        ),
-        (
-            Operands::RangeBound {
-                dst,
-                range,
-                upper,
-                import,
-                layout: other_layout,
-            },
-            "exact RangeBound result layout",
-        ),
-    ] {
-        rejects(&program, body, site, operands, reason, &cancel);
+            }
+        );
     }
-    let mut foreign = program.program().clone();
-    let native = program.native_import(body, import).unwrap();
-    foreign.modules[foreign.root.index()]
-        .native_imports
-        .push(native.clone());
-    assert_matches!(
-        VerifiedCompactProgram::new(foreign, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct {
-            reason: "RangeBound native contract",
-            ..
-        }
-    );
-
-    let mut reordered = program.program().clone();
-    // The intrinsic's fixed tag ABI must agree with the canonical definition.
-    let bound = bound_declaration();
-    for (layout, units) in reordered
-        .modules
-        .iter_mut()
-        .flat_map(|module| &mut module.layouts)
-        .filter_map(|definition| match &mut definition.shape {
-            Shape::Enumeration { layout, units } => Some((layout, units)),
-            _ => None,
-        })
-    {
-        if layout.declaration == bound {
-            layout.variants.swap(0, 2);
-            units.swap(0, 2);
-        }
-    }
-    assert!(matches!(
-        VerifiedCompactProgram::new(reordered, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct {
-            reason: "RangeBound native contract",
-            ..
-        }
-    ));
 }
 
-fn rejects(
-    program: &VerifiedCompactProgram,
-    body: FunctionRef,
-    op: DecodedInstruction,
-    operands: Operands,
-    reason: &'static str,
-    cancel: &CancellationToken,
-) {
-    let mut edited: CompactProgram = program.program().clone();
-    let words = encode(op.opcode, operands).unwrap();
-    edited.functions[body.index()].words[op.start_pc..op.next_pc].copy_from_slice(words.as_words());
-    assert_matches!(
-        VerifiedCompactProgram::new(edited, cancel).unwrap_err(),
-        VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
+#[test]
+fn counted_window_uses_field_slots_and_preserves_neighboring_component_calls() {
+    let cancel = CancellationToken::default();
+    let product = compile(OptLevel::Release, OptLevel::Release, &cancel);
+    let (wire, id) = function(&product, "counted");
+    let code = product.instructions(wire).unwrap();
+    let index = code
+        .iter()
+        .position(|op| op.opcode == Opcode::MakeStruct)
+        .unwrap();
+    let moves = &code[index - 2..index];
+    assert!(
+        moves
+            .iter()
+            .all(|op| op.opcode == Opcode::MoveToOutScalar && op.next_pc == op.start_pc + 1)
     );
+    let mut edited = product.program().clone();
+    // Reverse the two complete moves, not their values. The tuple construction
+    // and the scalar + tuple call still need the shifted outgoing windows.
+    edited.functions[wire.index()]
+        .words
+        .swap(moves[0].start_pc, moves[1].start_pc);
+    let image = link_core_fixture(verify(edited), &cancel);
+    let counted = image.function_ref(&id).unwrap();
+    let mut vm = Vm::dedicated(
+        image.image,
+        RuntimeLimits {
+            max_heap_bytes: 0,
+            ..Default::default()
+        },
+    );
+    for (start, end, expected) in [(2, 4, 30), (4, 2, 0), (3, 3, 12)] {
+        let args = [Argument::Scalar(start), Argument::Scalar(end)];
+        let Value::Scalar(value) = vm.run(counted, &args, &cancel).unwrap() else {
+            panic!("expected scalar sum");
+        };
+        assert_eq!(value, expected);
+    }
 }

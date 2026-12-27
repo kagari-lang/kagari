@@ -1,28 +1,30 @@
 use super::{
     CompactCodecError as Error,
+    archive::{self, Catalog, Delivery},
     chapter_14::standalone,
     decode,
     decode::{Reader, Tables},
     encode,
     io::{Budget, Input, Output, reserve},
-    relocation::Relocation,
+    relocation::{Maps, Relocation},
     types::{Pool, RawTypes},
 };
 use crate::{
-    artifact::{CompactArtifact, CompactArtifactError},
+    artifact::{CompactArtifact, CompactArtifactError, framing, verify_executable},
+    disassembly::PreparedDisassembly,
     program::{
-        ConstantOperand, TypedConstant,
-        contract::{BodyRole, nominal},
+        CompactProgram, ConstantOperand, ModuleRef, TypedConstant,
+        contract::{BodyRole, Shape, nominal},
         sections::{Item, Reload, Subject},
     },
     verify::{Record, Rule, Site, VerifiedCompactProgram, VerifyError},
-    word::{Opcode, decode_at},
+    word::{CompactOp, Opcode, Operands, decode_at},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -141,6 +143,7 @@ fn independent_mutations_reach_their_own_admission_layer() {
     ));
     for (offset, value, why) in [
         (0x9a, 43, "archive section digest"),
+        (0x3b, 0x12, "type tag"),
         (0x53, 2, "relocation outside graph"),
         (0x33, 0xff, "invalid UTF-8"),
     ] {
@@ -151,15 +154,24 @@ fn independent_mutations_reach_their_own_admission_layer() {
             "{why}"
         );
     }
+    for tag in [0x1c, 0x5f, 0x60] {
+        let mut bytes = original.clone();
+        bytes[0x98] = tag;
+        repair_digest(&mut bytes);
+        assert!(matches!(
+            read(&bytes),
+            CompactArtifactError::Verification(VerifyError::InvalidProduct {
+                rule: Rule::Word,
+                site: Site {
+                    record: Record::Function(0),
+                    pc: Some(0)
+                },
+                reason: "invalid instruction word encoding",
+            })
+        ));
+    }
     for (offset, change, rule, pc, why) in [
-        (
-            0x98,
-            &[0x1c][..],
-            Rule::Word,
-            0,
-            "invalid instruction word encoding",
-        ),
-        (0x9d, &[1], Rule::Word, 1, "local register index"),
+        (0x9d, &[1][..], Rule::Word, 1, "local register index"),
         (
             0x98,
             &[5, 0, 0, 0],
@@ -193,6 +205,286 @@ fn independent_mutations_reach_their_own_admission_layer() {
             }
         );
     }
+}
+
+#[test]
+fn instruction_boundaries_distinguish_tags_from_extension_data() {
+    let cancel = CancellationToken::default();
+    let mut program = decode(&standalone(), &cancel).unwrap();
+    program.entry = None;
+    let load = |program: &CompactProgram| {
+        let bytes = encode(program, &cancel).unwrap();
+        verify_executable(&bytes, &[], &cancel).unwrap()
+    };
+    for divisor in [0x5f, 0x60] {
+        program.functions[0].words = [0x00bf_0001, 0x69, divisor, 0x1b].map(CompactOp).into();
+        let verified = load(&program);
+        let ops = verified.instructions(FunctionRef::new(0)).unwrap();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(
+            ops[1].operands,
+            Operands::AluImm {
+                dst: 0,
+                lhs: 0,
+                imm: divisor as i32
+            }
+        );
+        assert_eq!(ops[2].start_pc, 3);
+    }
+    let body = &mut program.functions[0];
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    body.signature.params = vec![boolean.clone()];
+    body.signature.result = Ty::builtin(BuiltinType::Unit);
+    body.scalars = vec![SlotType::Value(boolean)];
+    body.words = [0x0002_0012, 0x19, 0x19].map(CompactOp).into();
+    let verified = load(&program);
+    assert_eq!(
+        verified.instructions(FunctionRef::new(0)).unwrap()[0].opcode,
+        Opcode::JumpIfFalse
+    );
+}
+
+/// Chapter 14: hand-authored T1 and M0 bytes, including the local F5 maps.
+/// Only the empty caller module and ordinary body shell come from the standalone file.
+fn range_product(cancel: &CancellationToken) -> CompactProgram {
+    let types = [
+        6, 3, 13, 0x18, 0, 0, 1, 0, 0x18, 0, 1, 1, 0, 0x18, 0, 2, 0, 0x18, 0, 3, 1, 1,
+    ];
+    let module = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 4, // Module, eight empty lists, four layouts
+        0, 2, 2, 0, 2, 0, 1, 1, 2, 0, 1, // Range<I32>
+        2, 2, 2, 0, 2, 0, 1, 1, 2, 0, 1, // RangeInclusive<I32>
+        3, 2, 0, // RangeFull
+        4, 2, 1, 1, 2, 0, 5, // RangeTo<String>
+        0, // no views
+    ];
+    let budget = Budget::new(types.len() + module.len());
+    let owner = ModuleIdentity::root("intervals");
+    let modules = vec![owner.clone()];
+    let strings = [
+        "Range",
+        "RangeInclusive",
+        "RangeFull",
+        "RangeTo",
+        "start",
+        "end",
+    ]
+    .map(Into::into);
+    let mut input = Input::new(&types, cancel, &budget);
+    let types = RawTypes::read(&mut input)
+        .unwrap()
+        .resolve(&modules, &strings, &budget, cancel)
+        .unwrap();
+    input.finish().unwrap();
+    let tables = Tables {
+        modules,
+        strings: strings.into(),
+        types,
+        functions: 0,
+    };
+    let maps = Maps {
+        strings: vec![4, 5],
+        types: vec![2, 0, 3, 4, 5, 1],
+        ..Maps::default()
+    };
+    let supplier = Reader::new(
+        Input::new(&module, cancel, &budget),
+        &tables,
+        Relocation::resolve(&maps),
+    )
+    .module(owner, vec![])
+    .unwrap();
+    let mut program = decode(&standalone(), cancel).unwrap();
+    program.entry = None;
+    program.root = ModuleRef::new(1);
+    program.modules.insert(0, supplier);
+    let caller = &mut program.modules[1];
+    caller.dependencies.push(ModuleRef::new(0));
+    caller.structures = tables.types[2..].to_vec();
+    let body = &mut program.functions[0];
+    let int = Ty::builtin(BuiltinType::I32);
+    body.signature.params = vec![int.clone(); 2];
+    body.scalars = vec![SlotType::Value(int); 2];
+    body.refs = vec![SlotType::Value(caller.structures[0].clone())];
+    body.max_out_scalars = 2;
+    body.words = [0x0001_0307, 0x0207, 0x0002_002d, 0, 0x2f, 0x0001_0000, 0x1b]
+        .map(CompactOp)
+        .into();
+    program
+}
+
+fn split_product(program: &CompactProgram, cancel: &CancellationToken) -> [Vec<u8>; 2] {
+    // Raw emission repairs lengths, relocations and digests, not executable validity.
+    let files = archive::encode(
+        archive::Input::Raw(program),
+        Delivery::Package,
+        &Catalog::new(&[]),
+        cancel,
+    )
+    .unwrap();
+    let [root, library]: [_; 2] = files
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected a root and one companion"));
+    assert_eq!(library.id, "intervals");
+    [root, library].map(|file| framing::encode(file.bytes, None, cancel).unwrap())
+}
+
+#[test]
+fn stripped_range_operands_preserve_nominal_identity_and_final_slots() {
+    let cancel = CancellationToken::default();
+    let mut program = range_product(&cancel);
+    let [root, library] = split_product(&program, &cancel);
+    let listing =
+        PreparedDisassembly::from_bytes_with_dependencies(&root, &[&library], &cancel).unwrap();
+    let mut text = vec![];
+    listing.write_disassembly(&mut text, None).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("ref[0]: value struct intervals::Range<i32>"));
+    assert!(text.contains("0000: MoveToOutScalar a=3, b=1"));
+    assert!(
+        text.contains("0002: MakeStruct refs=0, scalars=2, dst=ref[0], layout=0 ; @1:struct#0")
+    );
+    assert!(text.contains("0004: GetStructFieldScalar"));
+
+    let load = |program: &CompactProgram| {
+        let [root, library] = split_product(program, &cancel);
+        let verified = verify_executable(&root, &[&library], &cancel).unwrap();
+        let linked = verified.program();
+        assert!(
+            linked.reload.is_none()
+                && linked.reflection.is_none()
+                && linked.source_manifest.is_none()
+        );
+        assert_eq!(linked.functions, program.functions);
+        assert_eq!(linked.modules, program.modules);
+        verified
+    };
+    // Reverse staging, exchange only the sources, or reuse the same local.
+    for moves in [
+        [0x0207, 0x0001_0307],
+        [0x0307, 0x0001_0207],
+        [0x0307, 0x0207],
+    ] {
+        program.functions[0].words[..2].copy_from_slice(&moves.map(CompactOp));
+        let verified = load(&program);
+        let layout = verified.struct_layout(FunctionRef::new(0), 0).unwrap();
+        assert!(layout.is_value);
+        assert_eq!(layout.fields[0].name, "start");
+        assert_eq!(layout.fields[1].name, "end");
+    }
+    let types = &program.modules[1].structures;
+    let body = &mut program.functions[0];
+    body.signature.params.clear();
+    body.signature.result = types[2].clone();
+    body.scalars.clear();
+    body.refs = vec![SlotType::Value(types[2].clone())];
+    body.max_out_scalars = 0;
+    body.words = [0x2d, 2, 0x1a].map(CompactOp).into();
+    let verified = load(&program);
+    let full = verified.struct_layout(FunctionRef::new(0), 2).unwrap();
+    assert!(full.is_value && full.arguments.is_empty() && full.fields.is_empty());
+
+    let body = &mut program.functions[0];
+    let string = Ty::builtin(BuiltinType::String);
+    body.signature.params = vec![string.clone()];
+    body.signature.result = types[3].clone();
+    body.refs = vec![
+        SlotType::Value(string.clone()),
+        SlotType::Value(types[3].clone()),
+    ];
+    body.max_out_refs = 1;
+    body.words = [0x0206, 0x0100_022d, 3, 0x011a].map(CompactOp).into();
+    let verified = load(&program);
+    let to = verified.struct_layout(FunctionRef::new(0), 3).unwrap();
+    assert_eq!(to.arguments, slice::from_ref(&string));
+    assert_eq!(to.fields[0].ty, string);
+
+    // The consumer still lists RangeInclusive<I32> even though no instruction uses it.
+    let unused = program.modules[0].layouts.remove(1).ty();
+    program.reload = Some(Reload {
+        recipes: vec![],
+        extra_layouts: vec![unused],
+    });
+    let [root, library] = split_product(&program, &cancel);
+    assert!(matches!(
+        verify_executable(&root, &[&library], &cancel),
+        Err(CompactArtifactError::Verification(
+            VerifyError::InvalidProduct {
+                rule: Rule::Type,
+                reason: "missing closed layout",
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+fn stripped_range_rejects_invalid_fields_at_the_consuming_instruction() {
+    let cancel = CancellationToken::default();
+    let original = range_product(&cancel);
+    let reject = |program: &CompactProgram, rule, pc, reason| {
+        let [root, library] = split_product(program, &cancel);
+        let error = verify_executable(&root, &[&library], &cancel).unwrap_err();
+        let CompactArtifactError::Verification(error) = error else {
+            panic!("expected verifier rejection, got {error}");
+        };
+        assert_eq!(
+            error,
+            VerifyError::InvalidProduct {
+                rule,
+                site: Site {
+                    record: Record::Function(0),
+                    pc: Some(pc)
+                },
+                reason,
+            }
+        );
+    };
+    let mut missing = original.clone();
+    missing.functions[0].words[0] = CompactOp(0x0001_0207);
+    reject(
+        &missing,
+        Rule::Flow,
+        2,
+        "uninitialized or mistyped aggregate input",
+    );
+    let mut wrong = original.clone();
+    let body = &mut wrong.functions[0];
+    let unsigned = Ty::builtin(BuiltinType::U32);
+    body.signature.params[1] = unsigned.clone();
+    body.scalars[1] = SlotType::Value(unsigned);
+    reject(
+        &wrong,
+        Rule::Flow,
+        2,
+        "uninitialized or mistyped aggregate input",
+    );
+    let mut nominal = original.clone();
+    nominal.functions[0].words[3] = CompactOp(1);
+    reject(&nominal, Rule::Word, 2, "local operand exact type");
+    let mut private = original.clone();
+    let Shape::Structure(layout) = &mut private.modules[0].layouts[0].shape else {
+        unreachable!()
+    };
+    layout.fields[0].visibility = Visibility::Private;
+    reject(&private, Rule::Link, 2, "struct field construction access");
+    let mut store = original.clone();
+    store.functions[0].words[4] = CompactOp(0x53);
+    reject(&store, Rule::Link, 4, "write to immutable struct field");
+    let mut identity = original;
+    let body = &mut identity.functions[0];
+    body.scalars
+        .push(SlotType::Value(Ty::builtin(BuiltinType::Bool)));
+    // The Bool destination shifts the outgoing scalar base from 2 to 3.
+    body.words = [0x0001_0407, 0x0307, 0x0003_002d, 0, 0x0263, 0x1b]
+        .map(CompactOp)
+        .into();
+    reject(
+        &identity,
+        Rule::Word,
+        4,
+        "identity comparison requires object references",
+    );
 }
 
 #[test]

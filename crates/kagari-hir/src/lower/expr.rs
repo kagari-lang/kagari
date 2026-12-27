@@ -223,7 +223,14 @@ impl Lowerer {
             },
             ExprView::RangeExpr(range) => LoweredExpr::Range {
                 start: range.start().map(|expr| self.lower_expr(&expr)),
-                end: range.end().map(|expr| self.lower_expr(&expr)),
+                end: range.data().end.as_ref().map(|slot| {
+                    range
+                        .end()
+                        .map(|expr| self.lower_expr(&expr))
+                        .unwrap_or_else(|| {
+                            self.alloc_expr(missing_span(slot), LoweredExpr::Missing)
+                        })
+                }),
                 inclusive: range.inclusive(),
             },
 

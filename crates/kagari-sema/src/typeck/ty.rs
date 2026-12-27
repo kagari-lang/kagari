@@ -406,7 +406,7 @@ fn resolve_type_bounded(
                     _ if alias_target(target.as_ref(), context.declarations).is_some() => {
                         alias_target(target.as_ref(), context.declarations)
                             .expect("alias target")
-                            .apply(&[], budget, cancel)
+                            .apply(&[], false, budget, cancel)
                     }
                     _ if native_type(target.clone(), context.declarations)
                         .is_some_and(|kind| kind.arity() != 0) =>
@@ -459,7 +459,7 @@ fn resolve_type_bounded(
                 resolved.ty
             } else if let Some(alias) = alias_target(target.as_ref(), context.declarations) {
                 if !has_bindings && !callable_syntax {
-                    alias.apply(&args, budget, cancel)
+                    alias.apply(&args, table.solving_binding_annotation, budget, cancel)
                 } else {
                     Ty::error()
                 }

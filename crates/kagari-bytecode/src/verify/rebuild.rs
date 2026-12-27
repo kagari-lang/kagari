@@ -56,7 +56,6 @@ impl Pool {
                             | Operands::MakeInterface { .. }
                             | Operands::Field { .. }
                             | Operands::Construct { .. }
-                            | Operands::RangeBound { .. }
                             | Operands::StructFieldWrite { .. }
                             | Operands::AggregateRead { .. }
                     ))

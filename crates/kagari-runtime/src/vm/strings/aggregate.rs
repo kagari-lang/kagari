@@ -117,7 +117,6 @@ impl Execution<'_> {
             TyKind::Trait(_) => return output.append("<interface>"),
             TyKind::Host(_) => return output.append("<host>"),
             TyKind::Array(_) => return output.append("[..]"),
-            TyKind::Range(..) => return output.append("<range>"),
             _ => return Err(Fault::InvalidAggregateLayout),
         };
         output.append("(")?;

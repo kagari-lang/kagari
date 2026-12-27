@@ -3360,6 +3360,7 @@ is a separate post-30 question requiring live-heap evidence.
 
 | Area | How it enters the schedule |
 | --- | --- |
+| [Range values](#range-values-and-iteration) | Value representation installed; CI and shared storage follow-up remain. |
 | Compiler and loader studies | Use [syntax](#typed-ast-performance-follow-up), [Sema](#sema-catalog-and-body-checking-performance), [parallelism](parallel-compilation-design.md) and [small-input loading](bytecode-size-and-loading-plan.md#open-result-for-small-inputs) as controls in 04–15. Reproduce current costs before adopting a proposal. |
 | Earlier performance gates | Keep [interpreter](#interpreter-performance-follow-up), [bytecode](#bytecode-optimization) and [collection](#collection-follow-ups) misses with their owners. Reuse relevant cases in 24–28. A new suite cannot close an older failed gate. |
 | Backend and product delivery | Existing [Cranelift AOT](#cranelift-aot-deployment) participates in scale tests. [New LLVM delivery](llvm-aot-design.md#implementation-and-evidence) has independent acceptance. Keep [Host integration](#host-integration-follow-ups), [tools](#toolchain-distribution-and-modes) and [documentation](#language-documentation-website) scoped separately. |
@@ -3386,6 +3387,60 @@ projections require shared Compact work. The current instruction addresses
 The [representation plan](module-identity-representation-design.md#local-outcome-and-remaining-acceptance)
 records the migrated callers, local validation, and three outstanding package-test
 failures. Full workspace and platform tests remain pending CI.
+
+## Range values and iteration
+
+RG1–RG5 local migration and independent review are complete. See the
+[source contract](spec/syntax.md#range-expressions), [Core declarations](spec/builtins.md#range-values-and-bounds),
+[architecture and Rust comparison](architecture.md#range-construction-and-iteration),
+[Compact rules](spec/bytecode/instructions.md#ranges), [counted loop proof](architecture/runtime.md#private-integer-range-loops)
+and [paired Windows measurements](performance-baseline.md#range-values-on-windows).
+Rebuild affected artifacts, caches, patch bases and AOT products. There is no
+live migration across representations, old reader or version bump. Core-only
+bootstrap followed by Std including `std-log` passed the image freshness check.
+The CLI cache sample selected a new key; old bytecode, mismatched library
+units and stale AOT fingerprints did not load.
+
+Local coverage sampled the boundaries most likely to change:
+
+- **RG1–2:** specified the change before replacing the six Native types.
+  Source tests distinguish inferred types from explicit conversion targets,
+  including holes shared through transparent aliases, reversed operands and
+  explicit literals. Review also caught missing-end recovery in `for` and
+  incorrect declaration lookup inside endpoints. Tested parser, semantic
+  facts and LSP responses without launching editors.
+- **RG3:** removed the dedicated type, instructions, leaf and bound imports.
+  Independent stripped/split products exercised legal same-type swaps and
+  invalid slots and access. Host checks covered immutable exports, actor
+  ownership, nested storage and capture across await. The [publication test](../crates/kagari/tests/compact_composition/stripped.rs)
+  installs a first `Range<String>` and checks the predecessor after authority,
+  missing layout and nominal contract failures. Web reports `value_struct`.
+- **RG4:** installed selection admitted 16 opens and 8 shared pulls. Review
+  removed duplicate private bound storage and strengthened [backend observations](../crates/kagari/tests/compact_composition/fixed_library.rs)
+  to exclude interpreter fallback per call. Zero-budget VM and JIT returned
+  500031 and 500500 for the two loop controls and 30 for the grouped call.
+  Rewriting only `end_bound` changed the local score from 50 to 65; the
+  installed version rejected replacement. Step, pull, escape, overflow,
+  endpoint extrema and retained calls were checked separately. A timed
+  signal during a billion-iteration `u64` sum interrupted both engines with
+  `cancellation` enabled and the same actors then returned 10 for five items.
+  Default features do not interrupt active pure computation.
+- **RG5:** GC stress covered suspended managed endpoints, current calls
+  after reload and synchronous reentry with a nested trap. Windows x64
+  Cranelift AOT read aliased `Range<Point>` endpoints after mutation in a
+  compiler-free host without source (42, two AOT entries, no VM or JIT).
+  Structure, formatting and workspace Clippy passed locally.
+
+**Remaining acceptance.** CI owns the full workspace, feature/backend and
+platform matrices. A separate existing Sema failure in
+`core_only_client_imports_the_authored_traits_selected_by_language_roles`
+uses a fixture missing `IndexSet` from the earlier indexed-write change.
+Keep the measured storage limits with [steps 24–28](#value-struct-decision):
+zero-field `RangeFull` reads now materialize 16 B per element on both engines,
+and JIT Full Vec writes use the general Native path. Measure shared empty-value
+transport, VM component transfers and Buffer helpers before changing them;
+retain occupancy, bounds, GC, cancellation and observable trap order. This
+is not a general zero-allocation or throughput claim.
 
 ## Indexed replacement protocol
 

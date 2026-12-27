@@ -1,6 +1,9 @@
 //! Finish program edges after import precedence and re-exports have settled.
 use crate::{
-    hir::{nodes::qualified_paths::PathRole, path::PathNames},
+    hir::{
+        nodes::qualified_paths::{ImplicitTypes, PathRole},
+        path::PathNames,
+    },
     imports::scope::{NameTable, lookup_named_fields},
     imports::{
         BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem,
@@ -13,7 +16,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_types::{language::binding, names::NameNamespace};
+use kagari_types::{language::binding, names::NameNamespace, range::RangeKind};
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 pub(super) fn add_references(
@@ -34,9 +37,26 @@ pub(super) fn add_references(
             Arc::make_mut(&mut facts.dependencies).push(hub.clone());
         }
     }
-    let (constructs_future, paths) = references(module, cancel)?;
+    let (implicit, paths) = references(module, cancel)?;
     let mut reads = Reads::default();
-    if constructs_future {
+    for kind in RangeKind::ALL {
+        if implicit.ranges & (1 << kind as u8) == 0 {
+            continue;
+        }
+        let id = binding::range_declaration(kind);
+        // Record the owner even on a miss so that installing it retries this lookup.
+        reads
+            .entry(id.module().clone())
+            .or_default()
+            .insert(kind.name().to_owned());
+        if let Some(source) = catalog.source_item(&id)
+            && Some(&source.unit) != facts.scope.source_unit()
+        {
+            facts.foreign_sources.insert(source);
+            Arc::make_mut(&mut facts.dependencies).push(id.module().clone());
+        }
+    }
+    if implicit.future {
         reads
             .entry(binding::future_declaration().module().clone())
             .or_default()
@@ -45,13 +65,13 @@ pub(super) fn add_references(
     let reads = RefCell::new(reads);
     // Async introduces a nominal return type without a written path. Require an
     // actual source unit, not a retained identity or a namespace prefix.
-    if constructs_future
+    if implicit.future
         && let Some(unit) =
             catalog.language_native_source(&binding::future_declaration(), cancel)?
     {
         Arc::make_mut(&mut facts.dependencies).extend(catalog.module_for_unit(&unit).cloned());
     }
-    facts.participation_fingerprint = fingerprint(constructs_future, paths, cancel, |path| {
+    facts.participation_fingerprint = fingerprint(implicit, paths, cancel, |path| {
         if let Some(hit) = path.lookup(catalog, &facts.scope, &reads, cancel)? {
             if let ResolvedTarget::Source(source) = hit.target
                 && Some(&source.unit) != facts.scope.source_unit()
@@ -100,38 +120,38 @@ pub(super) fn reference_fingerprint(
     module: &LoweredModule,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], Cancelled> {
-    let (future, paths) = references(module, cancel)?;
-    fingerprint(future, paths, cancel, |_| Ok(()))
+    let (implicit, paths) = references(module, cancel)?;
+    fingerprint(implicit, paths, cancel, |_| Ok(()))
 }
 
 fn references<'a>(
     module: &'a LoweredModule,
     cancel: &CancellationToken,
-) -> Result<(bool, impl Iterator<Item = ReferencePath<'a>>), Cancelled> {
-    let (mut constructs_future, paths) = module.module.nodes.qualified_paths(cancel)?;
-    if !constructs_future {
+) -> Result<(ImplicitTypes, impl Iterator<Item = ReferencePath<'a>>), Cancelled> {
+    let (mut implicit, paths) = module.module.nodes.qualified_paths(cancel)?;
+    if !implicit.future {
         for function in &module.module.headers.functions {
             cancel.check()?;
             if function.is_async {
-                constructs_future = true;
+                implicit.future = true;
                 break;
             }
         }
     }
     Ok((
-        constructs_future,
+        implicit,
         paths.map(|(path, role)| ReferencePath(path, role)),
     ))
 }
 
 fn fingerprint<'a>(
-    constructs_future: bool,
+    implicit: ImplicitTypes,
     paths: impl Iterator<Item = ReferencePath<'a>>,
     cancel: &CancellationToken,
     mut visit: impl FnMut(ReferencePath<'a>) -> Result<(), Cancelled>,
 ) -> Result<[u8; 32], Cancelled> {
     let mut hash = Hasher::new_derive_key("kagari hir import participation v1");
-    hash.update(&[u8::from(constructs_future)]);
+    hash.update(&[u8::from(implicit.future), implicit.ranges]);
     for path in paths {
         cancel.check()?;
         path.fingerprint(&mut hash);

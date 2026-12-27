@@ -80,6 +80,12 @@ Location   = supplier:P ordinal:u strings:[S] modules:[M] types:[T] functions:[F
 Section    = kind:b content:bytes
 ```
 
+Read each Type using the [type table](records.md#type-table), including
+entries not used by instructions. An unknown tag such as `12` (hex) at
+that discriminant is an F1 format error. A T index with the same byte is
+an ordinary reference. Decode Body words separately under [I1–I2](instructions.md#word-grammar).
+The same distinctions apply to [patch Core](patches.md#encoding).
+
 The text pool has unique byte strings. Package identifiers are nonempty
 and unique. P0 is local and its name equals the header identifier.
 Other local packages share that same delivery pool only in KAPP.
@@ -292,7 +298,16 @@ and those already covered by a definition. Readers resolve each T under
 T1–T3, including all nested nominal leaves, against the checked graph
 or patch union. A repeated valid reference adds no obligation. Preserve
 supplied list order for [P2](patches.md#predecessor-identity). Missing
-definitions disable base eligibility or fail required patch admission.
+definitions required only by 03 disable base eligibility. Missing
+executable definitions fail L1 independently of 03. Missing required
+patch definitions fail admission.
+
+For example, after removing the last construction of `Range<String>`,
+retain its tag 18 application and owner Layout for a published contract.
+`extraLayouts` cannot replace the definition. A structural requirement
+for `Array(Range<String>)` may use `extraLayouts`, but its element still
+needs that exact definition. Resolve it through the ordinary supplier
+maps or, for a patch, the checked installation and additions.
 
 ## Limits and invalidation
 

@@ -651,6 +651,12 @@ carrier contract. A different same-spelled identity or incompatible result
 produces a binding error before execution. Reflection stays within the retained
 public metadata and access of the selected actor object.
 
+For example, an exported [range](syntax.md#range-expressions) of closed type
+`core::ops::Range<u8>` retains that exact application, not `RangeInclusive<u8>`
+or a same-shaped user struct. Its opaque root permits public field reads,
+not writes or transfer to another actor. Even the empty `RangeFull` fails
+[writable DTO binding](#value-collections) with `DtoSchema`.
+
 ## Compile and load flow
 
 1. Build an engine once. Use `compile`, `compile_file` or `compile_package` with

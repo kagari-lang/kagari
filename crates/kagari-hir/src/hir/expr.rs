@@ -111,7 +111,8 @@ macro_rules! expression_kind {
             Range {
                 /// Start bound, absent for an open start.
                 start: Option<$expr>,
-                /// End bound, absent for an open end.
+                /// Absent for `a..`; `a..=` and `..=` have a `Missing` expression
+                /// at the required end's insertion point.
                 end: Option<$expr>,
                 /// Whether the source uses `..=` rather than `..`.
                 inclusive: bool,

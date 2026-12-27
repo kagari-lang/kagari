@@ -311,9 +311,6 @@ fn match_pairs<'a>(
                 pending.push((lr, rr));
                 pending.extend(left.iter().zip(right));
             }
-            (TyKind::Range(left, a), TyKind::Range(right, b)) if a == b => {
-                pending.push((left, right))
-            }
 
             (TyKind::Array(left), TyKind::Array(right)) => pending.push((left, right)),
 

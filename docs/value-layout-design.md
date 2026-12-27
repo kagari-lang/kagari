@@ -1831,9 +1831,9 @@ exact applied field types, SSA arguments and the full use inventory.
   admitted scalars in nonsuspending bodies. Check even ignored fields.
   Keep unproved storage, narrow conversion, wrong-variant and Host checks.
   No referent read moves. Keep checked initializers at their original
-  points even when unselected. Treat ordinary range construction as
-  [allocation](../crates/kagari-runtime/src/vm/ranges.rs), including for
-  safepoints. Only later installed proofs can remove that work.
+  points even when unselected. At this checkpoint the old range leaf
+  counted as an allocation, including for safepoints. [Range values](architecture.md#range-construction-and-iteration)
+  now follow the ordinary struct rules.
 - At a [join](../crates/kagari-mir/src/passes/memory/constructors/joins.rs)
   require all incoming producers, exact single transfer of each, and
   only covered reads of the aggregate parameter. Each must transfer the

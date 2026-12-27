@@ -351,16 +351,17 @@ impl NamespaceCatalog {
         let Some(facts) = self.imports_for_unit(importer) else {
             return false;
         };
-        let Some(unit) = self.source_unit(definition.module()) else {
-            return false;
-        };
+        self.source_item(definition)
+            .is_some_and(|source| facts.foreign_sources.contains(&source))
+    }
+
+    pub(super) fn source_item(&self, definition: &DefinitionId) -> Option<SourceDeclRef> {
+        let unit = self.source_unit(definition.module())?;
         let key = SourceDeclarationId::Definition(definition.clone());
-        let Some(SourceKey::Item(item)) = self.declarations[&unit].key(&key) else {
-            return false;
+        let SourceKey::Item(item) = self.declarations[&unit].key(&key)? else {
+            return None;
         };
-        facts
-            .foreign_sources
-            .contains(&SourceDeclRef { unit, item })
+        Some(SourceDeclRef { unit, item })
     }
 
     pub fn member(

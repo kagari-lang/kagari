@@ -7,7 +7,6 @@ use crate::{
 use kagari_core_source::packaged_modules;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
-use std::sync::Arc;
 
 fn check_core(mutate_source: impl Fn(&mut String)) -> DiagnosticBuffer {
     let mut sources = with_foundation_sources(SourceSnapshot::default());
@@ -205,17 +204,15 @@ fn incorrect_role_visibility_binders_parents_and_members_are_rejected() {
 
 #[test]
 fn canonical_module_identity_still_requires_the_complete_role_set() {
-    let source = Arc::new(SourceFile::new_in_module(
-        "memory://counterfeit.kgr",
-        "#[lang = \"add\"] pub trait Add<Rhs> { type Output; fn add(self, rhs: Rhs) -> Self::Output; }",
-        Protocol::Add.module(),
-    ).unwrap());
-    let id = source.id();
+    let sources = with_foundation_sources(SourceSnapshot::default());
+    let ops = sources.module(&Protocol::Add.module()).unwrap();
+    let (sources, edited) =
+        edit_source(&sources, ops, |text| text.replace("#[lang = \"sub\"]", ""));
     let declared = SemanticDb::default()
-        .snapshot(SourceSnapshot::single_file(source), &Default::default())
+        .snapshot(sources, &Default::default())
         .unwrap();
     let diagnostics = declared
-        .module(id)
+        .module(edited.id())
         .unwrap()
         .signature_diagnostics(&Default::default())
         .unwrap();

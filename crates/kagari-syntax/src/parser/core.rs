@@ -329,12 +329,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn error_here(&mut self, mut kind: DiagnosticKind) {
+    pub(crate) fn error_here(&mut self, kind: DiagnosticKind) {
+        self.error_at(self.cursor, kind);
+    }
+
+    pub(crate) fn error_at(&mut self, index: usize, mut kind: DiagnosticKind) {
         if self.stopped.is_some() {
             return;
         }
-        let span = self.lexical.span(self.cursor);
-        if self.at(TokenKind::Unknown) && !matches!(kind, DiagnosticKind::InvalidLiteral { .. }) {
+        let span = self.lexical.span(index);
+        if self.lexical.kind(index) == TokenKind::Unknown
+            && !matches!(kind, DiagnosticKind::InvalidLiteral { .. })
+        {
             let text = &self.source.text()[span.start..span.end];
             let reason = if text == "f" && self.source.text()[span.end..].starts_with('"') {
                 Some(

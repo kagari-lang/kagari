@@ -1,0 +1,43 @@
+use core::ops::{Range, RangeBounds};
+
+trait Read {
+    fn read(self) -> i32;
+}
+
+struct B {}
+
+impl Read for B {
+    fn read(self) -> i32 {
+        1
+    }
+}
+
+type Readings<T> = Range<(Read, T)>;
+type Readers<T: Read> = Range<T>;
+type Pair<T> = (Range<T>, Range<T>);
+
+fn mixed(v: Read, b: B) {
+    val a = v..b;
+    val c = b..v;
+    val d = 1i32..2u32;
+    val e = 2u32..1i32;
+    val f: Range<Read> = v..true;
+    val g: Range<i32> = 1..=2;
+    val h = (..).end_bound();
+    val hole: Range<_> = v..b;
+    val inferred = Range { start: v, end: b };
+    val reversed = Range { start: b, end: v };
+    val nested: Range<(_, u8)> = (v, 1u8)..(b, 2u8);
+    val swapped: Range<(_, u8)> = (b, 2u8)..(v, 1u8);
+    val explicit = Range<_> { start: v, end: b };
+    val opposite = Range<_> { start: b, end: v };
+    val annotated: Range<_> = Range { start: v, end: b };
+    val whole: _ = Range { start: v, end: b };
+    val tuple = Range<(_, u8)> { start: (v, 1u8), end: (b, 2u8) };
+    val aliased: Readings<_> = Range { start: (v, v), end: (v, b) };
+    val shared_literal: Pair<_> = (v..v, Range { start: v, end: b });
+    val shared_sugar: Pair<_> = (v..v, v..b);
+    val bounded: Readers<_> = 1u8..2u8;
+    for letter in 'a'..='z' {}
+    for item in 1..{}
+}

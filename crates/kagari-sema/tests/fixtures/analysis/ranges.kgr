@@ -1,0 +1,117 @@
+use core::ops::{Bound, RangeBounds};
+use std::ops::Range as Span;
+
+struct Range {}
+
+trait Read {
+    fn read(self) -> i32;
+}
+
+struct B {}
+
+impl Read for B {
+    fn read(self) -> i32 {
+        1
+    }
+}
+
+type Views = Span<Read>;
+type Interval<T> = Span<T>;
+type Readings<T> = Span<(Read, T)>;
+type Pair<T> = (Span<T>, Span<T>);
+type Callback<T> = (Span<T>, fn(T) -> i32);
+
+fn forms(b: B) {
+    val local = Range {};
+    val words = "a".."b";
+    val chars = 'a'..='z';
+    val from = b..;
+    val to =..[b];
+    val through =..=2.5;
+    val all =..;
+    val same = core::ops::RangeFull {};
+    val first: String = words.start;
+    val last: char = chars.end;
+    val explicit: Span<u8> = 1..4;
+    val left = 1..4u8;
+    val defaults = 2..5;
+    val values = [1, 2];
+    for i in 0..=1 {
+        val selected = values[i];
+    }
+    val right = 1u8..4;
+    val nested = None..Some(2u8);
+    val reverse = Some(2u8)..None;
+    val bounded: RangeBounds<String> = words;
+    val full: RangeBounds<B> = all;
+    val bound: Bound<B> = full.end_bound();
+    val selected: Bound<u8> = (..).start_bound();
+    for byte in left {
+        val item: u8 = byte;
+    }
+}
+
+fn views(v: Read, b: B) {
+    val a: Views = v..b;
+    val c: Views = b..v;
+    val d = Span<Read> { start: v, end: b };
+    val e = Span<Read> { end: v, start: b };
+    val inferred = v..v;
+    val partial: Span<(Read, _)> = (v, 1u8)..(b, 2);
+    val exact: Span<(_, u8)> = (v, 1)..(v, 2);
+    val literal = Span<_> { start: v, end: v };
+    val aliased: Interval<_> = 3u8..4u8;
+    val readings: Readings<_> = (b, 3u8)..(v, 4);
+    val mixed = Span<(Read, _)> { start: (b, v), end: (v, v) };
+    val supplied: Pair<Read> = (b..b, Span { start: v, end: b });
+    val shared: Pair<_> = (5u8..6u8, 7..8);
+    val options: Pair<_> = (Some(v)..Some(v), None..None);
+    val callback: Callback<_> = (v..v, |item| item.read());
+}
+
+fn direct(b: Bound<u8>) {
+    val right = b..(..).end_bound();
+    val left = (..).end_bound()..b;
+}
+
+fn literals(b: Bound<u8>) {
+    val first = Span { start: (..).end_bound(), end: b };
+    val last = Span { end: b, start: (..).end_bound() };
+}
+
+fn solving(b: Bound<u8>) {
+    val n = 1;
+    val right = b..(..).end_bound();
+    val left = (..).end_bound()..b;
+}
+
+fn generic<T, R: RangeBounds<T>>(r: R) -> Bound<T> {
+    r.start_bound()
+}
+
+fn typed<T: Read>(a: T, b: T) -> Views {
+    a..b
+}
+
+trait Output {
+    type Item;
+}
+
+impl Output for B {
+    type Item = u8;
+}
+
+fn projected(value: <B as Output>::Item) {
+    val before = value..1;
+    val after = 1..value;
+}
+
+fn stop() -> ! {
+    loop {}
+}
+
+fn exits() {
+    val first = stop()..1u8;
+    val last = 1u8..stop();
+    val only = stop()..;
+}

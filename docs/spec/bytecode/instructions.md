@@ -18,11 +18,13 @@ zero bits. Signed fields use two's complement. `BC` is B + 256*C.
 **I2.** Tag `00 Wide` is a prefix with the three high bytes for the next
 primary's register lanes. At least one high byte must be nonzero.
 Unused, flag, literal and index lanes have zero high bytes. A missing,
-nested or trailing prefix, unlisted opcode (including 1c and 4b–4d),
-nonzero reserved bits or truncated extension fails decoding. Long
-forms below are legal even when a short form fits. PC zero is the first
-word. PC counts words and points to the prefix if present. Extension
-words are never executable starts.
+nested or trailing prefix, nonzero reserved bits or a truncated extension
+fails decoding. Reject unlisted opcodes (including unassigned 1c, 4b–4d,
+5f and 60) at every primary, even after Wide or in unreachable code.
+Without a defined instruction length there is no reliable next PC. Do
+not test operands or extension bytes as opcodes. Long forms below are
+legal even when a short form fits. PC counts words from zero and points
+to the prefix if present. Extension words are never executable starts.
 
 Register lanes use `s` scalar, `r` reference, `v` bank selected by
 the instruction or descriptor, `d` result register, `R S` reference
@@ -186,11 +188,14 @@ is zero. Dispatch receiver A is separate from the staged arguments.
 | 63 IdentityEq | s r r | — | L | Bool A = same object B and C |
 | 64 IdentityNotEq | s r r | — | L | Negation of 63 |
 
-**I6.** Construction consumes fields in order from the two banks.
-The destination type selects the tuple layout. Otherwise the layout
-index selects the module's struct or enum list and must agree with
-the actual slot type. Field, variant and payload indices are zero-based
-and checked against the indicated layout. Validate access, writes and
+**I6.** Construction consumes fields in declaration order, advancing
+only the bank of the current field under [C2](../bytecode.md#outgoing-argument-windows).
+Check the initialized slots at consumption, not the order of staging
+moves or any inferred source evaluation order. The destination type
+selects the tuple layout. Otherwise the layout index selects the
+module's struct or enum list and must agree with the actual slot type.
+Field, variant and payload indices are zero-based and checked against
+the indicated layout. Validate access, writes and
 exact types. MakeStruct requires access to every field. Initial values
 are legal for immutable fields. A later store requires write access.
 A payload read checks the live tag before access. A cell
@@ -284,19 +289,17 @@ in member order. The digest is an execution value, never a file ID.
 
 ## Ranges
 
-| Tag and operation | A B C | Extension | Effect | Action |
-| --- | --- | --- | --- | --- |
-| 5f MakeRange | r s s | kind | AE | Build A from optional start B and end C |
-| 60 RangeBound | r r s | import:16 layout:16 | ACEP | A = bound of B selected by Bool C |
+Example of [I6](#objects-and-cells), not an instruction family. Use 2d
+with the module's [value struct](records.md#5-layouts-imports-and-dispatch)
+operand. For `Range<I32>`, stage `start` and `end` at S and S+1 with
+07 and set R to zero. Staging S+1 first is legal. Exchanging the two
+values can change the result, not its validity. For `RangeTo<String>` use
+06 at R and zero S. `RangeFull` consumes no fields and has both bases
+zero. All three write a reference local.
 
-**I9.** Kind bits 0, 1 and 2 indicate start, end and inclusive end.
-Valid words are 0, 1, 2, 3, 6 and 7. For 5f the complete kind must equal
-A's Range kind. Missing endpoints have zero lanes.
-Present endpoints match the exact element type. For 60 the binding
-must be the installed range-bound operation with parameters (type of B,
-Bool) and result equal to the referenced closed Bound enum in the
-module's enum list. Use Bound of B's element type. For RangeFull the
-installed application determines the element type. Only the authorized
-owner may invoke this operation and only through 60. False requests the lower bound, true the upper.
-The absent side yields Unbounded. A present lower or inclusive upper
-is Included. A present exclusive upper is Excluded.
+Script methods read fields with 2f or 30 and construct the selected
+`Bound<T>` variant with 2e. For `RangeFull`, the closed method or
+`RangeBounds<T>` view supplies T, not the receiver. Use ordinary direct
+or interface calls (18 or 4f) for bound access and iteration. Neither
+construction nor projection requires an iterator or a Native import.
+See the [word vectors](conformance.md#range-values).

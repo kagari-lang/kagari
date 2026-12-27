@@ -275,7 +275,6 @@ impl<Name> Query<Name> {
                 Some(TypeHead::Array) => Some(TypeHead::Array),
                 Some(TypeHead::Tuple(n)) => Some(TypeHead::Tuple(*n)),
                 Some(TypeHead::Function(n)) => Some(TypeHead::Function(*n)),
-                Some(TypeHead::Range(range)) => Some(TypeHead::Range(*range)),
             })
         };
         Some(match self {

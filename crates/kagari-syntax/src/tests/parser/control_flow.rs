@@ -1,6 +1,9 @@
+use kagari_source::diagnostic::DiagnosticKind;
+
 use crate::{
     ast::{
         borrow::AstNode,
+        site::Required,
         views::{ConditionView, ExprView, StmtView},
         visit::NodeRef,
     },
@@ -134,6 +137,69 @@ fn conditions_allow_struct_expressions_inside_delimiters() {
             true
         });
         assert_eq!(constructors, 1, "{condition}");
+    }
+}
+
+#[test]
+fn inclusive_for_range_keeps_the_body_and_following_grouped_statement() {
+    for (start, end, after) in [
+        (Some("0i32"), None, "after()"),
+        (None, None, "after({ work(); value })"),
+        (Some("0i32"), Some("{ limit }"), "after()"),
+        (Some("0i32"), Some("{ factory }(n).limits[0]?"), "after()"),
+    ] {
+        let header = format!(
+            "{}..={}",
+            start.unwrap_or_default(),
+            end.unwrap_or_default()
+        );
+        let text = format!("fn f() {{ for i in {header} {{ consume(i); }} ({after}); }}");
+        let parsed = common::parse(&text);
+        let diagnostics = parsed.diagnostics();
+        let open = text.find("{ consume").unwrap();
+        if end.is_none() {
+            assert_eq!(diagnostics.len(), 1, "{text}: {diagnostics:?}");
+            assert_eq!(
+                diagnostics[0].kind,
+                DiagnosticKind::ExpectedExpression,
+                "{text}"
+            );
+            assert_eq!(diagnostics[0].span.unwrap().start, open);
+        } else {
+            assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
+        }
+
+        let module = parsed.module();
+        let body = common::first_function(&module).body().unwrap();
+        let mut statements = body.statements();
+        let Some(StmtView::ExprStmt(first)) = statements.next() else {
+            panic!("expected loop statement: {text}")
+        };
+        let Some(ExprView::ForExpr(loop_expr)) = first.expr() else {
+            panic!("expected for: {text}")
+        };
+        let Some(ExprView::RangeExpr(range)) = loop_expr.iterable() else {
+            panic!("expected range: {text}")
+        };
+        assert_eq!(range.source_text(), header);
+        assert!(range.inclusive());
+        assert_eq!(range.start().as_ref().map(AstNode::source_text), start);
+        assert_eq!(range.end().as_ref().map(AstNode::source_text), end);
+        if end.is_none() {
+            assert!(
+                matches!(range.data().end, Some(Required::Missing { at }) if at as usize == open)
+            );
+        }
+        assert_eq!(loop_expr.body().unwrap().source_text(), "{ consume(i); }");
+        let Some(StmtView::ExprStmt(next)) = statements.next() else {
+            panic!("expected grouped statement: {text}")
+        };
+        let Some(ExprView::ParenExpr(group)) = next.expr() else {
+            panic!("expected parentheses after loop: {text}")
+        };
+        assert_eq!(group.expr().unwrap().source_text(), after);
+        assert!(statements.next().is_none());
+        assert!(body.tail_expr().is_none());
     }
 }
 

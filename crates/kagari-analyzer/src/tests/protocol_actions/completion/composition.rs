@@ -3,12 +3,13 @@ use super::{
     from_value, items, json,
 };
 use lsp_types::{
-    CompletionContext, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
-    CompletionTriggerKind, DiagnosticSeverity, DidChangeConfigurationParams, DocumentSymbolParams,
-    DocumentSymbolResponse, InsertTextFormat, Location, Position, Range, SignatureHelpParams,
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse,
+    CompletionTextEdit, CompletionTriggerKind, DiagnosticSeverity, DidChangeConfigurationParams,
+    DocumentSymbolParams, DocumentSymbolResponse, HoverContents, HoverParams, InsertTextFormat,
+    Location, MarkupContent, MarkupKind, Position, Range, SignatureHelpParams,
     TextDocumentIdentifier, TextDocumentPositionParams, Uri,
     notification::DidChangeConfiguration,
-    request::{Completion, DocumentSymbolRequest, SignatureHelpRequest},
+    request::{Completion, DocumentSymbolRequest, HoverRequest, SignatureHelpRequest},
 };
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/lsp/completion-applications.kgr");
@@ -111,6 +112,108 @@ fn triggered_items(
         panic!("{result:?}")
     };
     list.items
+}
+
+#[test]
+fn range_fields_and_hover_recover_after_missing_inclusive_ends() {
+    let source = include_str!("../../../../tests/fixtures/lsp/completion-ranges.kgr");
+    let draft = source.replace("..='😁'", "..=").replace("..=7u8", "..=");
+    let scratch = Scratch::new();
+    let root = scratch.package("ranges", source);
+    let file = file_uri(&root.join("root.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    client.open(&file, 1, &draft);
+
+    let diagnostics = client.wait_diagnostics(&file, 1).diagnostics;
+    let errors = diagnostics
+        .iter()
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 2, "{diagnostics:?}");
+    // The parser points at the next token; the first emoji occupies two UTF-16 units.
+    for (error, (line, column)) in errors.iter().zip([(1, 24), (2, 19)]) {
+        assert!(code_of(error, "E0012"), "{error:?}");
+        assert_eq!(
+            error.range,
+            Range::new(Position::new(line, column), Position::new(line, column + 1))
+        );
+    }
+
+    let check_hover = |client: &mut TestLspClient, text: &str, binding: &str, ty: &str| {
+        let range = find_range(text, binding);
+        let hover = client
+            .roundtrip::<HoverRequest>(HoverParams {
+                text_document_position_params: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(file.clone()),
+                    range.start,
+                ),
+                work_done_progress_params: Default::default(),
+            })
+            .unwrap()
+            .expect("range binding hover");
+        assert_eq!(hover.range, Some(range));
+        assert_eq!(
+            hover.contents,
+            HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: format!("```kgr\n{binding}: {ty}\n```"),
+            })
+        );
+    };
+    check_hover(&mut client, &draft, "suffix", "RangeFrom<String>");
+    check_hover(&mut client, &draft, "whole", "RangeFull");
+
+    client.change(&file, 2, source);
+    let repaired = client.wait_publication(|p| p.uri == file && p.version == Some(2));
+    assert!(repaired.diagnostics.is_empty(), "{repaired:?}");
+    check_hover(&mut client, source, "closed", "RangeInclusive<char>");
+    check_hover(&mut client, source, "prefix", "RangeToInclusive<u8>");
+    check_hover(&mut client, source, "words", "Range<String>");
+    check_hover(&mut client, source, "limit", "RangeTo<i32>");
+
+    // At `closed.¦end` the untouched word belongs to the right of the cursor.
+    for (receiver, ty, expected) in [
+        ("closed.", "char", &["end", "start"][..]),
+        ("prefix.", "u8", &["end"]),
+        ("suffix.", "String", &["start"]),
+    ] {
+        let at = find_range(source, receiver).end;
+        let list = triggered_items(&mut client, &file, at, ".");
+        let mut labels = Vec::new();
+        for item in list
+            .iter()
+            .filter(|i| i.kind == Some(CompletionItemKind::FIELD))
+        {
+            assert_eq!(item.detail.as_deref(), Some(ty), "{item:?}");
+            let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+                panic!("missing field edit: {item:?}")
+            };
+            assert_eq!(edit.range, Range::new(at, at));
+            assert_eq!(edit.new_text, item.label);
+            labels.push(item.label.as_str());
+        }
+        labels.sort_unstable();
+        assert_eq!(labels, expected, "{receiver}");
+    }
+
+    // A nonempty prefix at `closed.e¦nd` owns the entire field name.
+    let cursor = find_range(source, "closed.e").end;
+    let end = items(&mut client, &file, cursor)
+        .into_iter()
+        .find(|item| item.kind == Some(CompletionItemKind::FIELD) && item.label == "end")
+        .expect("end field after a typed prefix");
+    let Some(CompletionTextEdit::Edit(edit)) = end.text_edit else {
+        panic!("missing field replacement")
+    };
+    assert_eq!(
+        edit.range,
+        Range::new(
+            find_range(source, "closed.").end,
+            find_range(source, "closed.end").end
+        )
+    );
+    assert_eq!(edit.new_text, "end");
+    client.shutdown();
 }
 
 #[test]

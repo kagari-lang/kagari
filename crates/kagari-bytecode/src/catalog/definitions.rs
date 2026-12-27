@@ -8,19 +8,12 @@ use super::{
 use crate::{
     program::{
         CompactModule, CompactTarget, ModuleRef,
-        contract::{BodyRole, Layout, Native, Row, ServiceRole, Shape, callable_symbol},
+        contract::{BodyRole, Layout, Row, ServiceRole, Shape, callable_symbol},
     },
     verify::{Rule, VerifyError},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_exec::native_import::foundation::FoundationNative;
-use kagari_types::{
-    language::binding,
-    range::RangeKind,
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-    visibility::Visibility,
-};
+use kagari_types::{ty::TyKind, visibility::Visibility};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<(), VerifyError> {
@@ -179,9 +172,6 @@ pub(super) fn verify(graph: &Graph<'_>, cancel: &CancellationToken) -> Result<()
                     && valid_access(import.access),
                 "Native binding owner or access",
             )?;
-            if let Some(FoundationNative::RangeBound(kind)) = FoundationNative::for_id(id) {
-                range_bound(graph, module, import, kind)?;
-            }
             if let Some(row) = import.result_adapter {
                 let table = graph.table(owner, row)?;
                 Rule::Link.require(
@@ -319,47 +309,4 @@ fn definition(
         }
     }
     Ok(())
-}
-
-fn range_bound(
-    graph: &Graph<'_>,
-    module: &CompactModule,
-    native: &Native,
-    kind: RangeKind,
-) -> Result<(), VerifyError> {
-    let invalid = "RangeBound native contract";
-    let ([item], [range, flag], TyKind::Enum(bound)) = (
-        native.instance.arguments.as_slice(),
-        native.signature.params.as_slice(),
-        native.signature.result.kind(),
-    ) else {
-        return Err(Rule::Link.invalid(invalid));
-    };
-    let element = if kind == RangeKind::Full {
-        &Ty::builtin(BuiltinType::Unit)
-    } else {
-        item
-    };
-    Rule::Link.require(
-        native.instance.module() == &module.identity
-            && native.callbacks.is_empty()
-            && native.result_adapter.is_none()
-            && native.receiver_access.is_none()
-            && matches!(range.kind(), TyKind::Range(payload, actual) if *actual == kind && payload.as_ref() == element)
-            && *flag == Ty::builtin(BuiltinType::Bool)
-            && bound.declaration == binding::bound_declaration()
-            && bound.single_argument() == Some(item),
-        invalid,
-    )?;
-    let Some(layout) = graph
-        .layout(&native.signature.result)
-        .and_then(Layout::enumeration)
-    else {
-        return Err(Rule::Link.invalid(invalid));
-    };
-    Rule::Link.require(
-        matches!(layout.variants.as_slice(), [included, excluded, absent]
-        if included.payload.iter().eq([item]) && excluded.payload.iter().eq([item]) && absent.payload.is_empty()),
-        invalid,
-    )
 }

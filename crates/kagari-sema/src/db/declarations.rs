@@ -11,7 +11,11 @@ use crate::{
     analysis::error::AnalysisError,
     db::SemanticDb,
     declarations::{AuthoredDeclarations, Declarations},
-    language::{attributes::Attributes, items as language_items, types::validate_constructors},
+    language::{
+        attributes::Attributes,
+        items as language_items,
+        types::{validate_constructors, validate_range_headers},
+    },
 };
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS, observe};
 use kagari_hir::{
@@ -160,6 +164,7 @@ pub(super) fn finish_declarations(
             authored,
             cancel,
         )?;
+        validate_range_headers(&declared.lowered, &declared.declarations, cancel)?;
         let has_header_errors = parsed.has_header_errors(&declared.names.diagnostics, cancel)?;
         let mut diagnostics = declared.names.diagnostics.clone();
         diagnostics.extend(parsed.diagnostics().cloned());

@@ -43,6 +43,12 @@ const LIMIT: i32 = 1 + 2;
 static val BASE: i32 = 5;
 
 fn read(x: Number, r: model::Record, reader: Reader<i32>) -> i32 {
+    val _numbers =
+        {
+            val start: Number = x;
+            start
+        }..x;
+    val _bytes = 1u8..2u8;
     val n = x + INITIAL;
     reader.pick(n) + x.add(r.age) + LIMIT + BASE
 }

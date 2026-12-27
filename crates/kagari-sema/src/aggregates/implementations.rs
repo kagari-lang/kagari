@@ -1130,7 +1130,7 @@ fn occurs_in_constructor(parameter: &Ty, ty: &Ty) -> bool {
             | TyKind::ValueStruct(n)
             | TyKind::Enum(n) => pending.extend(&n.arguments),
             TyKind::Tuple(items) => pending.extend(items),
-            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
+            TyKind::Array(item) => pending.push(item),
 
             TyKind::Function { params, result } => {
                 pending.extend(params);

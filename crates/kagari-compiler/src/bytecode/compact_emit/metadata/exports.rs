@@ -19,7 +19,6 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, PublicItem, inherent::InherentTable},
     exports::TypeExport,
     ids::FunctionRef,
-    native_import::foundation::FoundationNative,
 };
 use kagari_mir::program::MirChanges;
 use kagari_types::{
@@ -186,9 +185,7 @@ impl Links<'_> {
             for (importer, imports) in self.natives.iter().enumerate() {
                 for (index, native) in imports.values.iter().enumerate() {
                     check_cancel(cancel)?;
-                    if native.binding.module() != &module.identity
-                        || FoundationNative::for_id(&native.binding).is_some()
-                    {
+                    if native.binding.module() != &module.identity {
                         continue;
                     }
                     let target = CompactTarget::Native(Row::new(ModuleRef::new(importer), index));
@@ -402,19 +399,10 @@ impl Links<'_> {
                             check_cancel(cancel)?;
                             export(ty.clone(), type_inputs(ty));
                         }
-                        match NativeTypeConstructor::from_definition(id) {
-                            Some(NativeTypeConstructor::String) => {
-                                export(Ty::builtin(BuiltinType::String), vec![])
-                            }
-                            Some(NativeTypeConstructor::Range(kind))
-                                if NativeTypeConstructor::Range(kind).arity() == 0 =>
-                            {
-                                export(
-                                    Ty::range(Box::new(Ty::builtin(BuiltinType::Unit)), kind),
-                                    vec![],
-                                )
-                            }
-                            _ => {}
+                        if let Some(NativeTypeConstructor::String) =
+                            NativeTypeConstructor::from_definition(id)
+                        {
+                            export(Ty::builtin(BuiltinType::String), vec![]);
                         }
                     }
                     TypeExport::Closed(ty) => export(ty.clone(), vec![]),

@@ -228,6 +228,13 @@ ordinary storage from retention by a computation.
   requires a live capability. Host results undergo the same ownership and
   authority checks before transfer, including nested result components.
 
+[Range construction](syntax.md#range-expressions) is an ordinary field store.
+For example, reject storing `(0, (player, 1))` as a `RangeFrom` start when
+`player` is a scoped or durable Host capability. Tuple nesting cannot hide
+it. A stored interface or closure endpoint still participates in reachable
+retention checks before suspension. These checks apply equally to loaded
+products without source; a well-formed field type is not dynamic authority.
+
 ## Kagari-side semantics
 
 Compile-time resolution chooses the checked field/method and receiver carrier.

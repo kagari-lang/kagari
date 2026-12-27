@@ -49,6 +49,75 @@ and distinct from None. No call or opcode encoding changes.
   An empty array of this type is valid under L2 with an indirect edge.
   A self-index in the type arguments fails T1 before layout derivation.
 
+## Range values
+
+Use independent Script definitions, not a claim to a fixed provider.
+M1 imports M0 directly. Let S0–S5 be `Range`, `RangeInclusive`,
+`RangeFull`, `RangeTo`, `start`, `end`. These are graph Type rows
+without the count. Neither source nor an iteration implementation is
+needed. Repeat with M0 in a companion and no optional sections.
+
+```text
+03                T0 I32
+0d                T1 String
+18 00 00 01 00    T2 Range<I32>
+18 00 01 01 00    T3 RangeInclusive<I32>
+18 00 02 00       T4 RangeFull
+18 00 03 01 01    T5 RangeTo<String>
+```
+
+M0 has only the following four Layout rows (count omitted). Its F5 type
+map is [2,0,3,4,5,1] and string map [4,5]. Each row starts with its
+local type, public access and field count. M1's struct operands resolve
+to [T2,T3,T4,T5]. The layout index in a word addresses **that list**.
+
+```text
+00 02 02  00 02 00 01  01 02 00 01
+02 02 02  00 02 00 01  01 02 00 01
+03 02 00
+04 02 01  01 02 00 05
+```
+
+In M1 use an ordinary `(I32, I32) -> I32` body with just the two scalar
+parameters, one T2 reference local and two outgoing scalar positions.
+For inputs (3,8) this returns 8. The first move stages `end`, not `start`.
+
+```text
+07 03 01 00                PC 0   out[3] = s1
+07 02 00 00                PC 1   out[2] = s0
+2d 00 02 00  00 00 00 00   PC 2   r0 = MakeStruct layout 0, R=0, S=2
+2f 00 00 00  00 00 01 00   PC 4   s0 = r0.field[1]
+1b 00 00 00                PC 6   return s0
+```
+
+Mutate one fact at a time. Keep enclosing counts, maps, signatures and
+digests consistent so that each case reaches its intended check.
+
+* Reverse the two moves: still 8. Exchange only their source lanes:
+  the fields become (8,3) and the result is 3. Both are valid. Two
+  reads of s0 are also valid. No check compares the endpoint values.
+* Change PC 0 to `07 02 01 00`: slot 3 is empty. Separately use U32
+  for parameter and local s1. C2/V-FLOW rejects the missing or mistyped
+  input at PC 2, even though U32 and I32 have equal width.
+* Select layout 1 at PC 2 while retaining T2 for r0: I6 rejects the
+  different nominal destination. Make just `start` owner-only in T2:
+  M1 cannot initialize it even though PC 4 reads only `end`. Replace
+  PC 4 with `53 00 00 00 00 00 01 00`: I6 forbids field mutation.
+  Comparing r0 with itself by 63 into a Bool local also fails I6.
+* In a separate `() -> T4` body with just r0:T4 and no outgoing capacity,
+  `2d 00 00 00 02 00 00 00 1a 00 00 00` returns the empty value.
+  For `(String) -> T5` with r0:String, r1:T5 and one outgoing reference,
+  `06 02 00 00 2d 02 00 01 03 00 00 00 1a 01 00 00` preserves the
+  input through collection. Read field 0 with 30, not 2f (I6).
+
+For a separate Script control, iterate `3..8` using local methods with
+[Core behavior](../builtins.md#iteration-protocols). Repeat with both
+staging orders above and without an optimization witness: each yields
+3 through 7. Change only the local `end_bound` to return `Included`
+instead of `Excluded`: now expect 3 through 8. In contrast, remap the
+same call in a fixed implementation to an unapproved target: B2 must
+refuse binding, not fall back. See [patch controls](patches.md#independent-vectors).
+
 ## A complete standalone package
 
 A KPKG named `p` has one local module `p`, private ordinary function
@@ -102,8 +171,9 @@ satisfying a verifier test.
 | --- | --- |
 | Remove the last byte | F1 truncated file |
 | Edit byte 9a without updating digest | F1 inconsistent pool |
+| Replace byte 3b with 12 | F1/T1 unknown Type tag, no payload grammar (V-FILE) |
 | Replace byte 53 with 02 | F5 type relocation outside graph |
-| Replace byte 98 with 1c | I2 reserved opcode |
+| Replace byte 98 with 1c, 5f or 60 | I2 unassigned opcode at F0 PC 0 (V-WORD) |
 | Replace byte 9d with 01 | V-WORD return register outside locals |
 | Replace bytes 98–9b with `05 00 00 00` | V-FLOW read of uninitialized scalar 0 |
 | Replace bytes 98–9b with `0f 00 02 00` | V-EDGE target equals word count |
@@ -131,8 +201,9 @@ by the mnemonic, initialized inputs, adequate windows and a legal return.
 | `4f 01 00 00 03 00 09 00` | Receiver ref 1, descriptor 2, scalar result 3 |
 | Unreachable `25 00 00 01` after a return | V-WORD unsupported even for I64 slots |
 | Stage a reference then enter JumpBack or a loop that immediately exits | V-FLOW requires clean windows before the poll or update |
-| `5f 00 00 00 00 00 00 00` into Range kind 3 | I9 missing required endpoints |
-| Use the RangeBound import via 5e | L3 rejects the invocation even with matching types |
+| `19 00 00 00 5f 00 00 00 1d 00 00 00` in a Unit body; repeat with 60 at PC 1 | I2/V-WORD rejects the unreachable primary at PC 1 |
+| `69 00 00 00 5f 00 00 00` with s0 = I32(191); repeat with 60 at byte 4 | Valid divisor extension, results 1 and 95 respectively |
+| `12 00 02 00` on false Bool s0, followed by two ReturnUnit words | JumpIfFalse to PC 2; a primary is not a Type tag |
 | Array(Never) with count and base zero | 43 accepted, 56 rejected |
 | Join a single 1 MiB + 1 byte String with 44 then display with 51 | Join fits, display faults with StringFormatLimit |
 | Access a function-local static from an unlisted sibling in the same module | M4 rejects access |
@@ -203,3 +274,12 @@ for predecessor, eligibility, access and omission checks.
    one-past-table references and cancellation during admission at their
    owners. A valid representation of one logical graph need not use the
    same compression choices.
+5. Export a closed range application and pass its opaque snapshot back
+   to the same actor after collection. Check the public endpoint and
+   reject a foreign actor's root. A [writable DTO](../embedding-api.md#value-collections)
+   fails even for `RangeFull`. Exercise [G1](../bytecode.md#gc-and-safepoint-metadata)
+   with nested tuple endpoints: neither scoped nor durable Host handles
+   may be stored directly through tuples. Separately retain a scoped
+   handle via a captured cell reachable from an endpoint and reject
+   parking before suspension. These are dynamic checks, not bans on
+   nominal type arguments.

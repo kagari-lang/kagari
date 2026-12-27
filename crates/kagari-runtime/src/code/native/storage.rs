@@ -160,7 +160,7 @@ impl<'a> BufferElements<'a> {
             match ty.kind() {
                 TyKind::Host(_) => return Err(fault(NativeStorageFault::UnsupportedBufferElement)),
                 TyKind::Tuple(items) => self.pending.extend(items),
-                TyKind::Array(item) | TyKind::Range(item, _) => self.pending.push(item),
+                TyKind::Array(item) => self.pending.push(item),
                 TyKind::NativeObject(nominal) if is_buffer_declaration(&nominal.declaration) => {
                     let item = nominal
                         .single_argument()

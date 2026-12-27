@@ -44,7 +44,6 @@ pub(super) fn owned(value: &EntryValue, runtime: &Runtime) -> Result<OwnedResult
             .ok_or_else(invalid);
         }
         TyKind::Tuple(_) => "tuple",
-        TyKind::Range(..) => "range",
         TyKind::Array(_) => "array",
         TyKind::Enum(_) => "enum",
         TyKind::Struct(_) => "struct",
