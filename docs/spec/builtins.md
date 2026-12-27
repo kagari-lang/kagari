@@ -810,7 +810,9 @@ Self::Output`. Protocol subscripts and explicit `container.index(i)` calls use
 the selected method. For a [builtin array](collection-access.md) with a
 concrete element type other than `!`, a `u64` subscript accesses the
 array directly. Other integer widths and signed indices require an explicit
-conversion. Tuple indexing retains its specialized rules. Map and String do not supply indexing here.
+conversion. Tuple indexing retains its specialized rules. Std supplies
+[map and deque reads](collection-access.md#shared-interface-surface);
+String does not supply indexing.
 Returned values obey ordinary value semantics. A returned ordinary Struct shares its
 object identity: `container[i].field = value` requires a writable field but no
 container setter or writeback. A custom getter runs once during target preparation,

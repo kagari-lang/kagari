@@ -541,7 +541,7 @@ trait MutableList<T>: List<T> {
     set(self, index: u64, value: T) -> ()
     sort_by(self, compare: fn(T, T) -> Ordering) -> ()
 }
-trait Map<K, V> {
+trait Map<K, V>: Index<K, Output = V> {
     dyn_iter(self) -> Iterator<Item = (K, V)>
     len(self) -> u64
     is_empty(self) -> bool
@@ -739,7 +739,9 @@ HashSet<T: Eq + Hash> {
 }
 ```
 
-Map insert returns the previous value, if any. Set insert reports new membership. Clear returns unit.
+`map[key]` reads a required value and traps on a miss. Use `get` for a
+recoverable lookup and `insert` for writes. Map insert returns the previous
+value, if any. Set insert reports new membership. Clear returns unit.
 Map remove returns Option<V>; set remove returns bool. Traversal order is unspecified;
 equal map keys keep the last inserted value. HashMap supports shallow array
 snapshots through `from_entries` and `to_entries`. Both hash collections
@@ -910,7 +912,7 @@ VecDeque<T> {
 }
 ```
 
-Deque implements `Iterable`, `FromIterator` and `Default`, with `PartialEq`,
+Deque implements `Index<u64, Output = T>`, `Iterable`, `FromIterator` and `Default`, with `PartialEq`,
 `Eq` and `Debug` conditional on the corresponding element protocols. It does
 not implement `List` or `MutableList`. See the [collection contract](spec/collection-access.md#concrete-std-surface).
 

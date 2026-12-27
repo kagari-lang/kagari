@@ -28,7 +28,7 @@ fn main() -> i32 {
     val writable: MutableMap<String, i32> = map;
     writable.insert("answer", 42);
     val readable: Map<String, i32> = writable;
-    if !(readable.get("answer") == Some(42)) {
+    if !(readable.get("answer") == Some(42) && readable["answer"] == 42) {
         return 0;
     }
     val set: HashSet<i32> = HashSet::new();

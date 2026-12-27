@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, Map, MutableMap, MutableSet};
 use std::hash::{Hash};
 
 struct Key {
-    val value: i32
+    val value: i32,
 }
 
 impl PartialEq for Key {
@@ -20,6 +20,10 @@ impl Hash for Key {
     }
 }
 
+fn required<K, V, M: Map<K, V>>(map: M, key: K) -> V {
+    map[key]
+}
+
 fn main() -> i32 {
     val storage: HashMap<Key, i32> = HashMap::new();
     val map: MutableMap<Key, i32> = storage;
@@ -32,7 +36,7 @@ fn main() -> i32 {
     }
     val read: Map<Key, i32> = map;
     val lookup = Key { value: 1 };
-    if !(read.len() == 1u64 && read.get(lookup) == Some(42)) {
+    if !(read.len() == 1u64 && read.get(lookup) == Some(42) && read[lookup] == 42) {
         return 0;
     }
     val set: MutableSet<Key> = HashSet::from([Key { value: 1 }, Key { value: 1 }]);
@@ -41,5 +45,5 @@ fn main() -> i32 {
     if !(set.len() == 1u64 && set.contains(lookup)) {
         return 0;
     }
-    42
+    required::<Key, i32, HashMap<Key, i32>>(storage, lookup)
 }

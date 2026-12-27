@@ -14,7 +14,7 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{CollectionLiteral, FromElements};
+use core::ops::{CollectionLiteral, FromElements, Index};
 
 use core::option::{Option, Some, None};
 
@@ -107,6 +107,7 @@ impl<T> VecDeque<T> {
     ///     jobs.push_back(1);
     ///     jobs.push_back(2);
     ///     jobs.pop_front();
+    ///     assert_eq(jobs[0], 2);
     ///     assert_eq(jobs.get(0), Some(2));
     ///     assert(jobs.get(1).is_none());
     /// }
@@ -357,6 +358,19 @@ impl<T> Iterable for DequeIter<T> {
 
     fn iter(self) -> Self {
         self
+    }
+}
+
+impl<T> Index<u64> for VecDeque<T> {
+    type Output = T;
+
+    /// Reads from the front and traps on an out-of-range offset.
+    fn index(self, key: u64) -> T {
+        self.guard.check_read();
+        if key >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        self.item_at(key)
     }
 }
 

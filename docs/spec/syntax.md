@@ -1573,7 +1573,7 @@ See [String literals](#string-literals) for decoding and delimiter rules.
   arguments only when the closing `>` is followed by `{`, preserving comparisons.
 
 Unknown annotation members retain error types without suppressing independent
-constraints on known members. For example, `Map<f32, Missing>` reports the invalid
+constraints on known members. For example, `HashMap<f32, Missing>` reports the invalid
 Eq + Hash as well as the unknown type. An unknown key by itself does not establish
 an Eq + Hash violation; nested known key and element applications are still checked.
 Recovery holes do not disprove a structural protocol; known siblings

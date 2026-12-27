@@ -6234,8 +6234,13 @@ full suites and backend matrices remain CI-only.
   and protocol tests passed, including re-resolving generated calls and
   retaining unrelated members when Core is unavailable. Independent review
   found no blocker. A `core` type binder conservatively blocks qualification.
-- E3: Read-only map and deque indexing; preserve recoverable `get` and
-  distinguish key absence from an invalid position.
+- E3: [Read-only indexing](spec/collection-access.md#shared-interface-surface)
+  uses the existing Index protocol. Custom Map providers now implement
+  `Index<K, Output = V>`; migrated both providers and refreshed affected
+  images. Stripped collection families, bundled providers, image freshness,
+  assignment rejection and standalone Std contracts passed. Independent
+  review prompted separate hit/miss witnesses, collision hash counts and
+  exact-end plus maximum deque offsets. Those checks passed. No ABI change.
 - E4: Pattern-binding condition and early-exit templates. No postfix rewrites.
 
 ### Expression editing and generic help

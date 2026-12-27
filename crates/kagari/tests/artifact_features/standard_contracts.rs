@@ -174,6 +174,10 @@ fn source_free_hash_collections_dispatch_through_dynamic_views() {
         .bind::<(), i32>("required_hash_collections")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
+    let missing = program.bind::<(), i32>("missing_map_key").unwrap();
+    let error = actor.call_with_cancel(missing, (), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
+    assert!(error.to_string().contains("map key not found"), "{error}");
     assert_eq!(
         actor.call_with_cancel(collections, (), &cancel).unwrap(),
         4313
@@ -197,6 +201,14 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
         (
             "invalid_deque_cursor",
             "native call failed: collection changed during iteration",
+        ),
+        (
+            "deque_end_index",
+            "native call failed: collection index out of bounds",
+        ),
+        (
+            "invalid_deque_index",
+            "native call failed: collection index out of bounds",
         ),
         (
             "invalid_vec_swap",

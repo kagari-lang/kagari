@@ -244,7 +244,8 @@ impl<T> Iterable for MutableList<T> {
 
 /// Read-only access to key and value pairs. The view shares the table with
 /// its writer. A missing key and a stored default value are distinct.
-pub trait Map<K, V> {
+/// Index only known keys; use `get` when absence is expected.
+pub trait Map<K, V>: Index<K, Output = V> {
     /// Opens a cursor over key and value pairs. Do not depend on traversal order.
     ///
     /// # Examples
@@ -311,6 +312,7 @@ pub trait Map<K, V> {
     ///
     /// fn main() {
     ///     val view: Map<String, i32> = HashMap::from_entries([("tea", 3)]);
+    ///     assert_eq(view["tea"], 3);
     ///     assert_eq(view.get("tea"), Some(3));
     ///     assert(view.get("milk").is_none());
     /// }

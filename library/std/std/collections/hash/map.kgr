@@ -18,7 +18,7 @@ use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{CollectionLiteral, FromEntries};
+use core::ops::{CollectionLiteral, FromEntries, Index};
 
 use core::option::{Option, Some, None};
 
@@ -294,6 +294,18 @@ impl<K, V> Iterable for HashMap<K, V> where K: Eq + Hash {
     fn iter(self) -> HashMapIter<K, V> {
         self.table.guard.check_read();
         HashMapIter<K, V> { values: self, index: 0u64, revision: self.table.revision }
+    }
+}
+
+impl<K, V> Index<K> for HashMap<K, V> where K: Eq + Hash {
+    type Output = V;
+
+    /// Returns the stored value or panics if the key is absent. Use `get` for optional lookup.
+    fn index(self, key: K) -> V {
+        match self.get(key) {
+            Some(value) => value,
+            None => core::panic::panic("map key not found"),
+        }
     }
 }
 

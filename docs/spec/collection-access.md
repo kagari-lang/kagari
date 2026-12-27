@@ -159,7 +159,7 @@ Views do not copy collection storage.
 | --- | --- |
 | `List<T>` | `len`, `is_empty`, `get`, `dyn_iter` and inherited `Index<u64, Output=T>` |
 | `MutableList<T>` | `push`, `pop`, `insert`, `remove`, `clear`, `set`, `sort_by` |
-| `Map<K,V>` | `len`, `is_empty`, `contains_key`, `get`, `dyn_iter` |
+| `Map<K,V>` | `len`, `is_empty`, `contains_key`, `get`, `dyn_iter` and inherited `Index<K, Output=V>` |
 | `MutableMap<K,V>` | `insert`, `remove`, `clear` |
 | `Set<T>` | `len`, `is_empty`, `contains`, `dyn_iter` |
 | `MutableSet<T>` | `insert`, `remove`, `clear` |
@@ -189,6 +189,13 @@ explicit conversion or a change to `u64`, as in `val i = 0u64;`. Check the
 domain before converting signed positions. Tuple selectors, map keys and custom `Index<Key>`
 implementations retain their own contracts. Vec uses its checked `Index<u64>`
 implementation.
+
+`Map<K, V>` requires `Index<K, Output = V>`. Custom maps must supply a
+read consistent with their own lookup policy, trapping on absence. For
+`HashMap` (including through `Map` and `MutableMap`), `map[key]` performs
+one lookup and reports `ScriptPanic` with `map key not found` on a miss.
+Use `get(key)` for `Option<V>` and `insert(key, value)` to replace a value.
+Neither a map nor a deque permits indexed replacement or compound assignment.
 
 For `a: [T]` with concrete `T` other than `!`, `a[i]` with a `u64`
 index reads storage directly, just as assignment writes it. Evaluate the
@@ -272,7 +279,9 @@ the commit changes neither value nor cursor revision.
 ### `VecDeque<T>`
 
 A deque is a shared double-ended sequence, not a `List` or `MutableList`.
-`get` uses a zero-based offset from the front; missing entries, including the
+`Index<u64, Output = T>` reads a zero-based offset from the front, even
+across a wrap. Offsets at or beyond `len()` trap with `HostCallFailure`.
+`get` uses the same offset; missing entries, including the
 front or back of an empty deque, return `None`. Pushes return `()`.
 A successful push or pop, or any successful `clear`, invalidates cursors; an
 empty pop returns `None` without invalidating them. `clear` keeps the backing
@@ -460,7 +469,7 @@ source items' shared identity and checks source revisions before subsequent read
 ## Compiler, artifacts and host boundaries
 
 The six authored Std traits own their methods and parents. Navigation resolves
-the List `Index` parent, each `dyn_iter` and the six `Iterable` implementations
+the List and Map `Index` parents, each `dyn_iter` and the six `Iterable` implementations
 to their authored declarations. Runtime implements shared storage operations.
 Sema checks coercions and implementation selection.
 Completion exposes only

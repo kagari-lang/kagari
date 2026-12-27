@@ -82,6 +82,9 @@ pub fn required_hash_collections() -> i32 {
     if map.len() != 2 || map.get(2) != Some(11) || map_alias.get(3) != Some(7) {
         return 0;
     }
+    if table[2] != 11 || writable_map[3] != 7 || map[2] != 11 {
+        return 0;
+    }
     var map_total = 0;
     for (key, value) in map {
         map_total += key * value;
@@ -155,6 +158,26 @@ pub fn required_deque_random_math() -> bool {
         !projection.next_bool() &&
         projection.range_i64(-8i64, 8i64) == 4i64 &&
         gcd(-54i64, 24i64) == 6u64
+}
+
+pub fn missing_map_key() -> i32 {
+    val map: Map<String, i32> = HashMap::["tea": 3];
+    if map.get("coffee").is_none() {
+        return map["coffee"];
+    }
+    0
+}
+
+pub fn deque_end_index() -> bool {
+    val deque: VecDeque<i32> = VecDeque::with_capacity(2);
+    deque.push_front(1);
+    deque.push_back(2);
+    deque[deque.len()] == 1
+}
+
+pub fn invalid_deque_index() -> bool {
+    val deque = VecDeque::[1, 2];
+    deque[18446744073709551615u64] == 1
 }
 
 pub fn invalid_deque_cursor() -> bool {

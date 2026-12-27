@@ -1,7 +1,7 @@
 use std::collections::{Map, map_content_equal};
 
 struct Key {
-    val tag: i32
+    val tag: i32,
 }
 
 impl PartialEq for Key {
@@ -13,7 +13,7 @@ impl PartialEq for Key {
 impl Eq for Key {}
 
 struct Value {
-    val number: i32
+    val number: i32,
 }
 
 impl PartialEq for Value {
@@ -23,7 +23,7 @@ impl PartialEq for Value {
 }
 
 struct Pairs {
-    val entries: Vec<(Key, Value)>
+    val entries: Vec<(Key, Value)>,
 }
 
 impl Iterable for Pairs {
@@ -32,6 +32,14 @@ impl Iterable for Pairs {
 
     fn iter(self) -> std::collections::VecIter<(Key, Value)> {
         self.entries.iter()
+    }
+}
+
+impl core::ops::Index<Key> for Pairs {
+    type Output = Value;
+
+    fn index(self, key: Key) -> Value {
+        self.get(key).expect("missing pair")
     }
 }
 
@@ -70,18 +78,21 @@ impl Map<Key, Value> for Pairs {
 fn main() -> i32 {
     val a: Map<Key, Value> = Pairs {
         entries: Vec::from(
-            [(Key { tag: 1 }, Value { number: 1 }), (Key { tag: 2 }, Value { number: 0 })]
-        )
+            [(Key { tag: 1 }, Value { number: 1 }), (Key { tag: 2 }, Value { number: 0 })],
+        ),
     };
+    if a[Key { tag: 2 }].number != 0 {
+        return 0;
+    }
     val b: Map<Key, Value> = Pairs {
         entries: Vec::from(
-            [(Key { tag: 3 }, Value { number: 0 }), (Key { tag: 4 }, Value { number: 2 })]
-        )
+            [(Key { tag: 3 }, Value { number: 0 }), (Key { tag: 4 }, Value { number: 2 })],
+        ),
     };
     val c: Map<Key, Value> = Pairs {
         entries: Vec::from(
-            [(Key { tag: 1 }, Value { number: 2 }), (Key { tag: 2 }, Value { number: 2 })]
-        )
+            [(Key { tag: 1 }, Value { number: 2 }), (Key { tag: 2 }, Value { number: 2 })],
+        ),
     };
     val lookup = Key { tag: 3 };
     if a.contains_key(lookup) {

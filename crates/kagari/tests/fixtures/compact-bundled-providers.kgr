@@ -469,6 +469,14 @@ impl Iterable for PairMap {
     }
 }
 
+impl Index<MapKey> for PairMap {
+    type Output = MapValue;
+
+    fn index(self, key: MapKey) -> MapValue {
+        self.get(key).expect("missing pair")
+    }
+}
+
 impl Map<MapKey, MapValue> for PairMap {
     fn dyn_iter(self) -> Iterator<Item = (MapKey, MapValue)> {
         self.iter()

@@ -306,6 +306,28 @@ fn positions_require_u64_for_reads_and_both_assignment_forms() {
 }
 
 #[test]
+fn map_and_deque_index_reads_do_not_grant_replacement() {
+    for (container, key) in [("MutableMap<i32, i32>", "i32"), ("VecDeque<i32>", "u64")] {
+        let source = format!(
+            "use std::collections::*; fn check(a: {container}, k: {key}) {{
+                val value: i32 = a[k]; a[k] = value; a[k] += 1;
+            }}"
+        );
+        let result =
+            crate::tests::analyze_with_standard(&SourceFile::new("index.kgr", source)).unwrap();
+        let errors = result.diagnostics();
+        assert_eq!(errors.len(), 2, "{container}: {errors:?}");
+        for error in errors {
+            assert!(
+                matches!(&error.kind, DiagnosticKind::InvalidAssignmentTarget { reason }
+                if reason == "indexed assignment requires an applicable write operation"),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn partial_index_errors_do_not_hide_known_noninteger_index_types() {
     for (body, invalid) in [("values[(1, missing)];", true), ("values[missing];", false)] {
         let analysis = crate::tests::analyze_with_standard(&SourceFile::new(

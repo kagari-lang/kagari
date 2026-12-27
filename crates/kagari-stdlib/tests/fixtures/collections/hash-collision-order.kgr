@@ -61,7 +61,8 @@ fn map_collisions() -> i32 {
         return 5;
     }
     map.insert(key(3), 33);
-    if map.get(original) != Some(33) || map.get(key(3)) != Some(33) {
+    HASH_CALLS = 0;
+    if map[key(3)] != 33 || HASH_CALLS != 1 || map.get(original) != Some(33) {
         return 6;
     }
     val seen = [false; 196];
