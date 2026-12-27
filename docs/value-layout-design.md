@@ -1260,6 +1260,26 @@ on both engines. These are invocation costs, not retained bytes. They do
 not justify changing heap layout. Keep the generic empty and wide call
 edges open; do not extrapolate from the dead read.
 
+#### Cut 4: residual frames
+
+Use the existing post-iteration operand scan. Only when no component input,
+remaining writer (including hidden writes) or staged component source exists
+can the whole VM mapping disappear. Verified reads require a definition;
+watched lifetimes cannot enter the private iteration rewrite. Mixed bodies
+keep their layout exemplars and existing geometry. Build access ranks only
+through the last actual conversion, including no ranks for a parameter-only
+mapping. No new call convention, per-site overlap or persistent liveness map.
+
+Temporary link observation of the stripped fixed SDK controls showed the
+installed counted paths now omit `manual` and `sweep` component frames
+(ordinary VM extents 4/12 and 10/30 roots/scalars). Both had zero remaining
+staged component words. Prior `sweep` had 32 scalar positions. Preparations
+without the iteration proof retained the ordinary mappings and two-word
+stage. This removes the component rank probe, not the ordinary dispatch
+check or the real calls. Review isolated the writer-only case from staging
+and the empty rank table from frame elimination in the source-free iteration
+controls. Retain the mixed-window, nested await and stripped range tests.
+
 **Design review disposition.** Independent review and cross-checks moved
 storage conversion and consumer admission ahead of group rewriting, kept
 mapped frame geometry fixed and separated callback selection from result
