@@ -111,8 +111,8 @@ checks. The local `for_each` fix covers a field, not this path. Preserve
 
 `HashMap<i32, bool>::n¦;` offers `new()` but accepting yields E0205.
 `HashMap::n¦::<i32, bool>();` inserts `new` and checks. Keep valid
-[explicit enum constructors](../spec/syntax.md#L1558-L1562) separate from
-[call arguments](../spec/syntax.md#L867-L875). The unapplied `new` item also
+[explicit enum constructors](../spec/syntax.md) separate from
+[call arguments](../spec/syntax.md). The unapplied `new` item also
 shows internal `HashMap<#0, #1>` in `detail`; use declaration binder names.
 
 ### I3 — Find the method needed to infer the type
@@ -135,7 +135,7 @@ neither method does. Add `1` to `wrap`: both methods return to the list;
 delete it and they disappear. Keep the missing-argument error. `missing.¦`
 has no known owner and is a negative control.
 
-[Inference recovery](../spec/syntax.md#L840-L860) preserves nominal structure;
+[Inference recovery](../spec/syntax.md) preserves nominal structure;
 [existing assertions](../../crates/kagari-sema/src/analysis/tests/generic_type/recovery.rs#L220-L285)
 check `Cell<Error>` and caller-owned binders, not the exact map receiver.
 [Methods](../../crates/kagari-analyzer/src/methods.rs) and
@@ -174,7 +174,7 @@ Investigate [deferred projections](../../crates/kagari-sema/src/aggregates/imple
 and [member selection](../../crates/kagari-sema/src/typeck/members.rs#L162-L181).
 These are candidate causes, not traces of which branch ran. An unresolved
 projection proves neither a match nor a conflict. Preserve independent
-[known bound failures](../spec/syntax.md#L1575-L1583) and reject invalid codegen.
+[known bound failures](../spec/syntax.md) and reject invalid codegen.
 
 ## Edits that can change meaning
 
@@ -196,7 +196,7 @@ pub fn read() -> i32 { H::MAX }
 Rename `BASE` to `MAX`. Only `m.kgr` changes. The untouched `H::MAX` now
 navigates to the inherent constant instead of the trait. Hover changes from
 `9` to `1`; both files remain free of diagnostics after reopening. This is
-the [specified lookup order](../spec/traits.md#L200-L214), not a compiler
+the [specified lookup order](../spec/traits.md), not a compiler
 error. Renaming to `ALT` or starting with `<H as Limit>::MAX` preserves `9`.
 No runtime execution was needed to observe the change in checked value.
 
@@ -322,7 +322,7 @@ Rust `hir/src/semantics.rs:2844–2856` uses the current generic scope.
 **B3: empty slots after rest.** Match `enum X { Pair(bool, i32, Option<i32>) }`.
 `X::Pair(.., ¦)` omits `Some` and `None`; `X::Pair(.., So¦)` and
 `X::Pair(_, _, ¦)` recover them. `ide/completion/patterns.rs:236–246` excludes
-rest from empty positional projection. Check the [suffix from the end](../spec/syntax.md#L1664-L1668),
+rest from empty positional projection. Check the [suffix from the end](../spec/syntax.md),
 not the number of preceding commas. Rust `ide-completion/src/context/analysis.rs:811–816`
 is a positional comparison, not evidence for this rest case.
 
@@ -345,7 +345,7 @@ is a positional comparison, not evidence for this rest case.
 fn Token() {} }`, `use crate::data::To¦;` offers `Token` but leads to E0103.
 Removing the private function succeeds; ordinary type auto-import can already
 qualify instead. `ide/completion/names.rs:349–374` lists categories separately;
-check [both spaces](../spec/modules.md#L9-L25) as in `ide/imports.rs:319–354`.
+check [both spaces](../spec/modules.md) as in `ide/imports.rs:319–354`.
 With the function public instead, `val t = To¦ {};` offers an auto-import
 and `Token()` yielding `Token() {}` (E0058). Without the function the
 struct auto-import is absent. `Token {}` with the import checks, and `To¦()`
@@ -358,7 +358,7 @@ comparison; Kagari's joint import rule is independent.
 
 **E1: concrete iterator.** Definition on `next` in
 `[1, 2].iter().map(|x| x + 1).next()` returns `core/iter.kgr:77` (trait),
-not [the specified concrete implementation](../spec/standard-declarations.md#L544-L545)
+not [the specified concrete implementation](../spec/standard-declarations.md)
 at [line 822](../../library/core/core/iter.kgr#L822). Hover on `map` knows
 `MapIterator`. Keep the trait target on generic `I: Iterator`. `file.rs:565–570`
 projects the contract and `snapshot.rs:231–257` specializes derive sites.
@@ -427,7 +427,7 @@ reset. Compare Rust `editors/code/src/ctx.ts:240–255` and `client.ts:278–281
 **H2–H3: native Tree-sitter plus Zed queries, not WASM host behavior.**
 Append `fn next() {}` on the following line in each case:
 
-- [Valid](../spec/syntax.md#L957) `fn consume(f: fn(i32)) { f(42); }` gives
+- [Valid](../spec/syntax.md) `fn consume(f: fn(i32)) { f(42); }` gives
   zero `function_item` nodes, including the neighbor. Explicit `-> ()` on
   the function type restores two. [The grammar](../../editors/tree-sitter-kagari/grammar.js#L152)
   requires the return type. Check both function captures, indentation and

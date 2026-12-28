@@ -277,7 +277,7 @@ and backslashes must be escaped.
 Cooked byte characters and `b"..."` byte strings support `\'`, `\"`, `\\`, `\n`,
 `\r`, `\t`, `\0` and `\xNN` with exactly two hexadecimal digits covering 00-FF.
 Unicode `\u{...}` escapes and unknown escapes are errors. Unescaped content must
-be ASCII: `b"中文"` is invalid, not an implicit UTF-8 encoding. Escaped arbitrary
+be ASCII: `b"café"` is invalid, not an implicit UTF-8 encoding. Escaped arbitrary
 bytes, including NUL and FF, do not undergo UTF-8 validation.
 
 Raw byte strings use `br"..."` or `br#"..."#`, with zero through 255 hashes and
@@ -337,7 +337,8 @@ The following token families are part of the source syntax:
 - arithmetic operators: `+`, `-`, `*`, `/`, `%`
 - logical operators: `!`, `&&`, `||`
 - comparison operators: `==`, `!=`, `===`, `!==`, `<`, `<=`, `>`, `>=`
-- assignment operators: `=`, `+=`, `-=`, `*=`, `/=`
+- bitwise and shift operators: `!`, `&`, `|`, `^`, `<<`, `>>`
+- assignment operators: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
 - range operators: `..`, `..=`
 - path and member operators: `::`, `.`
 - function and match arrows: `->`, `=>`
@@ -387,7 +388,7 @@ attribute_arg_list
 attribute_arg   ::= IDENT "=" attribute_value
                   | attribute_value ;
 
-attribute_value ::= literal
+attribute_value ::= scalar_literal
                   | path
                   | "[" attribute_arg_list? "]" ;
 ```
@@ -409,7 +410,6 @@ Notes:
   binders, parents and required member shapes; installed Rust bindings are irrelevant.
 - Only outer `#[...]` attributes are supported. The legacy `@...` form and
   inner `#![...]` attributes are rejected. This syntax does not introduce macros.
-- an intended future use is `#[reflect]`
 - `#[meta(...)]` and every qualified attribute path are preserved as
   structured metadata with source locations. The first path segment names
   the tool and the remaining segments name an operation within that tool.
@@ -1017,13 +1017,15 @@ parenthesized_type ::= "(" type ")" ;
 generic_args    ::= "<" generic_arg ("," generic_arg)* (",")? ">" ;
 generic_arg     ::= type | associated_type_binding ;
 associated_type_binding ::= IDENT "=" type ;
-qualified_type  ::= "<" type "as" trait_ref ">" "::" IDENT ;
+qualified_type  ::= "<" type "as" trait_ref ">" "::" IDENT generic_args? ;
 
 where_clause    ::= "where" where_predicate ("," where_predicate)* (",")? ;
 
 where_predicate ::= type ":" type_bound_list ;
 
-trait_ref       ::= path generic_args? ;
+trait_ref       ::= path trait_arguments? ;
+trait_arguments ::= generic_args | callable_arguments ;
+callable_arguments ::= "(" type_list? ")" ("->" type)? ;
 
 path            ::= (path_segment | "Self") ("::" path_segment)* ;
 
@@ -1035,14 +1037,17 @@ Kagari does not include Rust reference type syntax such as `&T`, and it does not
 Trait names may be used directly as interface types.
 Kagari does not expose Rust-style `dyn` trait-object, boxed trait-object, or borrow-dependent trait-object syntax.
 
-The empty tuple type `()` is Kagari's unit type.
-As in Rust, `(T)` groups a type and `(T,)` is a one-element tuple type.
-It represents the absence of a meaningful value and is the default result type for functions that do not produce a value.
-Source code does not need to spell a trailing `()` expression; a block with no tail expression produces `()`.
+The empty tuple type `()` is Kagari's unit type and the default result type
+for functions without a declared result. The empty tuple expression `()`
+produces the unit value, as does a normally completing block without a tail.
+`(T)` groups a type and `(T,)` is a one-element tuple type. Likewise, `(x)`
+groups an expression and `(x,)` constructs a one-element tuple.
 
 Ordinary associated types use `type Item;` in traits and `type Item = T;`
 in trait implementations. Trait arguments can bind outputs (`Reader<Item = i32>`),
 and types can project them (`Self::Item`, `R::Item`, `<R as Reader>::Item`).
+In [`<Identity as Family>::Item<i32>`](../../examples/syntax/generic-associated-types.kgr),
+`<i32>` applies to the associated type `Item`, not to the trait `Family`.
 A trailing header `where` precedes the opening brace of a struct, enum or trait;
 for a trait it follows any supertraits. The subject is the whole written type:
 `where Box<T>: Marker` requires `Box<T>`, not `T`, to implement `Marker`.
@@ -1165,7 +1170,13 @@ assign_op       ::= "="
                   | "+="
                   | "-="
                   | "*="
-                  | "/=" ;
+                  | "/="
+                  | "%="
+                  | "&="
+                  | "|="
+                  | "^="
+                  | "<<="
+                  | ">>=" ;
 
 expr_stmt       ::= expr ";"
                   | block | if_expr | match_expr | loop_expr | while_expr | for_expr ;
@@ -1198,7 +1209,10 @@ the comparison is the tail. Parenthesize the callee to call a block result
 here, as in `(if ok { f } else { g })(x)`. In an initializer or another operand
 the ordinary postfix grammar still applies. Extending an expression with a
 field, operator or other suffix removes the semicolon exemption.
-A binding or assignment still requires its own semicolon.
+A binding or assignment still requires its own semicolon. Assignment is a
+statement, not an expression. Both shift assignments require adjacent
+operator characters. See [value semantics](value-semantics.md#evaluation-and-assignment) for target
+evaluation, the compound read and the final write.
 
 `return` exits the current callable. `break` and `continue` target the innermost
 enclosing loop body in that callable. All three have type `!` and can appear
@@ -1348,7 +1362,8 @@ A position in an Array or standard List requires `u64` on normally completing
 paths. Tuple selectors and user-defined `Index<Key>` keep their own rules.
 When index evaluation always exits, an Array retains its known element type;
 a Tuple has no selected member type. Invalid receiver kinds and Tuple binding
-writeability remain checked, including reflection index writes.
+writeability remain checked. Rust [indexed reflection](reflection.md#access-control)
+is a separate operation, not a Script assignment form.
 A field read whose receiver cannot complete has no produced receiver or member
 value. It does not resolve a field target or result layout. Missing member names
 and receiver expression errors still diagnose; normally completing receivers
@@ -1424,12 +1439,18 @@ logic_and_expr  ::= equality_expr ("&&" equality_expr)* ;
 
 equality_expr   ::= compare_expr (("==" | "!=" | "===" | "!==") compare_expr)* ;
 
-compare_expr    ::= additive_expr (("<" | "<=" | ">" | ">=") additive_expr)* ;
+compare_expr    ::= bit_or_expr (("<" | "<=" | ">" | ">=") bit_or_expr)* ;
+
+bit_or_expr     ::= bit_xor_expr ("|" bit_xor_expr)* ;
+bit_xor_expr    ::= bit_and_expr ("^" bit_and_expr)* ;
+bit_and_expr    ::= shift_expr ("&" shift_expr)* ;
+shift_expr      ::= additive_expr (("<<" | ">>") additive_expr)* ;
 
 additive_expr   ::= multiplicative_expr (("+" | "-") multiplicative_expr)* ;
 
-multiplicative_expr
-                ::= unary_expr (("*" | "/" | "%") unary_expr)* ;
+multiplicative_expr ::= cast_expr (("*" | "/" | "%") cast_expr)* ;
+
+cast_expr       ::= unary_expr ("as" type)* ;
 
 unary_expr      ::= ("!" | "-") unary_expr
                   | postfix_expr ;
@@ -1483,7 +1504,8 @@ loop_expr       ::= "loop" block ;
 parenthesized_expr
                 ::= "(" expr ")" ;
 
-tuple_expr      ::= "(" expr "," expr_list? ")" ;
+tuple_expr      ::= "(" ")"
+                  | "(" expr "," expr_list? ")" ;
 
 expr_list       ::= expr ("," expr)* (",")? ;
 
@@ -1756,6 +1778,11 @@ field_pattern   ::= IDENT
                   | IDENT ":" pattern ;
 ```
 
+A constructor pattern uses a plain path. For example, match a value of type
+`Option<i32>` with `Option::Some(item)`, not `Option::<i32>::Some(item)`.
+Explicit type arguments in a pattern are rejected even when the parser can
+retain them for recovery. A constructor expression can supply type arguments.
+
 `(p)` groups a pattern; `(p,)` is a one-element tuple pattern. Tuples and positional
 variants accept at most one `..` per list, including `(..)` and `Packet::Data(..)`.
 In `(first, .., last)` the prefix counts from the start and the suffix from the
@@ -1834,7 +1861,9 @@ A test requires a synchronous Script body with no generic parameters,
 no arguments and a checked unit result. The root entry `main` cannot
 be a test. Visibility is unchanged. A re-export has no separate test
 identity. An invalid test declaration reports E0064. Validate the
-whole selected variant before filtering cases.
+whole selected variant before filtering cases. The [CLI runner](toolchain-tools.md#script-testing)
+and [SDK suites](embedding-api.md#script-test-suites) use this selection;
+assertions themselves are available outside test builds.
 
 ## Non-Grammatical Constraints
 

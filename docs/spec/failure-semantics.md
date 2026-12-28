@@ -1,7 +1,7 @@
 # Failure and Side Effects
 
-This is the authoritative v1 failure contract. Execution cleanup is not business
-rollback. A failed call stops further execution but preserves completed effects.
+Failure stops the affected execution. Cleanup releases its resources but does
+not undo completed effects. A returned business error is a value.
 
 ## Explicit script failures
 
@@ -42,7 +42,7 @@ a Native call. Neither operation attaches metadata to the value.
 
 Standard Core Option and Result `?` evaluates the operand once and tests it
 directly. `Some` and `Ok` yield their payload. `None` and `Err` return from the
-nearest function or closure, reusing the failed value for an identical carrier
+nearest function, closure or async block, reusing the failed value for an identical carrier
 or constructing the failure at the target type otherwise. Changing only the
 success type runs no conversion. If the error type changes, the selected `From`
 runs once on `Err`, before construction. A trap there remains a trap at the
@@ -63,51 +63,24 @@ custom carriers. An Error/cause protocol is deferred.
 - An internal invariant failure makes recovery unsupported; isolate or discard
   the affected runtime rather than presenting it as an ordinary business error.
 
-Ordinary traps and termination release frames, host leases,
-temporary roots, and reentry state. Cleanup does not poll cancellation or resume
-script execution. Owned native waits may invoke their bounded cancellation hooks
-and destroy host-owned payloads, wakers and hook captures under the
-[completion cleanup contract](host-interop.md#completion-transport-foundation).
-The runtime may be reused after ordinary failure cleanup, but a cleanup invariant
-failure quarantines it. Completed business mutations remain present. Rust panic
-recovery is not a transaction mechanism.
+On a trap or termination, retire the affected frames, temporary roots,
+provider leases and borrow guards even when cancellation has been requested.
+Do not run Script to perform cleanup. Invalid or conflicting Host loans must
+not invoke the target. A synchronous [Host reentry](host-interop.md#function-registration)
+unwinds its own frame suffix and restores access to the caller. A callback
+can handle an ordinary nested trap. It cannot discard a [terminal failure](../../crates/kagari-runtime/src/vm/reentry.rs)
+such as cancellation, stack exhaustion or a heap limit, reenter successfully
+or return success for the same execution. [Native exit](../../crates/kagari-runtime/src/vm/native.rs)
+checks the recorded failure and applicable cancellation before accepting a
+provider result or error. A fresh call does not inherit a prior execution's
+termination; an already cancelled token is still cancelled.
 
-The approved foundation collection algorithms likewise provide no operation-wide
-transaction. Sort, reverse, retain and dedup propagate callback, receiver and
-cancellation failures while preserving valid storage and completed effects.
-Vec sorting retains every original element, but may change their order;
-custom container writes may leave partial progress. This does not relax individual
-write validation or the separate Host field and reload publication contracts.
-The [collection contract](collection-access.md) defines these mutation guarantees.
-
-Frame scopes share one session-owned stack. Each scope unwinds only its own suffix
-on failure, preserving suspended callers that may handle an ordinary nested trap.
-Frame roots and call counters are released after cancellation and quarantine too.
-Invalid frame slots, mutation through a suspended scope and out-of-order scope
-destruction are engine invariant failures and quarantine the runtime.
-Missing linked function, module or Host field slots and unsupported verified call targets
-also indicate broken execution state, not recoverable script traps. Quarantine
-still unwinds frames and releases their roots and execution storage for reuse.
-Candidate access to any static cell is an execution-phase violation, including
-Ready cells and indirect or host-reentrant access. It leaves the runtime usable
-and the active entry unchanged; publication does not grant candidate execution
-permission to read shared state.
-Holding a mutable module-instance borrow across another runtime entry violates
-the execution ownership contract; the second entry reports an engine fault and
-quarantines without a Rust borrow panic.
-An invalid reference in registered or module-state GC roots is likewise an
-engine invariant failure: collection quarantines the runtime instead of
-reporting a recoverable script trap.
-The loader rejects bytecode functions that can fall through their final
-instruction. Reaching the end of a verified function without a terminator is an
-engine fault and quarantines the runtime rather than synthesizing a `Unit` return.
-Host resource scopes apply the same unconditional cleanup to temporary roots and
-borrow leases. Rejected argument preparation releases prior leases before returning;
-expired/foreign tokens and borrow conflicts never invoke the target callback.
-Quarantine and termination forbid new borrowing while still permitting guard Drop.
-
-Candidate execution and ordinary calls release their version retention, frames,
-temporary roots, and host resources on failure, including after quarantine.
+Keep invalid handles and ordinary execution failures distinct from broken
+engine invariants. Never resume an invalid frame, synthesize a return for a
+missing terminator or treat an inconsistent layout as business data. An
+ordinary failure does not by itself quarantine an actor. A [Native finalizer
+panic](runtime.md#collection-pressure-and-failure) requires mandatory cleanup
+and quarantine. Rust panic recovery is not a transaction mechanism.
 
 ## Static initialization failures
 
@@ -140,74 +113,45 @@ all effects that occurred while computing its result.
 
 ## Modification guarantees
 
-Standard container mutations validate the target, types,
-declared access, arithmetic, and capacity before committing. Rejection
-leaves the target's logical contents unchanged by that operation; backing-capacity
-reservations have the separate accounting rule below. This does not undo effects of
-evaluating the receiver, indexes, or RHS, nor earlier operations in the call.
+For one store, check the target, value, access and arithmetic before writing.
+An invalidated target or a failed RHS prevents that store, not earlier effects
+of evaluating the receiver, index or RHS. See [assignment order](value-semantics.md#evaluation-and-assignment).
+[Cancellation](execution.md#opt-in-execution-cancellation) is cooperative: a
+request during a valid commit does not interrupt or undo it.
 
-Heap allocations and container growth validate types, checked logical occupancy
-and capacity before publishing logical contents. A rejected new object publishes
-neither its identity nor its charge. `HeapCharge` separates logical units from
-retained backing bytes; checked storage transitions commit the charge for storage
-actually retained, not merely the requested growth. A multi-step reserve can grow
-one backing allocation and then fail at a later step. The operation publishes no
-new entry, but keeps and charges the successfully reserved capacity. For example,
-a hash insertion can retain extra table capacity without inserting its key.
+**Collections.** Validate growth before publishing new contents. A failed
+reserve or rebuild preserves the original contents and cursor revision.
+Retained capacity and storage awaiting reclamation still count against managed
+limits. Clearing or truncating does not promise immediate release. Follow
+[allocation boundaries](execution.md#allocation-driven-collection) and
+[heap accounting](runtime.md#collection-pressure-and-failure); exhaustion
+is not a missing element or a business error.
 
-Removal, clear and truncate reduce logical occupancy without necessarily releasing
-backing capacity. Detached sequence edits keep the buffer charged through callback
-failure and restoration. Sweep releases the runtime-recorded charge without
-calling a provider's size hook again. Charge release does not
-poll execution and still works after termination or quarantine. Sealed Task failure
-publication likewise accounts its retained error message during cleanup; it grants
-no permission for new execution or ordinary mutations. Accounting underflow is an
-engine invariant failure, not a wrapping counter or business rejection.
+Returning `Option` does not imply a common commit point:
 
-These counters describe attributed occupancy/pressure, not cumulative allocations,
-RSS or a heap quota. See [GC accounting](runtime.md#gc-heap) for byte coverage and
-safepoint scheduling. Resource failure does not cause emergency collection inside
-allocation or a scoped storage mutation.
+- [Vec](../../library/std/std/collections/sequence/vec.kgr) `pop` and `remove`,
+  and [deque](../../library/std/std/collections/sequence/deque.kgr) pops, keep
+  the item live, update storage, length and revision, then construct `Some`.
+  Failure after removal does not restore the element.
+- [HashMap](../../library/std/std/collections/hash.kgr) prepares `Some` of the
+  old value before erasing or replacing a matching entry. Failure preparing
+  that value skips the edit. A later failure delivering an already computed
+  result does not reverse a commit. Neither rule requires a heap allocation
+  for every `Some`.
 
-Standard removals returning an Option prepare that result before removing the
-entry. Result allocation failure leaves the entry present. Peak heap occupancy
-includes the prepared result before the removed entry's units are released.
-Resource exhaustion keeps its structured classification through builtins and
-the VM; it does not become a script trap or a different resource limit.
+[Sorting, retention and deduplication](collection-access.md#foundation-algorithms)
+are not atomic. Vec sorting preserves the original multiset on failure but may
+change order. Completed removals and callback effects survive a later trap.
+Custom container writes can leave partial progress. Release guards on all exits.
 
-A direct Host field write validates the receiver, new value and write authority,
-then calls the [prepared setter](host-interop.md#host-field-reads-and-writes) under
-a unique loan. Preparation can fail or do fallible work without changing the
-target. The runtime protects its inputs across preparation and synchronous
-reentry, polls for cancellation and sticky termination after preparation, and
-revalidates the receiver before guarded commit. Dropping the uncommitted action
-releases its reservations. No implicit getter, write log or dirty record accompanies
-the operation.
-
-Commit cannot execute script, mutate script heap storage, allocate through the
-runtime, or collect. An unwinding panic or attempted reentry quarantines the
-runtime, even if the action swallows the rejected nested operation. These return
-EngineFault (embedding EngineInvariant), not a business Result or ordinary trap.
-There is no promised target rollback after a broken commit invariant. Effects
-already completed by evaluating the RHS or by earlier operations remain visible.
-
-Cancellation and resource termination remain recorded for the active session and
-cannot be swallowed to continue executing that root. `ResourceState` owns admission
-of these failures: native conversion limits and frame preparation failures record
-termination before returning, while native and VM boundaries admit propagated
-errors before unwinding their frames. Constructing a detached error alone does not
-terminate a session. Standalone conversion without an active session returns its
-error without establishing root termination. Business-value admission rejection,
-such as a rejected Task spawn, remains a value rather than resource termination.
-
-Admission retains the first termination and its origin. For example, a host that
-ignores a nested native output-conversion resource failure cannot make another
-successful reentry or return success for that root. An ordinary Trap observer
-failure cannot replace the recorded termination; EngineFault or quarantine still
-takes precedence. Releasing the final session scope clears termination without
-quarantining the runtime. New root calls use fresh execution state; a reused
-cancelled token still rejects immediately. Commit actions do not poll cancellation; a request during a valid commit is
-observed at a later poll, after the update has been published.
+**Host fields.** A [prepared setter](host-interop.md#host-field-reads-and-writes)
+requires a live writable receiver and checked input. The [Host store](../../crates/kagari-runtime/src/host/store.rs)
+reserves exclusive access, prepares an owned action using shared access to
+the payload and checks cancellation when enabled before committing under
+unique access. Preparation must not modify the target or reenter. Dropping an
+uncommitted action releases its reservations. Commit must not reenter, run
+Script, allocate through Runtime, collect or perform fallible work. No implicit
+getter, write log or rollback is supplied.
 
 External database writes, network messages, and other irreversible effects belong
 to explicit host APIs or host transactions. Custom host functions may partially
@@ -217,18 +161,16 @@ requires a host-owned transaction; Kagari does not infer or emulate one.
 ## Acceptance examples
 
 - Deducting gold and then failing to grant an item retains the deduction.
-- A failed array insertion leaves its target unchanged.
+- An out-of-bounds array replacement leaves the array unchanged by that store.
 - A Host setter preparation failure or cancellation before commit does not publish
   the prepared field update.
-- A trap during nested host reentry clears all execution resources exactly once.
+- A nested trap releases the inner execution resources without losing the caller’s roots.
 - Reentry shares the outer version, cancellation state and execution storage budget.
 
 ## Async outcomes
 
-Future/Task waiting, directional cancellation and Task failure provenance are
-implemented. The
-[async executable contracts](../async-execution-design.md#executable-contracts)
-define the checked handoff.
+See [task results and cancellation](execution.md)
+for admission, wait ownership and terminal arbitration.
 
 Await returns T, without an implicit Result wrapper. Business Err is an ordinary
 value; cancellation, traps and resource exhaustion terminate the waiting execution
@@ -237,13 +179,9 @@ cancelling its target; a target termination propagates to its waiters. Task
 self/transitive dependency cycles trap before parking. One driver terminal
 transition decides cancellation versus completion; queued payload is not success.
 
-Task reports identify the reported task separately from the originating failed task.
-Dependent cancellation reports use Dependency while task_origin retains the initial
-task's cause. Ordinary owned-root SDK errors also expose task_origin when awaiting a
-failed Task. Traces preserve the original failure snapshot. A host waiter-wake panic
-quarantines the runtime after terminal publication; it cannot rewrite a committed
-producer outcome or restore its already retired execution. Guarded owned-session
-retirement continues releasing waits, frames and roots after a host cleanup panic;
-a retirement drain that discovers quarantine also drains the remaining inactive
-owned sessions, including those whose handles the host retains. Runtime destruction
-uses the same guarded path for standalone owners as well as Task-owned executions.
+[Async diagnostics](error-reporting.md#async-terminal-reporting) distinguish
+the reporting task from the original failed task. A dependent wait must not
+rewrite the producer's cached result or another waiter's trace. Retire waits,
+frames and roots even if a Host cleanup hook fails. A late completion cannot
+revive retired execution or replace a published outcome. See the
+[completion transport contract](host-interop.md#completion-transport-foundation).

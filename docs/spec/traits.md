@@ -595,43 +595,18 @@ A trait name used as a value type denotes an interface value.
 Example:
 
 ```kagari
-val effect: SkillEffect = BurnEffect { rounds: 3 }
+val effect: SkillEffect = BurnEffect { rounds: 3 };
 effect.apply(ctx, caster, target)
 ```
 
-Conceptually, an interface value carries:
-
-- a handle to the underlying value
-- the concrete runtime type id
-- the interface trait id
-- a dispatch table for interface methods
-
-This is closer to Kotlin interface values than to Rust's borrow-dependent trait object model.
-The value may refer to a GC-managed script object, a boxed script value, or a host-backed value depending on the runtime representation.
-
 ## Runtime Representation
 
-A useful internal representation is:
-
-```text
-InterfaceObject {
-  data: ValueHandle,
-  concrete_type_id: TypeId,
-  trait_id: TraitId,
-  vtable_id: TraitVTableId
-}
-```
-
-The runtime layout is implementation-defined, but the semantic model preserves:
-
-- dynamic method dispatch
-- concrete runtime type identity
-- retained identity for future `is<T>` and `downcast<T>` checks
-
-These script-level runtime type tests are planned; they are not executable yet.
-
-This representation is internal.
-This representation does not introduce script-visible `dyn` syntax, lifetime parameters, `Sized` rules, or Rust object-safety terminology.
+An interface value combines a receiver with a checked implementation of an
+applied trait. [Runtime dispatch](../../crates/kagari-runtime/src/vm/interfaces.rs)
+uses the boxed application and the call site's interface view. Receivers may
+be scalars or traced references; a parent upcast preserves the receiver.
+The application index is not a public type ID. Neither the box nor its
+internal layout introduces Script `dyn`, ownership or borrowing syntax.
 
 ## Trait Declarations
 
@@ -880,41 +855,13 @@ retain their checked call and operator rules.
 
 ## Planned Downcast
 
-The following syntax and behavior are a design target, not current executable
-features. Downcast is defined in terms of concrete runtime type identity, not generic trait reasoning.
-The [execution plan](../interface-downcast-plan.md) owns the accepted return
-contracts, scope, access/reload decisions, remaining design gates and DC01-DC04.
-
-Proposed call shapes, using the existing generic-call syntax:
-
-```text
-x.is::<Player>()       -> bool
-x.downcast::<Player>() -> Option<Player>
-```
-
-Downcast model:
-
-- every runtime heap object or host-registered value has a concrete type id
-- interface values preserve the concrete type id
-- `downcast<T>` succeeds when the stored concrete type id matches `T`
-- `is<T>` is a non-consuming boolean check over the same rule
-
-This is much simpler than attempting to infer downcast through trait structure.
-
-## Relationship Between Traits and Downcast
-
-Traits are not the mechanism that determines downcast validity.
-
-Instead:
-
-- traits describe callable capability sets
-- interface values carry runtime concrete type identity
-- downcast works because concrete type identity is preserved
-
-This avoids conflating:
-
-- compile-time capability reasoning
-- runtime type tests
+`x.is::<Player>() -> bool` and `x.downcast::<Player>() -> Option<Player>`
+are **not implemented**. The [DC01–04 plan](../interface-downcast-plan.md)
+requires a valid interface receiver, concrete nominal identity, complete
+ordered type arguments and compatible versions. A valid mismatch gives
+`false` or `None`; an invalid or revoked handle remains an error. A match
+recovers the value under ordinary copy and sharing rules. This is not a
+trait search, a parent upcast or a [reflection operation](reflection.md#optional-script-reflection).
 
 ## Type-Checking Guidance
 
@@ -1012,7 +959,7 @@ A host object may:
 
 - implement script-visible traits
 - be viewed through a trait/interface value
-- participate in `is<T>` and `downcast<T>` if the runtime assigns it a stable concrete type identity
+- retain a durable, checked handle through that interface, never an escaping scoped borrow
 
 Host borrowing rules do not leak into the script trait model.
 If a host-backed value is exposed through an interface, method calls must still respect host registration, declared access and call-boundary rules.
@@ -1166,9 +1113,9 @@ aggregate layouts; there is no runtime method specialization.
 Artifact metadata retains the generic template and the concrete arguments of each
 linked table. Verification rejects duplicate instances, invalid arguments or
 bounds, missing methods and slots pointing at another instance. Generic template
-records with no arguments cannot be used as executable table slots. Runtime
-construction checks the concrete receiver contract and pins the implementation
-version using the existing interface object ownership model.
+records with no arguments cannot be used as executable table slots. The checked
+application identifies the receiver and implementation, not a permanent method
+body. Ordinary interface calls follow [live call selection](module-activation.md#live-installations-and-call-selection).
 
 See [generic-interfaces.kgr](../../examples/syntax/generic-interfaces.kgr), which
 returns `42` from both numeric and string interface instances.
@@ -1210,11 +1157,6 @@ See [host-interfaces.kgr](../../examples/host-interfaces.kgr) and run
 `cargo run -p kagari --features stdlib --example host_interfaces` for artifact compilation
 followed by runtime binding and static/dynamic calls returning `42`.
 
-### Remaining Execution Work
-
-Runtime downcasting remains separate work. Scalar associated constants and
-type-parameterized GAT are implemented below.
-
 ### Trait Inheritance and Upcasting
 
 `trait Child<T>: Parent<T> + Other` declares required parent contracts. Implementing
@@ -1251,10 +1193,10 @@ iteration and upcasts. Opening that interface returns the concrete array cursor.
 
 An expected parent type converts a child interface to a parent view. Calls to
 inherited parent methods use that same view. Both views retain the same concrete
-payload and original execution family. Parent method tables, including generic Script
+payload. Parent method tables, including generic Script
 instances and explicit closed Native impls, are compiled and verified before execution. There
 is no runtime generic specialization. GC, rooted host retention, declared host access
-and old-version calls use the existing interface ownership contracts.
+and ordinary call selection follow the same rules as for the child view.
 
 See [trait-inheritance.kgr](../../examples/syntax/trait-inheritance.kgr), which
 returns `42` through static calls, inherited projections and dynamic parent views.

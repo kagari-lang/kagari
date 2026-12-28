@@ -37,6 +37,11 @@ components. Traversal and expansion belong to a directory handle.
 
 ## Byte streams and terminals
 
+Only [text output](../standard-library-inventory.md#14-host-services-and-tooling)
+ships today: one `std::io` output binding serves `print` and `println`.
+It grants neither input nor a second error stream. The other operations
+below are proposed, and no stream implies a filesystem mount.
+
 ```text
 std::io
   Reader.read(max: u64) -> Result<[u8], IoError>

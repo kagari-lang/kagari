@@ -329,7 +329,7 @@ and [signature inventory](standard-library-inventory.md).
 
 ### 5.3 Standard Library (`core` / `std`) Inconsistencies & Gaps
 
-- **Aligned results.** [Collection mutations](stdlib/essentials.md#collection-results)
+- **Aligned results.** [Collection mutations](stdlib/essentials.md)
   agree across concrete types and interfaces. Map insertion reports the
   replaced value. Set insertion reports whether membership changed.
 - **Implemented.** The [Core method inventory](standard-library-inventory.md#2-option-result-and-controlflow)

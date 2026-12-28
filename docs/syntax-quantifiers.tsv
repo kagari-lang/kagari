@@ -17,7 +17,7 @@ native_or_host_struct_item	5	?	field_list
 struct_item	1	?	visibility
 enum_item	1	?	visibility
 trait_item	1	?	visibility
-attribute	1	?	attribute_args
+attribute	1	?	(attribute_args | "=" attribute_value)
 attribute_args	1	?	attribute_arg_list
 attribute_arg_list	1	*	("," attribute_arg)
 attribute_arg_list	2	?	(",")
@@ -107,9 +107,9 @@ stmt	1	*	attribute
 binding_stmt	1	?	type_annotation
 binding_stmt	2	?	init_expr
 init_expr	1	?	("else" block)
-return_stmt	1	?	expr
+return_expr	1	?	expr
 if_expr	1	?	("else" (if_expr | block))
-break_stmt	1	?	expr
+break_expr	1	?	expr
 range_expr	1	?	logic_or_expr
 range_expr	2	?	logic_or_expr
 range_expr	3	?	logic_or_expr

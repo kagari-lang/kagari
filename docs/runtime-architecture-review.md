@@ -1930,7 +1930,7 @@ source-free linking with valid, mismatched and missing providers.
 ## 8. Native, Runtime and Std after IP19
 
 **Baseline at `97353144a`, 2026-12-12.** The observations and API sketches
-below describe that revision. The [provider pilot](stdlib-expansion-plan.md#native-provider-pilot)
+below describe that revision. The [provider pilot](stdlib-expansion-plan.md)
 supersedes the direct member failure, guard promotion, comparator and JSON
 wrapper findings. See [current APIs](native-registration.md#registering-operations-in-a-bundled-module)
 for the implemented surface.
@@ -2436,9 +2436,9 @@ unchanged.
 
 ## 9. Native API and collection storage after the pilot
 
-The [pilot](stdlib-expansion-plan.md#native-provider-pilot) at `e9c2e80c9`
+The [pilot](stdlib-expansion-plan.md) at `e9c2e80c9`
 removed avoidable script calls. The four follow-up changes are now implemented.
-See [measurements and validation](stdlib-expansion-plan.md#native-api-and-storage-follow-up)
+See [measurements and validation](stdlib-expansion-plan.md)
 and the [registration guide](native-registration.md).
 
 ### 9.1 Authoring and authority
@@ -2497,7 +2497,7 @@ remaining timing differences.
 
 At `15d8fb28c`, both engines perform **four logical collection operations
 per element** in both workloads. The measured gap is mostly inside those
-operations. The [timing controls and sampling method](stdlib-expansion-plan.md#collection-execution-controls)
+operations. The [timing controls and sampling method](stdlib-expansion-plan.md)
 separate execution from setup. The conclusions below concern the interpreter
 with the installed Core and Std and these particular integer inputs.
 
@@ -2549,7 +2549,7 @@ at their back edges. The [nested drive](../crates/kagari-runtime/src/vm/reentry.
 passes no observer. Its generated closed i32 protocol helpers explain the
 entire 14,000 difference. Verify roots at scoped reservation and publication,
 objects at heap storage reservation, and collection visits as in the
-[storage controls](stdlib-expansion-plan.md#final-collection-controls).
+[storage controls](stdlib-expansion-plan.md).
 
 For Lua 5.4.9 the instruction hook agreed with a separate count immediately
 after each [VM fetch](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute)
@@ -2685,7 +2685,7 @@ boxing later with quota, identity and trap-order evidence.
 
 ## 11. Native provider boundaries at d93f69a0f
 
-The [implementation and measurements](stdlib-expansion-plan.md#native-provider-boundary-review)
+The [implementation and measurements](stdlib-expansion-plan.md)
 use one registration path and one dispatch. The following baseline explains
 why a safe short borrow is useful and why an unrestricted execution frame
 would compromise reentry. See the [registration guide](native-registration.md)
@@ -2753,7 +2753,7 @@ Never lend an unbounded mutable slice to aliased receivers. Only Runtime
 may construct or end the loan. Longer operations use scoped
 handles around each short loan. Public `unsafe` access would require a
 concrete benefit after comparing the checked projection against a fixed
-trusted field. The [full workload comparison](stdlib-expansion-plan.md#native-provider-boundary-review)
+trusted field. The [full workload comparison](stdlib-expansion-plan.md)
 tests that distinction. Neither script nor source-free input chooses
 which implementation is trusted.
 
@@ -2773,7 +2773,7 @@ of unchecked setters.
 
 ### 11.4 Isolated length experiment
 
-Use the [pilot environment](stdlib-expansion-plan.md#pilot-measurements)
+Use the [pilot environment](stdlib-expansion-plan.md)
 and [20,000-iteration length control](stdlib-expansion-plan.md#collection-execution-work).
 In a disposable copy of `d93f69a0f`, build the locked Release Lua comparison
 binary and link the same typed driver against its libraries at opt-level 3.

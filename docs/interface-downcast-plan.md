@@ -1,18 +1,8 @@
 # Interface type tests and downcast execution plan
 
-Status: agreed design recorded on 2026-10-16; implementation has not started.
-The [roadmap](implementation-roadmap.md) owns
-queue placement. This plan owns DC01-DC04, remaining design decisions, acceptance
-and the progress ledger. Recording this plan does not start implementation.
-Examples below are proposed behavior, not currently executable APIs.
-
-Storage inventory refresh, 2026-10-18: the prioritized
-[runtime storage redesign](implementation-roadmap.md) and
-[object overhead work](implementation-roadmap.md#object-storage-overhead) are locally complete.
-DC01 remains queued and unstarted. The inventory reflects runtime `65bbf477`:
-shared descriptions, compact directory entries, packed fields and direct snapshot
-locations. Reuse these owners without recreating wrapper records or per-receiver
-descriptions. Downcast semantics and DC01's remaining design gates are unchanged.
+**Queued, not implemented.** The [roadmap](implementation-roadmap.md#other-queued-designs)
+owns scheduling. This plan owns DC01–04. [Reflection](spec/reflection.md#optional-script-reflection)
+provides neither operation. All call examples below are targets.
 
 ## Outcome and bounded scope
 
@@ -29,31 +19,26 @@ required. This work does not add implicit downcasts, automatic type narrowing,
 arbitrary trait membership queries, interface-to-interface discovery, reflection
 invocation, a public raw TypeId API or user-supplied type identity methods.
 
-The completed local storage work is a separate predecessor to DC01-DC04.
-NC collection migration, extensions to generic interface construction, blanket impls,
-derive and Cranelift interface expansion remain separate. Restoring a value from an
-already valid interface must not require reopening those projects, adding state
-migration or changing the implemented compatible-publication contract.
-
 ## Baseline and implementation evidence
 
-Planning baseline: `f5de6109`, inspected on 2026-10-16 with a clean working tree.
-No implementation changes or Cargo validation were performed during planning.
-The table records historical evidence. Recheck [Compact storage and roots](architecture/runtime.md#values-and-roots)
-before applying these ideas; the old Runtime paths are not current entrypoints.
+Recheck these boundaries at DC01. The Compact model at `5404d15d1` does not
+require the earlier snapshot-store design:
 
-| Owner | Evidence and intended use |
-| --- | --- |
-| [Trait specification](spec/traits.md#planned-downcast) | Already proposes concrete type tests and recovery, explicitly unimplemented. This plan completes the execution contract without treating the sketch as a shipped API. |
-| [Interface metadata](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari-runtime/src/gc/interfaces.rs) | InterfaceValueSnapshot retains data and receiver-specific parent-view cells; its shared InterfaceDescription retains the concrete type/expression, generic environment and implementation version. Reuse these facts without copying description or receiver caches; interface identity alone is not the payload type. |
-| [Snapshot store](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari-runtime/src/execution_metadata/interfaces.rs) | Heap wrappers locate snapshots directly; full metadata IDs remain separately checked. Multiple heap aliases and metadata-only roots have distinct lifetimes. Recover through the checked live snapshot, never an obsolete wrapper payload or unrooted slot index. |
-| [Interface construction and upcasts](https://github.com/kagari-lang/kagari/blob/d4b5a7611f94e10ce8ddfb31b1bcae59c250c2f6/crates/kagari-runtime/src/objects/interfaces.rs) | Construction and parent views validate payloads and retain supplying metadata. Reuse receiver admission and lifetime rules on extraction, including mutable host liveness checks. |
-| [Type compatibility](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari-runtime/src/frame/types/compatibility.rs) | TypeView carries lexical provenance, normalizes applied types and compares compatible layout graphs. Audit its exact suitability for extraction; a scoped ID, closed spelling or Rust TypeId alone is insufficient. |
-| [Historical storage](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari-runtime/src/gc/storage.rs) | Struct fields and interface snapshots are distinct from object identity. Downcast returns the same checked payload, not a field copy or arena address; preserve owner/generation checks and exclude scope-bound Host capabilities. |
-| [Runtime values](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari-runtime/src/value.rs) | Value is unrooted transport. Copying its tag/handle neither keeps the payload alive nor establishes a complete semantic type. |
-| [Semantic method checking](../crates/kagari-sema/src/typeck/body/methods.rs) | Owns member resolution and records checked operations separately from spelling. Resolve intrinsic/member collisions here, not by backend string matching. |
-| [Grammar](kagari.ebnf) | Existing call suffixes use `::<T>()`; no new generic-call syntax is needed. |
-| [Identity tests](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari/src/runtime/tests/language/interface_identity.rs), [host interfaces](../crates/kagari/tests/artifact_features/host_interfaces.rs), [generic reload](https://github.com/kagari-lang/kagari/blob/f5de6109c0d51a6b2faa792afbc2b05450b211b4/crates/kagari/src/runtime/tests/embedding/generic_reload.rs) | Existing owners cover sharing, source/artifact routes, host admission and pinned generic operations. Extend distinct missing contracts rather than duplicating smoke suites. |
+- [Interface construction and upcasts](../crates/kagari-runtime/src/vm/interfaces.rs)
+  pair an application index with a scalar or reference receiver. The source
+  local, original box or temporary Native root protects the receiver across
+  allocation. Direct Host proxies must pass retention checks. [Heap tests](../crates/kagari-runtime/src/heap/tests.rs)
+  distinguish reference edges from scalars. Never treat a slot or a copied
+  index as a root, nominal identity or proof of access.
+- Dispatch combines the box with the caller's view in the execution image.
+  Establish which linked facts prove the full applied type across publications
+  before choosing a representation. A method table or field layout alone is
+  insufficient. Reuse [checked ownership](architecture/runtime.md#values-and-roots).
+- [Sema](../crates/kagari-sema/src/typeck/body/methods.rs) owns member resolution;
+  [generic call syntax](kagari.ebnf) exists. Start from [interface identity](../crates/kagari/tests/fixtures/language/interface_identity/),
+  [Host interfaces](../crates/kagari/tests/artifact_features/host_interfaces.rs)
+  and [generic reload](../crates/kagari/src/engine/tests/generic_reload.rs).
+  These are controls for the surrounding behavior, not recovery tests.
 
 For example, a Player becomes an Actor interface through a checked implementation
 table. Today the interface can invoke Actor methods and retain Player's identity,
@@ -115,8 +100,8 @@ failure and cancellation behavior still apply when constructing a result.
 
 ### Values, roots and access
 
-Recovery follows [ordinary value semantics](spec/value-semantics.md): structs and
-collections retain shared object identity; scalars, strings, tuples and enums
+Recovery follows [ordinary value semantics](spec/value-semantics.md): ordinary object structs and
+collections retain shared object identity; value structs, scalars, strings, tuples and enums
 follow their existing value semantics. Copying an aggregate preserves sharing of
 its object members. No deep copy, consuming move or Rust-style reference-return
 API is introduced.
@@ -131,8 +116,8 @@ Ordinary read-only collection interfaces hide mutators but do not prevent an
 explicit checked recovery of their concrete storage:
 
 ```text
-val storage = Vec::from([1, 2])
-val readable: List<i32> = storage
+val storage = Vec::from([1, 2]);
+val readable: List<i32> = storage;
 // readable.downcast::<Vec<i32>>() returns Some(storage).
 // The recovered Vec can mutate the same collection through its normal API.
 ```
@@ -181,8 +166,7 @@ Do not publish raw unchecked extraction as a second API. Retain format/helper AB
 identifiers without routine unpublished-version bumps; invalidate affected local
 products and regenerate affected fixtures at coherent checkpoints.
 
-Native interface expansion remains owned by J01-J06. A JIT-enabled test using
-interpreter fallback proves selection/semantics, not native downcast coverage.
+A JIT-enabled test using interpreter fallback proves selection/semantics, not native downcast coverage.
 If the relevant native path is supported when implementation starts, it must
 consume the same checked contract and receive actual-native boundary coverage.
 
@@ -190,7 +174,7 @@ consume the same checked contract and receive actual-native boundary coverage.
 
 Execute DC01 through DC04 in order. Keep coherent checkpoints buildable; attempt
 focused checks at changed architecture boundaries. Any carried failure must name
-its reproduction, diagnostic, cause and owning phase in the ledger. Never use
+its reproduction, diagnostic, cause and owning phase here. Never use
 production stubs, disabled checks or a second semantic implementation to bridge
 phases. Implementation commits use a `Plan-Phase: DCxx` trailer.
 
@@ -238,7 +222,7 @@ and upcasts retain their assertions and behavior.
 
 Acceptance: focused source-to-artifact execution agrees with DC02; typing failures
 are diagnosed before lowering. The example uses existing syntax without relying
-on the old `if val` downcast sketch or implicit type narrowing.
+on implicit type narrowing.
 
 ### DC04 — Validate composition and publish lasting contracts
 
@@ -273,43 +257,9 @@ distinct evidence even when they share a script fixture.
 | Runtime values | Match/mismatch, same-shaped distinct nominal types, ordered generic arguments, primitive/value payloads, parent views and preserved shared identity. |
 | Evaluation/lifetime | Once-only receiver effects, unchanged trap order, roots during result allocation, result surviving wrapper release, and cleanup on failure. |
 | Access/host | Ordinary List-to-Vec recovery, wrapper non-transparency, durable registered host recovery, revoked/foreign handles and preserved scoped borrow/member checks. |
-| Versions | Compatible body reload, incompatible concrete contracts, retained generic provenance, old interface dispatch and subsequent recovered-value calls. |
+| Versions | Compatible body reload, incompatible concrete contracts, retained generic provenance, current-call selection from retained bodies and subsequent recovered-value calls. |
 | Executable products | Source-free serialized execution, rejection of undeclared or unreachable targets, forged target/result/generic evidence rejection and pre-entry backend selection. |
 
-At each phase, record exact selected commands, rationale, outcomes and skipped
-cases in the ledger. Test names for new operations are established with their
-owning test modules; planning does not claim that such tests already exist. Use
-package/target/test-name filters, `--no-fail-fast` for multiple selected targets,
-workspace profiles, default target and default build parallelism.
-
-Local implementation acceptance also requires:
-
-```text
-uv run --locked scripts/check_structure.py
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-git diff --check
-```
-
-Review changed handwritten Rust ownership/imports/re-exports and effective LOC
-before checkpoints. No blanket exceptions. Complete workspace tests and the
-feature/backend/platform matrix belong to CI, including final acceptance.
-Documentation-only planning requires content/link/diff checks, not Cargo builds.
-No performance claim or speculative matching cache is part of this task.
-
-## Progress ledger
-
-- [x] Planning: accepted semantics, finite scope, owner inventory and DC01-DC04
-  recorded on 2026-10-16; roadmap and specification cross-links added.
-- [x] Refresh the storage inventory after locally accepted OM, 2026-10-18;
-  no downcast implementation or design-gate waiver is implied.
-- [ ] DC01: resolution, target eligibility and cross-version call audit.
-- [ ] DC02: executable contracts, runtime and interpreter.
-- [ ] DC03: source and tooling integration.
-- [ ] DC04: composition acceptance and documentation handoff.
-
-Planning validation: content review, 157 local Markdown link/anchor checks across
-the four changed documents, phase/checklist consistency and code-fence checks
-passed. Diff whitespace checks passed. No known intermediate build failure was
-established; implementation and its focused local/CI checks are unrun. Remaining
-design decisions belong to DC01 above, not a separate queue.
+Report the selected checks, actual routes, failures and unrun CI scope at
+each implementation checkpoint under the [repository rules](../AGENTS.md#validation-and-execution).
+Do not infer native coverage from fallback or add a speculative matching cache.

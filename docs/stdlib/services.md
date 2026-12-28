@@ -65,10 +65,13 @@ std::http
   the actual destination at connection time and every redirect. Do not
   transfer credentials across origins implicitly. Redact sensitive fields
   in errors and logs. Installing this client gives no socket or listener.
-* Snapshot request data at first drive. HTTP status including 404 or 500
-  is a response. Distinguish invalid request, resolution, connection, TLS,
-  deadline, denied destination, body limit and decoding failures. Do not
-  retry a mutation automatically. Apply limits to consumed and expanded
+* The proposed Script wrapper calls the [Native producer](../spec/embedding-api.md#registering-asynchronous-native-functions)
+  on first drive. Edits through request aliases before that call are visible;
+  the call snapshots owned arguments, so later edits cannot change the send.
+* HTTP status including 404 or 500 is a response. Distinguish invalid
+  request, resolution, connection, TLS, deadline, denied destination, body
+  limit and decoding failures. Do not retry a mutation automatically.
+  Apply limits to consumed and expanded
   bytes. A response has a single consumable body shared by aliases. Release
   it on completion, close, failed decoding or cancellation.
 

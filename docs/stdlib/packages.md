@@ -24,9 +24,11 @@ These sketches identify the smallest useful unit for each owner.
 | Numeric utilities | Integer extrema, sign tests, bit counts, checked logarithms, endian and radix conversion in the [numeric inventory](../standard-library-inventory.md#3-numbers-and-booleans) | Coordinate with binary codecs. Select a supported constant owner for MIN and MAX. Do not change literal inference or arithmetic policy. |
 
 The [process adapter](io.md#tools-and-later-adapters) enters with utilities.
-Script testing can use the earlier assertion, fake clock and temporary
-directory surfaces. Keep its [runner contract](../script-testing-design.md)
-and CLI acceptance separate.
+[`kg test`](../spec/toolchain-tools.md#script-testing) already runs selected
+package tests serially; `-j` controls compilation only. Proposed fake clocks
+and temporary directories are fixture providers, not prerequisites for the
+runner. Use [SDK suites](../spec/embedding-api.md#script-test-suites) for
+application bindings.
 
 ## Official packages
 
@@ -44,7 +46,7 @@ built-in package-name dispatch or new registry is required.
 | Mail | `Message::new()`, `add_recipient`, `attach`, `Transport.send(message)` | Installed transport. Keep credentials and retry policy in the provider. |
 | Localization | `Catalog.lookup(locale, key)`, `format_number(value, locale)`, `format_date(date, locale)` | Versioned locale data. No process-global locale changes. |
 | Domain math | `Vector.dot`, `Matrix.mul`, `Geometry.intersects`, exact rational and large integer utilities | Demand-driven packages. Specify precision and overflow independently of scalar operators. |
-| Developer tools | `kg test`, scenario fixtures, timing and profile reports over selected entry points | Use the existing tooling roadmap. Keep profiling metadata optional in deployments. |
+| Developer tools | Scenario fixtures, timing and profile reports over selected entry points | Use the existing tooling roadmap. Keep profiling metadata optional in deployments. |
 
 [Servers and external drivers](services.md#networks-and-drivers) can deliver
 earlier through the same package path. Select additional packages from

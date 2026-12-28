@@ -1,130 +1,75 @@
 # Language conformance entry
 
-The shared observable suite is
-`cargo test -p kagari --lib runtime::language_contract::language_contract_routes_preserve_values_diagnostics_and_effects`.
-Its complete backend/load matrix runs in GitHub CI; local iterations select the
-directly affected contract tests under [the repository policy](../../AGENTS.md#verification-and-tooling).
-Fixtures live in `crates/kagari/src/runtime/language_contract.rs` and contain:
+Use [value semantics](value-semantics.md), [failure semantics](failure-semantics.md),
+[modules](modules.md) and [activation](module-activation.md) to decide expected
+behavior. The [testing guide](../testing.md#executable-language-inventory)
+owns fixture registration, route accounting and CI execution. A registered
+input is not a passing test. No single harness runs every contract on every
+backend and load path.
 
-- root source, optional named dependency sources, and an expected value, diagnostic
-  code or runtime failure category;
-- the ordered host calls and their argument values;
-- committed host mutation records and expected host state;
-- optional deterministic host rejection/cancellation and repeated entry invocation;
-- optional rooted array input and its expected contents after success or failure.
+## Where to check a behavior
 
-Every executable fixture uses four fresh runtimes: source/interpreter,
-artifact/interpreter, source/JIT and artifact/JIT. Both artifact routes serialize,
-decode and validate the artifact before runtime loading. Both JIT routes permit
-the existing interpreter fallback; they do not imply every fixture is native code. Diagnostic
-fixtures must fail the checked-analysis boundary before any backend runs.
-
-Selected scalar overflow fixtures require a recorded native invocation on both
-source/JIT and artifact/JIT routes. They
-cover add/subtract/multiply/negate and intermediate overflow. Division uses the existing interpreter fallback. Runtime
-failures retain their structured category across the native ABI; they never
-trigger a second execution through fallback.
-
-The recording host installs `std::io` explicitly and records the message and
-newline suffix supplied to its output sink.
-A call is recorded before its configured outcome. A successful append records
-the target, previous length, and appended value. A rejected append produces no
-mutation record. Calls after a trap must not occur, while earlier committed
-appends remain. These records describe the test host, not a script-heap write
-barrier or a transaction/replay facility.
-
-The authority for expected behavior remains [value semantics](value-semantics.md),
-[failure semantics](failure-semantics.md), and [module activation](module-activation.md).
-Extend an existing fixture only when a distinct core semantic rule is uncovered;
-feature iterations and historical bugs do not each create a permanent regression
-case. Keep subsystem checks only when they establish another core boundary.
-Assignment fixtures check target/index/RHS call order, reading RHS-updated values,
-rejected removed locations, captured root identity, and tuple value updates. These
-use the existing JIT fallback for local and aggregate operations. The optional array observer declares `observe.array` offline and binds it to an
-explicit rooted handle in each runtime. Calls are recorded alongside ordinary host
-calls. After execution the fixture checks that only the observer root remains,
-collects garbage and compares the retained array contents. This covers completed
-writes surviving overflow/index traps, host rejection, cancellation and instruction
-cancellation, removed targets staying removed, and compound
-assignment reading a value changed by its RHS. It exercises JIT fallback for these
-container operations. Heap mutation event records and observers for other object
-kinds remain pending; final contents do not establish a full write-event trace.
-
-For example, `.array(&[2147483647, 0], &[2147483647, 42])` supplies the initial
-array and expects the first element unchanged after overflow while an earlier
-write of `42` to the second element survives. This is an explicit test-host input,
-not inspection of private bytecode registers or a raw unrooted `Value`.
-Unimplemented contract cases are tracked in the foundation roadmap; no ignored
-test is evidence of conformance.
-
-Cancellation fixtures install an explicit execution session and request cancellation
-from a committed host log callback. Rejection is a distinct outcome: it records the
-call without committing its log append. Loop-cancellation fixtures finish their initial heap
-and host writes, then request cancellation in the compound assignment's
-RHS. In all three cases no final assignment is committed, and frame and root
-cleanup is checked before post-execution collection and observation. Cancellation
-and host-rejection positions count the full host-call sequence, including the array
-provider call. The enclosing cancellation session is released before collection.
-
-Iteration fixtures receive a rooted Vec and create a cursor in script. They
-verify that push, insert, pop, remove and clear commit, including subsequent host
-effects, before a stale next call traps. Element replacement remains valid.
-Source and artifact routes check the resulting heap contents and error category;
-the full backend matrix belongs to CI.
-
-All fixtures compile through one SourceDatabase, immutable analysis snapshot and
-checked-program boundary. `.modules(&[("dependency", "pub fn answer() -> i32 { 42 }")])`
-adds `contract::dependency`; root source is `contract::root`. The complete program
-is serialized on artifact routes rather than extracting just its root module.
-Module fixtures cover a diamond dependency closure and a cyclic import graph with
-nonrecursive calls. Imports alone produce no host calls or mutations; effects
-occur only in explicitly invoked functions.
-
-This suite establishes a common format and execution matrix. It does not replace
-focused subsystem checks for publication isolation, stale candidates or retained
-selected computations. The shared publication fixture complements these checks
-with source-based publication and ordinary current dependency calls from an old body.
-
-`published_reload` supplies a compatible source/dependency fixture and the expected
-result of a preselected old computation after publication. The harness queues the
-old entry, prepares a second candidate against the same baseline, and publishes
-at host top level with no active synchronous execution scope. The queued v1 body
-adds 1 to its dependency result; v2 adds 2 and changes that dependency from 42 to 99.
-The initial result is 43, the retained v1 computation returns 100, and new entry
-calls return 101, including calls through the old executable handle. Thus retained
-body selection does not pin subsequent ordinary dependency calls.
-
-Publishing the now-stale candidate must return `ModuleNotActive`, release its
-module resources, and leave the new entry unchanged. Source and decoded-artifact
-routes both check the retained computation through the owned interpreter driver;
-new calls use the selected interpreter/JIT route. JIT routes also prepare the
-publicly re-exported scalar dependency as native code and require that old exact
-product to reject version mismatch, even when fallback is explicitly requested.
-The root's cross-module call uses the backend's unsupported-input interpreter
-fallback to the current entry; it does not authorize reuse of mismatched native code.
-
-This scalar publication fixture uses a finite, independently checked declaration
-environment with no native declarations. It still goes through checked analysis,
-preparation, artifact verification and normal publication validation. It does not
-establish default-Engine or custom-key callback coverage by itself. Validation of
-normal standard-foundation body updates, local static-initializer comparison and
-current host/script Hash/Eq calls belongs to the focused checks recorded in the
-[roadmap](../implementation-roadmap.md#host-api-and-update-execution); a global
-`Unknown` body freeze is not part of the publication contract.
-
-R02 acceptance evidence (run the shared command above):
-
-| Required observation | Fixture evidence |
+| Observation | Current owner and limits |
 | --- | --- |
-| Source and expected value/diagnostic | `Case`, `compile`, `assert_outcome`; invalid programs stop before code generation |
-| Host calls and modification records | `RecordingHost`, ordered arguments, commits and final log; rejection has no commit |
-| Value/expression contract | Scalar/tuple/enum values, mutable identity and aliases, shallow copies, evaluation order, overflow and compound assignment |
-| Failure contract | Rooted post-trap array contents, rejected writes, cancellation, storage exhaustion and cleanup |
-| Module contract | Diamond and cyclic imports link without executing code at load time |
-| Activation contract | Host-top-level publication, stale candidate rejection, retained old body with current dependency calls, exact native version validation |
-| Backend/load equivalence | Fresh source/artifact × interpreter/JIT runtimes; selected scalar fixtures require native invocation |
+| Syntax and rejection | [Grammar coverage](../syntax-coverage.md) checks parse witnesses. [Sema UI tests](../../crates/kagari-sema/src/tests/ui/) check invalid inputs before code generation. |
+| Values and numeric policy | [Scalar families](../../crates/kagari/tests/compact_composition/language.rs) check the original product in the VM and independently loaded stripped products in the VM and, when enabled on a supported target, JIT. Scalar JIT checks require compiled entry and reject mixed execution. [SDK overflow tests](../../crates/kagari/tests/sdk.rs) check the producer's arithmetic policy across loading and replay. |
+| Evaluation and failure | [Evaluation cases](../../crates/kagari/tests/compact_composition/evaluation.rs) check stripped execution, ordered output, result or fault, and selected committed writes. Enable `cancellation` for cancellation cases; without it those paths are skipped. |
+| Cursors and callbacks | [Entry values](../../crates/kagari/tests/compact_composition/entry_values.rs) check collection changes during callbacks, fault propagation and actor reuse. [Std list failures](../../crates/kagari-stdlib/src/tests/execution/library_collections/list_failures.rs) distinguish `set` and reserve from a committed push followed by a stale read. |
+| Dependencies | [Imports](../../crates/kagari-sema/src/tests/imports.rs) check diamond order and cyclic reachability. [Linked packages](../../crates/kagari/tests/compact_composition/packages.rs) check dependency selection and rejection of a primitive override. Reachability is not evidence of runtime effects. |
+| Publication | [SDK replay](../../crates/kagari/tests/sdk.rs) rejects a stale publication with `Error::UpdateConflict`. [Queued resume](../../crates/kagari-runtime/tests/compact_facade/reload.rs) distinguishes a retained computation (1,046), a new one (2,046) and a detached actor. [Source reload](../../crates/kagari/tests/compact_composition.rs) checks an old async body calling a current target. |
 
-This accepts the R02 test entry and its initial contract cases. It does not mark the
-remaining unchecked foundation implementation and audit requirements complete. In particular,
-source function values/callback execution, observers for other heap shapes and a
-general heap write-event trace are not established by these tests.
+For example, the [compound assignment](../../crates/kagari/tests/fixtures/language/language_contract/evaluation/assignment-evaluates-target-first.kgr)
+prints `root`, `index`, `rhs` in order and returns 22. The plain assignment
+prints the same sequence but returns 42. Removing the target during the RHS
+instead yields `HostCallFailure` for a collection index out of bounds. In the
+initializer trap and cancellation cases, calling `committed` on the same
+actor must still return 42. That observation is stronger than checking an
+error alone, but it is not a heap write trace.
+
+```sh
+cargo test -p kagari --features stdlib,jit,cancellation --test compact_composition -- language::evaluation::evaluation_order language::evaluation::failed_compound_shift
+```
+
+## Evidence still to reconcile
+
+Do not infer the following combined lifecycle guarantees from the narrower
+checks above. Match each to an independent assertion or add a focused case
+at its owner before claiming coverage:
+
+- **Host and heap effects:** a rejected output attempt versus a committed
+  append, including argument order and absence of later calls. For a trap,
+  rejection or cancellation during a compound RHS, check the surviving root
+  set after frame cleanup, collect, then inspect the rooted array. A cancelled
+  initializer and a bad shift do not cover every cancellation point. Final
+  contents alone do not establish a general heap mutation trace.
+- **Iteration:** extend the push and replacement evidence to insert, pop, remove
+  and clear where needed. Check Host effects between the edit and stale
+  `next`, then retained contents after collection, not just the error kind.
+- **Loading and publication:** verify no load-time effects on a diamond and a
+  cycle, release of stale candidate resources, and rejection of an obsolete
+  exact native product without replay. Separate these from current-call
+  selection through retained bodies and from checking a decoded value.
+
+## Checked overflow: required native evidence
+
+**Open acceptance requirement.** For each of addition, subtraction,
+multiplication, signed negation and intermediate overflow, require a recorded
+native invocation of the failing computation on **both** source/JIT and
+independently serialized, decoded and verified artifact/JIT routes. Use fresh
+actors and compare the first failing operation and structured overflow error
+with the corresponding interpreter runs under [checked arithmetic](value-semantics.md#explicit-integer-arithmetic).
+For example, given runtime `x = i32::MAX`, `(x + 1) - 1` must fail at the
+addition even though the mathematical final result fits.
+
+On each route, verify that the failure crosses the native ABI without losing
+its category. Once native execution starts, a failure must never trigger a
+second execution through interpreter fallback. Check entry counts and
+once-only effects, not just the final error. Enabling JIT, compiling a body
+or selecting fallback before entry does not satisfy this requirement.
+
+The [Cranelift immediate tests](../../crates/kagari-codegen-cranelift/src/jit/compact/tests.rs)
+check fault positions for compiled add, subtract and multiply. The [generated
+scalar checks](../../crates/kagari/tests/compact_composition/generated/scalar.rs)
+compare decoded and rewritten programs with a wider arithmetic model and
+observe JIT entry. Neither establishes the full two-route matrix. Matching
+per-case native entry and no-replay assertions on both routes remains pending.

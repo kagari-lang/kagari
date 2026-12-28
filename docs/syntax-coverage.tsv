@@ -5,7 +5,7 @@ item_decl	covered	examples/syntax/expressions.kgr	-
 visibility	covered	examples/syntax/grammar-witnesses.kgr	Explicit pub, pub(super) and pub(crate) visibility.
 function_item	covered	examples/syntax/expressions.kgr	-
 const_item	covered	examples/standard-library.kgr	-
-static_item	covered	examples/syntax/grammar-witnesses.kgr	Module-only val/var with an explicit closed type and runtime initializer.
+static_item	covered	examples/syntax/grammar-witnesses.kgr	Module val/var with an explicit closed type and runtime initializer.
 type_alias_item	covered	examples/syntax/grammar-witnesses.kgr	Module-only transparent aliases with generic parameters and either where-clause position.
 native_or_host_struct_item	partial	-	Syntax declaration fixtures and structural AST tests own this coverage; no executable source example.
 struct_item	covered	examples/syntax/data-model.kgr	-
@@ -48,7 +48,7 @@ trait_method	covered	examples/syntax/where-bounds.kgr	-
 method_sig	covered	examples/syntax/where-bounds.kgr	-
 type_list	covered	examples/syntax/data-model.kgr	-
 type	covered	examples/syntax/data-model.kgr	-
-qualified_type	covered	examples/syntax/generic-associated-types.kgr	-
+qualified_type	covered	examples/syntax/generic-associated-types.kgr	<Identity as Family>::Item<i32> supplies member arguments; examples/syntax/associated-types.kgr omits them.
 function_type	covered	examples/syntax/closures.kgr	-
 array_type	covered	examples/syntax/closures.kgr	-
 tuple_type	covered	examples/standard-library.kgr	-
@@ -79,14 +79,12 @@ init_expr	covered	examples/syntax/expressions.kgr	Diverging else block: crates/k
 assign_stmt	covered	examples/syntax/data-model.kgr	-
 assign_op	covered	examples/syntax/data-model.kgr	-
 expr_stmt	covered	examples/syntax/expressions.kgr	-
-return_stmt	covered	examples/standard-library.kgr	-
-if_stmt	covered	examples/syntax/expressions.kgr	-
+return_expr	covered	examples/standard-library.kgr	-
 if_expr	covered	examples/syntax/expressions.kgr	-
-while_stmt	covered	examples/syntax/control-flow.kgr	-
-loop_stmt	covered	examples/syntax/control-flow.kgr	-
-for_stmt	covered	examples/syntax/control-flow.kgr	-
-break_stmt	covered	examples/syntax/control-flow.kgr	-
-continue_stmt	covered	examples/syntax/control-flow.kgr	-
+while_expr	covered	examples/syntax/control-flow.kgr	-
+for_expr	covered	examples/syntax/control-flow.kgr	-
+break_expr	covered	examples/syntax/control-flow.kgr	-
+continue_expr	covered	examples/syntax/control-flow.kgr	-
 condition	covered	examples/syntax/binding-conditions.kgr	-
 binding_condition	covered	examples/syntax/binding-conditions.kgr	-
 expr	covered	examples/syntax/ranges.kgr	-
@@ -106,7 +104,7 @@ field_suffix	covered	examples/syntax/expressions.kgr	-
 index_suffix	covered	examples/syntax/data-model.kgr	-
 primary_expr	covered	examples/syntax/blocks.kgr	-
 parenthesized_expr	covered	examples/syntax/expressions.kgr	-
-tuple_expr	covered	examples/syntax/data-model.kgr	-
+tuple_expr	covered	examples/syntax/data-model.kgr	The pair uses a comma; examples/syntax/binding-patterns.kgr has a unit expression as a block tail.
 expr_list	covered	examples/syntax/data-model.kgr	-
 array_expr	covered	examples/syntax/array-operations.kgr	-
 collection_expr	covered	examples/syntax/collection-access.kgr	-
@@ -210,3 +208,4 @@ callable_arguments	covered	examples/syntax/callables.kgr	-
 await_suffix	covered	examples/syntax/async.kgr	-
 async_block_expr	covered	examples/syntax/async.kgr	-
 explicit_callable_path	covered	examples/syntax/callables.kgr	-
+FORMAT_SPEC	covered	examples/syntax/string-interpolation.kgr	Width, hexadecimal and decimal precision.

@@ -43,17 +43,22 @@ fn main() -> i32 {
 }
 ```
 
-The checked closure contains every module in each participating package, including
+The checked closure contains every active module in each participating package, including
 unused modules, uncalled function bodies and static initializers. A manifest entry
 alone does not activate a package; `use extension as _;` includes its impls without
 importing an item name. See [package checking](packages.md#checking-and-host-entries)
-for transitive participation and overlap checks.
+for transitive participation and overlap checks. [Test selection](packages.md#test-selection)
+changes which items participate in the selected root, not its dependencies.
 
 Closure order is stable but carries no initialization meaning. Cyclic module references are legal; recursive calls remain subject to storage limits and cancellation. The checked program resolves calls and types using declaration identities, then links to slots within one program version. Errors in any reachable module prevent code generation, while analysis remains queryable for tools.
 
-`const` is an immutable compile-time value evaluated within the restricted const-safe language. Statics are runtime storage with independent lazy initialization, not constants or a cached module result. Loading verifies and links the complete program before publishing a handle. A call names a function entry explicitly; the CLI invokes `main`. A missing or ambiguous entry fails before executing script instructions.
+`const` is an immutable compile-time value evaluated within the restricted const-safe language. Statics are runtime storage with independent lazy initialization, not constants or a cached module result. Loading verifies and links the complete program before publishing a handle. A call names a function entry explicitly; `kg run` invokes `main`, while [script testing](toolchain-tools.md#script-testing) selects test functions. A missing or ambiguous entry fails before executing script instructions.
 
-Hot reload prepares and validates a candidate program, stages generation bindings to compatible existing static cells and private new cells, rechecks the expected base version and bindings, then publishes it. The ordinary reload API does not execute candidate functions. Hosts that explicitly evaluate a candidate before publication must use the restricted candidate session; its effects are limited as described in [module activation](module-activation.md). A failed candidate leaves the active entry intact. Created computations and admitted frames/queues retain exact bodies, while ordinary inner calls select current implementations. Publication requires no active synchronous script/callback/reentry scope; parked work may remain.
+[Module activation](module-activation.md#live-installations-and-call-selection)
+owns publication, candidate isolation and static compatibility. A failed
+candidate leaves the active entry intact. Created computations and admitted
+frames or queued invocations retain selected bodies; ordinary inner calls
+still select current implementations.
 
 Public source functions may be generic templates. Source calls specialize them
 under ordinary type/bound checking. Public-path declaration discovery also records
