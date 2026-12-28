@@ -192,15 +192,13 @@ queries belong to a later slice and must use the existing Sema solver.
 
 ### Attribute namespaces
 
-**Current baseline.** The [attribute grammar](spec/syntax.md#module-structure)
-already parses paths. The [classifier](../crates/kagari-sema/src/language/attributes.rs)
-on the baseline branch accepts the built-in names, including `meta`, and
-the `tool::` prefix. An arbitrary path such as `codec::rename` can be parsed
-but currently fails ordinary semantic checking. The examples below describe
-the target after the namespace change and the separate
-[lint migration](check-and-lint-architecture-design.md).
+The [attribute grammar](spec/syntax.md#module-structure) and
+[classifier](../crates/kagari-sema/src/language/attributes.rs) accept open
+qualified paths. Built-in names include `meta`. The examples use the
+current lint policy. The [lint migration](check-and-lint-architecture-design.md)
+owns its later spelling change.
 
-| Name form | Owner | Proposed behavior |
+| Name form | Owner | Behavior |
 | --- | --- | --- |
 | One segment, e.g. `derive`, `test`, `allow` | Kagari and its official tools | Reserve these names. Diagnose unknown or unsupported names through the existing frontend rules. Each owner validates its own arguments and targets. |
 | Two or more segments, e.g. `codec::rename`, `editor::panel::hidden` | The tool identified by the first segment | Preserve the complete path and payload without registering a plugin, importing a package or executing a callback. The consumer interprets the remaining segments. |
@@ -218,7 +216,7 @@ pub struct Point {
     pub var y: i32,
 }
 
-#[allow(unused_parameter)]
+#[tool::allow(unused_parameter)]
 #[rpc::handler(id = 7, auth = true)]
 pub fn ping(sequence: i32) -> i32 {
     1
@@ -248,7 +246,7 @@ require updating RF1 and its consumers together.
 
 The [Rust Reference on tool attributes](https://doc.rust-lang.org/reference/attributes.html#tool-attributes)
 also delegates interpretation to the tool named by the first path segment.
-Rust recognizes a tool prelude. Kagari proposes open namespaces so a separate
+Rust recognizes a tool prelude. Kagari uses open namespaces so a separate
 Rust generator can consume source without installing anything in the compiler.
 
 ### Coordination with lint and tooling
@@ -497,6 +495,14 @@ Base, Source, Syntax, Types, HIR and Sema within Kagari. The focused inline
 selection test passed with cold signatures, no body checks and cancellation.
 The structure, workspace format, Clippy and diff checks passed locally.
 Full workspace tests and platform coverage remain with CI.
+
+**CT1b checkpoint.** HIR splits a qualified name once at the first
+`::`. Sema and transparent aliases accept it. Lint and completion keep
+their existing exact policy names. Six focused Sema, lint and analyzer
+regressions passed, covering bare and qualified names, alias targets, two
+namespaces on a field and a metadata edit that preserves the derive and
+executable delta. CT1d checks the new decoded value at the consumer.
+Fixture formatting and the four local repository checks passed.
 
 #### CT1 — Source declarations and generation
 

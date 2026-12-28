@@ -8,7 +8,10 @@ use crate::{
     },
     typeck::table::CallTarget,
 };
-use kagari_hir::imports::{ModuleOrderError, ResolvedTarget};
+use kagari_hir::{
+    hir::attribute::AttributeTarget,
+    imports::{ModuleOrderError, ResolvedTarget},
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
@@ -689,6 +692,39 @@ fn derived_update_preserves_installed_relationships_and_generic_calls() {
         target
     };
     let installed = selected(&baseline);
+    // A metadata-only edit must reach tools without changing the installed Hash impl.
+    let updated = edited(initial.replace("\"id\"", "\"identifier\""));
+    let file = updated.module(root).unwrap();
+    let field = file.items().structs[0].fields[0].id;
+    let attributes: Vec<_> = file
+        .lowered()
+        .module
+        .attributes()
+        .filter(|(fact, _)| fact.target == AttributeTarget::Field(field))
+        .map(|(fact, span)| {
+            (
+                fact.qualified_name(),
+                &file.source().text()[span.start..span.end],
+            )
+        })
+        .collect();
+    assert_eq!(
+        attributes,
+        [
+            (
+                Some(("codec", "rename")),
+                "#[codec::rename(\"identifier\")]"
+            ),
+            (
+                Some(("editor", "panel::hidden")),
+                "#[editor::panel::hidden]"
+            ),
+        ]
+    );
+    let (unchanged, metadata_delta) = updated.check_update(root, &baseline, &cancel).unwrap();
+    assert!(metadata_delta.changed.is_empty());
+    assert_eq!(selected(&unchanged), installed);
+
     let reordered = initial.replace("Debug, Hash", "Hash, Debug");
     let (same, delta) = edited(reordered.clone())
         .check_update(root, &baseline, &cancel)

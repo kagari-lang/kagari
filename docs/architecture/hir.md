@@ -1747,8 +1747,10 @@ declarations. For example, report `UnsupportedAttribute` for `#[reflect]` and
 `UnknownAttribute` for `#[unknown]` at the authored attribute span. Carry the error
 in the declaration and signature diagnostics, not the selected body's own diagnostics: an invalid
 header makes bodies in that file unavailable. Full analysis must aggregate the same
-error once rather than rechecking names in `analyze_parsed`. Preserve `tool::*`
-metadata and the existing authority of installed native attributes.
+error once rather than rechecking names in `analyze_parsed`. The normalized
+attribute path splits at its first `::` for tool consumers. Qualified names
+remain opaque to declaration checking, including on transparent aliases.
+Only the exact built-in spelling can select a language role or derive.
 
 Lint's private [attribute projection](../../crates/kagari-lint/src/attributes.rs) pairs
 the typed fact with its declaration range and an optional logical child-module identity
