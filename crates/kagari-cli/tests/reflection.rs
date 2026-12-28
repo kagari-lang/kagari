@@ -6,6 +6,7 @@ use kagari_package::{modules::VirtualSources, project::ProjectInputs};
 use kagari_reflect::Declarations;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
+use kagari_types::ty::TyKind;
 use std::{fmt::Write, fs, num::NonZeroUsize};
 
 const MAIN: &str = include_str!("fixtures/reflect/main.kgr");
@@ -56,14 +57,29 @@ impl Generator {
             .find(|d| d.module().identity().path_eq(&["model"]) && d.name() == Some("Sample"))
             .unwrap();
         let mut output = String::from("pub fn score(x: crate::model::Sample) -> i32 {\n    11");
+        let mut signatures = None;
         for field in sample.fields() {
             if let Some(weight) = field.attributes().one("calc::weight").unwrap() {
                 let factor = weight.require::<u32>("factor").unwrap();
-                write!(output, " + x.{} * {factor}", field.name()).unwrap();
+                let checked =
+                    signatures.get_or_insert_with(|| declarations.signatures(&cancel).unwrap());
+                let resolved = checked.resolve(field.ty(), &cancel).unwrap();
+                let TyKind::Builtin(scalar) = resolved.ty.kind() else {
+                    panic!("expected a scalar count")
+                };
+                // Weight each count by the encoded byte width of one integer.
+                let (bits, _) = scalar.integer_layout().unwrap();
+                let bytes = bits / u8::BITS;
+                write!(
+                    output,
+                    " + (x.{} as i32) * {factor} * {bytes}",
+                    field.name()
+                )
+                .unwrap();
             }
         }
         output.push_str("\n}\n");
-        assert!(view.signature_reuse().is_none());
+        assert_eq!(view.signature_reuse().is_some(), signatures.is_some());
         assert!(view.modules().all(|m| m.checked_analysis().is_none()));
         output
     }
@@ -106,10 +122,20 @@ fn generated_child_tracks_field_attributes_and_obeys_visibility() {
     generator.generate_and_run(&project, true, 11);
     project.write("src/model.kgr", MODEL);
     generator.generate_and_run(&project, true, 32);
-    project.write("src/model.kgr", &MODEL.replace("factor = 3", "factor = 5"));
+    let weighted = MODEL.replace("factor = 3", "factor = 5");
+    project.write("src/model.kgr", &weighted);
     generator.generate_and_run(&project, true, 46);
+
+    // Keep the annotated field spelling and value unchanged. Only its import
+    // now selects the two-byte Count, so the weighted term doubles.
+    let wide = weighted.replace("use self::narrow::Count;", "use self::wide::Count;");
+    project.write("src/model.kgr", &wide);
+    generator.generate_and_run(&project, true, 81);
     let outsider = fs::read_to_string(project.0.join(GENERATED)).unwrap();
-    project.write("src/model.kgr", &plain);
+    project.write(
+        "src/model.kgr",
+        &wide.replace("    #[calc::weight(factor = 5)]\n", ""),
+    );
     generator.generate_and_run(&project, true, 11);
 
     // The same generated read loses access outside the declaring module's tree.

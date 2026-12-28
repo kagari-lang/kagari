@@ -937,6 +937,7 @@ name = "kagari-reflect"
 version = "0.1.0"
 dependencies = [
  "kagari-base",
+ "kagari-core-source",
  "kagari-hir",
  "kagari-package",
  "kagari-sema",

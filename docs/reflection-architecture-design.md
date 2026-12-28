@@ -545,6 +545,23 @@ Three focused SDK tests and Sema's independent signature cancellation test
 passed, including retry, cold bodies, snapshot clones, foreign handles and
 an invalid sibling. Both fixtures and all local repository checks passed.
 
+**CT2b checkpoint.** The checked view exposes definitions, namespace
+lookup, alias templates, binders, bounds, callable contracts, scoped
+implementation origins and selected methods. `applied_fields` substitutes
+one layer of a recorded application and shares closed field types.
+Changing the imported `Count` from a u8 alias to a u16 alias without
+editing the annotated field changed the generated program's result from
+46 to 81. Separate SDK checks distinguish two re-exported nominal targets.
+
+The shadowing test exposed E0229 for a method returning `self` as `Self`.
+An inner `T` could overwrite the receiver's outer `T` when Sema resolved
+the impl head again. Sema now uses the header's own scope on first demand
+and shares the checked type for `Self` and associated projections. The
+previous failure and the SDK identity check both pass. Seven focused
+Sema regressions, the SDK tests including four application cases, the CLI
+generator, two direct source checks and the repository checks passed.
+General solver queries and caller-created applications remain outside CT2.
+
 #### CT1 — Source declarations and generation
 
 1. **CT1a. Establish the frontend boundary.** Inspect the current workspace

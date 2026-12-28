@@ -4,6 +4,8 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::sync::Arc;
 
+mod applications;
+mod implementations;
 mod inputs;
 mod inventory;
 mod signatures;

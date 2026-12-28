@@ -409,14 +409,7 @@ impl<'a> Declaration<'a> {
             members.iter().enumerate().map(move |(index, member)| {
                 let target = AttributeTarget::AssociatedType { owner, index };
                 AssociatedType {
-                    name: &member.name,
-                    ty: member.ty.map(|ty| self.module.ty(ty)),
-                    generics: Generics {
-                        module: self.module,
-                        parameters: &member.generic_params,
-                        predicates: &member.parameter_bounds,
-                    },
-                    bounds: &member.bounds,
+                    member,
                     attributes: Attributes::new(self.module, target),
                 }
             })
@@ -440,9 +433,7 @@ impl<'a> Declaration<'a> {
             members.iter().enumerate().map(move |(index, member)| {
                 let target = AttributeTarget::AssociatedConst { owner, index };
                 AssociatedConst {
-                    name: &member.name,
-                    ty: self.module.ty(member.ty),
-                    initializer: member.initializer.map(|id| self.module.const_site(id)),
+                    member,
                     attributes: Attributes::new(self.module, target),
                 }
             })
@@ -505,8 +496,8 @@ impl<'a> Field<'a> {
 /// One enum variant. Payload labels are absent on positional variants.
 #[derive(Clone, Copy, Debug)]
 pub struct Variant<'a> {
-    owner: Declaration<'a>,
-    variant: &'a adt::Variant,
+    pub(crate) owner: Declaration<'a>,
+    pub(crate) variant: &'a adt::Variant,
 }
 
 impl<'a> Variant<'a> {
@@ -537,16 +528,29 @@ impl<'a> Variant<'a> {
 /// A required type, trait default or implementation definition.
 #[derive(Clone, Copy, Debug)]
 pub struct AssociatedType<'a> {
-    pub name: &'a str,
-    pub ty: Option<WrittenType<'a>>,
-    pub generics: Generics<'a>,
-    bounds: &'a [behavior::TraitRef],
+    pub(crate) member: &'a behavior::AssociatedType,
     attributes: Attributes<'a>,
 }
 
 impl<'a> AssociatedType<'a> {
+    pub fn name(self) -> &'a str {
+        &self.member.name
+    }
+
+    pub fn ty(self) -> Option<WrittenType<'a>> {
+        self.member.ty.map(|ty| self.attributes.module().ty(ty))
+    }
+
+    pub fn generics(self) -> Generics<'a> {
+        Generics {
+            module: self.attributes.module(),
+            parameters: &self.member.generic_params,
+            predicates: &self.member.parameter_bounds,
+        }
+    }
+
     pub fn bounds(self) -> impl ExactSizeIterator<Item = WrittenType<'a>> + 'a {
-        self.generics.module.traits(self.bounds)
+        self.attributes.module().traits(&self.member.bounds)
     }
 
     pub fn attributes(self) -> Attributes<'a> {
@@ -561,13 +565,25 @@ impl<'a> AssociatedType<'a> {
 /// A required, defaulted or defined associated constant.
 #[derive(Clone, Copy, Debug)]
 pub struct AssociatedConst<'a> {
-    pub name: &'a str,
-    pub ty: WrittenType<'a>,
-    pub initializer: Option<FileSpan>,
+    pub(crate) member: &'a behavior::AssociatedConst,
     attributes: Attributes<'a>,
 }
 
 impl<'a> AssociatedConst<'a> {
+    pub fn name(self) -> &'a str {
+        &self.member.name
+    }
+
+    pub fn ty(self) -> WrittenType<'a> {
+        self.attributes.module().ty(self.member.ty)
+    }
+
+    pub fn initializer(self) -> Option<FileSpan> {
+        self.member
+            .initializer
+            .map(|id| self.attributes.module().const_site(id))
+    }
+
     pub fn attributes(self) -> Attributes<'a> {
         self.attributes
     }

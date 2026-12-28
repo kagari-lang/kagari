@@ -7,7 +7,12 @@ use kagari_sema::{
     analysis::error::AnalysisError, db::ProjectView, typeck::table::ResolvedTypeRef,
 };
 use kagari_source::{diagnostic::Diagnostic, identity::FileSpan, source::SourceFile};
+use kagari_types::ty::substitution::TypeTransformError;
 use thiserror::Error;
+
+pub mod implementations;
+pub mod members;
+pub mod names;
 
 /// Signature diagnostics grouped by their logical source in this snapshot.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +36,12 @@ pub enum QueryError<'a> {
 
     #[error("no checked signature fact for {0:?}")]
     Unavailable(FileSpan),
+
+    #[error("cannot substitute field types at {site:?}: {reason:?}")]
+    Substitution {
+        site: FileSpan,
+        reason: TypeTransformError,
+    },
 }
 
 /// A checked view of this snapshot's shared signature environment.

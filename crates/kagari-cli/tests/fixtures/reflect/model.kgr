@@ -1,8 +1,18 @@
 mod generated;
 
+mod narrow {
+    pub type Count = u8;
+}
+
+mod wide {
+    pub type Count = u16;
+}
+
+use self::narrow::Count;
+
 pub struct Sample {
     #[calc::weight(factor = 3)]
-    val points: i32,
+    val points: Count,
     val other: i32,
 }
 

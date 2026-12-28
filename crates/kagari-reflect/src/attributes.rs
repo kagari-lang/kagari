@@ -30,6 +30,11 @@ impl<'a> Attributes<'a> {
         Self { module, target }
     }
 
+    /// Declaring module, including an inline module when applicable.
+    pub fn module(self) -> Module<'a> {
+        self.module
+    }
+
     /// Entire annotated declaration or member in the physical source.
     pub fn owner_span(self) -> FileSpan {
         self.module

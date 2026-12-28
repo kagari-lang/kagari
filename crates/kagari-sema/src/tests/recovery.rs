@@ -187,7 +187,7 @@ fn shadowed_generic_parameters_cannot_exchange_values_by_spelling() {
 
 #[test]
 fn implicit_receiver_constraints_survive_method_parameter_shadowing() {
-    let source = "use std::collections::{HashSet};\nuse std::hash::{Hash};\nimpl<T: Eq + Hash> HashSet<T> { fn size<T>(self, value: T) -> u64 { self.len() } }";
+    let source = include_str!("../../tests/fixtures/typeck/traits/receiver-shadow.kgr");
     let analysis = analyze_with_standard(&SourceFile::new("receiver-bounds.kgr", source))
         .expect("installed declaration analysis");
     assert!(

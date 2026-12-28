@@ -95,12 +95,12 @@ fn inventory_preserves_written_types_and_member_ownership_without_resolution() {
         "api::Base<i32>"
     );
     let limit = contract.associated_consts().next().unwrap();
-    assert_eq!(limit.initializer.map(text), Some("4"));
+    assert_eq!(limit.initializer().map(text), Some("4"));
     assert!(limit.attributes().one("codec::limit").unwrap().is_some());
     let member = contract.associated_types().next().unwrap();
     assert!(member.attributes().one("codec::element").unwrap().is_some());
     assert_eq!(member.bounds().next().unwrap().text(), "api::Base<U>");
-    assert!(member.ty.is_none());
+    assert!(member.ty().is_none());
     let mut methods = contract.methods();
     let required = methods.next().unwrap();
     assert!(matches!(
@@ -131,7 +131,7 @@ fn inventory_preserves_written_types_and_member_ownership_without_resolution() {
             .associated_types()
             .next()
             .unwrap()
-            .ty
+            .ty()
             .unwrap()
             .text(),
         "U"

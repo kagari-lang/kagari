@@ -14,4 +14,5 @@ kagari-types.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+kagari-core-source.workspace = true
 kagari-package.workspace = true

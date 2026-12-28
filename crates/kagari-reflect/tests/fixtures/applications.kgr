@@ -1,0 +1,62 @@
+mod left {
+    pub struct Leaf;
+
+    struct Hidden;
+}
+
+mod right {
+    pub struct Leaf;
+}
+
+mod api {
+    pub use crate::left::Leaf as Element;
+}
+
+use self::api::Element;
+
+type Wrapped<T> = Link<T>;
+
+struct Link<T> {
+    val value: T,
+    val next: Link<T>,
+}
+
+enum Choice<T> {
+    Empty,
+    Full(T),
+}
+
+struct Owner<T> {
+    val wrapped: Wrapped<T>,
+    val selected: Wrapped<Element>,
+}
+
+impl<T> Owner<T> {
+    pub fn pair<U>(self, other: U) -> (T, U) {
+        (self.wrapped.value, other)
+    }
+
+    pub fn copy<T>(self, other: T) -> Self {
+        self
+    }
+}
+
+trait Tag {}
+
+trait Source<P> {
+    type Output;
+
+    fn project<U>(self, other: U) -> Self::Output;
+}
+
+impl<T> Source<T> for Link<T> {
+    type Output = T;
+
+    fn project<T>(self, other: T) -> Self::Output {
+        self.value
+    }
+}
+
+struct Tagged<T: Tag> {
+    val item: T,
+}
