@@ -448,7 +448,11 @@ Append `fn next() {}` on the following line in each case:
 These are packaged baseline observations. The [source checkpoints](../implementation-roadmap.md#editing-checkpoints)
 now cover generic signature help, explicit match arm completion and
 versioned local extraction and inlining. [Postfix client replay](../implementation-roadmap.md#postfix-client-gate)
-identified a stale replacement hazard. No new package or GUI result is implied.
+identified a stale replacement hazard even with a short word edit and
+separate receiver deletion. A [common action](../lsp-architecture-design.md#why-the-common-action-fails)
+would avoid competing with `for_each` but failed review: the server cannot
+distinguish a manual VS Code menu from some automatic choices. No new
+package or GUI result is implied.
 
 - Existing Zed 1.33.0 and VS Code 1.151.1 evidence for `val`, `for` and
   bare generic names is in the [audit seeds](../implementation-roadmap.md#reproduce-and-challenge-findings).

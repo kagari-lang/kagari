@@ -6506,7 +6506,7 @@ apply before accepting the corresponding operation, not as a new framework phase
   with `fn f(x: E) { match x { } }` placed E0301 on `x`, not inside the braces.
   **Approved LSP29 scope:** [explicit arm completion](lsp-architecture-design.md#explicit-match-arm-completion)
   from either location, with checked Core `todo()` calls. In memory, apply
-  `.match`, request at the stop with no client diagnostic, then compare with
+  `.match` once available, place the caret inside with no client diagnostic, then compare with
   the E0301 route and a handwritten empty match. Apply the versioned edit
   and verify coverage, placeholder targets and absence of new unresolved names.
   Check a guarded partial match, local `todo` shadowing, blocked qualification,
@@ -6543,14 +6543,76 @@ code is enabled or required for building the server.
   These are real prototype responses replayed through pinned client code
   with controlled input and timing, not observations of physical keys.
 
-Do not ship this gesture, split the edit or broaden to LSP28 and the `.for`
-/ `.match` part of LSP29. Reconsider a versioned explicit action separately.
-The approved empty-match action and local refactors are independent: they
-already use versioned code actions, not completion items. Two broader
+**Split-edit control.** Repeat with the same client revisions, ordinary
+members from Analyzer and synthetic A/B rewrite items. A uses the wide
+range above; B uses rust-analyzer's word range, short lookup and an
+additional deletion through the dot. Compare the first filtered item,
+then hold refresh and accept the old selection. At `.i` against `i()`
+VS Code changes from `if` to `i`; Zed keeps `i`. At `.for` against
+`for_each`, Zed changes from `for_each` to `for`; VS Code keeps `for`.
+B stops Zed matching `ifx` inside the receiver **after** filtering but
+not before. With `v.iter().for_` VS Code B deletes `v.iter().` and replaces
+`for_` with the loop; likewise `ready.ifx` still loses `x`. Zed projections
+assume the edits land; no split transaction or partial write was observed
+in a real host. This compares shapes, not a rust-analyzer session.
+
+**Common action gate failed in review.** Four independent reviews covered
+client write timing, menu admission, operand validity and editing cost.
+At one point with no diagnostics, VS Code 1.151.1 Quick Fix and unfiltered
+`editor.action.codeAction` (`never`, `first`, `ifSingle`) reach the same
+9.0.1 conversion: `{"diagnostics":[],"triggerKind":1}` without `only`.
+This is a converter replay plus [pinned control flow](lsp-architecture-design.md#why-the-common-action-fails),
+not a GUI incident. A sole valid deferred action could apply without a
+picker. Zed 1.33.0 can prefetch with both fields absent. Even after resolve,
+neither host establishes a same-lifetime, same-version write. Do not repeat
+this experiment without a changed client signal or policy decision.
+
+**Decision pending.** Keep LSP27, LSP28 and postfix LSP29 blocked. The
+[delivery proposal](lsp-architecture-design.md#postfix-delivery-decision)
+recommends retaining parity without postfix, or separately authorizing a
+VS Code-only `.if` command experiment. Not approval to ship. Existing arm
+and local actions keep their server checks; sending a version is not
+evidence that either editor enforces it at commit. Two broader
 controls also fail before this prototype: `auto_import_limit_applies_after_checked_selection_and_is_retriggerable`
 assumes `fu` cannot match `RangeFull`; `invalid_write_indexes_preserve_target_context_and_projected_members`
 loses `Cell<T>` context after an invalid boolean index. Track at import
 ranking tests and Sema index recovery respectively, not as postfix fixes.
+
+**Acceptance if authorized:**
+
+1. First prove the selected route at `.if` only. A shared action would
+   need new evidence that both menus are reachable and known save, batch
+   and `first`/`ifSingle` paths cannot silently apply it. A dedicated
+   command must be independent of those paths. Stop on unintended automatic
+   application, stale overwrite, partial write or missing entry point; do
+   not hide a reproduced loss behind a general client-risk disclaimer.
+2. At LSP27 test a complete keyword at a point versus partial, selection,
+   comment and bad recovery. Contrast `pred(1).if` with `pred(false).if`
+   for `pred(i32) -> bool`, a dangling `else`, and disagreeing nested call
+   targets. Hold responses while typing `ready.if` →
+   `ready.ifx` and `ifx.if` → `ifx.ifx`; add `s.val` → `s.valu` and
+   `v.iter().for` → `v.iter().for_` at their owners. Use an eligible
+   statement, competing real members, empty and populated dot lists. Check
+   ordinary acceptance and absence of rewrite items, not just fresh ranking.
+3. Before publication and any resolve, reject changed text, same-text version
+   advance, same-version reopen, alternate URI, dependency-only invalidation,
+   owner change, tampering and cancellation. Separately delay delivery and
+   dispatch across an interior insertion, a trailing character, reopen and
+   focus, selection or multi-cursor changes. Record applied bytes or refusal,
+   not just the version sent. For a command test model replacement, language
+   switch away and back, restart and a write racing dispatch; no retry or
+   fallback. Distinguish pre-dispatch cancellation from host write checks.
+4. Apply plain text to original bytes and check CRLF, indentation, Unicode,
+   untouched comments and terminators. Compare name targets, effect counts,
+   traps and diagnostics with handwritten output. For client-side selection,
+   undo and menu questions use the [host budget](#reproduce-and-challenge-findings)
+   only if offline tests cannot answer them. Compare finishing a short and
+   a long condition with a prefix template, including moving into the body.
+   At LSP29 count replacing `_`, completing the `for_each` callback instead,
+   or moving into `.match` and requesting arms separately. No speed or UX
+   claim from generated text alone. Reuse transaction evidence across
+   operations. No expansion without approval, independent re-review and
+   the chosen client contract; a single-host probe cannot pass parity.
 
 #### Editing checkpoints
 
@@ -6601,9 +6663,9 @@ checks sampled these distinct boundaries, not the full CI matrix.
 | Phase | Deliverable | Required distinguishing controls |
 | --- | --- | --- |
 | LSP26 | Generic signature help independent of rewrites | `Result`, reordered alias, applied path → call, missing slot/close, comparison, associated binding, label-offset negotiation, stale dependency and owner disagreement. No trigger-only commit. |
-| LSP27 | Original receiver selection and one `.if` completion | Partial versus keyword recovery; both clients' filtering and acceptance, empty dot list, competing field, unrelated suffix, `.await`, escaping, CRLF, effect counter and plain clients. Stop before broader postfix if client viability is unresolved. |
+| LSP27 | Blocked: original receiver selection and one `.if` gesture | [Client gate](#postfix-client-gate), partial versus keyword recovery, competing field, unrelated suffix, `.await`, literal source, CRLF and effect counter. |
 | LSP28 | `.val`, `.var`, `.return` | Parenthesized operand versus binary subexpression, terminator ownership, shadow-free default, nearest callable, refusal across a later statement. |
-| LSP29 | `.for`, `.match` and explicit arm completion with checked `todo()` | Direct `v.for` on `Vec<T>` without `.iter()`, ordinary `for_each` still selectable from the dot list and after `.for`; real iteration contract versus iterator alone, unit variant in scope; empty-arm caret and E0301 routes, hidden paths and applied owner disagreement. Check work on unrelated dot requests and a large enum. |
+| LSP29 | `.for`, `.match` and explicit arm completion with checked `todo()` | Direct `v.for` on `Vec<i32>` without `.iter()`, ordinary `for_each` still selectable from the dot list and after `.for`; decline open `Vec<T>`, dynamic dispatch and iterator alone; unit variant in scope; empty-arm caret and E0301 routes, hidden paths and applied owner disagreement. Check work on unrelated dot requests and a large enum. |
 | LSP30 | Extract a variable, versioned selection only | Checked primitive product, overflow order and scope; reject short circuits, later arguments, captures, places and contextual inference. |
 | LSP31 | Inline one local use | Extract/inline round trip plus independent precedence, joined statement boundaries, contextual float inference, duplicated effects, interpolation, altered URI, stale version, reopen and conflicting-owner cases. |
 
@@ -6614,7 +6676,7 @@ LSP31. Multiline postfix, arbitrary templates, extraction of statement
 regions and multi-use inlining are outside this proposal.
 
 For each approved checkpoint start with an independent expected result,
-apply the actual negotiated edit to original bytes, fill stops, re-query
+apply the actual negotiated edit to original bytes, fill any stops, re-query
 new and untouched identities and compare diagnostics with hand-written
 source. For changes to evaluation, also run selected value, trap and effect
 controls; successful type checking alone is insufficient. Keep the
