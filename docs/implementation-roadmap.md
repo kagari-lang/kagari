@@ -6458,7 +6458,7 @@ Rebuild existing CLI installations to pick up the embedded library changes.
 
 ### Expression editing and generic help
 
-**LSP26 implemented in source; LSP27–31 pending.** The original
+**LSP26 implemented in source. LSP27 blocked; no postfix expansion.** The original
 [editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
 compares the local rust-analyzer `7a25ec2` sources with Kagari `ec2da4203`.
 Keep existing query, semantic, publication and adapter owners. No language,
@@ -6516,6 +6516,39 @@ apply before accepting the corresponding operation, not as a new framework phase
   afterwards. Both programs type-check; the changed identity is the failure.
   This is a hand-edited counterexample, not an observed action. Protocol and
   host gates remain open.
+
+#### Postfix client gate
+
+**LSP27 blocked.** A single-edit `.if` prototype passed the in-memory
+incremental, snippet, plain, stale resolve, evaluation and `.await` controls.
+Independent review caught a missing `else` operand treated as a unit tail
+and a real `ifx` method losing to `.if`. Checking the physical clause and
+outer destination and withholding rewrites competing with member prefixes
+fixed those cases. The following blocker survived re-review. No prototype
+code is enabled or required for building the server.
+
+- Replay `fn f(ready: bool) { ready.if; }` at the end of `if`. Feed a snippet
+  `if ready {\n    $0\n}` replacing `ready.if`, with `filterText: ready.if`
+  and `isIncomplete: true`. Type `x` and **hold** the retrigger response.
+  In [VS Code 1.151.1](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/suggest/browser/suggestController.ts#L573-L589)
+  accepting the retained selection overwrote `ready.ifx`. The empty list
+  also supplies no incomplete provider to retrigger. With competing `ifx()`,
+  the original wide edit for `x.if` scored 27 against 10 for the member.
+- Repeat with receiver `ifx`. [Zed 1.33.0](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/editor/src/code_context_menus.rs#L1390-L1430)
+  still matches query `ifx` in `ifx.if` **after** local filtering. The
+  projected replacement consumes `ifx.ifx`. Fresh server responses drop
+  both rewrites, but neither refresh nor failed resolve revokes an old item.
+  These are real prototype responses replayed through pinned client code
+  with controlled input and timing, not observations of physical keys.
+
+Do not ship this gesture, split the edit or broaden to LSP28 and the `.for`
+/ `.match` part of LSP29. Reconsider a versioned explicit action separately.
+The approved empty-match action and local refactors are independent: they
+already use versioned code actions, not completion items. Two broader
+controls also fail before this prototype: `auto_import_limit_applies_after_checked_selection_and_is_retriggerable`
+assumes `fu` cannot match `RangeFull`; `invalid_write_indexes_preserve_target_context_and_projected_members`
+loses `Cell<T>` context after an invalid boolean index. Track at import
+ranking tests and Sema index recovery respectively, not as postfix fixes.
 
 #### Editing checkpoints
 

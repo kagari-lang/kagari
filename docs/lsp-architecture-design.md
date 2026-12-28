@@ -1828,6 +1828,11 @@ No global bracket pairing, snippet change or fake typing commands.
 
 ### Postfix is a single original-source replacement
 
+**Blocked prototype, not server behavior.** [Client replay](implementation-roadmap.md#postfix-client-gate)
+found that an already published replacement can consume later input even
+with incomplete lists and strict resolve checks. The requirements below
+remain design constraints, not a claim that this surface is safe.
+
 For `    ready.i¦;` the filter word is `i`; the primary replacement spans
 `ready.i` only. Insert `if ready {\n    $0\n}` with negotiated indentation,
 leaving `;` once. A real member still replaces only `i`. The
