@@ -272,8 +272,8 @@ impl Module {
     }
 
     /// Visits only the leaves belonging to this lowering's `use` declaration.
-    /// In `use api::{Read as Reader, *};` the two sites cover `Read as Reader`
-    /// and `*`. A recovered declaration without imports yields no leaves.
+    /// In `use api::{Read as Reader, detail::*};` the two sites cover
+    /// `Read as Reader` and `detail::*`. Recovery may yield no leaves.
     pub fn use_leaves(&self, id: UseId) -> impl ExactSizeIterator<Item = (&Import, ImportSite)> {
         let entry = &self.headers.uses[id.index()];
         entry.imports.clone().map(move |slot| {

@@ -1,17 +1,43 @@
 //! External generator. The SDK sees only the captured package, never output paths or file policy.
 
 use crate::{support::Project, ui::wire};
+use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{modules::VirtualSources, project::ProjectInputs};
 use kagari_reflect::Declarations;
 use kagari_sema::db::SemanticDb;
-use kagari_source::source_database::SourceDatabase;
+use kagari_source::{source::SourceFile, source_database::SourceDatabase};
 use kagari_types::ty::TyKind;
 use std::{fmt::Write, fs, num::NonZeroUsize};
 
 const MAIN: &str = include_str!("fixtures/reflect/main.kgr");
 const MODEL: &str = include_str!("fixtures/reflect/model.kgr");
 const GENERATED: &str = "src/model/generated.kgr";
+
+#[test]
+fn embedded_queries_share_the_host_snapshot_and_its_core_provider() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let source = SourceFile::new(
+        "embedded.kgr",
+        include_str!("fixtures/reflect/embedded.kgr"),
+    );
+    let analysis = session.analyze_source(source, &cancel).unwrap();
+    let project = analysis.snapshot();
+    let root = project.module(analysis.root()).unwrap();
+    let package = root.identity().package();
+    let declarations = Declarations::for_package(project, package, &cancel).unwrap();
+    assert_eq!(declarations.modules().len(), 1);
+    let envelope = declarations.structs().next().unwrap();
+    let payload = envelope.fields().next().unwrap();
+    let signatures = declarations.signatures(&cancel).unwrap();
+    let resolved = signatures.resolve(payload.ty(), &cancel).unwrap();
+    let (definition, _) = resolved.ty.nominal_identity().unwrap();
+    assert_eq!(definition.name(), Some("Option"));
+    assert_ne!(definition.module().package(), package);
+    assert!(root.checked_analysis().is_none());
+    analysis.check(&cancel).unwrap();
+}
 
 #[derive(Default)]
 struct Generator {

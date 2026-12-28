@@ -316,6 +316,7 @@ configuration and output behavior. Ownership follows the existing source pipelin
 | `kagari-syntax` / `kagari-format` | Lossless grammar; syntax-to-layout rules, comment attachment and width printing |
 | `kagari-hir` | Structural lowering, source maps and module namespaces |
 | `kagari-sema` | Declaration-first project views, demand-driven checking, lexical bindings and positive body eligibility |
+| `kagari-reflect` | Optional [Rust queries for source generators](architecture/compile-time-reflection.md) over an existing project view |
 | `kagari-lint` | Optional static rules, documented exemptions, levels and suppression validation |
 | SDK source API | `SourceAnalysis` handoff under sealed native declarations; strict checked-program gate |
 | `kagari-cli` | Arguments/config, input/output, terminal/JSON rendering and guarded file replacement |
@@ -557,6 +558,7 @@ See [publication](architecture/runtime/reload.md).
 | kagari-package | Compilation-only manifests/workspaces, source-derived package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
 | kagari-hir | Owned ID-linked HIR, exact source declarations and module import graph |
 | kagari-sema | `SemanticDb` and immutable `ProjectView`s, recoverable lexical resolution, signatures, type checking and checked source inputs |
+| kagari-reflect | Read-only declaration, attribute and signature views for external Rust tools |
 | kagari-lint | Optional rules and private binding-usage/attribute-policy projections |
 | kagari-exec | Executable declarations and envelopes, checked call/layout/operation contracts, linked verification and the physical `abi` module |
 | kagari-mir | Typed CFGs, verification, bounded analyses/passes and portable encoding |
@@ -1442,6 +1444,7 @@ The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 | `kagari-syntax` | Lexer, parser, CST and AST |
 | `kagari-hir` | Owned HIR, AST lowering, exact declaration addresses and module namespaces |
 | `kagari-sema` | Recoverable lexical resolution, inference/trait selection, semantic snapshots and checked source views |
+| `kagari-reflect` | [Compile-time reflection](architecture/compile-time-reflection.md) scoped to the selected package and its frontend snapshot |
 | `kagari-analyzer` | Borrowing editor queries and demand-built position/navigation indexes; separate LSP lifecycle |
 | `kagari-lint` | Optional rules, binding usage and attribute-policy projections |
 | `kagari-compiler` | Executable admission for checked source inputs, MIR lowering, bounded specialization, bytecode emission and backend link preparation |

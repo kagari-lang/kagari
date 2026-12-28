@@ -11,6 +11,30 @@ mod inventory;
 mod signatures;
 
 #[test]
+fn raw_snapshots_reject_missing_or_ambiguous_child_owners() {
+    let cancel = CancellationToken::default();
+    for (text, expected, header) in [
+        ("mod rows;", "rows", "mod rows;"),
+        (
+            "mod n { struct A; } mod n { struct B; }",
+            "n",
+            "mod n { struct A; }",
+        ),
+    ] {
+        let input = Arc::new(SourceFile::new("root.kgr", text));
+        let project = SemanticDb::default()
+            .snapshot(SourceSnapshot::single_file(input.clone()), &cancel)
+            .unwrap();
+        let error = Declarations::for_package(&project, input.module_identity().package(), &cancel)
+            .unwrap_err();
+        assert!(matches!(error, SelectionError::Child { name, site }
+            if name == expected && site.file == input.id()
+            && &text[site.range.start..site.range.end] == header));
+        assert!(project.signature_reuse().is_none());
+    }
+}
+
+#[test]
 fn incomplete_source_never_returns_a_partial_inventory() {
     let cancel = CancellationToken::default();
     let input = Arc::new(SourceFile::new(

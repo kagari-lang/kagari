@@ -28,6 +28,9 @@ below; the public Pages site has not been activated by this work.
   catalog by type and capability, separating implemented APIs from proposed gaps,
   requested Index/BTree collections and optional/host services. This is a standalone
   scope catalog, not an implementation schedule.
+- [Compile-time reflection for Rust tools](architecture/compile-time-reflection.md)
+  covers declaration metadata, checked signatures and standalone source
+  generation with `kagari-reflect`.
 - [HIR reading guide](architecture/hir.md), [syntax architecture](architecture/syntax.md),
   [grammar](kagari.ebnf) and [syntax coverage audit](syntax-coverage.md).
 - [Runtime ownership and host object API](runtime-ownership-and-host-api-design.md),
@@ -229,9 +232,6 @@ work and acceptance criteria.
   `Kagari.tools.toml` across CLI and LSP, splitting lint into a 3-pass pipeline
   (`syntax`/`body`/batch `package`), and adding hardened `Fix` / `kg lint --fix`
   and SARIF output.
-- [Compile-time reflection](reflection-architecture-design.md#compile-time-reflection)
-  proposes a frontend-only Rust SDK for declaration metadata, on-demand
-  semantic queries and external generation before normal compilation.
 - The deferred [runtime metadata proposal](reflection-architecture-design.md#1-architectural-position--plane-split)
   covers optional `.kbc` metadata, hot reload, Host export enumeration,
   `EnumRoot`, `Runtime::inspect_snapshot` and script `core::reflect::{TypeId, type_name}`.
