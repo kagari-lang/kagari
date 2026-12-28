@@ -1,0 +1,11 @@
+#[rpc::handler(id = 7, auth = true)]
+pub fn ping(sequence: i32) -> i32 {
+    sequence
+}
+
+mod messages {
+    #[rpc::handler(id = 12, auth = false)]
+    pub fn add(left: i32, right: i32) -> i32 {
+        left + right
+    }
+}

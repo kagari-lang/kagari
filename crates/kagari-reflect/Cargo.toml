@@ -1,0 +1,18 @@
+[package]
+name = "kagari-reflect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only Kagari frontend queries for Rust source generators"
+
+[dependencies]
+kagari-base.workspace = true
+kagari-hir.workspace = true
+kagari-sema.workspace = true
+kagari-source.workspace = true
+kagari-types.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+kagari-core-source.workspace = true
+kagari-package.workspace = true

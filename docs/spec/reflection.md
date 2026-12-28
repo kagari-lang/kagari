@@ -81,30 +81,29 @@ This layer is part of the runtime contract even when script-visible reflection i
 
 Compile-time metadata comes from declarations, attributes, and host binding descriptions.
 
-Examples:
+The frontend retains [structured attributes](syntax.md#module-structure)
+on source declarations selected by the active configuration. The
+[compile-time reflection SDK](../architecture/compile-time-reflection.md)
+lets Rust tools inspect those declarations and request checked signatures.
+It keeps repeated attributes and arguments in source order. Frameworks
+interpret their own qualified paths and keys. The built-in `meta` form
+remains available.
 
-```kagari
-#[handler(LoginRequest)]
-pub fn on_login(ctx: GameCtx, req: LoginRequest) -> Result<()> {
-    ...
-}
-
-#[persist("player")]
-pub struct PlayerState {
-    id: PlayerId
-    level: i32
+```text
+#[meta(schema = "point")]
+pub struct Point {
+    #[meta(rename = "horizontal")]
+    pub val x: i32,
+    pub val y: i32,
 }
 ```
 
-This metadata may generate:
+Tools can generate handler registration tables, persistence and editor
+schemas, validation tables and hot reload ABI fingerprints from these inputs.
 
-- handler registration tables
-- persistence schemas
-- validation tables
-- editor schemas
-- hot reload ABI fingerprints
-
-Compile-time metadata is not the same as script-visible runtime reflection.
+Generated sources undergo normal visibility and type checking. Reading
+private declarations grants no additional access to generated code.
+Source attributes alone publish no runtime metadata or script APIs.
 
 ### Host and Tooling Introspection
 

@@ -20,6 +20,7 @@ mod contracts;
 mod create;
 mod libraries;
 mod managed;
+mod reflection;
 mod script_tests;
 mod support;
 mod ui;

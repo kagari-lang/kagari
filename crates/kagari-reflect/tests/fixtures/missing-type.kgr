@@ -1,0 +1,9 @@
+struct Row {
+    val count: i32,
+}
+
+mod sibling {
+    pub fn score(row: Generated) -> i32 {
+        0
+    }
+}

@@ -1,18 +1,70 @@
-# Reflection & Runtime Metadata Architecture Design (v2 — Red-Team Hardened)
+# Compile-time reflection and runtime metadata
 
-> [!NOTE]
-> **Status:** Red-team-hardened standalone design plan (deferred, aligned with
-> [spec/reflection.md](spec/reflection.md) and
-> [interface-downcast-plan.md](interface-downcast-plan.md)). This v2 revision
-> incorporates all soundness, bytecode-verification security, hot-reload,
-> `EnumStorage`, `RootSlab`, and surface-syntax fixes from the 2-way red-team
-> audit against `main`.
+The [Rust SDK guide](architecture/compile-time-reflection.md) describes
+the implemented source queries. The [runtime proposal](#1-architectural-position--plane-split)
+remains deferred. Its RF1–RF3 phases have separate acceptance criteria.
+[Reflection semantics](spec/reflection.md) and the
+[downcast plan](interface-downcast-plan.md) retain their existing scope.
+
+## Compile-time reflection
+
+CT1 and CT2 are implemented in [`kagari-reflect`](../crates/kagari-reflect/src/lib.rs).
+The package loader selects inputs, HIR retains written declarations and
+Sema owns their meaning. The SDK borrows these facts in an immutable
+project view. Generators own the output policy and the next build checks
+ordinary source. [Tool namespaces](spec/syntax.md#module-structure) are open.
+The [lint migration](check-and-lint-architecture-design.md) owns any change
+from the existing exact `tool::allow`, `tool::warn` and `tool::deny` paths.
+A qualified attribute's last segment alone never selects a lint policy.
+
+### Design references
+
+Rust 1.92.0's rust-analyzer separates a mutable
+[`AnalysisHost`](https://github.com/rust-lang/rust/blob/1.92.0/src/tools/rust-analyzer/crates/ide/src/lib.rs#L154-L179)
+from a queryable snapshot. Its host cancels outstanding snapshots on edits.
+Kagari uses its existing immutable project views and explicit cancellation.
+A consumer can keep an older view while rebinding a newer one. There is no
+separate reflection cache. The [Rust Reference on tool attributes](https://doc.rust-lang.org/reference/attributes.html#tool-attributes)
+assigns interpretation to the first path segment. Kagari accepts open
+namespaces so a standalone generator need not install a compiler plugin.
+
+### Delivery and acceptance
+
+Local CT2c acceptance covered the SDK, its Rust example, the
+[embedded and generated-source clients](../crates/kagari-cli/tests/reflection.rs)
+and targeted syntax, HIR, Sema, lint and completion regressions. The
+generator ran in a fresh build after annotation and import edits. Moving
+its private read to a sibling produced E0101. A raw snapshot with a missing
+or repeated child now fails at the module header. The standalone dependency
+graph ends at Sema. The CLI uses the SDK only in tests.
+
+The [local repository checks](../AGENTS.md#validation-and-execution)
+passed with no carried failures. Full workspace tests and the exhaustive
+feature, platform and backend matrices remain with CI.
+
+### CT3 — Conditional extensions
+
+Add caller-created generic applications or general trait proofs only for a
+concrete consumer and a signature-depth Sema query. Preserve binder identity
+and distinguish proven, caller-bound, unsatisfied, open and invalid
+obligations. Exercise nested substitutions and conditional bounds at that
+point. Enumerating declared implementations cannot answer these questions.
+
+#### Optional Serde adapter
+
+Defer schema-based decoding until a consumer needs it. A possible optional
+adapter can supply named arguments as [Serde map entries](https://serde.rs/impl-deserializer.html)
+using the same checked scalar reads and source sites. Reject duplicate
+keys before a map can overwrite them and locate unknown keys at their
+arguments. Keep raw reads for paths, mixed forms and nested lists. This
+requires no HIR serialization derives, JSON round trip or second metadata
+tree.
 
 ---
 
 ## 1. Architectural Position & Plane Split
 
-Kagari separates reflection strictly along the Host ↔ Script boundary while
+The runtime proposal separates reflection along the Host ↔ Script boundary while
 preserving the **8-byte `ObjHeader`**, JIT escape analysis, `dead_code` static
 analysis, and untrusted `.kbc` verification safety:
 

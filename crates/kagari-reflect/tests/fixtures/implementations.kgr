@@ -1,0 +1,32 @@
+#[derive(Debug)]
+struct Key {
+    val id: i32,
+}
+
+trait Read {
+    type Output;
+    const LIMIT: i32;
+
+    fn read(self) -> i32 {
+        0
+    }
+
+    fn fallback(self) -> i32 {
+        self.read()
+    }
+}
+
+impl Read for Key {
+    type Output = i32;
+    const LIMIT: i32 = 7;
+
+    fn read(self) -> i32 {
+        self.id
+    }
+}
+
+impl Key {
+    fn local(self) -> i32 {
+        self.id
+    }
+}

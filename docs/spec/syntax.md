@@ -410,11 +410,18 @@ Notes:
 - Only outer `#[...]` attributes are supported. The legacy `@...` form and
   inner `#![...]` attributes are rejected. This syntax does not introduce macros.
 - an intended future use is `#[reflect]`
-- `#[meta(...)]` and names under `#[tool::...]` are preserved as structured,
-  source-positioned analysis metadata. They do not change runtime behavior.
-  The [linter](toolchain-tools.md#configuration-and-precedence) interprets
-  `tool::allow`, `tool::warn` and `tool::deny`; ordinary checking preserves these
-  opaquely. Invalid lint policy never suppresses required language diagnostics.
+- `#[meta(...)]` and every qualified attribute path are preserved as
+  structured metadata with source locations. The first path segment names
+  the tool and the remaining segments name an operation within that tool.
+  For example, `#[codec::rename("x")]` and `#[editor::panel::hidden]` can
+  annotate the same field. Attribute names require no registration or
+  imports. They do not resolve as module paths or grant runtime access.
+- The frontend checks syntax even when no tool consumes the attribute.
+  Each tool interprets its own names, arguments and targets. Only an exact
+  name can select a built-in behavior. For example, `#[codec::derive(Hash)]`
+  requests no implementation. The [linter](toolchain-tools.md#configuration-and-precedence)
+  interprets `tool::allow`, `tool::warn` and `tool::deny` and ignores
+  `rpc::allow`. Invalid lint policy never suppresses required diagnostics.
   [Built-in derive](#built-in-derive) supplies standard trait implementations.
   `#[reflect]` is reserved and diagnosed until its behavior is implemented.
   Legacy `#[requires]` and `#[profile]` remain rejected; they do not establish
@@ -583,8 +590,8 @@ trait aliases. `type` is used for aliases and associated types, not for nominal
 struct declarations. Transparent aliases reject `builtin_type` and `lang`
 attributes; those attributes cannot discard the target or grant it a new Native
 identity. `native` is a reserved keyword, not an attribute
-name or an ordinary identifier. Ordinary `meta` and `tool` metadata remains
-allowed under its existing validation rules. Rust-side registration aliases are
+name or an ordinary identifier. Aliases allow `meta` and qualified tool
+attributes under the ordinary metadata rules. Rust-side registration aliases are
 not this source-language feature. See [module alias names and visibility](modules.md#transparent-alias-names)
 and [enforced alias bounds and interface values](traits.md#type-alias-bounds-and-interface-values).
 

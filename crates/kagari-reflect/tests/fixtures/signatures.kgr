@@ -1,0 +1,7 @@
+struct Row {
+    val count: i32,
+}
+
+fn score(row: Row) -> i32 {
+    generated(row)
+}

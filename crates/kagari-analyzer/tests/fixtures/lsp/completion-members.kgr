@@ -35,6 +35,7 @@ fn fields(point: Point<i32>, y: i32) {
     }
 }
 
+#[rpc::allow("unused_parameter")]
 fn infer_fields() {
     val unknown = Point {};
     val text = "unused_parameter";

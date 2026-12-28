@@ -21,7 +21,7 @@ use kagari_base::{
 };
 use kagari_hir::hir::{
     ids::{BodyOwner, GenericParamId, HirOwner, ImplId, TraitId, TypeRefId},
-    item::{Module, function::FunctionKind},
+    item::{Module, behavior::Impl, function::FunctionKind},
     path::PathNames,
     ty::{TypeArgument, TypeArguments, TypeKind},
 };
@@ -318,6 +318,29 @@ pub(super) fn resolve_type(
     )
 }
 
+/// An impl head is shared by all members. Its receiver may first be needed
+/// while preparing associated types or bounds, before the ordinary header
+/// pass. Never re-resolve it in a member's possibly shadowing binder scope.
+pub(super) fn impl_header_type(
+    module: &Module,
+    item: &Impl,
+    ty: TypeRefId,
+    declarations: &Declarations,
+    table: &mut TypeCheckState,
+    cancel: &CancellationToken,
+) -> Ty {
+    if let Some(resolved) = table.type_ref(ty) {
+        return resolved.ty.clone();
+    }
+    let context = TypeContext {
+        declarations,
+        generics: &item.generic_params,
+        self_type: None,
+        implementation: None,
+    };
+    resolve_type_in(module, ty, context, table, cancel)
+}
+
 /// Resolves a TypeRefId with explicit generic/Self context, recording facts and recovery diagnostics.
 pub(super) fn resolve_type_in(
     module: &Module,
@@ -378,9 +401,17 @@ fn resolve_type_bounded(
             context
                 .implementation
                 .and_then(|id| module.headers.impls.get(id.index()))
-                .and_then(|item| item.for_type)
-                .map(|receiver| {
-                    resolve_type_argument(module, receiver, context, table, cancel, budget)
+                .and_then(|item| {
+                    item.for_type.map(|receiver| {
+                        impl_header_type(
+                            module,
+                            item,
+                            receiver,
+                            context.declarations,
+                            table,
+                            cancel,
+                        )
+                    })
                 })
                 .unwrap_or(Ty::error())
         }

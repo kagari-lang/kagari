@@ -1,0 +1,12 @@
+use std::collections::HashSet;
+use std::hash::Hash;
+
+impl<T: Eq + Hash> HashSet<T> {
+    fn size<T>(self, value: T) -> u64 {
+        self.len()
+    }
+
+    fn keep<T>(self, value: T) -> Self {
+        self
+    }
+}

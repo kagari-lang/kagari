@@ -38,7 +38,9 @@ pub(crate) fn classify(
         cancel.check()?;
         let kind = match attribute.name.as_str() {
             "derive" => None,
-            name if SOURCE_ATTRIBUTES.contains(&name) || name.starts_with("tool::") => continue,
+            name if SOURCE_ATTRIBUTES.contains(&name) || attribute.qualified_name().is_some() => {
+                continue;
+            }
             "reflect" | "requires" | "profile" => Some(DiagnosticKind::UnsupportedAttribute {
                 name: attribute.name.clone(),
             }),

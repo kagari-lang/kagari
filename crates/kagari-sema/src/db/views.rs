@@ -52,6 +52,7 @@ use kagari_types::names::NameNamespace;
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
+    ptr,
     sync::{Arc, OnceLock},
 };
 
@@ -484,6 +485,13 @@ impl ProjectView {
         cancel: &CancellationToken,
     ) -> Result<&AggregateCatalog, AnalysisError> {
         Ok(&self.0.signature_facts(cancel)?.aggregates)
+    }
+
+    /// Whether the module was obtained from this snapshot or one of its clones.
+    /// Other snapshots may reuse identical file IDs and even a complete lowering
+    /// while resolving that module's imports against different declarations.
+    pub fn owns_module(&self, module: ModuleView<'_>) -> bool {
+        ptr::eq(self.0.as_ref(), module.project)
     }
 
     /// Selects an exact logical module by its physical or synthetic file ID.
