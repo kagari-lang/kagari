@@ -884,7 +884,8 @@ uses the same access rules for reachable workspace, Core and Std declarations.
 
    [Signature help](../crates/kagari-analyzer/src/ide/signature.rs) and
    argument ranking project the same checked call in the selected body.
-   Syntax picks the innermost open call. Calls and tuples use the
+   Signature help selects the innermost active [call or generic list](#generic-signatures-are-read-only);
+   argument ranking remains call-only. Calls and tuples use the
    parser's ordered separator positions, including missing separators.
    Signature help uses the cursor and completion uses the start of the
    word being replaced. A named call whose argument diverges can still
@@ -1601,9 +1602,8 @@ At a terminal type use with no existing arguments, insert `Vec<$1>$0` or
 nested types. Exclude `use`, `::` continuations, existing lists, constructors,
 inference sites and comparisons. Kagari uses one stop per required
 argument plus an exit stop; it is not Rust's single `$0`. `callableSnippets`
-controls calls, not type arguments. Generic signature help is a separate
-optional decision: recognize a parsed argument list, project the declaration
-parameters and active slot, and only then advertise `<`; no trigger-only fix.
+controls calls, not type arguments. [Generic signature help](#generic-signatures-are-read-only)
+uses the parsed argument list independently of snippet support.
 
 **Agreement and client negotiation.** Apply these steps in order:
 
@@ -1698,7 +1698,7 @@ is implied.
 
 ## 9. Proposed expression editing and generic help
 
-**Design, not enabled behavior.** [Checkpoints and baseline](implementation-roadmap.md#expression-editing-and-generic-help)
+**Generic signatures implemented; rewrites proposed.** [Checkpoints and baseline](implementation-roadmap.md#expression-editing-and-generic-help)
 track approval and validation. Distinguish three user intents:
 
 | Gesture | Promise | Existing route |
@@ -1763,8 +1763,8 @@ mapping or a presumption that all transformations are equivalent here.
 
 ### Generic signatures are read-only
 
-Generalize [active list selection](../crates/kagari-analyzer/src/ide/signature/syntax.rs)
-for signature requests, not the call-only expected-argument query. Select
+[Active list selection](../crates/kagari-analyzer/src/ide/signature/syntax.rs)
+serves signature requests, not the call-only expected-argument query. Select
 by innermost active opener in the original syntax. Use direct separators
 and missing slots of [GenericArgList](../crates/kagari-syntax/src/ast/misc.rs#L117-L144),
 not angle characters, declaration parameter lists or a filtered type iterator.
@@ -1822,8 +1822,9 @@ substring. Migrate existing call projection tests for both capabilities.
 signature owners like read-only hover, not via an editability requirement.
 Invalidate a pending answer when the declaring dependency changes without
 an edit to the caller. Preserve library input handling.
-Advertise `<` alongside `(` and `,` only when the corresponding requests
-work. No global bracket pairing, snippet change or fake typing commands.
+The server advertises `<` alongside `(` and `,`. The [generic projection](../crates/kagari-analyzer/src/ide/signature/generic.rs)
+shows declared names in order, not inferred arguments or guessed bounds.
+No global bracket pairing, snippet change or fake typing commands.
 
 ### Postfix is a single original-source replacement
 

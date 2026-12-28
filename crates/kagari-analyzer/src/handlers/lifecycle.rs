@@ -38,6 +38,7 @@ pub(crate) struct ClientFeatures {
     pub(crate) completion_docs: CompletionDocs,
     pub(crate) completion_snippets: bool,
     pub(crate) completion_labels: bool,
+    pub(crate) signature_label_offsets: bool,
     pub(crate) adjusts_indentation: bool,
     pub(crate) code_action_edit: bool,
     pub(crate) document_changes: bool,
@@ -75,6 +76,11 @@ impl ClientFeatures {
             completion_snippets: completion.is_some_and(|item| item.snippet_support == Some(true)),
             completion_labels: completion
                 .is_some_and(|item| item.label_details_support == Some(true)),
+            signature_label_offsets: text
+                .and_then(|text| text.signature_help.as_ref())
+                .and_then(|help| help.signature_information.as_ref())
+                .and_then(|info| info.parameter_information.as_ref())
+                .is_some_and(|params| params.label_offset_support == Some(true)),
             adjusts_indentation: lists.is_some_and(|cap| {
                 cap.insert_text_mode == Some(InsertTextMode::ADJUST_INDENTATION)
             }),
@@ -189,7 +195,7 @@ pub(crate) fn capabilities(
                 ..Default::default()
             }),
             signature_help_provider: Some(SignatureHelpOptions {
-                trigger_characters: Some(vec!["(".into(), ",".into()]),
+                trigger_characters: Some(vec!["(".into(), ",".into(), "<".into()]),
                 ..Default::default()
             }),
             document_symbol_provider: Some(OneOf::Left(true)),

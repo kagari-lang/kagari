@@ -10,9 +10,9 @@ use lsp_types::{
     DocumentRangeFormattingParams, DocumentSymbolParams, DocumentSymbolResponse, Documentation,
     FileChangeType, FileEvent, FoldingRange, FoldingRangeKind, FoldingRangeParams,
     FormattingOptions, GotoDefinitionResponse, HoverContents, HoverParams, Location, MarkupContent,
-    MarkupKind, NumberOrString, Position, Range, SelectionRangeParams, SignatureHelpContext,
-    SignatureHelpParams, SignatureHelpTriggerKind, SymbolKind, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextEdit,
+    MarkupKind, NumberOrString, ParameterLabel, Position, Range, SelectionRangeParams,
+    SignatureHelpContext, SignatureHelpParams, SignatureHelpTriggerKind, SymbolKind,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit,
     notification::{Cancel, DidChangeConfiguration, DidChangeWatchedFiles},
     request::{
         Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest,
@@ -31,10 +31,11 @@ use std::{
 
 const COUNTER: &str = include_str!("../../tests/fixtures/lsp/protocol-core-counter.kgr");
 const FORMATTED: &str = include_str!("../../tests/fixtures/lsp/protocol-core-format.kgr");
-// Formatter-check exceptions: one unnecessary space and one unfinished call, respectively.
+// Formatter-check exceptions: one unnecessary space and unfinished argument lists.
 const UNFORMATTED: &str =
     include_str!("../../tests/fixtures/lsp/protocol-core-format-unformatted.kgr");
 const INCOMPLETE: &str = include_str!("../../tests/fixtures/lsp/protocol-core-signature.kgr");
+const GENERIC: &str = include_str!("../../tests/fixtures/lsp/protocol-signature-generic.kgr");
 
 #[test]
 fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
@@ -162,40 +163,103 @@ fn hover_completion_resolve_and_navigation_round_trip_on_an_open_document() {
 
 #[test]
 fn signature_help_tracks_the_outer_slot_across_incomplete_edits() {
+    check_signature_edits(
+        INCOMPLETE,
+        "sum(1, 2)",
+        "(",
+        "fn pick(first: i32, second: i32) -> i32",
+        [("first: i32", [8, 18]), ("second: i32", [20, 31])],
+    );
+}
+
+#[test]
+fn signature_help_tracks_unclosed_generic_arguments() {
+    check_signature_edits(
+        GENERIC,
+        "i32,",
+        "<",
+        "Result<T, E>",
+        [("T", [7, 8]), ("E", [10, 11])],
+    );
+}
+
+fn check_signature_edits(
+    marked: &str,
+    first_argument: &str,
+    opener: &str,
+    label: &str,
+    parameters: [(&str, [u32; 2]); 2],
+) {
     let workspace = Scratch::new();
-    let mut client = TestLspClient::start(&workspace.0, &[], Hooks::default());
     let file = "untitled:signature.kgr".parse().unwrap();
-    let source = MarkedSource::new(INCOMPLETE);
-    // Admit the document first with only `pick(`, then type the nested call and comma.
-    let (bare_call, _) = source.text.split_once("sum(1, 2)").unwrap();
-    client.open(&file, 1, bare_call);
-    for (slot, trigger) in [(0, "("), (1, ",")] {
-        if slot == 1 {
-            client.change(&file, 2, &source.text);
-        }
-        let help = client
-            .roundtrip::<SignatureHelpRequest>(SignatureHelpParams {
-                text_document_position_params: TextDocumentPositionParams::new(
-                    TextDocumentIdentifier::new(file.clone()),
-                    source.caret(slot),
-                ),
-                work_done_progress_params: Default::default(),
-                context: Some(SignatureHelpContext {
-                    trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                    trigger_character: Some(trigger.into()),
-                    is_retrigger: slot == 1,
-                    active_signature_help: None,
-                }),
-            })
+    let source = MarkedSource::new(marked);
+    let (bare, _) = source.text.split_once(first_argument).unwrap();
+    for offsets in [false, true] {
+        let capabilities = if offsets {
+            from_value(
+                json!({"textDocument": {"signatureHelp": {"signatureInformation": {
+                    "parameterInformation": {"labelOffsetSupport": true}
+                }}}}),
+            )
             .unwrap()
-            .expect("signature help while typing an outer call");
-        assert_eq!(help.active_parameter, Some(slot));
-        assert_eq!(
-            help.signatures[0].label,
-            "fn pick(first: i32, second: i32) -> i32"
+        } else {
+            Default::default()
+        };
+        let mut client = TestLspClient::start_with_capabilities(
+            &workspace.0,
+            &[],
+            Hooks::default(),
+            capabilities,
         );
+        let provider = client
+            .capabilities
+            .signature_help_provider
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            provider.trigger_characters.as_ref().unwrap(),
+            &["(", ",", "<"]
+        );
+        client.open(&file, 1, bare);
+        for (slot, trigger) in [(0, opener), (1, ",")] {
+            if slot == 1 {
+                client.change(&file, 2, &source.text);
+            }
+            let help = client
+                .roundtrip::<SignatureHelpRequest>(SignatureHelpParams {
+                    text_document_position_params: TextDocumentPositionParams::new(
+                        TextDocumentIdentifier::new(file.clone()),
+                        source.caret(slot),
+                    ),
+                    work_done_progress_params: Default::default(),
+                    context: Some(SignatureHelpContext {
+                        trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
+                        trigger_character: Some(trigger.into()),
+                        is_retrigger: slot == 1,
+                        active_signature_help: None,
+                    }),
+                })
+                .unwrap()
+                .expect("signature help before typing the closer");
+            assert_eq!(help.active_signature, Some(0));
+            assert_eq!(help.active_parameter, Some(slot));
+            let [signature] = help.signatures.as_slice() else {
+                panic!("expected one signature: {help:?}");
+            };
+            assert_eq!(signature.label, label);
+            let actual = signature.parameters.as_ref().unwrap();
+            assert_eq!(actual.len(), parameters.len());
+            for (parameter, (text, range)) in actual.iter().zip(parameters) {
+                let expected = if offsets {
+                    ParameterLabel::LabelOffsets(range)
+                } else {
+                    ParameterLabel::Simple(text.into())
+                };
+                assert_eq!(parameter.label, expected);
+            }
+        }
+        client.shutdown();
     }
-    client.shutdown();
 }
 
 #[test]

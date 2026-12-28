@@ -16,14 +16,15 @@ use lsp_types::{
     DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
     DocumentFormattingParams, FileChangeType, FileEvent, FormattingOptions, GotoDefinitionResponse,
     HoverParams, Location, NumberOrString, Position, Range, ReferenceContext, ReferenceParams,
-    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri, WorkspaceFoldersChangeEvent,
+    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
+    WorkspaceFoldersChangeEvent,
     notification::{
         DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders,
         DidCloseTextDocument,
     },
     request::{
         CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest,
-        PrepareRenameRequest, References, Request,
+        PrepareRenameRequest, References, Request, SignatureHelpRequest,
     },
 };
 use serde_json::{from_value, json};
@@ -439,6 +440,17 @@ fn shared_provider_formatting_requires_effective_options_to_agree() {
     client.shutdown();
 }
 
+fn signature_at(uri: &Uri, position: Position) -> SignatureHelpParams {
+    SignatureHelpParams {
+        text_document_position_params: TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(uri.clone()),
+            position,
+        ),
+        work_done_progress_params: Default::default(),
+        context: None,
+    }
+}
+
 #[test]
 fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
     let workspace = Scratch::new();
@@ -472,12 +484,19 @@ fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
         )
     };
     let (observed, views) = bounded(4);
+    let stale = RequestId::from("signature-before-library-edit".to_owned());
+    let held = stale.clone();
+    let (started, hold) = Gate::new("admitted app signature help");
     let mut client = TestLspClient::start(
         &workspace.0,
         &[&workspace.0],
         Hooks {
             request: Some(Arc::new(move |id, views| {
-                observed.try_send((id.clone(), views.to_vec())).unwrap();
+                if *id == held {
+                    hold();
+                } else {
+                    observed.try_send((id.clone(), views.to_vec())).unwrap();
+                }
             })),
             ..Hooks::default()
         },
@@ -522,7 +541,26 @@ fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
             .is_ok()
     );
 
+    let request = signature_at(&app_file, Position::new(1, 23));
+    let signature = |client: &mut TestLspClient, expected_view: &Arc<_>| {
+        let help = client
+            .roundtrip::<SignatureHelpRequest>(request.clone())
+            .unwrap()
+            .unwrap();
+        let (_, captured) = views.try_recv().unwrap();
+        assert!(matches!(captured.as_slice(), [view] if Arc::ptr_eq(view, expected_view)));
+        help.signatures[0].label.clone()
+    };
+    assert_eq!(signature(&mut client, &app_before), "fn answer() -> i32");
+    client.request_with_id::<SignatureHelpRequest>(stale.clone(), request.clone());
+    started.wait();
     client.change(&lib_file, 2, LIB_AFTER);
+    client.fence();
+    started.release();
+    assert_eq!(
+        client.response(&stale).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
     let app_after = probe(
         &mut client,
         "app-after",
@@ -537,6 +575,7 @@ fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
         tool_source.caret(0),
         tool_target,
     );
+    assert_eq!(signature(&mut client, &app_after), "fn answer() -> bool");
     assert!(!Arc::ptr_eq(&app_before, &app_after));
     assert!(Arc::ptr_eq(&tool_before, &tool_after));
     let publication = client.wait_diagnostics(&app_file, 1);
@@ -549,6 +588,39 @@ fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
         error.range,
         Range::new(Position::new(1, 4), Position::new(1, 24))
     );
+    client.shutdown();
+}
+
+#[test]
+fn signature_help_requires_the_same_physical_declaration_across_owners() {
+    let workspace = Scratch::new();
+    let source = SHARED_CONSUMER.replace("public_api", "backend");
+    let path = workspace.0.join("rules.kgr");
+    fs::write(&path, &source).unwrap();
+    let file = file_uri(&path);
+    let a = rules_root(&workspace, "a", LIB_BEFORE);
+    let b = rules_root(&workspace, "b", LIB_BEFORE);
+    let mut client = TestLspClient::start(&workspace.0, &[&a, &b], Hooks::default());
+    client.roundtrip::<RefreshDeclarations>(()).unwrap();
+    client.open(&file, 1, &source);
+    let request = signature_at(&file, Position::new(1, 20));
+    assert!(
+        client
+            .roundtrip::<SignatureHelpRequest>(request.clone())
+            .unwrap()
+            .is_none()
+    );
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: Vec::new(),
+            removed: vec![folder(&b)],
+        },
+    });
+    let help = client
+        .roundtrip::<SignatureHelpRequest>(request)
+        .unwrap()
+        .unwrap();
+    assert_eq!(help.signatures[0].label, "fn answer() -> i32");
     client.shutdown();
 }
 
@@ -928,6 +1000,22 @@ fn library_locations_reopen_as_immutable_sources_and_navigate_again() {
         .unwrap()
         .unwrap();
     assert!(format!("{:?}", hover.contents).contains("Option"));
+    let (line, call) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.trim() == "Vec::with_capacity(0u64)")
+        .unwrap();
+    let position = Position::new(line as u32, call.find("0u64").unwrap() as u32);
+    let help = client
+        .roundtrip::<SignatureHelpRequest>(signature_at(&tab, position))
+        .unwrap()
+        .unwrap();
+    assert_eq!(help.active_parameter, Some(0));
+    assert!(
+        help.signatures[0]
+            .label
+            .starts_with("fn with_capacity(capacity: u64)")
+    );
     assert!(
         client
             .roundtrip::<Formatting>(DocumentFormattingParams {

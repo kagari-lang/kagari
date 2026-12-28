@@ -1,0 +1,7 @@
+fn other() -> i32 {
+    backend::Tag::<bool>()
+}
+
+fn run() -> i32 {
+    backend::Tag::<i32>()
+}

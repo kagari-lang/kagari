@@ -488,7 +488,9 @@ impl MainLoop<'_> {
                         && matches!(
                             document.request,
                             DocumentRequest::Semantic(
-                                SemanticRequest::Definition | SemanticRequest::Hover,
+                                SemanticRequest::Definition
+                                    | SemanticRequest::Hover
+                                    | SemanticRequest::Signature,
                                 _
                             )
                         ))

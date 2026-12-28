@@ -412,7 +412,13 @@ impl DocumentRequest {
                         navigation::highlight(input, views, position, cancel)
                     }
                     SemanticRequest::Hover => hover::run(input, views, position, cancel),
-                    SemanticRequest::Signature => signature::run(input, views, position, cancel),
+                    SemanticRequest::Signature => signature::run(
+                        input,
+                        views,
+                        position,
+                        request.client.signature_label_offsets,
+                        cancel,
+                    ),
                     SemanticRequest::Completion => {
                         completion::run(input, request, position, cancel)
                     }

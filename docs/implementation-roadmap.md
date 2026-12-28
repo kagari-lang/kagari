@@ -6458,7 +6458,7 @@ Rebuild existing CLI installations to pick up the embedded library changes.
 
 ### Expression editing and generic help
 
-**Design reviewed; LSP26–LSP31 are not implemented.** The original
+**LSP26 implemented in source; LSP27–31 pending.** The original
 [editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
 compares the local rust-analyzer `7a25ec2` sources with Kagari `ec2da4203`.
 Keep existing query, semantic, publication and adapter owners. No language,
@@ -6517,7 +6517,17 @@ apply before accepting the corresponding operation, not as a new framework phase
   This is a hand-edited counterexample, not an observed action. Protocol and
   host gates remain open.
 
-#### Proposed editing checkpoints
+#### Editing checkpoints
+
+**LSP26.** Generic lists share physical argument slots with calls, not call
+inference. The IDE projects declaration binders and docs from checked targets.
+Signature requests now revalidate read-only owners and negotiate UTF-16 label
+ranges. Independent review reproduced a missing grouped generic callee and
+false agreement on callable units with distinct physical providers. After
+repair, stdio replay passed both reproducers, including unfinished delimiters,
+owner removal and transition into the value list. Library and protocol checks
+sample recovery, split namespaces, aliases and dependency-only edits. No
+client launch or package update; exhaustive matrices remain in CI.
 
 | Phase | Deliverable | Required distinguishing controls |
 | --- | --- | --- |

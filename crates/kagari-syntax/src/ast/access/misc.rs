@@ -102,6 +102,14 @@ impl<'a> Ast<'a, GenericParam> {
 }
 
 impl<'a> Ast<'a, GenericArgList> {
+    /// Returns the angle interior and written slot, including either insertion edge.
+    /// In `<, T U>` the slots at `T` and `U` are 1 and 2. A missing comma or
+    /// closing `>` takes effect at its recovery anchor. Bindings count as entries.
+    pub fn argument_slot(self, offset: usize) -> Option<(Span, usize)> {
+        self.with(&self.node.arguments)
+            .argument_slot(&self.node.open, &self.node.close, offset)
+    }
+
     /// Present arguments in authored order, skipping missing list entries.
     pub fn arguments(self) -> impl Iterator<Item = GenericArgumentView<'a>> {
         self.list(&self.node.arguments)
