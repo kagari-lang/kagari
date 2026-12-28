@@ -46,7 +46,7 @@ the same visibility, coherence, diagnostic and reload rules as authored
 files. Stripping optional metadata from a built artifact cannot affect
 either source operation.
 
-For example, consider a module using the proposed attribute namespaces.
+For example, consider a module using two attribute namespaces.
 
 ```text
 use std::collections::HashMap as Dict;
@@ -100,16 +100,15 @@ require separate source maps. If a required fact
 is private to Sema, expose a focused query at its owner. Keep HIR arenas,
 mutable database internals and executable IDs out of the public contract.
 
-This Rust sketch illustrates the intended query boundary. Names are provisional.
+This Rust sketch illustrates the two query depths on one snapshot.
 
 ```text
-let view = Reflection::from_project(&project);
-let declarations = view.declarations(selection, cancel)?;
-let signatures = view.signatures(cancel)?;
+let declarations = Declarations::for_package(&project, &package, cancel)?;
+let signatures = declarations.signatures(cancel)?;
 
 for record in declarations.structs() {
     for field in record.fields() {
-        let written = field.declared_type();
+        let written = field.ty();
         let resolved = signatures.resolve(written, cancel)?;
         generator.field(record, field.attributes(), written, resolved)?;
     }
@@ -117,7 +116,7 @@ for record in declarations.structs() {
 ```
 
 A consumer that only lists declarations omits the signature request.
-The SDK's `view.signatures(cancel)?` in this sketch requests checked facts.
+The SDK's `declarations.signatures(cancel)?` in this sketch requests checked facts.
 The underlying `ModuleView::signatures()` can succeed with recovered
 facts. Gate the checked view on Sema's [shared signature validity](../crates/kagari-sema/src/db/signatures.rs)
 (`declarations_eligible`) and surface `signature_diagnostics` for affected
@@ -306,8 +305,8 @@ source sites and publishes outputs only after its required queries succeed.
 ### Reading attributes from Rust
 
 A caller reads the attributes of a declaration in the selected snapshot.
-The names below illustrate the proposed SDK. Start with the raw view and
-typed reads. An optional Serde adapter can consume the same view.
+The SDK supports raw inspection and typed reads. An optional Serde adapter
+could consume the same view.
 
 For `#[rpc::handler(id = 7, auth = true)]` on a free function, a framework
 that permits at most one handler per function can use the following pattern.
@@ -523,6 +522,16 @@ Five SDK tests, two HIR and four syntax tests passed, including malformed
 input, physical locations, typed reads, configuration and snapshot reuse.
 Fixture formatting, structure, workspace format, Clippy and diff checks
 passed locally. The full matrix remains with CI.
+
+**CT1d checkpoint.** The [external client](../crates/kagari-cli/tests/reflection.rs)
+owns its empty child input, output path and unchanged-write decision.
+It reuses its source and semantic databases while each generated program
+runs in a fresh process. Clean, repeated and stale cases returned 11.
+Adding a field weight returned 32, changing only its argument returned
+46 and removing the last annotation returned 11. The same private field
+access in a sibling reported E0101 on `x.points`. The SDK is a CLI test
+dependency only. The focused toolchain test, both fixture format checks
+and the four local repository checks passed.
 
 #### CT1 — Source declarations and generation
 

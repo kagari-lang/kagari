@@ -1,0 +1,5 @@
+mod model;
+
+fn main() -> i32 {
+    model::score()
+}

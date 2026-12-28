@@ -1,0 +1,11 @@
+mod generated;
+
+pub struct Sample {
+    #[calc::weight(factor = 3)]
+    val points: i32,
+    val other: i32,
+}
+
+pub fn score() -> i32 {
+    generated::score(Sample { points: 7, other: 51 })
+}
