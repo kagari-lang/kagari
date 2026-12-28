@@ -229,13 +229,13 @@ work and acceptance criteria.
   `Kagari.tools.toml` across CLI and LSP, splitting lint into a 3-pass pipeline
   (`syntax`/`body`/batch `package`), and adding hardened `Fix` / `kg lint --fix`
   and SARIF output.
-- [Reflection and runtime metadata architecture design](reflection-architecture-design.md):
-  red-team-hardened standalone plan (`RF1`–`RF3`, coordinated with
-  [interface-downcast-plan.md](interface-downcast-plan.md) `DC01–DC04`) wiring
-  `#[meta(...)]` into `.kbc` Section 2 with `--strip-meta` and hot-reload
-  support, adding Host export enumeration, `EnumRoot`, pure `&self`
-  zero-rooting `Runtime::inspect_snapshot`, and script `core::reflect::{TypeId, type_name}`
-  while preserving the 8-byte `ObjHeader` and verified downcast safety.
+- [Compile-time reflection](reflection-architecture-design.md#compile-time-reflection)
+  proposes a frontend-only Rust SDK for declaration metadata, on-demand
+  semantic queries and external generation before normal compilation.
+- The deferred [runtime metadata proposal](reflection-architecture-design.md#1-architectural-position--plane-split)
+  covers optional `.kbc` metadata, hot reload, Host export enumeration,
+  `EnumRoot`, `Runtime::inspect_snapshot` and script `core::reflect::{TypeId, type_name}`.
+  RF1–RF3 coordinate with the [downcast plan](interface-downcast-plan.md).
 
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and

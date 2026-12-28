@@ -931,6 +931,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-reflect"
+version = "0.1.0"
+dependencies = [
+ "kagari-base",
+ "kagari-sema",
+ "kagari-source",
+ "thiserror",
+]
+
+[[package]]
 name = "kagari-runtime"
 version = "0.1.0"
 dependencies = [

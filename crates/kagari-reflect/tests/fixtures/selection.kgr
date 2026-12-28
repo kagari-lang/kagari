@@ -1,0 +1,5 @@
+mod nested {
+    pub fn read() -> i32 {
+        generated()
+    }
+}

@@ -1,0 +1,31 @@
+use crate::{Declarations, SelectionError};
+use kagari_base::cancellation::CancellationToken;
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use std::sync::Arc;
+
+#[test]
+fn selection_stays_before_signature_and_body_checks() {
+    let cancel = CancellationToken::default();
+    let input = Arc::new(SourceFile::new(
+        "root.kgr",
+        include_str!("../tests/fixtures/selection.kgr"),
+    ));
+    let sources = SourceSnapshot::single_file(input.clone());
+    let project = SemanticDb::default().snapshot(sources, &cancel).unwrap();
+    let package = input.module_identity().package();
+    let declarations = Declarations::for_package(&project, package, &cancel).unwrap();
+    let modules = declarations.modules().collect::<Vec<_>>();
+    assert_eq!(modules.len(), 2);
+    assert!(modules[0].identity().is_root());
+    assert!(modules[1].identity().path_eq(&["nested"]));
+    assert_eq!(modules[1].source().origin_id(), input.id());
+    assert!(project.signature_reuse().is_none());
+    assert!(project.modules().all(|m| m.checked_analysis().is_none()));
+
+    cancel.cancel();
+    assert!(matches!(
+        Declarations::for_package(&project, package, &cancel),
+        Err(SelectionError::Cancelled)
+    ));
+}

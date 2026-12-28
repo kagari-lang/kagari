@@ -80,6 +80,7 @@ def check_shared_layer_boundaries(output: Path) -> None:
         "format": {"base", "format", "source", "syntax"},
         "hir": hir_layer,
         "sema": sema_layer,
+        "reflect": sema_layer | {"reflect"},
         "analyzer": frontend_layer | {"std-profile"},
         "lint": frontend_layer - {"format"},
     }
