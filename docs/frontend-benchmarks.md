@@ -300,7 +300,7 @@ ordinary timing. The following historical controls explain why.
   541.899 → 58.400 ms while cold analysis moved 552.414 → 571.856 ms.
   The unchanged selected-body route reused the actual view. After releasing
   views the database still held about 2.3 MB extra until its own release.
-  Compare [fresh versus retained requests](performance-baseline.md),
+  Compare [fresh versus retained requests](performance/frontend.md#repeated-queries-versus-a-fresh-database),
   not just the cost of reading a held result.
 - **Candidate and inference costs.** SE01's two-pair `generic/96` cold sample
   moved 1,498 → 259 ms, not a measurement of dense impl throughput. SE02

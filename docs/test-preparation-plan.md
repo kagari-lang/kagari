@@ -90,7 +90,7 @@ identical workload/protocol/toolchain/environment and lockfile fingerprints; no
 cross-machine or historical Rowan speedup is inferred. Raw samples belong under
 `target/`; durable methods/results belong in the testing/performance guides.
 
-The method follows the existing [HIR phase experiment](performance-baseline.md#hir-architecture-and-candidate-filtering-macos-2026-11-06)
+The method follows the existing [HIR phase experiment](performance-baseline.md)
 and [rustc-perf collector](https://github.com/rust-lang/rustc-perf/blob/master/collector/README.md)
 (consulted 2026-11-07): separate full, unchanged and edited work, isolate setup and
 profile separately. Kagari measures in-process source databases and retained `Arc`
@@ -100,7 +100,7 @@ CI-only; ordinary test runs do not execute performance campaigns.
 
 HB0-HB4 are complete. Durable operation/measurement contracts are in the
 [frontend benchmark guide](frontend-benchmarks.md); the
-[current Windows baseline](performance-baseline.md#persistent-hir-baseline-windows-2026-11-07)
+[current Windows baseline](performance-baseline.md)
 records machine, source/harness identities, methods, results and limitations. The
 older final test-preparation optimization comparison remains deferred, independently
 of this completed infrastructure work.
@@ -265,7 +265,7 @@ Include retained metadata in that acceptance. In the measured baseline, forks
 shared an append-only identity allocator that could retain names from discarded
 sessions. This is historical; current lifetimes follow the
 [shared declaration-name model](architecture.md#definition-identity-ownership).
-The [reduced-load recheck](performance-baseline.md#focused-preparation-recheck-2026-10-11)
+The [reduced-load recheck](performance-baseline.md)
 ran nine selected tests twice, all passing, and compared the retained pre-change
 preparation probe with current code. Runtime construction fell from a 222.275 ms
 median to 0.016 ms; a new prepared source session took 0.852 ms. Compilation and
@@ -1496,7 +1496,7 @@ above. No build failure remains. Final lightweight checks cover structure,
 formatting, relative documentation links, CRLF and diff hygiene. CI still owns the
 full workspace, complete features/backends/platforms and remaining doctests.
 
-The [pilot and lifetime report](performance-baseline.md#source-owned-test-pilot-2026-10-15)
+The [pilot and lifetime report](performance-baseline.md)
 records all three alternating runs and the completed 128-session lifetime control.
 Same-name replay stabilizes retained IDs; it does not eliminate distinct-name
 retention or establish whole-suite memory acceptance. Exploratory wall-time gains

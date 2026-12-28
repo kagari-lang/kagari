@@ -1,0 +1,311 @@
+# Runtime: separate entry, contention and retention
+
+[Evidence index](../performance-baseline.md) · [Publication contract](../architecture/runtime/reload.md) · [Scale release protocol](../scale-audit/l-reload.md)
+
+## Rust SDK call and installation costs
+
+The December 14, 2026 Windows comparison used an Intel Core i7-10700F
+(16 logical processors), rustc 1.100.1 MSVC, Cargo dev with opt-level 1,
+default build parallelism, a single synchronous interpreter actor and no
+JIT. The comparison uses independent path consumers with default features
+disabled, `source` enabled, and `cancellation` either off or on. The new
+consumer also enables `derive` for the DTO sample. The baseline at
+`5af16022f` includes only the limits rename. It calls Runtime directly.
+The new consumer uses the [SDK surface](../spec/embedding-api.md) and the
+same Runtime call path as a direct user.
+
+Each process warmed each operation once. Record median elapsed time per
+operation over five batches, then the median of three process runs per
+configuration, alternating checkout order. Black-box inputs and results.
+Count Rust allocation requests through a System allocator wrapper with a
+relaxed atomic counter. These timings include that bookkeeping. They do
+not measure retained memory, GC heap bytes or a production release build.
+The [add fixture](../../crates/kagari/tests/fixtures/sdk/add.kgr) used the same
+source name and defaults in both builds. Bind once for repeated calls.
+
+| Warm operation | Batch | Before off | SDK off | Before on | SDK on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Install Core providers and source profile | 3 | 3.52 ms | 3.54 ms | 3.59 ms | 3.51 ms |
+| Fresh session, check, prepare and link | 3 | 53.02 ms | 50.62 ms | 51.71 ms | 51.82 ms |
+| Verify and link stripped KBC | 50 | 145 µs | 145 µs | 146 µs | 146 µs |
+| Bind typed add | 20,000 | 190 ns | 192 ns | 186 ns | 192 ns |
+| Typed call with reused token | 200,000 | 150 ns | 153 ns | 150 ns | 154 ns |
+| Typed call with fresh scope | 200,000 | 215 ns | 154 ns | 216 ns | 155 ns |
+| Dynamic call with fresh scope | 200,000 | unavailable | 204 ns | unavailable | 204 ns |
+
+The old fresh-scope row constructs a token for each invocation. The SDK
+uses `call` or `call_dynamic`. The reused-token row uses the original
+three-argument `call` or the measured SDK `call_with_cancel`. Scalar inputs were
+`(3i32, 4i32)` or the corresponding borrowed `Value` slice. The warm
+binding and repeated scalar paths averaged zero allocator requests except
+for one per old fresh token. The first implementation also allocated once
+per default call and twice more for dynamic argument vectors.
+
+The fresh-scope improvement reflects different token construction, not a
+faster script body. Compare the repeated binding first. Do not price every
+host callback from a two-scalar call.
+
+## Shared actor publication
+
+The [publication probe](../../benchmarks/examples/runtime_storage/publication.rs)
+compares `83bd4c89f`'s locked entry with two builds using the same epoch fast
+path and the same workload. In the `RwLock` build, `committed`, `bind_export`
+and adoption capture take shared read guards. Publication, registration,
+adoption commit and retirement take exclusive write guards. There is no lock
+upgrade and no other intentional change from the atomic epoch `Mutex` build.
+The comparison variant is not a runtime feature.
+
+Windows 11 x64 10.0.26300, i9-12900K (16 cores, 24 logical processors), rustc
+1.100.0 (`0ef1bc386`, `x86_64-pc-windows-msvc`, LLVM 23.1.5), ordinary workspace
+release profile with default build parallelism and a warmed executable run.
+Timings exclude Cargo, compilation and linking, candidate preparation and
+actor startup. Only the Compact interpreter runs. Worker threads use the OS
+scheduler without affinity overrides. One shared program is exercised by
+1,024 actors on eight workers and 4,096 on sixteen. For each population run
+fresh processes in all six orders of the three binaries. Each process discards
+two warmups and samples seven 128-tick sweeps, seven code-only publications,
+and seven static additions. Do not combine setups across variants in one process.
+
+The post-publication wave is released after publishing, intentionally making
+many actors enter on the old epoch together. Its end-to-end elapsed time ends
+when all actors finish their first tick. Per-call p99 measures `Runtime::call`
+on each worker and excludes the worker's wait to start. Publisher work occurs
+while the workers are idle and includes drop work outside the lock. This tests
+adoption contention, not publisher latency during an actively running game tick,
+or game-loop latency with network traffic and real player logic.
+
+Each row below takes the median of six fresh-process medians. Steady throughput
+divides the calls in one sweep by that aggregate elapsed time. Reload p99 is
+computed per wave before that aggregation, not pooled across processes.
+
+| Actors / workers | Publication variant | Steady, M calls/s | Code-only wave, ms | Code-only p99, µs | New-static wave, ms | New-static p99, µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,024 / 8 | Old locked entry | 3.88 | 0.735 | 19.8 | 0.800 | 24.3 |
+| 1,024 / 8 | Epoch + `Mutex` | 30.60 | 0.654 | 17.8 | 0.794 | 20.3 |
+| 1,024 / 8 | Epoch + `RwLock` | 34.16 | 0.652 | 19.0 | 0.840 | 19.7 |
+| 4,096 / 16 | Old locked entry | 3.27 | 2.294 | 66.0 | 2.916 | 79.4 |
+| 4,096 / 16 | Epoch + `Mutex` | 46.57 | 2.283 | 63.3 | 2.723 | 74.3 |
+| 4,096 / 16 | Epoch + `RwLock` | 46.10 | 2.623 | 61.1 | 2.985 | 65.9 |
+
+At 4,096 actors the retained fast path changes the steady median sweep from
+160.49 ms to 11.26 ms (14.3× throughput for this short tick). The six process
+medians span 130.44–164.38 ms for the old path, 11.00–16.43 ms for epoch +
+`Mutex`, and 10.94–12.21 ms for epoch + `RwLock`. The two epoch variants use
+neither lock in the measured steady route. The steady difference at 1,024
+actors is therefore not evidence of a reader-lock benefit.
+
+At 4,096 actors `Mutex` wins the entire post-publish wave in all six paired
+process comparisons for both reload cases. `RwLock` does have a lower
+individual-call median p99 in both cases, but a higher median call latency
+(4.65 vs 1.85 µs code-only, 6.05 vs 3.40 µs new-static), and the p99 ranges
+overlap (`Mutex` 58.6–77.9 vs `RwLock` 55.4–99.5 µs code-only, 67.7–76.0
+vs 58.2–84.4 µs new-static). The 1,024-actor reload comparisons are mixed.
+Keep the `Mutex` for the shorter whole-population tick here. A game using a
+different scheduler or OS, or optimizing individual p99 instead of a shared
+tick, should compare the cold path in that environment before switching locks.
+
+## Incremental reload and tiered startup
+
+Windows 11 26300 i9-12900K 64 GB, Rust 1.100.1 MSVC, default release jobs
+and features plus `jit-entry-counts`, warm Cargo and filesystem. H0
+`688ad383c` (production `f1819d554`), H7 `56135f889`, candidate `7292f8ca9`.
+Use independent core ModuleTree exports: a flat 100,007-line, 100,008-body
+file and a 21-file million-line, **2,003-body** tree. The latter is not
+the mixed step 20 workload. Check actual entries. Do not count an
+interpreted first call as tiered machine execution.
+
+### Precompiled startup
+
+The [input generator](../../scripts/hot_startup.py) produced 5,292,267 B
+and 8,733,322 B KAPPs. Check the flushed 42 result before recording
+startup; `low()` must return 20. Use the same two prebuilt images on all
+three binaries. Warmup and steady calls are separate from first result.
+
+Each row has 12 fresh-process blocks with warm files after one warmup
+per binary. Rotate the first binary and reverse successive rotations.
+Report medians and the median of within-block candidate/reference ratios
+with observed range and a 5,000-resample percentile interval (seed 71).
+Do not divide the displayed medians to reconstruct the paired statistic.
+Use H0 for launch, link and single actor. Use H7 for four actors and
+memory. Time 100,000 prebound calls per actor after 128 warmups. Four
+actors report the mean time per call across threads. Check values and
+aggregate JIT entry counts in each worker. The counts cannot distinguish
+wrapper and callee entries. A separate gate delayed compilation until
+after the first interpreted result.
+
+Launch includes process creation, file read, verification, linking,
+conversion to shared, actor construction and the first result marker.
+Link includes conversion to shared. Gate launch, the five single-actor
+rows and all four-actor rows on a paired median at most 1.05.
+Check the 1M VM link separately against about 32 ms on this host.
+Peak memory is the median of OS process high-water marks, including
+warmup and steady calls. No memory ratio target applies.
+
+| Startup, ms | H0 | H7 | Candidate | Ratio (range) | Bootstrap 95% |
+| --- | ---: | ---: | ---: | --- | --- |
+| 100k VM launch | 395.10 | 449.87 | 396.89 | 1.005 (0.949–1.049) | 0.994–1.023 |
+| 100k tiered launch | 478.54 | 536.74 | 474.94 | 0.992 (0.956–1.057) | 0.975–1.017 |
+| 1M VM launch | 173.46 | 195.31 | 176.35 | 1.021 (0.935–1.037) | 1.010–1.029 |
+| 1M VM link | 27.86 | 47.20 | 30.71 | 1.100 (1.026–1.152) | 1.055–1.120 |
+| 1M tiered launch | 297.24 | 297.65 | 286.56 | 0.976 (0.942–1.011) | 0.959–0.989 |
+
+The 1M VM link met its separate approximate 32 ms goal but did **not**
+return to H0 cost. Do not apply the launch gate to that isolated span.
+
+### HR7 paired acceptance
+
+For H7 vs candidate, use 12 fresh alternating pairs at fixed paths. Edit
+the entire 100k document, replace one slot from independent bytes, or edit
+a template with 100 installed applications. Check the original handle after
+each publication. Time binary preparation through publication excluding
+predecessor copy. Take per-process medians before pairing, report first
+call separately. Bootstrap percentile intervals, 5,000 resamples, seed 71.
+The two 100k edit medians had a 1.00 ceiling.
+
+| Edit or first call | Pairs | H7 | Candidate | Ratio (range) | Bootstrap 95% |
+| --- | ---: | ---: | ---: | --- | --- |
+| 100k source, ms | 12 | 1243.38 | 1212.53 | 0.974 (0.931–0.991) | 0.957–0.983 |
+| 100k source first, µs | 12 | 35.35 | 22.07 | 0.697 (0.470–2.014) | 0.563–1.056 |
+| 100k one slot, µs | 12 | 8.70 | 8.60 | 0.989 (0.895–1.000) | 0.977–0.989 |
+| 100k one slot first, µs | 12 | 1.50 | 1.30 | 0.867 (0.750–0.929) | 0.862–0.929 |
+| 100 applications, ms | 12 | 10.14 | 9.97 | 0.958 (0.906–1.063) | 0.926–1.014 |
+| 100 applications first, µs | 12 | 36.60 | 32.23 | 0.891 (0.822–1.178) | 0.857–0.942 |
+
+In a separate control, verify and link scale-100000/before.kbc in the
+core VM. Time conversion to shared, bind `high` and check 22. Time the
+first independent `after.patch` including base acquisition and predecessor
+copying, then publish and check 23 on that handle. Sum preparation,
+publication and first call within each process. Timers are in µs. The first 12
+pairs gave a total ratio of 1.036 (95% interval 0.969–1.114). Add
+36 pairs to resolve the uncertainty. Keep both batches, alternating
+order after one warmup per build per batch.
+
+| First update, µs | Pairs | H7 | Candidate | Ratio (range) | Bootstrap 95% |
+| --- | ---: | ---: | ---: | --- | --- |
+| Convert | 48 | 0.90 | 1.10 | 1.254 (0.500–6.250) | 1.077–1.429 |
+| Prepare | 48 | 104.70 | 108.10 | 1.055 (0.864–2.220) | 1.022–1.085 |
+| Publish | 48 | 2.30 | 2.90 | 1.333 (0.093–4.882) | 0.784–1.474 |
+| Call | 48 | 10.80 | 7.50 | 0.687 (0.392–1.602) | 0.667–0.720 |
+| Total excluding conversion | 48 | 121.75 | 118.70 | 1.012 (0.803–2.085) | 0.963–1.052 |
+
+The interval for the total spans parity. Faster calls did not establish
+faster total updates. Keep acquiring and copying the predecessor in the
+independent first-update control; omission changes the question.
+
+### Ten thousand corrections
+
+Use the 100k program, independent patches and one actor. This controls
+repeated replacement of one slot, not [rotating multi-actor updates](../scale-audit/l-reload.md).
+
+The initial program includes the async task. Each independent 142-byte
+patch changes the same slot between 22 and 23. Check every result and
+call through the saved closure when present. Resume the parked task with
+7 and check its pre-park 22 plus the reply plus the latest result. H0 used
+three complete successors, with VM working sets peaking at 533901312,
+619802624, 619786240 and 619687936 bytes respectively. Only H7 ran all
+10,000 corrections for each owner set. Times below are nearest-rank
+p50/p95/p99/max in µs. Peaks include the initial load.
+
+| H7 mode and owners | Verify and link | Publish | First call | Peak bytes |
+| --- | --- | --- | --- | ---: |
+| VM none | 8.1/13.5/15.2/130.7 | 0.2/0.2/0.3/24.8 | 1.5/2.3/2.4/26.6 | 251977728 |
+| VM closure | 8.1/13.2/17.1/112.1 | 0.2/0.3/0.3/9.4 | 1.5/1.9/2.2/24.3 | 251863040 |
+| VM Future | 8.2/11.3/19.8/120.5 | 0.2/0.2/0.3/10.9 | 1.5/1.9/2.6/19.4 | 251944960 |
+| VM both | 8.2/11.2/16.7/106.5 | 0.2/0.2/0.3/20.1 | 1.5/1.9/2.4/31.6 | 251740160 |
+| Tiered both | 10.7/13.8/20.4/119.5 | 1.5/1.7/2.4/33.6 | 2.8/3.2/4.4/104.5 | 364056576 |
+
+Tiered native warmup took 1.857 ms initially. A native transfer was
+observed in 1.5 µs after the last edit. This can be the surviving caller.
+It does not establish native recompilation of every replacement. H0
+took 66.675 ms at first and 62.723 ms after the third publication.
+
+In a separate VM allocator run every correction supplied one body, wrote
+one page and retained 100,014 ordinary slots. Live requested bytes were
+constant at observations 1, 2, 3 and each multiple of 1000 within each
+process. Subsequent corrections requested 14,074 bytes each on average.
+Sample the same Ready static even without a saved closure. Distinct
+processes can differ in map allocation, so compare within a row.
+
+| Owners | Before first edit | At 10k | After resume | After actor drop | After program drop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 127684888 | 127685528 | 127685528 | 127685432 | 1276977 |
+| Closure | 127716911 | 127717551 | 127717551 | 127713083 | 1276900 |
+| Future | 127722694 | 127723334 | 127722658 | 127712186 | 1276819 |
+| Both | 127708376 | 127709016 | 127708340 | 127697720 | 1276689 |
+
+With both owners H0 still had 283,441,489 live bytes after three changes,
+283,440,813 after resume, 207,409,347 after actor drop and 11,861,508
+after program drop. Final totals include input buffers. H7 does not
+retain a complete previous image for the parked computation. The
+[GC and late-batch tests](../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs)
+also check weak ownership and safe tag reuse. The [worker test](../../crates/kagari-runtime/src/compact/jit/tier/tests.rs)
+fills a 1028-byte logical text budget with 257 independent four-byte
+test entries. Retiring one removes it from the new snapshot. Its four
+bytes still block new work after the old view drops while a single
+escaped owner remains. Releasing that owner permits the next batch.
+This isolates retirement from allocator residency and executable page
+mapping. Logical worker limits exclude mandatory eager code, obsolete
+directory pages still pinned by actors and allocator overhead.
+
+## Earlier lifecycle controls
+
+14 November 2026 RR00 `343c29a21` vs `4c18a99a7` plus final RR05 root
+repair (ordinary image `56a1e16d42f6`). M1 Max 10 CPUs 32 GiB macOS 26.6.2,
+Rust 1.99.1 release default jobs, warm dependencies. Seven alternating
+fresh pairs, one thread, three warmups and eleven 10,000-call samples per
+route. Check results and callbacks, no observer, allocation or build overlap.
+
+| Route | RR00 ns/call | RR05 ns/call | Paired ratio | Pair range |
+| --- | ---: | ---: | ---: | --- |
+| core/empty | 3042.9 | 3368.9 | 1.0801 | 1.0637..1.1355 |
+| core/script | 3543.0 | 3746.6 | 1.0601 | 1.0416..1.1536 |
+| core/native | 6563.3 | 5232.5 | 0.7951 | 0.5529..0.8508 |
+| internal/script | 415.6 | 303.4 | 0.7159 | 0.6992..0.7981 |
+| internal/raw_empty | 504.6 | 487.6 | 0.9551 | 0.9150..1.0066 |
+| internal/raw_scalar | 522.2 | 558.2 | 1.0589 | 0.9540..1.0998 |
+| internal/typed_empty | 1601.2 | 695.7 | 0.4244 | 0.3688..0.4400 |
+| internal/typed_scalar | 3056.4 | 864.7 | 0.2781 | 0.2759..0.2912 |
+| internal/borrowed | 2445.3 | 1258.7 | 0.5073 | 0.4940..0.5223 |
+| internal/owned | 3243.5 | 1091.7 | 0.3347 | 0.3315..0.3369 |
+
+The original **1.10** call guard passed. `core/empty`, `core/script` and
+`internal/raw_scalar` would not satisfy 1.05. This is not retroactive
+acceptance of a root or GC gate. Independently check forward/random,
+complete/cancel, idle and released populations. Do not use fewer than
+10,000 step events per process to claim a stable p99.
+
+### Standalone GC characterization
+
+These retained measurements characterize the standalone library on their recorded
+images. Current Runtime integration is described in the architecture; remaining
+collector work belongs to the roadmap. The [historical benchmark protocol](https://github.com/kagari-lang/kagari/blob/1d8bbce27e67dca015280d7d5e8e109560d62112/crates/kagari-gc/BENCHMARKS.md)
+belongs to the standalone revision, not the current workspace.
+
+Measurements below were taken on 2026-11-01: Windows 11 Pro 10.0.26300 x64,
+i9-12900K (16 cores/24 logical), about 64 GiB RAM; rustc 1.99.1 (58cf8f9c3,
+2026-10-13), Cargo 1.99.1, LLVM 23.1.1, x86_64-pc-windows-msvc. They use workspace
+default release profile, target and build parallelism, default crate features,
+sequential single-thread processes and warm workloads. Compilation/setup are
+outside timers; no concurrent builds/tests or CPU affinity/frequency pinning.
+gc-arena is 0.7.0 with std. Lua uses mlua 0.12.2, lua54/vendored, lua-src 551.0.2
+and PUC Lua 5.4.9, without LuaJIT.
+
+For typed reference writes, seven processes, three warmups and eleven
+samples, the thin checked wrapper inlining trial changed Idle 1.898 →
+2.058 ns/write, Mark 6.736 → 6.050 and Sweep 6.892 → 5.878. Rejected:
+phase mix matters. Do not infer whole Runtime performance. In another
+generation (RE03 vs RE04, 9 December, M1 Max macOS 26.6.2 Rust 1.100.0,
+release defaults, one test thread), allocate 100 chains of 4,096 nodes,
+retain and verify half each round then clear. Separately create 50,000
+idle actors sharing one program without dedicated scratch. Seven alternating
+fresh processes, medians, RSS delta from `ps`:
+
+| Metric | RE03 | RE04 |
+| --- | ---: | ---: |
+| Allocation across 100 rounds | 3.620 ms | 3.628 ms |
+| Collection across 100 rounds | 1.030 ms | 1.038 ms |
+| Idle actor RSS increase | 36,126,720 B | 36,126,720 B |
+
+Neither a no-scratch actor nor the final sweep bounds retained pages after
+a real game update. Use [GC frames](../../benchmarks/README.md#gc-frames)
+for the maintained pause protocol.

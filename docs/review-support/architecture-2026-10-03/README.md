@@ -1,6 +1,6 @@
 # Architecture review probes
 
-Companion sources for the [2026-10-03 measurements](../../performance-baseline.md#architecture-review-measurements-2026-10-03),
+Companion sources for the [2026-10-03 measurements](../../performance-baseline.md),
 written against commit `9581f5ad2a754911d1edb92eb35e957a18d7b5df`.
 They are a separate workspace, not production dependencies or correctness tests.
 Run the commands below from the reviewed repository root. Build first; run

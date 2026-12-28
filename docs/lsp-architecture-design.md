@@ -703,7 +703,7 @@ messages with a fresh database on the same input.
 
 #### Work observed before LSP06
 
-The [LSP05 stdio baseline](performance-baseline.md#lsp05-stdio-at-100k-and-300k-loc-on-macos-arm64)
+The [LSP05 stdio baseline](performance-baseline.md)
 measured edit-to-completion p95 of 298 and 868 ms at 100k and 300k LOC.
 Text ingestion took less than 0.2 ms at p95. Full-root discovery took 241
 and 405 ms at p95 despite one Sema parse miss per edit. These are independent
@@ -714,7 +714,7 @@ At that checkpoint, changed text started detached discovery for relevant roots.
 Cursor queries could force whole-module analysis and rebuild source sites.
 Concurrent requests could prepare signatures before one published to the same
 `OnceLock`. Resolve repeated candidate enumeration and import search.
-The [matched measurements](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows)
+The [matched measurements](performance-baseline.md)
 follow these mechanisms through the new ownership boundaries.
 
 #### Reusing a committed root (LSP06)

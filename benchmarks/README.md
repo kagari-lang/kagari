@@ -1302,7 +1302,7 @@ configuration, rows, pair identities, sample counts, sizes, batches and checksum
   acceptance.
 - Keep launcher conditions fixed. For very short cases such as `entry`, check
   identical images against each other if paths change. A historical [A/A
-  control](../docs/interpreter-performance-plan.md#entry-timing-control-for-p1-and-later-comparisons)
+  control](../docs/performance/interpreter.md#entry-timing-control-for-p1-and-later-comparisons)
   measured 1.222 with different path lengths and 1.000 with equal-length names
   in one directory. Do not discard a failure on that assumption alone.
 

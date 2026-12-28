@@ -77,7 +77,7 @@ lifetime safety remain required.
 - [Package ownership and documentation consistency](#package-ownership-and-documentation-consistency):
   provider identity and alias ownership, reserved library packages, and relocation.
 - Historical timings, allocation data and reproduction details are retained under
-  [performance measurements](performance-baseline.md#architecture-review-measurements-2026-10-03).
+  [performance measurements](performance-baseline.md).
 
 The consolidation audit inspected code and existing tests at `b71e0cdd`; it did
 not rerun behavior tests or performance probes. The remaining SA entries still
@@ -789,7 +789,7 @@ The original review baseline was `76ef0798767920649152dbbe235a0ea70bf8e21c`.
 
 The parser's type-shape probe now stops at impossible type tokens or unmatched
 closing delimiters. Independent `val z = x < y;` statements no longer scan later
-statements; [work counts and timings](performance-baseline.md#independent-comparison-lookahead-2026-11-06)
+statements; [work counts and timings](performance-baseline.md)
 cover that repaired workload.
 
 A wide tuple such as `(x < y, x < y, ...)` still contains tokens that could belong
@@ -1023,7 +1023,7 @@ retained-debug artifact round-trip. It compares optimized and unoptimized loweri
 the lasting contract is specified in [safe debug points](spec/debugger.md#safe-debug-points).
 The former R19 storage finding is resolved: physical scalar classification now
 owns scalar-only coloring, while managed locations remain distinct. The
-[RL01 measurements](performance-baseline.md#rl01-scalar-storage-class-allocation-2026-10-23)
+[RL01 measurements](performance-baseline.md)
 report backing capacity and preparation work, not execution speed. The original
 chapter examples were source-derived, not executed reproductions; the recorded BO
 results below remain historical measurements of their identified images. This
@@ -1088,7 +1088,7 @@ execution. Those differences constrain every proposed transformation.
   final root-lease release uses MPSC, and dead-object discovery visits occupied
   stores plus a narrow interface-wrapper index. See the current
   [runtime model](architecture.md#runtime-model) and
-  [deterministic work counts](performance-baseline.md#root-release-and-occupied-discovery-work-counts-2026-10-20).
+  [deterministic work counts](performance-baseline.md).
   The implemented [parking transition](architecture.md#owned-interpreter-activation)
   and R13's remaining type/code ownership issue are separate from machine-code work.
 
@@ -1110,7 +1110,7 @@ Two bounded local opportunities do not require additional architecture projects:
 
 ### Performance feasibility and bounded next decisions
 
-The [retained BO04 measurements](performance-baseline.md#bytecode-slot-and-operand-evaluation-windows-2026-10-19)
+The [retained BO04 measurements](performance-baseline.md)
 show real historical headroom: arithmetic 0.691811x and branches 0.719951x of the
 identified BO01 baseline. They also retain **four failed lifecycle timing gates**.
 Those results neither measure the current block-local-constant implementation nor
@@ -1387,18 +1387,18 @@ identity; `same_version` retains root equality plus token allocation identity.
 Clones/normalization preserve it; independently prepared equal programs remain
 distinct. No original-only graph or `version_definitions` snapshot remains. Current
 scope remapping, immutable accepted prefixes and actual executable leases are
-unchanged. [RL03 evidence](performance-baseline.md#rl03-exact-version-identity-and-bounded-retention-2026-10-23)
+unchanged. [RL03 evidence](performance-baseline.md)
 records source -> A -> B payload release, token-only non-admission, pinned native
 calls and real AOT image execution with the process-local linker override. The
 [architecture](architecture.md#definition-identity-ownership) owns the lasting model.
 
 **Measured domain decision: RETAIN the installation-scoped writer for the measured
-lifetime.** The [1/16/128-cycle matrix](performance-baseline.md#identity-domain-observations-and-decision)
+lifetime.** The [1/16/128-cycle matrix](performance-baseline.md)
 finds repeated-name retention flat after runtime/snapshot release; distinct names
 grow with the deliberately retained installation. Session clones share that writer,
 not a new domain. Independent installations supply independent lifetimes, and all
 measured allocations balance after final owner release. The
-[common-owner probe](performance-baseline.md#common-owner-snapshot-backing-and-capacity-follow-up)
+[common-owner probe](performance-baseline.md)
 confirms source/intermediate backing release, immutable prefixes and repeated-name
 backing sharing; retaining every distinct prefix keeps additional COW containers.
 This is not an endorsement of infinite cheap name/snapshot retention, a measured
@@ -1438,7 +1438,7 @@ mismatch or establish zero-loss coverage.
 supplying provenance. For example, a host keeps only each old Record layout while
 reloading: registry collection revokes executable admission, but the descriptor
 still owns the old program's instructions and executable metadata. The
-[type-only probe](performance-baseline.md#type-only-provenance-observations-and-decision)
+[type-only probe](performance-baseline.md)
 observes zero retired registry entries but 1/16/128 old payloads alive with layout
 or nominal-type holders, versus none without holders. Actual native holders
 intentionally keep executable leases and remain callable. Payloads expire after
@@ -1467,7 +1467,7 @@ immediate unloading or a prescribed domain size.
 retains module products, processes demand deltas and extracts scheduling facts once
 per new body. Required construction closure and retained-demand candidate verification
 remain; no whole-module rebuild fallback or product cache hides source regeneration.
-[Bounded chain/fan-out measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
+[Bounded chain/fan-out measurements](performance-baseline.md)
 record work counts, noisy test-profile timings and whole-harness RSS, not universal
 complexity or runtime-speed claims. Full CI remains pending. Rust's mono collector
 informs root/use ownership, not removal of diagnostics or source-free witnesses.
@@ -1610,10 +1610,10 @@ rerun was attempted, and this documentation update does not resolve that result.
 This documentation handoff inspects current source and reconciles reported focused
 evidence; it runs no behavior tests, builds or performance probes. R11 probe tables
 and reproduction instructions are retired with the resolved finding. R12 retains
-only durable [algorithm work counts](performance-baseline.md#root-release-and-occupied-discovery-work-counts-2026-10-20).
-The [RL01](performance-baseline.md#rl01-scalar-storage-class-allocation-2026-10-23),
-[RL02](performance-baseline.md#rl02-transition-owned-parking-2026-10-23) and
-[RL03](performance-baseline.md#rl03-exact-version-identity-and-bounded-retention-2026-10-23)
+only durable [algorithm work counts](performance-baseline.md).
+The [RL01](performance-baseline.md),
+[RL02](performance-baseline.md) and
+[RL03](performance-baseline.md)
 sections own measured methods, limits and passing scoped tests, including actual
 AOT execution after a process-local linker override. R13 domain/backing and type-only
 retention are now measured within those finite fixtures, not inferred from registry
@@ -1726,8 +1726,8 @@ source capacity. Payload/frame/GC loans end before reentry and callbacks. Curren
 [call ownership](architecture/runtime/calls.md) and [conversion contracts](spec/host-interop.md#binder-traits)
 own these mechanisms; completed migration details stay in Git history.
 
-[RR05 ordinary calls](performance-baseline.md#rr05-ordinary-call-regression-check)
-pass all ten frozen paired gates, and [separate diagnostics](performance-baseline.md#rr05-final-call-allocation-and-preparation-diagnostics)
+[RR05 ordinary calls](performance-baseline.md)
+pass all ten frozen paired gates, and [separate diagnostics](performance-baseline.md)
 distinguish complete Host-entry allocation, zero warm empty/scalar Native call-local
 allocation/root/mapping growth, borrowed payload costs and actual owned String
 conversion. These are measured routes, not general allocation-free invocation or
@@ -1783,7 +1783,7 @@ programs or diagnostics; add coverage only for distinct missing rules.
 R7–R8 originated in the 2026-10-03 review of
 `9581f5ad2a754911d1edb92eb35e957a18d7b5df`. R7 is implemented and locally accepted;
 its [architecture](architecture.md#program-owned-instance-scheduling) and
-[measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
+[measurements](performance-baseline.md)
 own the result. FA06 retires R8's original navigation-sensitive body-cache
 finding: the [semantic cache](../crates/kagari-sema/src/db/semantic_cache.rs)
 uses structural inputs and the current view owns source/navigation records. This
@@ -1922,7 +1922,7 @@ BO03 added predicate branches and prepared scalar-constant operands. Targeted
 arithmetic/branches passed; unrestricted integrated gates did not. After one bounded
 fixed-core diagnosis/publication-owner repair, original and forms suites pass, but
 four lifecycle timing gates remain. The
-[measurement report](performance-baseline.md#bytecode-slot-and-operand-evaluation-windows-2026-10-19)
+[measurement report](performance-baseline.md)
 and plan retain failures, accepted boundaries and the required scope decision before
 further tuning. This section's
 original counts below describe the pre-migration baseline, not the current product.
@@ -1938,7 +1938,7 @@ simultaneously live values. [Physical allocation](https://github.com/kagari-lang
 reuses temporaries but separates named locals; preparation converts local transport
 into moves. The [scalar execution loop](https://github.com/kagari-lang/kagari/blob/a52f5bf2aece712f9441cf45c66ad19f664a05ef/crates/kagari-runtime/src/frame/cursor/scalars.rs)
 already uses prepared scalar slots and kernels, not repeated source type inference.
-See the [existing attribution](performance-baseline.md#instruction-stream-and-scalar-execution)
+See the [existing attribution](performance-baseline.md)
 for the distinction between excess logical work and per-operation machinery.
 
 The comparable PUC Lua 5.4.9 while function has eleven stored instructions, directly
@@ -2079,7 +2079,7 @@ Historical startup costs do not establish the benefit of this change.
 
 The mechanism inventory below was rechecked against `88acbdb5`. The acceptance
 requirements remain future expansion constraints, not current accepted-subset
-miscompilations or a new phase sequence. The [Cranelift expansion plan](cranelift-expansion-plan.md)
+miscompilations or a new phase sequence. The [Cranelift expansion plan](native-execution-architecture-design.md)
 retains ownership; the current review adds the evidence and limitations below.
 
 The narrow scalar backend is intentional. The following gates apply when adding

@@ -318,19 +318,19 @@ The [expression enum](../../crates/kagari-syntax/src/ast/expr.rs) stores
 uses a LIFO scratch vector for unexpected tokens. A frame records its start,
 so completing a nested frame drains its own suffix and abandonment can truncate
 it without consuming the parent's entries. Scratch is not a second retained
-recovery tree. See the [SY02 controls](../performance-baseline.md).
+recovery tree. See the [SY02 controls](../performance/frontend.md#sy02-recovery-frames-and-path-storage).
 
-- **SY01:** [Lazy splits and compact ranges](../performance-baseline.md)
+- **SY01:** [Lazy splits and compact ranges](../performance/frontend.md#sy01-trivia-boundary-experiments)
   preserved spans but lost on repeated long-gap scans and ordinary dense-file
   reads respectively. Keep the eager sparse map. Include repeated `full_span`
   reads as well as parse/drop in comparisons.
-- **SY03:** [Bounded byte search](../performance-baseline.md)
+- **SY03:** [Bounded byte search](../performance/frontend.md#bounded-line-comment-search-prototype-not-retained)
   cut bundled-source parse time by 9.1% in the paired median but lost on
   ordinary inputs. It did not ship. Isolate the cursor change first if revisited.
   Compare exact token kinds and spans on LF, CRLF, bare CR, Unicode, EOF,
   ordinary and fuzz inputs, plus cancellation inside long comments. Traversal
   alone cannot establish token equivalence.
-- **SY04 is not activated.** [Allocation and layout evidence](../performance-baseline.md)
+- **SY04 is not activated.** [Allocation and layout evidence](../performance/frontend.md#sy04-ast-allocation-attribution)
   differed between generated binary expressions, the corpus and bundled code;
   a single-family index with an inline site grew `Expr` on wasm32. Require
   current real-path CPU and allocation attribution to remaining boxes or child

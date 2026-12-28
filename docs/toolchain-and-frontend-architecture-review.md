@@ -270,7 +270,7 @@ The observations in this section describe `e6f933387`. LSP06–LSP08 have since
 reused committed disk observations, staged interactive queries and removed
 candidate re-enumeration during Resolve. Current behavior and measured outcomes
 belong to the [language server architecture](architecture.md#language-server-foundation)
-and [matched stdio workloads](performance-baseline.md#lsp06-stdio-at-40k-100k-and-300k-loc-on-windows).
+and [matched stdio workloads](performance-baseline.md).
 
 ### 5.1 Codebase Composition (`e6f933387`)
 `crates/kagari-analyzer/` is **41,845 non-bench `.rs` lines**, of which

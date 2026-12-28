@@ -465,7 +465,7 @@ AOT, backend and platform coverage. Do not infer CI acceptance.
 
 ### Collection execution work
 
-Use the [SC06 paired study](performance-baseline.md)
+Use the [SC06 paired study](performance/collections.md#script-collections)
 for the original inputs, distributions and setup. Its Windows interpreter
 comparison against `88e7a6dff` found regressions, **not** a speedup. These
 are Script/baseline paired medians, not current performance. Keep the
@@ -516,8 +516,8 @@ SC06 measured a 4.905× parse ratio and **73.5 → 1,189.7 µs** for stringify
 (16.146× paired). Separate stringify probes counted 1 → 9,196 frames per
 call and 2 → 69 natural collections in 128 calls. Ordinary concatenation
 did not show a comparable regression. These are aggregate observations,
-not the cost of `StringBuilder`. Neither the [discarded parser probe](performance-baseline.md)
-nor the [Serde replacement](performance-baseline.md)
+not the cost of `StringBuilder`. Neither the [discarded parser probe](performance/collections.md#json-faster-but-semantically-different)
+nor the [Serde replacement](performance/collections.md#default-serde-codec-replacement)
 measured this split. The latter improved two formatting workloads while
 increasing peak allocation requests; those runs predate Host byte ceilings.
 

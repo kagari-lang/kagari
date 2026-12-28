@@ -202,7 +202,7 @@ width inheritance, override, reset and watched-file updates and removal. Zed
 loaded the WASI SDK 34 artifacts, used actual Enter edits to indent an array and
 align its closing bracket, and resolved Markdown before inserting `answer()`.
 The focused Node suites and the native assertions passed. The analyzer image
-and repeat measurements are recorded in the [final Windows results](../docs/performance-baseline.md#final-lsp-and-formatter-confirmation-on-windows).
+and repeat measurements are recorded in the [final Windows results](../docs/performance-baseline.md).
 
 On macOS arm64, VS Code 1.145.0 loaded the installed VSIX and resolved exact
 definitions through the analyzer in both workspace folders. The smoke also

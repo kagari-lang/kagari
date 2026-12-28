@@ -1,7 +1,7 @@
 # Bytecode size and loading: BL06 acceptance
 
 **Small-input latency and post-update retention remain open.** Use the
-[paired measurements](performance-baseline.md) for
+[paired measurements](performance/startup.md#bl06-latency-comparisons) for
 both samples. BL06 latency uses **MB00 for packages** and **BL00 for the
 Diamond application**. MB06 supplies the installation heap goal, not the
 application timing baseline. These are historical comparisons, not
@@ -83,7 +83,7 @@ target ranges. One with Full Std must still match One with Core.
 | All seven platform images | 1,911,791 | 333,274 | 300,000–500,000 |
 
 Keep source identity, compiler options, stripping and checked demands fixed.
-Compare [Core and Full on the same inputs](performance-baseline.md),
+Compare [Core and Full on the same inputs](performance/startup.md#bytecode-size-and-loading),
 including an unused import. A source-free consumer returned 42 for `add(19, 23)`.
 Holding the seven images' framing fixed, recompressing just their local pool
 blocks at LZ4 HC 12 gave 316,074 bytes; raw pools gave 482,991. This was a

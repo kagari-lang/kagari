@@ -10,7 +10,7 @@ tracks scaling separately.
 
 ## BO04: lifecycle misses
 
-The [BO01 comparison](performance-baseline.md)
+The [BO01 comparison](performance/interpreter.md#independent-bytecode-gates)
 used seven alternating process pairs, three warmups and eleven timed samples.
 The bounded repair moved completion into the already admitted result-publication
 borrow. It did not mark failed calls complete or retain a borrow across a
@@ -32,7 +32,7 @@ these failures. Those storage samples are not whole-process peak measurements.
 
 ## BO08: collection misses
 
-[General placement](performance-baseline.md)
+[General placement](performance/interpreter.md#independent-bytecode-gates)
 compared `f6aa9cbc` to `03246d94` under the normal scheduler. Same pairing,
 new baseline: all 19 execution rows passed, including `forms_direct` at
 0.873062 against 0.90. Admission and retirement passed. Collection left two
@@ -67,7 +67,7 @@ verification, exact fault PCs, observation, reentry and cooperative cancellation
 
 ## BO19 controls
 
-The [scalar dispatch comparison](performance-baseline.md)
+The [scalar dispatch comparison](performance/interpreter.md#independent-bytecode-gates)
 used `817147a7` → `19aa9570`, not BO01 or BO08. Two rejected images matter:
 a common tail missed arithmetic at 0.95635; equal bank lengths alone missed
 arithmetic at 0.97106 and arrays at 1.05377. Smaller code had outlined a

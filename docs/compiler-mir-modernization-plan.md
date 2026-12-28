@@ -15,7 +15,7 @@ single-threaded VM execution. The pinned development run took 16% less time;
 the separate official 14-case comparison scored **0.7181×** (geometric mean
 of PUC Lua 5.4.9 time / VM time, two rounds, two warmups and three samples,
 setup excluded). There was no full-size old/new ABBA or isolated timing of
-each pass. Do not pool this with the [ARM64 comparisons](performance-baseline.md).
+each pass. Do not pool this with the [ARM64 comparisons](performance/applications.md#paired-interpreter-effect).
 OC10 reached 1.1098× in its live comparison, missing 1.15×. Only List met its
 named challenge. Neither score measures compiler scalability.
 
@@ -118,7 +118,7 @@ with a retained closure after addition changes to subtraction. The original
 used two native entries, the retained one three, and cancellation-enabled
 runs four on both versions. In the scalar generic control, one actual entry
 without observation did not replace the 5,001-entry observed oracle. Keep
-these historical route checks distinct from [reload timing](performance-baseline.md)
+these historical route checks distinct from [reload timing](performance/applications.md#reload-and-reselection)
 and from the current backend's eligibility rules.
 
 ## Controls against repeating rejected trials

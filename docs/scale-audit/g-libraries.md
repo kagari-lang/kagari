@@ -1,11 +1,10 @@
-# G · What a library unit lets the next compiler skip
+# G · Which supplier work can a consumer skip?
 
-[Audit index](README.md)
+[Scale audit](README.md) · Read the [standalone diamond](evidence.md#two-applications-sharing-a-diamond) first.
 
-Static review at `896408c6d`. [Library contract](../spec/artifacts.md#compiler-inputs) and
-[roadmap 16–19](../implementation-roadmap.md). A pair removes the need for the original source tree.
-Its implementation supplies reproducible syntax. Concrete code still belongs to the consuming build.
-The [diamond experiment](evidence.md) covers stale selection. The original findings below describe that baseline. The numbered measurements describe subsequent changes.
+An exact replay, a trusted live supplier and an independently supplied
+pair have different evidence. On a miss, preserving an ordinary signature
+cannot prove unchanged constants, generic instances or selected suppliers.
 
 ## 12 · Physical ownership and exact replay
 
@@ -36,7 +35,7 @@ still fails independently. Cancellation and supplier order are preserved.
 release CLI, default jobs, features, providers and dev script policy.
 Compare `58013acc6` and the 11 + 12 reader with fresh standalone stores
 and one immediate replay. OS cache uncontrolled. Use four single-file
-`kg compile --kind lib` suppliers and a fifth `--kind app` root. Each function
+library suppliers and a fifth application root. Each function
 returns 3 or sums direct calls. Pass other reachable pairs by
 `--dep-unit`. Count the app process with `KAGARI_OBSERVE`. In the star
 the app calls all four. In the diamond two middle suppliers use one leaf,
@@ -56,98 +55,6 @@ matched. Counts exclude the new declaration walk and illustrate why
 closure work remains distinct from body checking. The [source removal
 test](../../crates/kagari-cli/tests/libraries.rs) also checks missing
 transitive members, alias selection and private generic calls.
-
-## Original control flow
-
-```mermaid
-flowchart TD
-    pairs["Read both members of every explicit unit"] --> check["Check framing, pair, closure, policy and providers"]
-    check --> docs["Reconstruct virtual documents and compare canonical syntax"]
-    docs --> hit{"Exact standalone product hit?"}
-    hit -->|yes| replay["Replay selected products and rebuild current dep-info"]
-    hit -->|no| view["Prepare the semantic project view"]
-    view --> suppliers["For each supplier check its root, physical coverage and projected records"]
-    suppliers --> root["Check consumer root"]
-    root -->|library| unit["Project declarations and encode authored syntax as a new pair"]
-    root -->|executable| plan["Close concrete demands, lower MIR and emit delivery"]
-```
-
-[CLI control](../../crates/kagari-cli/src/standalone.rs#L235-L285) and [SDK compile paths](../../crates/kagari/src/engine/source/standalone.rs#L228-L303)
-place assembly before the cache lookup. [Capture](../../crates/kagari-cli/src/standalone/libraries.rs#L45-L78)
-opens two fixed members per directory. Only a direct alias introduces a root binding. A supplied transitive owner must be reachable.
-
-## Data ownership and invalidation
-
-```mermaid
-flowchart TD
-    inventory["LibraryInputs"] -->|owns once per package| unit["LibraryUnit"]
-    inventory -->|direct aliases| dep["Dependency with owner, name, exact key and interface"]
-    unit --> meta["Owned kmeta bytes"]
-    unit --> body["Owned kimpl bytes"]
-    meta --> header["Serialized header with direct dependency records"]
-    meta --> projection["Declarations and templates"]
-    body --> edges["Ordinary symbolic dependencies"]
-    unit --> local["Optional process-local checked supplier"]
-    meta --> digest["Digest of implementation payload"]
-    body --> key["Exact metadata key in prefix"]
-    body --> syntax["Ordered owner and grammar frames"]
-    syntax -->|decode| files["SourceSnapshot owns shared virtual files"]
-    files -->|prepare| view["ProjectView shared by root checks"]
-```
-
-[Encoding](../../crates/kagari/src/engine/source/units/wire.rs#L22-L93) computes two distinct answers.
-The exact key covers all metadata, including the implementation payload digest and exact direct dependency keys.
-The selected interface combines environment, owner, policy, provider contract and dependency interfaces with
-[checked declaration and template bytes](../../crates/kagari-compiler/src/source/unit.rs#L83-L135).
-[Template classification](../../crates/kagari-compiler/src/source/provenance/update/library.rs#L16-L49) follows local functions
-to their lexical owner. A private generic or default method edit can change the interface. An ordinary helper edit
-can leave it unchanged while changing the pair, as [tested](../../crates/kagari-compiler/src/source/unit.rs#L422-L456).
-[Exact input fingerprints](../../crates/kagari/src/engine/source/units.rs#L192-L207) follow the direct keys transitively.
-An old intermediate unit therefore still requires its original supplier pair, even if the supplier interface matches.
-
-## G1 · High · Every supplier repeats inventory and dependency walks
-
-**Original finding, addressed in 12.** [LibraryInputs::verify](../../crates/kagari/src/engine/source/units.rs#L318-L362) locates each root with
-[a linear search](../../crates/kagari-source/src/source_database.rs#L383-L390), checks it, then scans every physical document
-to reject unreachable implementation files. For U suppliers and F physical documents the second loop alone makes U × F
-owner tests on success. Even 1,000 independent one-file suppliers imply at least one million such tests.
-[Root checking](../../crates/kagari-sema/src/program.rs#L276-L308) also builds reachable order and visits each member.
-A chain where every module actually imports its predecessor entails U(U+1)/2 supplier module visits before checking the consumer.
-[Projection](../../crates/kagari-compiler/src/source/unit.rs#L95-L112) filters the admitted closure again.
-Shared semantic facts can survive these traversals. This count does not imply quadratic body type checking.
-
-**12.** Group physical files by owner once per immutable snapshot, retaining the root file and the original file order.
-Use the group for the orphan check. This reduces physical visits to one indexing pass and one pass over grouped files.
-Preserve supplier order, cancellation and the first error. Keep dependency and export
-validation until equivalent coverage exists for each root. Compare a star and a chain with equal file counts.
-Count document visits, closure visits, actual body checks and projected bytes separately. Include an unreferenced physical
-module inside a valid owner and a missing transitive unit. Both must still fail.
-
-## G2 · High · An exact hit still pays for every supplier tree
-
-**Original finding, addressed in 12.**
-
-[Dependency closure](../../crates/kagari/src/engine/source/units.rs#L232-L258) compares every incoming selection and expands
-each owner once. [Assembly](../../crates/kagari/src/engine/source/units.rs#L269-L315) then decodes every supplied tree.
-[Decode](../../crates/kagari/src/engine/source/units/syntax.rs#L151-L228) renders source and calls
-[emit](../../crates/kagari/src/engine/source/units/syntax.rs#L59-L78) to parse and compare structure. It returns only the file.
-An exact hit skips supplier semantic projection, but still reads, hashes and reconstructs the inputs.
-A cold [Sema document miss](../../crates/kagari-sema/src/db/source_cache.rs#L76-L104) parses that virtual file again.
-The acquired pair buffers coexist with the reconstructed text. Neither the peak nor the dominant cost is established here.
-
-**04, 12 and 17.** First separate pair reads, canonical parsing, semantic preparation and [product replay](../../crates/kagari-cli/src/standalone/cache.rs#L106-L157).
-On a miss, hand off the admitted parse only for the same immutable document and parse limits. Avoid keeping all trees alive on hits.
-A later trusted store can reuse admitted answers under exact compiler, options, inputs and provider identities.
-Keep independent [structural](../../crates/kagari/src/engine/source/units/syntax/tests.rs#L31-L55) and
-[semantic rejection](../../crates/kagari/src/engine/source/units/wire.rs#L287-L320) for external pairs even with matching digests.
-
-Use [calculate and private adjust](../../crates/kagari-compiler/tests/fixtures/library-unit.kgr#L7-L18) as the demand control.
-[Combat](../../crates/kagari-cli/tests/fixtures/units/combat.kgr#L1-L3) calls it with 35. A [second root](../../crates/kagari-cli/tests/libraries.rs#L178-L217)
-can demand f64 without exposing adjust. Index private bodies by owner, retain [per-instance request identity](../../crates/kagari-compiler/src/source/program/update_requests.rs#L115-L135),
-and invalidate code on actual helper, template or inline reads. Reuse a checked ordinary call only with its complete observed interface.
-[Rust 1.92](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_metadata/src/rmeta/mod.rs#L391-L405)
-indexes signatures, optimized MIR and constant-evaluation MIR separately by definition. Kagari must additionally admit external pairs
-against current Host contracts and rebind origins. An interface digest alone cannot authorize substituting a different dependency.
 
 ## G3 · 12 · Package projections share immutable alias tables
 
@@ -198,7 +105,7 @@ distinct aliases accepted both sizes. Previously each second size failed.
 Focused controls cover dangling targets, reversed merge conflicts,
 cancellation, explicit Host budgets, local std precedence, semantic keys,
 provider acquisition and malformed resealed pairs. The controls do not
-establish end-to-end capacity. Revisit separately built suppliers in 19.
+establish end-to-end capacity. See the shared diamond below.
 
 ## Step 17 · Checked suppliers
 
@@ -266,7 +173,7 @@ distinguishes the target, profile and compilation mode in addition to the
 package. Kagari shares a narrower product. The [driver](../../crates/kagari/src/engine/source/driver/incremental.rs)
 counts consumers of an exact selection with the same immutable capture.
 A weak reference prevents allocation reuse from identifying a new package.
-The first participating check under the [ready-component scheduler](e-parallel.md#steps-1314--module-workers)
+The first participating check under the [worker scheduler](e-parallel.md#steps-1314--module-workers)
 detaches the eligible owners in one pass. A subsequent root can restore
 the exact physical documents even across an intervening unrelated build.
 Sema checks the incoming scope and reverse dependencies as in 17.
@@ -307,12 +214,12 @@ pub fn main() {
 }
 ```
 
-Run `kg build --app --offline --no-incremental -j 4 -p game -p viewer`
+Build game and viewer KAPPs together offline with four workers
 on the same input locations as each separate selection, starting without
 a lockfile. For [external units](evidence.md#two-applications-sharing-a-diamond)
-stage only one package at a time. Use `kg compile src/lib.kgr --name NAME`
-with the same direct and transitive edges, `--no-incremental` and
-`--strip-debug` on applications. The standalone driver uses one worker.
+stage only one package at a time. Keep package names, direct and
+transitive edges. Disable incremental compilation and strip debug data
+on applications. The standalone driver uses one worker.
 These are different product routes and job settings. Compare execution
 across routes and exact bytes within a route.
 
@@ -365,5 +272,5 @@ Only compiler-owned live suppliers skip upstream checking on a miss.
 An exact product hit does not populate a batch. Disk records are bound
 to the root that computed them. A later process lacking those records
 can recompute work, especially if only the second root changes.
-The 20 integration study should account for this separately from
-independent external admission and from root-specific concrete work.
+See [the second-root control](ni07-through-19.md#the-next-build-of-the-second-application)
+for the resulting difference in work on a later edit.

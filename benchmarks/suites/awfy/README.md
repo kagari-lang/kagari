@@ -340,4 +340,6 @@ arrays, `Buffer`, strings and math remain language services. Notable differences
   Java/Kagari and 51 in [Lua](../../upstream/awfy/lua/havlak.lua#L576). Lua also
   connects trees differently. Do not infer interpreter cost from this ratio alone.
 
-See [first measurements and attribution](../../../docs/performance-baseline.md#awfy-windows-2026-12-13).
+See the [interpreter controls](../../../docs/performance/applications.md#portable-windows-versus-arm64)
+and the [native comparison with HotSpot](../../../docs/performance/native-workloads.md#windows-awfy-and-the-redesign-decision).
+The two comparisons use different denominators.

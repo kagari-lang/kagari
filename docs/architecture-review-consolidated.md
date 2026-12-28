@@ -26,7 +26,7 @@ measurements or chapter-level detail.
 | [toolchain-and-frontend-architecture-review.md](toolchain-and-frontend-architecture-review.md) | `e6f933387` | `.kbc`/`.kapp` loading latency dissection, `kgc` incremental builds, frontend bottlenecks, and 100k–300k LOC LSP keystroke trace | Detailed toolchain/LSP timings |
 | [ecosystem-and-quality-architecture-review.md](ecosystem-and-quality-architecture-review.md) | `e6f933387` | Production `unsafe` inventory (622 sites), async/multi-actor scale walls, workspace build coupling, WASM/platform parity, tooling/observability | Ecosystem, safety & platform reference |
 | [review.md](review.md) | `5b57c9a8`–`b71e0cdd` | Legacy repository & architecture review queue (`SA*`, `R13`, native expansion gates, temporary scripts, map callback representation) | Historical queue (`SA*`/`R*` anchors) |
-| [hir-model-review.md](hir-model-review.md) & [compact-performance-review.md](compact-performance-review.md) | Pre-`2a9b5244a` | Focused historical reviews of HIR data model and Compact runtime performance | Archived topical evidence |
+| [hir-model-review.md](hir-model-review.md) & [compact-performance-review.md](performance/interpreter.md) | Pre-`2a9b5244a` | Focused historical reviews of HIR data model and Compact runtime performance | Archived topical evidence |
 
 ---
 

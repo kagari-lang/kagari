@@ -29,7 +29,7 @@ not execution faults.
 | Which declaration does a call name? | [Syntax](architecture/syntax.md), [HIR and Sema walkthrough](architecture/hir-flow.md), [query and ID guide](architecture/hir.md) |
 | Which instances must the compiler emit? | [Compiler](architecture/compiler.md) and [Compact verification](#compact-verification-boundary) |
 | Where does a value live across a call? | [Runtime](architecture/runtime.md), [instruction walkthrough](architecture/runtime-reading-guide.md), [call path](architecture/runtime/calls.md) |
-| Which implementation runs after an edit? | [Publication](architecture/runtime/reload.md) and [native execution](native-execution-architecture-design.md) |
+| Which implementation runs after an edit? | [Publication](architecture/runtime/reload.md) and [native execution](architecture/native.md) |
 | What can a tool see or run? | [Source reflection](architecture/compile-time-reflection.md), [script testing](script-testing-design.md), [observation](spec/debugger.md) |
 
 The [specifications](README.md) define behavior. The [roadmap](implementation-roadmap.md)
@@ -598,7 +598,7 @@ protects the outer frames and cannot suspend.
 projection. Codegen reconstructs definitions and joins from reusable slots.
 JIT can use current installation facts; offline code cannot embed process-local
 addresses. Cranelift produces reloadable AOT and LLVM a static subset. Both
-require separate trusted deployment and admission. See [native execution](native-execution-architecture-design.md).
+require separate trusted deployment and admission. See [native execution](architecture/native.md).
 
 Runtime checks eligibility, bindings, capacity and machine headroom before entry.
 An optional miss keeps the original evaluated arguments and call PC. A required

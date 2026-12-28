@@ -245,7 +245,7 @@ Supports Java-style live value editing while paused, with strict soundness:
 
 ### 5.3 Per-Actor, Per-Exact-Body JIT Coexistence (`D04`)
 
-Integrates cleanly with the [Cranelift JIT](cranelift-expansion-plan.md)
+Integrates cleanly with the [Cranelift JIT](native-execution-architecture-design.md)
 without mutating shared `CodeLease` dispatch tables across actors:
 
 - **Eligibility is per-actor and per-exact-body `(lease_id, body_index)`:**

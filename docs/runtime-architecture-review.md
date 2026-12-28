@@ -9,7 +9,7 @@
 
 > **M1 Max follow-up.** The [closing review](#14-interpreter-convergence-on-apple-arm64)
 > supersedes earlier descriptions of the execution loop, managed layout
-> and Native returns. The [measured result](performance-baseline.md#ie13-final-m1-max-comparison)
+> and Native returns. The [measured result](performance-baseline.md)
 > applies to the original 14 inputs on macOS ARM64.
 
 > **After SC06:** [§13](#13-string-and-bulk-byte-operations-after-sc06) separates
@@ -17,7 +17,7 @@
 > bulk operations have not been benchmarked or added to the API.
 
 > **Script collections and closed Native bindings are installed.** The
-> [SC06 comparison](performance-baseline.md#sc06-script-collections-windows-x64)
+> [SC06 comparison](performance-baseline.md)
 > measured regressions, not a speedup. The Native findings in §3 and §8–11 describe
 > earlier revisions. Their API sketches, profiles and measurements are historical,
 > not current authoring guidance or evidence of a speedup after migration.
@@ -57,7 +57,7 @@
 >
 > [§7.5](#75-never-and-normal-completion-in-mir) follows the cold-loop regression
 > through MIR and records the original compilation and Native linking failures.
-> [IP17](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
+> [IP17](interpreter-performance-plan.md)
 > covers their resolution and measurements.
 
 > **Fourth pass (2026-12-12):** [§7](#7-fourth-pass-after-ip16) records the
@@ -70,12 +70,12 @@
 > instruction records or the checked scalar indexing.
 
 > **Implementation status (2026-12-11):** This is a historical architectural
-> review, not the current driving contract. [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
+> review, not the current driving contract. [IP14 await-only driving](interpreter-performance-plan.md)
 > has removed transfer slicing and budgeted drive APIs, with selected native,
 > Node and actual Chrome Worker/UI validation passing. `Runtime::drive_ready()`
 > and `drive_observed(observer)` drain ready work, parking only on unfinished
 > awaits; no automatic CPU fairness is promised. Separately authorized
-> [J07](cranelift-expansion-plan.md#j07--synchronous-jit-in-scheduled-execution-in-progress)
+> [J07](native-execution-architecture-design.md)
 > admits synchronous JIT calls during unobserved JIT scheduling, while async
 > resumes, observed drives and AOT scheduling stay interpreted. Playground
 > Stop/Reset replace the Worker; no `yield_now` or `SharedArrayBuffer` cancellation
@@ -325,7 +325,7 @@ found no uniform benefit from enabling the e-graph pass. Use the
 6. **Secondary dispatch traps**: `Switch` always runs `binary_search_by_key`
    ([`code/control.rs`](../crates/kagari-runtime/src/code/control.rs#L28-L34));
    numeric escapes previously left the loop to reselect operations
-   (superseded by [typed execution](interpreter-performance-plan.md#typed-numeric-execution)).
+   (superseded by [typed execution](interpreter-performance-plan.md)).
    `CallInterface` has no fast path or inline cache.
    `Fault`'s 37-variant (38 with `serde`) recursive `Box` drop glue forces
    awkward `Option` workarounds across `dispatch.rs`.
@@ -513,12 +513,12 @@ fall into clear cost tiers:
 | Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | [Cumulative concrete coverage](spec/module-activation.md#retained-demand-coverage-and-bounds). Preserve allocation generation for bound fields, exact code leases and the actor-retirement and ABI constraints in §6.2. |
 
 The table describes the reviewed baseline, not the current implementation.
-[IP14](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
-tracks transfer-slicing removal; [J07](cranelift-expansion-plan.md#j07--synchronous-jit-in-scheduled-execution-in-progress)
+[IP14](interpreter-performance-plan.md)
+tracks transfer-slicing removal; [J07](native-execution-architecture-design.md)
 tracks scheduled synchronous JIT. A ready `.await` need not yield, and cancellation
 is termination rather than fairness.
 
-[IP15](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+[IP15](interpreter-performance-plan.md)
 tracks the GC/cancellation change. The allocation check takes no token and still
 queries pressure when the unlimited-quota estimate is zero. The native Return
 stores its actual word PC directly; AOT checks one cancellation-mode bit before
@@ -545,7 +545,7 @@ performance:
    The recorded ~42 ms is bundled installation, not canonical encoding alone:
    the separate embedded-image probe measured ~7.05 ms decode, ~27.77 ms
    verification and ~5.85 ms re-encode
-   ([recorded stage breakdown](compact-performance-review.md#6-windows-follow-up-instruction-counts-samples-and-cold-startup)).
+   ([recorded stage breakdown](performance/interpreter.md)).
 2. **Benchmark coverage gaps**: existing automated gates focus heavily on
    pure-interpreter microbenchmarks vs. PUC Lua 5.4.9. Missing gates include
    JIT/AOT vs. LuaJIT/native Rust, GC pause & allocation throughput on large
@@ -1005,7 +1005,7 @@ not a process-RSS limit. It means the field is insufficient as the only service
 memory-pressure model. Recorded JSON formatter measurements already distinguish
 these quantities: record formatting uses about 1.29 MB more peak requested memory
 with the Serde adapter while running faster
-([baseline](performance-baseline.md#sl03-default-serde-codec-replacement-windows-x64)).
+([baseline](performance-baseline.md)).
 
 Track managed occupancy, committed pages, Runtime metadata and shared installation
 resources separately. Charge shared resources at their owner; avoid responding to
@@ -1147,7 +1147,7 @@ projection before changing the parser entry.
 
 #### Measurements must not become causal or universal claims
 
-The [J06 table](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot)
+The [J06 table](performance-baseline.md)
 has six native wins and 41 slower workloads: 17 below 2×, 23 at 2–5× and one above
 5× for both JIT and AOT. “41 are all 2–5× slower” is incorrect. Full-native counts
 script frames, not the absence of Rust helpers, providers or GC. The original
@@ -1155,13 +1155,13 @@ measurement explicitly does not isolate their costs.
 
 The earlier reload sketch attributed ~42 ms to canonical re-encoding.
 That attribution overstated the cost. The
-[recorded breakdown](compact-performance-review.md#6-windows-follow-up-instruction-counts-samples-and-cold-startup)
+[recorded breakdown](performance/interpreter.md)
 measures ~42.29 ms bundled installation, with a separate embedded-image probe of
 ~7.05 ms decode, ~27.77 ms verification and ~5.85 ms re-encode. These are historical
 stage observations, not additive end-to-end HEAD timings.
 
 Conversely, the unchanged-actor publication lock is already fixed at `c22ba3a6a`.
-[CP-F1](performance-baseline.md#cp-f1-shared-actor-publication-windows-x64)
+[CP-F1](performance-baseline.md)
 records 3.27 → 46.57 M calls/s for the 4096-actor short-tick case. Its steady
 routes use neither publication lock, and its reload waves do not establish a
 universal `RwLock` advantage. Do not schedule this implemented fast path again.
@@ -1404,7 +1404,7 @@ correctness model for an unmeasured instruction-count promise.
 **Measured at `0ec9a0e3d` vs. `52cc9cf69`:** Direct checked remainder and
 pre-resolved fixed branch targets together reduced `arithmetic` time by 12.6%
 and `branches` by 6.4% (7/7 faster pairs each, Windows x64 interpreter).
-Scalar indexing and instruction fetch remain checked. The [IP16 experiments](interpreter-performance-plan.md#ip16--scalar-loop-attribution-and-verified-operands-2026-12-12)
+Scalar indexing and instruction fetch remain checked. The [IP16 experiments](interpreter-performance-plan.md)
 separate these results from the rejected unchecked-local trial. The priorities
 below are review recommendations, not measured gains or an implementation plan.
 
@@ -1539,7 +1539,7 @@ effects, trap locations, hot opcodes, frame widths and warmed execution.
 
 #### Resolved — Suspension records belong to Await
 
-[IP18](interpreter-performance-plan.md#ip18-suspension-at-await) removed the
+[IP18](interpreter-performance-plan.md) removed the
 65 unused continuation records in the bundled `fn main() -> i32 { 42 }` probe.
 [Verification](../crates/kagari-bytecode/src/verify/structure.rs) collects only
 `Await` sites. [Backward analysis](../crates/kagari-bytecode/src/verify/liveness.rs)
@@ -1550,7 +1550,7 @@ work and derived storage. Load timing was inconclusive.
 
 #### Resolved — A cold wide constructor affected every small construction
 
-[IP19](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
+[IP19](interpreter-performance-plan.md)
 removed the scalar fill from [constructor publication](../crates/kagari-runtime/src/vm/aggregate.rs).
 Changing a cold array from one to 240 elements previously added 239 scalar
 stores per one-element construction in a hot loop. The verifier still
@@ -1655,7 +1655,7 @@ calls `key_at` and [script lookup](../library/std/std/json.kgr#L287-L313) per
 member, redoing [Hash/Eq dispatch](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-stdlib/src/collections/hash/table.rs#L101-L144).
 Try one traversal delivering complete entries before changing Serde. Count
 callbacks, options, pairs and peak bytes on wide objects; preserve ordering,
-cycle detection, error precedence and limits. [Historical codec timings](performance-baseline.md#sl03-default-serde-codec-replacement-windows-x64)
+cycle detection, error precedence and limits. [Historical codec timings](performance-baseline.md)
 compare whole codecs, not this change, and did not install Host schemas.
 
 #### P2 — Task completion repeats retirement in Drop
@@ -1691,7 +1691,7 @@ and reborrowing after allocation. Returning the same object is a separate decisi
   clones prior evidence before replacing the actual listing. Dropping executable
   equality is a contract change, not dead-field cleanup. It need not wait for a
   generation cap. The observed operand limit precedes N3's dense MIR budget.
-- **Samples are not instruction costs.** Rechecking the [IP16 profiling run](interpreter-performance-plan.md#ip16--scalar-loop-attribution-and-verified-operands-2026-12-12)
+- **Samples are not instruction costs.** Rechecking the [IP16 profiling run](interpreter-performance-plan.md)
   with `llvm-objdump -d` on the matching optimized profiling image found 1,337 of
   4,189 arithmetic samples (31.9%) at `movslq %edx, %rax`, immediately after
   `idivl %r9d` at the [remainder site](../crates/kagari-runtime/src/vm/dispatch.rs#L242-L248).
@@ -1768,7 +1768,7 @@ experiments separate and move accepted scope into the owning plan.
 ### 7.5 Never and normal completion in MIR
 
 **Baseline at `0ec9a0e3d`, 2026-12-12.** The following observations
-describe that revision. [IP17](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
+describe that revision. [IP17](interpreter-performance-plan.md)
 records the implementation, regression coverage and paired measurements. See
 [architecture](architecture.md) for the current ownership contract.
 
@@ -2879,7 +2879,7 @@ and bulk text kernels below Script. Keep builder state, growth policy, cursor
 progress and method composition in Kagari. This does not require a Rust
 container provider, new VM opcodes, JIT support or a public raw byte view.
 
-**Measured, not attributed.** The [SC06 paired comparison](performance-baseline.md#sc06-script-collections-windows-x64)
+**Measured, not attributed.** The [SC06 paired comparison](performance-baseline.md)
 measured JSON stringify at 73.5 → 1,189.7 µs (16.146× paired median). Separate
 probes found 1 → 9,196 frames per invocation and 2 → 69 natural collections
 over 128 calls. Ordinary String concatenation did not show a comparable
@@ -2927,7 +2927,7 @@ Only PUC Lua was timed as a language control in the Mac comparison.
 ### Follow one update
 
 Consider `a[k - 1] = false`, followed by `k += step` in a loop. The
-[measured path](performance-baseline.md#ie12-arm64-segments-on-m1-max)
+[measured path](performance-baseline.md)
 comes from Sieve. The minimum useful work includes locating the element,
 writing a byte, advancing an integer and deciding whether to continue.
 Kagari also requires checked arithmetic, an actual bounds check, once-only
@@ -3046,8 +3046,8 @@ supply that proof.
 
 These are counts from one full invocation using the final products.
 A dynamic count measures exposure. Causal estimates require paired
-interventions. The [wall samples](performance-baseline.md#where-execution-still-spends-time)
-precede the last counted step change. A separate [timing probe](performance-baseline.md#collection-intervals)
+interventions. The [wall samples](performance-baseline.md)
+precede the last counted step change. A separate [timing probe](performance-baseline.md)
 in the final build measures 0.955 ms over 603 Towers collections and
 0.014 ms over eight List collections. These intervals leave allocation,
 initialization and later dereferences outside the timer. They give
@@ -3116,7 +3116,7 @@ little support to prioritizing collector throughput for these two cases.
 
 1. **Outgoing locations.** First test direct production into an existing
    verified, typed outgoing window for **final** pure argument producers.
-   The [local adjacency screen](performance-baseline.md#counter-and-cost-definitions)
+   The [local adjacency screen](performance-baseline.md)
    finds 41.97M immediate matches, 1.21% of total steps. Require proof
    that no other use, nested call, trap or observer needs the old location.
    Medium implementation risk. Require independent verifier support,
@@ -3154,7 +3154,7 @@ open independently of interpreter throughput.
 ## 15. Calls and abstraction costs
 
 [IE14–IE23](compiler-mir-modernization-plan.md)
-revisited the open mechanisms in §14. The [paired measurements](performance-baseline.md#ie23-integrated-comparison)
+revisited the open mechanisms in §14. The [paired measurements](performance-baseline.md)
 support three narrow changes. First, a verified scalar leaf can read
 staged inputs in place. It needs no child window when the entire body
 can finish without exposing intermediate state. Second, a reference
@@ -3201,7 +3201,7 @@ facts. The admitted product proves the expression for its own body and
 edges. The execution engine proves the current activation can consume it
 without changing observation, depth, storage, ownership or fault order.
 An old closure can keep old arithmetic and still call a new function.
-The [release measurements](performance-baseline.md#oc10-reload-and-retirement)
+The [release measurements](performance-baseline.md)
 cover owners of actual executable memory.
 
 Generalize by the work that disappears. Store forwarding can remove a
@@ -3213,7 +3213,7 @@ origin selects a body, never the contents of a particular instance.
 
 The remaining common costs are staging and admitting ordinary calls,
 reifying values across opaque boundaries and exposing managed state
-around helpers. [Measured effects](performance-baseline.md#oc10-integrated-comparison)
+around helpers. [Measured effects](performance-baseline.md)
 differ sharply between scalar JIT loops and reference-heavy programs.
 Prioritize precise managed transitions and size limits over broader
 interpreter substitution. Track compilation and retained generation

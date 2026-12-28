@@ -9,7 +9,7 @@ stays at P2 on its separate `a792f802e` snapshot.
 
 ### Address source reload scaling in HIR
 
-The [mixed package investigation](../performance-baseline.md#mixed-package-scaling-and-import-resolution)
+The [mixed package investigation](../performance-baseline.md)
 found a separate whole-catalog scan in import visibility. At 500k it
 took 10.24 s within a 10.71 s isolated import solve. [01](../implementation-roadmap.md#incremental-build-follow-ups)
 replaced the per-query scan with [a solver-local index](../../crates/kagari-hir/src/imports/resolve.rs#L30-L86).

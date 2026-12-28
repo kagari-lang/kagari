@@ -805,7 +805,7 @@ intervals pass validation. No pointer or slice survives the short heap operation
 Growth allocates a new object with the old one still rooted and charged.
 The Script owner publishes
 the replacement after preparing it. Physical capacity determines the managed
-scan range, even for a nearly empty buffer. See the [sparse scan control](../performance-baseline.md).
+scan range, even for a nearly empty buffer. See the [sparse scan control](../performance/collections.md#script-collections).
 
 For example, inserting into a Vec with spare capacity validates the value and
 both ranges before `shift_right`. The move and fill are one bounded operation.

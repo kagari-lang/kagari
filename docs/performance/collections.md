@@ -1,0 +1,196 @@
+# Collections and JSON: isolate the representation change
+
+[Evidence index](../performance-baseline.md) · [Library protocol](../../benchmarks/README.md#standard-library)
+
+## Script collections
+
+**Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`
+versus the Script migration with triangular probing and immutable row replacement
+(timed Core/Std KBC SHA-256 prefixes `e12de8b646d8` / `d0df3c5a3188`). After
+normalizing the new Buffer source to LF the regenerated images have prefixes
+`2f6b71a899c2` / `e8639e468246` and unchanged sizes. Standalone consumers were
+rechecked, not retimed. Windows 11 Pro
+26300, i9-12900K (16 cores, 24 threads), 64 GiB, Rust/Cargo 1.100.0 MSVC x64,
+LLVM 23.1.5. Locked offline workspace Release, default jobs and benchmark features,
+cancellation off. Warm dependency and OS caches, no flush. Timings exclude build,
+preparation and verification. No AOT measurements or claims about compiled speed.
+
+Use the original arrays and maps, collection and Native pilot VM routes
+and matched micros. Pin serial processes to logical CPU 2. Alternate seven
+pairs. Reverse the supported case order in pairs 3, 4 and 7. Three warmups, eleven samples each,
+checks outside timing. Times are medians of process medians in **µs per whole
+invocation**. Ratios are medians of within-pair ratios with min–max, not ratios
+of the two displayed medians. Above 1 is slower.
+
+| Interpreter workload | Native baseline | Script | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Original arrays (growing Vec, 2,000) | 327.9 | 1,194.9 | 3.637 [3.598–4.382] |
+| Original maps (fresh, 1,000) | 775.6 | 3,001.1 | 3.859 [3.719–3.899] |
+| Fixed `[i32]`, 1,000 | 47.9 | 56.8 | 1.166 [1.153–1.204] |
+| Vec reserved, 1,000 | 157.3 | 565.9 | 3.593 [3.424–3.640] |
+| Vec growing | 159.7 | 566.4 | 3.551 [3.467–3.674] |
+| Vec optional reads | 210.8 | 621.0 | 2.942 [2.871–4.140] |
+| Map hit, 1,000 | 152.4 | 567.8 | 3.759 [3.644–5.429] |
+| Map miss | 132.3 | 497.4 | 3.752 [3.729–3.805] |
+| Map overwrite | 161.1 | 581.1 | 3.629 [3.593–3.807] |
+| Map fresh | 763.8 | 2,864.5 | 3.781 [3.678–3.856] |
+| Map reuse | 705.7 | 2,467.9 | 3.537 [3.432–3.671] |
+| Vec `sort_by`, 256 | 295.6 | 310.4 | 1.064 [1.032–1.102] |
+| JSON parse, 64-key nested UTF-8 document | 228.5 | 1,123.7 | 4.905 [4.693–5.032] |
+| JSON stringify, same document | 73.5 | 1,189.7 | 16.146 [16.044–16.311] |
+| Scalar call, 50,003 | 1,008.4 | 1,069.1 | 1.058 [1.034–1.097] |
+| Fixed scalar array R/W, 50,003 | 1,072.6 | 1,373.5 | 1.281 [1.209–1.476] |
+| Fixed reference array R/W | 1,138.6 | 1,284.8 | 1.121 [0.876–1.346] |
+
+The 16.146× stringify ratio is **whole-workload**, not the cost of a
+builder. Even scalar and fixed-array controls moved. Hold the DOM, key
+order, escaping, output and actor constant; separate iteration and lookup,
+formatting, backing growth and output publication. Count work in a
+different process. Do not multiply by the earlier Lua comparison.
+
+### Frozen original collection baseline
+
+10 December 2026, `5e6589fb3` plus restored harness from `5a492b0c7`.
+Same Windows host and Rust, release defaults, warm cache, source/native/Std,
+no JIT. Seven fresh processes, three warmups and eleven samples per engine,
+vary engine order. Rust checksums, medians of process medians and
+within-process Kagari/Lua ratios:
+
+| Original workload | Kagari µs | Lua µs | Kagari/Lua [range] |
+| --- | ---: | ---: | ---: |
+| `maps` (1,000; checksum 47,995) | 2,754.400 | 75.500 | 36.53× [34.16, 38.02] |
+| `arrays` (2,000; checksum 286,670) | 1,134.500 | 75.600 | 15.24× [14.14, 15.53] |
+| `fibonacci` | 743.300 | 297.900 | 2.50× [2.46, 2.52] |
+
+## JSON: faster but semantically different
+
+The first SL03 candidate at `92841ce44` borrowed the rooted input, parsed
+with `serde_json` 1.0.154 `arbitrary_precision` and projected Rust `Value`
+into the same Kagari DOM through checked callbacks. Use one linked stripped
+product on Windows 11 i9-12900K, Rust 1.100.0 MSVC, release Std VM, default
+jobs and warm cache. Alternate seven fresh pairs per input, three warmups
+and eight calls, 24 MiB managed heap. Check length and last value/ID and
+compare deterministic output outside timing.
+
+| Input | Bytes | Script median / min | Native median / min | Median paired speedup |
+| --- | ---: | ---: | ---: | ---: |
+| One string: 8,192 repeats of `éabc\u263a\t\"` | 122,882 | 72.764 / 70.365 ms | 0.140 / 0.135 ms | 528.18× |
+| Compact array of integers `0` through `16383` | 87,195 | 78.030 / 77.037 ms | 16.239 / 15.782 ms | 4.88× |
+| Compact array of 2,048 `{"id":n,"name":"éabc\u263a","active":true,"xs":[1,-3,0.25]}` records (`n` starts at 0) | 129,963 | 115.368 / 113.655 ms | 29.555 / 28.669 ms | 3.96× |
+
+**Disposition: not retained.** The candidate beat the baseline for valid input,
+but failed four contracts of the original `92841ce44` codec in a separate executable
+probe:
+
+- `{"$serde_json::private::Number":"123"}` became an integer instead of an
+  object (`Value` interprets the first key as its synthetic number tag).
+- `{"n":18446744073709551616,"n":1}` succeeded: the Rust map discarded the
+  invalid integral token before the projection could report `NumberRange`.
+- A scalar nested in exactly 128 arrays was rejected by Serde's default
+  recursion limit, even though SL03 accepts it.
+- `1e` followed by 1,022 zeros was rejected by the prototype's length check:
+  Serde had added `+` in the exponent. `Number::as_str()` is not the original
+  token span, and post-parse checks cannot bound the initial token allocation.
+
+## Default Serde codec replacement
+
+Compare the authored codec at `92841ce44` with the default `serde_json` 1.0.154
+adapters. The frozen source tree's Std image was regenerated from clean LF sources
+because its committed image had CRLF anchors for two math files. No baseline
+codec source was changed. The new image used the same LF checkout policy.
+
+Same Windows 11 build 26300, i9-12900K, Rust 1.100.0 MSVC, Release/Std/no-JIT and
+input definitions as above. Default build parallelism; the frozen checkout was
+built in a separate target directory. Each route exported and linked its own
+stripped artifact. Seven fresh-process pairs per case, alternating order, with
+three warmups and eight timed calls on a 24 MiB actor. Rooting and linking were
+outside timing. Parse times include complete Kagari DOM construction and the
+same length/final-value oracle. Format times start from a prebuilt DOM and end
+with a rooted output string; the two codecs produced byte-identical output on
+all three inputs. No Host schemas were installed in the benchmark actor.
+
+| Route and input | Script median / min (ms) | Serde median / min (ms) | Paired speedup | Global peak delta, script / Serde (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Parse escaped string | 74.442 / 73.657 | 0.218 / 0.191 | 346.81× | 314,152 / 250,684 |
+| Parse integers | 81.232 / 80.338 | 12.140 / 11.942 | 6.71× | 900,776 / 940,364 |
+| Parse records | 122.162 / 117.653 | 26.824 / 26.467 | 4.48× | 4,634,918 / 3,026,746 |
+| Format escaped string | 47.247 / 46.498 | 0.272 / 0.263 | 172.41× | 415,496 / 344,378 |
+| Format integers | 38.099 / 37.431 | 15.482 / 15.155 | 2.46× | 503,880 / 659,916 |
+| Format records | 148.555 / 146.108 | 41.743 / 40.851 | 3.56× | 1,798,970 / 3,092,524 |
+
+The table is the repeat on the same frozen executables. An earlier run had
+noisy escaped-string and record parses (212× and 5.60× paired, respectively);
+other paired factors were within roughly 6%. Both runs favored Serde in every
+pair on all six cases. Single-string figures isolate many escapes with almost
+no graph conversion, and are not typical document speedups. The allocator-only
+runs measured peak live requested bytes above the fresh actor with inputs
+already prepared (including the input DOM for formatting). They are not process
+RSS, heap quotas or production scheduler latency measurements.
+
+A Rust tree and bounded output overlap the rooted input DOM. The higher
+formatting peaks for records and integers matter even when elapsed time
+falls. These are different adapters and contracts from the rejected probe.
+
+## Typed collection literals on Windows x64
+
+This sample covers the [ordinary four-protocol implementation](../spec/collection-access.md#construction).
+Windows x64, i9-12900K, 64 GiB, Rust 1.100.1, workspace dev profile,
+default parallelism, no standalone incremental cache, OS cache uncontrolled.
+The CLI builds used default features except where noted. The probe ran during
+integration before the last interface-inference refinement. Rebuilding all 15 successful scalar workloads with
+the final compiler at `2aeb27b10` produced byte-identical KBC files. These are observations from one
+machine, with concurrent build activity, unsuitable for performance gates.
+
+Generate a single `main` with decimal i32 values `v(i) = (7919 * i + 19) % 10007`
+for `0 <= i < N`. For Vec, compare `Vec::[...]`, `with_capacity(N)` plus
+one push per value and `Vec::from([...])`. For HashMap, use keys `i` with
+those same values, comparing a literal, preallocated insert and
+`from_entries` on an array of pairs. Give each binding its concrete type.
+Repeat uses `Vec::[42; N]`. In every program assert length and check
+each `get` against `Some(expected)` in a final loop. Measurements include
+these checks. Keep the official benchmark workloads unchanged.
+
+Compile a single file with release lowering and the collections library.
+Count main instructions and words independently of file size. Run stripped
+KBC and check actual machine entry separately in a Cranelift bundle linked
+with lld-link. A 4,096-pair `from_entries` artifact verified and ran in the
+VM but exceeded the native SSA work budget. Do not combine the two routes.
+
+For the 10,000-item Vec and Map literals, compiler process peak working
+sets were 52.4 and 105.5 MiB. `KAGARI_OBSERVE` reported 721 and 781 ms
+in `kgc.compile`, including 341/342 ms in checking and 249/296 ms in
+lowering. Stripped KBC decoding and verification took 11.2 and 14.8 ms
+in one separate SDK load. Reuse the linked program and time only
+`run_entry` with a fresh actor per sample, three warmups and eleven
+measured runs in the dev SDK with `stdlib`. Count interpreter entries
+on a separate run. Collect managed allocation and GC totals in a separate
+CLI diagnostic run, outside the timing sample.
+
+| Program | N | Median ms | Interpreter entries | Managed objects / bytes | GC cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vec literal | 10,000 | 8.38 | 80,008 | 3 / 40,072 | 0 |
+| Vec push | 10,000 | 7.32 | 70,007 | 3 / 40,072 | 0 |
+| Vec from | 10,000 | 4.50 | 40,007 | 4 / 80,080 | 0 |
+| Vec repeat | 10,000 | 4.11 | 40,007 | 3 / 40,072 | 0 |
+| Map literal | 4,096 | 10.01 | 53,258 | 4,102 / 254,072 | 0 |
+| Map insert | 4,096 | 9.58 | 49,161 | 4,102 / 254,072 | 0 |
+| Map from_entries | 4,096 | 14.67 | 61,459 | 8,229 / 541,984 | 2 |
+| Map literal | 10,000 | 29.61 | 130,010 | 10,006 / 565,880 | 2 |
+
+For 16 values, the respective Vec medians were 14.7, 13.5 and 9.2 µs.
+The Map medians were 39.5, 37.5 and 57.0 µs. A separate nested Map and
+shared Vec repeat ran from a source-free KAPP and a native bundle.
+The literal saves the array and its second set of 10,000 i32 slots.
+The explicit Vec factory reads each array slot and writes each Buffer slot.
+The literal adds one constructor wrapper and one insertion wrapper per item
+over explicit push. Neither the entry counts nor the timings isolate the
+cost of copying. No bulk optimization follows from this comparison.
+
+At 10,000 pairs the two explicit Map controls still fail the 64 MiB
+[retained analysis limit](../../crates/kagari-mir/src/verify/analysis.rs).
+An explicit `put` per pair fails too. The literal reuses one receiver
+temporary, while explicit calls load a local receiver each time before
+optimization. Its successful run still reused 9,995 constants across
+the optimized module. The exact contribution of scalar reuse requires
+a separate [controlled comparison](../implementation-roadmap.md#large-functions-and-declaration-limits).
+These are input-specific results, not a general capacity guarantee.
