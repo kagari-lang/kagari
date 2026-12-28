@@ -406,6 +406,7 @@ for full entry criteria:
 | Proposal | Boundary before implementation |
 | --- | --- |
 | [Interface downcast](plans/proposals/interface-downcast.md) · DC01–04 | Settle nominal identity, applied args, invalid handles, Host exclusion and cross-version provenance. |
+| [Hot reload and JIT ownership](plans/proposals/reload-and-jit.md) | Separate interpreter selection and retirement from native eligibility, then unify compilation and verify recovery across update histories. |
 | [Debugger](plans/proposals/debugger.md), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Separate observed driving from interactive DAP/pause, JIT coexistence, CT3/Serde and RF access. |
 | Fixed-size value arrays & async/Host extensions | Specify length-in-type copy cost (keeping shared arrays); keep TaskScope/async closures/generated views separate. |
 | [Bytecode protection](plans/proposals/bytecode-protection.md) · BP01–05 | Host owns sealing/opening while preserving independent verification, cancellation and reload. |

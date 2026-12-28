@@ -27,6 +27,7 @@ These require separate selection before implementation:
   [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
 - **Language & runtime:** [Interface downcast](proposals/interface-downcast.md),
+  [Hot reload and JIT ownership](proposals/reload-and-jit.md),
   [Transient scripts](proposals/transient-scripts.md), [Bytecode protection](proposals/bytecode-protection.md).
 - **Codegen & GC research:** [Shared codegen](proposals/shared-codegen.md),
   [JIT and nursery research](proposals/jit-and-nursery.md).
