@@ -1,6 +1,6 @@
 //! Compare evidence across project owners before merging equivalent edits.
 
-use super::{Selector, Trigger, poll};
+use super::{Selector, Trigger, local_kind, poll};
 use crate::{
     handlers::{RequestInput, refactoring::WorkspaceInputs},
     language::range,
@@ -102,7 +102,7 @@ impl Candidate {
         if self.edits.is_empty() {
             return None;
         }
-        if matches!(self.selector, Selector::Extract(_))
+        if local_kind(&self.selector.kind())
             && (!document_changes
                 || !matches!(self.evidence, Evidence::Indexed(Some(EditTarget::Local(_)))))
         {
@@ -190,6 +190,9 @@ pub(super) fn offers(
     agreed: Vec<Candidate>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Offer>, String> {
+    if agreed.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     let mut views: Vec<_> = request

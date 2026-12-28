@@ -1,7 +1,11 @@
-use super::{EditPlan, EditTarget, extract, local::Step};
+use super::{
+    EditPlan, EditTarget, extract,
+    local::Step,
+    local_tests::{apply_edits, checked, project, select},
+};
 use crate::{
     AnalyzerQueries,
-    query_tests::{fixture_module, project_packages, set_fixture, with_foundation},
+    query_tests::{fixture_module, project_packages, set_fixture},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::{
@@ -16,41 +20,13 @@ const PRODUCT: &str = include_str!("../../../tests/fixtures/lsp/extract-product.
 const UNSAFE: &str = include_str!("../../../tests/fixtures/lsp/extract-unsafe.kgr");
 const SCOPE: &str = include_str!("../../../tests/fixtures/lsp/extract-scope.kgr");
 
-fn project(text: &str) -> (ProjectView, FileId) {
-    let mut sources = SourceDatabase::default();
-    let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), text);
-    let view = SemanticDb::default()
-        .snapshot(with_foundation(sources.snapshot()), &Default::default())
-        .unwrap();
-    (view, file)
-}
-
-fn checked(text: &str) -> (ProjectView, FileId) {
-    let (view, file) = project(text);
-    let diagnostics = view.diagnostics(file, &Default::default()).unwrap();
-    assert!(diagnostics.is_empty(), "{text}\n{diagnostics:?}");
-    (view, file)
-}
-
-fn select(text: &str, part: &str) -> Span {
-    let start = text.find(part).unwrap();
-    Span::new(start, start + part.len())
-}
-
 fn plan(view: &ProjectView, file: FileId, span: Span) -> Option<EditPlan> {
     extract(view, view.source(file).unwrap(), span, &Default::default()).unwrap()
 }
 
 fn apply(text: &str, plan: &EditPlan) -> String {
     assert_eq!(plan.title, "Extract variable");
-    let mut result = text.to_owned();
-    let mut next = usize::MAX;
-    for edit in plan.edits.iter().rev() {
-        assert!(edit.span.end <= next && edit.span.start < next);
-        next = edit.span.start;
-        result.replace_range(edit.span.start..edit.span.end, &edit.text);
-    }
-    result
+    apply_edits(text, plan)
 }
 
 #[test]
@@ -70,7 +46,8 @@ fn product_stays_first_once_with_checked_dispatch_and_original_parameter_sites()
         Step::Intrinsic {
             method: mul,
             site: outer,
-            inputs,
+            receiver,
+            argument,
             output,
             ..
         },
@@ -87,7 +64,8 @@ fn product_stays_first_once_with_checked_dispatch_and_original_parameter_sites()
         panic!("{evidence:?}")
     };
     assert_eq!((add.name(), mul.name()), (Some("add"), Some("mul")));
-    assert_eq!(*inputs, [BuiltinType::I32; 2]);
+    assert_eq!(*receiver, BuiltinType::I32);
+    assert_eq!(*argument, Some(BuiltinType::I32));
     assert_eq!(*output, BuiltinType::I32);
     assert_eq!(mul, repeated);
     assert_eq!(&text[outer.clone()], "price * price * count");

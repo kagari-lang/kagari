@@ -166,6 +166,7 @@ pub(crate) fn capabilities(
                     CodeActionKind::QUICKFIX,
                     CodeActionKind::REFACTOR_REWRITE,
                     CodeActionKind::REFACTOR_EXTRACT,
+                    CodeActionKind::REFACTOR_INLINE,
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 resolve_provider: Some(true),

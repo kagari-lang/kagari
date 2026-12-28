@@ -27,13 +27,12 @@ use kagari_sema::db::ProjectView;
 use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyOutgoingCallsParams,
-    CallHierarchyPrepareParams, CodeAction, CodeActionKind, CodeActionParams, CodeLens,
-    CodeLensParams, CompletionItem, CompletionParams, DocumentFormattingParams,
-    DocumentHighlightParams, DocumentRangeFormattingParams, DocumentSymbolParams,
-    FoldingRangeParams, GotoDefinitionParams, HoverParams, InlayHintParams, ReferenceParams,
-    RenameParams, SelectionRangeParams, SignatureHelpParams, TextDocumentIdentifier,
-    TextDocumentPositionParams, TypeHierarchyItem, TypeHierarchyPrepareParams,
-    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
+    CallHierarchyPrepareParams, CodeAction, CodeActionParams, CodeLens, CodeLensParams,
+    CompletionItem, CompletionParams, DocumentFormattingParams, DocumentHighlightParams,
+    DocumentRangeFormattingParams, DocumentSymbolParams, FoldingRangeParams, GotoDefinitionParams,
+    HoverParams, InlayHintParams, ReferenceParams, RenameParams, SelectionRangeParams,
+    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyItem,
+    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
     request::{
         CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
         CodeActionRequest, CodeActionResolveRequest, CodeLensRequest, CodeLensResolve, Completion,
@@ -365,9 +364,11 @@ impl DocumentRequest {
     pub(crate) fn needs_owner_versions(&self, client: ClientFeatures) -> bool {
         match self {
             Self::CodeActions(params) => {
-                client.document_changes && code_actions::wants_extract(params)
+                client.document_changes && code_actions::wants_local(params)
             }
-            Self::ResolveAction(_, action) => action.kind == Some(CodeActionKind::REFACTOR_EXTRACT),
+            Self::ResolveAction(_, action) => {
+                action.kind.as_ref().is_some_and(code_actions::local_kind)
+            }
             _ => self.needs_completion_owners(),
         }
     }

@@ -43,7 +43,7 @@ fn arithmetic_protocol(op: BinaryOp) -> Option<Protocol> {
 
 impl ModuleFacts {
     /// Identify direct numeric arithmetic in a valid body using its own nodes and catalog.
-    /// Without the language trait in scope, `infer_binary_operator` must use the
+    /// Without the language trait in scope, operator checking must use the
     /// scalar rule. Require that rule's concrete operands and result as well:
     /// a missing call alone also occurs for recovery, equality and diverging inputs.
     pub fn direct_arithmetic(
@@ -55,27 +55,40 @@ impl ModuleFacts {
         let HirOwner::Body(owner) = id.owner() else {
             return None;
         };
-        let ExprKind::Binary { lhs, op, rhs } = nodes.try_expr(id)?.kind else {
-            return None;
-        };
-        let operation = arithmetic_protocol(op)?;
         let table = self.type_table();
-        if !self.body_is_valid(owner)
-            || catalog.protocol(operation).is_some()
-            || table.call_resolution(id).is_some()
-            || [lhs, rhs, id].into_iter().any(|expr| {
-                table.interface_coercion(expr).is_some() || table.callable_coercion(expr).is_some()
-            })
-        {
-            return None;
-        }
-        let left = table.expr_type_ref(lhs)?;
-        let TyKind::Builtin(scalar) = left.kind() else {
+        let uncoerced = |expr| {
+            (table.interface_coercion(expr).is_none() && table.callable_coercion(expr).is_none())
+                .then(|| table.expr_type_ref(expr))
+                .flatten()
+        };
+        let result = uncoerced(id)?;
+        let TyKind::Builtin(scalar) = result.kind() else {
             return None;
         };
-        (surface::supports_arithmetic(left, table.expr_type_ref(rhs)?)
-            && table.expr_type_ref(id)? == left)
-            .then_some((operation, *scalar))
+        let operation = match nodes.try_expr(id)?.kind {
+            ExprKind::Binary { lhs, op, rhs }
+                if uncoerced(lhs)? == result
+                    && surface::supports_arithmetic(result, uncoerced(rhs)?) =>
+            {
+                arithmetic_protocol(op)?
+            }
+            // A negated numeric literal is checked as one signed scalar, not
+            // an operation consuming a separately representable positive value.
+            ExprKind::Prefix {
+                op: PrefixOp::Neg,
+                expr,
+            } if !matches!(nodes.try_expr(expr)?.kind, ExprKind::Literal(_))
+                && uncoerced(expr)? == result
+                && surface::supports_unary_negation(result) =>
+            {
+                Protocol::Neg
+            }
+            _ => return None,
+        };
+        (self.body_is_valid(owner)
+            && catalog.protocol(operation).is_none()
+            && table.call_resolution(id).is_none())
+        .then_some((operation, *scalar))
     }
 }
 

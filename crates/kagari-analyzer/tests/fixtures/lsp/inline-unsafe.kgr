@@ -1,0 +1,53 @@
+use core::fmt::Display;
+
+static val GLOBAL: i32 = {
+    fn nested() -> i32 {
+        val frozen = 1i32;
+        frozen
+    }
+    nested()
+};
+
+fn next() -> i32 {
+    GLOBAL
+}
+
+fn check(n: i32, k: u64) -> i32 {
+    static val LOCAL: i32 = {
+        val lazy = 1i32;
+        lazy
+    };
+    var bag = [n];
+    val i = k;
+    val ordinary = i;
+    val update = || {
+        bag[i] += 1;
+    };
+    val twice = n * n;
+    val first = twice;
+    val message = "value {twice}";
+    val captured = n;
+    val second = captured;
+    val later = || captured;
+    val contextual = 16777217.0;
+    val rounded = contextual == 16777216.0f32;
+    val inferred = 1;
+    val wide: i64 = inferred;
+    val effect = next();
+    val once = effect;
+    val duplicate = next();
+    val both = duplicate + duplicate;
+    val global = GLOBAL;
+    val earlier = global;
+    val delayed = n * n;
+    val intervening = next();
+    val after = delayed;
+    val rhs = n * n;
+    val reordered = n + rhs;
+    val assigned = n;
+    bag[k] += assigned;
+    val annotated: i32 = n;
+    val copy = annotated;
+    var mutable = n;
+    mutable
+}

@@ -154,7 +154,7 @@ impl Server {
                 "referencesProvider": true,
                 "renameProvider": {"prepareProvider": true},
                 "workspaceSymbolProvider": true,
-                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "refactor.extract", "source.organizeImports"], "resolveProvider": true},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "refactor.extract", "refactor.inline", "source.organizeImports"], "resolveProvider": true},
                 "typeDefinitionProvider": true,
                 "callHierarchyProvider": true,
                 "typeHierarchyProvider": true,

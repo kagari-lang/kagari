@@ -1,4 +1,4 @@
-//! Exercise extraction through admission, deferred replay and publication.
+//! Exercise local refactors through admission, deferred replay and publication.
 
 use super::{actions, apply, find_range};
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionKind, DidChangeWorkspaceFoldersParams,
-    DocumentChanges, OneOf, Uri, WorkspaceFoldersChangeEvent,
+    DocumentChanges, OneOf, Range, TextEdit, Uri, WorkspaceFoldersChangeEvent,
     notification::DidChangeWorkspaceFolders, request::CodeActionResolveRequest,
 };
 use serde_json::{from_value, json};
@@ -18,6 +18,7 @@ use std::{slice, sync::Arc};
 const INPUT: &str = include_str!("../../../tests/fixtures/lsp/protocol-extract.kgr");
 const PRODUCT: &str = "price * count";
 const EXTRACT: CodeActionKind = CodeActionKind::REFACTOR_EXTRACT;
+const INLINE: CodeActionKind = CodeActionKind::REFACTOR_INLINE;
 
 fn capabilities(versioned: bool, data: bool) -> ClientCapabilities {
     from_value(json!({
@@ -38,23 +39,33 @@ fn offered(client: &mut TestLspClient, file: &Uri) -> CodeAction {
     action
 }
 
-fn applied(action: CodeAction, file: &Uri, version: i32) -> String {
+fn local_edits(action: CodeAction, file: &Uri, version: i32) -> Vec<TextEdit> {
     let edit = action.edit.unwrap();
     assert!(edit.changes.is_none());
     let Some(DocumentChanges::Edits(documents)) = edit.document_changes else {
         panic!("expected documentChanges")
     };
-    let [document] = documents.as_slice() else {
-        panic!("expected only the open input: {documents:?}")
-    };
+    let [document] = documents.try_into().expect("only the open input");
     assert_eq!(document.text_document.uri.as_str(), file.as_str());
     assert_eq!(document.text_document.version, Some(version));
-    let [OneOf::Left(insert), OneOf::Left(replace)] = document.edits.as_slice() else {
-        panic!("expected insertion and replacement: {document:?}")
+    document
+        .edits
+        .into_iter()
+        .map(|edit| match edit {
+            OneOf::Left(edit) => edit,
+            OneOf::Right(_) => panic!("unexpected annotated edit"),
+        })
+        .collect()
+}
+
+fn applied(action: CodeAction, file: &Uri, version: i32) -> String {
+    let edits = local_edits(action, file, version);
+    let [_, replace] = edits.as_slice() else {
+        panic!("expected insertion and replacement: {edits:?}")
     };
     assert_eq!(replace.range, find_range(INPUT, PRODUCT));
     assert_eq!(replace.new_text, "extracted");
-    let edited = apply(INPUT, vec![insert.clone(), replace.clone()]);
+    let edited = apply(INPUT, edits);
     assert_eq!(
         edited,
         INPUT.replace(
@@ -66,7 +77,7 @@ fn applied(action: CodeAction, file: &Uri, version: i32) -> String {
 }
 
 #[test]
-fn extract_filters_and_replays_the_exact_open_uri_and_selection() {
+fn extract_and_inline_round_trip_through_the_exact_open_uri_and_selection() {
     let scratch = Scratch::new();
     let root = scratch.package("extract", INPUT);
     let alias = file_uri(&root.join("root.kgr"));
@@ -132,7 +143,57 @@ fn extract_filters_and_replays_the_exact_open_uri_and_selection() {
     client.change(&open, 8, &edited);
     let checked = client.wait_publication(|p| p.uri == open && p.version == Some(8));
     assert!(checked.diagnostics.is_empty(), "{checked:?}");
+    inline_extracted(&mut client, &open, &edited);
     client.shutdown();
+}
+
+fn inline_extracted(client: &mut TestLspClient, file: &Uri, edited: &str) {
+    let declaration = find_range(edited, "extracted");
+    let read = find_range(edited, "return extr").end;
+    let caret = Range::new(read, read);
+    let [inline] = actions(client, file, declaration, vec![], INLINE)
+        .try_into()
+        .unwrap();
+    assert_eq!(inline.title, "Inline variable");
+    assert_eq!(inline.kind, Some(INLINE));
+    assert_ne!(inline.is_preferred, Some(true));
+    assert!(inline.edit.is_none() && inline.command.is_none());
+    let [from_read] = actions(client, file, caret, vec![], CodeActionKind::REFACTOR)
+        .try_into()
+        .unwrap();
+    assert_eq!(from_read.kind, Some(INLINE));
+    assert_ne!(inline.data, from_read.data);
+    assert!(actions(client, file, declaration, vec![], EXTRACT).is_empty());
+    assert!(actions(client, file, find_range(edited, "extract"), vec![], INLINE).is_empty());
+
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(inline.clone())
+        .unwrap();
+    let mut injected = from_read.clone();
+    injected.edit = resolved.edit.clone();
+    let mut relabeled = inline;
+    relabeled.kind = Some(EXTRACT);
+    for changed in [injected, relabeled] {
+        let error = client
+            .roundtrip::<CodeActionResolveRequest>(changed)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+    }
+    let read_edit = client
+        .roundtrip::<CodeActionResolveRequest>(from_read)
+        .unwrap();
+    assert_eq!(read_edit.edit, resolved.edit);
+    let restored = apply(edited, local_edits(read_edit, file, 8));
+    assert_eq!(restored, INPUT);
+    client.change(file, 9, &restored);
+    let checked = client.wait_publication(|p| &p.uri == file && p.version == Some(9));
+    assert!(checked.diagnostics.is_empty(), "{checked:?}");
+
+    // The same read still occupies the caret, but the binding now has two uses.
+    client.change(file, 10, &edited.replace("+ fee", "+ extracted + fee"));
+    let twice = client.wait_publication(|p| &p.uri == file && p.version == Some(10));
+    assert!(twice.diagnostics.is_empty(), "{twice:?}");
+    assert!(actions(client, file, caret, vec![], INLINE).is_empty());
 }
 
 #[test]

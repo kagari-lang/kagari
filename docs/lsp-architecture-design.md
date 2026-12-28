@@ -1697,7 +1697,8 @@ is implied.
 
 ## 9. Proposed expression editing and generic help
 
-**Generic signatures, explicit arm completion and extraction implemented; postfix blocked.** [Checkpoints and baseline](implementation-roadmap.md#expression-editing-and-generic-help)
+**Generic signatures, explicit arm completion and local refactors implemented;
+postfix blocked.** [Checkpoints and baseline](implementation-roadmap.md#expression-editing-and-generic-help)
 track approval and validation. Distinguish three user intents:
 
 | Gesture | Promise | Existing route |
@@ -1953,10 +1954,11 @@ never apply them automatically. Missing field repairs are unchanged.
 ### Local refactors must preserve evaluation
 
 [Extract variable](../crates/kagari-analyzer/src/ide/code_actions/local.rs)
-uses the named function or method's root block. It requires a nonempty
-expression selection and a versioned, editable open document. It checks
-physical parameter origins, concrete scalar applications and the first
-operand path. A request may reuse intrinsic exclusivity for the same
+requires a nonempty expression selection. [Inline variable](../crates/kagari-analyzer/src/ide/code_actions/local/inline.rs)
+accepts a caret on, or an exact selection of, the binding or its only read.
+Both require a named function or method's root block and a versioned,
+editable open document. They check physical parameter origins, concrete
+scalar applications and the first operand path. A request may reuse intrinsic exclusivity for the same
 receiver and complete interface application, never across snapshots.
 
 For `fn cost(price: i32, count: i32, fee: i32) -> i32` selecting the
@@ -2045,9 +2047,9 @@ Distinguish `i32` multiplication from user `Mul` and `PartialEq`. Never split
   Test `n = -2147483647`: an unintended subtraction can overflow. Require
   a proven safe boundary before and after the changed statement; a newline
   alone never proves one.
-- Extend [action selectors](../crates/kagari-analyzer/src/handlers/code_actions.rs#L74-L171)
-  and [advertised kinds](../crates/kagari-analyzer/src/handlers/lifecycle.rs#L158-L165)
-  for `refactor.extract` and `refactor.inline`. Preserve parent, exact and
+- The [action selectors](../crates/kagari-analyzer/src/handlers/code_actions.rs)
+  and [advertised kinds](../crates/kagari-analyzer/src/handlers/lifecycle.rs)
+  include `refactor.extract` and `refactor.inline`. Preserve parent, exact and
   unrelated `only` filters. Use a deterministic ordinary name, not snippet
   syntax in a `WorkspaceEdit`. Reuse `EditPlan` with operation-specific
   semantic evidence for intersection and [resolve replay](../crates/kagari-analyzer/src/handlers/code_actions/edits.rs#L180-L255).

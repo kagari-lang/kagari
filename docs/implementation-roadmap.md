@@ -6458,7 +6458,9 @@ Rebuild existing CLI installations to pick up the embedded library changes.
 
 ### Expression editing and generic help
 
-**LSP26 implemented in source. LSP27 blocked; no postfix expansion.** The original
+**In source:** LSP26, the explicit arm action of LSP29 and LSP30–31.
+**Blocked:** LSP27, LSP28 and the postfix part of LSP29. No editor package
+refresh or host acceptance. The original
 [editing proposal](lsp-architecture-design.md#9-proposed-expression-editing-and-generic-help)
 compares the local rust-analyzer `7a25ec2` sources with Kagari `ec2da4203`.
 Keep existing query, semantic, publication and adapter owners. No language,
@@ -6586,6 +6588,15 @@ and parallelism, warm stdio resolve median of seven for 4,180 multiplications
 with 800 each of `Mul<Ti> for i32` and `Mul<i32> for Ti`: 98.34 ms before,
 4.89 ms after (4.64 ms without the cross implementations). Not build time
 or an editor latency claim.
+
+**LSP31.** Inline a simple immutable local at its sole resolved read in
+the next statement or tail. The LSP30 example round-tripped byte for byte
+through stdio. VM and eager JIT preserved both output sequences, result and
+trap. Independent review confirmed `(-n)` stays a separate expression after
+a block at `n = -2147483647` and still overflows at `i32::MIN`; extra uses
+in index places, captures and interpolation prevent the edit. Cross-owner
+scalar disagreements and stale resolve requests were rejected. Local
+checks sampled these distinct boundaries, not the full CI matrix.
 
 | Phase | Deliverable | Required distinguishing controls |
 | --- | --- | --- |

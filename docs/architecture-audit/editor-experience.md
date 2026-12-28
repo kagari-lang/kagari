@@ -445,14 +445,18 @@ Append `fn next() {}` on the following line in each case:
 
 ## Capability gaps and limits
 
+These are packaged baseline observations. The [source checkpoints](../implementation-roadmap.md#editing-checkpoints)
+now cover generic signature help, explicit match arm completion and
+versioned local extraction and inlining. [Postfix client replay](../implementation-roadmap.md#postfix-client-gate)
+identified a stale replacement hazard. No new package or GUI result is implied.
+
 - Existing Zed 1.33.0 and VS Code 1.151.1 evidence for `val`, `for` and
   bare generic names is in the [audit seeds](../implementation-roadmap.md#reproduce-and-challenge-findings).
   Generic **signature help** is independent: explicit requests at `Result<¦>`,
   `Pair<i32, ¦>` with `struct Pair<A,B> { val a:A, val b:B }`, and
   `pair::<i32, ¦>(1,true)` all returned null. For `fn pair<A,B>(a:A,b:B) {}`,
   `pair::<i32,bool>(1,¦true)` correctly selected parameter 1 (zero-based).
-  `ide/signature.rs:120–139` selects calls; `handlers/lifecycle.rs:191–194`
-  advertises `(` and `,`. Rust `ide/src/signature_help.rs:100–105,309–396`
+  The baseline selected calls and advertised only `(` and `,`. Rust `ide/src/signature_help.rs:100–105,309–396`
   handles generic argument lists and `rust-analyzer/src/lsp/capabilities.rs:65–69`
   also advertises `<`. Adding a trigger alone would not supply the information.
 - Both advertise definitions, implementations, references, selection ranges,

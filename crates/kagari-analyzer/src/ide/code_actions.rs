@@ -4,7 +4,11 @@ mod bindings;
 #[cfg(test)]
 mod extract_tests;
 mod import_fixes;
+#[cfg(test)]
+mod inline_tests;
 mod local;
+#[cfg(test)]
+mod local_tests;
 #[cfg(test)]
 mod match_arms_tests;
 mod missing;
@@ -12,7 +16,7 @@ mod missing;
 mod tests;
 pub mod trait_members;
 
-use self::{missing::Request, trait_members::TraitFixes};
+use self::{local::Operation, missing::Request, trait_members::TraitFixes};
 use crate::{
     AnalyzerQueries,
     file::SelectedBody,
@@ -90,6 +94,27 @@ pub fn extract(
     selection: Span,
     cancel: &CancellationToken,
 ) -> Result<Option<EditPlan>, AnalysisError> {
+    local_plan(view, source, selection, Operation::Extract, cancel)
+}
+
+/// Inline an immutable local at its only read. The caret or exact selection
+/// must identify the declaration name or read in this physical revision.
+pub fn inline(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    local_plan(view, source, selection, Operation::Inline, cancel)
+}
+
+fn local_plan(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    operation: Operation,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
     cancel.check()?;
     let Some(input) = view.physical_sources().file(source.id()) else {
         return Ok(None);
@@ -97,17 +122,17 @@ pub fn extract(
     if input.revision() != source.revision() {
         return Ok(None);
     }
-    let Some(expression) = local::trim(input.text(), selection) else {
+    let Some(site_range) = operation.range(input.text(), selection) else {
         return Ok(None);
     };
-    let Some(module) = view.queries().analysis_at(source.id(), expression.start) else {
+    let Some(module) = view.queries().analysis_at(source.id(), site_range.start) else {
         return Ok(None);
     };
     let syntax = module.syntax();
-    let Some(site) = local::site(module, &syntax, expression, cancel)? else {
+    let Some(site) = local::site(module, &syntax, site_range, operation, cancel)? else {
         return Ok(None);
     };
-    let Some(body) = SelectedBody::at(module, expression.start, cancel)? else {
+    let Some(body) = SelectedBody::at(module, site_range.start, cancel)? else {
         return Ok(None);
     };
     let file = body.queries(cancel);

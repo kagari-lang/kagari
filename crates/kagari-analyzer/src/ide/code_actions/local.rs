@@ -1,5 +1,7 @@
 //! Exact source anchors and checked scalar operations for local edits.
 
+mod inline;
+
 use super::{EditPlan, EditTarget, LocalEvidence};
 use crate::{
     file::{FileFacts, FileQueries},
@@ -14,8 +16,12 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::hir::{
-    expr::{ExprKind, literal::LiteralKind, ops::BinaryOp},
-    ids::{BodyOwner, ExprId},
+    expr::{
+        ExprKind,
+        literal::LiteralKind,
+        ops::{BinaryOp, PrefixOp},
+    },
+    ids::{BodyOwner, ExprId, LocalId, StmtId},
     nodes::BodyRoot,
     pattern::PatternKind,
     stmt::StmtKind,
@@ -30,6 +36,7 @@ use kagari_syntax::{
         borrow::{Ast, AstNode},
         expr::BlockExpr,
         module::ModuleSyntax,
+        stmt::BindingStmt,
         views::{ExprView, StmtView},
         visit::NodeRef,
     },
@@ -44,6 +51,7 @@ use kagari_types::{
 use std::{
     collections::HashSet,
     hash::{Hash, Hasher},
+    iter,
     ops::Range,
 };
 
@@ -63,24 +71,41 @@ impl Hash for Origin {
 pub(super) enum Step {
     Parameter(Range<usize>, Origin, BuiltinType),
     Literal(Range<usize>, BuiltinType),
-    /// Direct arithmetic has a single scalar type for both inputs and the result.
+    Inline {
+        binding: Origin,
+        read: Range<usize>,
+        ty: BuiltinType,
+    },
+    /// Direct arithmetic has a single scalar type for its operands and result.
     Direct(Range<usize>, Protocol, BuiltinType),
     Intrinsic {
         site: Range<usize>,
         method: DefinitionId,
         origin: Origin,
         interface: NominalTy,
-        inputs: [BuiltinType; 2],
+        receiver: BuiltinType,
+        argument: Option<BuiltinType>,
         output: BuiltinType,
     },
 }
 
-pub(super) fn trim(text: &str, selection: Span) -> Option<Span> {
-    let raw = text.get(selection.start..selection.end)?;
-    let left = raw.trim_start();
-    let start = selection.end - left.len();
-    let len = left.trim_end().len();
-    (len != 0).then(|| Span::new(start, start + len))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation {
+    Extract,
+    Inline,
+}
+
+impl Operation {
+    pub(super) fn range(self, text: &str, selection: Span) -> Option<Span> {
+        let raw = text.get(selection.start..selection.end)?;
+        if self == Self::Inline {
+            return Some(selection);
+        }
+        let left = raw.trim_start();
+        let start = selection.end - left.len();
+        let len = left.trim_end().len();
+        (len != 0).then(|| Span::new(start, start + len))
+    }
 }
 
 pub(super) struct Site<'a> {
@@ -88,6 +113,7 @@ pub(super) struct Site<'a> {
     block: Span,
     statement: Option<usize>,
     anchor: NodeRef<'a>,
+    declaration: Option<inline::Declaration<'a>>,
     selection: Span,
     limits: ParseLimits,
 }
@@ -98,6 +124,7 @@ pub(super) fn site<'a>(
     module: ModuleView<'_>,
     syntax: &'a ModuleSyntax,
     selection: Span,
+    operation: Operation,
     cancel: &CancellationToken,
 ) -> Result<Option<Site<'a>>, Cancelled> {
     let result = cursor::covering(
@@ -129,32 +156,38 @@ pub(super) fn site<'a>(
         }
     }
     let limits = cursor::inside(limits, NodeRef::BlockExpr(block));
-    let result = anchor(block, selection, cancel).map(|(statement, anchor)| Site {
-        function,
-        block: block.body_span(),
-        statement,
-        anchor,
-        selection,
-        limits,
-    });
+    let result = anchor(function, block, selection, operation, limits, cancel);
     cancel.check()?;
     Ok(result)
 }
 
 fn anchor<'a>(
+    function: NodeRef<'a>,
     block: Ast<'a, BlockExpr>,
     selection: Span,
+    operation: Operation,
+    limits: ParseLimits,
     cancel: &CancellationToken,
-) -> Option<(Option<usize>, NodeRef<'a>)> {
-    let mut previous = block.body_span().start.checked_add(1)?;
+) -> Option<Site<'a>> {
+    let selection = match operation {
+        Operation::Extract => selection,
+        Operation::Inline => inline::name(block, selection)?,
+    };
+    let mut prior = None;
+    let mut last = None;
     let mut statements = block.statements().enumerate();
     let (index, node) = loop {
         cancel.check().ok()?;
         let Some((index, stmt)) = statements.next() else {
             break (None, NodeRef::from(block.tail_expr()?));
         };
-        if stmt.body_span().end <= selection.start {
-            previous = stmt.body_span().end;
+        // Both gestures choose the consumer as the evaluation anchor.
+        if stmt.body_span().end <= selection.start
+            || operation == Operation::Inline
+                && matches!(stmt, StmtView::BindingStmt(b) if b.pattern()?.body_span() == selection)
+        {
+            prior = last;
+            last = Some((index, stmt));
             continue;
         }
         match stmt {
@@ -164,17 +197,58 @@ fn anchor<'a>(
         }
         break (Some(index), NodeRef::from(stmt));
     };
-    let span = node.body_span();
+    let mut span = node.body_span();
+    let declaration = match operation {
+        Operation::Extract => None,
+        Operation::Inline => {
+            let (index, StmtView::BindingStmt(binding)) = last? else {
+                return None;
+            };
+            if !binding.is_val() || binding.data().annotation.is_some() {
+                return None;
+            }
+            span.start = binding.body_span().start;
+            last = prior;
+            Some(inline::Declaration {
+                index,
+                binding,
+                after_block: matches!(prior, Some((_, StmtView::ExprStmt(stmt))) if stmt.data().terminator.is_none()),
+            })
+        }
+    };
+    let previous = last.map_or(block.body_span().start.checked_add(1)?, |(_, stmt)| {
+        stmt.body_span().end
+    });
     let text = block.source().text();
     // A newline does not terminate an expression. Use real delimiters on
     // both sides and leave attached comments with their original statement.
     if span.start > selection.start
         || selection.end > span.end
-        || !text.get(..previous)?.ends_with(['{', ';'])
+        || !declaration.as_ref().is_some_and(|d| d.after_block)
+            && !text.get(..previous)?.ends_with(['{', ';'])
         || index.is_some() && !text.get(..span.end)?.ends_with(';')
     {
         return None;
     }
+    clean_trivia(block, previous, span, index.is_none(), cancel)?;
+    Some(Site {
+        function,
+        block: block.body_span(),
+        statement: index,
+        anchor: node,
+        declaration,
+        selection,
+        limits,
+    })
+}
+
+fn clean_trivia(
+    block: Ast<'_, BlockExpr>,
+    previous: usize,
+    span: Span,
+    tail: bool,
+    cancel: &CancellationToken,
+) -> Option<()> {
     let body = NodeRef::BlockExpr(block);
     let first = cursor::first_at_or_after(body, previous);
     for token in body.tokens().skip(first) {
@@ -185,13 +259,13 @@ fn anchor<'a>(
             TokenKind::Whitespace => {
                 // A tail owns trivia through the closing brace. For statements,
                 // only same-line trailing comments attach to the terminator.
-                if start >= span.end && index.is_some() && token.text().contains(['\r', '\n']) {
+                if start >= span.end && !tail && token.text().contains(['\r', '\n']) {
                     break;
                 }
             }
             _ if start < span.start => return None,
             kind if start >= span.end => {
-                if index.is_none() && kind != TokenKind::RBrace {
+                if tail && kind != TokenKind::RBrace {
                     return None;
                 }
                 break;
@@ -199,7 +273,34 @@ fn anchor<'a>(
             _ => (),
         }
     }
-    Some((index, node))
+    Some(())
+}
+
+fn binding_operand<'a>(
+    facts: FileFacts<'_>,
+    stmt: StmtId,
+    binding: Ast<'a, BindingStmt>,
+) -> Option<(LocalId, ExprView<'a>, ExprId)> {
+    let hir = &facts.lowered.module;
+    let StmtKind::Binding {
+        pattern,
+        initializer,
+        else_block: None,
+        ..
+    } = hir.stmt(stmt).kind
+    else {
+        return None;
+    };
+    let PatternKind::Name { local } = hir.pattern(pattern).kind else {
+        return None;
+    };
+    if binding.pattern()?.body_span() != hir.local_span(local)
+        || facts.names.pattern_constructor(pattern).is_some()
+    {
+        return None;
+    }
+    facts.names.binding(&ResolvedName::Local(local))?;
+    Some((local, binding.initializer()?, initializer))
 }
 
 impl<'a> Site<'a> {
@@ -219,28 +320,15 @@ impl<'a> Site<'a> {
             if hir.stmt_span(stmt) != self.anchor.body_span() {
                 return None;
             }
-            match (self.anchor, hir.stmt(stmt).kind) {
-                (
-                    NodeRef::BindingStmt(binding),
-                    StmtKind::Binding {
-                        pattern,
-                        initializer,
-                        else_block: None,
-                        ..
-                    },
-                ) => {
-                    let PatternKind::Name { local } = hir.pattern(pattern).kind else {
-                        return None;
-                    };
-                    if binding.pattern()?.body_span() != hir.local_span(local) {
-                        return None;
-                    }
-                    facts.names.binding(&ResolvedName::Local(local))?;
-                    return Some((binding.initializer()?, initializer));
-                }
-                (NodeRef::ExprStmt(stmt), StmtKind::Expr(id)) => (stmt.expr()?, id),
-                _ => return None,
+            if let NodeRef::BindingStmt(binding) = self.anchor {
+                let (_, expr, id) = binding_operand(facts, stmt, binding)?;
+                return Some((expr, id));
             }
+            let (NodeRef::ExprStmt(stmt), StmtKind::Expr(id)) = (self.anchor, hir.stmt(stmt).kind)
+            else {
+                return None;
+            };
+            (stmt.expr()?, id)
         } else {
             (self.anchor.expression()?, block.tail_expr()?)
         };
@@ -275,7 +363,11 @@ impl<'a> Site<'a> {
             cancel,
             steps: Vec::new(),
         };
-        proof.first_operand(expr, id, self.selection, self.limits)?;
+        if let Some(declaration) = &self.declaration {
+            return declaration.plan(self, proof, owner, (expr, id), source.span(selection)?);
+        }
+        let path = proof.first_operand(expr, id, self.selection, self.limits)?;
+        proof.independent(path.expr, path.id, self.limits, Operation::Extract)?;
         let generics = &facts.typed.signatures().function(function)?.generic_params;
         let name = self.fresh_name(
             file.module,
@@ -371,23 +463,36 @@ struct Proof<'a> {
     steps: Vec<Step>,
 }
 
+struct Operand<'a> {
+    expr: ExprView<'a>,
+    id: ExprId,
+    precedence: Option<u8>,
+    limits: ParseLimits,
+}
+
 impl Proof<'_> {
-    fn first_operand(
+    fn first_operand<'a>(
         &mut self,
-        mut expr: ExprView<'_>,
+        mut expr: ExprView<'a>,
         mut id: ExprId,
         selection: Span,
-        limits: ParseLimits,
-    ) -> Option<()> {
+        mut limits: ParseLimits,
+    ) -> Option<Operand<'a>> {
         // A replacement path can be deeper than a literal. Account for the
         // retained statement and return wrappers and every unselected parent.
-        let mut remaining = limits.max_tree_depth.checked_sub(4)?;
+        limits.max_tree_depth = limits.max_tree_depth.checked_sub(4)?;
+        limits.max_nesting = limits.max_nesting.saturating_sub(3);
+        let mut precedence = None;
         while expr.body_span() != selection {
             self.cancel.check().ok()?;
-            remaining = remaining.checked_sub(2)?;
+            limits = cursor::inside(limits, expr.into());
             match expr {
-                ExprView::ParenExpr(paren) => expr = paren.expr()?,
+                ExprView::ParenExpr(paren) => {
+                    precedence = None;
+                    expr = paren.expr()?;
+                }
                 ExprView::BinaryExpr(binary) => {
+                    precedence = Some(binary.operator()?.precedence());
                     let (lhs, _) = self.binary(id)?;
                     expr = binary.lhs()?;
                     id = lhs;
@@ -395,11 +500,23 @@ impl Proof<'_> {
                 _ => return None,
             }
         }
-        if remaining < 6 {
-            return None;
-        }
-        // The new initializer starts at block depth. Reserve its binding,
-        // pattern and leaf path in addition to the moved expression wrappers.
+        (limits.max_tree_depth >= 6).then_some(Operand {
+            expr,
+            id,
+            precedence,
+            limits,
+        })
+    }
+
+    fn independent(
+        &mut self,
+        expr: ExprView<'_>,
+        id: ExprId,
+        limits: ParseLimits,
+        operation: Operation,
+    ) -> Option<()> {
+        // Extraction moves to block depth; inline must also fit inside the
+        // retained parent path. Reserve enough space for a terminal name.
         let mut pending = vec![(expr, id, limits)];
         while let Some((expr, id, limits)) = pending.pop() {
             self.cancel.check().ok()?;
@@ -422,6 +539,16 @@ impl Proof<'_> {
                     let (lhs, rhs) = self.binary(id)?;
                     pending.push((binary.rhs()?, rhs, limits));
                     pending.push((binary.lhs()?, lhs, limits));
+                }
+                (
+                    ExprView::PrefixExpr(prefix),
+                    ExprKind::Prefix {
+                        op: PrefixOp::Neg,
+                        expr,
+                    },
+                ) if operation == Operation::Inline => {
+                    self.operator(id, expr, None)?;
+                    pending.push((prefix.expr()?, expr, limits));
                 }
                 (ExprView::PathExpr(_), ExprKind::Name { .. }) => {
                     let ResolvedName::Param(param) = self.facts.names.expr_resolution(id)? else {
@@ -480,6 +607,12 @@ impl Proof<'_> {
         else {
             return None;
         };
+        self.operator(id, lhs, Some(rhs))?;
+        Some((lhs, rhs))
+    }
+
+    fn operator(&mut self, id: ExprId, lhs: ExprId, rhs: Option<ExprId>) -> Option<()> {
+        let hir = &self.facts.lowered.module;
         let span = hir.expr_span(id);
         let Some(call) = self.facts.typed.type_table().call_resolution(id) else {
             let (operation, scalar) =
@@ -488,9 +621,13 @@ impl Proof<'_> {
                     .direct_arithmetic(&hir.nodes, &self.catalog, id)?;
             self.steps
                 .push(Step::Direct(span.start..span.end, operation, scalar));
-            return Some((lhs, rhs));
+            return Some(());
         };
-        let inputs = [self.scalar(lhs)?, self.scalar(rhs)?];
+        let receiver = self.scalar(lhs)?;
+        let argument = match rhs {
+            Some(rhs) => Some(self.scalar(rhs)?),
+            None => None,
+        };
         let output = self.scalar(id)?;
         let CallTarget::TraitMethod { method, interface } = call.target else {
             return None;
@@ -498,14 +635,18 @@ impl Proof<'_> {
         let signature = call.signature?;
         if call.receiver != Some(lhs)
             || !call.type_arguments.is_empty()
-            || signature.params.as_slice() != inputs.map(Ty::builtin)
+            || !signature
+                .params
+                .iter()
+                .cloned()
+                .eq(iter::once(receiver).chain(argument).map(Ty::builtin))
             || signature.return_type != Ty::builtin(output)
         {
             return None;
         }
-        let application = (inputs[0], interface);
+        let application = (receiver, interface);
         if !self.intrinsic.contains(&application) {
-            let receiver = Ty::builtin(inputs[0]);
+            let receiver = Ty::builtin(receiver);
             if !self
                 .catalog
                 .exclusively_intrinsic(&application.1, &receiver, self.cancel)
@@ -521,9 +662,10 @@ impl Proof<'_> {
             method,
             origin: Origin(origin),
             interface,
-            inputs,
+            receiver,
+            argument,
             output,
         });
-        Some((lhs, rhs))
+        Some(())
     }
 }
