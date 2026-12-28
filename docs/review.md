@@ -1,19 +1,36 @@
 # Repository review
 
 Open questions only. The [roadmap](implementation-roadmap.md) schedules
-work; the [audit index](architecture-audit/README.md) supplies focused
-controls. IDs identify findings, not new phases. Where a reproducer targets
+work; the [subsystem checks](#checks-by-subsystem) show how to
+reproduce a finding. IDs identify findings, not new phases. Where a reproducer targets
 an older revision, re-establish the failure before changing production code.
 A proposed optimization is not a performance result.
+
+## Checks by subsystem
+
+| Reuse question | Counterexample to check |
+| --- | --- |
+| [HIR and Sema](review/hir.md) → [field layout](review/compiler.md#aggregate-and-closure-staging) | Reversed initializers have the same coverage but different effect order. |
+| [MIR liveness](review/compiler.md#mir-analysis-lifetimes) → [GC roots](review/gc.md) | A call-only argument and a Watch-only local need different retention. |
+| [Verification scratch](review/compiler.md#verification-work-and-storage) → [retained memory](performance/scale/verification.md) | A bounded work queue can still produce many distinct dense sets. |
+| [Body selection](review/runtime.md#synchronous-entry-and-return) → [reload](performance/scale/runtime-memory.md#revision-lifetimes) | An old frame can make a current call. Stack headroom can change even without a reload. |
+| [Host reachability](review/runtime.md#suspension) → suspension | Overlapping object graphs can have different active loans. A check in one capture does not cover the next. |
+| [Native batch](review/codegen.md#native-preparation-and-publication) → [JIT publication](review/jit.md) | Recycling a slot can invalidate a candidate even when the batch index still fits. |
+| [Resource bounds](review/compiler.md#resource-diagnostics-and-boundary-inputs) → [storage](review/runtime.md#indexed-reads-and-writes) | Source width does not bound physical slots. Buffer capacity does not prove occupancy. |
+
+Use the same input before and after a change. Count the work removed and
+check the first effect that could change. A new recipient or an independently
+decoded product needs its own admission. The [architecture viewer](../tools/architecture-viewer/README.md)
+shows a snapshot, not proof of current behavior.
 
 ## Architecture findings
 
 - [Frontend and tools](#remaining-frontend-preparation-costs): C15–19,
   C24, source coordinates, admission and package ownership.
-- [Compiler and backends](architecture-audit/middle-backend-red-team.md):
+- [Compiler and backends](review/codegen.md#checks-across-compiler-and-backend-boundaries):
   C6–14, B1–2, full versus patch verification and machine boundaries.
 - [Runtime](#runtime-architecture-review): C1–5, C20–23, B3, R13 and SA21.
-  [Tasks and retention](architecture-audit/a09.md) own C25;
+  [Tasks and retention](review/runtime.md#tasks-and-retained-owners) own C25;
   [continuous verification](plans/continuous-verification.md) owns C26
   and the build/platform part of C27.
 - [Deferred HIR identity](#sa11-hir-declarations-and-adt-members-carry-container-derived-identities),
@@ -60,14 +77,14 @@ clean outputs and diagnostics. Track incremental supplier reuse separately:
 an origin-only change can miss the product without changing the semantic
 fingerprint. Reject damaged cached output. Keep capture cancellation and
 image-change detection. Compare a resident SDK update and a fresh stripped
-load separately; [decoding](architecture-audit/a05.md), verification, link
+load separately; [decoding](review/compiler.md#archive-inspection-and-relocation), verification, link
 and first call are not measures of CLI cache lookup.
 
 ### Peak attribution at 10M lines
 
 Treat 10M as a workload, not a measured capacity or a simultaneous six-copy
-peak. Reuse the [build-only protocol](scale-audit/d-pipeline.md) and
-[scale inputs](scale-audit/evidence.md). Stop one fresh process at published
+peak. Reuse the [build-only protocol](performance/scale/build-memory.md#peak-attribution) and
+[scale inputs](performance/scale/method.md#independent-source-and-library-inputs). Stop one fresh process at published
 output; launch a separate source-free consumer of the same bytes. Compare
 one-shot and resident builds, single and split suppliers, fixed worker counts
 and cache states. Report the first blocker on every incomplete route.
@@ -257,7 +274,7 @@ the intended tuple implementation on both original and decoded products.
 
 ### Interpreter instruction and operand model follow-up
 
-**C1** covers [entry and return](architecture-audit/a08.md). For **C2**,
+**C1** covers [entry and return](review/runtime.md#synchronous-entry-and-return). For **C2**,
 [the `SetStructFieldScalar` fast path](../crates/kagari-runtime/src/vm/aggregate.rs)
 opens fields before calling the setter. Count header reads in optimized
 code; compare fallback, wrong variant and alias mutation. For **C3**
@@ -327,7 +344,7 @@ If the original type-only handle has no equivalent, record that boundary;
 do not substitute an executable lease and call it a reproduction. Keep old
 object compatibility, exact supplier/installation identity, live dependency
 leases and current ordinary calls. Type readability cannot reopen admission.
-See [the separate actor controls](architecture-audit/a09.md).
+See [the separate actor controls](review/runtime.md#tasks-and-retained-owners).
 
 ### Call-boundary cost follow-up
 
@@ -366,8 +383,8 @@ malformed-input rejection and compare full and split packages.
 
 ### Native expansion gates
 
-Use the [backend controls](architecture-audit/middle-backend-red-team.md)
-and [NI09](architecture-audit/ni01-ni06.md). Reject a fast path before entry
+Use the [backend controls](review/codegen.md#checks-across-compiler-and-backend-boundaries)
+and [ordinary calls in AOT](review/codegen.md#ni09--ordinary-calls-in-aot). Reject a fast path before entry
 when proof is missing. After entry never replay a completed write or callback.
 Check overflow, division traps, mixed shift widths, NaNs, signed zero, bounds,
 GC visibility, cancellation, exact PCs and post-trap reuse. Count target-body

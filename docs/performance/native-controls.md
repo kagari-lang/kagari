@@ -274,7 +274,7 @@ These are NA00 at `e6f933387`, not unresolved Storage failures. Repeat
 The later rare fixture consumes every argument, nine locals instead of the
 older eight. Check the first leaf and partial argument values, not just the
 visit count. Keep both hot placements, helpers and counters independent.
-See [why the fixes differ](../architecture-audit/jit.md#scalar-staging-and-expanded-inputs).
+See [why the fixes differ](../review/jit.md#scalar-staging-and-expanded-inputs).
 
 ### Surviving calls and preparation controls
 
@@ -823,7 +823,7 @@ There was no uniform code size or startup improvement.
 
 ## Guarded call review replay
 
-Same [review protocol](../architecture-audit/ni01-ni06.md#reproduction-and-handoff),
+Same [review protocol](../review/codegen.md#reproduction-and-handoff),
 Windows x64 MSVC, i9-12900K, Rust 1.100.1 release, warmed dependencies,
 default Cargo parallelism and one execution thread. Exclude compilation,
 linking and loading. Three fresh processes at 65,536 iterations, median

@@ -192,7 +192,7 @@ rank 19. Sum each pair before sorting. No unexpected failures.
 
 A build alone did not establish a check verdict: without the check prime
 the error took 3.468 s. Single-root gains cannot establish supplier or
-second-root reuse. Keep the [two-root experiment](../scale-audit/ni07-through-19.md#the-next-build-of-the-second-application).
+second-root reuse. Keep the [two-root experiment](scale/regression-cases.md#the-next-build-of-the-second-application).
 
 ## Resident publication and sustained edits
 
@@ -261,7 +261,7 @@ rejection / first checksum ms, individual observations.
 Only addition needed full source fallback in E. Eager JIT initial install
 was 309.399 s, peak 5,373 MiB. The post-shared checksum made 222 native
 transfers and zero interpreted. Do not charge that first call to publication,
-or use one actor as [step 23](../scale-audit/l-reload.md) acceptance.
+or use one actor as [step 23](scale/runtime-memory.md#revision-lifetimes) acceptance.
 
 ## Leaf edit in the single-package copies
 

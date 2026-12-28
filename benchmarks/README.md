@@ -97,7 +97,7 @@ compiled text bytes are per linked image, not hot execution time or RSS.
 ### Java controls for matched workloads
 
 [MatchedRunner](tools/MatchedRunner.java) uses JDK 17 or later. Compile once.
-Omit names to run all controls, including the eight [JIT v2 kernels](../docs/architecture-audit/jit.md#same-machine-java-controls)
+Omit names to run all controls, including the eight [JIT v2 kernels](../docs/review/jit.md#same-machine-java-controls)
 and selected [micro cases](suites/matched/micro_ops/).
 
 ```sh
@@ -455,7 +455,7 @@ The raw workers have no actor, quota, collection or reload behavior.
 Account separately for those differences even on equivalent payloads.
 
 Run from the repository root. Keep builds and diagnostics outside timing.
-The [audit](../docs/architecture-audit/jit.md#compiler-and-jit-audit)
+The [audit](../docs/review/jit.md#compiler-and-jit-audit)
 specifies the case order, aggregation, machine and limits of comparison.
 
 ```sh
@@ -912,7 +912,7 @@ cargo build --locked -p kagari-cli --bin kg
 ```
 
 The CLI and SDK tables below predate the
-[removal of scalar MIR replay](../docs/scale-audit/f-incremental.md#isolating-scalar-replay).
+[removal of scalar MIR replay](../docs/performance/scale/incremental-builds.md#isolating-scalar-replay).
 Current incremental runs report body reuse and rebuild MIR on a delivery miss.
 
 The following local measurements used Windows 11 x64, Core i9-12900K

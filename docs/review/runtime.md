@@ -1,6 +1,59 @@
-# A09 · Tasks, parking and retained owners
+# Runtime calls, task ownership and storage
 
-## Scheduler costs (C25)
+Start with [call ownership](../architecture/runtime/calls.md). Change one
+owner or one failure point at a time. Compare the selected body, visible
+effects and cleanup as well as the work performed.
+
+## Publication and adoption
+
+Use [reload ownership](../architecture/runtime/reload.md) to distinguish
+work proportional to a patch from work proportional to its consumers.
+
+1. **Patch size.** Replace one helper while growing untouched units. Count
+   newly prepared bodies versus shared units, directory lookups and Native
+   member exposure collected during relocation. Compare full and patch
+   delivery, including a new slot and a mismatched provider. A slot names
+   an installed member; it does not prove that this caller can use it.
+2. **Publication races.** Prepare two valid changes from A. Publish B, then try to commit
+   C from A. The losing candidate and its bindings must not enter B. Fail
+   static suffix reservation on a lagging actor: its prior view must remain
+   usable. Retry without replaying completed initializers.
+3. Run an old closure after adoption. Check its retained computation and
+   the **new** ordinary inner target independently. Drop the closure, advance
+   or drop the idle actor and measure reclamation separately from publication.
+   The [retention checks](#four-retention-controls-n1-and-c25) distinguish four reasons storage may remain.
+
+## Synchronous entry and return
+
+**Target lookup.** The [artifact entry](../../crates/kagari-runtime/src/vm.rs)
+queries `body_index` for the result, then `run_current` selects via
+[`direct_target`](../../crates/kagari-runtime/src/code/lease.rs). Count actual
+slot and body lookups before carrying a resolved target between them.
+Compare result type, invalid entry, cancellation and fault location. The
+borrow must end within this adoption; do not reuse across callback or reentry.
+
+**Return to a retained caller (C1).** Trace a scalar direct call, mixed-bank return and retained
+caller with a replaced inner callee. Separate body lookup, machine entry
+selection, temporary scratch acquisition and physical stack checks. Count
+per invocation and per inner call separately. A returning frame needs its
+selected caller, not a fresh ordinary lookup of the same name.
+
+Compare a certified scalar self-tail call with a loop at one, four and eight
+arguments. Count [staging](../../crates/kagari-runtime/src/vm/jit/call.rs)
+and [restart](../../crates/kagari-runtime/src/vm/call.rs) copies separately:
+a pre-staged window need not copy a native argument snapshot. A single
+entry can still call helpers. Swap two arguments on restart and replace
+the target; check parallel transfer, polls, frame state and fallback.
+
+**Reentry.** Exercise a shallow logical limit with ample physical stack and
+the converse. Reenter through a throwing Native callback; preserve the
+first failure, completed writes, protected aliases, restored argument
+windows, root cleanup and a subsequent successful call. These are not
+redundant checks on an immutable program. See [call ownership](../architecture/runtime/calls.md).
+
+## Tasks and retained owners
+
+### Scheduler costs (C25)
 
 [`MAX_ACTIVE_TASKS`](../../crates/kagari-runtime/src/vm/driver.rs) is 256.
 A live parent plus two admitted join branches occupies three tickets.
@@ -22,7 +75,7 @@ queue latency under a CPU-bound peer separately.
 before the retired check and the Host cancellation attempt separately from
 queue scans. Keep one terminal result and cleanup on abandon or unwind.
 
-## Idle actors after a burst
+### Idle actors after a burst
 
 Each [heap](../../crates/kagari-runtime/src/heap.rs) owns its size classes.
 [Free slots and spare pages](../../crates/kagari-runtime/src/heap/page.rs)
@@ -44,9 +97,9 @@ checks holes before spares and release of idle classes. Detaching a page
 need not shrink the vector or return process RSS. Do not infer a shared
 lock bottleneck or a live-object leak from idle capacity.
 
-## Suspension
+### Suspension
 
-**A09.1 / X5.** [Capture](../../crates/kagari-runtime/src/vm/parking.rs)
+**Host traversal.** [Capture](../../crates/kagari-runtime/src/vm/parking.rs)
 checks mandatory roots including the awaited slot together, then checks
 Watch-only roots individually. [Parkability](../../crates/kagari-runtime/src/vm/host.rs)
 skips an absent Host, but unlike storage checks does not use `no_host_handles`.
@@ -55,19 +108,19 @@ graphs with different borrow eligibility. Only a completed decision for the same
 in this capture could be reused. Preserve every saved index and distinguish
 unavailable Watch data from a forbidden mandatory edge.
 
-**A09.2–3.** Compare cold preparation with immediate restore of a deep
+**Root handoff.** Compare cold preparation with immediate restore of a deep
 chain, before and after adoption. Count root resolution and `requirements`
 inside dispatch and restore. Keep the live typed root, later claim,
 current-image comparison, stack checks, fallible reserve and cleanup on
 failed dispatch. Indexed copies serve restore; the aggregate root serves
 GC even outside scheduler polls. Do not retire either before handoff.
 
-## Four retention controls (N1 and C25)
+### Four retention controls (N1 and C25)
 
 Publish B and C with unique literals and new statics, drop external handles,
 then vary **one** holder. Record retained units, generated code, literal
 bytes and heap capacity after publication, adoption, collection and last
-release. See [L1–L2](../scale-audit/l-reload.md). These are not four proven
+release. See [revision lifetimes](../performance/scale/runtime-memory.md#revision-lifetimes). These are not four proven
 leaks or the separate [R13 question](../review.md#r13--type-and-layout-provenance-retains-retired-code).
 
 1. Compare unread and initialized statics. The [installed descriptor](../../crates/kagari-runtime/src/code/statics.rs)
@@ -86,3 +139,32 @@ leaks or the separate [R13 question](../review.md#r13--type-and-layout-provenanc
    [Loaded tables](../../crates/kagari-runtime/src/heap/strings.rs) use weak
    ownership; reachable leaves need independent backing after code release.
    Check collection and final release, not an assumed append-only pool.
+
+## Indexed reads and writes
+
+**Buffer occupancy.** In [`buffer_prefix`](../../crates/kagari-runtime/src/vm/native/buffer.rs),
+compare a hole at 1,023 or 1,024 with an excessive count and an earlier
+hole. The count error wins. Measure header reads, occupancy decisions and
+polls by representation before replacing repeated element reads with a
+chunk check. Keep holes distinct from valid zero payloads. Cancel between
+chunks, collect during allocation and reacquire both views before copying.
+Keep the destination unpublished on failure. Also test overlapping moves,
+managed edges and product vacancy before boxing.
+
+**Array access.** At [emission](../../crates/kagari-compiler/src/bytecode/compact_emit/function/arrays.rs)
+separate the source element proof from assignment to the final physical
+slot. Count codec lookup at each VM read and write for scalar, packed and
+reference elements. Reuse a codec only for that exact layout and access;
+a readonly view cannot keep an alias from mutating the array. Compare a
+wide out-of-range index, an alias write during RHS evaluation and a fault
+before commit. Preserve the original PC, once-only evaluation and completed
+effects in both interpreter and generated code.
+
+Review [array header recovery](../../crates/kagari-runtime/src/heap/storage/arrays.rs)
+if a new writer appears. Only `ArrayLayout::initialize` establishes the
+private array tag with a valid `repr(u16)` kind; this is not a wire decode.
+For [guard release](../../crates/kagari-runtime/src/vm/native/guard.rs),
+release two distinct owners out of order at one depth, then unwind a nested
+probe. `leave_guard` debug-asserts adjacent roots when closing the gap.
+Verify every insertion and exit preserves adjacency before truncation;
+a debug assertion alone cannot protect a fallible release build path.

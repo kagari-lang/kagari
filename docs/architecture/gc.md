@@ -22,7 +22,7 @@ owns workload selection, measurements and acceptance. Stable graphs with
 churn motivate avoiding repeated old scans; low-survival churn and frequent
 writes are counterexamples to assuming that a larger interval or a barrier
 always pays. Neither collector timing nor `Send` justifies moving objects
-or collecting concurrently. See the [open findings](../architecture-audit/gc.md).
+or collecting concurrently. See the [open findings](../review/gc.md).
 
 ### Prior art and scope
 
@@ -278,7 +278,7 @@ Minor shortcut in Idle is not proof of exhaustion. Use a fresh full trace
 before rejecting a request reclamation could satisfy. Required full recovery
 cannot take the shortcut. Never collect from a leaf or unpublished frame.
 Quarantine and failed post-store dirty logging disable reservations. Refresh
-ceilings across transfers. See H2–H6 in the [review](../architecture-audit/gc.md)
+ceilings across transfers. See H2–H6 in the [review](../review/gc.md)
 for stress coverage, pacing and pause risks. Work budgets are not deadlines.
 
 ## Implementation and acceptance

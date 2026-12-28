@@ -236,7 +236,7 @@ verified invocations have finished. Linking a reporting expression can
 invalidate a class hierarchy assumption in already compiled benchmark
 code. Check compilation and GC in separate fresh processes. Keep these
 diagnostic samples out of comparisons. See the
-[investigation](../../../docs/architecture-audit/jit.md#jv82-defer-java-reporting-until-after-measurement).
+[investigation](../../../docs/review/jit.md#jv82-defer-java-reporting-until-after-measurement).
 
 VM-only development timing has no frame probe. Correctness checks and the first
 full VM round verify execution frames. Native requests always probe the selected

@@ -441,7 +441,7 @@ to keep each borrowed layout index alive.
 
 ### Step 20 controls
 
-The [parallel study](../scale-audit/e-parallel.md) includes earlier package
+The [parallel study](../performance/scale/build-memory.md#worker-scheduling-and-memory) includes earlier package
 schedulers as controls, not the current file queue. Hold inputs and policy
 fixed; compare one, four and default workers on independent modules, one
 wide file, cycles, a diamond, skewed suppliers and overlapping requests.

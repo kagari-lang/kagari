@@ -1,29 +1,31 @@
-# G · Which supplier work can a consumer skip?
+# Library reuse across packages
 
-[Scale audit](README.md) · Read the [standalone diamond](evidence.md#two-applications-sharing-a-diamond) first.
+[Large-project measurements](../scale.md#measurement-guides) · [Acceptance criteria](../../implementation-roadmap.md#scale-and-sustained-operation)
+
+Read the [standalone diamond](method.md#two-applications-sharing-a-diamond) first.
 
 An exact replay, a trusted live supplier and an independently supplied
 pair have different evidence. On a miss, preserving an ordinary signature
 cannot prove unchanged constants, generic instances or selected suppliers.
 
-## 12 · Physical ownership and exact replay
+## Physical ownership and exact replay
 
 For the standalone CLI all member reads, pair checks, closure validation,
 provider and alias checks still precede the exact product lookup. Each
 direct key binds its complete transitive selection. An exact hit restores
 only validated products and rebuilds current dep-info. A miss reconstructs
-the virtual files. [Sema's physical parse key](../../crates/kagari-sema/src/db/source_cache.rs)
+the virtual files. [Sema's physical parse key](../../../crates/kagari-sema/src/db/source_cache.rs)
 uses allocation identity and parse limits. The canonical grammar comparison
 and normal preparation share that parse while resident. Eviction or changed
 limits can still require parsing again. Production reads the retained
 physical parse of the checked input, with a fresh canonical parse for
 nondefault limits. No new cache or wire fields were added.
 
-The [reader](../../crates/kagari/src/engine/source/units/wire.rs)
+The [reader](../../../crates/kagari/src/engine/source/units/wire.rs)
 already provides ordered, disjoint, nonempty owner groups with the root
 first. Retain those handles through admission and share the consumer's
 source index when checking a different root. Previously each supplier
-copied the index and searched the entire snapshot. The [package hub](../../crates/kagari-hir/src/imports/builder.rs)
+copied the index and searched the entire snapshot. The [package hub](../../../crates/kagari-hir/src/imports/builder.rs)
 connects even an undeclared extra physical member. A resealed input first
 reached the later declaration mismatch, proving the old reachability
 test ineffective. Walk the checked `mod` declarations once per owner,
@@ -53,13 +55,13 @@ became 56 total with four exact parse hits. Each replay previously
 reconstructed four trees and now reconstructs none. All KAPP bytes
 matched. Counts exclude the new declaration walk and illustrate why
 closure work remains distinct from body checking. The [source removal
-test](../../crates/kagari-cli/tests/libraries.rs) also checks missing
+test](../../../crates/kagari-cli/tests/libraries.rs) also checks missing
 transitive members, alias selection and private generic calls.
 
-## G3 · 12 · Package projections share immutable alias tables
+## Package projections share immutable alias tables
 
-[Acquisition](../../crates/kagari-package/src/graph.rs) still enforces
-caller limits. [Projection](../../crates/kagari-source/src/package.rs)
+[Acquisition](../../../crates/kagari-package/src/graph.rs) still enforces
+caller limits. [Projection](../../../crates/kagari-source/src/package.rs)
 no longer sums logical aliases or caps owner counts in either constructor,
 owner insertion or default application. Names, targets, prelude identities
 and closed membership are checked before publication. Only strict selection
@@ -68,9 +70,9 @@ owner to preserve the first cycle without queuing all pending edges.
 
 [Rust 1.92](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_resolve/src/lib.rs#L1008-L1024)
 keeps an extern prelude at resolver scope. Kagari has many recipients
-with distinct aliases in the same projection. [Supplier assembly](../../crates/kagari/src/engine/source/units.rs)
+with distinct aliases in the same projection. [Supplier assembly](../../../crates/kagari/src/engine/source/units.rs)
 builds foundation and bundle names once. Host authorization, explicit
-dependencies and conflicts stay per owner. [Source assembly](../../crates/kagari-source/src/source_database.rs)
+dependencies and conflicts stay per owner. [Source assembly](../../../crates/kagari-source/src/source_database.rs)
 validates each default set against the current packages. A shared root
 permits one validation in a projection and one merge per batch. The batch
 keeps both roots alive for pointer identity. Rebuilding under another
@@ -107,7 +109,7 @@ cancellation, explicit Host budgets, local std precedence, semantic keys,
 provider acquisition and malformed resealed pairs. The controls do not
 establish end-to-end capacity. See the shared diamond below.
 
-## Step 17 · Checked suppliers
+## Checked suppliers
 
 [Rust compiler metadata](https://rustc-dev-guide.rust-lang.org/backend/libs-and-metadata.html)
 separates downstream queries from object emission. Kagari's in-process reuse
@@ -145,35 +147,35 @@ fragment. Nested modules of complete documents keep the shared parse.
 
 [Rust 1.92's per-definition tables](https://github.com/rust-lang/rust/blob/1.92.0/compiler/rustc_metadata/src/rmeta/mod.rs#L360-L405)
 and [monomorphization collection](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
-illustrate independent interface and code demands. Kagari's [planner](../../crates/kagari-compiler/src/source/lower/instances/requests.rs)
+illustrate independent interface and code demands. Kagari's [planner](../../../crates/kagari-compiler/src/source/lower/instances/requests.rs)
 needs checked type arguments, bounds, origin and ancestry before choosing
 a concrete body. A lowered i32 instance cannot supply f64 or the private
 calls it creates. Keep the existing definition index and typed body
-tables in [detached suppliers](../../crates/kagari-sema/src/db/supplier.rs).
+tables in [detached suppliers](../../../crates/kagari-sema/src/db/supplier.rs).
 Bind module headers once per projection and consume concrete implementations
 through the normal request queue. This retains typed module data while
 the producer is live. It does not implement sparse disk decoding.
 
-In the [SDK control](../../crates/kagari/src/engine/source/standalone.rs)
+In the [SDK control](../../../crates/kagari/src/engine/source/standalone.rs)
 one process emits rules then combat. The server reuses both packages.
 The second root reuses rules alone. The verified programs each contain
 one calculate and one private adjust, respectively i32 and f64. Each
 reused owner skips virtual grammar reconstruction, rebuilding signatures,
 body checking and re-projection.
-The [external control](../../crates/kagari/src/engine/source/units/wire.rs)
+The [external control](../../../crates/kagari/src/engine/source/units/wire.rs)
 changes ordinary symbolic records or adds an orphan document, repairing
 both digests. Independent comparison or reachability still rejects it.
-[Wire and origin rules](../spec/artifacts.md#checked-library-admission)
+[Wire and origin rules](../../spec/artifacts.md#checked-library-admission)
 also apply when the two routes share one graph.
 
-## Step 19 · Shared diamond
+## Shared diamond
 
 [Cargo 0.93's build unit](https://github.com/rust-lang/cargo/blob/0.93.0/src/cargo/core/compiler/unit.rs#L17-L66)
 distinguishes the target, profile and compilation mode in addition to the
-package. Kagari shares a narrower product. The [driver](../../crates/kagari/src/engine/source/driver/incremental.rs)
+package. Kagari shares a narrower product. The [driver](../../../crates/kagari/src/engine/source/driver/incremental.rs)
 counts consumers of an exact selection with the same immutable capture.
 A weak reference prevents allocation reuse from identifying a new package.
-The first participating check under the [worker scheduler](e-parallel.md#steps-1314--module-workers)
+The first participating check under the [worker scheduler](build-memory.md#module-workers)
 detaches the eligible owners in one pass. A subsequent root can restore
 the exact physical documents even across an intervening unrelated build.
 Sema checks the incoming scope and reverse dependencies as in 17.
@@ -184,12 +186,12 @@ for another root's publication. Checking and optimization share one job
 limit. Concrete demand, serialization, product checks and publication
 remain per root in selection order.
 
-In the [SDK control](../../crates/kagari/src/engine/source/driver/incremental/tests.rs)
+In the [SDK control](../../../crates/kagari/src/engine/source/driver/incremental/tests.rs)
 server uses combat and loot, which both use rules. Building combat next
 removes loot from the session documents. Both later standalone roots
 produce the same package bytes as fresh sessions with zero script body
 checks and zero disk hits. Skipping the final rules build retires the
-last claim. [CLI controls](../../crates/kagari-cli/src/project/tests.rs)
+last claim. [CLI controls](../../../crates/kagari-cli/src/project/tests.rs)
 execute two self-contained images, reject one explicit output for two
 roots and stop subsequent work on cancellation.
 
@@ -199,7 +201,7 @@ features and Cargo jobs, dev scripts, no OS cache flush. Use one fresh
 target per observation, no incremental store, `KAGARI_OBSERVE` and
 sequential processes. Wall includes startup, acquisition, emission and
 exit. CPU and peak working set are Windows process counters. VM runs are
-separate. Generate with [scale04_inputs](../../scripts/scale04_inputs.py)
+separate. Generate with [scale04_inputs](../../../scripts/scale04_inputs.py)
 using `generate(path, 100000, "split")`. Count shared sources once.
 The five packages have six edges, 97,487 business and 1,262 glue lines.
 For an observable entry replace each i64 main with the following code.
@@ -216,7 +218,7 @@ pub fn main() {
 
 Build game and viewer KAPPs together offline with four workers
 on the same input locations as each separate selection, starting without
-a lockfile. For [external units](evidence.md#two-applications-sharing-a-diamond)
+a lockfile. For [external units](method.md#two-applications-sharing-a-diamond)
 stage only one package at a time. Keep package names, direct and
 transitive edges. Disable incremental compilation and strip debug data
 on applications. The standalone driver uses one worker.
@@ -254,7 +256,7 @@ individual KAPPs matched byte for byte at 2,752,182 and 2,752,156 bytes.
 The standalone images were 2,736,473 and 2,736,788 bytes under different
 module identities and debug policy.
 
-**Invalidation control.** Extend the [small diamond](evidence.md#two-applications-sharing-a-diamond)
+**Invalidation control.** Extend the [small diamond](method.md#two-applications-sharing-a-diamond)
 with public calculate calling private generic adjust in rules. Combat
 specializes it for i32 and exposes a generic forwarder used only by viewer
 at 3.5. Each build has only its own source. After changing private base
@@ -272,5 +274,5 @@ Only compiler-owned live suppliers skip upstream checking on a miss.
 An exact product hit does not populate a batch. Disk records are bound
 to the root that computed them. A later process lacking those records
 can recompute work, especially if only the second root changes.
-See [the second-root control](ni07-through-19.md#the-next-build-of-the-second-application)
+See [the second-root control](regression-cases.md#the-next-build-of-the-second-application)
 for the resulting difference in work on a later edit.

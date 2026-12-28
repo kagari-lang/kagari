@@ -1,6 +1,8 @@
-# Regression controls from NI07 and steps 05–19
+# Regression cases for large programs
 
-[Scale audit](README.md) · [Acceptance](../implementation-roadmap.md#scale-and-sustained-operation) remains with the roadmap.
+[Large-project measurements](../scale.md#measurement-guides) · [Acceptance criteria](../../implementation-roadmap.md#scale-and-sustained-operation)
+
+[Acceptance](../../implementation-roadmap.md#scale-and-sustained-operation) remains with the roadmap.
 
 **Historical comparison `95c488f0b` → `345e23c87`.** The failures below
 belong to the latter revision, not a diagnosis of the current tree.
@@ -19,7 +21,7 @@ outcomes pass the same post-instruction state to the same destination.
 | 90 jumps | 587 | Pass | Pass | Pass |
 | 120 jumps | 617 | Pass | `Limit("instruction verification work")` | Pass |
 
-Use the [verifier fixture](../../crates/kagari-bytecode/src/verify/tests.rs)
+Use the [verifier fixture](../../../crates/kagari-bytecode/src/verify/tests.rs)
 with one Bool parameter, no extra locals, Unit result, ordinary body
 and `max_out_scalars = 4096`. For i from 0 through 255 emit
 `MoveToOutScalar(a=1+16*i,b=0)`. Follow with N copies of
@@ -27,19 +29,19 @@ and `max_out_scalars = 4096`. For i from 0 through 255 emit
 `ReturnUnit` with a synthetic origin. Pass the product to
 `VerifiedCompactProgram::new`. Both cases also passed at N = 0 and 1.
 
-[Control::successors](../../crates/kagari-bytecode/src/verify/flow.rs)
-enumerates both arms. [Leader discovery](../../crates/kagari-bytecode/src/verify/flow.rs)
-counts two arrivals. [Propagation](../../crates/kagari-bytecode/src/verify/flow.rs)
+[Control::successors](../../../crates/kagari-bytecode/src/verify/flow.rs)
+enumerates both arms. [Leader discovery](../../../crates/kagari-bytecode/src/verify/flow.rs)
+counts two arrivals. [Propagation](../../../crates/kagari-bytecode/src/verify/flow.rs)
 forks a copy, joins the identical state and forks again at the next
 merge. With one initialized page and 256 window pages, the
-[fork and join charges](../../crates/kagari-bytecode/src/verify/flow.rs)
+[fork and join charges](../../../crates/kagari-bytecode/src/verify/flow.rs)
 alone would require 120 × (257 + 258 + 257) = 92,640 units. The
-[body allowance](../../crates/kagari-bytecode/src/verify.rs) is
+[body allowance](../../../crates/kagari-bytecode/src/verify.rs) is
 72,448. The limit exposed unnecessary work.
 
 Keep the condition read, both dispatch arms and original diagnostics.
 Compare distinct and genuinely different successors. Also repeat the
-[verifier thresholds and backward work](i-verifier.md) independently.
+[verifier thresholds and backward work](verification.md#control-flow-and-root-storage) independently.
 
 ## The next build of the second application
 
@@ -60,17 +62,17 @@ shared package and 130 script checks across two roots. It did save work
 during that build. The regression is in what is available next time.
 
 Compare first use of a previously pruned supplier, not only literal changes.
-Keep [forced builds and stale pairs](g-libraries.md#step-19--shared-diamond).
-Do not score historical MIR hits as a win: [replay was removed](f-incremental.md#isolating-scalar-replay).
+Keep [forced builds and stale pairs](library-reuse.md#shared-diamond).
+Do not score historical MIR hits as a win: [replay was removed](incremental-builds.md#isolating-scalar-replay).
 
 ## Capacity after Switch folding
 
-**Reproduced regression, 10.** The [block builder](../../crates/kagari-bytecode/src/native/jit.rs)
+**Reproduced regression, 10.** The [block builder](../../../crates/kagari-bytecode/src/native/jit.rs)
 reserves the size of the original verified graph. A dense integer
-[selection](../../crates/kagari-bytecode/src/native/jit.rs) replaces
+[selection](../../../crates/kagari-bytecode/src/native/jit.rs) replaces
 many of those blocks with values. Instruction vectors shrink but the
-outer block vector keeps the original reservation. [Tiered preparation](../../crates/kagari-runtime/src/compact/jit/tier.rs)
-moves the body into a [cold input](../../crates/kagari-runtime/src/compact/jit/tier.rs).
+outer block vector keeps the original reservation. [Tiered preparation](../../../crates/kagari-runtime/src/compact/jit/tier.rs)
+moves the body into a [cold input](../../../crates/kagari-runtime/src/compact/jit/tier.rs).
 
 | Consecutive cases | Projected blocks | Old capacity | 345e23c87 capacity |
 | ---: | ---: | ---: | ---: |
@@ -100,12 +102,12 @@ The following counters come from the final application process only.
 | 8 | Star | 60 | 477 | 476 | 9 | 8 |
 | 8 | Chain | 60 | 477 | 504 | 9 | 8 |
 
-[LibraryInputs::verify](../../crates/kagari/src/engine/source/units.rs)
+[LibraryInputs::verify](../../../crates/kagari/src/engine/source/units.rs)
 checks each external group in a shared snapshot. The checked cells work.
-Each root still builds its own [reachable order and program](../../crates/kagari-sema/src/program.rs).
-[Projection](../../crates/kagari/src/engine/source/units.rs) admits
-that closure, [walking the modules](../../crates/kagari-sema/src/compile_input/program.rs)
-before the [owner filter](../../crates/kagari-compiler/src/source/unit.rs).
+Each root still builds its own [reachable order and program](../../../crates/kagari-sema/src/program.rs).
+[Projection](../../../crates/kagari/src/engine/source/units.rs) admits
+that closure, [walking the modules](../../../crates/kagari-sema/src/compile_input/program.rs)
+before the [owner filter](../../../crates/kagari-compiler/src/source/unit.rs).
 At N libraries the chain adds N(N−1)/2 visits over the star for this
 shape. The 504 visits do **not** mean 504 body analyses. These counts
 do not establish quadratic wall time.
@@ -121,13 +123,13 @@ with only `pub fn id(x: i32) -> i32 { x }`. Leave main unchanged.
 | Original | 129 | 1 | 4 |
 | With unused sibling | 130 | 2 | 2 |
 
-[Program scheduling](../../crates/kagari-mir/src/program.rs)
+[Program scheduling](../../../crates/kagari-mir/src/program.rs)
 gives one module the full allowance only when it is the only module.
-With two, each receives one worker. [Function workers](../../crates/kagari-mir/src/passes.rs)
+With two, each receives one worker. [Function workers](../../../crates/kagari-mir/src/passes.rs)
 are therefore disabled inside the large module. The counter reports
 participation. It does not measure utilization or elapsed time.
 
-The [later function queue](e-parallel.md#prepared-files-and-function-distribution)
+The [later function queue](build-memory.md#prepared-files-and-function-distribution)
 restored participation on 128 + 1. Repeat the skewed control and report
 scratch as well as utilization and serial error order.
 
@@ -136,14 +138,14 @@ scratch as well as utilization and serial error order.
 A single file declaring `pub trait Marker<T> {}`, N distinct empty
 `TagI` structs and `impl Marker<TagI> for i32 {}` passed `kg check` at
 16, 64 and 256. The counter `sema.pair_probes` stayed at zero because
-it measures [provider comparisons](../../crates/kagari-sema/src/aggregates/implementations/overlap.rs).
+it measures [provider comparisons](../../../crates/kagari-sema/src/aggregates/implementations/overlap.rs).
 The same-module loop implies 32,640 comparisons at 256 and 8,390,656
 at 4,097 distinct declarations. These are derived counts. Only the
 smaller source cases ran.
 
-The [local matcher control](b-sema.md#authored-implementation-pairs)
+The [local matcher control](source-analysis.md#authored-implementation-pairs)
 subsequently measured 4,097 tags. The provider counter cannot see this
-loop. Compare both orders of the [shared ancestor](evidence.md#trait-assumptions)
+loop. Compare both orders of the [shared ancestor](method.md#trait-assumptions)
 and preserve cancellation and conservative wildcard conflicts.
 
 ## Ownership controls
@@ -157,10 +159,10 @@ and preserve cancellation and conservative wildcard conflicts.
   copies, parses and physical identities alongside diagnostics. Grow an
   unrelated private subtree. Shared alias keys alone do not rule out 16,384
   reverse insertions for 256 importers of 64 defaults. Check negative reads,
-  cycles, current catalog and provider changes. See [inputs](h-inputs.md)
-  and [import visits](a-frontend.md).
-- Check [MIR declaration builds](c-mir.md), [map overlap](j-residency.md)
-  and [final polls](k-backends.md#final-poll-sites) against simultaneous
+  cycles, current catalog and provider changes. See [inputs](source-analysis.md#input-invalidation)
+  and [import visits](source-analysis.md#imports-and-snapshots).
+- Check [MIR declaration builds](build-memory.md#mir-scratch-and-retained-facts), [map overlap](runtime-memory.md#shared-and-private-memory)
+  and [final polls](backend-startup.md#final-poll-sites) against simultaneous
   peaks. Preserve the first error and reverify actual transformations.
 - For `sinval_lib`, count first and warm VM/JIT Native calls, bridges and
   JIT helpers against a generic call. An outer JIT entry can still use
@@ -205,7 +207,7 @@ kg build --offline --app -j 4 --incremental --target-dir solo -p viewer
 kg build --offline --app -j 4 --no-incremental --target-dir forced -p viewer
 ```
 
-- **External units.** Follow the [standalone star and chain](g-libraries.md#12--physical-ownership-and-exact-replay)
+- **External units.** Follow the [standalone star and chain](library-reuse.md#physical-ownership-and-exact-replay)
   with 1, 4 and 8 libraries, `kg compile --no-incremental`, one worker.
   In the star each score returns 1 and main sums them. In the chain
   each non-leaf score returns its predecessor's score plus 1. Main

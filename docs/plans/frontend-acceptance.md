@@ -19,7 +19,7 @@ a disposition. No additional implementation is authorized here.
 | FA06 · [Fallible views](../architecture/hir-flow.md#10-how-results-reach-tools-and-the-compiler) | Compare selected and complete checks, stale source-unit rejection despite shared lowering, invalid source versus cancellation, cold versus reused facts, edits and cache eviction. Diagnostics-only recovery cannot produce compiler input. |
 
 The [incremental model](incremental-compilation.md) owns further reuse,
-including negative reads and validation after repair. The [HIR review](../architecture-audit/hir.md)
+including negative reads and validation after repair. The [HIR review](../review/hir.md)
 owns unconfirmed findings. Do not reopen a separate disk-cache implementation
 or change executable identifiers for this acceptance work.
 

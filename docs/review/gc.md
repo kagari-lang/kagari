@@ -113,7 +113,7 @@ in the [debugger tests](../../crates/kagari-runtime/src/vm/tests/async_execution
 repeat running inspections past quota, reject a child-only allowance without
 a partial charge, then fit the whole parked value after reclaiming pending
 sweep garbage. Check watch-only edges after resume and collection. This
-supersedes only the missing Watch poll in [middle-backend P0-9](middle-backend-red-team.md).
+supersedes only the missing Watch poll in [middle-backend P0-9](codegen.md#checks-across-compiler-and-backend-boundaries).
 Stack guards, parked storage duplication and entry decoding remain separate.
 
 ### M4. Barrier-free bulk copy

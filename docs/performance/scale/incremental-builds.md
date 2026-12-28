@@ -1,6 +1,8 @@
-# F · Does a hit remove the expensive work?
+# Incremental builds: what does a cache hit save?
 
-[Scale audit](README.md) · The [incremental model](../plans/incremental-compilation.md) owns current replay.
+[Large-project measurements](../scale.md#measurement-guides) · [Acceptance criteria](../../implementation-roadmap.md#scale-and-sustained-operation)
+
+The [incremental model](../../plans/incremental-compilation.md) owns current replay.
 
 The step 16–18 counts describe earlier codecs, including a scalar MIR
 recipe **since removed**. Compare each edited output with a cache-disabled
@@ -8,15 +10,15 @@ build. A saved body, a rebound read list and an avoided lowering are three
 different observations. The decisive [same-binary test](#isolating-scalar-replay)
 charged both cold recording and warm replay.
 
-## Step 16 · Recheck ordinary direct calls independently
+## Recheck ordinary direct calls independently
 
 Adding an unused declaration changed the workspace key before Sema
 could compare any recorded read. Computing that digest took only
 0.33 ms in the control below. Lost body matches were the issue.
-The [disk key](../../crates/kagari-sema/src/typeck/check/body_memo.rs)
+The [disk key](../../../crates/kagari-sema/src/typeck/check/body_memo.rs)
 uses the same stable owner, span-free content and resolved callable
 facts as resident updates. It hashes the owner's signature with the
-[caller's answer encoder](../../crates/kagari-sema/src/typeck/queries/fingerprint.rs).
+[caller's answer encoder](../../../crates/kagari-sema/src/typeck/queries/fingerprint.rs).
 That includes parameter names and order omitted by the content hash.
 Only unbounded free functions using builtin or parameter types,
 literals, locals, parameters and ordinary direct calls use this key.
@@ -47,7 +49,7 @@ changes a missing answer and adds a method after the old winner.
 **One process per build.** Windows x64 i9-12900K, Rust 1.100.1 MSVC,
 default Cargo parallelism and CLI features, dev CLI and scripts.
 Isolated `be6d400a6` with 07 Sema and 13–14, then this key alone.
-Generate `split` at 100000 with [scale04_inputs](../../scripts/scale04_inputs.py),
+Generate `split` at 100000 with [scale04_inputs](../../../scripts/scale04_inputs.py),
 seed 42. For each compiler start with an empty target and build
 the incremental game KAPP offline with one worker before and after
 `apply_edit(root, "additive_decl")`. Use a separate `KAGARI_OBSERVE`
@@ -69,16 +71,16 @@ retention ceiling. The remaining cost is largely outside the subset
 of representable facts. Broader coverage must preserve round-trip
 equality, query guards and fresh binding.
 
-## Step 16 · Persist ordinary control flow
+## Persist ordinary control flow
 
 The earlier format could describe an addition and direct call but lost
-the local bindings and assignments of a loop. The [record](../../crates/kagari-sema/src/typeck/table/persistent.rs)
+the local bindings and assignments of a loop. The [record](../../../crates/kagari-sema/src/typeck/table/persistent.rs)
 now projects each expression, pattern, place and written type reference
 in HIR order. It carries selected fields, method targets, call signatures,
 positional enum payloads, and built-in propagation routes that perform no
 conversion. An empty variant mapping differs from an absent mapping.
 Literals are rebound from the current syntax with their checked type.
-The [type dictionary](../../crates/kagari-sema/src/typeck/table/persistent/dictionary.rs)
+The [type dictionary](../../../crates/kagari-sema/src/typeck/table/persistent/dictionary.rs)
 shares repeated body values. It encodes shallow aggregates with leaf
 children and reuses the stable definition wire table without introducing
 an executable-layer dependency. A record cannot recursively expand.
@@ -97,7 +99,7 @@ non-free functions remain outside this record family.
 On the split workload above, substitute the `leaf` edit for the declaration
 addition. The larger records made ordered validation visible. The first
 trial used 522 ms of 1020 ms in restore for 58,475 query checks. Siblings
-often ask the same question. [Module answers](../../crates/kagari-sema/src/typeck/queries.rs)
+often ask the same question. [Module answers](../../../crates/kagari-sema/src/typeck/queries.rs)
 retain at most one maximum read list's worth of answers until the
 module's immutable indexes expire. Workers share no mutable entries.
 Each hit charges the original expansion to the body so order cannot
@@ -118,23 +120,23 @@ from 267 to 3,325 of 4,828 script bodies, below both generation ceilings.
 The larger frames cost about 8.3 MB of additional reads. Wall time for
 the three forced runs ranged from 8.27 to 16.34 s under concurrent
 compilation. The measured work reduction and increased storage are clear.
-An end-to-end time advantage remains unproven. Retain the step 18
-frame, duplication and eviction controls for larger sessions.
+An end-to-end time advantage remains unproven. Check [frame ownership](#ownership-and-selection),
+duplication and eviction for larger sessions.
 
-## Step 18 · Ownership and selection
+## Ownership and selection
 
 Following [Rust's query model](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html),
 stable declaration identities can be hashed directly from their structural
 path, including every parent. Kagari rebinds checked bodies against
 current inputs and plans the concrete calls on each build miss. A complete dependency graph would
-permit skipping more work. See [local sessions](../architecture.md#local-compiler-sessions)
+permit skipping more work. See [local sessions](../../architecture.md#local-compiler-sessions)
 for the record contract.
 
 **Leaf edit.** One observation per configuration on Windows x64,
 i9-12900K, 24 logical processors, Rust 1.100.1. Use default Cargo jobs,
 release CLI with `aot`, default
 script profile, warm filesystem without flushing and fresh processes.
-Other builds shared the machine. In [the generator](../../scripts/scale04_inputs.py)
+Other builds shared the machine. In [the generator](../../../scripts/scale04_inputs.py)
 use `generate(directory, 100000, "single")`, select the 98,660-line
 game project, change the first `leaf_salt` literal in
 `src/l2/g000/m00000.kgr` from `5i64` to `6i64` then `8i64`.
@@ -145,7 +147,8 @@ output and `KAGARI_OBSERVE` file per invocation.
 
 Build the game manifest to incremental KBC with four workers.
 
-Compare step 16 with matching observation spans, step 18 and the final
+Compare the earlier replay implementation (step 16) with the ownership
+changes (step 18) using matching observation spans. Also build the final
 source with `--no-incremental`. Poll process working set and private bytes
 every 5 ms. Wall includes startup, delivery and exit. All three KBC files
 matched. Both incremental runs checked 1,504 bodies and rebound 3,324.
@@ -153,8 +156,8 @@ MIR hits rose from 198 to 201 of 5,028 instances.
 
 | Build | Process s | Peak working set MiB | Peak private MiB | Frame bytes | Read ms | Decode ms | Writer lock ms | Session stage ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 3.48 | 566.05 | 563.47 | 16,808,702 | 16.42 | 12.10 | 57.84 | 27.28 |
-| 18 | 4.60 | 541.39 | 537.71 | 16,809,160 | 14.92 | 7.67 | 76.04 | 33.54 |
+| Earlier replay | 3.48 | 566.05 | 563.47 | 16,808,702 | 16.42 | 12.10 | 57.84 | 27.28 |
+| Revised ownership | 4.60 | 541.39 | 537.71 | 16,809,160 | 14.92 | 7.67 | 76.04 | 33.54 |
 | Forced | 5.02 | 525.29 | 522.44 | 0 | — | — | — | — |
 
 Frame bytes exclude two 68-byte headers. The CLI releases 16.03 MiB
@@ -163,14 +166,14 @@ run, 3,525 matched prior payloads. Borrowed parsing avoids allocating
 a second payload for shadowed keys. The writer includes staged sync,
 manifest and export work. Session staging inside that interval still
 rereads 8,404,351 or 8,404,580 predecessor bytes respectively, but
-[streams the parts](../../crates/kagari-package/src/storage/publication.rs)
-without a combined frame buffer. The [publication test](../../crates/kagari-cli/src/project/store/tests.rs)
+[streams the parts](../../../crates/kagari-package/src/storage/publication.rs)
+without a combined frame buffer. The [publication test](../../../crates/kagari-cli/src/project/store/tests.rs)
 covers competing writers, cancellation, cleanup, stale tickets, corrupt
 and truncated generations. Timing and process peaks cannot isolate
 individual changes.
 
 **Independent records trial.** In a release probe on the same host use
-the two verified step 16 frames (16,808,838 bytes). Of 3,526 distinct layer and key pairs,
+the two verified earlier replay frames (16,808,838 bytes). Of 3,526 distinct layer and key pairs,
 3,522 appear twice with identical payloads totaling 8,277,303 bytes.
 Pack one copy per key, with two generation IDs, a u32 count, 74 bytes
 per entry (layer, generation mask, 32-byte key, u32 offset and length,
@@ -185,7 +188,7 @@ even the entire original read and decode were below 1% of process wall.
 A shared index would also couple recovery of the two generations.
 Keep the two independently sealed frames, atomic replacement and existing ceilings.
 
-## Step 18 · Instance and object reuse
+## Instance and object reuse
 
 **Scalar call control.** Same host and build policy. Generate eight public
 modules `mI` with a private `fn choose<T>(a: T, b: T) -> T { a }` each.
@@ -196,7 +199,7 @@ Of 4,209 instances, prior MIR hits rose from eight to 4,096. Sema
 rebound 4,095 bodies and checked 114. Cold capture attempted 4,207
 body saves and encoded 4,208 MIR records. Three exclusions preceded
 encoding and 223 evictions followed. One and four workers produced
-identical session files and KBC. Forced KBC matched. The [SDK test](../../crates/kagari/src/engine/source/driver/incremental/tests.rs)
+identical session files and KBC. Forced KBC matched. The [SDK test](../../../crates/kagari/src/engine/source/driver/incremental/tests.rs)
 also changes equal-typed parameter positions, argument order and an
 unused concrete type argument against forced builds. Coverage still
 excludes control flow, protocols and generated adapters. The latter
@@ -208,7 +211,7 @@ Current shape matching, validation, demand and budget replay still cost
 work. The counts demonstrate broader binding coverage. These samples
 provide no evidence of an end-to-end speedup.
 
-**AOT object trial.** Use the [513-body input](k-backends.md#step-15--offline-handoff)
+**AOT object trial.** Use the [513-body input](backend-startup.md#offline-handoff)
 with four workers and LLD 16.0.4 on the same host. In a temporary
 same-process control save the 364,499-byte COFF object after image
 projection and Cranelift emission, plus 4,617 bytes for presence,
@@ -235,13 +238,13 @@ Compare the [pre-removal implementation](https://github.com/kagari-lang/kagari/b
 with ordinary lowering in the **same** release binary. At `6129c37c9`,
 temporarily gate only the driver's `with_mir_session` call per process.
 Count entries to the ordinary named-function Builder branch in
-[lower_function](../../crates/kagari-compiler/src/source/lower/function.rs)
-and recorder starts in [body checking](../../crates/kagari-sema/src/typeck/check.rs).
+[lower_function](../../../crates/kagari-compiler/src/source/lower/function.rs)
+and recorder starts in [body checking](../../../crates/kagari-sema/src/typeck/check.rs).
 Use the locked release CLI with default
 features and Cargo parallelism. Windows x64, i9-12900K, 24 logical CPUs,
 Rust 1.100.1 MSVC, warm build and filesystem caches without flushing.
 One diagnostic observation per configuration, including tracing overhead.
-Use the [leaf workload](#step-18--ownership-and-selection) offline,
+Use the [leaf workload](#ownership-and-selection) offline,
 dev scripts, four workers and separate fresh stores at the same source
 path. Run enabled then disabled for each input, keeping each store across
 edits. Use the eight-module control above and the 98,660-line game

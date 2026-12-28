@@ -39,8 +39,8 @@ which checks survive the handoff. For a concrete operation, start here:
   and acceptance still owed. [Plans](plans/) describe the remaining work and
   its acceptance criteria; the roadmap distinguishes active from deferred work.
 - [Open findings](review.md): unresolved issues and how to check them. See the
-  [cross-layer](architecture-audit/README.md) and [scale](scale-audit/README.md)
-  investigations for focused reproductions and limits.
+  [subsystem checks](review.md#checks-by-subsystem) and [large-project studies](performance/scale.md#measurement-guides)
+  for focused reproductions and limits.
 - [Performance evidence](performance-baseline.md): measurements by question,
   including negative results. Use the [benchmark procedures](../benchmarks/README.md)
   and [frontend benchmarks](frontend-benchmarks.md) for new comparisons.

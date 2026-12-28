@@ -614,7 +614,7 @@ reports the caller word when denied or the child panic when admitted.
 A skipped invalid clamp remains silent. A taken one keeps its original word
 and the preceding mutation.
 
-The [review](../architecture-audit/ni01-ni06.md) and [timings](../performance/native-controls.md#guarded-call-review-replay)
+The [review](../review/codegen.md#intrinsic-and-offline-call-checks) and [timings](../performance/native-controls.md#guarded-call-review-replay)
 separate the cold reference and nested branch-order failures. Keep both
 orders and first and warm routes, not just elapsed time.
 
@@ -703,7 +703,7 @@ implementations stay fixed. No new package opt-out follows from that analogy.
 Use [historical comparisons](../performance/native-controls.md) to reproduce
 specific failures, not as a new denominator. Include checked and wrapping,
 both cold placements and rare arms, matched hand CLIF and Go, current and
-retained calls and a stateful tick. [JIT review](../architecture-audit/jit.md#compiler-and-jit-audit)
+retained calls and a stateful tick. [JIT review](../review/jit.md#compiler-and-jit-audit)
 keeps the open MIR and update evidence investigations distinct from execution.
 
 ### NA06 LLVM integration
@@ -896,7 +896,7 @@ to physical entries, interpreted entries, helpers and transitions by reason.
 Qualify with a bounded search, rank competing candidates by useful work and
 growth, charge nested and guarded arms, keep the miss and spend only the
 remainder on partial paths. Never raise limits to hide a route cliff. Check
-[staging versus expansion](../architecture-audit/jit.md#scalar-staging-and-expanded-inputs),
+[staging versus expansion](../review/jit.md#scalar-staging-and-expanded-inputs),
 repeated receivers, unrelated ninth targets and both 128/129 placements.
 
 ##### NA05-C Concrete iterator types through adapters
@@ -1109,7 +1109,7 @@ revisits. Bound staged groups by local bank widths. For suspension, Watch
 and local roots solve one word at a time, charging actual events and changes;
 compare mixed last words, pre-write destinations, aliases, loops and late
 failure. Stream canonical F5 words from the seal. Keep the [dense suspension
-peak and arbitrary-site query penalty](../scale-audit/i-verifier.md#combined-solver-and-linking)
+peak and arbitrary-site query penalty](../performance/scale/verification.md#combined-solver-and-linking)
 visible. Independent input, malformed framing and changed bodies still
 require verification. These ceilings are not a pending removal project.
 
@@ -1140,7 +1140,7 @@ Exercise truncated lengths, decompression amplification, oversized
 windows, deep types, interrupted verification and failed reservations.
 Keep source-free editing, optional metadata, provider and stripped controls.
 
-Use the [scale audit](../scale-audit/i-verifier.md)
+Use the [verification study](../performance/scale/verification.md#control-flow-and-root-storage)
 to investigate repeated construction and dense cross-products. Record
 stage times, peak and retained memory, work counts, file sizes, first
 failure and actual VM and JIT execution under the [scorecard](#scorecard).
@@ -1248,7 +1248,7 @@ cannot establish an absolute theoretical ceiling.
 | Production JIT vs equivalent hand-written Cranelift | Geometric mean ≤1.10×. Compute ≤1.05×, branches and proven fields ≤1.10×, arrays ≤1.15×, surviving calls ≤1.25× and recursion ≤1.30×. Match widths, work, checks and call shape. List unmatched managed costs separately. |
 | Full AWFY with `--overflow-checks off` vs warmed HotSpot | **NA07 ≤1.30× overall**, micro ≤1.30× and macro ≤1.80×. **NA09 ≤1.20× overall** with the group bounds retained. Both stages also require every case below 2× under the paired comparison below. |
 | Stability | Keep unrelated hot routes stable across 16, 32 and 128 boundaries with cold and rare arms. Unused Host registration ≤1.10× its matched control. Apply the separate [reload budgets](#hot-reload-acceptance). Investigate repeatable interpreter increases above 3% overall or 5% individually. |
-| Go controls | Run the [14-case Go controls](../../benchmarks/suites/awfy/go/README.md#comparison-protocol) and document representation and arithmetic differences. Keep the [historical nine-case comparison](../architecture-audit/jit.md#go-controls-at-the-nine-official-micro-sizes) separate. Score [LLVM performance](llvm-aot.md#performance-objectives) independently under LA. |
+| Go controls | Run the [14-case Go controls](../../benchmarks/suites/awfy/go/README.md#comparison-protocol) and document representation and arithmetic differences. Keep the [historical nine-case comparison](../review/jit.md#go-controls-at-the-nine-official-micro-sizes) separate. Score [LLVM performance](llvm-aot.md#performance-objectives) independently under LA. |
 
 **Per-case consistency.** For each of the 14 cases, take the median
 of within-round JIT / Java time ratios. Apply the 2× limit independently
@@ -1373,7 +1373,7 @@ macOS arm64 and Linux x64 evidence. A missing platform result remains open.
 
 ### Reference mechanisms
 
-Use the [pinned implementation studies](../architecture-audit/jit.md#reference-mechanisms-and-adaptation)
+Use the [pinned implementation studies](../review/jit.md#reference-mechanisms-and-adaptation)
 and record new evidence at its decision point. Go's register assignment,
 spill ownership and stack maps inform handoff. Kagari uses the embedding
 thread's stack. HotSpot C2's allocation and scalar replacement inform

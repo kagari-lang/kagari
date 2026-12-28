@@ -1,18 +1,20 @@
-# K · What can be dropped before machine entry?
+# Backend preparation and first entry
 
-[Scale audit](README.md) · Separate object production, mount, projection, real transfers and fallback.
+[Large-project measurements](../scale.md#measurement-guides) · [Acceptance criteria](../../implementation-roadmap.md#scale-and-sustained-operation)
 
-## Step 15 · Offline handoff
+Separate object production, mount, projection, real transfers and fallback.
 
-[Graph::object_bodies](../../crates/kagari-codegen/src/compact/graph.rs)
+## Offline handoff
+
+[Graph::object_bodies](../../../crates/kagari-codegen/src/compact/graph.rs)
 keeps original bodies while inlining and rederiving facts. It transfers
 the working vector and one cancellation flag per slot after required
-coverage, dropping the projections, analyses and budgets. The [SDK](../../crates/kagari/src/program/aot.rs)
+coverage, dropping the projections, analyses and budgets. The [SDK](../../../crates/kagari/src/program/aot.rs)
 retains presence bits and guarded export indices. It still checks exact
 sparse coverage. The CLI releases the checked source session after export.
 Current-only JIT proofs retain their original fallback bodies.
 
-[Object emission](../../crates/kagari-codegen-cranelift/src/object.rs)
+[Object emission](../../../crates/kagari-codegen-cranelift/src/object.rs)
 consumes each slot once. A worker reuses a private module for target
 configuration. Every external call uses the invocation context, so no
 worker needs another function's symbol. External relocations still fail.
@@ -20,11 +22,11 @@ The publisher alone declares exports and resolves local labels with their
 final IDs. It follows [cranelift-object 0.137.5](https://docs.rs/cranelift-object/0.137.5/src/cranelift_object/backend.rs.html#442-492)
 through `define_function_bytes`, with the compiled alignment and the same
 stack evidence. Baseline Win64 needs no optional DWARF emission. The
-[ordered queue](e-parallel.md#step-15--ordered-work-after-instance-admission)
+[ordered queue](build-memory.md#ordered-work-after-instance-admission)
 bounds pending code by the worker count, excluding accumulated output.
 
 **Quick control.** Same isolated Windows host, build and observation
-method as [MIR](e-parallel.md#step-15--ordered-work-after-instance-admission).
+method as [MIR](build-memory.md#ordered-work-after-instance-admission).
 Use fresh offline AOT outputs with LLD 16.0.4. Generate
 512 public functions `stepI(x: i32) -> i32` for I from 0 through 511. Start
 `var value = x`, assign `value = (value + K) % 997` for literal K from I+1
@@ -45,7 +47,7 @@ wall includes startup, linking and shutdown. The observed in-process
 `cli.total` intervals were 3.47 and 3.93 s. The host was shared, and neither
 the phase timings nor the process comparison establish stable throughput.
 
-**Rust heap lifetime.** Use the [step 05 allocator](d-pipeline.md#step-05--windows-build-only-sample)
+**Rust heap lifetime.** Use the [step 05 allocator](build-memory.md#windows-build-only-sample)
 in a separate serial run. Read total requested live bytes after
 `require_all`, after returning the working vector, after publishing slot
 255 and immediately after object serialization. The candidate here
@@ -67,7 +69,7 @@ bounds. Its dispatch and fallback policies are unchanged.
 
 ### Final poll sites
 
-The [batch 5 control](../implementation-roadmap.md#review-follow-up-before-20)
+The [batch 5 control](../../implementation-roadmap.md#review-follow-up-before-20)
 used the sparse COFF fixture with cancellation enabled. Repeat its
 call, hole and empty body 256 times. Track requested Rust heap from
 immediately before `Graph::object_bodies` through return. Initial live
@@ -85,7 +87,7 @@ tree nodes. The final graph validates each enabled site in its working
 frame, retaining only whether the prologue needs a cancellation flag.
 The iterator pairs flags with bodies in wire order. Cranelift and LLVM
 consume the call PC and the exact taken terminator through the shared
-[Poll rules](../../crates/kagari-codegen/src/compact/graph.rs). Root
+[Poll rules](../../../crates/kagari-codegen/src/compact/graph.rs). Root
 liveness and edit checks still use structural sites with cancellation
 disabled. An unchanged escape candidate borrows the original analysis.
 Every committed splice and successful replacement needs fresh analysis.
@@ -102,9 +104,9 @@ control returned 37 with one interpreted and one AOT frame synchronously,
 then two interpreted frames under scheduling. It is not evidence for
 machine execution. Compare low and high coverage on identical KBC.
 
-## 10 · Native preparation and fallback
+## Native preparation and fallback
 
-Replay the [06 control](j-residency.md#06--source-free-control), including
+Replay the [source-free control](runtime-memory.md#source-free-control), including
 the same machine, allocator, release features and shared build load. Use
 the 09 tree based on that control before the verifier layout changes in 08.
 One separate run of `project_image` on the verified KBC produced 7,431
@@ -144,7 +146,7 @@ two inline witnesses.
 
 One integrated 08–10 replay of the same input measured VM / tiered link
 peaks of 71.13 / 119.96 MiB and installed heap of 29.74 / 69.22 MiB.
-This includes the provider baseline difference in [08](i-verifier.md).
+This includes the provider baseline difference in [verification measurements](verification.md#control-flow-and-root-storage).
 The checksums and tiered transfer counts above matched again.
 
 **Deferral decision on this baseline.** Retaining the existing checked inputs for later projection
@@ -158,7 +160,7 @@ is unchanged.
 
 Installed AOT still needs shared records for returns, faults, calls, polls and root
 locations. Debug bindings and parked frames can outlive a publication.
-The [09 reload control](j-residency.md#09--installed-metadata) needs
+The [metadata reload control](runtime-memory.md#installed-metadata) needs
 interpreted entry even after installing the AOT image. Keep fallback
 available before effects and leave execution, suspension, GC and owner
 selection unchanged. No new laziness, worker invalidation protocol or

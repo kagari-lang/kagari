@@ -1,11 +1,33 @@
 # What limits a large build and its first call?
 
-[Evidence index](../performance-baseline.md) · [Acceptance and independent controls](../scale-audit/README.md) · [Edits](edits.md)
+[Evidence index](../performance-baseline.md) · [Measurement guides](#measurement-guides) · [Edits](edits.md)
 
 **Step 20 is incomplete.** One split game built at 10M. It missed both
 build-memory and first-result goals. This does not qualify the other layouts,
 backends, machines or sustained operation. The step numbers identify the
 questions, not certification. Timings below are historical, not CLI recipes.
+
+## Measurement guides
+
+The roadmap defines the [three build routes](../implementation-roadmap.md#cross-package-build-measurements),
+[scoring](../implementation-roadmap.md#proposed-operating-targets) and
+[remaining acceptance](../implementation-roadmap.md#scale-and-sustained-operation).
+The studies below describe specific revisions. Recreate the input and check the result
+before applying any timing or failure to a later implementation.
+
+| Question | Study |
+| --- | --- |
+| How should the controls differ? | [Cost model and independent inputs](scale/method.md), including a shared dependency and two roots. |
+| Is the compiler doing less work? | [Source acquisition and trait search](scale/source-analysis.md), [peak memory and parallel scheduling](scale/build-memory.md). |
+| What did a cache hit avoid? | [Incremental builds](scale/incremental-builds.md) and [library reuse](scale/library-reuse.md). Compare against a forced build, including stale suppliers. |
+| Can the product be admitted and run? | [Verification](scale/verification.md), [backend preparation](scale/backend-startup.md) and [memory after installation](scale/runtime-memory.md). |
+| How can a smaller case reveal a regression? | [Regression cases](scale/regression-cases.md) for duplicate edges, a second application, switches and provider selection. |
+
+For each root verify both `main_checksum` and the broad trace, not just exit
+status. Vary one dimension at a time. Compare bytes within one layout and
+behavior across layouts. Test cumulative edits, rejection and recovery against
+fresh builds. One actor cannot establish staggered adoption: vary retained
+owners, rotate updates and follow memory through teardown.
 
 ## Step 20 on Windows
 

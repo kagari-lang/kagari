@@ -168,7 +168,7 @@ The stage boundaries are clear in the data, but the reading path in Rust is not
 all in one place: Sema scheduling lives under `db`; HIR `imports` solves
 namespaces, while Sema `resolver` and `typeck` check uses inside those namespaces.
 Read the query entry points first, then follow the named handoffs above.
-The [analysis-flow review](../architecture-audit/hir.md#analysis-flow-and-naming-review)
+The [analysis-flow review](../review/hir.md#analysis-flow-and-naming-review)
 tracks the naming and ownership questions separately from the current pipeline.
 
 ## Module responsibilities

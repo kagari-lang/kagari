@@ -357,11 +357,16 @@ counts do not shrink on reset/free and must not be interpreted as leaked live ob
 
 ## Architecture review measurements, 2026-10-03
 
-**Historical source only.** The [standalone probe project](../review-support/architecture-2026-10-03/README.md)
-targeted `9581f5ad2a754911d1edb92eb35e957a18d7b5df`. Its interfaces and
-commands are not a runnable procedure for the current tree. Inspect or
-reconstruct the experiment at that revision. Later descriptors, verification
-and registration sharing invalidate direct extrapolation.
+These probes use retired APIs. To reproduce the measurements, use a disposable
+checkout of `9581f5ad2a754911d1edb92eb35e957a18d7b5df`. Restore just the
+probe project from `478df5ff9548bb6980263981c16c65c84d0b872d` at its original
+path and follow the README there. Use the baseline lockfile, not the current
+SDK. Later changes to verification and registration make these numbers
+unsuitable for estimating current startup costs.
+
+```sh
+git restore --source=478df5ff9 --worktree -- docs/review-support/architecture-2026-10-03
+```
 
 - Apple M1 Max / MacBookPro18,2, 32 GiB RAM, 10 logical CPUs,
   macOS 26.6.2 (25G83), `aarch64-apple-darwin`.

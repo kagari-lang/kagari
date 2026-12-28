@@ -586,7 +586,7 @@ The first snapshot/body median dropped 4,058.279 → 1,095.996 ms plain
 and 4,260.632 → 1,121.256 ms generic. Both beat the predeclared 10%
 reduction in every pair. Allocation requests fell 70.53% and 71.54%,
 but retained bytes changed by at most 0.07%. This is transient preparation,
-not a claim about arbitrary edits or current [catalog indexing](../scale-audit/b-sema.md).
+not a claim about arbitrary edits or current [catalog indexing](scale/source-analysis.md#trait-search).
 
 ## Program-owned instance scheduling
 

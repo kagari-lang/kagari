@@ -11,7 +11,7 @@ owns open work. A measured result is not necessarily a passing result.
 | Question | Evidence and limits |
 | --- | --- |
 | What blocks a large build or deployment? | [Scale](performance/scale.md): single, split and explicit units; Windows and macOS; actual VM, JIT and AOT coverage. The 10M split VM sample missed memory and first-result targets. |
-| What does a cache hit save? | [Edits](performance/edits.md): fresh CLI, forced output, two roots, budget experiments and resident publication. [Scale audit](scale-audit/README.md) retains independent reproductions and acceptance for 20–23. |
+| What does a cache hit save? | [Edits](performance/edits.md): fresh CLI, forced output, two roots, budget experiments and resident publication. [Scale measurements](performance/scale.md#measurement-guides) include independent checks for steps 20–23. |
 | Where does compilation spend time? | [Frontend](performance/frontend.md): lexer and tree experiments, semantic queries, handoff, MIR and derive. |
 | When does the user see a correct answer? | [Feedback](performance/feedback.md): resident checking, invalidation, LSP over stdio and formatting. |
 | Why is a small application slow to start? | [Startup](performance/startup.md): admission versus installation, failed pruning, Host costs, modular bytecode, browser and SDK controls. |

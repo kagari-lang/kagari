@@ -44,7 +44,7 @@ Check isolated features, the official CLI, fresh projects and stripped consumers
 
 Target one deployable application per root on a development workstation,
 without requiring package splits to evade quotas. Use the [incremental model](plans/incremental-compilation.md),
-[scale audit](scale-audit/README.md) and [Native acceptance plan](plans/native-execution.md).
+[scale measurements](performance/scale.md#measurement-guides) and [Native acceptance plan](plans/native-execution.md).
 A correct full rebuild is a fallback, not incremental acceptance.
 
 ### Cross-package build measurements
@@ -145,8 +145,8 @@ Separate optional address queries from required PC and trap evidence.
 
 ### Review follow-up before 20
 
-Use the [NI07 and 05–19 review](scale-audit/ni07-through-19.md) as regression
-controls, not another implementation pass: identical branch destinations,
+Use the [large-project regression cases](performance/scale/regression-cases.md)
+as checks, not another implementation pass: identical branch destinations,
 folded Switch capacity, the second root after a joint build, overlapping
 supplier admission, trait order and serial error order. Keep the four Compact
 threshold pairs and masked backward-work case. Optional Watch failure must
@@ -385,7 +385,7 @@ import binding and checked MIR lowering before proposing persistent state.
 Keep cold scalar Storage 26/27 staging distinct from active expansion crossing
 32→33 definitions. The earlier staging fix is not an open regression by
 default. Recheck both with surviving calls, 128/129 site placement and unchanged
-VM layout. Reconcile [JIT review](architecture-audit/jit.md) MIR and update
+VM layout. Reconcile [JIT review](review/jit.md) MIR and update
 evidence separately. The [codegen proposal](plans/shared-codegen.md)
 still needs decisions on GC placement, LLVM and BX04 sequencing.
 
@@ -560,17 +560,17 @@ before changing architecture; these are not automatically scheduled phases.
 
 ### Cross-layer audit follow-ups
 
-Use the [architecture audit](architecture-audit/README.md) as hypotheses.
+Treat [subsystem findings](review.md#checks-by-subsystem) as hypotheses.
 Recheck remaining closure signatures, URI clipping, VM entry and task resume
 for duplicate proofs. Compare error order and work removed. At 23 measure
 Watch aliases and Buffer prefix reads with different loans, holes, cancellation
-and GC. Check [collector review](architecture-audit/gc.md) findings
+and GC. Check [collector review](review/gc.md) findings
 individually, including M3 against current fixes. The architecture viewer stays
 paused at P2; it is not an acceptance gate.
 
 ### HIR storage and attribute refactor
 
-[HIR review](architecture-audit/hir.md) retains declaration-input items 4–5 and 7–9;
+[HIR review](review/hir.md) retains declaration-input items 4–5 and 7–9;
 check item 6 at Runtime-only positional registration. Reassess visibility,
 reverse lookup, trait applicability, normalization, helper/test ownership and
 copied-source consumers. Complete private import/namespace/solver documentation

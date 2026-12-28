@@ -1,6 +1,6 @@
 # Runtime: separate entry, contention and retention
 
-[Evidence index](../performance-baseline.md) · [Publication contract](../architecture/runtime/reload.md) · [Scale release protocol](../scale-audit/l-reload.md)
+[Evidence index](../performance-baseline.md) · [Publication contract](../architecture/runtime/reload.md) · [Scale release protocol](scale/runtime-memory.md#revision-lifetimes)
 
 ## Rust SDK call and installation costs
 
@@ -195,7 +195,7 @@ independent first-update control; omission changes the question.
 ### Ten thousand corrections
 
 Use the 100k program, independent patches and one actor. This controls
-repeated replacement of one slot, not [rotating multi-actor updates](../scale-audit/l-reload.md).
+repeated replacement of one slot, not [rotating multi-actor updates](scale/runtime-memory.md#revision-lifetimes).
 
 The initial program includes the async task. Each independent 142-byte
 patch changes the same slot between 22 and 23. Check every result and

@@ -1,27 +1,31 @@
-# I · Distinct edges, mandatory roots and optional Watch
+# Bytecode verification at scale
 
-[Scale audit](README.md) · Keep the [wire limits](../spec/bytecode/encoding.md#limits-and-invalidation) separate from historical charges.
+[Large-project measurements](../scale.md#measurement-guides) · [Acceptance criteria](../../implementation-roadmap.md#scale-and-sustained-operation)
 
-The original [four threshold pairs](../architecture-audit/evidence.md#four-observed-thresholds)
+## Control flow and root storage
+
+Keep the [wire limits](../../spec/bytecode/encoding.md#limits-and-invalidation) separate from historical charges.
+
+The original [four threshold pairs](#four-observed-thresholds)
 are independent oracles. Hold all 2,560 Watch intervals fixed when
 varying stride in that experiment. The stride comparison below instead
 varies the number of retained intervals. Do not mix the two. At 8,192
 blocks, forward admission masked the separate backward limit; isolate
 backward work with a final Await even when a full run fails earlier.
 
-## Shared Switch control
+### Shared Switch control
 
 This is the I1 loop model at `896408c6d`, **before** distinct-successor
 processing. The counts are not current limits or CPU measurements.
 
-**Counterexample to a width-only gate.** Adapt the [Switch fixture](../../crates/kagari-bytecode/src/verify/tests.rs) to one initialized i32 selector, 32,768 unused reference locals, 32 consecutive single-word switches selecting one table and a final return. Use 32,768 distinct i32 keys. Set every case offset and the default to +1. Use the ordinary VM path with no Await, projected map or back edge.
-On a 64-bit target the arrays charge 32 × 32,769 × 8 = 8,388,864 bytes. The 1,048,576 case visits fit the [body work formula](../../crates/kagari-bytecode/src/verify.rs). Only 33 blocks are needed.
+**Counterexample to a width-only gate.** Adapt the [Switch fixture](../../../crates/kagari-bytecode/src/verify/tests.rs) to one initialized i32 selector, 32,768 unused reference locals, 32 consecutive single-word switches selecting one table and a final return. Use 32,768 distinct i32 keys. Set every case offset and the default to +1. Use the ordinary VM path with no Await, projected map or back edge.
+On a 64-bit target the arrays charge 32 × 32,769 × 8 = 8,388,864 bytes. The 1,048,576 case visits fit the [body work formula](../../../crates/kagari-bytecode/src/verify.rs). Only 33 blocks are needed.
 Yet the recorder alone performs 32 × 32,769 × 512 = **536,887,296 lane iterations** for 32 distinct edges. A distinct-successor walk would perform 16,384. These are source-level loop counts conditional on reaching preparation, independent of emitted machine instructions.
 
 Keep the original table as owner of arm order. Derive first-occurrence distinct offsets once per table, resolve against verified starts per use, and feed the same distinct relation to predecessor construction and reverse recording. Preserve every arm for dispatch and edge-sensitive consumers. Bound remaining genuinely distinct edges and visits. Test a second version with different destinations to expose accidental folding.
 [LLVM 19.1.7](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/IR/Verifier.cpp#L2829-L2861) validates PHI predecessor multiplicity and consistency of repeated entries. Kagari's root union is idempotent across identical destinations. Its ordered dispatch still needs distinct arm identities.
 
-## 08 · Shared operands, dispatch and canonical streams
+### Shared operands, dispatch and canonical streams
 
 The step 08 comparison
 uses the wasmparser 0.225 model of borrowing immutable signatures and
@@ -44,10 +48,10 @@ held in the spare record lanes. The old 16 MiB debit is gone. Work still
 charges enumeration, real edges, revisits and merges. Physical edge offsets,
 per-bank bounds, fallible growth and cancellation remain.
 
-Using the [06 setup](j-residency.md#06--source-free-control), release, one
+Using the [source-free setup](runtime-memory.md#source-free-control), release, one
 process per revision, wrap System allocations around independent admission
 and then around VM-only ProjectionFacts preparation. Repeat through the
-standalone codec. The [threshold pair](../architecture-audit/evidence.md)
+standalone codec. The [threshold pair](#historical-admission-thresholds)
 with 1,024 choices, 40,000 spare scalars and 2,046 uses took 27,642,275
 bytes above the live input at peak and retained 8,602,117 bytes. After
 sharing, the same case took 10,951,047 and 258,569 bytes. Use 2,047 now
@@ -85,16 +89,16 @@ and load with a matched workspace and byte-identical KBC. Cold and warm
 checksums matched 06 with 2,566 VM and 2,610 AOT entries. Broad trace
 returned 59873961903 then 59873961907 after adoption, including two
 fallback transfers on AOT. These are single observations, including
-the provider difference. The [branch control](ni07-through-19.md#one-destination-two-arms)
+the provider difference. The [branch control](regression-cases.md#one-destination-two-arms)
 checks identical destinations without a Switch.
 
-## 08 · Forward state, suspension and Watch replay
+### Forward state, suspension and Watch replay
 
 Use independent `await_fixture(Unit)` bodies as in
-[async_cases](../../crates/kagari-bytecode/src/verify/tests/async_cases.rs).
+[async_cases](../../../crates/kagari-bytecode/src/verify/tests/async_cases.rs).
 Set the reference bank to 32,768 Future slots, with slot 0 a parameter.
 Install the matching service and measure `VerifiedCompactProgram::new`
-after constructing each draft. The [06 allocator](j-residency.md#06--source-free-control)
+after constructing each draft. The [source-free allocator probe](runtime-memory.md#source-free-control)
 counts peak requested heap bytes above that starting point and live change
 after admission. These include persistent results, exclude the input and
 do not measure process RSS. Windows x64 i9-12900K, Rust 1.100.1 MSVC,
@@ -165,17 +169,17 @@ even as other words change. Query-time subtraction yields disjoint
 debugger demand. Maps belong to the exact leased body. No wire field
 or host authority changed.
 
-### Combined solver and linking
+#### Combined solver and linking
 
-[Backward demand](../../crates/kagari-bytecode/src/verify/demand.rs)
+[Backward demand](../../../crates/kagari-bytecode/src/verify/demand.rs)
 now owns the predecessor list, event grouping, touched rows and one
-reusable lane per block. Suspension and [ordinary local roots](../../crates/kagari-bytecode/src/verify/roots.rs)
+reusable lane per block. Suspension and [ordinary local roots](../../../crates/kagari-bytecode/src/verify/roots.rs)
 supply different events and record different positions. Each transfer
 uses two bounded u32 ordinals and two u64 masks. Sort sparse results,
 or scan in block order when cheaper. Record zero at a gap so a run
 cannot leak across an unrelated branch. Retain usage for native code,
 poll during propagation, and charge each placement separately under
-[F7](../spec/bytecode/encoding.md#limits-and-invalidation). The interpreter
+[F7](../../spec/bytecode/encoding.md#limits-and-invalidation). The interpreter
 requires a complete map. Optional Native projection may decline before
 entry. Scalar-only Watch still checks initialization and reachability
 without constructing backward debugger demand.
@@ -199,3 +203,122 @@ The five historical byte debits are retired. Sparse forward windows
 still pay for each genuinely different merge and can exhaust the body
 work allowance. The dense-event peak and query cost above remain
 tradeoffs. No exhaustive platform, workspace or large-scale run was made.
+
+## Historical admission thresholds
+
+These results belong to `688ad383c`, not current limits. The direct and
+wire outcomes also repeated at `2a9b5244a` (JIT disabled for projection).
+Use [the updated solver measurements](#control-flow-and-root-storage) for
+subsequent behavior. Keep Watch initialization and interval layout fixed
+when comparing strides; the later replay uses different inputs.
+
+Windows x86-64, rustc 1.100.1, workspace test profile and default features.
+A temporary Rust driver linked the built libraries and called the public
+bytecode APIs. No compiler or runtime instrumentation was used. These are
+admission results. Payload calculations exclude headers and allocator
+overhead. No timings, process peaks or speedups are inferred.
+
+### Four observed thresholds
+
+| Case | Control | Paired input | Observed effect |
+| --- | --- | --- | --- |
+| Watch | 2,560 intervals, stride 2 | Same intervals, stride 64 | All 2,560 retained versus zero. Both keep the return origin. |
+| Forward flow | 8,191 blocks, 32,768 reference slots | 8,192 blocks, same slots | First admitted. Second fails with `flow state memory per function`. |
+| Switch | 2,046 uses of one table | 2,047 uses, same table | First admitted. Second fails with `expanded window and switch bytes per function`. |
+| Await | 16,200 sites in one block | 16,384 sites, same bank | First retains 16,200 records. Second fails with `park liveness bytes per function`. |
+
+Direct [verification](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify.rs#L383)
+and bytecode round trips agree on these outcomes. The first three use
+[standalone encoding and decoding](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/wire.rs#L53-L68).
+The last uses [explicit companions](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/artifact.rs#L68-L86).
+
+### Reproduction
+
+Use the [test fixture](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify/tests.rs#L44-L114)
+with unit result, one private function, one module and no entry. Emit
+a final `ReturnUnit` for each program. Generate fresh inputs per case.
+
+1. **Watch.** Use 32,768 i32 locals. Initialize slots `j × stride`
+   for j from 0 through 511 and slot 1 with `LoadImmI 7`. Set `base`
+   to the next word PC. Emit 4,096 single-word moves from slot 0 to 1.
+   Give each spaced slot a watch from `base` through the return.
+   Watch slot 1 for one word at every odd offset relative to `base`.
+   Attach one 20-byte document and a source span `1..3` on the return.
+   At stride 64, shortening the sequence to 4,000 moves and 2,000
+   short intervals preserves all 2,512 watches. The direct case used
+   parameters as initial values, a zero base and a synthetic return
+   origin. The wire case uses the explicit initializers and source
+   origin above.
+   [The sweep](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify/origins.rs#L216-L287)
+   would store `4097 × 512 × 16 = 33,562,624` bytes of word entries at
+   stride 64 before headers, counts and events. Stride 2 uses 16 words.
+2. **Flow.** Use uninitialized String reference locals, no reads and
+   no outgoing window. Emit `B − 1` single-word forward jumps, offset
+   +1. At 8,192 blocks reducing the bank to 32,704 also succeeds. Call
+   [local_roots](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify/roots.rs#L177-L196)
+   on function zero after each success. Both return a map. There is no
+   Await. At `688ad383c` the forward bitmap charge covered the same
+   block count and at least the backward row width. With equal byte
+   ceilings the separate backward scratch check could not fail first.
+   This is a deduction, not an isolated backward measurement.
+3. **Switch.** Use one i32 parameter, 40,000 unused i32 locals and a
+   table with distinct i32 keys 0 through 1,023. All arms and the default
+   jump +1. Each one-word Switch selects parameter 0 and table 0. The
+   wide bank keeps [work](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify.rs#L773-L791)
+   sufficient to isolate storage. Targets occupy `2046 × 1025 × 8`
+   bytes, 16 bytes below 16 MiB. One more use crosses the threshold
+   even with one distinct successor per instruction.
+4. **Await.** Use the [resume fixture and Future provider](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify/tests/async_cases.rs#L44-L107)
+   with i32 payload. Resize the reference bank to 32,768 with String
+   slots. Repeatedly await reference 0 into scalar 0, the only scalar.
+   The continuation needs the operand again until the final Await.
+   At 16,384 sites each bitmap needs 4,096 bytes. The bits alone fill
+   64 MiB. Obtain the unchanged Future dependency from the admitted
+   smaller product with [to_packages](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/artifact.rs#L215).
+   Encode each root with `encode_unverified` and pass the non-root
+   package to `verify_executable`. The larger root reaches the intended
+   verification limit inside the artifact error.
+
+**Setup controls.** An initial 32,768-parameter Watch signature stopped
+at encoder [type work](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/wire/types.rs#L95-L116)
+before Watch analysis. The local initializer form avoids that confounder.
+An absent manifest dropped the diagnostic payload and a synthetic return
+alone supplied no decoded source origin. The final wire pair uses explicit
+source evidence. The Future fixture requires multiple deliveries so
+standalone encoding failed before verification. Using the companion
+route kept the service declaration intact.
+
+### Package and URI boundaries
+
+**Package environment.** Call [PackageEnvironment::new](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-source/src/package.rs#L101-L134)
+on a sorted map of independent packages named `pkg0`, `pkg1` and so on
+with default scopes. Construction succeeds for 4,096 entries and returns
+`PackageLimitExceeded` for 4,097. For two packages, insert distinct
+`alias{i}` names from the first to the second. 16,384 aliases succeed
+and 16,385 return `EdgeLimitExceeded`. These are two independent checks
+during environment construction. [Acquisition defaults](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-package/src/graph.rs#L24-L36)
+and [snapshot construction](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-package/src/snapshot.rs#L116)
+are separate. Neither a complete build nor an end-to-end capacity limit
+was measured.
+
+**URI.** Use the private unit function above with only a return, a
+20-byte document and a source origin at `0..1`. Compare ASCII URIs and
+URIs with a final U+754C after a run of ASCII letters. In both cases
+[admission](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify/origins.rs#L28-L41)
+retains the manifest at 4,096 UTF-8 bytes and drops it at 4,097. Direct
+verification and the encode/decode route both admit the program.
+The [handoff](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-runtime/src/code.rs#L688-L699) and
+[second clipping operation](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-runtime/src/code/symbols.rs#L28-L41)
+were traced in code. This probe stopped before linking.
+
+### Separating downstream costs
+
+At `2a9b5244a` the successful wide cases also produced local root maps
+through `ProjectionFacts::prepare` without a mounted image. The rejected
+8,192-block case stopped **before** projection. At 32,704 rather than
+32,768 references it passed. The old layout implied 8,192 × 512 × 16 =
+64 MiB of root lanes, not an observed allocation on rejection. Forward
+admission masked the 32 MiB backward limit; the [later isolated solver
+control](#control-flow-and-root-storage) measures it independently. Repeat
+full link and patch separately from direct and wire admission. Projection
+and controlled compiler callbacks do not establish machine execution.
