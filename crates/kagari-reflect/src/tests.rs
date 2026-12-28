@@ -4,6 +4,25 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::sync::Arc;
 
+mod inputs;
+mod inventory;
+
+#[test]
+fn incomplete_source_never_returns_a_partial_inventory() {
+    let cancel = CancellationToken::default();
+    let input = Arc::new(SourceFile::new(
+        "incomplete.kgr",
+        "struct Ready; struct Broken {",
+    ));
+    let project = SemanticDb::default()
+        .snapshot(SourceSnapshot::single_file(input.clone()), &cancel)
+        .unwrap();
+    let error = Declarations::for_package(&project, input.module_identity().package(), &cancel)
+        .unwrap_err();
+    assert!(matches!(error, SelectionError::Syntax { file, .. } if file == "incomplete.kgr"));
+    assert!(project.signature_reuse().is_none());
+}
+
 #[test]
 fn selection_stays_before_signature_and_body_checks() {
     let cancel = CancellationToken::default();

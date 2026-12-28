@@ -1,0 +1,16 @@
+#[rpc::marker]
+#[rpc2::marker()]
+#[rpc::route("名字", id = 7u32, true, tags = [kind::Red, other = 3])]
+#[rpc::tag("first")]
+#[rpc::tag("second")]
+struct Request {
+    #[rpc::range(low = 0xff, high = 256u8, overflow = 4294967296, mismatch = 7u64, text = "7")]
+    val code: u8,
+    #[rpc::field = "payload"]
+    val body: String,
+}
+
+mod nested {
+    #[rpc::route(id = 11, id = 17)]
+    fn ping() {}
+}

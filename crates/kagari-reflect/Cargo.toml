@@ -7,6 +7,11 @@ description = "Read-only Kagari frontend queries for Rust source generators"
 
 [dependencies]
 kagari-base.workspace = true
+kagari-hir.workspace = true
 kagari-sema.workspace = true
 kagari-source.workspace = true
+kagari-types.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+kagari-package.workspace = true

@@ -335,7 +335,8 @@ signature lookup.
 #### Finding occurrences
 
 All supported owners expose one borrowed `attributes()` view. Put the lookup
-operations on that view so fields, functions and variants share the same rules.
+operations on that view so fields, functions and associated members share the
+same rules. The variant grammar accepts a name and a payload without attributes.
 
 | Operation on the view | Result |
 | --- | --- |
@@ -503,6 +504,25 @@ regressions passed, covering bare and qualified names, alias targets, two
 namespaces on a field and a metadata edit that preserves the derive and
 executable delta. CT1d checks the new decoded value at the consumer.
 Fixture formatting and the four local repository checks passed.
+
+**CT1c checkpoint.** `Module::declarations` and `Module::imports` borrow
+ordered HIR headers. Import leaves have separate sites under a single
+annotated `use`. Method binders and predicates are local to the method.
+Use `owner()` for inherited generics. A receiver has no written type.
+Written types use the existing lowering's ranges, which omit redundant
+outer grouping and use an empty range for an implicit callable result.
+The existing package loader owns discovery and missing-sibling errors.
+Disk and virtual clients can both transfer discovery parses to the frontend.
+No second index, automatic generation or semantic preparation was added.
+
+The first targeted HIR run exposed a parser recovery regression. A dangling
+`::` before `]` hid preceding attributes from the item dispatcher. Lookahead
+and recovery now retain the malformed attribute and its neighbors while
+diagnosing the separator. The original nine-fact assertion passes unchanged.
+Five SDK tests, two HIR and four syntax tests passed, including malformed
+input, physical locations, typed reads, configuration and snapshot reuse.
+Fixture formatting, structure, workspace format, Clippy and diff checks
+passed locally. The full matrix remains with CI.
 
 #### CT1 — Source declarations and generation
 

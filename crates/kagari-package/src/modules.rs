@@ -17,6 +17,7 @@ use kagari_syntax::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    mem,
     num::NonZeroUsize,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -72,11 +73,36 @@ pub trait SourceInput {
     ) -> Result<Option<SourceText>, PackageError>;
 }
 
+/// Optional handoff from discovery to the frontend for one acquisition.
+/// Readers may run concurrently. Draining one clone empties the shared queue.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DiscoveryParses(Option<Arc<Mutex<Vec<Parse>>>>);
+
+impl DiscoveryParses {
+    pub(crate) fn start(&mut self) {
+        self.0 = Some(Arc::default());
+    }
+
+    pub(crate) fn record(&self, parse: Parse) {
+        if let Some(parses) = &self.0 {
+            parses.lock().unwrap().push(parse);
+        }
+    }
+
+    pub(crate) fn take(&self) -> Vec<Parse> {
+        self.0
+            .as_ref()
+            .map(|v| mem::take(&mut *v.lock().unwrap()))
+            .unwrap_or_default()
+    }
+}
+
 /// Host-owned source collection with canonical, relative, slash-separated keys.
 #[derive(Debug, Clone, Default)]
 pub struct VirtualSources {
     pub(crate) files: BTreeMap<String, Arc<str>>,
     source_id: Option<String>,
+    parses: DiscoveryParses,
 }
 
 impl VirtualSources {
@@ -100,7 +126,18 @@ impl VirtualSources {
         Ok(Self {
             files: result,
             source_id: None,
+            parses: DiscoveryParses::default(),
         })
+    }
+
+    /// Retain successful physical parses from this acquisition for frontend reuse.
+    pub fn collect_parses(&mut self) {
+        self.parses.start();
+    }
+
+    /// Drain the discovery handoff. Other clones see an empty queue.
+    pub fn take_parses(&self) -> Vec<Parse> {
+        self.parses.take()
     }
 
     /// Assigns the caller's stable identity for this virtual project tree.
@@ -125,6 +162,10 @@ impl VirtualSources {
 }
 
 impl SourceInput for VirtualSources {
+    fn parsed(&self, parse: Parse) {
+        self.parses.record(parse);
+    }
+
     fn read(
         &self,
         path: &str,

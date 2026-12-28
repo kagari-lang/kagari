@@ -148,7 +148,12 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
             "{text}"
         );
     }
-    for tail in ["#[meta = [1 @]]", "#[derive = [Eq]"] {
+    for tail in [
+        "#[meta = [1 @]]",
+        "#[derive = [Eq]",
+        "#[meta = sample::]",
+        "#[tool::]",
+    ] {
         let source = SourceFile::new(
             "separator.kgr",
             format!("{}{tail} fn healthy() {{}}", "#[meta]".repeat(64)),

@@ -8,10 +8,16 @@
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
+    span::Span,
 };
+use kagari_hir::hir::item::Module as HirModule;
 use kagari_sema::db::{ModuleView, ProjectView};
-use kagari_source::{diagnostic::Diagnostic, source::SourceFile};
+use kagari_source::{diagnostic::Diagnostic, identity::FileSpan, source::SourceFile};
 use thiserror::Error;
+
+pub mod attributes;
+pub mod declaration;
+pub mod syntax;
 
 #[cfg(test)]
 mod tests;
@@ -47,6 +53,8 @@ impl<'a> Declarations<'a> {
     /// Imports and types can still be unresolved. Reject ambiguous owners,
     /// missing packages, invalid syntax and cancellation before exposing data.
     /// Dependencies and installed declarations require their own selection.
+    /// The caller supplies a complete input graph. Use the package loader to
+    /// discover external siblings before creating a filesystem or virtual view.
     pub fn for_package(
         project: &'a ProjectView,
         package: &PackageId,
@@ -96,6 +104,16 @@ pub struct Module<'a> {
 }
 
 impl<'a> Module<'a> {
+    fn hir(self) -> &'a HirModule {
+        &self.view.lowered().module
+    }
+
+    fn location(self, span: Span) -> FileSpan {
+        self.source()
+            .span(span)
+            .expect("HIR site belongs to its physical source")
+    }
+
     /// Fully qualified package and module identity.
     pub fn identity(self) -> &'a ModuleIdentity {
         self.view.identity()

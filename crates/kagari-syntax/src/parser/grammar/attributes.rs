@@ -181,7 +181,11 @@ impl Parser<'_> {
     fn after_attribute_segment(&self, cursor: &mut usize) -> Option<TokenKind> {
         let mut kind = self.nth_nontrivia_kind_from(cursor)?;
         while kind == TokenKind::ColonColon {
-            if !path_segment(&self.nth_nontrivia_kind_from(cursor)?) {
+            kind = self.nth_nontrivia_kind_from(cursor)?;
+            if kind == TokenKind::RBracket {
+                break;
+            }
+            if !path_segment(&kind) {
                 return None;
             }
             kind = self.nth_nontrivia_kind_from(cursor)?;
@@ -223,6 +227,15 @@ impl Parser<'_> {
             } else {
                 None
             };
+            // Prefix paths leave an incomplete separator unconsumed. Keep
+            // it on the attribute so the next attribute stays on this item.
+            if self.at(TokenKind::ColonColon)
+                && self.nth_nontrivia_kind(1) == Some(TokenKind::RBracket)
+            {
+                self.position(4, 0); // Attribute.close
+                self.error_here(DiagnosticKind::ExpectedPath);
+                self.bump_as_error();
+            }
             let close = self.expect(TokenKind::RBracket, DiagnosticKind::UnexpectedToken);
             let site = self.end(mark);
             let attribute = Attribute {
