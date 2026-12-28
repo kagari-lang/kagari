@@ -9,7 +9,7 @@ pub mod shared;
 pub(crate) mod traits;
 
 use self::{
-    conflicts::PrivateImports,
+    conflicts::NamedImports,
     effects::Effects,
     layout::Layout,
     leaf::{Bindings, Leaf},
@@ -53,6 +53,8 @@ pub struct ImportSuggestion {
     pub label: String,
     pub path: String,
     pub target: DefinitionId,
+    /// True only for a selected Value constructor, not its same-ID Type.
+    pub unit_constructor: bool,
     pub origin: FileSpan,
     pub replacement: String,
     pub import: Option<SourceEdit>,
@@ -257,6 +259,11 @@ pub fn suggestions(
                 .occupied
         })
         .unwrap_or_default();
+    // An invalid explicit application can still have a valid local head.
+    // A repair must not redirect it to an unrelated qualified value.
+    if query.exact && query.namespace == NameNamespace::Value && locals.contains(query.spelling) {
+        return Ok(Vec::new());
+    }
     suggestions_at(
         view,
         importer,
@@ -367,10 +374,10 @@ pub(super) fn suggestions_at(
                 let path = format!("{prefix}::{name}");
                 let Some(ImportTarget {
                     target,
-                    namespace,
+                    resolved,
                     bindings,
                     trait_id,
-                    variant,
+                    pattern_constructor,
                 }) = import_target(view, importer, &path, namespaces, cancel)?
                 else {
                     continue;
@@ -385,6 +392,7 @@ pub(super) fn suggestions_at(
                 else {
                     continue;
                 };
+                let namespace = resolved.namespace();
                 let shadowed = shadowed_names.contains(name);
                 let names = importer.names();
                 let current = names
@@ -407,13 +415,14 @@ pub(super) fn suggestions_at(
                 let can_insert = if conflict || bindings.is_none() {
                     false
                 } else {
-                    let checks = match &mut private_imports {
-                        Some(checks) => checks,
-                        None => {
-                            private_imports.insert(PrivateImports::new(view, importer, cancel)?)
-                        }
-                    };
-                    !checks.captures(name, variant, cancel)?
+                    let checks = NamedImports::prepare(
+                        &mut private_imports,
+                        view,
+                        importer,
+                        Visibility::Private,
+                        cancel,
+                    )?;
+                    !checks.captures(name, pattern_constructor, cancel)?
                         && match trait_id {
                             Some(id) => effects.trait_safe(
                                 &id,
@@ -458,6 +467,7 @@ pub(super) fn suggestions_at(
                     label,
                     path,
                     target,
+                    unit_constructor: matches!(resolved, ResolvedTarget::UnitConstructor(_)),
                     origin,
                     replacement,
                     bindings: import.as_ref().and(bindings),
@@ -485,10 +495,10 @@ pub(super) fn suggestions_at(
 
 struct ImportTarget {
     target: DefinitionId,
-    namespace: NameNamespace,
+    resolved: ResolvedTarget,
     bindings: Option<Bindings>,
     trait_id: Option<DefinitionId>,
-    variant: bool,
+    pattern_constructor: bool,
 }
 
 /// A use leaf checks both namespaces, including for an anonymous alias.
@@ -504,26 +514,24 @@ fn import_target(
     let Some(leaf) = Leaf::lookup(importer, &parts, None, cancel)? else {
         return Ok(None);
     };
-    let get = |ns| {
-        leaf.hit(ns)
-            .and_then(|hit| definition(importer, &hit.target))
-    };
-    let Some((namespace, target)) = namespaces.iter().find_map(|&ns| Some((ns, get(ns)?))) else {
+    let Some((resolved, target)) = namespaces.iter().find_map(|&ns| {
+        let resolved = leaf.hit(ns)?.target;
+        Some((resolved, definition(importer, &resolved)?))
+    }) else {
         return Ok(None);
     };
-    let variant = NameNamespace::ALL
-        .into_iter()
-        .filter_map(get)
-        .any(|id| id.kind() == Some(DefinitionKind::Variant));
-    let trait_id = get(NameNamespace::Type)
+
+    let trait_id = leaf
+        .hit(NameNamespace::Type)
+        .and_then(|hit| definition(importer, &hit.target))
         .filter(|id| id.kind() == Some(DefinitionKind::Trait))
         .cloned();
     Ok(Some(ImportTarget {
         target: target.clone(),
-        namespace,
+        resolved,
         bindings: leaf.bindings(view, importer, Visibility::Private),
         trait_id,
-        variant,
+        pattern_constructor: leaf.pattern_constructor(),
     }))
 }
 
@@ -557,7 +565,9 @@ pub(super) fn resolve(
 
 fn definition<'a>(importer: ModuleView<'a>, target: &ResolvedTarget) -> Option<&'a DefinitionId> {
     match target {
-        ResolvedTarget::Source(target) => importer.names().catalog.source_definition(target),
+        ResolvedTarget::Source(target) | ResolvedTarget::UnitConstructor(target) => {
+            importer.names().catalog.source_definition(target)
+        }
         ResolvedTarget::Namespace(_) => None,
     }
 }

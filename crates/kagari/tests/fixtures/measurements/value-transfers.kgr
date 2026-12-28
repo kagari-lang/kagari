@@ -1,0 +1,242 @@
+use alloc::buffer::Buffer;
+
+value struct PlayerId {
+    val bits: u64,
+}
+
+fn seed() -> Buffer<PlayerId> {
+    val ids: Buffer<PlayerId> = Buffer::new(128);
+    var i = 0u64;
+    while i < 128 {
+        ids.write(i, PlayerId { bits: i });
+        i += 1;
+    }
+    ids
+}
+
+static val IDS: Buffer<PlayerId> = seed();
+
+pub fn replace(n: u64, split: u64) -> u64 {
+    val ids = IDS;
+    var sum = 0u64;
+    var i = 0u64;
+    while i < n {
+        val index = (37u64 * i) % 128;
+        val old = ids.read(index).bits;
+        val next = if i < split {
+            old + 1
+        } else {
+            old - 1
+        };
+        ids.write(index, PlayerId { bits: next });
+        sum += next;
+        i += 1;
+    }
+    sum + ids.read(0).bits + ids.read(127).bits
+}
+
+pub fn snapshot() -> [u64] {
+    val copy = IDS.to_array(128);
+    val result = [0u64; 128];
+    var i = 0u64;
+    while i < 128 {
+        result[i] = copy[i].bits;
+        i += 1;
+    }
+    result
+}
+
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+value struct Wrap<T> {
+    val item: T,
+}
+
+pub fn nested(n: u64) -> i32 {
+    var p = Wrap { item: Point { x: 5, y: -7 } };
+    var i = 0u64;
+    while i < n {
+        p = Wrap { item: Point { x: p.item.x + 1, ..p.item } };
+        i += 1;
+    }
+    p.item.x + p.item.y
+}
+
+static val POINTS: Vec<Wrap<Point>> = Vec::with_capacity(128);
+
+pub fn grow() {
+    val points = POINTS;
+    var i = 0u64;
+    while i < 128 {
+        points.push(Wrap { item: Point { x: i as i32, y: -7 } });
+        i += 1;
+    }
+    val saved = points[127];
+    POINTS[127] = Wrap { item: Point { x: -13, ..saved.item } };
+    points.push(saved);
+}
+
+pub fn reserve_points(extra: u64) {
+    POINTS.reserve(extra);
+}
+
+pub fn check_points() -> u64 {
+    val points = POINTS;
+    if points.len() != 129 {
+        return 0;
+    }
+    var i = 0u64;
+    while i < 129 {
+        val p = points[i].item;
+        val x = match i {
+            127 => -13,
+            128 => 127,
+            _ => i as i32,
+        };
+        if p.x != x || p.y != -7 {
+            return 0;
+        }
+        i += 1;
+    }
+    points.capacity()
+}
+
+static val SLOTS: Buffer<Wrap<Point>> = Buffer::new(10);
+
+pub fn store_then_read(at: u64, value: i32, index: u64) -> i32 {
+    SLOTS.write(at, Wrap { item: Point { x: value, y: -7 } });
+    val result = SLOTS.read(index).item;
+    result.x + result.y
+}
+
+pub fn release(at: u64) {
+    SLOTS.release(at, 1);
+}
+
+value struct TaggedPoint {
+    val point: Point,
+    val tag: i32,
+}
+
+pub fn tagged(i: u64) -> i32 {
+    val p = TaggedPoint { point: Point { x: -3, y: 11 }, tag: 5 };
+    val a = [p, TaggedPoint { tag: 13, ..p }];
+    val old = a[i];
+    a[i] = TaggedPoint { point: Point { y: 19, ..old.point }, ..old };
+    old.point.y + a[i].point.x * a[i].point.y + a[i].tag
+}
+
+value struct Empty {}
+
+static val EMPTY: [Empty] = [Empty {}; 128];
+
+pub fn discard(index: u64) -> i32 {
+    val unused = EMPTY[index];
+    42
+}
+
+pub fn callback(n: u64) -> i32 {
+    val ranges = Vec::from_fn(n, |j| (j as i32)..((j as i32) + 42));
+    if n == 0 {
+        return 0;
+    }
+    var i = 0u64;
+    while i < n {
+        val range = ranges[i];
+        if range.start != (i as i32) || range.end != (i as i32) + 42 {
+            return -1;
+        }
+        i += 1;
+    }
+    val last = ranges[n - 1];
+    (ranges.len() as i32) + last.start + last.end
+}
+
+static var TRACE: u64 = 0;
+
+pub fn interrupted(n: u64) -> u64 {
+    val points =
+        Vec::from_fn(n, |j| {
+            TRACE = TRACE * 10 + j + 1;
+            if j == 2 {
+                panic("stop");
+            }
+            Point { x: j as i32, y: -7 }
+        });
+    TRACE + points.len()
+}
+
+enum Lookup {
+    Found(PlayerId),
+    Missing,
+}
+
+pub fn project(bits: u64, present: bool) -> u64 {
+    val item = if present {
+        Lookup::Found(PlayerId { bits })
+    } else {
+        Lookup::Missing
+    };
+    match item {
+        Lookup::Found(id) => id.bits,
+        Lookup::Missing => 9,
+    }
+}
+
+static var EFFECT: i32 = 0;
+static var LAST: Lookup = Lookup::Missing;
+static var SNAPSHOT: Option<Point> = None;
+
+fn lookup(bits: u64) -> Lookup {
+    val item = Lookup::Found(PlayerId { bits });
+    EFFECT = 1;
+    item
+}
+
+fn relay(p: Point) -> Point {
+    p
+}
+
+fn forward(make: fn() -> Point) -> Point {
+    val item = relay(make());
+    EFFECT = 2;
+    item
+}
+
+fn extract(bits: u64) -> PlayerId {
+    val item = if bits == 0 {
+        Lookup::Missing
+    } else {
+        Lookup::Found(PlayerId { bits })
+    };
+    val id = match item {
+        Lookup::Found(value) => value,
+        Lookup::Missing => PlayerId { bits: 0 },
+    };
+    EFFECT = 3;
+    id
+}
+
+static var ID: Option<PlayerId> = None;
+
+pub fn publish(kind: i32) {
+    EFFECT = -1;
+    match kind {
+        1 => {
+            LAST = lookup(42);
+        },
+        2 => {
+            SNAPSHOT = Some(forward(|| Point { x: 5, y: 7 }));
+        },
+        _ => {
+            ID = Some(extract(42));
+        },
+    }
+}
+
+pub fn observed() -> i32 {
+    EFFECT
+}

@@ -482,13 +482,15 @@ impl MainLoop<'_> {
                     .get_mut(&id)
                     .expect("active request")
                     .inputs = document.discovery.unwrap_or_default();
-                if document.request.needs_completion_owners()
+                if !inputs.owner_versions.is_empty()
                     || matches!(document.request, DocumentRequest::CheckRoot(_))
                     || (!library::reserved(document.file.name())
                         && matches!(
                             document.request,
                             DocumentRequest::Semantic(
-                                SemanticRequest::Definition | SemanticRequest::Hover,
+                                SemanticRequest::Definition
+                                    | SemanticRequest::Hover
+                                    | SemanticRequest::Signature,
                                 _
                             )
                         ))
@@ -606,7 +608,7 @@ impl MainLoop<'_> {
             return Admission::Wait;
         }
         let mut inputs = DocumentInputs::default();
-        let needs_versions = document.request.needs_completion_owners();
+        let needs_versions = document.request.needs_owner_versions(self.client);
         let mut consumers = Vec::new();
         let mut waiting = false;
         for (key, version) in &document.contexts {

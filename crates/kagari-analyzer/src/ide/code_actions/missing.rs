@@ -1,14 +1,15 @@
 //! Append to a checked braced constructor or match without touching written entries.
 
-use super::{EditPlan, EditTarget};
+use super::{EditPlan, EditTarget, EmptyMatch};
 use crate::{
-    AnalyzerQueries,
     file::{FileQueries, SelectedBody},
     ide::{
         constructors::{self, FieldOwner},
         cursor,
         imports::{self, SourceEdit},
+        placeholder::CoreTodo,
     },
+    scope::ScopeIndex,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -17,38 +18,95 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::{
-    hir::{expr::ExprKind, ids::ExprId},
+    hir::{
+        expr::ExprKind,
+        ids::{BodyOwner, ExprId},
+    },
     imports::catalog::LookupResult,
 };
 use kagari_sema::{
     analysis::error::AnalysisError,
-    db::ProjectView,
-    declarations::{Declaration, DeclarationId},
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
 };
-use kagari_source::source::SourceFile;
-use kagari_syntax::ast::{
-    borrow::Ast,
-    expr::{FieldInitList, MatchArmList},
-    visit::NodeRef,
+use kagari_syntax::{
+    ast::{
+        borrow::Ast,
+        expr::{FieldInitList, MatchArmList},
+        visit::NodeRef,
+    },
+    parser::ParseLimits,
 };
 use kagari_types::{
     names::NameNamespace,
+    scalar::BuiltinType,
+    surface::builtin_type,
     ty::{Ty, TyKind},
 };
 use std::collections::HashSet;
 
 const TODO: &str = "__todo";
 
-pub(super) fn entries(
+pub(super) enum Request<'a> {
+    Fields,
+    Diagnostic(&'a [String]),
+    Empty(NodeRef<'a>),
+}
+
+fn complete(list: Ast<'_, MatchArmList>) -> bool {
+    list.data().open.as_ref().is_some() && list.data().close.as_ref().is_some()
+}
+
+fn arms_fit(limits: ParseLimits) -> bool {
+    // Reserve list, arm, payload rest and call with its callee and arguments.
+    limits.max_nesting >= 4 && limits.max_tree_depth >= 12
+}
+
+pub(super) fn empty_match(
     view: &ProjectView,
-    source: &SourceFile,
-    span: Span,
-    uncovered: Option<&[String]>,
+    module: ModuleView<'_>,
+    at: usize,
     cancel: &CancellationToken,
-) -> Result<Option<EditPlan>, AnalysisError> {
-    let Some(module) = view.queries().analysis_at(source.id(), span.start) else {
+) -> Result<Option<EmptyMatch>, AnalysisError> {
+    let span = Span::new(at, at);
+    let syntax = module.syntax();
+    let Some((node, limits)) = cursor::covering(
+        NodeRef::ModuleBody(syntax.body()),
+        span,
+        cursor::limits(module),
+        cancel,
+        |node, limits| {
+            let NodeRef::MatchExpr(expr) = node else {
+                return None;
+            };
+            let list = expr.arms();
+            let braces = list.body_span();
+            (braces.start < at
+                && at < braces.end
+                && list.data().arms.entries.is_empty()
+                && complete(list))
+            .then_some((node, limits))
+        },
+    )?
+    else {
         return Ok(None);
     };
+    let plan = if arms_fit(limits) {
+        entries(view, module, span, Request::Empty(node), cancel)?
+    } else {
+        None
+    };
+    Ok(Some(EmptyMatch { plan }))
+}
+
+pub(super) fn entries(
+    view: &ProjectView,
+    module: ModuleView<'_>,
+    span: Span,
+    request: Request<'_>,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    let syntax = module.syntax();
     if !module.declarations_eligible(cancel)? {
         return Ok(None);
     }
@@ -61,14 +119,23 @@ pub(super) fn entries(
     };
     let facts = file.facts();
     let hir = &facts.lowered.module;
-    let syntax = module.syntax();
     for (id, range) in hir.nodes.body_expression_sites(owner) {
         cancel.check()?;
-        let scrutinee = match (uncovered, hir.expr(id).kind) {
-            (None, ExprKind::StructInit { base: None, .. }) if range == span => None,
-            (Some(names), ExprKind::Match { scrutinee, .. })
+        let scrutinee = match (&request, hir.expr(id).kind) {
+            (Request::Fields, ExprKind::StructInit { base: None, .. }) if range == span => None,
+            (Request::Diagnostic(names), ExprKind::Match { scrutinee, .. })
                 if hir.expr_span(scrutinee) == span =>
             {
+                Some((*names, scrutinee))
+            }
+            (Request::Empty(node), ExprKind::Match { scrutinee, .. })
+                if node.body_span() == range =>
+            {
+                let Some(names) =
+                    constructors::uncovered(&file, owner, hir.expr_span(scrutinee), cancel)?
+                else {
+                    return Ok(None);
+                };
                 Some((names, scrutinee))
             }
             _ => continue,
@@ -85,27 +152,30 @@ pub(super) fn entries(
         {
             return Ok(None);
         }
-        let Some(node) = cursor::covering(
-            NodeRef::ModuleBody(syntax.body()),
-            range,
-            cursor::limits(module),
-            cancel,
-            |node, limits| {
-                // A payload rest adds a pattern. A TODO path enters expression
-                // and prefix parsing. Reserve their list, slot and path nodes.
-                (node.body_span() == range
-                    && matches!(node, NodeRef::StructExpr(_) | NodeRef::MatchExpr(_))
-                    && limits.max_nesting >= 2
-                    && limits.max_tree_depth >= 8)
-                    .then_some(node)
-            },
-        )?
-        else {
-            return Ok(None);
+        let node = match request {
+            Request::Empty(node) => Some(node),
+            _ => cursor::covering(
+                NodeRef::ModuleBody(syntax.body()),
+                range,
+                cursor::limits(module),
+                cancel,
+                |node, limits| {
+                    let fits = match node {
+                        NodeRef::StructExpr(_) => {
+                            limits.max_nesting >= 2 && limits.max_tree_depth >= 8
+                        }
+                        NodeRef::MatchExpr(expr) => complete(expr.arms()) && arms_fit(limits),
+                        _ => false,
+                    };
+                    (fits && node.body_span() == range).then_some(node)
+                },
+            )?,
         };
         return match (node, scrutinee) {
-            (NodeRef::StructExpr(literal), None) => fields(&file, id, literal.field_list(), cancel),
-            (NodeRef::MatchExpr(expr), Some((names, value))) => {
+            (Some(NodeRef::StructExpr(literal)), None) => {
+                fields(&file, id, literal.field_list(), cancel)
+            }
+            (Some(NodeRef::MatchExpr(expr)), Some((names, value))) => {
                 let Some(ty) = facts.typed.type_table().expr_type(value) else {
                     return Ok(None);
                 };
@@ -192,12 +262,15 @@ fn fields(
     } else {
         "Fill missing fields"
     };
+    let DeclarationId::Definition(id) = &target.id else {
+        return Ok(None);
+    };
     Ok(append(
         file.module.source().text(),
         NodeRef::FieldInitList(list),
         last,
         trailing,
-        target,
+        EditTarget::Declaration(id.clone(), target.origin),
         title,
         parts,
     ))
@@ -211,9 +284,6 @@ fn arms(
     names: &[String],
     cancel: &CancellationToken,
 ) -> Result<Option<EditPlan>, AnalysisError> {
-    if list.data().close.as_ref().is_none() {
-        return Ok(None);
-    }
     let TyKind::Enum(owner) = ty.kind() else {
         return Ok(None);
     };
@@ -221,14 +291,35 @@ fn arms(
     let Some(enumeration) = catalog.enumeration(&owner.declaration) else {
         return Ok(None);
     };
-    let at = list.body_span().start;
-    if names.is_empty()
-        || ty.is_unresolved()
-        || !free(file, &file.bindings_in_scope(at, at).occupied, cancel)?
-    {
+    if names.is_empty() || ty.is_unresolved() {
         return Ok(None);
     }
-    let Some(path) = enum_path(view, file, &owner.declaration, ty, cancel)? else {
+    let facts = file.facts();
+    // The closing brace is outside every written arm's pattern bindings.
+    let at = list.body_span().end - 1;
+    let (_, mut occupied) = ScopeIndex::at(facts.lowered, facts.names, at, at, cancel);
+    if let Some(BodyOwner::Function(id)) = file.body_owner() {
+        let Some(function) = facts.typed.signatures().function(id) else {
+            return Ok(None);
+        };
+        for parameter in &function.generic_params {
+            cancel.check()?;
+            occupied.insert(&parameter.name);
+        }
+    }
+    let todo = CoreTodo::resolve(file.module, cancel)?;
+    let Some((call, target)) = todo.call(|name| occupied.contains(name)) else {
+        return Ok(None);
+    };
+    let Some((path, head)) = enum_path(view, file, &owner.declaration, ty, &occupied, cancel)?
+    else {
+        return Ok(None);
+    };
+    let origin = |id: &DefinitionId| {
+        view.declaration(&DeclarationId::Definition(id.clone()))
+            .map(|d| d.origin)
+    };
+    let (Some(path_origin), Some(todo_origin)) = (origin(&head), origin(target)) else {
         return Ok(None);
     };
     // The checker emits uncovered variants in declaration order. Even a
@@ -244,7 +335,7 @@ fn arms(
             return Ok(None);
         }
         parts.push(format!(
-            "{path}::{}{} => {TODO}",
+            "{path}::{}{} => {call}",
             variant.name,
             constructors::pattern_suffix(variant)
         ));
@@ -268,7 +359,12 @@ fn arms(
         NodeRef::MatchArmList(list),
         last,
         trailing,
-        &enumeration.declaration,
+        EditTarget::MatchArms {
+            applied: ty.clone(),
+            enumeration: enumeration.declaration.origin,
+            path: (head, path_origin),
+            todo: (target.clone(), todo_origin),
+        },
         "Add missing match arms with TODOs",
         parts,
     ))
@@ -279,8 +375,9 @@ fn enum_path(
     file: &FileQueries<'_>,
     owner: &DefinitionId,
     expected: &Ty,
+    occupied: &HashSet<&str>,
     cancel: &CancellationToken,
-) -> Result<Option<String>, AnalysisError> {
+) -> Result<Option<(String, DefinitionId)>, AnalysisError> {
     let names = file.module.names();
     // A re-export can rename a type before the local import, including
     // through a glob. Confirm the actual binding in the consuming module.
@@ -289,10 +386,12 @@ fn enum_path(
         cancel.check()?;
         if name != "_"
             && is_identifier(name)
+            && !occupied.contains(name)
+            && !matches!(builtin_type(name), Some(ty) if ty != BuiltinType::String)
             && let Some(id) = imports::resolve(file.module, name, NameNamespace::Type, cancel)?
             && constructors::denotes_enum(file, &id, owner, expected)
         {
-            return Ok(Some(name.to_owned()));
+            return Ok(Some((name.to_owned(), id)));
         }
     }
     // A new foreign path can change package participation and trait
@@ -307,7 +406,12 @@ fn enum_path(
     {
         return Ok(None);
     }
-    constructors::qualified_enum(view, file, owner, cancel)
+    Ok(constructors::qualified_enum(view, file, owner, cancel)?
+        .filter(|path| {
+            path.split_once("::")
+                .is_some_and(|(root, _)| !occupied.contains(root))
+        })
+        .map(|path| (path, owner.clone())))
 }
 
 fn free(
@@ -330,13 +434,10 @@ fn append(
     list: NodeRef<'_>,
     last: Option<Span>,
     trailing: bool,
-    target: &Declaration,
+    target: EditTarget,
     title: &str,
     parts: Vec<String>,
 ) -> Option<EditPlan> {
-    let DeclarationId::Definition(id) = &target.id else {
-        return None;
-    };
     let span = list.body_span();
     let close = span.end.checked_sub(1)?;
     let body = source.get(span.start..close)?;
@@ -387,6 +488,6 @@ fn append(
     Some(EditPlan {
         title: title.into(),
         edits,
-        target: Some(EditTarget::Declaration(id.clone(), target.origin)),
+        target: Some(target),
     })
 }

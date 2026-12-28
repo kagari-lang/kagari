@@ -1,0 +1,38 @@
+mod first {
+    use core::ops::Fn;
+
+    pub struct Tag<T>;
+
+    pub fn carry<A>(item: A) -> A {
+        item
+    }
+
+    impl Fn<()> for Tag<i32> {
+        type Output = i32;
+
+        fn call(self, args: ()) -> i32 {
+            1
+        }
+    }
+}
+
+mod other {
+    pub struct Tag<T>;
+}
+
+mod facade {
+    pub use super::first::*;
+
+    pub struct Tag {}
+}
+
+use self::facade::Tag as T;
+use self::first::carry as forward;
+
+fn edit(record: T) {
+    val fresh = T::<i32>;
+    val called = T::<i32>();
+    val direct = first::Tag::<i32>();
+    val callback = forward::<bool>;
+    val answer = forward::<bool>(true);
+}

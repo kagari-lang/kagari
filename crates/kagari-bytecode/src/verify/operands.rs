@@ -261,6 +261,13 @@ impl Operands {
 }
 
 impl WindowRange {
+    /// Scalar positions in the current snapshot, including any inline fields
+    /// introduced by native binding. Both endpoints are outgoing-bank relative.
+    pub(crate) fn scalar_range(&self) -> Range<u16> {
+        let start = self.offsets[1];
+        start..start + self.counts[1]
+    }
+
     /// Index a reaching move in bank order (roots, then scalars). Neither
     /// the move nor these offsets include the projection's local prefix.
     pub(super) fn staged_index(&self, slot: Slot) -> Option<usize> {
@@ -313,8 +320,8 @@ impl Operands {
         Ok(())
     }
 
-    /// Append scalar groups after retaining the requested root prefix.
-    /// Ordinary scalar arguments precede groups in original reference order.
+    /// Replace a native snapshot with its physical banks. Calls append groups
+    /// after scalar arguments; mapped constructors interleave them by field.
     pub(super) fn group_window(
         &mut self,
         id: u32,
@@ -324,9 +331,8 @@ impl Operands {
     ) -> u16 {
         let window = &mut self.windows[id as usize];
         let base = locals + range.start;
-        // Groups preserve the original root prefix and its type exemplars.
-        // The new scalar tail is a consecutive range, regardless of the
-        // original interleaving. Other users keep the shared layout.
+        // The VM's root exemplars belong to the original flow. This private
+        // native copy needs only the new contiguous positions in each bank.
         debug_assert!(retained_roots <= window.counts[0]);
         if retained_roots == 0 {
             window.bases[0] = 0;

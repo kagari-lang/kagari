@@ -11,10 +11,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };
-use kagari_hir::{
-    hir::{expr::ExprKind, pattern::PatternKind},
-    imports::{ResolvedTarget, SourceItem},
-};
+use kagari_hir::hir::{expr::ExprKind, pattern::PatternKind};
 use kagari_sema::analysis::error::AnalysisError;
 use kagari_syntax::{
     ast::{borrow::Ast, misc::Name, visit::NodeRef},
@@ -113,7 +110,7 @@ pub(super) fn candidates(
         (fields.owner, fields.bound)
     };
     let needs_value = literal && bare;
-    let check_variant = !literal && bare && bare_variants(site);
+    let check_constructor = !literal && bare;
     let mut occupied = None;
     // Only a retained literal field reserves a name and proves that we
     // should supply a separator. A call outside a recovered list does not.
@@ -151,8 +148,8 @@ pub(super) fn candidates(
                 candidate.choice = Insertion::Template(format!("{}: $0,", field.name).into());
             }
         } else if bound.contains(field.name)
-            || check_variant
-                && names_variant(file, field.name, cancel)?
+            || check_constructor
+                && names_constructor(file, field.name, cancel)?
                 && !occupied
                     .get_or_insert_with(|| {
                         let (anchor, before) = site.lexical_position();
@@ -160,8 +157,8 @@ pub(super) fn candidates(
                     })
                     .contains(field.name)
         {
-            // Avoid rebinding a sibling's local or narrowing the pattern
-            // through an imported variant, even when the payload types match.
+            // A constructor can suppress the field binding even when the
+            // pattern is irrefutable and the resulting body still type-checks.
             let comma = if needs_comma { "," } else { "" };
             candidate.insertion = Some(format!("{}: _{comma}", field.name));
         } else if needs_comma {
@@ -196,20 +193,7 @@ fn written_fields<'a>(
     Ok(written)
 }
 
-// Only ordinary declarations without an else clause bind every bare name.
-fn bare_variants(site: &CompletionSite<'_>) -> bool {
-    site.enclosing
-        .iter()
-        .rev()
-        .find_map(|node| match node {
-            NodeRef::BindingStmt(binding) => Some(binding.else_block().is_some()),
-            NodeRef::MatchArm(_) | NodeRef::BindingCondition(_) | NodeRef::ForExpr(_) => Some(true),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
-fn names_variant(
+fn names_constructor(
     file: &FileQueries<'_>,
     name: &str,
     cancel: &CancellationToken,
@@ -219,10 +203,7 @@ fn names_variant(
         .catalog
         .lookup_name(&names.items, name, NameNamespace::Value, cancel)?
         .hit();
-    Ok(
-        matches!(hit.map(|hit| hit.target), Some(ResolvedTarget::Source(source))
-        if matches!(source.item, SourceItem::Variant(_))),
-    )
+    Ok(hit.is_some_and(|hit| hit.target.is_pattern_constructor()))
 }
 
 fn literal_owner<'a>(
@@ -306,7 +287,7 @@ fn pattern_fields<'a>(
             PatternKind::Name { local }
                 if let Some(site) = shorthand
                     && module.local_span(local) != site.replacement
-                    && facts.names.pattern_variant(id).is_none() =>
+                    && facts.names.pattern_constructor(id).is_none() =>
             {
                 // The nearest shared pattern distinguishes simultaneous
                 // siblings (x, S { x }) from alternatives A(x) | B(x).

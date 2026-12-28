@@ -151,7 +151,7 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
 fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
     let mut db = SourceDatabase::default();
     let cancel = CancellationToken::default();
-    let source = "pub enum Mode { Ready, Done } pub fn value() -> i32 { 1 } pub mod child;";
+    let source = "pub enum Mode { Ready, Done } pub fn value() -> i32 { 1 } pub mod child; pub struct Token;";
     db.bind_module("mem://root", identity("api").parent().unwrap())
         .unwrap();
     db.set("mem://root", String::new(), SourceLayer::Base)
@@ -161,7 +161,7 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
     insert(
         &mut db,
         "relay",
-        "pub use pkg::api::value as alias; pub use pkg::api::Mode::Ready; pub fn own() {}",
+        "pub use pkg::api::value as alias; pub use pkg::api::Mode::Ready; pub use pkg::api::Token as Key; pub fn own() {}",
     );
     insert(&mut db, "client", "use pkg::relay::*;");
     let lower = |sources: &SourceDatabase| {
@@ -272,6 +272,17 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         assert!(graph.catalog.source_definition(&variant).is_none());
         let relay = &revised.node(&identity("relay")).unwrap().imports;
         let client = &revised.node(&identity("client")).unwrap().imports;
+        let Some(ResolvedTarget::UnitConstructor(token)) = lookup(revised, "client", "Key") else {
+            panic!("glob must retain the renamed constructor");
+        };
+        assert_eq!(Some(&token.unit), parent.source_unit());
+        assert!(revised.catalog.source_definition(&token).is_some());
+        assert!(graph.catalog.source_definition(&token).is_none());
+        assert!(client.foreign_sources().any(|source| source == token));
+        assert!(relay.directives[2].resolution.targets().copied().eq([
+            ResolvedTarget::Source(token),
+            ResolvedTarget::UnitConstructor(token),
+        ]));
         let candidate = &client
             .scope
             .entry("alias", NameNamespace::Value)
@@ -284,6 +295,16 @@ fn body_edits_relocate_aliases_and_invalidate_changed_lookup_inputs() {
         );
         assert_eq!(candidate.location, client.directives[0].span);
     }
+    let record = edit(&mut db, &longer.replace("Token;", "Token {}"), &revised);
+    assert_eq!(lookup(&record, "client", "Key"), None);
+    let client = &record.node(&identity("client")).unwrap().imports;
+    assert!(matches!(
+        client
+            .scope
+            .lookup("Key", NameNamespace::Type)
+            .and_then(|hit| hit.target()),
+        Some(ResolvedTarget::Source(_))
+    ));
     // A new qualified path changes participation even with unchanged imports.
     let qualified = edit(
         &mut db,
@@ -442,8 +463,8 @@ fn added_value_reaches_negative_reads_and_glob_cycles_only() {
         new.node(&identity("caller"))
             .unwrap()
             .imports
-            .foreign_sources
-            .contains(&added)
+            .foreign_sources()
+            .any(|source| source == added)
     );
     let other = identity("other");
     assert!(Arc::ptr_eq(

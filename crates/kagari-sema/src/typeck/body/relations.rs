@@ -11,7 +11,7 @@ use crate::{
     },
     types::{NamedGenericParam, TyExt, TypeSubstitution, recovery_shape},
 };
-use kagari_hir::hir::ids::TypeRefId;
+use kagari_hir::hir::ids::{ExprId, TypeRefId};
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_types::ty::Ty;
 
@@ -95,10 +95,26 @@ impl BodyChecker<'_> {
     /// Resolve a written type before projecting away any of its obligations.
     /// Inference retries the original type reference with the same binders.
     pub(super) fn annotation(&mut self, reference: TypeRefId) -> Ty {
+        self.annotation_with_binding(reference, None)
+    }
+
+    pub(super) fn annotation_with_binding(
+        &mut self,
+        reference: TypeRefId,
+        constructor: Option<ExprId>,
+    ) -> Ty {
         self.prepare_annotation_holes(reference);
         let module = &self.lowered.module;
         let span = module.type_ref_span(reference);
         let resolved = self.applied_type(reference, None);
+        if let Some(site) = constructor {
+            self.forward_annotation(reference, site);
+            // Keep the written recovery fact sealed, but let the constructor
+            // report the original unsolved `_` once, with its binder name.
+            if resolved.has_error() && self.type_table.inference_holes.contains_key(&reference) {
+                return self.inference.annotation_hole(reference);
+            }
+        }
         if !self.mode.is_solving() && !self.stop_requested() {
             if needs_type_diagnostic(&resolved) {
                 self.diagnostics.push(self.context.unknown_type(

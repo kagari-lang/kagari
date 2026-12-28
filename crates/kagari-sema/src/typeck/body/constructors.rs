@@ -3,6 +3,7 @@
 //! missing, duplicate and incompatible inputs remain source diagnostics.
 
 use crate::{
+    aggregates::StructSignature,
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     typeck::{
@@ -21,6 +22,7 @@ use kagari_hir::{
         expr::{ExprKind, ExprPath, FieldInits},
         ids::ExprId,
         path::PathNames,
+        ty::TypeKind,
     },
 };
 use kagari_types::{
@@ -32,6 +34,14 @@ use {
     kagari_base::identity::{DefinitionKind, definition::DefinitionId},
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
+
+struct StructInit<'a> {
+    signature: &'a StructSignature,
+    path: PathNames<'a>,
+    /// Only braced initializers have a field list, even when empty.
+    fields: Option<FieldInits<'a>>,
+    base: Option<ExprId>,
+}
 
 fn provider_struct_kind(ty: &Ty) -> Option<DefinitionKind> {
     match ty.kind() {
@@ -87,8 +97,38 @@ impl<'a> BodyChecker<'a> {
         let explicit = match &self.lowered.module.expr(callee).kind {
             ExprKind::Name { path } => {
                 let ty = path.explicit_type();
-                if ty.is_some() && self.named_function_target(callee).is_some() {
+                if ty.is_some()
+                    && (self.named_function_target(callee).is_some()
+                        || matches!(
+                            self.names.expr_resolution(callee),
+                            Some(ResolvedName::UnitConstructor(_))
+                        ))
+                {
                     return None;
+                }
+                // A terminal `::<...>` applies a Value, not an enum owner.
+                // Check its arguments for recovery without recording a spurious
+                // Type reference to a same-spelled record or alias.
+                if let ExprPath::Applied {
+                    application,
+                    member: None,
+                } = path
+                {
+                    let module = &self.lowered.module;
+                    if let TypeKind::Generic { arguments, .. } = module.type_ref(*application).kind
+                    {
+                        for argument in arguments.positional() {
+                            self.annotation(argument);
+                        }
+                    }
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::InvalidValueTarget {
+                            name: path.names(&module.nodes).to_string(),
+                        })
+                        .with_span(module.expr_span(callee)),
+                    );
+                    self.infer_call_args(args, env);
+                    return Some(Ty::error());
                 }
                 ty.map(|ty| self.annotation(ty))
             }
@@ -332,6 +372,37 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    pub(super) fn infer_unit_constructor(
+        &mut self,
+        id: DefinitionId,
+        path: ExprPath<'_>,
+        expr_id: ExprId,
+        env: &mut BodyTypeEnv,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let path = path.names(&self.lowered.module.nodes);
+        let Some(signature) = self.queries().struct_signature(&id) else {
+            self.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::InvalidValueTarget {
+                    name: path.to_string(),
+                })
+                .with_span(self.lowered.module.expr_span(expr_id)),
+            );
+            return Ty::error();
+        };
+        self.check_struct_init(
+            StructInit {
+                signature,
+                path,
+                fields: None,
+                base: None,
+            },
+            expr_id,
+            env,
+            expected,
+        )
+    }
+
     pub(super) fn infer_struct_init_type(
         &mut self,
         path: ExprPath<'_>,
@@ -388,6 +459,32 @@ impl<'a> BodyChecker<'a> {
         let expected = explicit
             .as_ref()
             .or_else(|| alias.map(|alias| &alias.target).or(expected));
+        self.check_struct_init(
+            StructInit {
+                signature: struct_def,
+                path,
+                fields: Some(fields),
+                base,
+            },
+            expr_id,
+            env,
+            expected,
+        )
+    }
+
+    fn check_struct_init(
+        &mut self,
+        init: StructInit<'_>,
+        expr_id: ExprId,
+        env: &mut BodyTypeEnv,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let StructInit {
+            signature: struct_def,
+            path,
+            fields,
+            base,
+        } = init;
         let mut substitution = TypeSubstitution::default();
         let context = match expected.map(Ty::kind) {
             Some(TyKind::Struct(nominal) | TyKind::ValueStruct(nominal))
@@ -400,7 +497,8 @@ impl<'a> BodyChecker<'a> {
         };
         // A later pass sees solved holes as concrete types, even for a
         // whole-type `_`. Keep only the externally supplied conversion sites.
-        if base.is_none()
+        if fields.is_some()
+            && base.is_none()
             && !struct_def.generic_params.is_empty()
             && let Some(ty) = expected.filter(|ty| ty.has_infer())
             && (context.is_some() || matches!(ty.kind(), TyKind::Infer(_)))
@@ -409,10 +507,33 @@ impl<'a> BodyChecker<'a> {
                 .entry(expr_id)
                 .or_insert_with(|| ty.clone());
         }
-        if let Some(nominal) = context {
+        let parameters = &struct_def.generic_params;
+        let mut fully_supplied = false;
+        if fields.is_none()
+            && let Some(arguments) = self.checked_explicit_arguments(expr_id, None)
+        {
+            if arguments.is_empty() || arguments.len() != parameters.len() {
+                let reason = format!(
+                    "expected {} type arguments, found {}",
+                    parameters.len(),
+                    arguments.len()
+                );
+                self.diagnostics.push(
+                    Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
+                        struct_name: path.to_string(),
+                        reason,
+                    })
+                    .with_span(self.lowered.module.expr_span(expr_id)),
+                );
+                return Ty::error();
+            }
+            // Written holes have their own inference slots. A second set of
+            // slots could replace a bad explicit type with the expected type.
+            fully_supplied = true;
+            substitution.extend(parameters.iter().cloned().zip(arguments.iter().cloned()));
+        } else if let Some(nominal) = context {
             substitution.extend(
-                struct_def
-                    .generic_params
+                parameters
                     .iter()
                     .cloned()
                     .zip(nominal.arguments.iter().cloned()),
@@ -441,8 +562,10 @@ impl<'a> BodyChecker<'a> {
         }
         // Index the written names, preserving the first occurrence for
         // duplicate diagnostics and the source order for inference.
+        let field_count = fields.map_or(0, FieldInits::len);
+        let fields = || fields.into_iter().flat_map(FieldInits::iter);
         let mut explicit = HashMap::default();
-        for (index, field) in fields.iter().enumerate() {
+        for (index, field) in fields().enumerate() {
             if self.interrupted() {
                 return Ty::unknown();
             }
@@ -460,9 +583,9 @@ impl<'a> BodyChecker<'a> {
                 *target = Some(member);
             }
         }
-        let mut field_tys = Vec::with_capacity(fields.len());
+        let mut field_tys = Vec::with_capacity(field_count);
         let mut completes = true;
-        for field in fields.iter() {
+        for field in fields() {
             if self.interrupted() {
                 return Ty::unknown();
             }
@@ -587,10 +710,10 @@ impl<'a> BodyChecker<'a> {
         }
         let Some(arguments) = self.finish_inferred_arguments(
             &mut substitution,
-            &struct_def.generic_params,
+            parameters,
             path,
             expr_id,
-            !completes,
+            fully_supplied || !completes,
         ) else {
             return Ty::unknown();
         };
@@ -606,7 +729,7 @@ impl<'a> BodyChecker<'a> {
         let mut resolved = ResolvedStructInit {
             structure: struct_def.id.clone(),
             base_fields: Vec::new(),
-            fields: Vec::with_capacity(fields.len()),
+            fields: Vec::with_capacity(field_count),
         };
         for (index, (name, value_expr, value_ty, field_completes)) in field_tys.iter().enumerate() {
             let (first, target) = explicit[name];

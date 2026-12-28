@@ -1,0 +1,3 @@
+pub fn cost(price: i32, count: i32, fee: i32) -> i32 {
+    return price * count + fee;
+}

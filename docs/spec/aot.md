@@ -31,7 +31,7 @@ suspends nor replays in another backend.
   proceed to linking. Coverage includes synchronous functions,
   closures and managed operations supported by [JIT](jit.md).
 - `AotBackend::Llvm` builds a Static image using the pinned
-  [LLVM 22.1.8 tools](../llvm-aot-design.md#toolchain-and-target). Set
+  [LLVM 22.1.8 tools](../plans/llvm-aot.md#toolchain-and-target). Set
   `KAGARI_LLVM_BIN` to the directory containing opt, llc, llvm-remarkutil and
   llvm-mc. The scalar slice includes arithmetic, comparisons, branching,
   loops, selection and acyclic direct calls among local scalar bodies.

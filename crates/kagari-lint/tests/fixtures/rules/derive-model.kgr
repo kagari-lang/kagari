@@ -1,3 +1,4 @@
+#[rpc::allow("derived_hash_with_manual_eq")]
 #[derive(Hash)]
 pub struct Key<T> {
     pub val id: i32,

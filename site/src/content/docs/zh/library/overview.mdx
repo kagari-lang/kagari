@@ -13,15 +13,15 @@ Kagari 的库体系分为三层，方便嵌入式 Rust 宿主按需裁剪脚本�
 | **`alloc`** | 不可变 `String` 与定容底层缓冲 `Buffer<T>`。 | 否 |
 | **`std`** *（可选）* | `Vec`、`VecDeque`、`HashMap`、`HashSet`、只读集合视图（`List`/`Map`/`Set`）、`std::math`、`std::random`、`std::json`、`std::log`、`std::io`，以及 `core`/`alloc` 的重导出。 | 仅 `std::io` 与 `std::log` 需宿主 Sink |
 
-`kg` CLI 默认安装完整标准库；Rust 宿主可以通过 `Engine::builder()` 自主选择要安装的模块。
+`kg` 默认提供集合、数学、随机数、JSON、调试与 I/O 六组模块。需要 `std::log` 时，构建 CLI 要加 `full-stdlib`。Rust 宿主使用 `stdlib` 配合 `.with_stdlib()` 选中上述六组；日志需另开 `std-log` 并调用 `.with_log_sink(...)`。
 
 ## 默认 Prelude 包含什么？
 
 启用标准 Prelude 后，最常用的类型与 Trait 无需显式 `use` 即可使用：
 
-- **常用类型与变体**：`String`、`Option`、`Some`、`None`、`Result`、`Ok`、`Err`、`Vec`
-- **核心 Trait**：`Default`、`PartialEq`、`Eq`、`PartialOrd`、`Ord`、`From`、`Into`、`Iterator`、`Iterable`、`IteratorExt`、`FromIterator`
-- **断言宏/函数**：`assert`、`assert_with`、`assert_eq`、`assert_eq_with`、`assert_ne`、`assert_ne_with`
+- **常用类型与变体**：`String`、`Option`、`Some`、`None`、`Result`、`Ok`、`Err`、`Vec`、`Future`、`Task`、`TaskScope`、`SpawnError`
+- **核心 Trait**：`Default`、`PartialEq`、`Eq`、`PartialOrd`、`Ord`、`From`、`Into`、`TryFrom`、`TryInto`、`Fn`、`Iterator`、`Iterable`、`IteratorExt`、`FromIterator`
+- **断言函数**：`assert`、`assert_with`、`assert_eq`、`assert_eq_with`、`assert_ne`、`assert_ne_with`
 
 更专用的名称——如 `HashMap`、`HashSet`、`VecDeque`、`List`、`MutableList`、`Hash`、`Debug`、`Display`、`Ordering`、`FloatMath`、`Rng`、`json`、`log` 以及 `std::io::println`——需要显式 `use` 导入。
 

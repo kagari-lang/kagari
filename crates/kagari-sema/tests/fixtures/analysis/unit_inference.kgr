@@ -1,0 +1,16 @@
+value struct Tag<T: Eq>;
+
+type IntTag = Tag<i32>;
+
+fn accept<T: Eq>(tag: Tag<T>, seed: T) {}
+
+fn inferred() {
+    val expected: IntTag = Tag;
+    val explicit = Tag::<i32>;
+    val hole: Tag<i32> = Tag::<_>;
+    val later = Tag;
+    accept(later, 1);
+    accept(Tag, 2);
+    val alias = IntTag {};
+    val updated = Tag { ..expected };
+}

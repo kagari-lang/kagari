@@ -1,0 +1,8 @@
+fn cost(price: i32, count: i32, fee: i32) -> i32 {
+    return price * count + fee;
+}
+
+fn total(n: i32) -> i32 {
+    val subtotal = (n + 1i32) * n;
+    n * n + subtotal
+}

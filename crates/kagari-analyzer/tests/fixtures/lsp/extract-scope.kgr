@@ -1,0 +1,26 @@
+use core::fmt::Display;
+
+mod api {
+    pub struct extracted;
+
+    pub enum Choice {
+        extracted1,
+    }
+}
+
+use self::api::*;
+use self::api::Choice::*;
+
+mod extracted2 {}
+
+fn cost(n: i32, extracted3: i32) -> i32 {
+    val amount = n * n;
+    val message = "value {extracted3}";
+    val later = || {
+        val extracted4 = amount;
+        extracted4
+    };
+    match amount {
+        extracted5 => extracted5,
+    }
+}

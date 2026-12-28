@@ -1,0 +1,11 @@
+mod facade {
+    pub use dep::*;
+
+    pub struct Tag {}
+}
+
+use crate::facade::Ta as Split;
+
+fn build(x: Split) -> dep::Tag<i32> {
+    Split::<i32>
+}

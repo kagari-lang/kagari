@@ -189,6 +189,44 @@ fn tuple_slots_ignore_nested_rests_and_trailing_commas() {
 }
 
 #[test]
+fn conflicting_parameter_still_requires_a_qualified_variant_during_recovery() {
+    let mut draft = SOURCE
+        .replace("fallback", "None")
+        .replace("Option::None =>", "No =>");
+    let at = draft.find("No =>").unwrap() + 2;
+    let list = variants(&draft, at);
+    let item = variant(&list, "None");
+    let edit = item.insertion.as_deref().unwrap();
+    assert_eq!(edit, "Option::None");
+    draft.replace_range(list.replacement.start..list.replacement.end, edit);
+
+    let cancel = Default::default();
+    let (file, checked) = analyze_with(&draft, with_standard_sources);
+    let errors = checked.diagnostics(file, &cancel).unwrap();
+    let parameter = draft.find("None: i32").unwrap();
+    assert!(
+        matches!(errors.as_slice(), [error] if error.kind.code() == "E0108"
+            && error.span.unwrap().start == parameter),
+        "{errors:?}"
+    );
+    let target = |at| {
+        checked
+            .queries()
+            .definition_at(file, at, &cancel)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        target(draft.find("None,").unwrap()).origin.range.start,
+        parameter
+    );
+    assert_eq!(
+        item.declaration.as_ref(),
+        Some(&target(draft.find("None =>").unwrap()).id)
+    );
+}
+
+#[test]
 fn replacing_patterns_preserves_delimiters_nested_types_and_shadowing() {
     for (original, marked, name, plain, snippet) in [
         (
@@ -237,7 +275,7 @@ fn replacing_patterns_preserves_delimiters_nested_types_and_shadowing() {
             "Done",
             Some("Done => $0,"),
         ),
-        ("Option::None =>", "No¦ =>", "None", "Option::None", None),
+        ("Option::None =>", "No¦ =>", "None", "None", None),
     ] {
         let at = SOURCE.find(original).unwrap() + marked.find('¦').unwrap();
         let text = SOURCE.replacen(original, &marked.replace('¦', ""), 1);

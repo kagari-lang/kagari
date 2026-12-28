@@ -6,7 +6,7 @@ use crate::{
         expr::{
             ArrayContents, ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BinaryOp,
             BindingCondition, BlockExpr, BreakExpr, CallExpr, CastExpr, ClosureExpr, ClosureParam,
-            ClosureParams, CollectionContents, CollectionEntry, CollectionExpr, Condition, Expr,
+            ClosureParams, CollectionContents, CollectionEntry, CollectionExpr, Condition,
             FieldExpr, FieldInit, FieldInitList, ForExpr, IfExpr, IndexExpr, InterpolatedString,
             Interpolation, Literal, LoopExpr, MatchArm, MatchArmList, MatchExpr, ParenExpr,
             PathExpr, Pattern, PrefixExpr, PrefixOp, PropagateExpr, RangeExpr, RangeOp, ReturnExpr,
@@ -204,16 +204,8 @@ impl<'a> Ast<'a, CallExpr> {
     /// Returns `None` outside the parentheses or if the opening token is missing.
     /// In `f(g(a,b),,c)`, the slot at `c` is 2.
     pub fn argument_slot(self, offset: usize) -> Option<(Span, usize)> {
-        let start = self.with(self.node.open.as_ref()?).body_span().end;
-        let end = match &self.node.close {
-            Required::Present(close) => self.with(close).body_span().start,
-            Required::Missing { at } => *at as usize,
-        };
-        if !(start..=end).contains(&offset) {
-            return None;
-        }
-        let index = element_slot(self.with(&self.node.arguments), offset);
-        Some((Span::new(start, end), index))
+        self.with(&self.node.arguments)
+            .argument_slot(&self.node.open, &self.node.close, offset)
     }
 }
 
@@ -385,9 +377,27 @@ impl<'a> Ast<'a, ClosureParam> {
     }
 }
 
+impl<'a, T> Ast<'a, SeparatedList<T>> {
+    pub(super) fn argument_slot<L, R>(
+        self,
+        open: &'a Required<Token<L>>,
+        close: &'a Required<Token<R>>,
+        offset: usize,
+    ) -> Option<(Span, usize)> {
+        let start = self.with(open.as_ref()?).body_span().end;
+        let end = match close {
+            Required::Present(close) => self.with(close).body_span().start,
+            Required::Missing { at } => *at as usize,
+        };
+        (start..=end)
+            .contains(&offset)
+            .then(|| (Span::new(start, end), element_slot(self, offset)))
+    }
+}
+
 // Separator positions are ordered by the parser, even across missing
 // entries. The only entry without a separator can be the last one.
-fn element_slot(list: Ast<'_, SeparatedList<Expr>>, offset: usize) -> usize {
+fn element_slot<T>(list: Ast<'_, SeparatedList<T>>, offset: usize) -> usize {
     list.node
         .entries
         .partition_point(|entry| match &entry.separator {

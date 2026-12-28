@@ -1,10 +1,11 @@
 //! Edit admission for identifier and same-parent file renames.
 
 mod imports;
+mod patterns;
 
 use super::{
     BindingRenames, RenamePlan, WorkspaceQueries, location_key, physical_span, spelling,
-    target::Target,
+    target::{Scope, Target},
 };
 use crate::{
     file::FileQueries,
@@ -33,7 +34,7 @@ use kagari_syntax::{
     lexer::lex,
     token::TokenKind,
 };
-use kagari_types::{scalar::BuiltinType, surface::builtin_type};
+use kagari_types::{names::NameNamespace, scalar::BuiltinType, surface::builtin_type};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 type EditSet = BTreeMap<(FileId, usize, usize), FileSpan>;
@@ -337,7 +338,7 @@ impl WorkspaceQueries<'_> {
                     if let Some(replacement) = replacement
                         && collides_with_uses(
                             module,
-                            target.origin,
+                            target,
                             document,
                             &matches,
                             replacement,
@@ -405,6 +406,16 @@ fn collides_with_declared(
         }
         _ => scope_has_name(module, name),
     }
+}
+
+// A lexical binding occupies Value only. A Type-only alias, including one
+// for a unit struct, cannot reinterpret a bare pattern or a parameter.
+fn value_taken(module: ModuleView<'_>, name: &str) -> bool {
+    module
+        .names()
+        .items
+        .candidates(name, NameNamespace::Value)
+        .is_some()
 }
 
 impl<'a> BindingRenames<'a> {
@@ -494,7 +505,17 @@ impl<'a> BindingRenames<'a> {
             return Ok(None);
         }
         if let Some(name) = replacement {
-            if scope_has_name(self.file.module, name) {
+            let Some(old) = spelling(self.document, origin) else {
+                return Ok(None);
+            };
+            if value_taken(self.file.module, name)
+                || patterns::removing_local(
+                    &self.file,
+                    old,
+                    cancel,
+                    &DeclarationId::Binding(binding.clone()),
+                )?
+            {
                 return Ok(None);
             }
             // A new identifier absent from the whole source cannot
@@ -636,7 +657,7 @@ fn collides_with_syntax(
 
 fn collides_with_uses(
     module: ModuleView<'_>,
-    origin: Option<FileSpan>,
+    target: &Target,
     document: &SourceFile,
     sites: &EditSet,
     name: &str,
@@ -644,40 +665,54 @@ fn collides_with_uses(
 ) -> Result<bool, AnalysisError> {
     // Qualification is based on source tokens so comments between the separator
     // and name do not make a qualified path look like a local binding.
-    let tokens = lex(document.text());
+    let syntax = module.syntax();
+    let tokens = NodeRef::ModuleBody(syntax.body()).tokens();
     let mut previous = None;
     let queries = FileQueries::new(module, cancel)?;
-    for token in tokens.iter() {
+    // Hoisted local functions and local statics have definition IDs, not BindingIds.
+    let taken = match (&target.scope, &target.symbol) {
+        (Scope::Local(_), Symbol::Declaration(id @ DeclarationId::Definition(_))) => {
+            if patterns::removing_local(&queries, &target.name, cancel, id)? {
+                return Ok(true);
+            }
+            value_taken(module, name)
+        }
+        _ => scope_has_name(module, name),
+    };
+    for token in tokens {
         cancel.check()?;
+        let kind = token.lexical_kind();
         if matches!(
-            token.kind,
+            kind,
             TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
         ) {
             continue;
         }
-        let location = physical_span(document, token.span);
+        let span = token.span();
+        let location = physical_span(document, span);
         if sites.contains_key(&location_key(location))
             && !matches!(previous, Some(TokenKind::ColonColon | TokenKind::Dot))
         {
-            let scope = queries.bindings_in_scope(token.span.start, token.span.start);
+            let scope = queries.bindings_in_scope(span.start, span.start);
             let local = scope.occupied.contains(name)
                 && !scope.visible.iter().any(|other| {
-                    other.declaration.name == name && Some(other.declaration.origin) == origin
+                    other.declaration.name == name
+                        && Some(other.declaration.origin) == target.origin
                 });
-            if local || scope_has_name(module, name) {
+            if local || taken {
                 // The name after a group brace can be just as qualified
                 // as the one after ::. Check the binding introduced by a
                 // use at its module, not the path segment as a bare use.
                 if !module.names().imports.directives.iter().any(|directive| {
                     directive.root_span.is_some_and(|root| {
-                        root.range.start <= token.span.start && token.span.end <= root.range.end
+                        root.range.start <= span.start && span.end <= root.range.end
                     })
                 }) {
                     return Ok(true);
                 }
             }
         }
-        previous = Some(token.kind.clone());
+        previous = Some(kind);
     }
     Ok(false)
 }

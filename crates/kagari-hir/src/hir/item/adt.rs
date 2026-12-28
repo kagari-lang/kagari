@@ -67,7 +67,7 @@ impl NativeTypeDeclaration {
 /// ```text
 /// pub struct Point<T> { pub var x: T, val label: String }
 /// Struct {
-///     id: s, is_value: false, visibility: Public, name: "Point",
+///     id: s, is_value: false, is_unit: false, visibility: Public, name: "Point",
 ///     generic_params: [g],
 ///     fields: [x_field, label_field], impls: [],
 /// }
@@ -91,6 +91,9 @@ pub struct Struct {
     /// True only for explicit `value struct` declarations. The modifier's
     /// source site is available from `Module::value_modifier_span`.
     pub is_value: bool,
+    /// `struct Token;` and `value struct Tag<T>;` introduce a Value constructor.
+    /// Empty braces and missing bodies do not, even though they also have no fields.
+    pub is_unit: bool,
     /// Declared visibility.
     pub visibility: Visibility,
     /// Nominal struct name.

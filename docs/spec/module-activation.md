@@ -66,7 +66,8 @@ The linker checks the actual width of each prepared operand. An instruction
 with a narrow operand places no count limit on unrelated bodies.
 Typed function handles and named function values
 select current bodies. Public path lookup happens at
-binding: changing an alias does not retarget a retained binding to another declaration.
+binding. A retained binding never changes declaration; the [public path
+rule](#public-namespace-continuity) rejects redirecting an installed alias.
 Implementation selection does not repeat trait inference or erase lexical type,
 receiver, argument, result or host-borrow checks.
 
@@ -182,6 +183,14 @@ fixed definitions. Native registrations and Host passing and storage
 contracts remain installation-owned.
 
 ## Public namespace continuity
+
+Source reload preserves public unit constructor paths and their nominal targets,
+including re-exports. Changing `pub struct Token;` to `pub struct Token {}`
+removes a Value path and is incompatible. The reverse can add a binding after
+checking conflicts, readers and static commitments. Private form changes need
+those checks too. Form alone is not a layout change; changing the `value`
+category remains incompatible. Constructor bindings are not executable exports
+and impose no additional requirements on independent bytecode.
 
 **Patch rule.** Keep every installed path bound to its original resolved
 target. If `hit` aliases `damage`, adding a second alias is allowed.
@@ -431,20 +440,23 @@ compiler, verifier and runtime rather than independently reimplemented solvers.
 
 ## Async activation
 
-The implemented [async executable contracts](execution.md#structured-two-input-composition)
-define the checked handoff.
+[Scope admission](execution.md#futures-and-scope-admission) claims a Future
+already selected at construction. Neither queueing nor first drive rebinds
+it. A parked computation resumes with the original body, types and provider
+contract; its ordinary calls use the actor's adopted publication. Compatible
+publication neither migrates suspended state nor cancels work.
 
-Cold Futures and waiting executions retain their original body, types and native
-provider contracts across compatible publication; ordinary calls made by those
-bodies select current implementations. Publication preserves parked computations
-and does not migrate actor state.
+An initializer cannot suspend. The VM rejects [spawn](../../crates/kagari-runtime/src/vm/driver/script.rs)
+and [await](../../crates/kagari-runtime/src/vm/futures.rs) while an initializer
+frame is active, including under indirect calls and synchronous reentry.
+No scheduler turn may strand an `Initializing` cell. Ordinary failure and
+[cancellation](execution.md#opt-in-execution-cancellation) rules apply.
 
-While any static initializer is active in a session, cold Future creation (script
-or native), spawn, creation of an async scope and await are rejected before their
-effects or parking. Indirect calls and synchronous host reentry inherit this
-marker. An initializer cannot suspend; owned execution slicing continues to a
-valid parking boundary rather than stranding an Initializing cell. Cooperative
-cancellation remains active.
+Initialization must also reject cold Script or Native Future creation and
+new async scopes before their effects. **Implementation check outstanding:**
+[`make_future`](../../crates/kagari-runtime/src/vm/futures.rs) checks captures
+but has no equivalent initializer test. Verify direct and indirect construction
+and provider paths separately; rejecting an await does not prove this rule.
 
 An async closure may itself be a stored value: storing the closure is not creating
 its Future. During ordinary execution, Future/Task handles may be stored under

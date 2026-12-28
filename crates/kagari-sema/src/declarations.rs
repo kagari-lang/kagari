@@ -814,12 +814,17 @@ impl Declarations {
             .collect()
     }
 
-    /// Finds declaration metadata for a resolved name, including eligible local/imported variants.
+    /// Finds metadata for a resolved name, including local/imported constructors.
     pub fn target(&self, name: ResolvedName) -> Option<&Declaration> {
-        if matches!(name, ResolvedName::Definition(_)) {
-            return self.resolved_variant(&name);
-        }
         match name {
+            ResolvedName::Definition(_) => self.resolved_variant(&name),
+            ResolvedName::UnitConstructor(id) => self
+                .get(&DeclarationId::Definition(id.clone()))
+                .or_else(|| {
+                    self.imported_types()
+                        .by_declaration(&id)
+                        .map(|ty| &ty.declaration)
+                }),
             ResolvedName::Local(_) | ResolvedName::Param(_) => {
                 self.body.records.as_ref()?.get(&name)
             }

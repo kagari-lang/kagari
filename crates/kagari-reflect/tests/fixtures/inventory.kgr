@@ -1,0 +1,56 @@
+#[codec::imports]
+pub use api::{Read as Reader, detail::*};
+
+pub value struct Marker;
+
+struct Row<T: Reader> {
+    val item: T,
+    pub var count: i32,
+}
+
+enum Entry<T> {
+    Empty,
+    Value(T),
+    Pair {
+        key: i32,
+        item: T,
+    },
+}
+
+type Callback = fn([i32], (bool, i64)) -> bool;
+
+trait Read: api::Base<i32> {
+    #[codec::limit]
+    const LIMIT: i32 = 4;
+    #[codec::element]
+    type Item<U: api::Ready>: api::Base<U>;
+
+    fn read<V>(self, other: V);
+
+    fn defaulted(self) -> i32 {
+        5
+    }
+}
+
+impl<T> Read for Row<T> where T: api::Ready {
+    type Item<U: api::Ready> = U;
+
+    #[codec::method]
+    fn read<V>(self, other: V) {}
+}
+
+const BASE: i32 = 2;
+
+static var COUNTER: i32 = 3;
+
+pub host struct External {
+    pub val code: i32,
+}
+
+native struct Handle;
+
+pub native fn next() -> Handle;
+
+pub async fn inspect<T: Reader<Item = bool>>(entry: <T as api::Family<i32>>::Entry<bool>) {
+    fn local() {}
+}

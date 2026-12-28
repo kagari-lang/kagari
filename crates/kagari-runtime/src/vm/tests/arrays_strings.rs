@@ -1,7 +1,7 @@
 use crate::code::tests::patch;
 use std::sync::Arc;
 
-use kagari_bytecode::program::{ConstantOperand, TypedConstant};
+use kagari_bytecode::program::{ConstantOperand, DebugLocal, TypedConstant};
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
@@ -12,9 +12,9 @@ use crate::{
 
 use super::{
     Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Opcode, Operands,
-    RuntimeLimits, SharedProgram, SlotType, StagedProgram, Ty, TypedRoot, Value,
-    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, emit, empty_product,
-    interpolation::root_string, parameter, verify, wire_draft,
+    OptLevel, RuntimeLimits, SharedProgram, SlotBank, SlotType, StagedProgram, Ty, TypedRoot,
+    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_with_level, emit,
+    empty_product, function, interpolation::root_string, parameter, verify, wire_draft,
 };
 
 const ARRAYS: &str = include_str!("../../../tests/fixtures/compact-kernel-arrays.kgr");
@@ -130,6 +130,80 @@ fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
         matches!(vm.run_named(&read, &[Argument::Ref(&labels), Argument::Scalar(0)], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
     assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
+fn empty_product_reads_keep_faults_and_materialize_only_observable_results() {
+    let cancel = CancellationToken::default();
+    let product = compile_with_level(
+        "empty-product-array.kgr",
+        include_str!("../../../tests/fixtures/empty-product-array.kgr"),
+        OptLevel::Release,
+    );
+    let [make, discard, read] = ["make", "discard", "read"].map(|name| function(&product, name).0);
+    let get = *product
+        .instructions(discard)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ArrayGetRef)
+        .unwrap();
+    let Operands::Abc { c, .. } = get.operands else {
+        unreachable!()
+    };
+    // Keep the executable identical: only Watch needs the otherwise dead result.
+    let mut watched = product.program().clone();
+    let body = &mut watched.functions[discard.index()];
+    body.debug.locals.push(DebugLocal {
+        name: "unused".into(),
+        bank: SlotBank::Ref,
+        slot: c as u16,
+        pcs: get.next_pc as u32..body.words.len() as u32,
+    });
+    let watched = verify(watched);
+    assert_eq!(
+        watched.program().functions[discard.index()]
+            .debug
+            .locals
+            .len(),
+        1
+    );
+    let install = |product| {
+        let image = StagedProgram::link(product, &cancel).unwrap().image;
+        let mut vm = Vm::dedicated(image, RuntimeLimits::default());
+        let items = rooted(vm.run(make, &[], &cancel).unwrap());
+        (vm, items)
+    };
+    let (mut vm, items) = install(product);
+    let args = |index| [Argument::Ref(&items), Argument::Scalar(index)];
+    let before = vm.heap.live_bytes();
+    for index in [128, u64::MAX] {
+        let Err(error) = vm.run(discard, &args(index), &cancel) else {
+            panic!("out-of-bounds read succeeded")
+        };
+        assert!(matches!(error.fault, Fault::ArrayIndexOutOfBounds));
+        assert_eq!(error.location.unwrap().pc, get.start_pc);
+        assert_idle(vm.dedicated.as_deref().unwrap());
+    }
+    assert!(matches!(
+        vm.run(discard, &args(127), &cancel),
+        Ok(Value::Scalar(42))
+    ));
+    assert_eq!(vm.heap.live_bytes(), before);
+    let value = rooted(vm.run(read, &args(0), &cancel).unwrap());
+    let wrapper = vm.heap.live_bytes() - before;
+    assert!(wrapper > 0);
+    let slot = vm.heap.root_slot(value.root()).unwrap();
+    // SAFETY: the live read returned a registered, complete Empty value.
+    assert!(unsafe { vm.heap.scalars(slot) }.unwrap().is_empty());
+
+    let (mut vm, items) = install(watched);
+    let before = vm.heap.live_bytes();
+    let args = [Argument::Ref(&items), Argument::Scalar(127)];
+    assert!(matches!(
+        vm.run(discard, &args, &cancel),
+        Ok(Value::Scalar(42))
+    ));
+    assert_eq!(vm.heap.live_bytes() - before, wrapper);
 }
 
 #[test]

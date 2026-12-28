@@ -29,6 +29,7 @@ pub(crate) struct LintConfig {
     pub non_upper_camel_case: Option<Level>,
     pub non_upper_case_globals: Option<Level>,
     pub derived_hash_with_manual_eq: Option<Level>,
+    pub suspicious_pattern: Option<Level>,
 }
 
 impl LintConfig {
@@ -44,6 +45,7 @@ impl LintConfig {
                 LintId::DerivedHashWithManualEq,
                 self.derived_hash_with_manual_eq,
             ),
+            (LintId::SuspiciousPattern, self.suspicious_pattern),
         ] {
             if let Some(level) = level {
                 policy.configured.insert(id, level);

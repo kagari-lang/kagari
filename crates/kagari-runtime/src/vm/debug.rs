@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     CallFrame, Execution, ExecutionError, Fault, Location, TypedRoot, Value, driver::TaskHandle,
-    frame::value::Value as Snapshot,
+    frame::value::Value as Snapshot, poll_heap,
 };
 
 pub(crate) type Observer<'a> = dyn FnMut(&mut DebugPoint<'_, '_>) + 'a;
@@ -145,14 +145,15 @@ impl DebugPoint<'_, '_> {
                     .and_then(|map| map.home(slot))
                 {
                     let layout = Arc::clone(&home.layout);
+                    let start = frame.absolute(home.start);
                     let scratch = &self.execution.scratch;
-                    let words = Snapshot::load(
-                        home.start,
-                        layout.width,
-                        &scratch.refs[frame.ref_base as usize..],
-                        &scratch.scalars[frame.scalar_base as usize..],
-                    );
-                    words.pack(
+                    let load =
+                        || Snapshot::load(start, layout.width, &scratch.refs, &scratch.scalars);
+                    let bytes = load().charge(self.execution.heap, &layout)?;
+                    // SAFETY: debug dispatch publishes all frames before observation.
+                    // Keep the entire initialized bank, including watch-only edges.
+                    unsafe { poll_heap(self.execution.heap, &scratch.refs, bytes) }?;
+                    load().pack(
                         self.execution.heap,
                         &layout,
                         self.execution.frame_lease(frame).epoch(),

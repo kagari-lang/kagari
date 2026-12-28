@@ -1,15 +1,25 @@
 //! Source edits justified by a retained semantic snapshot.
 
 mod bindings;
+#[cfg(test)]
+mod extract_tests;
 mod import_fixes;
+#[cfg(test)]
+mod inline_tests;
+mod local;
+#[cfg(test)]
+mod local_tests;
+#[cfg(test)]
+mod match_arms_tests;
 mod missing;
 #[cfg(test)]
 mod tests;
 pub mod trait_members;
 
-use self::trait_members::TraitFixes;
+use self::{local::Operation, missing::Request, trait_members::TraitFixes};
 use crate::{
     AnalyzerQueries,
+    file::SelectedBody,
     ide::{
         annotations,
         imports::{self, SourceEdit, leaf::Bindings},
@@ -33,12 +43,33 @@ use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     token::TokenKind,
 };
-use kagari_types::names::NameNamespace;
-use std::collections::{HashMap, hash_map::Entry};
+use kagari_types::ty::Ty;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+};
+
+/// Physical selection, written operand and checked evaluation path. Body-local
+/// slots are meaningful only during planning, never when comparing owners.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LocalEvidence {
+    selection: local::Origin,
+    expression: Range<usize>,
+    anchor: Range<usize>,
+    steps: Vec<local::Step>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditTarget {
     Declaration(DefinitionId, FileSpan),
+    Local(Box<LocalEvidence>),
+    /// The same arm text can refer to different applications or aliases.
+    MatchArms {
+        applied: Ty,
+        enumeration: FileSpan,
+        path: (DefinitionId, FileSpan),
+        todo: (DefinitionId, FileSpan),
+    },
     Import {
         origin: FileSpan,
         bindings: Option<Bindings>,
@@ -53,6 +84,64 @@ pub struct EditPlan {
     pub title: String,
     pub edits: Vec<SourceEdit>,
     pub target: Option<EditTarget>,
+}
+
+/// Extract one complete, independently typed first operand in this physical file.
+/// Missing syntax or semantic evidence withholds the edit; cancellation propagates.
+pub fn extract(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    local_plan(view, source, selection, Operation::Extract, cancel)
+}
+
+/// Inline an immutable local at its only read. The caret or exact selection
+/// must identify the declaration name or read in this physical revision.
+pub fn inline(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    local_plan(view, source, selection, Operation::Inline, cancel)
+}
+
+fn local_plan(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    operation: Operation,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    cancel.check()?;
+    let Some(input) = view.physical_sources().file(source.id()) else {
+        return Ok(None);
+    };
+    if input.revision() != source.revision() {
+        return Ok(None);
+    }
+    let Some(site_range) = operation.range(input.text(), selection) else {
+        return Ok(None);
+    };
+    let Some(module) = view.queries().analysis_at(source.id(), site_range.start) else {
+        return Ok(None);
+    };
+    let syntax = module.syntax();
+    let Some(site) = local::site(module, &syntax, site_range, operation, cancel)? else {
+        return Ok(None);
+    };
+    let Some(body) = SelectedBody::at(module, site_range.start, cancel)? else {
+        return Ok(None);
+    };
+    let file = body.queries(cancel);
+    if !module.declarations_eligible(cancel)? {
+        return Ok(None);
+    }
+    let plan = site.plan(&file, input, selection, cancel);
+    cancel.check()?;
+    Ok(plan)
 }
 
 /// Add or remove an annotation only for a binding with independent inference.
@@ -76,6 +165,26 @@ pub fn annotation(
     )
 }
 
+/// A complete empty arm list owns the caret even when no safe edit exists.
+#[derive(Debug)]
+pub struct EmptyMatch {
+    pub plan: Option<EditPlan>,
+}
+
+/// Select the list from syntax before checking its body. `None` means the
+/// caret is outside an intact empty list, not that planning failed.
+pub fn empty_match(
+    view: &ProjectView,
+    source: &SourceFile,
+    at: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<EmptyMatch>, AnalysisError> {
+    let Some(module) = view.queries().analysis_at(source.id(), at) else {
+        return Ok(None);
+    };
+    missing::empty_match(view, module, at, cancel)
+}
+
 /// Suggests edits supported by an exact Sema diagnostic and source range.
 pub fn semantic_fixes(
     view: &ProjectView,
@@ -87,26 +196,25 @@ pub fn semantic_fixes(
     let Some(span) = diagnostic.span else {
         return Ok(Vec::new());
     };
+    let entries = |request| {
+        let Some(module) = view.queries().analysis_at(source.id(), span.start) else {
+            return Ok(Vec::new());
+        };
+        Ok(missing::entries(view, module, span, request, cancel)?
+            .into_iter()
+            .collect())
+    };
     match &diagnostic.kind {
-        DiagnosticKind::InvalidStructInitializer { .. } => {
-            Ok(missing::entries(view, source, span, None, cancel)?
-                .into_iter()
-                .collect())
-        }
+        DiagnosticKind::InvalidStructInitializer { .. } => entries(Request::Fields),
         DiagnosticKind::NonExhaustiveEnumMatch {
             uncovered_variants, ..
-        } => Ok(
-            missing::entries(view, source, span, Some(uncovered_variants), cancel)?
-                .into_iter()
-                .collect(),
-        ),
-        DiagnosticKind::UnknownName { .. } => {
-            import_fixes::plans(view, source, span, NameNamespace::Value, search, cancel)
-        }
-        DiagnosticKind::UnknownType { .. }
+        } => entries(Request::Diagnostic(uncovered_variants)),
+        DiagnosticKind::UnknownName { .. }
+        | DiagnosticKind::InvalidValueTarget { .. }
+        | DiagnosticKind::UnknownType { .. }
         | DiagnosticKind::UnknownTypeAnnotation { .. }
         | DiagnosticKind::UnknownConstType { .. } => {
-            import_fixes::plans(view, source, span, NameNamespace::Type, search, cancel)
+            import_fixes::plans(view, source, span, &diagnostic.kind, search, cancel)
         }
         DiagnosticKind::InvalidAssignmentTarget { .. } => {
             Ok(bindings::allow_assignment(view, source, span, cancel)?

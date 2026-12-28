@@ -1,6 +1,13 @@
-use crate::AnalyzerQueries;
-use crate::query_tests::imports_tests::{analyze, insert};
-use crate::query_tests::with_standard_sources;
+use crate::{
+    AnalyzerQueries,
+    file::FileQueries,
+    ide::{highlight::OccurrenceKind, semantic_tokens},
+    query_tests::{
+        imports_tests::{analyze, insert},
+        with_standard_sources,
+    },
+};
+use kagari_base::span::Span;
 use kagari_hir::{
     imports::scope::NameResolution,
     imports::{
@@ -11,6 +18,107 @@ use kagari_hir::{
 use kagari_sema::db::SemanticDb;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::names::NameNamespace;
+use std::sync::Arc;
+
+#[test]
+fn unit_constructor_navigation_keeps_the_value_winner_and_local_shadow() {
+    let text = include_str!("../../tests/fixtures/unit-lookup.kgr");
+    let mut sources = SourceDatabase::default();
+    let file = insert(&mut sources, "root", text);
+    let snapshot = Arc::new(analyze(&sources));
+    let queries = snapshot.queries();
+    let cancel = Default::default();
+    let module = snapshot.module(file).unwrap();
+    let checked = module.analyze(&cancel).unwrap();
+    assert!(
+        checked.diagnostics().is_empty(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let local = FileQueries::new(module, &cancel).unwrap();
+    let import = text.find("Tag as").unwrap();
+    let hits = queries.source_targets_at(file, import, &cancel).unwrap();
+    let [ty, value] = hits.as_slice() else {
+        panic!("{hits:?}")
+    };
+    assert!(matches!(ty.target, ResolvedTarget::Source(_)));
+    assert!(matches!(value.target, ResolvedTarget::UnitConstructor(_)));
+    assert_ne!(ty.target.source(), value.target.source());
+    assert_eq!(
+        queries.definition_location(file, import, &cancel).unwrap(),
+        None
+    );
+    let record = text.find("T {}").unwrap();
+    assert_eq!(
+        queries
+            .source_target_at(file, record, &cancel)
+            .unwrap()
+            .unwrap()
+            .target,
+        ty.target
+    );
+    let pattern = text.find("T } =>").unwrap();
+    let reads = [
+        pattern,
+        text.find("T::<").unwrap(),
+        text.rfind("T::<").unwrap(),
+    ];
+    for offset in reads {
+        let hit = queries
+            .source_target_at(file, offset, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.namespace, NameNamespace::Value);
+        assert_eq!(hit.target, value.target);
+        let definition = local.definition_at(offset).unwrap();
+        assert_eq!(definition.origin.range.start, text.find("Tag<T>").unwrap());
+        assert_eq!(
+            queries.definition_location(file, offset, &cancel).unwrap(),
+            Some(definition.origin)
+        );
+    }
+    let shadow = text.rfind("Local").unwrap();
+    assert!(
+        queries
+            .source_targets_at(file, shadow, &cancel)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        local.definition_at(shadow).unwrap().origin.range.start,
+        text.find("Local = T::<").unwrap()
+    );
+    let highlights = queries
+        .document_highlights(file, pattern, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        highlights
+            .iter()
+            .filter(|site| site.kind == OccurrenceKind::Read)
+            .map(|site| site.span.start)
+            .collect::<Vec<_>>(),
+        reads
+    );
+    let tokens = semantic_tokens::classify(
+        module.source(),
+        std::slice::from_ref(&snapshot),
+        Span::new(pattern, text.len()),
+        |_| false,
+        &cancel,
+    )
+    .unwrap();
+    let style = |offset| {
+        tokens
+            .iter()
+            .find(|t| t.span.start == offset)
+            .unwrap()
+            .style
+            .kind
+    };
+    assert_eq!(style(pattern), semantic_tokens::Kind::Struct);
+    assert_eq!(style(shadow), semantic_tokens::Kind::Variable);
+}
 
 #[test]
 fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {

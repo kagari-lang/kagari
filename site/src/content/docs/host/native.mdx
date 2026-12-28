@@ -6,9 +6,9 @@ description: Register Rust closures, Serde DTOs, managed native structs and expo
 import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-Scripts can only call Rust functions and access types that your host **explicitly
-registers** on `Engine::builder()`. There is no reflection backdoor into
-arbitrary Rust code.
+Scripts can use only the Rust APIs the host declares and installs. Use
+`Engine::builder()` for typed callbacks or `HostPackage` for explicit provider
+bindings. Reflection does not grant access to arbitrary Rust state.
 
 ## Registering Rust closures
 
@@ -28,17 +28,16 @@ let engine = Engine::builder()
 
 - String arguments can be borrowed as `&str` for the duration of the call.
 - Return `Result<T, NativeFault>` when a Rust callback needs to raise a runtime trap; return an ordinary Kagari `Result` DTO for domain errors.
-- Need runtime access (such as cancellation checks `cx.check_cancel()` or explicit stack capture `cx.capture_backtrace()`)? Register with `func_with_ctx` to receive `NativeCtx`.
+- Need runtime access (such as `cx.check_cancel()` with `cancellation` enabled or explicit stack capture `cx.capture_backtrace()`)? Register with `func_with_ctx` to receive `NativeCtx`.
 
 ## Transporting structs and enums with Serde (`KagariSchema`)
 
-Derive `KagariSchema` alongside Serde's `Serialize` and `Deserialize` to pass
-rich Rust structs and enums across the script boundary with full compile-time
-schema validation:
+Enable both `derive` and `serde` on `kagari`. Derive `KagariSchema` alongside
+`Serialize` and `Deserialize` for the DTOs you register:
 
 <SourceExample
   path="crates/kagari/examples/serde_interop.rs"
-  command="cargo run -p kagari --example serde_interop"
+  command="cargo run -p kagari --example serde_interop --features derive,serde"
   result="Calls script with Request DTO and receives typed DamageResult variants."
 />
 
@@ -60,8 +59,8 @@ package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration
 
 - Implement `NativeLoanFn` with `SharedReceiver<Player>` for read-only methods
   and `MutableReceiver<Player>` for mutating methods.
-- Create instances from Rust with `actor.root_native(Player { hp: 60 })`, then
-  read or update them via `actor.read_native` / `actor.edit_native`.
+- Create instances from Rust with `actor.root_native(Player { hp: 60 }, &cancel)?`, then
+  read or update them via `actor.read_native(&player, ...)` / `actor.edit_native(&player, ...)`.
 - See the runnable <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code> example</a>.
 
 ## External host structs (`pub host struct`)
@@ -71,11 +70,22 @@ handle), declare `pub host struct Player;` and bind its schema (`bind_type` /
 `bind_derived`), methods (`bind_host_native`), and optional fields (`bind_field`
 with `HostFieldBinding::new(getter).with_setter(setter)` for `var` fields).
 
+## Inspecting declarations and values
+
+For code generation, `kagari_reflect::Declarations::for_package` selects a
+package from a source snapshot. The <a href={source('crates/kagari-reflect/examples/routes/main.rs')}>routes example</a>
+reads handler attributes without executing handlers.
+
+At runtime the <a href={source('crates/kagari/examples/async_tasks/host.rs')}>async host</a>
+reads a public field with `runtime.reflect_get_field::<i32>(&job, "total", cancel)?`.
+The root must belong to that actor and the type must match exactly.
+`reflect_set_field` additionally requires a public `var` field. This access
+neither calls script getters nor grants access to private Rust fields.
+
 ## Exporting declarations for VS Code and Zed
 
-Once your `Engine` is built, export its checked native declarations so
-`kagari-analyzer` provides full autocompletion and type-checking for your custom
-host APIs:
+With the `source` feature, export checked declarations to a dedicated directory,
+then point the analyzer profile at that directory:
 
 ```rust
 engine.export_declarations("target/kagari/declarations")?;

@@ -148,10 +148,12 @@ Iteration order is not sorted. Each map entry supplies both fields before the
 key is formatted, then the value. Callback effects, iterator invalidation and
 traps are observable as in ordinary traversal.
 
-Generic calls select a checked implementation; dynamic calls use ordinary
-interface tables. Std implements both routes in Script. Creating a view can allocate
-an interface wrapper, which retains its data object and execution version.
-Views do not copy collection storage.
+Std implements both generic and dynamic collection calls in Script. Creating
+an interface view can allocate a wrapper. It retains the receiver and checked
+implementation evidence for the applied interface, not an execution version
+or a copy of the collection. After a compatible update, an ordinary call
+through an existing view [selects the current method body](module-activation.md#live-installations-and-call-selection).
+An already admitted frame keeps its selected body.
 
 ## Shared interface surface
 
@@ -227,6 +229,13 @@ Concrete and interface operations agree. List push, insert and set,
 deque pushes and every clear return unit. Map insert returns the old
 value in Some on replacement and None on insertion. Set insert returns
 true only for a new member. An equivalent key leaves the first stored key in place.
+
+For example, inserting `("tea", 3)` then `("tea", 5)` into an empty HashMap
+returns `None` then `Some(3)`; the next lookup returns `Some(5)`. The
+[table](../../library/std/std/collections/hash.kgr) uses the occupied row from
+the probe and prepares the old value before committing the replacement. A
+discarded result does not require another search. This differs from the
+unit-returning operations used in [literal construction](#construction).
 
 ## Concrete Std surface
 

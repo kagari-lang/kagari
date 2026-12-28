@@ -1,10 +1,11 @@
 //! Check enum pattern ownership, generic arguments and payload bindings.
 //! Uses the resolved variant and expected enum type to assign child pattern types.
 
+use super::{Children, Projection};
 use crate::{
     aggregates::VariantSignature,
-    declarations::DeclarationId,
-    typeck::{BodyTypeEnv, body::BodyChecker, queries::SemaQueries},
+    resolver::resolved::ResolvedName,
+    typeck::{body::BodyChecker, queries::SemaQueries},
     types::TyExt,
 };
 use kagari_hir::hir::{
@@ -15,31 +16,26 @@ use kagari_hir::hir::{
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::{Ty, TyKind};
 
-impl BodyChecker<'_> {
+impl<'a> BodyChecker<'a> {
     pub(super) fn pattern_variant_signature(
         &self,
-        pattern: PatternId,
+        selected: Option<&ResolvedName>,
         path: PathNames<'_>,
-    ) -> Option<&VariantSignature> {
-        let imported = self
-            .names
-            .lexical
-            .pattern_variants
-            .get(&pattern)
-            .and_then(|name| self.declarations.resolved_variant(name))
-            .and_then(|declaration| match &declaration.id {
-                DeclarationId::Definition(id) => self.queries().variant(id),
+    ) -> Option<&'a VariantSignature> {
+        if let Some(selected) = selected {
+            return match selected {
+                ResolvedName::Definition(id) => self.queries().variant(id),
                 _ => None,
-            });
-        imported.or_else(|| {
-            let (owner, name) = path.owner_and_member()?;
-            let owner = self.resolve_enum_id(owner)?;
-            self.queries()
-                .enum_signature(&owner)?
-                .variants
-                .iter()
-                .find(|variant| variant.name == name)
-        })
+            };
+        }
+        // A qualified Type path (notably an alias) may have no Value selection.
+        let (owner, name) = path.owner_and_member()?;
+        let owner = self.resolve_enum_id(owner)?;
+        self.queries()
+            .enum_signature(&owner)?
+            .variants
+            .iter()
+            .find(|variant| variant.name == name)
     }
 
     pub(super) fn check_named_pattern(
@@ -49,12 +45,12 @@ impl BodyChecker<'_> {
         fields: PatternFields<'_>,
         rest: bool,
         expected: &Ty,
-        env: &mut BodyTypeEnv,
+        children: &mut Children<'_>,
     ) {
         let mut selected = None;
         let checked = (|| {
             let variant = self
-                .pattern_variant_signature(pattern, path)
+                .pattern_variant_signature(self.names.pattern_constructor(pattern), path)
                 .ok_or_else(|| format!("unknown variant `{path}`"))?;
             let TyKind::Enum(owner) = expected.kind() else {
                 return Err(format!("expected enum for `{path}`"));
@@ -84,17 +80,22 @@ impl BodyChecker<'_> {
                 .iter()
                 .map(|&slot| variant.payload[slot].substitute(&substitution))
                 .collect();
-            Ok((slots, types))
+            Ok((variant.slot, slots, types))
         })();
         if let Some(variant) = selected {
             self.type_table.insert_pattern_variant(pattern, variant);
         }
         match checked {
-            Ok((slots, types)) => {
-                self.type_table.insert_pattern_slots(pattern, slots);
-                for (field, ty) in fields.iter().zip(types) {
-                    self.check_pattern(field.pattern, &ty, env);
+            Ok((variant, slots, types)) => {
+                for ((field, &slot), ty) in fields.iter().zip(&slots).zip(types) {
+                    self.check_child(
+                        children,
+                        Projection::Variant(variant, slot),
+                        field.pattern,
+                        &ty,
+                    );
                 }
+                self.type_table.insert_pattern_slots(pattern, slots);
             }
             Err(reason) => self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
@@ -112,12 +113,11 @@ impl BodyChecker<'_> {
         path: PathNames<'_>,
         fields: PositionalPatterns<'_>,
         expected: &Ty,
-        env: &mut BodyTypeEnv,
+        children: &mut Children<'_>,
     ) {
         let variant = self
-            .pattern_variant_signature(pattern, path)
-            .filter(|v| v.shape.labels().is_none())
-            .cloned();
+            .pattern_variant_signature(self.names.pattern_constructor(pattern), path)
+            .filter(|v| v.shape.labels().is_none());
         let span = self.lowered.module.pattern_span(pattern);
         let mismatch = || {
             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
@@ -152,7 +152,8 @@ impl BodyChecker<'_> {
             self.diagnostics.push(mismatch());
             return;
         }
-        self.type_table.insert_pattern_variant(pattern, variant.id);
+        self.type_table
+            .insert_pattern_variant(pattern, variant.id.clone());
         let Some(slots) = fields.slots(variant.payload.len()) else {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
@@ -171,7 +172,12 @@ impl BodyChecker<'_> {
             .collect();
         let slots: Vec<_> = slots.collect();
         for (field, &slot) in fields.elements.iter().zip(&slots) {
-            self.check_pattern(field, &variant.payload[slot].substitute(&substitution), env);
+            self.check_child(
+                children,
+                Projection::Variant(variant.slot, slot),
+                field,
+                &variant.payload[slot].substitute(&substitution),
+            );
         }
         self.type_table.insert_pattern_slots(pattern, slots);
     }

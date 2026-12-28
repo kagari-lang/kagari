@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod hover;
 pub mod imports;
 pub mod inlay_hints;
+mod placeholder;
 pub mod references;
 pub mod semantic_tokens;
 pub mod signature;

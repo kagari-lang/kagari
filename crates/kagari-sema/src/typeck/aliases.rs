@@ -81,7 +81,7 @@ pub(crate) fn prepare(
         .item_attributes(Item::TypeAlias(alias.id))
         .find(|attribute| {
             !matches!(attribute.name.as_str(), "meta" | "derive")
-                && !attribute.name.starts_with("tool::")
+                && attribute.qualified_name().is_none()
         });
     let error = if let Some(attribute) = invalid_attribute {
         Some(format!(

@@ -1,0 +1,5 @@
+use core::option::Option;
+
+pub struct Envelope {
+    pub val payload: Option<i32>,
+}

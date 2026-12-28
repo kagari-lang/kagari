@@ -441,11 +441,12 @@ node!(
 );
 
 node!(
-    /// A named struct with optional generics and a required field list.
+    /// A Script struct with a required semicolon or braced field list.
     ///
     /// For `struct Point<T> { val x: T }`, `name` is `Point`, `generics` is
-    /// `Some(GenericParamList(T))`, and `fields` contains a [`FieldList`] node.
-    /// The list owns the braces; each field owns its own attributes and visibility.
+    /// `Some(GenericParamList(T))`, and `form` holds `Record` with a [`FieldList`].
+    /// `struct Token;` stores `Unit` with the semicolon token. Missing bodies
+    /// retain a missing `form`; recovered fields can have a missing opening brace.
     /// In `pub value struct Point {}`, `value_keyword` is the contextual identifier
     /// between visibility and `keyword`. Ordinary structs leave it absent.
     StructDef {
@@ -456,9 +457,16 @@ node!(
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,
         where_clause: Option<Box<WhereClause>>,
-        fields: Required<FieldList>,
+        form: Required<StructForm>,
     }
 );
+
+/// The written body of a Script struct. Even `{}` and an unclosed `{` are records.
+#[derive(Debug)]
+pub enum StructForm {
+    Unit(Token<tokens::Semi>),
+    Record(FieldList),
+}
 
 node!(
     /// A named enum whose variant list owns braces and commas.

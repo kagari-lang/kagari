@@ -68,6 +68,12 @@ jobs:
       - name: Check all Rust source structure
         run: uv run --locked scripts/check_structure.py
 
+      - name: Test documentation checker
+        run: uv run --locked scripts/check_docs.py --self-test
+
+      - name: Check repository documentation
+        run: uv run --locked scripts/check_docs.py
+
   rust:
     runs-on: ubuntu-latest
 

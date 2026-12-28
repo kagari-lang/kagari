@@ -246,12 +246,12 @@ impl StagedProgram {
         if let Some(index) = &mut addresses {
             index.assign(&mut prepared.bodies, &mut prepared.projected, cancel)?;
         }
-        code.specialize(
+        natives.dispatch.specialize(
             &mut prepared.projected,
             &prepared.bodies,
             &slots,
             |slot| transport.contains(&slot),
-            &natives.dispatch,
+            &parts.storage_layouts,
             cancel,
         )?;
         control::select_calls(

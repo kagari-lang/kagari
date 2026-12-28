@@ -1,0 +1,168 @@
+# Backend preparation and first entry
+
+[Large-project measurements](../scale.md#measurement-guides) · [Acceptance criteria](../../implementation-roadmap.md#scale-and-sustained-operation)
+
+Separate object production, mount, projection, real transfers and fallback.
+
+## Offline handoff
+
+[Graph::object_bodies](../../../crates/kagari-codegen/src/compact/graph.rs)
+keeps original bodies while inlining and rederiving facts. It transfers
+the working vector and one cancellation flag per slot after required
+coverage, dropping the projections, analyses and budgets. The [SDK](../../../crates/kagari/src/program/aot.rs)
+retains presence bits and guarded export indices. It still checks exact
+sparse coverage. The CLI releases the checked source session after export.
+Current-only JIT proofs retain their original fallback bodies.
+
+[Object emission](../../../crates/kagari-codegen-cranelift/src/object.rs)
+consumes each slot once. A worker reuses a private module for target
+configuration. Every external call uses the invocation context, so no
+worker needs another function's symbol. External relocations still fail.
+The publisher alone declares exports and resolves local labels with their
+final IDs. It follows [cranelift-object 0.137.5](https://docs.rs/cranelift-object/0.137.5/src/cranelift_object/backend.rs.html#442-492)
+through `define_function_bytes`, with the compiled alignment and the same
+stack evidence. Baseline Win64 needs no optional DWARF emission. The
+[ordered queue](build-memory.md#ordered-work-after-instance-admission)
+bounds pending code by the worker count, excluding accumulated output.
+
+**Quick control.** Same isolated Windows host, build and observation
+method as [MIR](build-memory.md#ordered-work-after-instance-admission).
+Use fresh offline AOT outputs with LLD 16.0.4. Generate
+512 public functions `stepI(x: i32) -> i32` for I from 0 through 511. Start
+`var value = x`, assign `value = (value + K) % 997` for literal K from I+1
+through I+16 and return value. The normal entry returns `step1(1) % 91`.
+Both job counts optimized 513 MIR functions, verified 1,026 and compiled
+513 native bodies. Serial and four-worker KBC, DLL and manifest matched
+byte for byte after fixing the linker's wall-clock timestamp. The original
+and new DLL sections were identical. The AOT run entered native code and
+returned 62. The sparse COFF test independently compares bytes and bounds.
+
+| Jobs | MIR optimization | First through last body compile | Process wall | Peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 39.3 ms | 277.3 ms | 3.49 s | 85.31 MiB |
+| 4 | 7.7 ms | 31.7 ms | 7.01 s | 85.46 MiB |
+
+Four workers occupied 117 of 127 worker-ms with body compilation. Process
+wall includes startup, linking and shutdown. The observed in-process
+`cli.total` intervals were 3.47 and 3.93 s. The host was shared, and neither
+the phase timings nor the process comparison establish stable throughput.
+
+**Rust heap lifetime.** Use the [step 05 allocator](build-memory.md#windows-build-only-sample)
+in a separate serial run. Read total requested live bytes after
+`require_all`, after returning the working vector, after publishing slot
+255 and immediately after object serialization. The candidate here
+predates releasing temporary Core bindings and folding the presence scan
+into specialization.
+
+| Live MiB | Graph complete | Working vector only | Halfway | Serialized | Process allocation peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original CLI and borrowed graph | 50.80 | — | 51.25 | 47.95 | 62.30 |
+| Early source release and consuming graph | 15.69 | 11.75 | 11.11 | 9.59 | 62.30 |
+
+The graph handoff alone freed 3.94 MiB immediately. The larger difference
+already present at graph completion includes the CLI source lifetime.
+Earlier preparation still determined the peak. These figures exclude
+native allocations outside the Rust allocator and linker processes.
+The release CV04 `verify cliff 1 1 13` control passed 54 pairs and 734 JIT
+runs including first and warm calls. The JIT shares lowering and stack
+bounds. Its dispatch and fallback policies are unchanged.
+
+### Final poll sites
+
+The [batch 5 control](../../implementation-roadmap.md#review-follow-up-before-20)
+used the sparse COFF fixture with cancellation enabled. Repeat its
+call, hole and empty body 256 times. Track requested Rust heap from
+immediately before `Graph::object_bodies` through return. Initial live
+bytes were 315,547 in each run. Compare the original three-slot object
+separately with one and three workers.
+
+| Handoff | Extra live bytes on return | Peak live bytes |
+| --- | ---: | ---: |
+| Recollect in each worker | 0 | 1,036,955 |
+| Move both poll maps through an in-place collection | 243,712 | 1,036,955 |
+| Pass the flag and read sites from the body | 768 | 934,555 |
+
+Moving maps kept the original 224-byte analysis slots and the call
+tree nodes. The final graph validates each enabled site in its working
+frame, retaining only whether the prologue needs a cancellation flag.
+The iterator pairs flags with bodies in wire order. Cranelift and LLVM
+consume the call PC and the exact taken terminator through the shared
+[Poll rules](../../../crates/kagari-codegen/src/compact/graph.rs). Root
+liveness and edit checks still use structural sites with cancellation
+disabled. An unchanged escape candidate borrows the original analysis.
+Every committed splice and successful replacement needs fresh analysis.
+The three-slot COFF bytes matched across designs and job counts.
+These figures exclude worker compilation, linking and native execution.
+
+## Shared execution records
+
+A native return, fault or parked frame can need records even if the
+interpreter never entered the body. Keep full cold verification. Test
+missing entries and private-stack pressure before effects, then insufficient
+general headroom. Never restart an entered body. The historical shim
+control returned 37 with one interpreted and one AOT frame synchronously,
+then two interpreted frames under scheduling. It is not evidence for
+machine execution. Compare low and high coverage on identical KBC.
+
+## Native preparation and fallback
+
+Replay the [source-free control](runtime-memory.md#source-free-control), including
+the same machine, allocator, release features and shared build load. Use
+the 09 tree based on that control before the verifier layout changes in 08.
+One separate run of `project_image` on the verified KBC produced 7,431
+bodies. Subtracting the live heap after releasing all projections from
+the live heap before cloning gave 51.74 MiB. Summing
+`(capacity - len) * size_of::<T>()` found 1,702,224 bytes in spare
+block slots and 14,395,888 in their instruction vectors. Reserving each
+decoded span still left 11,646,752 instruction bytes unused. Staging
+moves can disappear and grouped operations can add instructions.
+
+Reserve for the reachable block count and trim instruction vectors once
+at the end of each source block. Extra switch blocks can still grow the
+vector. [Rust Vec](https://doc.rust-lang.org/1.92.0/std/vec/struct.Vec.html#method.shrink_to_fit)
+allows the allocator to retain space. Here both spare counts fell to zero
+and total projection heap to 36.38 MiB. The image still owns closure-set
+specialization, SSA, grouped placement, cancellation sites and exact roots.
+
+| Single replay, requested heap MiB | Link peak | Installed | Hot worker peak | Link ms | Cold / second µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tiered 09 | 146.88 | 84.71 | 194.57 | 1,074 | 2,000 / 4,148 |
+| Tiered 09 + 10 | 131.59 | 69.48 | 179.34 | 164 | 824 / 492 |
+| Eager 06 | 384.15 | 107.65 | — | 34,119 | 527 / 245 |
+| Eager 09 + 10 | 361.51 | 85.32 | — | 34,154 | 1,248 / 512 |
+
+The eager comparison combines both steps. Shared machine load and worker
+scheduling preclude timing conclusions. In each tiered run the first two
+calls each interpreted 2,566 frames. After the 64-call warmup and worker
+publication the narrow call took 535 JIT and 1,090 VM entries. The broad
+call took 7,197 JIT and 16,303 VM entries. The worker produced 51 entries
+and 590,834 code bytes. Eager produced 42,640,812 code bytes in each run,
+183 and 157 JIT transfers on the first two calls (1,503 each including
+private entries), 595 on the broad call and 697 after publication, with
+no interpreted frames. All narrow checksums were 976577927, broad results
+59873961903 and patched results 59873961907. CV04 release
+`verify cliff 1 1 13` passed 54 pairs, 734 JIT runs, 12 taken checks and
+two inline witnesses.
+
+One integrated 08–10 replay of the same input measured VM / tiered link
+peaks of 71.13 / 119.96 MiB and installed heap of 29.74 / 69.22 MiB.
+This includes the provider baseline difference in [verification measurements](verification.md#control-flow-and-root-storage).
+The checksums and tiered transfer counts above matched again.
+
+**Deferral decision on this baseline.** Retaining the existing checked inputs for later projection
+would pin 48.73 MiB in decoded storage and flow alone. Even removing all
+spare decoded slots gives (391,410 × 56 + 16,632,880) bytes, 36.76 MiB,
+before the rest of the program and closure facts. Keep the compacted
+projection with the exact body lease. This comparison rules out retaining
+the old verifier product. It does not price a redesigned product or a
+fresh projection from different inputs. The number of projection attempts
+is unchanged.
+
+Installed AOT still needs shared records for returns, faults, calls, polls and root
+locations. Debug bindings and parked frames can outlive a publication.
+The [metadata reload control](runtime-memory.md#installed-metadata) needs
+interpreted entry even after installing the AOT image. Keep fallback
+available before effects and leave execution, suspension, GC and owner
+selection unchanged. No new laziness, worker invalidation protocol or
+persistent cache was introduced. The remaining costs include all cold
+projections and worker copies. Measure offline tables separately.

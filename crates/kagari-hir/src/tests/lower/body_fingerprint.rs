@@ -122,6 +122,34 @@ fn body_content_hash_tracks_retained_structure_and_local_function_content() {
 }
 
 #[test]
+fn qualified_pattern_parentheses_change_body_identity() {
+    let source = include_str!("../../../tests/fixtures/lower/structured_body_paths.kgr");
+    let bare = lower_ok(source);
+    let positional = lower_ok(&source.replace("::None =>", "::None() =>"));
+    for (module, expected_bare) in [(&bare.module, true), (&positional.module, false)] {
+        let fields = module
+            .nodes
+            .patterns()
+            .find_map(|(_, pattern)| match pattern.kind {
+                PatternKind::EnumVariant { path, fields } if path.terminal() == Some("None") => {
+                    Some(fields)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(fields.is_bare(), expected_bare);
+        assert!(fields.elements.is_empty());
+        assert_eq!(fields.rest, None);
+        assert!(fields.slots(0).is_some());
+        assert!(fields.slots(1).is_none());
+    }
+    assert_ne!(
+        hash(&bare.module, "inspect"),
+        hash(&positional.module, "inspect")
+    );
+}
+
+#[test]
 fn body_content_hash_retains_rejected_projection_binding_names() {
     let source = SOURCE.replace(
         "val bytes =",

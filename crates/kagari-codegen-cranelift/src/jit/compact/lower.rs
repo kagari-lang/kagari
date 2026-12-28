@@ -604,7 +604,7 @@ impl<'a> BodyLowering<'a> {
             }
             JitInstruction::Primitive {
                 pc,
-                kind,
+                ref kind,
                 args,
                 result,
             } => self.primitive(pc, kind, args, result)?,

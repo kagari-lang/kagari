@@ -84,15 +84,15 @@ prefer `match`, `if val`, or `?` over `.unwrap()` whenever failure is expected.
 
 Operations that violate a hard invariant **trap** instead of returning `Err`:
 
-- Integer overflow (`i32::MAX + 1`) and division by zero (`1 / 0`)
+- Integer division by zero, or addition overflow when overflow checks are enabled
 - Out-of-bounds array or `Vec` indexing (`items[99]`)
 - Explicit `assert(false)` or `unwrap()` on `None` / `Err`
-- Stack overflow or host cancellation
+- Call-depth exhaustion
 
 :::caution[Traps cannot be caught by `?` and do not roll back state]
 A trap terminates the current script call and delivers a structured runtime
-error with stack trace to the Rust host (or prints to stderr and exits `1` in
-`kg run`). Any mutations completed **before** the trap remain visible on shared
+error to the Rust host (`kg run` reports it on stderr and exits `1`).
+Cancellation, when observed, also ends execution rather than returning `Err`. Any mutations completed **before** the trap remain visible on shared
 objects or `static` cells.
 :::
 

@@ -19,8 +19,8 @@ its roots, frame suffix and any scoped borrow. See
 
 Operations preserve exact numeric width and the
 [script overflow policy](value-semantics.md#explicit-integer-arithmetic).
-The actor watchdog, heap pressure and execution storage limits have distinct
-failures. Operations do not charge a logical instruction or mutation tariff.
+Watchdog cancellation, heap pressure and execution storage limits have
+distinct failures. Operations do not charge a logical instruction or mutation tariff.
 Cancellation across a callback or resumed continuation releases only the owned
 execution and borrow scope.
 
@@ -124,9 +124,6 @@ compilation and queued or waiting task cancellation. A Worker executing an
 infinite loop cannot process its own cancellation message in either mode.
 Playground Stop/Reset terminate and replace the Worker.
 
-[IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
-is the single implementation and validation owner for this contract.
-
 ### Scalar self-tail replacement
 
 The implementation can reuse the current frame for a verified self-tail call.
@@ -185,12 +182,46 @@ keep the corresponding interpreter trap and cancellation semantics. Unsupported
 entries can be selected for interpreter execution before native entry. A partly
 executed generated body is never restarted through another backend.
 
+## Futures and scope admission
+
+Calling an async function or closure evaluates the receiver and arguments
+once, left to right, and constructs a cold `Future<T>`. An async block
+constructs one directly. Capture, conversion and allocation can fail now;
+the body or registered Native producer starts only when driven. Discarding
+an unstarted computation does not run it. A Future belongs to one actor.
+The first await or successful admission claims it for one execution. A new
+claim through any alias traps, even after completion; resuming the same
+await is not a new claim. Capturing a Future alone does not claim it.
+
+The registered [Core method](../../library/core/core/task.kgr)
+`TaskScope.spawn<T>(self, future: Future<T>) -> Result<Task<T>, SpawnError>`
+accepts an evaluated Script, Endpoint or structured composition Future.
+Unlike [host admission](embedding-api.md#host-task-scopes), Script `spawn`
+can claim an Endpoint directly. A synchronous handler can call
+`scope.spawn(work(id))` or pass `async { ... }`. Passing `work` or
+`async || ...` would pass a callable instead. Only one Future layer is driven.
+
+- Authenticate the actor and scope and validate the Future's output and
+  claim state. Check [retention](host-interop.md#external-host-access-and-scope)
+  and reserve task, result and readiness state before committing. Do not
+  run the body inline. Rejection leaves no runnable task and does not
+  consume a cold input or undo effects of evaluating it.
+- `ScopeClosed`, `CapacityExceeded` and `DispatchUnavailable` report a
+  closed scope, unavailable scheduling capacity and unavailable dispatch,
+  respectively. Invalid authority, illegal retention, execution cancellation
+  and managed heap failures are not ordinary `SpawnError` values.
+- Once admitted, the task belongs to the selected scope, even after its
+  handler returns or traps. A nested spawn is independent of the invoking
+  task. Dropping the script handle does not cancel it. Execution failures
+  after admission belong to the task, not to the admission result.
+
 ## Owned interpreter driving
 
-`Runtime::call` and `run_entry` drive synchronous entries. `submit` and
-`start_entry` admit owned invocations that progress through the actor's driver.
+`Runtime::call` and `run_entry` drive synchronous entries. `submit` runs
+the selected factory once and queues its Future if admitted. `start_entry` queues
+the selected entry itself. Neither admission runs the queued body.
 `drive_ready` drains the ready FIFO until no task is ready. A task runs until
-completion, failure or an unfinished Future await. Ordinary calls, loop back
+completion, failure or an unfinished Future or Task await. Ordinary calls, loop back
 edges and already-ready awaits do not yield or snapshot the stack. There is no
 transfer budget or budgeted drive API, and no automatic CPU fairness between
 tasks or structured branches. A nonterminating ready task can keep a drive from
@@ -205,12 +236,37 @@ actor-owned objects. Automatic cancellation follows the effective Cargo policy;
 GC remains allocation-driven. Neither mechanism creates a scheduling slice, and
 Return is not a checkpoint for either mechanism.
 
-A parked continuation belongs to a real unfinished await and retains only its
-selected executable and live state. The awaited operand remains rooted independently
-of its local's continuation liveness. It preserves the cancellation token and
-relevant producer or await provenance.
-Resumption validates the continuation's actor domain. Host reentry is synchronous
-and opens an isolated nested frame suffix while protecting outer roots and loans.
+A parked continuation retains its selected executable, required state,
+cancellation context and await provenance. Root the pending operand even
+when its local is dead after the await. Validate the owning actor on resume
+and initialize the destination exactly once on success, before continuing.
+A synchronous mutation guard prohibits even an immediately ready await.
+No frame borrow, prepared write, scoped Host loan or unfinished synchronous
+callback can cross suspension. Host reentry uses an isolated frame suffix
+and protects outer roots and loans. See [suspension data](bytecode.md#current-suspension-data).
+
+## Task results and cancellation
+
+Both `Future<T>.await` and `Task<T>.await` yield `T`, without a new Result
+layer. A Task supports multiple waiters and repeated awaits. Its cached
+result preserves shared object identity. Terminal execution releases frames,
+waits and admission capacity independently of reachable results or reports.
+
+If A waits on Task B, A does not own B. Cancelling A detaches
+its wait; B and other waiters continue. If B traps or is cancelled, current
+and later waiters terminate with the original failure class and provenance,
+without running the continuation. A business `Err` is data. Reject self-waits
+and transitive cycles before parking, including paths through owned branches.
+
+Cancellation is a request. Queued work must not start once cancellation is
+observed. Waiting work must wake for cleanup without a remote reply. Active
+execution follows the [cooperative policy](#opt-in-execution-cancellation).
+A queued producer reply is not yet an execution outcome. Cancellation can
+win before the driver consumes either a success or a failure reply. At the
+terminal transition, observed cancellation can discard unpublished success
+but cannot replace an error already determined by execution. A committed
+outcome never changes. Cleanup releases owned waits and roots without
+running script or reversing external effects.
 
 ## Public frame access
 
@@ -223,16 +279,15 @@ borrow authority or bypass visibility.
 
 ## Structured two-input composition
 
-`join` and `try_join` claim input Futures as one operation. Their results retain
-left/right input order independently of completion order. An observed early failure or
-cancellation releases or cancels work according to its ownership and drains the
-corresponding continuations. Branches cooperate at unfinished awaits: a CPU-bound
-first branch can delay starting another branch, and an unstarted branch cannot
-report a failure or cancel its peer. A waiter on a shared Task can cancel its own wait
-while the independently owned producer and other waiters remain live.
+[`join` and `try_join`](builtins.md#structured-future-combinators) construct
+a cold Future. Starting the pair transfers both distinct inputs together,
+not one before validating the other. Queuing a top-level pair reserves the
+parent and its immediate branches together. Each branch drives one layer.
+Results retain input order regardless of completion order.
 
-Failed tasks expose their cached producer failure and bounded crossed await
-locations. The bounded actor event queue reports unhandled failures, releases
-capacity when consumed, and records queue exhaustion without silently dropping
-its ownership obligations. Scope completion follows the same cancellation and
-root cleanup rules. See [typed async embedding](embedding-api.md#typed-async-calls-scheduling-and-native-waits).
+`join` treats business errors as data. `try_join` selects the first observed
+`Err`, preserving its payload and closing the sibling before publishing.
+Execution failure or parent cancellation also retires owned descendants,
+not independent Tasks they await. A CPU-bound first branch can delay the
+other indefinitely: an unstarted branch cannot report failure or cancel
+its peer. See [actor driving and reporting](embedding-api.md#driving-a-long-running-actor).

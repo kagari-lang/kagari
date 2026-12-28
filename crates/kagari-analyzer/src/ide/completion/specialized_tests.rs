@@ -143,17 +143,19 @@ fn lint_policy_names_and_rule_ids_fill_only_attribute_positions() {
         &SOURCE[rules.replacement.start..rules.replacement.end],
         "\"unused_parameter\""
     );
-    let ordinary = SOURCE.rfind("\"unused_parameter\"").unwrap();
-    assert!(
-        view.queries()
-            .completion(
-                file,
-                ordinary + "\"unused_".len(),
-                None,
-                Default::default(),
-                &Default::default()
-            )
-            .unwrap()
-            .is_none()
-    );
+    for prefix in ["#[rpc::allow(", "val text = "] {
+        let start = SOURCE.find(prefix).unwrap() + prefix.len();
+        assert!(
+            view.queries()
+                .completion(
+                    file,
+                    start + "\"unused_".len(),
+                    None,
+                    Default::default(),
+                    &Default::default()
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
 }

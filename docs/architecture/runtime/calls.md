@@ -43,7 +43,7 @@ of committed bank capacity each. A larger loan is discarded. No pool
 borrow survives into execution, allocation or destruction. A fixed actor
 keeps its own synchronous scratch and checks its size before reuse.
 
-For a type with a [component home](../../value-layout-design.md#canonical-vm-frame-layout),
+For a type with a [component home](../../plans/value-layout.md#canonical-vm-frame-layout),
 the logical reference position also names disjoint root and scalar
 spans. The caller stages the value there. The linker records both
 bank ends including all additional positions. A child of a caller

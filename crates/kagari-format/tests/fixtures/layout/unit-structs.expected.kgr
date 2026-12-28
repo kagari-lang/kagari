@@ -1,0 +1,7 @@
+struct Token;
+
+/// Marker.
+#[tag]
+pub(crate) value /* mode */ struct Tag<T> where T: Read + Write /* bound */ ; // keep
+
+struct Record {}

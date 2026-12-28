@@ -1,9 +1,11 @@
-use crate::ast::visit::NodeRef;
-
-use crate::ast::views::ItemView;
-
 use crate::{
-    ast::{borrow::AstNode, item::VisibilityKind},
+    ast::{
+        borrow::AstNode,
+        item::VisibilityKind,
+        site::Required,
+        views::{ItemView, TypeView},
+        visit::{ElementRef, NodeRef},
+    },
     kind::SyntaxKind,
     tests::common,
 };
@@ -136,6 +138,255 @@ fn type_aliases_do_not_replace_associated_types() {
     assert_eq!(
         common::type_name(definition.ty().unwrap()).as_deref(),
         Some("Count")
+    );
+}
+
+#[test]
+fn unit_struct_owns_the_semicolon_after_where_and_trivia() {
+    let text =
+        "pub value struct Tag<T> where fn() -> T: Read /* marker */ ; // end\r\nstruct Empty {}";
+    let module = common::parse_ok(text);
+    let items = module.items().collect::<Vec<_>>();
+    let [ItemView::StructDef(tag), ItemView::StructDef(empty)] = items.as_slice() else {
+        panic!("expected two Script structs");
+    };
+    assert!(tag.is_unit());
+    assert!(tag.field_list().is_none());
+    assert!(tag.value_modifier_span().is_some());
+    assert_eq!(tag.where_clause().unwrap().predicates().count(), 1);
+    assert_eq!(tag.body_span().end, text.find(';').unwrap() + 1);
+    assert_eq!(
+        common::grammar_text(NodeRef::from(*tag)),
+        "pubvaluestructTag<T>wherefn()->T:Read;"
+    );
+    assert!(!empty.is_unit());
+    assert_eq!(empty.field_list().unwrap().fields().count(), 0);
+}
+
+#[test]
+fn missing_struct_body_preserves_the_next_item_and_its_prefix() {
+    for next in ["", "#[tag] pub value struct Next;"] {
+        let text = format!("struct Missing /* ; */\n{next}");
+        let parsed = common::parse(&text);
+        let [error] = parsed.diagnostics().as_slice() else {
+            panic!("{text}: {:?}", parsed.diagnostics());
+        };
+        assert_eq!(error.kind, DiagnosticKind::ExpectedStructBodyStart);
+        let module = parsed.module();
+        let missing = common::first_struct(&module);
+        assert!(!missing.is_unit());
+        assert!(missing.field_list().is_none());
+        let Required::Missing { at } = missing.data().form else {
+            panic!("expected a missing body");
+        };
+        assert_eq!(at as usize, text.len() - next.len());
+        assert_eq!(module.items().count(), if next.is_empty() { 1 } else { 2 });
+        if !next.is_empty() {
+            let Some(ItemView::StructDef(item)) = module.items().nth(1) else {
+                panic!("lost following struct");
+            };
+            assert!(item.is_unit());
+            assert_eq!(
+                common::grammar_text(NodeRef::from(item)),
+                "#[tag]pubvaluestructNext;"
+            );
+        }
+    }
+}
+
+#[test]
+fn struct_recovery_respects_enclosing_braces_and_item_boundaries() {
+    for (prefix, diagnostic, field_count) in [
+        (
+            "mod m { struct Broken }",
+            DiagnosticKind::ExpectedStructBodyStart,
+            None,
+        ),
+        (
+            "struct Broken<T> where T: Read,",
+            DiagnosticKind::ExpectedStructBodyStart,
+            None,
+        ),
+        ("struct Broken {", DiagnosticKind::ExpectedBlockEnd, Some(0)),
+        (
+            "struct Broken { val x: i32,",
+            DiagnosticKind::ExpectedBlockEnd,
+            Some(1),
+        ),
+        (
+            "struct Broken pub val x: i32 }",
+            DiagnosticKind::ExpectedStructBodyStart,
+            Some(1),
+        ),
+    ] {
+        let text = format!("{prefix}\nfn next() {{}}");
+        let parsed = common::parse(&text);
+        let [error] = parsed.diagnostics().as_slice() else {
+            panic!("{text}: {:?}", parsed.diagnostics());
+        };
+        assert_eq!(error.kind, diagnostic);
+        let module = parsed.module();
+        let items = module.items().collect::<Vec<_>>();
+        let [_, ItemView::FnDef(next)] = items.as_slice() else {
+            panic!("lost following function: {text}");
+        };
+        assert_eq!(next.name_text().as_deref(), Some("next"));
+        let record = NodeRef::ModuleBody(module.body())
+            .descendants()
+            .find_map(|node| match node {
+                NodeRef::StructDef(record) => Some(record),
+                _ => None,
+            })
+            .expect("recovered struct");
+        assert!(!record.is_unit());
+        assert_eq!(
+            record.field_list().map(|list| list.fields().count()),
+            field_count
+        );
+        if let Some(list) = record.field_list() {
+            assert_eq!(
+                list.data().open.as_ref().is_none(),
+                diagnostic == DiagnosticKind::ExpectedStructBodyStart
+            );
+            assert_eq!(
+                list.data().close.as_ref().is_none(),
+                diagnostic == DiagnosticKind::ExpectedBlockEnd
+            );
+            if let Some(field) = list.fields().next() {
+                assert_eq!(field.name_text().as_deref(), Some("x"));
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_struct_types_and_bounds_leave_the_next_item_intact() {
+    for (prefix, expected) in [
+        ("struct Broken { val", DiagnosticKind::ExpectedFieldName),
+        ("struct Broken { val x:", DiagnosticKind::ExpectedType),
+        ("struct Broken { val x: Vec<", DiagnosticKind::ExpectedType),
+        ("struct Broken<T: Read +", DiagnosticKind::ExpectedPath),
+        (
+            "struct Broken<T> where T: Read +",
+            DiagnosticKind::ExpectedPath,
+        ),
+    ] {
+        for next in ["host struct Next;", "value struct Next;", "fn next() {}"] {
+            let text = format!("{prefix}\n{next}");
+            let parsed = common::parse(&text);
+            let module = parsed.module();
+            let items = module.items().collect::<Vec<_>>();
+            let [ItemView::StructDef(broken), following] = items.as_slice() else {
+                panic!("lost following item: {text}");
+            };
+            assert_eq!(broken.source_text(), prefix, "{text}");
+            assert!(!broken.is_unit());
+            let error = &parsed.diagnostics()[0];
+            assert_eq!(error.kind, expected, "{text}");
+            assert_eq!(error.span.unwrap().start, prefix.len() + 1);
+            if let Some(fields) = broken.field_list() {
+                let field = fields.fields().next().unwrap();
+                if expected == DiagnosticKind::ExpectedFieldName {
+                    assert!(field.name().is_none());
+                } else {
+                    assert_eq!(field.name_text().as_deref(), Some("x"));
+                }
+                if prefix.ends_with('<') {
+                    let TypeView::Applied(ty) = field.ty().unwrap().view() else {
+                        panic!("lost the outer type: {text}");
+                    };
+                    assert_eq!(ty.source_text(), "Vec<");
+                    assert_eq!(ty.arguments().args().count(), 0);
+                    assert!(matches!(
+                        ty.arguments().data().close,
+                        Required::Missing { .. }
+                    ));
+                } else {
+                    assert!(field.ty().is_none());
+                }
+            } else {
+                let bounds = if let Some(clause) = broken.where_clause() {
+                    clause.predicates().next().unwrap().bounds().unwrap()
+                } else {
+                    let params = broken.generic_params().unwrap();
+                    params.params().next().unwrap().bounds().unwrap()
+                };
+                assert_eq!(bounds.bounds().count(), 1);
+                assert!(matches!(
+                    bounds.data().rest[0].trait_ref,
+                    Required::Missing { .. }
+                ));
+            }
+            let recovered = match (next, following) {
+                ("host struct Next;", ItemView::NativeTypeDef(item)) if item.is_host() => {
+                    item.source_text()
+                }
+                ("value struct Next;", ItemView::StructDef(item))
+                    if item.value_modifier_span().is_some() && item.is_unit() =>
+                {
+                    item.source_text()
+                }
+                ("fn next() {}", ItemView::FnDef(item)) if item.body().is_some() => {
+                    item.source_text()
+                }
+                _ => panic!("wrong following declaration: {text}"),
+            };
+            assert_eq!(recovered, next);
+        }
+    }
+}
+
+#[test]
+fn empty_struct_header_clauses_require_an_element_before_the_delimiter() {
+    for (text, delimiter, kind) in [
+        ("struct Token where;", ';', DiagnosticKind::ExpectedType),
+        (
+            "struct Token<>;",
+            '>',
+            DiagnosticKind::ExpectedGenericParameterName,
+        ),
+    ] {
+        let parsed = common::parse(text);
+        let [error] = parsed.diagnostics().as_slice() else {
+            panic!("{text}: {:?}", parsed.diagnostics());
+        };
+        assert_eq!(error.kind, kind);
+        let at = text.find(delimiter).unwrap();
+        assert_eq!(error.span.unwrap().start, at);
+        let module = parsed.module();
+        let item = common::first_struct(&module);
+        let clause = item
+            .generic_params()
+            .map(NodeRef::from)
+            .unwrap_or_else(|| NodeRef::from(item.where_clause().unwrap()));
+        assert!(clause.elements().iter().any(
+            |slot| matches!(slot, ElementRef::Missing { at: anchor } if *anchor as usize == at)
+        ));
+        assert_eq!(item.source_text(), text);
+    }
+}
+
+#[test]
+fn contextual_names_and_function_types_are_not_item_boundaries() {
+    let module = common::parse_ok(
+        "struct S<host, value> where host: value + host, { val value: host, val host: value, val f: fn(host) -> value }",
+    );
+    let item = common::first_struct(&module);
+    let predicate = item.where_clause().unwrap().predicates().next().unwrap();
+    assert!(
+        predicate
+            .bounds()
+            .unwrap()
+            .bounds()
+            .map(|bound| bound.source_text())
+            .eq(["value", "host"])
+    );
+    assert!(
+        item.field_list()
+            .unwrap()
+            .fields()
+            .map(|field| field.ty().unwrap().source_text())
+            .eq(["host", "value", "fn(host) -> value"])
     );
 }
 

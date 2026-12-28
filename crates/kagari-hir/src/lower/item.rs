@@ -833,6 +833,7 @@ impl Lowerer {
         Struct {
             id,
             is_value: modifier.is_some(),
+            is_unit: struct_def.is_unit(),
             visibility: lower_visibility(struct_def.visibility()),
             name: struct_def.name_text().unwrap_or_default(),
             generic_params,

@@ -123,14 +123,14 @@ impl Registers<'_> {
             value.scalars[0] = u64::from(ordinal);
         }
         for field in &case.fields {
-            let r = args[0] + usize::from(field.tail.roots);
+            let r = args[0] + usize::from(field.argument.roots);
             match &field.part {
                 Part::Root => {
                     value.roots[usize::from(field.first.roots)] = self.refs[r];
                 }
                 Part::Scalar(_) => {
                     value.scalars[usize::from(field.first.scalars)] =
-                        self.scalars[args[1] + usize::from(field.tail.scalars)];
+                        self.scalars[args[1] + usize::from(field.argument.scalars)];
                 }
                 Part::Value(child) => {
                     let start = frame.stage(r).start;

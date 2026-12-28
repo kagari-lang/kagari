@@ -1,0 +1,15 @@
+mod facade {
+    mod source {
+        pub struct Original<T>;
+
+        pub use self::Original as Tag;
+    }
+
+    pub use self::source::*;
+
+    pub struct Tag {}
+}
+
+fn build() -> facade::Original<i32> {
+    Tag::<i32>
+}

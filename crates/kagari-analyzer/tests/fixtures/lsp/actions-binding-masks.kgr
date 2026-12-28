@@ -1,0 +1,39 @@
+mod markers {
+    pub struct Field;
+
+    pub struct Arg;
+
+    pub struct Later;
+}
+
+mod mask {
+    pub fn Field() {}
+
+    pub fn Fields() {}
+
+    pub fn Arg() {}
+
+    pub fn Args() {}
+
+    pub fn Late() {}
+
+    pub fn Later() {}
+}
+
+use crate::markers::*;
+use crate::mask::{Field, Arg, Late};
+
+struct Box {
+    val Field: markers::Field,
+}
+
+fn unpack(b: Box, Arg: i32) -> markers::Field {
+    val Box { Field } = b;
+    Field
+}
+
+fn inspect(x: markers::Later) {
+    match x {
+        (_ | Later) => (),
+    }
+}

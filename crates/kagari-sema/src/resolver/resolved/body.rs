@@ -21,6 +21,7 @@ enum BodyName {
     Local(BodySlot<LocalId>),
     Authored(DefinitionId),
     Definition(DefinitionId),
+    UnitConstructor(DefinitionId),
     Module(ModuleIdentity),
     Associated(DefinitionId),
     InstalledPrefix(ModuleIdentity),
@@ -57,6 +58,7 @@ impl<'a> NameProjection<'a> {
                 BodyName::Local(id.relative())
             }
             ResolvedName::Definition(id) => BodyName::Definition(id),
+            ResolvedName::UnitConstructor(id) => BodyName::UnitConstructor(id),
             ResolvedName::Namespace(NamespaceId::Module(unit)) => {
                 BodyName::Module(self.catalog.module_for_unit(&unit)?.clone())
             }
@@ -90,6 +92,7 @@ impl<'a> NameProjection<'a> {
                 _ => return None,
             },
             BodyName::Definition(id) => ResolvedName::Definition(id.clone()),
+            BodyName::UnitConstructor(id) => ResolvedName::UnitConstructor(id.clone()),
             BodyName::Module(module) => {
                 ResolvedName::Namespace(NamespaceId::Module(self.catalog.source_unit(module)?))
             }
@@ -119,7 +122,9 @@ impl BodyNameFacts {
             .values()
             .chain(self.places.values())
             .filter_map(|name| match name {
-                BodyName::Authored(id) | BodyName::Definition(id) => Some(id),
+                BodyName::Authored(id)
+                | BodyName::Definition(id)
+                | BodyName::UnitConstructor(id) => Some(id),
                 _ => None,
             })
     }

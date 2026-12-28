@@ -2,10 +2,9 @@
 
 use crate::ide::{
     annotations::source::{Scope, SourceTypes},
-    imports,
+    placeholder::CoreTodo,
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
-use kagari_core_source::CORE_PACKAGE_ID;
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::hir::item::Item;
 use kagari_sema::{
     aggregates::traits::{MethodSignature, TraitSignature},
@@ -16,7 +15,6 @@ use kagari_sema::{
     types::NamedGenericParam,
 };
 use kagari_types::{
-    names::NameNamespace,
     scalar::BuiltinType,
     ty::{Ty, TyKind, substitution::TypeSubstitution},
 };
@@ -68,23 +66,13 @@ pub(super) fn missing_members(
     let mut substitute =
         TypeSubstitution::for_owner(interface.declaration.clone(), &interface.arguments);
     substitute.bind_receiver(&interface.declaration, &implementation.for_type);
-    let is_todo = |path| {
-        imports::resolve(module, path, NameNamespace::Value, cancel).map(|target| {
-            target.is_some_and(|id| {
-                id.module().package().as_str() == CORE_PACKAGE_ID
-                    && id.module().segments().eq(["panic"])
-                    && id.kind() == Some(DefinitionKind::Function)
-                    && id.name() == Some("todo")
-            })
-        })
-    };
+
     let renderer = TypeRenderer {
         view,
         module,
         declarations,
         parameters: &implementation.generic_params,
-        bare_todo: is_todo("todo")?,
-        qualified_todo: is_todo("core::panic::todo")?,
+        todo: CoreTodo::resolve(module, cancel)?,
         cancel,
     };
     let mut stubs = Vec::new();
@@ -201,8 +189,7 @@ struct TypeRenderer<'a> {
     module: ModuleView<'a>,
     declarations: &'a Declarations,
     parameters: &'a [NamedGenericParam],
-    bare_todo: bool,
-    qualified_todo: bool,
+    todo: CoreTodo,
     cancel: &'a CancellationToken,
 }
 
@@ -305,18 +292,13 @@ impl TypeRenderer<'_> {
             return None;
         }
         // The destination module cannot see the new method's binders yet.
-        let placeholder = if self.bare_todo && !method.params.iter().any(|p| p.name == "todo") {
-            "todo()"
-        } else if self.qualified_todo
-            && !method_binders
-                .iter()
-                .chain(self.parameters)
-                .any(|p| p.name == "core")
-        {
-            "core::panic::todo()"
-        } else {
-            return None;
-        };
+        let (placeholder, _) = self.todo.call(|name| {
+            method.params.iter().any(|p| p.name == name)
+                || method_binders
+                    .iter()
+                    .chain(self.parameters)
+                    .any(|p| p.name == name)
+        })?;
         Some(format!(
             "fn {}{generics}({}) -> {result}{bounds} {{ {placeholder} }}",
             method.name,

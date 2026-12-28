@@ -1,0 +1,113 @@
+# Native execution boundaries
+
+This describes the running synchronous system. The [backend contract](../spec/codegen-backend.md),
+[JIT](../spec/jit.md), [AOT](../spec/aot.md) and [Runtime calls](../architecture/runtime/calls.md)
+own the detailed rules. The [Native plan](../plans/native-execution.md)
+owns changes, including compiled suspension. A selected native body can
+perform a Runtime operation or enter an interpreted callee.
+
+## From verified code to execution
+
+| Boundary | Authoritative fact | What may change |
+| --- | --- | --- |
+| Source or independent KBC → [verified handoff](../spec/codegen-backend.md#verified-handoff) | The verifier records typed operands, windows, edges, layouts and word PCs. [Projection](../../crates/kagari-bytecode/src/native/jit.rs) builds executable definitions and joins. | Slots are reusable storage, not value identities. No source analysis or mandatory native metadata at load. |
+| Installation → [shared graph](../../crates/kagari-codegen/src/compact/graph.rs) | Runtime resolves imports, provider authority, selected code, layouts and adapters. Codegen specializes typed SSA for that selection. | A rewrite changes definitions and may invalidate proofs. A failed rewrite leaves a checked graph and an ordinary call. |
+| Graph → [physical calls](../../crates/kagari-codegen/src/compact/physical/call.rs) | Plan surviving edges, exposure, ordered inputs, exact destination and recovery. | Inlining is optional. A missed expansion does not dictate interpreter execution. |
+| Target → active invocation | Exec owns the private ABI and image descriptors. The backend owns code, machine frames and relocations. Runtime admits the entry and owns live bindings, banks, leases and cleanup. | A compiled address grants no authority. A stale worker cannot publish. A physical frame can be private until exposure. |
+
+## Shared physical lowering
+
+[Emit](../../crates/kagari-codegen/src/compact/physical.rs) decomposes typed scalar operations into
+primitives with target values, guards, overflow policy and precise failures.
+A float need not become bits until a storage boundary. [Memory](../../crates/kagari-codegen/src/compact/physical/memory.rs)
+adds root access, window consumption, physical areas, conditional effects
+and recovery. A deferred local and an already staged argument to the same
+slot have different lifetimes. A transfer can invalidate all derived addresses.
+
+* Cranelift implements [scalar](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/emit.rs)
+  and [memory](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/payload.rs)
+  primitives. Its [placement heuristic](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs)
+  estimates synchronization traffic from actual exposure points. It chooses
+  homes, not which values are live.
+* LLVM implements [scalar](../../crates/kagari-codegen-llvm/src/function/emit.rs)
+  and [memory](../../crates/kagari-codegen-llvm/src/function/memory.rs)
+  primitives for its [admitted subset](../spec/aot.md#supported-deployment).
+  A shared primitive does not imply equivalent coverage, private conventions
+  or a portable process address. The [builder and pass proposals](../plans/proposals/shared-codegen.md)
+    remain under review.
+
+## Admission and publication
+
+* **Host entry.** A bound public handle is not an executable pointer. Validate
+  its owner and signature; enter on the adopted installation. Check arguments,
+  observation, exclusions, stack and storage before committing the frame.
+  Return a managed result through parkability checks and a public root.
+* **Ordinary call.** Select the current stable slot even from an old body.
+  **Closure call.** Use the instance's selected body, captures, provider and
+  type environment. **Interface call.** Check the actual receiver, installed
+  application and selected method. Keep exact helper bindings where specified.
+  Poll before the call and protect evaluated arguments. Internal reference
+  results enter a protected destination, not a new public handle.
+* **Private call.** Admit real capacity and machine headroom. Terminal
+  scalar paths can avoid a pending frame. On a framed path record the
+  original PC and synchronize required homes before exposure. An active
+  binding with zero spare capacity differs from no permission. On transfer
+  [publish](../../crates/kagari-runtime/src/vm/jit/direct.rs) oldest first,
+  resolve the saved receiver before retirement, fill gaps and commit
+  initialized extents. Preserve staged arguments, protected partial results
+  and independent Host roots. A second allocation can need an output absent
+  from the first input mask. Apply liveness with the exact owning lease.
+* **Completion.** Private success can transfer directly. For published
+  success validate the exit, commit once, renew bases and reload live
+  results. Poll at the actual Return even on success. Cancellation between
+  that poll and scheduler publication reports this Return, not entry.
+  Unwind only the admitted suffix on fault, stack exhaustion, sticky
+  cancellation or panic. Never unwind Rust through generated frames.
+  Never restart after effects. Synchronous reentry gets its own admission
+  and contributes roots without borrowing stale bank pointers.
+
+## Selection and scheduling
+
+[Publication](../spec/jit.md#code-lifetime-and-reload) installs a complete compatible
+successor or leaves the previous installation intact. A retained dependency
+keeps its code owner alive, not every address ever published. Preserve
+[ordinary versus saved selection](../spec/module-activation.md#live-installations-and-call-selection)
+through transitive substitutions, worker completion and retirement.
+For example, a v1 closure called under v2 still sees its v1 capture but
+its ordinary `price()` sees v2. A guard miss uses the original evaluated
+arguments, not an earlier invocation's receiver.
+
+After adoption an unobserved JIT drive can lend native capability to tasks
+and structured branches for eligible fresh synchronous entries. An observed
+drive withholds it throughout, including nested branches and reentry.
+AOT scheduling remains interpreted. Formatting and cold Future creation
+can use rooted effects from native code. Creating a Future selects its
+lease and verifies parkability; it does not execute a resume. `Await` and
+resumes remain with the scheduler. No native stack survives a suspension.
+
+## Installed operations
+
+Eligibility comes from the actual linked operation and result adapter.
+Keep the ordinary call, original word and evaluated arguments for a miss
+before effects. Preserve call polls and cleanup even on an inline hit.
+A retained expansion with credit but no active leaf permission cannot use
+an actor helper. Reborrowed heap pointers need renewal even on misses.
+
+* A closed [scalar leaf](../../crates/kagari-exec/src/abi/leaf.rs) has a
+  process lifetime, exact carrier types and no access to actor state.
+  It is not an arbitrary Rust callback or an offline import replacement.
+* For an eligible unlimited actor a short slice can borrow the immutable
+  empty/ASCII table. Prove ordered byte bounds before subtraction, UTF-8
+  boundaries for empty ranges and ASCII for one byte. At end only empty
+  is possible. Compare bytes then length using the linked ordering tags
+  and wrapper. Use a native compare only for a nonempty common extent
+  within one poll batch; route longer inputs to Runtime before reading.
+* Buffer construction passes a physical kind and full count. The allocator
+  still checks the installed layout, width, charge, vacancy and initialization.
+  Empty Buffers have identity. Guard and managed moves retain the slot,
+  argument windows and depth. Protect owner, scope, overlap, bounds,
+  barriers and mutation order. Unit success reports commitment, not another
+  copy of the receiver. A sticky failure cannot replay a committed move.
+
+See [workload controls](../plans/native-workloads.md#post-gc-comparisons)
+for the distinction between lookup, staging, dispatch and allocation.

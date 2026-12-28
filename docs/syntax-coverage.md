@@ -1,9 +1,8 @@
 # Syntax Coverage Audit
 
-`docs/kagari.ebnf` describes the intended source grammar. The hand-written
-parser and lexer may lag behind it. This audit makes that difference visible
-without treating a successfully parsed example as proof of complete grammar
-coverage.
+The [grammar](kagari.ebnf) and [syntax specification](spec/syntax.md) describe
+source forms. The audit checks the inventories and parses each named example.
+It does not prove which branch an example took or that it executes.
 
 Run the audit from the repository root:
 
@@ -14,10 +13,11 @@ cargo test -p kagari-syntax grammar_coverage -- --nocapture
 The audit maintains three inventories:
 
 - [`syntax-coverage.tsv`](syntax-coverage.tsv) has one row for every EBNF rule.
-  `covered` means at least one named example parses cleanly; `partial` means a
-  witness exists but a documented form is missing; `missing` points to a
-  rejected-source regression case; `unverified` means there is no focused
-  witness yet. A `covered` rule can still have untested alternatives.
+  `covered` means at least one named example parses cleanly. `partial`
+  documents a gap and may cite parser fixtures instead of an example.
+  `missing` points to a rejected-source regression case; `unverified` means
+  there is no focused witness yet. A `covered` rule can still have untested
+  alternatives.
 - [`syntax-branches.tsv`](syntax-branches.tsv) records each top-level `|`
   alternative of source-language rules. `witnessed` rows name a parse-clean
   example, `missing` rows name a rejection case, and `unverified` rows require
@@ -58,32 +58,50 @@ capture rejection. Formatter/lint/navigation, source-free artifacts, async execu
 error traces, GC/cancellation/depth cleanup and retained reload generations have
 separate focused tests. Parse coverage alone does not establish those contracts.
 
-Module-only `static val`/`static var` declarations have parse witnesses in
-[grammar-witnesses.kgr](../examples/syntax/grammar-witnesses.kgr), including visibility
-and inline-module placement. Focused rejection cases cover local/associated forms,
-missing type/initializer and declaration patterns. The
-[persistent-state host example](../crates/kagari/examples/persistent_static.rs)
-executes initialization and reload; grammar coverage alone does not establish these
-runtime semantics. HIR navigation/completion/usage facts and initializer lints use
-the same checked body owners; editor semantic LSP features remain separately deferred.
+[Module statics](../examples/syntax/grammar-witnesses.kgr) include inline-module
+and visibility forms. [Local statics](spec/modules.md#function-local-statics)
+need a named body; a module declaration is not a witness for that statement.
+[Parser tests](../crates/kagari-syntax/src/tests/parser/statics.rs) distinguish
+malformed declarations, unnamed bodies and associated items.
 
-The ordinary source rules and top-level alternatives have parse-clean example
-witnesses. `native struct` and `host struct` use the
-[syntax declaration fixtures](../crates/kagari-syntax/tests/fixtures/declarations/)
-and their structural AST tests. Their inventory rows remain partial/unverified
-for the example-only audit: those fixtures are not executable project-source
-examples. This is parser coverage, not an assertion that every form passes HIR
-checking or has linked runtime behavior. [`grammar-witnesses.kgr`](../examples/syntax/grammar-witnesses.kgr)
-is parser-only because it combines unrelated grammar forms. Inline modules and
-wildcard imports also have executable examples and artifact tests in
-`cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_23_syntax`
-and `cargo test -p kagari --lib -- engine::tests::source_modules::`.
+[Control flow](../examples/syntax/control-flow.kgr) witnesses `while`, `for`,
+`loop`, `break` with and without an operand, and `continue`. The
+[standard library example](../examples/standard-library.kgr) uses `return 0;`.
+These jumps are primary expressions. The semicolon belongs to `expr_stmt`;
+`return` and `break` each have one optional expression position. The
+[statement tests](../crates/kagari-syntax/src/tests/parser/statements.rs)
+check `match x { _ => return 2 }` before a following statement, `continue`
+as a tail and the distinction between a block and a parenthesized callee.
+[Typed execution](../crates/kagari/tests/fixtures/sdk/values/game-tick.kgr)
+uses unit-valued `while` and `for` initializers, direct return arms and
+once-only break operands. [Bitwise operations](../examples/syntax/bitwise.kgr)
+cover `%=` and the five bitwise and shift assignments, in addition to the
+[arithmetic forms](../examples/syntax/data-model.kgr).
+
+Positive example paths in the TSV audit must be under `examples/`. An `unverified` branch
+can have a separate parser test, as with a semicolon-free non-tail `match`
+or [Native and Host declarations](../crates/kagari-syntax/tests/fixtures/declarations/).
+A braced [applied variant](../examples/syntax/named-variants.kgr) does not
+witness an isolated applied path or permit type arguments in patterns.
+[`grammar-witnesses.kgr`](../examples/syntax/grammar-witnesses.kgr) combines
+unrelated forms and is not an executable program.
+
+For [inline modules and glob imports](../examples/syntax/inline-modules.kgr),
+check the [executable inventory](testing.md#executable-language-inventory)
+and [Sema import tests](../crates/kagari-sema/src/tests/imports.rs) separately.
+The following filters select the syntax family, the typed loop case and
+wildcard resolution. Confirm nonzero selections when case ordinals change.
+
+```sh
+cargo test -p kagari --features stdlib,jit,cancellation --test compact_composition -- language::scalar_contracts::case_24_syntax
+cargo test -p kagari --features stdlib,jit,cancellation --test sdk_values -- typed_tick_executes_unit_loops_and_discarded_break_operands_once
+cargo test -p kagari-sema --lib -- tests::imports::wildcard_import
+```
 
 The tests also extract quoted source terminals from the EBNF and compare them
 with the lexer. The current unrecognized terminal baseline is empty.
-Negative source cases keep remaining gaps visible until implemented. If a gap becomes accepted,
-its negative case fails so the inventory and positive example must be updated
-together.
+When a rejected form becomes valid, replace its negative case and update the
+inventory and positive witness together.
 
 When changing syntax, update the EBNF, reuse or update an existing parser case or
 executable example, and update the affected inventory rows. Add a witness only
@@ -96,8 +114,7 @@ source-grammar inputs only.
 Character literals have a source witness in
 [char-literals.kgr](../examples/syntax/char-literals.kgr), including supplementary
 scalars, escaped controls, ASCII hexadecimal escapes, Unicode-escape underscores,
-and character/range patterns. These lexical additions do not add source-language
-quantifier positions; `syntax-quantifiers.tsv` is unchanged. The shared decoder in
+and character/range patterns. The shared decoder in
 `crates/kagari-source/src/literal.rs` owns exactly-one-scalar and scalar-range
 validation. Tree-sitter/TextMate recognize lexical shape for editing, not the
 complete semantic domain (for example, `\\u{D800}` still needs a compiler error).
@@ -106,7 +123,9 @@ only establishes document synchronization, not semantic highlighting or diagnost
 Ordinary String interpolation has an executable witness in
 [string-interpolation.kgr](../examples/syntax/string-interpolation.kgr). A hole is
 one identifier with an optional [static suffix](spec/syntax.md#interpolated-strings).
-Expressions, trivia and the old `f` prefix are rejected. Doubled braces are literal text;
+The example includes `:?`, `:04X` and `:.2`. Expressions, trivia and the `f`
+prefix are rejected. A space used as fill is part of the format specifier,
+not trivia. Doubled braces are literal text;
 Unicode-escaped braces never become holes. The source-language quantifier ledger
 requires at least one hole for `interpolated_string`; no-hole forms remain literals.
 
@@ -124,8 +143,7 @@ Editor lexical shape checks are not scalar validation.
 escapes allow `\\x00` through `\\xFF` but reject `\\u{...}`. Braces never open
 interpolation in byte forms. Raw byte strings share the 0..255 hash delimiter
 rule and retain literal backslashes. Multiline/CRLF and cooked continuations
-share the String rules above. These lexical rules add no source-language
-quantifier positions. Formatter tests retain byte spelling across newline options;
+share the String rules above. Formatter tests retain byte spelling across newline options;
 analyzer synchronization retains even invalid non-ASCII byte edits verbatim.
 Tree-sitter/TextMate tests distinguish byte regions, escapes and following code.
 Expression `literal` includes byte strings; `scalar_literal` excludes them in
@@ -139,7 +157,7 @@ this parse witness.
 ## Comparison with stable Rust syntax
 
 This is a review of script-facing constructs, **not** a Rust compatibility goal or an
-implementation checklist. The comparison includes the P0/P1 follow-up to `341662b37` and uses the [Rust 1.90 Reference](https://doc.rust-lang.org/1.90.0/reference/),
+implementation checklist. It uses the [Rust 1.90 Reference](https://doc.rust-lang.org/1.90.0/reference/),
 Edition 2024, as used by the [Kagari syntax spec](spec/syntax.md). Rust compiler source alone
 is not evidence of stable syntax. Exclude nightly features and Rust-specific ownership,
 borrows, lifetimes, raw pointers, unsafe layout/FFI and threading contracts. Compare language
@@ -152,8 +170,8 @@ and execution are separate. Equivalent spellings and deliberate differences are 
   functions, methods, impls and aliases. Trait headers place `where` after any supertraits.
   A bound on `Box<T>` is not a bound on `T`; the [header fixture](../crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr)
   exercises both concrete application and inherited predicates. Source publication preserves them.
-- **Data declarations:** named-field and empty braced structs exist, but not tuple structs
-  (`struct PlayerId(i32);`) or unit structs (`struct Ready;`). Enum variants can be unit,
+- **Data declarations:** named-field, empty braced and [unit-like structs](spec/syntax.md#unit-like-script-structs)
+  (`struct Ready;`) exist, but not tuple structs (`struct PlayerId(i32);`). Enum variants can be unit,
   positional or [named-field](../examples/syntax/named-variants.kgr); explicit discriminant
   numbers (`Ready = 1`) are not supported.
 - **Generics and interfaces:** no default type parameter (`T = DefaultType`), const generic
@@ -177,8 +195,9 @@ and execution are separate. Equivalent spellings and deliberate differences are 
   `(x, y) = pair` assigning to *existing* slots is distinct from binding and remains unsupported.
 - **Control flow:** blocks, `if`, `match` and expression-position `loop` can yield values;
   `val n = loop { break 42; };` is not missing. No loop labels, labeled blocks or targeted
-  `break`/`continue`. `return`, `break`, `continue` and assignment are statements, not general
-  expressions: write `None => { return 0; }`, not `None => return 0`. Named local functions
+  `break`/`continue`. [Jump expressions](spec/syntax.md#blocks-and-statements) have type
+  `!`; both `None => return 0` and `None => { return 0; }` are valid arm forms.
+  Assignment requires a statement, as in `Some(x) => { n = x; }`. Named local functions
   exist; there is no general block-local item scope for `struct`, `type`, `use` or `impl`.
 - **Patterns:** tuple/field destructuring, alternatives, guards, record rest (`Point { x, .. }`),
   [positional rest and signed literal patterns](../examples/syntax/positional-patterns.kgr),
@@ -211,7 +230,8 @@ and execution are separate. Equivalent spellings and deliberate differences are 
 - Bare trait names can denote interface values; scripts do not need Rust's `dyn` spelling.
   Kagari's `fn(A) -> R` can carry a closure environment, unlike a Rust function pointer.
   `?`, `.await`, and `for` exist; the applicable protocols/providers differ. In particular an
-  unavailable [bundled range iterator](spec/builtins.md) is not a missing `for` production.
+  [integer range](spec/builtins.md#range-values-and-bounds) with two endpoints is iterable;
+  an open range is valid syntax but lacks that Core implementation.
 - Same syntax need not mean same evaluation: Kagari evaluates the root/index of `a[i()] = rhs()`
   before the RHS; Rust ordinary assignment evaluates the RHS first. Preserve the documented
   [mutation contract](spec/value-semantics.md) rather than treating this as a parser fix.

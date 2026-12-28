@@ -427,12 +427,19 @@ pub(super) fn collect(
         }
         for (id, span) in hir.body_pattern_sites(body.owner) {
             check_cancel(cancel)?;
+            // Empty field lists alone cannot distinguish a former binder
+            // from an irrefutable reference to a unit constructor.
+            let unit = match module.names.pattern_constructor(id) {
+                Some(ResolvedName::UnitConstructor(owner)) => Some(owner.clone()),
+                _ => None,
+            };
             let targets = table
                 .pattern_fields(id)
                 .unwrap_or_default()
                 .iter()
                 .cloned()
                 .chain(table.pattern_variant(id).cloned())
+                .chain(unit)
                 .collect();
             body.fact(span, FactKind::Member, targets, vec![], cancel)?;
         }

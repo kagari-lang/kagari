@@ -271,8 +271,14 @@ pub(super) fn prepare(
                 if !member.generic_params.is_empty()
                     && let Some(receiver) = item.for_type
                 {
-                    let receiver =
-                        resolve_type_in(&lowered.module, receiver, context, table, cancel);
+                    let receiver = ty::impl_header_type(
+                        &lowered.module,
+                        item,
+                        receiver,
+                        declarations,
+                        table,
+                        cancel,
+                    );
                     let target = declarations.member(
                         &interface.declaration,
                         DefinitionKind::AssociatedType,
@@ -474,26 +480,29 @@ pub(super) fn resolve_projection_path(
     if base.single_name() == Some("Self")
         && let Some(id) = context.implementation
     {
-        let item = module
-            .headers
-            .impls
-            .iter()
-            .find(|item| item.id == id)
-            .expect("impl context");
+        let item = &module.headers.impls[id.index()];
         let Some(reference) = &item.trait_ref else {
             return ResolvedTypeRef {
                 ty: Ty::error(),
                 target: None,
             };
         };
-        let interface = resolve_type_in(module, reference.ty, context, table, cancel);
+        let interface = ty::impl_header_type(
+            module,
+            item,
+            reference.ty,
+            context.declarations,
+            table,
+            cancel,
+        );
         let Some(receiver) = item.for_type else {
             return ResolvedTypeRef {
                 ty: Ty::error(),
                 target: None,
             };
         };
-        let receiver = resolve_type_in(module, receiver, context, table, cancel);
+        let receiver =
+            ty::impl_header_type(module, item, receiver, context.declarations, table, cancel);
         let TyKind::Trait(interface) = interface.kind() else {
             return ResolvedTypeRef {
                 ty: Ty::error(),

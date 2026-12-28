@@ -431,17 +431,38 @@ pub(super) fn add_items(
     }
     for item in &module.module.headers.structs {
         cancel.check()?;
+        let location = source_location(
+            module,
+            Some(module.module.item_site(Item::Struct(item.id)).full),
+        );
+        let declaration = SourceItem::Struct(item.id);
         add_source(
             &mut names,
             &unit,
             &item.name,
-            SourceItem::Struct(item.id),
+            declaration,
             item.visibility,
-            source_location(
-                module,
-                Some(module.module.item_site(Item::Struct(item.id)).full),
-            ),
+            location,
         );
+        if item.is_unit
+            && let Some(name) = LocalName::new(&item.name)
+        {
+            let source = SourceDeclRef {
+                unit,
+                item: declaration,
+            };
+            names.add(
+                NameNamespace::Value,
+                name,
+                candidate(
+                    &unit,
+                    Some(ResolvedTarget::UnitConstructor(source)),
+                    BindingOrigin::Declaration(source),
+                    item.visibility,
+                    location,
+                ),
+            );
+        }
     }
     for item in &module.module.headers.enums {
         cancel.check()?;

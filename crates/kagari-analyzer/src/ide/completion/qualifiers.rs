@@ -2,7 +2,7 @@
 
 use super::{
     CompletionCandidate, CompletionKind, CompletionSite, Insertion, NameRole, SiteKind, ValueUse,
-    names,
+    expected, names, units,
 };
 use crate::{
     ide::{
@@ -23,7 +23,11 @@ use kagari_sema::{
     resolver::resolved::ResolvedName,
 };
 use kagari_syntax::{
-    ast::{borrow::AstNode, visit::NodeRef},
+    ast::{
+        borrow::{Ast, AstNode},
+        expr::CallExpr,
+        visit::NodeRef,
+    },
     token::TokenKind,
 };
 use kagari_types::{names::NameNamespace, surface::builtin_types};
@@ -154,7 +158,7 @@ pub(super) fn missing_head<'a>(
 
 // Only a call on this path constrains its arity. In `outer(To::make)`
 // the surrounding argument list belongs to a different callee.
-fn call_arity(site: &CompletionSite<'_>) -> Option<CallArity> {
+fn path_call<'a>(site: &CompletionSite<'a>) -> Option<Ast<'a, CallExpr>> {
     let mut nodes = site.enclosing.iter().rev().copied();
     let path @ NodeRef::PathExpr(_) = nodes.find(|node| node.expression().is_some())? else {
         return None;
@@ -164,7 +168,7 @@ fn call_arity(site: &CompletionSite<'_>) -> Option<CallArity> {
         match parent {
             NodeRef::ParenExpr(_) => span = parent.body_span(),
             NodeRef::CallExpr(call) if call.callee()?.body_span() == span => {
-                return Some(CallArity::of(call));
+                return Some(call);
             }
             _ => break,
         }
@@ -178,10 +182,19 @@ pub(super) fn generic_calls(
     candidates: &mut Vec<CompletionCandidate>,
     imports: &mut Vec<ImportSuggestion>,
 ) {
-    let Some(arity) = call_arity(site) else {
-        return;
-    };
-    let accepts = |id: &DefinitionId| {
+    let call = path_call(site);
+    // `Tag::<T>` owns its list on the path; `Tag::<T>()` owns it on the call.
+    // Count closed syntax slots even if an argument has no checked type yet.
+    let types = expected::path_arguments(site)
+        .or_else(|| call.and_then(|call| call.generic_args()))
+        .filter(|args| args.data().close.as_ref().is_some())
+        .map(|args| args.data().arguments.entries.len());
+    let arity = call.map(CallArity::of);
+    let accepts = |id: &DefinitionId, constructor: bool| {
+        if constructor {
+            return units::accepts_arguments(view, id, types);
+        }
+        let Some(arity) = arity else { return true };
         if id.kind() != Some(DefinitionKind::Function) {
             return true;
         }
@@ -195,10 +208,10 @@ pub(super) fn generic_calls(
         arity.accepts(function.params.len(), function.generic_params.len())
     };
     candidates.retain(|item| match &item.declaration {
-        Some(DeclarationId::Definition(id)) => accepts(id),
+        Some(DeclarationId::Definition(id)) => accepts(id, item.unit_constructor),
         _ => true,
     });
-    imports.retain(|route| accepts(&route.target));
+    imports.retain(|route| accepts(&route.target, route.unit_constructor));
 }
 
 fn accepts_member(
@@ -288,7 +301,7 @@ pub(super) fn check(
     let call = if editing && usage != ValueUse::Callee {
         None
     } else {
-        call_arity(&site)
+        path_call(&site).map(CallArity::of)
     };
     let routes = mem::take(imports);
     let mut lookup = site;

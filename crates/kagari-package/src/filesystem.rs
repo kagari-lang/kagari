@@ -3,7 +3,7 @@ use crate::{
     identity::PackageFamily,
     input::InputTree,
     manifest::{MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest},
-    modules::{ModuleOutline, SourceInput, SourceText},
+    modules::{DiscoveryParses, ModuleOutline, SourceInput, SourceText},
     path,
 };
 use kagari_base::{cancellation::CancellationToken, observe};
@@ -13,10 +13,9 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, ErrorKind, Read},
-    mem,
     num::NonZeroUsize,
     path::{MAIN_SEPARATOR, Path, PathBuf, absolute},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 /// Reads the selected `Kagari.toml` and resolves its declaration directory without
@@ -80,7 +79,7 @@ pub fn read_declaration_project(
 pub struct FilesystemSources {
     root: PathBuf,
     outlines: Option<Arc<BTreeMap<String, ModuleOutline>>>,
-    parses: Option<Arc<Mutex<Vec<Parse>>>>,
+    parses: DiscoveryParses,
     jobs: NonZeroUsize,
 }
 
@@ -167,7 +166,7 @@ impl FilesystemSources {
         Ok(Self {
             root: canonical,
             outlines: None,
-            parses: None,
+            parses: DiscoveryParses::default(),
             jobs: NonZeroUsize::MIN,
         })
     }
@@ -185,15 +184,12 @@ impl FilesystemSources {
 
     /// Keep successful discovery parses until the compiler accepts the batch.
     pub fn collect_parses(&mut self) {
-        self.parses = Some(Arc::default());
+        self.parses.start();
     }
 
     /// Drain this acquisition's parse handoff. Other clones see an empty queue.
     pub fn take_parses(&self) -> Vec<Parse> {
-        self.parses
-            .as_ref()
-            .map(|v| mem::take(&mut *v.lock().unwrap()))
-            .unwrap_or_default()
+        self.parses.take()
     }
 
     pub fn root(&self) -> &Path {
@@ -234,9 +230,7 @@ impl SourceInput for FilesystemSources {
     }
 
     fn parsed(&self, parse: Parse) {
-        if let Some(parses) = &self.parses {
-            parses.lock().unwrap().push(parse);
-        }
+        self.parses.record(parse);
     }
 
     fn read(

@@ -519,20 +519,38 @@ impl<'a> Parser<'a> {
         &mut self,
         end: TokenKind,
         starts: fn(&Self) -> bool,
+        parse: impl FnMut(&mut Self) -> Built<T>,
+        field: u16,
+        start_index: usize,
+    ) -> (SeparatedList<T, S>, usize) {
+        self.list_until(
+            |parser| parser.at(end.clone()),
+            starts,
+            parse,
+            field,
+            start_index,
+        )
+    }
+
+    /// Like `list`, but the caller can recognize a recovery boundary as well as a delimiter.
+    pub(crate) fn list_until<T, S>(
+        &mut self,
+        end: impl Fn(&Self) -> bool,
+        starts: fn(&Self) -> bool,
         mut parse: impl FnMut(&mut Self) -> Built<T>,
         field: u16,
         start_index: usize,
     ) -> (SeparatedList<T, S>, usize) {
         let mut result = Vec::new();
         let mut depth = 0;
-        while !self.at(end.clone()) && !self.at(TokenKind::Eof) && self.continue_parsing() {
+        while !end(self) && !self.at(TokenKind::Eof) && self.continue_parsing() {
             let index = start_index + result.len();
             self.position(field, index);
             let before = self.cursor;
             let value = parse(self);
             depth = depth.max(value.depth);
             self.position(field, index);
-            let separator = self.recover_list_separator(end.clone(), starts);
+            let separator = self.recover_list_separator(&end, starts);
             let continue_list = separator.is_some();
             result.push(ListEntry {
                 element: value.node,
@@ -559,7 +577,7 @@ impl<'a> Parser<'a> {
     /// position on the separator so the caller's progress guard keeps its owner.
     fn recover_list_separator<S>(
         &mut self,
-        end: TokenKind,
+        end: impl Fn(&Self) -> bool,
         starts: fn(&Self) -> bool,
     ) -> Option<Required<Token<S>>> {
         self.separator_position();
@@ -569,7 +587,7 @@ impl<'a> Parser<'a> {
         }
         if let Some(comma) = self.eat(TokenKind::Comma) {
             Some(Required::Present(comma))
-        } else if !self.at(end) && starts(self) {
+        } else if !end(self) && starts(self) {
             self.error_here(DiagnosticKind::UnexpectedToken);
             Some(Required::Missing { at: self.anchor() })
         } else {

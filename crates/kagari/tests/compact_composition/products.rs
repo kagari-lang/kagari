@@ -1,19 +1,58 @@
 //! Exercise real standard-library calls from independently loaded products.
-use super::stripped::{build, engines, load, standard_editor};
+use super::{
+    enum_storage::mismatch,
+    stripped::{build, engines, load, standard_editor},
+};
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Error as BytecodeError, Part, Patch},
     program::{CompactProgram, contract::Shape},
     verify::{Rule, VerifyError},
+    word::Opcode,
 };
 use kagari_runtime::{
-    compact::{DriveStatus, FutureRoot, RuntimeLimits, SharedProgram, patch::Error as PatchError},
+    compact::{
+        ArrayRoot, DriveStatus, FutureRoot, RuntimeLimits, SharedProgram, gc_stress::Schedule,
+        patch::Error as PatchError,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use std::collections::HashSet;
+use std::{array, collections::HashSet, num::NonZeroU64};
+
+#[test]
+fn unit_constructors_preserve_identity_and_callable_evaluation() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///unit-structs.kgr",
+            include_str!("../fixtures/measurements/unit-structs.kgr"),
+        ))
+        .unwrap();
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let artifact = export(&checked, Default::default()).unwrap();
+        let bytes = artifact.to_bytes(&cancel).unwrap();
+        for input in [artifact.into_parts().0, load(&bytes, &cancel)] {
+            let program = engine.link(input, &cancel).unwrap();
+            let check = program.bind::<(), i32>("check").unwrap();
+            let mut runtime = program.runtime(RuntimeLimits::default());
+            runtime.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+            runtime.start_backend_observation();
+            assert_eq!(runtime.call(check, ()).unwrap(), 42);
+            let calls = runtime.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+            assert!(runtime.gc_stress_statistics().unwrap().completed > 0);
+        }
+    }
+}
 
 #[test]
 fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
@@ -93,6 +132,180 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
     }
 }
 
+#[test]
+fn value_transfers_preserve_positions_and_faults() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let bytes = build(
+        &session,
+        "memory:///value-transfers.kgr",
+        include_str!("../fixtures/measurements/value-transfers.kgr"),
+    )
+    .to_bytes(&cancel)
+    .unwrap();
+    let (wrong, pc) = mismatch(
+        &load(&bytes, &cancel),
+        "project",
+        Opcode::GetEnumPayloadRef,
+        0,
+        &cancel,
+    );
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let program = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let project = program.bind::<(u64, bool), u64>("project").unwrap();
+        let replace = program.bind::<(u64, u64), u64>("replace").unwrap();
+        let snapshot = program.bind::<(), ArrayRoot<u64>>("snapshot").unwrap();
+        let mut actor = program.runtime(RuntimeLimits::default());
+        assert_eq!(actor.call(replace, (0, 0)).unwrap(), 127);
+        actor.start_backend_observation();
+        assert_eq!(actor.call(replace, (1024, 512)).unwrap(), 67199);
+        let calls = actor.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+
+        // Any permutation can pass the symmetric sum. Check the actual prefix
+        // via the independent Buffer-to-Array copy and a host slice.
+        assert_eq!(actor.call(replace, (3, 3)).unwrap(), 242);
+        let values = actor.call(snapshot, ()).unwrap();
+        let expected: [u64; 128] =
+            array::from_fn(|i| i as u64 + u64::from(matches!(i, 0 | 37 | 74)));
+        assert_eq!(actor.array_slice(&values).unwrap(), expected);
+
+        let nested = program.bind::<(u64,), i32>("nested").unwrap();
+        let tagged = program.bind::<(u64,), i32>("tagged").unwrap();
+        let discard = program.bind::<(u64,), i32>("discard").unwrap();
+        let callback = program.bind::<(u64,), i32>("callback").unwrap();
+        let mut no_heap = program.runtime(RuntimeLimits {
+            max_heap_bytes: 0,
+            ..Default::default()
+        });
+        assert_eq!(no_heap.call(project, (u64::MAX, true)).unwrap(), u64::MAX);
+        assert_eq!(no_heap.call(project, (0, true)).unwrap(), 0);
+        assert_eq!(no_heap.call(project, (0, false)).unwrap(), 9);
+        let broken = engine.link(load(&wrong, &cancel), &cancel).unwrap();
+        let read = broken.bind::<(u64, bool), u64>("project").unwrap();
+        let mut probe = broken.runtime(Default::default());
+        let error = probe.call(read, (42, false)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(
+            error.to_string(),
+            "enum payload expected variant 0, found 1"
+        );
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+        assert_eq!(probe.jit_entries() > 0, jit);
+        assert_eq!(probe.call(read, (42, true)).unwrap(), 9);
+
+        no_heap.start_backend_observation();
+        assert_eq!(no_heap.call(nested, (1024,)).unwrap(), 1022);
+        let calls = no_heap.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+        for (function, n, expected) in [
+            (tagged, 0, -41),
+            (tagged, 1, -33),
+            (discard, 127, 42),
+            (callback, 0, 0),
+            (callback, 128, 424),
+            (callback, 1024, 3112),
+        ] {
+            actor.start_backend_observation();
+            assert_eq!(actor.call(function, (n,)).unwrap(), expected);
+            let calls = actor.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+        }
+        let interrupted = program.bind::<(u64,), u64>("interrupted").unwrap();
+        assert_eq!(
+            actor.call(interrupted, (5,)).unwrap_err().kind(),
+            RuntimeErrorKind::ScriptPanic
+        );
+        assert_eq!(actor.call(interrupted, (0,)).unwrap(), 123);
+        assert_eq!(actor.call(interrupted, (2,)).unwrap(), 12314);
+
+        let publish = program.bind::<(i32,), ()>("publish").unwrap();
+        let observed = program.bind::<(), i32>("observed").unwrap();
+        // Only the second path needs space for a zero-capture closure.
+        for (kind, max_heap_bytes) in [(1, 0), (2, 16), (3, 0)] {
+            let mut limited = program.runtime(RuntimeLimits {
+                max_heap_bytes,
+                ..Default::default()
+            });
+            limited.start_backend_observation();
+            assert_eq!(
+                limited.call(publish, (kind,)).unwrap_err().kind(),
+                RuntimeErrorKind::ResourceLimitExceeded
+            );
+            let calls = limited.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+            // VM frame values need storage only at static publication. A
+            // managed machine result must still fail before the inner write.
+            let effect = if jit { -1 } else { kind };
+            assert_eq!(limited.call(observed, ()).unwrap(), effect);
+        }
+        for index in [128, u64::MAX] {
+            assert_eq!(
+                actor.call(discard, (index,)).unwrap_err().kind(),
+                RuntimeErrorKind::IndexOutOfBounds
+            );
+        }
+        assert_eq!(actor.call(discard, (0,)).unwrap(), 42);
+
+        let grow = program.bind::<(), ()>("grow").unwrap();
+        let reserve = program.bind::<(u64,), ()>("reserve_points").unwrap();
+        let check = program.bind::<(), u64>("check_points").unwrap();
+        let mut tight = program.runtime(RuntimeLimits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        tight.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        tight.start_backend_observation();
+        tight.call(grow, ()).unwrap();
+        let calls = tight.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+        assert!(tight.gc_stress_statistics().unwrap().completed > 0);
+        assert_eq!(tight.call(check, ()).unwrap(), 256);
+        assert_eq!(
+            tight.call(reserve, (8192,)).unwrap_err().kind(),
+            RuntimeErrorKind::ResourceLimitExceeded
+        );
+        assert_eq!(tight.call(check, ()).unwrap(), 256);
+
+        let transfer = program
+            .bind::<(u64, i32, u64), i32>("store_then_read")
+            .unwrap();
+        let release = program.bind::<(u64,), ()>("release").unwrap();
+        actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        actor.start_backend_observation();
+        assert_eq!(
+            actor.call(transfer, (7, 49, 8)).unwrap_err().kind(),
+            RuntimeErrorKind::ScriptTrap
+        );
+        let calls = actor.take_backend_observation().unwrap();
+        assert_eq!(calls.jit > 0, jit);
+        assert_eq!(calls.interpreted > 0, !jit);
+        assert!(actor.gc_stress_statistics().unwrap().completed > 0);
+        assert_eq!(actor.call(transfer, (8, 20, 7)).unwrap(), 42);
+        assert_eq!(actor.call(transfer, (9, -1, 8)).unwrap(), 13);
+        actor.call(release, (8,)).unwrap();
+        assert_eq!(
+            actor.call(transfer, (0, 1, 8)).unwrap_err().kind(),
+            RuntimeErrorKind::ScriptTrap
+        );
+        assert_eq!(actor.call(transfer, (8, 25, 9)).unwrap(), -8);
+        assert_eq!(
+            actor.call(transfer, (8, 31, u64::MAX)).unwrap_err().kind(),
+            RuntimeErrorKind::IndexOutOfBounds
+        );
+        assert_eq!(actor.call(transfer, (7, 0, 8)).unwrap(), 24);
+    }
+}
+
 fn reject_category_change(
     program: &SharedProgram,
     input: &CompactProgram,
@@ -155,7 +368,11 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
     let changed = SOURCE
         .replace("self.x + dx", "self.x + 2 * dx")
         .replace("100 + saved", "300 + saved")
-        .replace("200 + saved", "400 + saved");
+        .replace("200 + saved", "400 + saved")
+        .replace("x + 11, y: 3", "x + 21, y: 9")
+        .replace("x + 5\n", "x + 15\n")
+        .replace("offset(x), y: 7", "offset(x), y: 8")
+        .replace("NAMED = Some(named);", "");
     for (engine, jit) in engines(|| {
         portable::installation(Default::default(), &cancel)
             .unwrap()
@@ -167,6 +384,7 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
             .into_shared();
         let start = program.bind::<(i32,), ()>("start").unwrap();
         let read = program.bind::<(i32,), i32>("read").unwrap();
+        let sample = program.bind::<(bool,), i32>("sample").unwrap();
         let advance = program.bind::<(i32,), i32>("advance").unwrap();
         let waiting = program
             .bind_async::<(FutureRoot<i32>,), i32>("waiting")
@@ -177,6 +395,8 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         });
         actor.call(start, (10,)).unwrap();
         assert_eq!(actor.call(read, (4,)).unwrap(), 114);
+        assert_eq!(actor.call(sample, (false,)).unwrap(), 907);
+        assert_eq!(actor.call(sample, (true,)).unwrap(), 1503);
         let (gate, done) = actor.pending::<i32>().unwrap();
         let task = actor.submit(waiting, (&gate,)).unwrap();
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -195,6 +415,10 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         // constants (100 and 200). Both call the current doubling method.
         actor.start_backend_observation();
         assert_eq!(actor.call(read, (4,)).unwrap(), 118);
+        // One call site sees an old closure with a current inner call and
+        // a named value whose new body is no longer taken by address.
+        assert_eq!(actor.call(sample, (false,)).unwrap(), 1907);
+        assert_eq!(actor.call(sample, (true,)).unwrap(), 2509);
         let calls = actor.take_backend_observation().unwrap();
         assert_eq!(calls.jit > 0, jit);
         assert_eq!(calls.interpreted > 0, !jit);
@@ -208,6 +432,8 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         // the updated Vec and a fresh snapshot of (20, 2) in the closure.
         actor.call(start, (20,)).unwrap();
         assert_eq!(actor.call(read, (4,)).unwrap(), 328);
+        assert_eq!(actor.call(sample, (false,)).unwrap(), 1908);
+        assert_eq!(actor.call(sample, (true,)).unwrap(), 2509);
         let (gate, done) = actor.pending::<i32>().unwrap();
         assert!(done.complete(7).unwrap());
         let fresh = actor.submit(waiting, (&gate,)).unwrap();

@@ -1,4 +1,4 @@
-//! Pattern construction, shorthand binding expansion and qualified variant spelling.
+//! Pattern construction, shorthand binding expansion and constructor path syntax.
 
 use crate::{
     hir::{
@@ -90,21 +90,24 @@ impl Lowerer {
         } else if pattern.is_tuple_struct() {
             LoweredPattern::EnumVariant {
                 path: pattern.path().map(lower_written_path).unwrap_or_default(),
-                fields: self.lower_positional(*pattern),
+                fields: Some(self.lower_positional(*pattern)),
             }
         } else if pattern.is_tuple() {
             LoweredPattern::Tuple(self.lower_positional(*pattern))
         } else if let Some(path) = pattern.path() {
-            let names = lower_written_path(path);
+            // A rejected application must not become a binding or a bare constructor.
+            let Some(names) = lower_plain_path(path) else {
+                return self.alloc_pattern(span, LoweredPattern::Missing);
+            };
             if names.is_qualified() {
                 LoweredPattern::EnumVariant {
                     path: names,
-                    fields: LoweredPositionalPatterns::default(),
+                    fields: None,
                 }
             } else {
                 let binding_span = path
-                    .name()
-                    .or_else(|| path.path()?.segments().last())
+                    .path()
+                    .and_then(|path| path.segments().last())
                     .map(|name| token_span(&name))
                     .unwrap_or(span);
                 LoweredPattern::Name {

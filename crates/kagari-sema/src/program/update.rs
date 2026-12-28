@@ -43,9 +43,9 @@ use std::{collections::BTreeMap, ptr, result, sync::Arc};
 pub struct SourceChanges {
     /// New declarations, replaced bodies and consumers of changed lookups.
     pub changed: HashSet<DefinitionId>,
-    /// Targets of new public paths, including aliases of installed declarations.
+    /// Targets of new executable paths, including aliases of installed declarations.
     pub new_exports: HashSet<DefinitionId>,
-    /// New bindings grouped by namespace, including module and closed aliases.
+    /// New bindings for executable projection, excluding source-only constructors.
     pub export_paths: BTreeMap<ModuleIdentity, Arc<ExportNamespace>>,
 }
 

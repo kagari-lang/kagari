@@ -403,14 +403,45 @@ fn private_bounds_do_not_extend_the_vm_component_bank() {
 }
 
 #[test]
+fn fully_private_iteration_needs_only_the_ordinary_cursor_bank() {
+    let mut draft = program(&[END, START]);
+    let body = &mut draft.functions[0];
+    body.signature.params.pop();
+    let cancel = CancellationToken::default();
+    let code = decode_body(body, &cancel).unwrap();
+    let start = code[3].start_pc;
+    rewrite(body, &cancel, |op| {
+        if op.start_pc == 0 {
+            vec![CHANGE]
+        } else if op.start_pc < start {
+            vec![]
+        } else {
+            vec![(op.opcode, op.operands)]
+        }
+    })
+    .unwrap();
+    let parts = prepare(draft, |_| {});
+    let id = FunctionRef::new(0);
+    let iteration = &parts.iterations[&id];
+    assert_eq!(iteration.locals().len(), 6);
+    assert_matches!(iteration.action(3), Some(Action::Bounds { first: 3, .. }));
+    assert!(!parts.frames.contains_key(&id));
+    let helper = &parts.frames[&FunctionRef::new(3)];
+    assert!(helper.home(0).is_some());
+    assert!(helper.access(0).is_none());
+}
+
+#[test]
 fn ordinary_definition_before_private_reuse_keeps_a_component_home() {
     let mut draft = program(&[END, START]);
     let body = &mut draft.functions[0];
-    // Initialize the helper argument locally instead of receiving it.
+    // No input or outgoing reference should force this local to survive.
     // Only its second definition is consumed by the private protocol.
     body.signature.params.pop();
     let cancel = CancellationToken::default();
-    let make = decode_body(body, &cancel).unwrap()[5];
+    let code = decode_body(body, &cancel).unwrap();
+    let make = code[5];
+    let start = code[3].start_pc;
     rewrite(body, &cancel, |op| {
         let original = (op.opcode, op.operands);
         if op.start_pc == 0 {
@@ -418,8 +449,18 @@ fn ordinary_definition_before_private_reuse_keeps_a_component_home() {
                 START,
                 (Opcode::MoveToOutScalar, Operands::Ab { a: 5, b: 0 }),
                 (make.opcode, make.operands),
-                original,
+                (
+                    Opcode::GetStructFieldScalar,
+                    Operands::AggregateRead {
+                        receiver: 1,
+                        dst: 1,
+                        layout: 0,
+                        member: AggregateMember::Field(1),
+                    },
+                ),
             ]
+        } else if op.start_pc < start {
+            vec![]
         } else {
             vec![original]
         }
@@ -429,12 +470,13 @@ fn ordinary_definition_before_private_reuse_keeps_a_component_home() {
     let id = FunctionRef::new(0);
     let frame = &parts.frames[&id];
     assert_matches!(
-        parts.iterations[&id].action(8),
+        parts.iterations[&id].action(6),
         Some(Action::Bounds { first: 3, .. })
     );
     assert_eq!(frame.access(2).unwrap().output, Some(1));
     assert_eq!(frame.home(1).unwrap().start.scalars, 3 + 6 + 3);
-    assert!(frame.access(8).is_none());
+    assert_eq!(frame.access(3).unwrap().inputs[0].cell, 1);
+    assert!(frame.access(6).is_none());
 }
 
 #[test]

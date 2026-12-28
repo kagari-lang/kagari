@@ -130,7 +130,7 @@ alive. See [diagnostic ownership](../architecture/runtime.md#constructor-diagnos
 A task returning `Err(e)` completes with a value. An operation such as
 `try_join` may react to that value and close a sibling without turning it into
 an execution fault. Task publication, observation and cleanup follow the
-[async contracts](../async-execution-design.md#executable-contracts).
+[async contracts](../architecture/async.md#executable-contracts).
 
 For an execution failure crossing a script task dependency, `source_task()`
 identifies the original failed task within its actor. `source_cancellation()`
@@ -177,7 +177,7 @@ enum match can offer a final wildcard arm with `HasPlaceholders` when the
 insertion point is known. The user must supply the arm expression. Generated
 or read-only documents receive no executable edits.
 
-The [editor projection](../lsp-architecture-design.md#compiler-evidence-and-document-versions)
+The [editor projection](../architecture/lsp.md#compiler-evidence-and-document-versions)
 retains secondary locations and uses each document's UTF-16 coordinates.
 Compiler quick fixes require versioned edits for every affected document.
 A missing version, an incomplete template or disagreement between owning

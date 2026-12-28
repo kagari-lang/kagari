@@ -11,7 +11,7 @@ pub mod working;
 
 use self::working::WorkingSet;
 
-use kagari_types::arithmetic::OverflowPolicy;
+use kagari_types::{arithmetic::OverflowPolicy, ty::Ty};
 use std::{
     ffi::{c_int, c_void},
     sync::{Arc, atomic::AtomicBool},
@@ -724,7 +724,7 @@ pub struct BitmapSlot {
 }
 
 /// Sealed computation selected for the original call and result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstalledOp {
     Intrinsic(Intrinsic),
     /// Only a checked result carries the ordinal of Some in the installed Option.
@@ -733,6 +733,17 @@ pub enum InstalledOp {
         some: Option<u16>,
     },
     Read(ArrayKind),
+    /// The element application remains distinct even when unary products
+    /// share the same installed storage recipe.
+    ReadProduct {
+        element: Ty,
+        layout: Arc<Product>,
+    },
+    /// A complete root-free replacement, including Buffer occupancy.
+    WriteProduct {
+        element: Ty,
+        layout: Arc<Product>,
+    },
     /// Overlap-safe movement of root-free array slots. The destination
     /// is the receiver for copy_within or the second root for Buffer copy.
     CopyRange {
@@ -757,9 +768,14 @@ pub enum InstalledOp {
 
 impl InstalledOp {
     /// The first evaluated root and scalar supply the owner and index.
-    pub fn indexed(self) -> bool {
+    pub fn indexed(&self) -> bool {
         match self {
-            Self::Read(_) | Self::ReadPacked(_) | Self::Write(_) | Self::WritePacked(_) => true,
+            Self::Read(_)
+            | Self::ReadPacked(_)
+            | Self::ReadProduct { .. }
+            | Self::Write(_)
+            | Self::WritePacked(_)
+            | Self::WriteProduct { .. } => true,
             Self::Intrinsic(_)
             | Self::IntegerPair { .. }
             | Self::CopyRange { .. }
@@ -772,17 +788,22 @@ impl InstalledOp {
 
     /// A sealed element access has exact terminal faults. A new reference
     /// edge can also require Runtime storage and parking checks.
-    pub fn effect(self) -> NativeEffect {
+    pub fn effect(&self) -> NativeEffect {
         match self {
-            Self::Intrinsic(_) | Self::IntegerPair { .. } | Self::Read(_) | Self::ReadPacked(_) => {
-                NativeEffect::Local
-            }
+            Self::Intrinsic(_)
+            | Self::IntegerPair { .. }
+            | Self::Read(_)
+            | Self::ReadProduct { .. }
+            | Self::ReadPacked(_) => NativeEffect::Local,
             Self::Write(ArrayKind::Ref)
             | Self::StringSlice
             | Self::StringCompare(_)
             | Self::NewBuffer(_)
             | Self::UnitLeaf(_) => NativeEffect::Runtime,
-            Self::CopyRange { .. } | Self::Write(_) | Self::WritePacked(_) => NativeEffect::Store,
+            Self::CopyRange { .. }
+            | Self::Write(_)
+            | Self::WriteProduct { .. }
+            | Self::WritePacked(_) => NativeEffect::Store,
         }
     }
 }

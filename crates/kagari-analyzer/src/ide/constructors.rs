@@ -7,8 +7,12 @@ use crate::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
 };
-use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
+use kagari_hir::hir::{
+    expr::ExprKind,
+    ids::{BodyOwner, ExprId},
+};
 use kagari_sema::{
     aggregates::VariantSignature,
     analysis::error::AnalysisError,
@@ -16,6 +20,7 @@ use kagari_sema::{
     declarations::{Declaration, DeclarationId},
     types::NamedGenericParam,
 };
+use kagari_source::diagnostic::DiagnosticKind;
 use kagari_types::{
     names::NameNamespace,
     ty::{
@@ -199,6 +204,31 @@ pub(super) fn shorthand_values(
         .filter(|binding| matches!(binding.declaration.id, DeclarationId::Binding(_)))
         .map(|binding| (binding.declaration.name, binding.ty))
         .collect()
+}
+
+/// Only Sema's coverage diagnostic proves which variants remain, including
+/// partially covered payloads. An absent diagnostic is not a coverage set.
+pub(super) fn uncovered<'a>(
+    file: &FileQueries<'a>,
+    owner: BodyOwner,
+    scrutinee: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<&'a [String]>, Cancelled> {
+    let facts = file.facts();
+    let Some(body) = facts.typed.body(owner) else {
+        return Ok(None);
+    };
+    for diagnostic in body.diagnostics() {
+        cancel.check()?;
+        if let DiagnosticKind::NonExhaustiveEnumMatch {
+            uncovered_variants, ..
+        } = &diagnostic.kind
+            && diagnostic.primary_span(&facts.lowered.module, owner) == Some(scrutinee)
+        {
+            return Ok(Some(uncovered_variants));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn pattern_suffix(variant: &VariantSignature) -> &'static str {

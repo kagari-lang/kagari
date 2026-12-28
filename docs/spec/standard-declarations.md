@@ -31,7 +31,9 @@ foundation. Script owns traversal state and the private `[u8]` in StringBuilder.
 Array literals construct builtin fixed-length arrays independently of Std.
 [Std](../../library/std/) owns the prelude, collection interfaces, concrete
 Script collections and cursors, math, random streams, JSON, debugging and
-separately selected I/O. The collections use private fields and the same
+separately selected text output. [Structured logging](builtins.md#structured-logs)
+is an independent group, not part of the six-group `stdlib` profile.
+The collections use private fields and the same
 [backing storage](builtins.md#backing-storage-and-guards) as other Script code.
 
 Sema checks the canonical source declarations against the compiler's

@@ -6,7 +6,7 @@ description: 注册 Rust 闭包、Serde DTO、托管 native struct，并为编�
 import SourceExample from '@components/SourceExample.astro';
 import { source, zhPage } from '@site/links.mjs';
 
-脚本只能调用在 `Engine::builder()` 上**显式注册**的 Rust 函数与类型，不存在绕过声明随意访问任意 Rust 代码的后门。
+脚本只能使用宿主声明并安装的 Rust API。类型化回调可用 `Engine::builder()` 注册；已有提供者声明时可用 `HostPackage` 显式绑定。反射不会授予任意访问 Rust 状态的权限。
 
 ## 注册 Rust 闭包
 
@@ -26,15 +26,15 @@ let engine = Engine::builder()
 
 - 字符串入参可在回调期间直接借用为 `&str`。
 - 若 Rust 回调需要触发运行时 Trap，请返回 `Result<T, NativeFault>`；业务错误则应返回普通 Kagari `Result` DTO。
-- 需要访问运行时上下文（如轮询取消 `cx.check_cancel()` 或主动采集调用栈 `cx.capture_backtrace()`）时，使用 `func_with_ctx` 接收 `NativeCtx`。
+- 需要访问运行时上下文（如开启 `cancellation` 后调用 `cx.check_cancel()` 或主动采集调用栈 `cx.capture_backtrace()`）时，使用 `func_with_ctx` 接收 `NativeCtx`。
 
 ## 用 Serde 与 `KagariSchema` 传递结构体和枚举
 
-在 Rust 结构体/枚举上同时派生 `Serialize`、`Deserialize` 与 `KagariSchema`，即可跨脚本边界无损传递结构化 DTO，并在编译期完成 Schema 校验：
+为 `kagari` 同时启用 `derive` 和 `serde`，在要注册的 DTO 上派生 `KagariSchema`、`Serialize` 和 `Deserialize`：
 
 <SourceExample
   path="crates/kagari/examples/serde_interop.rs"
-  command="cargo run -p kagari --example serde_interop"
+  command="cargo run -p kagari --example serde_interop --features derive,serde"
   result="将 Request DTO 传入脚本并接收强类型的 DamageResult 变体。"
 />
 
@@ -51,16 +51,22 @@ package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration
 ```
 
 - 实现 `NativeLoanFn`，只读方法使用 `SharedReceiver<Player>`，可变方法使用 `MutableReceiver<Player>`。
-- 在 Rust 中通过 `actor.root_native(Player { hp: 60 })` 创建托管实例，并通过 `actor.read_native` / `actor.edit_native` 读写。
+- 在 Rust 中通过 `actor.root_native(Player { hp: 60 }, &cancel)?` 创建托管实例，并通过 `actor.read_native(&player, ...)` / `actor.edit_native(&player, ...)` 读写。
 - 完整示例见 <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code></a>。
 
 ## 外部宿主结构体（`pub host struct`）
 
 如果对象归 Rust 宿主外部所有（如 ECS World 或数据库连接句柄），请声明 `pub host struct Player;`，并按需绑定 Schema（`bind_type` / `bind_derived`）、方法（`bind_host_native`）与字段（`bind_field` 配合 `HostFieldBinding::new(getter).with_setter(setter)`）。
 
+## 查看声明与运行时值
+
+生成代码时，可用 `kagari_reflect::Declarations::for_package` 从源码快照选定一个包。<a href={source('crates/kagari-reflect/examples/routes/main.rs')}>routes 示例</a>读取处理函数的属性，不执行这些函数。
+
+运行时，<a href={source('crates/kagari/examples/async_tasks/host.rs')}>异步宿主示例</a>用 `runtime.reflect_get_field::<i32>(&job, "total", cancel)?` 读取公开字段。根对象必须属于当前 Actor，类型必须完全匹配。用 `reflect_set_field` 写入时还要求字段为 `pub var`。这种访问不会调用脚本 getter，也不能读取 Rust 私有字段。
+
 ## 为 VS Code 与 Zed 导出原生声明
 
-构建好 `Engine` 后，导出经过校验的声明文件即可让 `kagari-analyzer` 对你的自定义宿主模块提供完整补全和类型检查：
+启用 `source` 后，将检查过的声明导出到专用目录，再为分析器配置指向该目录的 profile：
 
 ```rust
 engine.export_declarations("target/kagari/declarations")?;

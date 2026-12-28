@@ -1,0 +1,54 @@
+use core::cmp::PartialEq;
+use core::ops::Mul;
+
+struct Amount {
+    val value: i32,
+}
+
+impl Mul<i32> for Amount {
+    type Output = i32;
+
+    fn mul(self, n: i32) -> i32 {
+        self.value * n
+    }
+}
+
+impl PartialEq for Amount {
+    fn eq(self, other: Self) -> bool {
+        self.value == other.value
+    }
+}
+
+fn key() -> u64 {
+    0u64
+}
+
+fn pair(x: i32, y: i32) -> i32 {
+    x + y
+}
+
+static val BASE: i32 = {
+    fn local() -> i32 {
+        1i32 + 2i32
+    }
+    local()
+};
+
+fn check(n: i32, a: Amount, enabled: bool) -> i32 {
+    val custom = a * n;
+    val equal = a == a;
+    val later = 1i32 / (n - n) + n * n;
+    val argument = pair(custom, n * n);
+    val conditional = enabled && n * n > 0;
+    val capture = || {
+        n * n
+    };
+    val inferred = 16777217.0;
+    val rounded = inferred == 16777216.0f32;
+    val small = -128i8;
+    val global = BASE * n;
+    val read = later * n;
+    var bag = [n];
+    bag[key()] += n * n;
+    return n * n + 1i32 / (n - n);
+}

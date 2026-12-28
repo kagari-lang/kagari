@@ -1,0 +1,32 @@
+mod origin {
+    pub struct Tag<T>;
+}
+
+mod facade {
+    pub use super::origin::*;
+
+    pub struct Tag {}
+}
+
+use self::facade::Tag as T;
+
+struct Box {
+    val T: origin::Tag<i32>,
+}
+
+fn record() -> T {
+    T {}
+}
+
+fn fresh(x: Box) -> origin::Tag<i32> {
+    match x {
+        Box { T } => T::<i32>,
+    }
+}
+
+type Local = origin::Tag<i32>;
+
+fn shadow() -> Local {
+    val Local = T::<i32>;
+    Local
+}

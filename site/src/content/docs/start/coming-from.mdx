@@ -124,7 +124,7 @@ container.
 Kagari has no `try`/`catch` exceptions:
 
 - Use `Option<T>` and `Result<T, E>` with `?` for expected failures (missing keys, invalid input, domain rejections).
-- Arithmetic overflow, out-of-bounds indexing, and division by zero **trap**: they abort the current execution cleanly and report a structured error + stack trace to the host, without rolling back already-completed mutations.
+- Out-of-bounds array indexing and integer division by zero **trap** without rolling back completed mutations. Integer addition overflow traps in the default `dev` script profile but wraps by default in `release`.
 
 ## Where to go next
 

@@ -13,8 +13,11 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
-    heap::ArrayKind, ids::FunctionRef, layout::storage::ArrayStorage,
+    heap::ArrayKind,
+    ids::FunctionRef,
+    layout::storage::{ArrayStorage, StorageLayouts},
     numeric_exec::payload::operation::ScalarOperation,
+    roots::{LocalRoots, Point},
 };
 use std::{collections::BTreeMap, mem::offset_of, sync::Arc};
 
@@ -40,6 +43,9 @@ pub(super) struct StorageSite {
 // MakeEnum shares its extension with ordinary aggregate indices. The
 // verified function word bound leaves the high bit free for a storage ID.
 const NESTED: u32 = 1 << 31;
+// Array transfer indices are one-based and bounded by the u16 receiver bank.
+// The result belongs to this read, not to the shared receiver's storage site.
+const DISCARD_EMPTY: u32 = 1 << 31;
 const _: () = {
     assert!(MAX_FUNCTION_WORDS < NESTED as usize);
     assert!(size_of::<StorageSite>() == 16);
@@ -101,14 +107,31 @@ impl StorageSite {
 
     /// One-based indices keep ordinary array accesses table-free. Nested
     /// accesses always have a site, even when the child is fieldless.
-    fn bind(sites: &[Self], record: &mut PreparedInstruction) {
-        let (local, flag) = match record.opcode() {
+    fn bind(
+        sites: &[Self],
+        record: &mut PreparedInstruction,
+        layouts: &StorageLayouts,
+        roots: Option<&LocalRoots>,
+        pc: u32,
+    ) {
+        let (local, mut flag) = match record.opcode() {
             Opcode::MakeEnum if record.extension().bits() == NESTED => (record.c(), NESTED),
             Opcode::GetEnumPayloadRef if record.flags_c() == NESTED_PAYLOAD => (record.a(), NESTED),
             Opcode::ArrayGetRef | Opcode::ArraySetRef => (record.a(), 0),
             _ => return,
         };
         if let Some(site) = Self::index(sites, local) {
+            let dst = record.c() as usize;
+            if record.opcode() == Opcode::ArrayGetRef
+                && layouts
+                    .product(sites[site].storage)
+                    .is_some_and(|plan| plan.words() == 0)
+                && let Some(roots) = roots
+                && let Some(mask) = roots.masks(Point::after(pc)).nth(dst / 64)
+                && mask & (1 << (dst % 64)) == 0
+            {
+                flag = DISCARD_EMPTY;
+            }
             record.replace_action(
                 record.dispatch,
                 [record.a(), record.b(), record.c()],
@@ -268,7 +291,12 @@ impl BodyLink<'_> {
     }
 }
 
-type LinkedProjection = (Projection, Box<[ScalarOperation]>, Arc<Constants>);
+type LinkedProjection = (
+    Projection,
+    Box<[ScalarOperation]>,
+    Arc<Constants>,
+    Option<Arc<LocalRoots>>,
+);
 
 impl Projection {
     pub(super) fn record(&self, pc: ExecPc) -> PreparedInstruction {
@@ -285,6 +313,12 @@ impl Projection {
         cancel: &CancellationToken,
     ) -> Result<LinkedProjection, LinkError> {
         let starts = facts.starts;
+        // Program liveness excludes Watch. Keep every result in bodies with
+        // debugger locals, and fall back to materialization without a map.
+        let roots = facts
+            .roots
+            .as_deref()
+            .filter(|_| body.debug.locals.is_empty());
         let mut records = Vec::with_capacity(facts.decoded.len());
         let mut switches = Vec::new();
         let mut linked_tables = Vec::new();
@@ -317,7 +351,13 @@ impl Projection {
                     record.extension().bits() & !NESTED,
                 );
             }
-            StorageSite::bind(storage_sites, &mut record);
+            StorageSite::bind(
+                storage_sites,
+                &mut record,
+                link.storage_layouts,
+                roots,
+                op.start_pc as u32,
+            );
             if op.opcode == Opcode::MakeEnum {
                 // Only these shapes can retire every staged root without
                 // consulting the frame bounds inside a register segment.
@@ -386,6 +426,7 @@ impl Projection {
             },
             numeric_sites.into_boxed_slice(),
             link.linked.constants.finish(constants),
+            facts.roots,
         ))
     }
 
@@ -416,11 +457,14 @@ impl PreparedFunc {
             })
     }
 
+    pub(crate) fn discards_empty_read(op: &PreparedInstruction) -> bool {
+        op.extension().bits() & DISCARD_EMPTY != 0
+    }
+
     /// A reference transfer uses the layout of its own leased body.
     #[inline]
     pub(crate) fn array_transfer(&self, op: &PreparedInstruction) -> ArrayStorage {
-        op.extension()
-            .bits()
+        (op.extension().bits() & !DISCARD_EMPTY)
             .checked_sub(1)
             .map_or(ArrayStorage::plain(ArrayKind::Ref), |site| {
                 self.storage_sites[site as usize].storage

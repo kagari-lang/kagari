@@ -10,7 +10,7 @@ use crate::ast::{
         AliasTarget, AssociatedType, Attribute, AttributeArg, AttributeArgs, AttributePayload,
         AttributeValue, ConstDef, ConstInitializer, EnumDef, FnDef, FunctionBody, ImplBlock,
         Member, MethodDef, ModuleDef, NativeTypeDef, NativeTypeModifier, StaticDef, StructDef,
-        TraitDef, TypeAlias, UseDecl, UseSuffix, UseTree, UseTreeList, VisibilityKind,
+        StructForm, TraitDef, TypeAlias, UseDecl, UseSuffix, UseTree, UseTreeList, VisibilityKind,
     },
     misc::{
         Field, FieldList, GenericParamList, Name, ParamList, Path, TraitBoundList, TraitRef,
@@ -218,7 +218,18 @@ impl<'a> Ast<'a, StaticDef> {
 }
 
 impl<'a> Ast<'a, StructDef> {
-    required_child!(field_list, FieldList, fields);
+    /// True only for a written semicolon, never an empty or missing field list.
+    pub fn is_unit(self) -> bool {
+        matches!(self.node.form, Required::Present(StructForm::Unit(_)))
+    }
+
+    /// The braced list, including an empty list or one missing its closing brace.
+    pub fn field_list(self) -> Option<Ast<'a, FieldList>> {
+        match self.node.form.as_ref()? {
+            StructForm::Record(fields) => Some(self.with(fields)),
+            StructForm::Unit(_) => None,
+        }
+    }
 
     /// Exact contextual `value` token before `struct`, excluding adjacent trivia.
     pub fn value_modifier_span(self) -> Option<Span> {

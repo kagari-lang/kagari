@@ -97,6 +97,22 @@ and an import such as `use std::io::println;` or a qualified call.
 Generic operation requirements use [ordinary trait bounds](traits.md#operation-specific-bounds),
 not compiler-recognized numeric constraint names.
 
+## Structured logs
+
+[`std::log`](../../library/std/std/log.kgr) requires an [installed sink](embedding-api.md#build-features-and-installation),
+independent of text output. `enabled(level, target)` queries the sink.
+`write(level, target, message, fields)` returns `Result<(), LogError>`.
+`trace`, `debug`, `info`, `warn` and `error` take one String and use the
+corresponding `Level`, target `"app"` and no fields. An event preserves field
+order and repeated keys. Each `Field` has a String key and a `Value` of
+`Text(String)`, `Int(i64)`, `Uint(u64)`, `Float(f64)` or `Flag(bool)`.
+
+Arguments are eager. Guard expensive work with `enabled`; `write` still
+checks the filter itself. Filtering returns `Ok(())` without delivery.
+Rejection returns `Err(LogError::Rejected)`. Success does not guarantee a
+flush. Redaction, buffering, timestamps and rotation belong to the sink;
+logging grants no file, stream or clock access.
+
 ## Structured Future combinators
 
 The foundation reserves two generic operations in `core::task`:

@@ -78,7 +78,8 @@ flowchart TD
   stdlib or other package bindings can start with the empty environment before assembly.
 
 A package selection is not a `ModuleIdentity`: a package root uses `path = []`, while its child
-`combat` uses `path = ["combat"]` with the same package ID. Nor does a dependency entry mean
+`combat` uses `path = ["combat"]` with the same package ID. The [packed identity](hir.md#module-and-definition-identity)
+counts path bytes independently of package spelling and source validation. Nor does a dependency entry mean
 that a particular name was resolved: HIR namespace lookup checks whether `rules::Point`
 actually exists and is visible. Rust implementations are separate from these inputs.
 
@@ -380,8 +381,13 @@ flowchart TD
     Ready["Prepared signatures, BodyEnvironment and selected body roots"] --> Lexical["BodyResolver: parameters, blocks, locals and value paths"]
     Lexical --> Bindings["ResolvedNames and Declarations::with_bindings"]
     Bindings --> State["check_bodies_controlled: seed TypeCheckState and check static initializers"]
-    State --> Infer["Check selected functions with parameter, generic and return context"]
-    Infer --> Select["Record member targets, calls, coercions, pattern and protocol facts"]
+    State --> Reuse{"Validated result for this owner?"}
+    Reuse -->|Yes| Rebind["Rebind to current names and source maps"]
+    Reuse -->|No| Trial["Check one root with immediate context and private facts"]
+    Trial -->|Later context required| Solve["Discard trial and solve from entry"]
+    Solve --> Select["Record member targets, calls, coercions, pattern and protocol facts"]
+    Trial -->|Complete| Select
+    Rebind --> Finish
     Select --> Finish["Finalize types, diagnostics and positive completion evidence"]
     Finish --> Facts["ModuleFacts: per-body results and matching signature facts"]
 ```
@@ -401,7 +407,10 @@ flowchart TD
   trait contracts. The borrowing [`SemaQueries`](../../crates/kagari-sema/src/typeck/queries.rs)
   boundary reads contracts and candidate lists from the prepared view, including structural
   receivers such as `i32`; the checker still owns lexical eligibility, bounds, selection,
-  budgets and cancellation.
+  [search budgets and replay](hir.md#trait-search-budget-and-replay). For example,
+  proving `T: Family` does not identify a concrete impl for `T`. A body-cache
+  hit is a different operation from replaying a proof within one checker.
+  Cancellation aborts either route; it never triggers inference fallback.
   In an embedded Script body, exact qualified member references and explicit call type arguments
   are checked here with the other body uses, not by `signatures()`.
 - [`ModuleFacts`](../../crates/kagari-sema/src/semantic/body.rs) exposes constant facts and
@@ -429,7 +438,9 @@ flowchart TD
     Reach --> Valid["Check reachable bodies as needed; reject errors and collect exports"]
     Valid --> Views["CheckedSourceModule checks matching source and body evidence"]
     Views --> Admit["Compiler CheckedCompilation validates executable evidence and provenance"]
-    Admit --> Mir["Compiler elaborates admitted operations and emits MIR"]
+    Admit --> Mir["Lower concrete demands and freeze unoptimized MIR"]
+    Mir --> Verified["Verify, optimize and recheck transformed MIR"]
+    Verified --> Compact["Emit Compact for independent verification"]
 ```
 
 | Boundary | What it means |
@@ -441,7 +452,11 @@ flowchart TD
 | [`CheckedCompilation`](../../crates/kagari-compiler/src/source/admission.rs) | Matches callback-free provider evidence to those source views and validates reload provenance. It borrows the original lowering rather than looking up `height` again from text. Rust entries still belong to execution/linking. |
 
 The [HIR guide](hir.md#query-work-reuse-and-publication) details request retention and
-cancellation. The compiler's [source provenance index](../../crates/kagari-compiler/src/source/provenance.rs)
+cancellation. For `check_program_with_jobs`, [prepared file checks](../../crates/kagari-sema/src/db/views/schedule.rs)
+may finish in any order. The owner joins and checks cancellation before publishing
+module results; program diagnostics still follow logical reachability order.
+The [compiler walkthrough](compiler.md#demand-and-freeze) follows the resulting
+calls through concrete discovery and independent verification. The compiler's [source provenance index](../../crates/kagari-compiler/src/source/provenance.rs)
 borrows the admitted view for exact authored-source packaging and SDK update
 locations. The compiler's [initializer evidence collector](../../crates/kagari-compiler/src/source/provenance/update.rs)
 collects reload comparison evidence during admission. Neither repeats source type checking.

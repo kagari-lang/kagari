@@ -67,24 +67,22 @@ impl Frame {
             ..Default::default()
         };
         let (retained_roots, next) = if let Snapshot::Struct(storage) = snapshot {
-            // Validate the entire declaration before changing a single site.
-            // A banked field keeps its local source, only the destination moves.
+            // Read the verified constructor positions, not the physical tail:
+            // even a zero-word inline field consumes a Compact reference.
             let order = || {
-                let mut roots = moves[..refs].iter();
-                let mut scalars = moves[refs..].iter();
-                storage.fields.iter().map(move |&field| {
-                    let from = match field {
-                        StoredField::Bank(SlotBank::Scalar, _) => scalars.next(),
-                        _ => roots.next(),
-                    };
-                    (*from.expect("verified field window"), field)
+                let (_, inputs) = flow.operands.window(id);
+                inputs.zip(&storage.fields).map(|(slot, &field)| {
+                    let index = window.staged_index(slot).expect("verified field window");
+                    (moves[index], field)
                 })
             };
             for (i, field) in order() {
                 cancel.check()?;
                 // The staged source has this exact verified field type.
                 // Only scalar products and wide enums can be inline.
-                if matches!(field, StoredField::Inline { .. }) && source(i).is_none() {
+                if let StoredField::Inline { layout, .. } = field
+                    && !source(i).is_some_and(|s| !s.has_root() && s.width() == layout.words())
+                {
                     return Ok(());
                 }
             }

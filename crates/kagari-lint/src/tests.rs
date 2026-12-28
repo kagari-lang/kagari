@@ -106,7 +106,9 @@ fn static_partial_facts_exclude_broken_initializers() {
     assert!(snapshot.check_program(root, &Default::default()).is_err());
     let records = default_records(&snapshot, root);
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
-    let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let module = snapshot.module(root).unwrap();
+    let usage = binding_usage(module.analyze(&cancel).unwrap().facts(), &cancel).unwrap();
     assert_eq!(usage.len(), 2, "{usage:?}");
     let used = usage
         .iter()
@@ -125,7 +127,7 @@ fn static_partial_facts_exclude_broken_initializers() {
 }
 
 #[rstest]
-#[case::body_error_limit_zero(0, "fn broken()->i32{true}", 1)]
+#[case::body_error_limit_zero(0, "fn broken()->i32{if val _ = 1 {} true}", 1)]
 #[case::body_error_limit_one(1, "fn broken()->i32{true}", 1)]
 #[case::body_error_limit_hundred(100, "fn broken()->i32{true}", 1)]
 #[case::shared_type_error_limit_zero(0, "fn broken(value:Missing){}", 0)]
@@ -136,12 +138,19 @@ fn partial_facts_and_truncation_do_not_authorize_semantic_rules(
     #[case] broken: &str,
     #[case] expected: usize,
 ) {
-    let text = format!("{broken} fn healthy()->i32{{val unused=1;42}} struct bad_type {{}}");
+    let text = format!(
+        "{broken} fn healthy()->i32{{val unused=1; if val _ = 1 {{}} 42}} struct bad_type {{}}"
+    );
     let (_, _, snapshot, root) = analyze(&[("root", &text)], limit);
     assert!(snapshot.check_program(root, &Default::default()).is_err());
     let records = default_records(&snapshot, root);
     assert!(records.iter().all(|finding| !finding.truncated));
     assert_eq!(codes(&records, "unused_binding"), expected, "{records:?}");
+    assert_eq!(
+        codes(&records, "suspicious_pattern"),
+        expected,
+        "{records:?}"
+    );
     assert_eq!(
         codes(&records, "non_upper_camel_case"),
         1,
@@ -431,6 +440,31 @@ fn external_module_policy_reports_unrepresentable_child(#[case] name: &str, #[ca
 }
 
 #[test]
+fn suspicious_patterns_distinguish_constructors_and_bindings() {
+    let source = include_str!("../tests/fixtures/rules/suspicious-pattern.kgr");
+    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    snapshot.check_program(root, &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
+    let expected = [
+        ("token = t", "token", "`if val`"),
+        ("(x, _) =", "(x, _)", "`while val`"),
+        ("token, ready }", "token", "constructor"),
+        ("ready } =>", "ready", "constructor"),
+        ("limit => limit", "limit", "constant"),
+    ];
+    assert_eq!(records.len(), expected.len(), "{records:?}");
+    for (record, (anchor, text, reason)) in records.iter().zip(expected) {
+        assert_eq!(record.code, "suspicious_pattern");
+        assert_eq!(record.severity, Severity::Warning);
+        let range = record.span.unwrap().range;
+        assert_eq!(range.start, source.find(anchor).unwrap());
+        assert_eq!(&source[range.start..range.end], text);
+        assert!(record.message.contains(reason), "{record:?}");
+        assert!(record.suggestions.is_empty());
+    }
+}
+
+#[test]
 fn patterns_and_struct_update_capture_preserve_usage() {
     let source = include_str!("../tests/fixtures/rules/patterns-and-struct-update-capture.kgr");
     let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
@@ -438,7 +472,9 @@ fn patterns_and_struct_update_capture_preserve_usage() {
     let records = default_records(&snapshot, root);
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
     assert_eq!(codes(&records, "unnecessary_var"), 1, "{records:?}");
-    let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let module = snapshot.module(root).unwrap();
+    let usage = binding_usage(module.analyze(&cancel).unwrap().facts(), &cancel).unwrap();
     for name in ["left", "right"] {
         let binding = usage
             .iter()

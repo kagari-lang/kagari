@@ -1,0 +1,22 @@
+mod hidden {
+    pub struct Token {}
+}
+
+pub use crate::hidden::Token as Key;
+
+struct Local {}
+
+struct Probe {}
+
+static val FLAG: bool = match (Probe {}) {
+    Probe => true,
+};
+
+static val SAVED: Local = Local {};
+static var CURRENT: Local = SAVED;
+
+pub fn read() -> bool {
+    val same = FLAG && CURRENT === SAVED;
+    CURRENT = Local {};
+    same
+}

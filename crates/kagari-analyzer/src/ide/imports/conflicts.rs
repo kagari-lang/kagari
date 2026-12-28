@@ -5,7 +5,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_hir::{
-    hir::pattern::PatternKind,
+    hir::item::function::{FunctionImplementation, FunctionKind},
     imports::{ImportKind, NamespaceId, ResolvedTarget, catalog::LookupContext},
 };
 use kagari_sema::db::{ModuleView, ProjectView};
@@ -25,7 +25,8 @@ impl Export<'_> {
         let catalog = &module.names().catalog;
         match target {
             ResolvedTarget::Namespace(NamespaceId::Associated(source))
-            | ResolvedTarget::Source(source) => {
+            | ResolvedTarget::Source(source)
+            | ResolvedTarget::UnitConstructor(source) => {
                 self.enumeration.is_some() && catalog.source_definition(source) == self.enumeration
             }
             ResolvedTarget::Namespace(namespace) => {
@@ -41,6 +42,7 @@ impl Export<'_> {
 pub(in crate::ide) fn destinations<'a: 'e, 'e>(
     view: &'a ProjectView,
     mut pending: Vec<Export<'e>>,
+    follow_glob: impl Fn(ModuleView<'a>) -> bool,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<ModuleView<'a>>>, Cancelled> {
     let mut affected = Vec::new();
@@ -72,6 +74,9 @@ pub(in crate::ide) fn destinations<'a: 'e, 'e>(
             let Some(module) = view.module_by_identity(reader) else {
                 continue;
             };
+            if !follow_glob(module) {
+                continue;
+            }
             for directive in &module.names().imports.directives {
                 cancel.check()?;
                 if matches!(directive.kind, ImportKind::Glob)
@@ -101,43 +106,65 @@ pub(in crate::ide) fn scope_has_name(module: ModuleView<'_>, name: &str) -> bool
     })
 }
 
-/// A bare variant can silently turn an existing binding into a test.
-pub(in crate::ide) fn pattern_names<'a, 'c>(
+/// A changed Value constructor can reinterpret a bare leaf or invalidate a
+/// name-only binding. HIR locals include closure parameters and every written
+/// leaf (even shorthand and non-first alternatives), not just canonical binders.
+pub(in crate::ide) fn constructor_sensitive_names<'a, 'c>(
     module: ModuleView<'a>,
     cancel: &'c CancellationToken,
 ) -> impl Iterator<Item = Result<&'a str, Cancelled>> + use<'a, 'c> {
-    let nodes = &module.lowered().module.nodes;
-    nodes.patterns().filter_map(move |(_, pattern)| {
-        if let Err(error) = cancel.check() {
-            return Some(Err(error));
-        }
-        match pattern.kind {
-            PatternKind::Name { local } => Some(Ok(nodes.local(local).name)),
-            _ => None,
-        }
-    })
+    let items = module.items();
+    let locals = module
+        .lowered()
+        .module
+        .nodes
+        .locals()
+        .map(|(_, local)| local.name);
+    let functions = items.functions.iter().flat_map(|function| {
+        let local =
+            matches!(function.kind, FunctionKind::Local { .. }).then_some(function.name.as_str());
+        let params = (function.implementation == FunctionImplementation::Script)
+            .then_some(&function.params)
+            .into_iter()
+            .flatten()
+            .map(|param| param.name.as_str());
+        local.into_iter().chain(params)
+    });
+    let statics = items
+        .statics
+        .iter()
+        .filter_map(|item| item.owner.map(|_| item.name.as_str()));
+    locals
+        .chain(functions)
+        .chain(statics)
+        .map(move |name| cancel.check().map(|()| name))
 }
 
-/// One completion or quick-fix query can offer many private named imports.
-/// All have the same downstream scopes. Only variants need pattern names.
-pub(super) struct PrivateImports<'a> {
+/// Candidates at one import site share the same visibility and downstream
+/// scopes. Only constructor changes need the lexical names.
+pub(super) struct NamedImports<'a> {
     scopes: Option<Vec<ModuleView<'a>>>,
-    patterns: Option<HashSet<&'a str>>,
+    lexical_names: Option<HashSet<&'a str>>,
     named_reads: HashSet<&'a str>,
 }
 
-impl<'a> PrivateImports<'a> {
-    pub(super) fn new(
+impl<'a> NamedImports<'a> {
+    pub(super) fn prepare<'s>(
+        slot: &'s mut Option<Self>,
         view: &'a ProjectView,
         importer: ModuleView<'_>,
+        visibility: Visibility,
         cancel: &CancellationToken,
-    ) -> Result<Self, Cancelled> {
+    ) -> Result<&'s mut Self, Cancelled> {
+        if let Some(checks) = slot {
+            return Ok(checks);
+        }
         let root = Export {
             owner: importer.identity(),
-            visibility: Visibility::Private,
+            visibility,
             enumeration: None,
         };
-        let scopes = destinations(view, vec![root], cancel)?;
+        let scopes = destinations(view, vec![root], |_| true, cancel)?;
         let mut named_reads = HashSet::new();
         if let Some(scopes) = &scopes {
             // A missing leaf has no binding yet. Its syntactic dependencies
@@ -182,11 +209,11 @@ impl<'a> PrivateImports<'a> {
                 }
             }
         }
-        Ok(Self {
+        Ok(slot.insert(Self {
             scopes,
-            patterns: None,
+            lexical_names: None,
             named_reads,
-        })
+        }))
     }
 
     pub(super) fn scopes(&self) -> Option<&[ModuleView<'a>]> {
@@ -196,7 +223,7 @@ impl<'a> PrivateImports<'a> {
     pub(super) fn captures(
         &mut self,
         name: &str,
-        variant: bool,
+        pattern_constructor: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         let Some(scopes) = &self.scopes else {
@@ -212,15 +239,15 @@ impl<'a> PrivateImports<'a> {
                 return Ok(true);
             }
         }
-        if !variant {
+        if !pattern_constructor {
             return Ok(false);
         }
-        let names = match &self.patterns {
+        let names = match &self.lexical_names {
             Some(names) => names,
-            None => self.patterns.insert(
+            None => self.lexical_names.insert(
                 scopes
                     .iter()
-                    .flat_map(|&scope| pattern_names(scope, cancel))
+                    .flat_map(|&scope| constructor_sensitive_names(scope, cancel))
                     .collect::<Result<_, _>>()?,
             ),
         };

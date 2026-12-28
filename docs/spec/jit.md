@@ -382,6 +382,15 @@ does not restrict private call admission. A mounted image uses module
 ordinals within its own image. JIT uses the identity of the live table
 because different edits can reuse an ordinal.
 
+A closure call's result placement is independent of the selected body.
+The caller can request a small scalar Product even when a named value or
+retained closure supplies a managed result. Runtime converts under the
+supplier's live selection before retiring its frame. Private expansion or
+entry must agree on the reply convention, not just the number of words.
+A generated zero-capture body can return a directly constructed Product
+without changing the declared explicit argument banks. Keep the managed
+route when a required allocation would cross a fault or committed effect.
+
 An incomplete group may use an indirect private entry, including when
 no arm fits. The active publication pins a separate directory indexed by
 the live tag. Require a populated entry in bounds, the same projection's
@@ -493,6 +502,16 @@ Both paths must respect the extent of the current receiver, including
 the zero-stride Unit case. For verified String operands
 and installed String length, the extent counts initialized UTF-8 bytes,
 including immutable literals.
+
+For a grouped root-free Product Buffer, the installed operation retains
+its exact application and physical field recipe. A proven in-range index
+can omit the comparison, not the capacity needed to locate the occupancy
+bitmap after the payload. Test occupancy before a read, including when
+stride is zero. Commit all fields before setting the corresponding bit,
+preserving neighboring bits. No miss, poll or collection can split this
+write. A direct read must preserve any required pre-publication check;
+otherwise use the checked grouped call. The general entry still uses the
+original banked Native operation and its fault location.
 
 A fixed-width Buffer constructor can pass the linked physical kind and
 original u64 count to a noncollecting reservation. It must produce
@@ -648,8 +667,7 @@ the feature need not interrupt; enabled execution is cooperative, not a hard
 deadline. Cargo features are additive: use independent consumers to verify both
 effective modes and default generated code without cancellation helpers; workspace
 `--all-targets` unification cannot establish the default-off path. These policies
-are owned by [execution](execution.md#opt-in-execution-cancellation), with integration
-and validation tracked only in [IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress).
+are owned by [execution](execution.md#opt-in-execution-cancellation).
 J07's synchronous scheduler capability, observed-drive exclusion and AOT fallback
 selection above are unchanged.
 
@@ -712,7 +730,10 @@ that produces a new interface value still uses the original operation.
 Pass the receiver word first, preserving scalar bits or the opaque
 reference, followed by user roots and typed scalars. Direct callers
 of that leaf must agree on the same signature even when a tier omits
-the target. The adopted publication supplies the method address and
+the target. An indirect interface slot does not establish whether the
+selected leaf expects a group reply pointer. Only Unit and scalar results
+use this shortcut; dispatch root and group results through Runtime.
+The adopted publication supplies the method address and
 trap body. Apply the same private entry, stack and failure rules as
 for a stable slot. This grants no permission to expand a method from
 a retained image. A missing binding takes ordinary dispatch with the

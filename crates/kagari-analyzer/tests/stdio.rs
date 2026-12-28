@@ -154,7 +154,7 @@ impl Server {
                 "referencesProvider": true,
                 "renameProvider": {"prepareProvider": true},
                 "workspaceSymbolProvider": true,
-                "codeActionProvider": {"codeActionKinds": ["quickfix", "source.organizeImports"], "resolveProvider": true},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "refactor.extract", "refactor.inline", "source.organizeImports"], "resolveProvider": true},
                 "typeDefinitionProvider": true,
                 "callHierarchyProvider": true,
                 "typeHierarchyProvider": true,
@@ -162,8 +162,11 @@ impl Server {
                 "codeLensProvider": {"resolveProvider": true},
                 "documentHighlightProvider": true,
                 "hoverProvider": true,
-                "completionProvider": {"resolveProvider": true, "triggerCharacters": [".", ":"]},
-                "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+                "completionProvider": {
+                    "completionItem": {"labelDetailsSupport": true},
+                    "resolveProvider": true, "triggerCharacters": [".", ":"]
+                },
+                "signatureHelpProvider": {"triggerCharacters": ["(", ",", "<"]},
                 "documentSymbolProvider": true,
                 "foldingRangeProvider": true,
                 "selectionRangeProvider": true,

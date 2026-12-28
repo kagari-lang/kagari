@@ -2,28 +2,28 @@
 
 This catalog records shipped signatures and design proposals. The
 [roadmap](implementation-roadmap.md#implementation-order) owns the delivery
-order and the [Std plan](stdlib-expansion-plan.md#application-standard-library)
+order and the [Std plan](plans/stdlib.md#application-standard-library)
 owns architecture, migration and acceptance. Current behavior belongs to
 the [specifications](README.md#language-and-execution-specifications).
 
 ## Application API index
 
 **Application foundations are implemented.** Later chapters describe proposed
-public contracts, including changes to existing signatures. Installed behavior remains in
-the numbered reference sections below. A draft name neither registers a
-provider nor changes the prelude. See the [feature table](stdlib-expansion-plan.md#build-selections)
-for proposed Cargo selections and the [release build](stdlib-expansion-plan.md#migration-and-official-binary)
+public contracts, including changes to existing signatures. The numbered sections label shipped
+and proposed operations separately. A draft name neither registers a
+provider nor changes the prelude. See the [feature table](plans/stdlib.md#build-selections)
+for proposed Cargo selections and the [release build](plans/stdlib.md#migration-and-official-binary)
 for the ready-to-use CLI.
 
 | I want to… | API design | Shipped starting point |
 | --- | --- | --- |
-| Write business rules and explain failures | [Collection results](stdlib/essentials.md#collection-results), [assertions](stdlib/essentials.md#failures-and-extraction), [formatting](stdlib/essentials.md#interpolation-format-specifiers), [logs](stdlib/essentials.md#structured-logs) | [Carriers](#2-option-result-and-controlflow), [collection interfaces](#5-collection-interfaces) |
-| Read files and build CLI tools | [Paths](stdlib/io.md#paths), [streams](stdlib/io.md#byte-streams-and-terminals), [mounted files](stdlib/io.md#mounted-files), [environment and processes](stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
-| Schedule a daily job | [Clocks](stdlib/time.md#durations-and-clocks), [calendar](stdlib/time.md#calendar-and-zones), [timers and fan-in](stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
-| Import and validate data | [Shared conversion](stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](stdlib/data.md#text-formats), [binary, Base64, hex and regex](stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
-| Call an API and store results | [URL and UUID](stdlib/services.md#url-and-identifiers), [HTTP](stdlib/services.md#http-client), [SQL and SQLite](stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
-| Serve requests and stream data | [Networks and drivers](stdlib/services.md#networks-and-drivers), [channels and streams](stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
-| Export or reuse a package | [Utilities](stdlib/packages.md#utilities), [official packages](stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
+| Write business rules and explain failures | [Collection results](spec/collection-access.md#shared-interface-surface), [assertions](spec/failure-semantics.md#explicit-script-failures), [formatting](spec/syntax.md#interpolated-strings), [logs](spec/builtins.md#structured-logs) | [Carriers](#2-option-result-and-controlflow), [collection interfaces](#5-collection-interfaces) |
+| Read files and build CLI tools | [Paths](plans/stdlib/io.md#paths), [streams](plans/stdlib/io.md#byte-streams-and-terminals), [mounted files](plans/stdlib/io.md#mounted-files), [environment and processes](plans/stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
+| Schedule a daily job | [Clocks](plans/stdlib/time.md#durations-and-clocks), [calendar](plans/stdlib/time.md#calendar-and-zones), [timers and fan-in](plans/stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
+| Import and validate data | [Shared conversion](plans/stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](plans/stdlib/data.md#text-formats), [binary, Base64, hex and regex](plans/stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
+| Call an API and store results | [URL and UUID](plans/stdlib/services.md#url-and-identifiers), [HTTP](plans/stdlib/services.md#http-client), [SQL and SQLite](plans/stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
+| Serve requests and stream data | [Networks and drivers](plans/stdlib/services.md#networks-and-drivers), [channels and streams](plans/stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
+| Export or reuse a package | [Utilities](plans/stdlib/packages.md#utilities), [official packages](plans/stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
 
 The chapters use the notation below. An operation written as `Type.method`
 takes that receiver. `Type::method` is static. Tables group related names
@@ -224,7 +224,7 @@ once. Neither construction nor propagation captures a stack.
 is a Rust `NativeCtx` operation, not a script method. The combinators below use
 ordinary Script bodies and require no optional Std installation.
 
-Extraction on a wrong variant follows the [explicit failure contract](spec/failure-semantics.md#explicit-script-failures). See also [panic and assertions](stdlib/essentials.md#failures-and-extraction).
+Extraction on a wrong variant follows the [explicit failure contract](spec/failure-semantics.md#explicit-script-failures).
 
 **Implemented** — Option conveniences:
 
@@ -285,8 +285,7 @@ ControlFlow<B, C> {
 ```
 
 Fallback values are eager arguments; fallback callbacks are lazy. Callbacks run
-only for the selected branch, once. See the [proposed extraction and failure
-contract](stdlib/essentials.md#failures-and-extraction) for unwrap and expect.
+only for the selected branch, once.
 A standard Error display/source-chain protocol remains a separate design choice.
 
 ## 3. Numbers and booleans
@@ -521,8 +520,8 @@ for character mappings. Invalid digits and radices return None.
 
 **Draft — gap** — `String::from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String`.
 A bounded `splitn` extension should compose with the current lazy cursors,
-not introduce parallel eager containers. Rich format
-specifications and a writer abstraction need separate selection. `[u8]` and
+not introduce parallel eager containers. Beyond [static format suffixes](spec/syntax.md#interpolated-strings),
+dynamic formatting and a writer abstraction need separate selection. `[u8]` and
 compact `Vec<u8>` already provide byte storage; `String::bytes()` exposes a
 cursor, not a byte container. Checked byte readers, endian access and codecs
 may build on the existing containers. **Deferred:** zero-copy shared views,
@@ -584,7 +583,7 @@ Each of these six applied interfaces implements `Iterable` through
 `dyn_iter`. Concrete collections implement `Iterable` with their own
 cursor. A generic requiring both capabilities declares both bounds.
 Map/Set interfaces do **not** require Hash or Ord; concrete storage selects its
-membership requirements. [Mutation results](stdlib/essentials.md#collection-results)
+membership requirements. [Mutation results](spec/collection-access.md#shared-interface-surface)
 agree across concrete types and their mutable interfaces.
 
 **Draft — gap** — shared conveniences; final default-method versus extension
@@ -787,12 +786,15 @@ and Eq. None supplies content Hash. See the [bounds](spec/collection-access.md#c
 
 ## 7. IndexMap and IndexSet
 
-The proposed ordered set `IndexSet<T>` is unrelated to the implemented
-[`core::ops::IndexSet<Key, Value>` trait](spec/builtins.md#indexing-protocols).
+`IndexSet<T>` here means a proposed insertion-ordered **collection**. The
+installed [`core::ops::IndexSet<K, V>`](spec/builtins.md#indexing-protocols)
+(and its `std::ops` re-export) is a two-parameter **write trait**: it permits
+`map[key] = value`, not `IndexSet::new()` or ordered traversal. Std exports
+neither ordered collection. The proposed name must not obscure the trait.
 
 **Draft — requested**, not implemented. Implement MutableMap/MutableSet and
 Iterable, reusing the shared signatures rather than adding Runtime container cases.
-The Index and BTree drafts assume the [proposed result migration](stdlib/essentials.md#collection-results).
+Both the Index and BTree drafts use the [shipped insertion results](spec/collection-access.md#shared-interface-surface).
 
 ```text
 IndexMap<K: Eq + Hash, V> {
@@ -846,8 +848,8 @@ Proposed behavior:
   distinct name. Cursor invalidation on replacement versus structural edits must
   be specified. These are decisions to approve, not current runtime guarantees.
 
-No LinkedHash aliases are proposed. The indexmap crate is a possible storage
-foundation, not proof that ordinary Rust Hash/Eq callbacks support script reentry.
+The indexmap layout is a reference, not an installed Rust backing store or
+evidence that ordinary Rust Hash/Eq callbacks support Script reentry.
 
 ## 8. BTreeMap and BTreeSet
 
@@ -1168,9 +1170,12 @@ value structs with a public `val` field for each supplied endpoint (`start`,
 `end` or both). `RangeFull` has no fields or type parameter. Construction and
 `RangeBounds<T>` do not require ordering or stepping. Only `Range<T>` and
 `RangeInclusive<T>` over the eight fixed-width integers support Core iteration.
-Each `iter()` creates an independent `RangeCursor<T>`.
+Each `iter()` creates an independent `RangeCursor<T>`. For example,
+`for i in 1..=3` visits 1, 2 and 3; `1..` supplies bounds but no Core cursor.
+The [Std re-exports](../library/std/std/ops.kgr) do not add methods.
 
-**Draft — gap**:
+**Draft — gap** — neither `RangeBounds::contains` nor either range's
+`is_empty` is declared. These are proposed signatures, not iterator methods:
 
 ```text
 RangeBounds<T> {
@@ -1207,15 +1212,15 @@ cold/single-drive and has no method surface; `.await` is syntax, not await(). Ta
 supports repeat awaits. Runtime remains single-driver and Send + !Sync.
 `join` treats both outputs as data. `try_join` returns the first observed `Err`
 with its payload after sibling cleanup. Traps and cancellation remain separate
-[execution failures](async-execution-design.md#failure-and-cancellation).
+[execution failures](architecture/async.md#failure-and-cancellation).
 
-**Draft.** See [timers and composition](stdlib/time.md#timers-and-composition)
+**Draft.** See [timers and composition](plans/stdlib/time.md#timers-and-composition)
 for bounded fan-in, race and select. Existing pair operations keep their
 current lifecycle. The proposed ordered outputs use fixed arrays.
 
 ### Pure time values and explicit providers
 
-[Time and tasks](stdlib/time.md) separates pure Duration, Timestamp and
+[Time and tasks](plans/stdlib/time.md) separates pure Duration, Timestamp and
 calendar values from installed clocks, timers and rule databases. The
 new types and services are proposals.
 
@@ -1245,11 +1250,11 @@ cryptographic RNG is not installed by this module.
 explicit `ToJson` / `FromJson` conversions. JSON values are ordinary script data,
 not Runtime reflection values or host-side Serde DTOs.
 
-See the [shared conversion proposal](stdlib/data.md#shared-conversion-model)
+See the [shared conversion proposal](plans/stdlib/data.md#shared-conversion-model)
 before introducing additional JSON-specific implementations. [Format
-adapters](stdlib/data.md#text-formats), [byte operations](stdlib/data.md#bytes-codecs-and-matching),
-[URL and UUID](stdlib/services.md#url-and-identifiers) and
-[optional products](stdlib/packages.md) remain drafts.
+adapters](plans/stdlib/data.md#text-formats), [byte operations](plans/stdlib/data.md#bytes-codecs-and-matching),
+[URL and UUID](plans/stdlib/services.md#url-and-identifiers) and
+[optional products](plans/stdlib/packages.md) remain drafts.
 
 Persisted hashes and serialized ordering must not depend accidentally on runtime
 lookup hashes or unspecified hash-container traversal. Code identity and arbitrary
@@ -1266,7 +1271,7 @@ There is no script reflection module. The legacy compiler helpers were retired
 without replacement. Existing Rust Host and debugger inspection remains separate;
 [script reflection](spec/reflection.md#optional-script-reflection) needs its own design.
 
-**Structured logging.** [`std::log`](stdlib/essentials.md#structured-logs) uses an explicitly installed sink. It is independent of the six-group bundle.
+**Structured logging.** [`std::log`](spec/builtins.md#structured-logs) uses an explicitly installed sink. It is independent of the six-group bundle.
 
 **Separately installed text output:** `std::io::print(message: String)` writes
 without adding a newline; `std::io::println(message: String)` adds one. Both
@@ -1278,7 +1283,10 @@ need to supply an output binding. Neither path implicitly grants input,
 network or filesystem access.
 
 The [application index](#application-api-index) records proposed modules.
-[Script testing](script-testing-design.md) owns discovery and the runner.
+[`kg test`](spec/toolchain-tools.md#script-testing) checks the selected
+[package variant](spec/packages.md#test-selection) before filtering. It runs
+synchronous tests serially with fresh actors; `-j` bounds compilation only.
+Use [SDK suites](spec/embedding-api.md#script-test-suites) for Host bindings.
 Keep Rust profiling, debugger inspection and editor exports with their
 respective toolchain owners.
 
@@ -1289,7 +1297,7 @@ does not require bundling every provider or enabling it in every embedding.
 
 This is one catalog, not a second implementation queue. Before implementing a draft:
 
-1. Select the canonical owner, [Cargo feature](stdlib-expansion-plan.md#rules-for-library-owners),
+1. Select the canonical owner, [Cargo feature](plans/stdlib.md#rules-for-library-owners),
    prerequisites and prelude policy. Verify source-free installation and
    exclusion from a host that did not select the library.
 2. Approve exact bounds, returns, units, eager/lazy behavior, callback order/count,

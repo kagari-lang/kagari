@@ -16,5 +16,5 @@ pub mod unit;
 pub const COMPILER_FINGERPRINT: &str = concat!(
     "kagari-compiler/",
     env!("CARGO_PKG_VERSION"),
-    "/postcard1/value-struct"
+    "/postcard1/constructor-patterns"
 );

@@ -222,9 +222,11 @@ async function main(explicitPath) {
 
       await browserCheck('nested-route', async ({ page }) => {
         await visit(page, 'host/overview');
-        await page.locator('main').getByRole('link', { name: 'native registration', exact: true }).click();
-        await page.waitForURL(`${server.origin}${route('host/native')}`);
-        assert.equal((await page.locator('h1').innerText()).trim(), 'Native functions and types');
+        const native = pages.find((entry) => entry.path === 'host/native');
+        assert(native, 'Missing native guide in navigation');
+        await page.locator('main').getByRole('link', { name: native.title, exact: true }).click();
+        await page.waitForURL(`${server.origin}${route(native.path)}`);
+        assert.equal((await page.locator('h1').innerText()).trim(), native.title);
         await page.reload({ waitUntil: 'networkidle' });
         assert.equal(new URL(page.url()).pathname, route('host/native'));
         await screenshot(page, 'nested-route.png');

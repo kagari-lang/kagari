@@ -5,6 +5,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
+    diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
     source_database::{SourceDatabase, SourceLayer},
 };
@@ -618,6 +619,305 @@ fn rename_checks_changed_imports_and_globs_without_analyzing_untouched_bodies() 
             INPUT.rfind("protected").unwrap()
         ]
     );
+}
+
+const UNIT_SHADOWS: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-unshadow.kgr");
+
+#[test]
+fn rename_cannot_reveal_a_constructor_behind_a_pattern_binding() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(
+        &mut sources,
+        "lib.kgr",
+        ModuleIdentity::root("lib"),
+        UNIT_SHADOWS,
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, name, |_| true, &cancel)
+            .unwrap()
+    };
+    // Removing a module-level mask can expose the glob in a different body
+    // or module, without editing the affected declaration.
+    for text in ["pub fn Token", "\n    fn Token", "as Token"] {
+        let offset = UNIT_SHADOWS.find(text).unwrap() + text.len() - "Token".len();
+        assert!(rename(offset, None).is_some(), "{text}");
+        assert!(rename(offset, Some("saved")).is_none(), "{text}");
+    }
+    for name in ["local", "input", "payload", "nested", "count"] {
+        let offset = UNIT_SHADOWS.find(name).unwrap();
+        for constructor in ["Token", "Wrap"] {
+            assert!(
+                rename(offset, Some(constructor)).is_none(),
+                "{name} -> {constructor}"
+            );
+        }
+        assert!(rename(offset, Some("Alias")).is_some(), "{name}");
+    }
+    // Only the initializer of the second declaration reads the first local.
+    let plain = UNIT_SHADOWS.find("local = input").unwrap();
+    let changes = rename(plain, Some("Alias")).unwrap().changes;
+    assert_eq!(
+        changes.iter().map(|s| s.range.start).collect::<Vec<_>>(),
+        [
+            plain,
+            UNIT_SHADOWS.find("local = local;").unwrap() + "local = ".len()
+        ]
+    );
+    let mut edited = UNIT_SHADOWS.to_owned();
+    for site in changes.iter().rev() {
+        edited.replace_range(site.range.start..site.range.end, "Alias");
+    }
+    sources.set("lib.kgr", edited, SourceLayer::Base).unwrap();
+    let updated = sources.snapshot();
+    let views = [project(&updated, None, "lib", &cancel)];
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let reverse = WorkspaceQueries::new(&views, &views, &updated, None)
+        .rename(
+            file,
+            changes[1].range.start,
+            Some("local"),
+            |_| true,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reverse.changes.iter().map(|s| s.range).collect::<Vec<_>>(),
+        changes.iter().map(|s| s.range).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn surviving_strong_value_blocks_a_revealed_glob_constructor() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let input = UNIT_SHADOWS.replace(
+        "use crate::facade::*;",
+        "use crate::facade::*;\n    fn Token() {}",
+    );
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), &input);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let offset = input.find("pub fn Token").unwrap() + "pub fn ".len();
+    let plan = WorkspaceQueries::new(&views, &views, &physical, None)
+        .rename(file, offset, Some("saved"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    let [site] = plan.changes.as_slice() else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(site.range, Span::new(offset, offset + "Token".len()));
+    let mut edited = input.clone();
+    edited.replace_range(site.range.start..site.range.end, "saved");
+    sources.set("lib.kgr", edited, SourceLayer::Base).unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    for view in [&views[0], &after] {
+        let diagnostics = view.diagnostics(file, &cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let read = input.find("Token\n    }\n}").unwrap();
+        let binding = view
+            .queries()
+            .definition_at(file, read, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(binding.id, DeclarationId::Binding(_)));
+        assert_eq!(binding.origin.range.start, input.find("Token, _").unwrap());
+    }
+}
+
+#[test]
+fn repairing_a_conflicting_binder_must_not_reinterpret_another_leaf() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-recovery.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let diagnostics = views[0].diagnostics(file, &cancel).unwrap();
+    assert_eq!(diagnostics.len(), 5, "{diagnostics:?}");
+    let mut edited = INPUT.to_owned();
+    for prefix in ["before_function(", "before_static("] {
+        let start = INPUT.find(prefix).unwrap() + prefix.len();
+        edited.replace_range(start..start + "Token".len(), "saved");
+    }
+    sources
+        .set("lib.kgr", edited.clone(), SourceLayer::Base)
+        .unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    let moved = after.diagnostics(file, &cancel).unwrap();
+    for text in ["fn Token", "static val Token"] {
+        let offset = edited.rfind(text).unwrap() + text.len() - "Token".len();
+        assert!(
+            moved.iter().any(
+                |d| matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. })
+                    && d.span.is_some_and(|span| span.start == offset)
+            ),
+            "{moved:?}"
+        );
+    }
+
+    for (site, safe) in [
+        ("parameter(", false),
+        ("fn Token", false),
+        ("before_function(", false),
+        ("before_static(", false),
+        ("independent(", true),
+    ] {
+        let start = INPUT.find(site).unwrap();
+        let offset = start + INPUT[start..].find("Token").unwrap();
+        assert!(diagnostics.iter().any(|d| {
+            matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. })
+                && d.span.is_some_and(|span| span.start == offset)
+        }));
+        let rename = |name| {
+            queries
+                .rename(file, offset, name, |_| true, &cancel)
+                .unwrap()
+        };
+        assert!(rename(None).is_some(), "{site}");
+        assert_eq!(rename(Some("saved")).is_some(), safe, "{site}");
+    }
+}
+
+#[test]
+fn braced_literal_references_only_the_written_type_alias() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(
+        &mut sources,
+        "lib.kgr",
+        ModuleIdentity::root("lib"),
+        UNIT_SHADOWS,
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let queries = WorkspaceQueries::new(&views, &views, &physical, None);
+    let literal = UNIT_SHADOWS.find("Alias {}").unwrap();
+    let expected = UNIT_SHADOWS
+        .match_indices("Alias")
+        .map(|(start, name)| {
+            physical_span(
+                physical.file(file).unwrap(),
+                Span::new(start, start + name.len()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        queries.references(file, literal, true, &cancel).unwrap(),
+        expected
+    );
+    let plan = queries
+        .rename(file, literal, Some("Label"), |_| true, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.changes, expected);
+}
+
+#[test]
+fn unit_constructor_rename_preserves_aliases_and_downstream_pattern_bindings() {
+    const INPUT: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-rename.kgr");
+    const READER: &str = include_str!("../../../tests/fixtures/lsp/refactor/unit-reader.kgr");
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = put(&mut sources, "lib.kgr", ModuleIdentity::root("lib"), INPUT);
+    let reader = put(
+        &mut sources,
+        "reader.kgr",
+        ModuleIdentity::new("lib", ["reader"]).unwrap(),
+        READER,
+    );
+    let physical = sources.snapshot();
+    let views = [project(&physical, None, "lib", &cancel)];
+    let index = LexicalIndex::update(None, &physical, &cancel).unwrap();
+    let queries = WorkspaceQueries::new(&views, &views, &physical, Some(&index));
+    let rename = |offset, name| {
+        queries
+            .rename(file, offset, Some(name), |_| true, &cancel)
+            .unwrap()
+    };
+    let declaration = INPUT.find("Marker;").unwrap();
+    let alias = INPUT.find("Token =>").unwrap();
+    // Neither old spelling occurs in the reader. A capture here would return a
+    // new object in place of the input or its stored field, without a type error.
+    for name in ["held", "first", "input", "payload", "count", "nested"] {
+        assert!(rename(declaration, name).is_none(), "{name}");
+    }
+    assert!(rename(alias, "stored").is_none());
+    assert!(rename(alias, "Item").is_none());
+    assert!(
+        views[0]
+            .module(reader)
+            .unwrap()
+            .checked_analysis()
+            .is_none()
+    );
+
+    let sites = |name: &str| {
+        INPUT
+            .match_indices(name)
+            .map(|(start, _)| {
+                physical_span(
+                    physical.file(file).unwrap(),
+                    Span::new(start, start + name.len()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut expected = sites("Marker");
+    assert_eq!(rename(declaration, "Stamp").unwrap().changes, expected);
+    // The callee spells the constructor, not the implicit Fn::call method.
+    let plan = rename(INPUT.find("Token()").unwrap(), "Mint").unwrap();
+    assert_eq!(plan.changes, sites("Token"));
+    expected.extend_from_slice(&plan.changes);
+    expected.sort_by_key(|site| site.range.start);
+    assert_eq!(
+        queries.references(file, alias, true, &cancel).unwrap(),
+        expected
+    );
+    let mut edited = INPUT.to_owned();
+    for site in plan.changes.iter().rev() {
+        edited.replace_range(site.range.start..site.range.end, "Mint");
+    }
+    sources
+        .set("lib.kgr", edited.clone(), SourceLayer::Base)
+        .unwrap();
+    let after = project(&sources.snapshot(), None, "lib", &cancel);
+    for input in [file, reader] {
+        let diagnostics = after.diagnostics(input, &cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+    let snapshot = after.queries();
+    let origin = snapshot
+        .definition_location(file, declaration, &cancel)
+        .unwrap()
+        .unwrap();
+    for (offset, _) in edited.match_indices("Mint") {
+        assert_eq!(
+            snapshot.definition_location(file, offset, &cancel).unwrap(),
+            Some(origin)
+        );
+    }
+    for binding in ["held", "stored", "first"] {
+        let read = READER.rfind(binding).unwrap();
+        let target = snapshot
+            .definition_at(reader, read, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(target.id, DeclarationId::Binding(_)));
+        assert_eq!(
+            target.origin.range.start,
+            READER[..read].rfind(binding).unwrap()
+        );
+    }
 }
 
 #[test]

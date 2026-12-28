@@ -10,7 +10,7 @@ Kagari 的异步模型围绕**冷 Future（Cold Future）**与**宿主所有的�
 
 ## 冷 Future：`async fn`、`async {}` 与 `.await`
 
-调用 `async fn` 会返回一个**冷 `Future<T>`**：此时只捕获参数，尚未执行函数体；直到被 `.await` 或提交到 `TaskScope` 时才开始真正驱动：
+调用 `async fn` 会返回一个**冷 `Future<T>`**：此时只捕获参数，不执行函数体。`.await` 会驱动它；若提交到 `TaskScope`，任务先入队，等宿主驱动时才执行。
 
 ```kagari
 async fn fetch_bonus(level: i32) -> i32 {
@@ -34,7 +34,7 @@ async fn compute_reward(level: i32) -> i32 {
 
 ## 使用 `join` 与 `try_join` 组合并发
 
-从 `std::task`（或 `core::task`）导入 `join` / `try_join`，即可并发驱动两个冷 Future 并等待结果：
+从 `std::task`（或 `core::task`）导入 `join` / `try_join`，可将两个冷 Future 组合成一个新的冷 Future。下例在 `.await` 时才开始协作执行：
 
 ```kagari
 use std::task::join;
@@ -52,7 +52,9 @@ async fn load_summary() -> (String, i32) {
 
 ## 基于 `TaskScope` 的结构化任务
 
-要派生独立的并发任务并确保其生命周期严格受控，Rust 宿主会向脚本传入一个 **`TaskScope`** 能力句柄（脚本无法自行伪造 `TaskScope`）：
+要派生独立的并发任务并确保其生命周期严格受控，Rust 宿主会向脚本传入一个 **`TaskScope`** 能力句柄，脚本无法自行创建。
+
+`scope.spawn` 接收冷 `Future<T>`，而不是函数或闭包。下例先调用 `background_step(21)` 创建 Future，再申请入队。若返回 `Err`，就没有任务入队；若返回 `Ok(task)`，后续执行失败则由任务报告。
 
 ```kagari
 use std::task::{SpawnError, Task, TaskScope};
@@ -69,16 +71,17 @@ pub async fn run_job(scope: TaskScope) -> Result<i32, SpawnError> {
 
 ### 生命周期保证
 
-- **任务归作用域所有**：丢弃 `Task<T>` 句柄**不会**取消任务；宿主 `TaskScope` 会持续驱动它直到完成或作用域关闭。
+- **任务归作用域所有**：丢弃 `Task<T>` 句柄**不会**取消任务。
+- **关闭作用域**：宿主在所属 Actor 上调用 `scope.close(&mut runtime)?` 后，作用域不再接收新任务，仍在活动的成员会同步以取消状态终止，已完成的结果不变。作用域外等待这些成员的任务还需宿主继续驱动，才能观察到取消结果。若只是丢弃 Rust 端的作用域所有者，则只会请求取消，清理工作仍需宿主驱动。
 - **准入失败显式返回**：`scope.spawn(...)` 返回 `Result<Task<T>, SpawnError>`（`ScopeClosed`、`CapacityExceeded` 或 `DispatchUnavailable`）。
 - **显式协作式取消**：调用 `task.cancel()` 可请求取消运行中的任务；已完成任务不受影响，取消等待中的任务只解除等待而不会误杀无关依赖。
-- **热重载安全**：已创建的 Future 与已准入的 Task 会保留各自选定的代码版本，而其内部发起的普通辅助函数调用仍会选择最新发布的版本。
+- **热重载安全**：已创建的 Future 与已准入的 Task 会保留各自选定的代码版本，而内部普通调用使用 Actor 在本轮驱动中采用的版本。
 
 ## 从 Rust 宿主驱动异步脚本
 
-由于异步调度权归宿主所有，`kg run` 仅直接执行同步 `main()` 入口；异步入口与 `TaskScope` 由 Rust 宿主运行时驱动。详情见 <a href={zhPage('host/deployment')}>执行模式、异步驱动与部署</a> 以及完整的 <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code> 宿主示例</a>。
+`kg run` 直接执行的是同步 `main()`。Rust 宿主调用 `runtime.drive_ready()` 时，若返回 `DriveStatus::Runnable`，应立即再次驱动，不要等待唤醒。只有 `DriveStatus::Waiting` 才需要在休眠前注册一次性唤醒通知；`DriveStatus::Idle` 表示没有活动任务。详情见 <a href={zhPage('host/deployment')}>执行模式、异步驱动与部署</a> 以及完整的 <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code> 宿主示例</a>。
 
 ## 延伸阅读
 
 - 下一章：<a href={zhPage('library/overview')}>标准库总览与 Prelude</a>
-- 设计与规范：<a href={source('docs/async-execution-design.md')}>异步执行设计</a> 与 <a href={source('docs/host-task-scope-design.md')}>宿主任务作用域设计</a>
+- 规范文档：<a href={source('docs/spec/execution.md')}>执行契约</a> 与 <a href={source('docs/spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits')}>宿主任务作用域与调度</a>

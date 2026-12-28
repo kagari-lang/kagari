@@ -1,4 +1,6 @@
-use super::{Parameter, SignatureInfo, syntax::ActiveCall, with_tuple_signature};
+use super::{
+    CallableReceiver, Evidence, Parameter, SignatureInfo, syntax::ActiveCall, with_tuple_signature,
+};
 use crate::{
     file::{FileFacts, FileQueries},
     ide::visibility::{hidden_types, redacted},
@@ -16,7 +18,7 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     callable::{AppliedCallSignature, CallableSignature},
     db::{ModuleView, ProjectView},
-    declarations::{Declaration, DeclarationId},
+    declarations::Declaration,
     language::semantics::callable_signature,
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, members::MemberQuery, table::CallTarget},
@@ -119,12 +121,16 @@ pub(in crate::ide) fn with_contract<T>(
         CallTarget::TraitMethod { interface, .. } if call.receiver == Some(callee) => {
             // `value(a, b)` through the Fn protocol is not `value.call((a, b))`.
             // Use the checker-owned unpacking rather than showing a tuple slot.
-            let signature = callable_signature(interface);
-            let contract = signature.as_ref().and_then(|ty| match ty.kind() {
-                TyKind::Function { params, result } => Some(Contract::value(params, result)),
-                _ => None,
-            });
-            return Ok(contract.as_ref().map(use_contract));
+            let Some(signature) = callable_signature(interface) else {
+                return Ok(None);
+            };
+            let TyKind::Function { params, result } = signature.kind() else {
+                return Ok(None);
+            };
+            let receiver = facts.typed.type_table().expr_type(callee);
+            let mut contract = Contract::value(params, result);
+            contract.fn_receiver = receiver.as_ref();
+            return Ok(Some(use_contract(&contract)));
         }
         CallTarget::TraitMethod { method, .. } => trait_contract(facts, method),
         CallTarget::Value => {
@@ -163,6 +169,7 @@ pub(in crate::ide) fn with_contract<T>(
 fn trait_contract<'a>(facts: FileFacts<'a>, id: &DefinitionId) -> Option<Contract<'a>> {
     let method = facts.aggregates.trait_method(id)?;
     Some(Contract {
+        fn_receiver: None,
         applied: None,
         substitution: TypeSubstitution::default(),
         constraint: Some((&method.generic_params, &method.bounds)),
@@ -207,6 +214,7 @@ pub(in crate::ide) struct Contract<'a> {
     pub(in crate::ide) declaration: Option<&'a Declaration>,
     pub(in crate::ide) parameters: Vec<(&'a str, &'a Ty)>,
     result: &'a Ty,
+    fn_receiver: Option<&'a Ty>,
     constraint: Option<(&'a [NamedGenericParam], &'a GenericBounds)>,
     substitution: TypeSubstitution,
     applied: Option<(&'a [Ty], &'a Ty)>,
@@ -278,6 +286,7 @@ impl<'a> Contract<'a> {
     fn named(declaration: &'a Declaration, signature: &'a impl CallableSignature) -> Self {
         Self {
             declaration: Some(declaration),
+            fn_receiver: None,
             constraint: signature
                 .bounds()
                 .map(|bounds| (signature.generic_params(), bounds)),
@@ -291,6 +300,7 @@ impl<'a> Contract<'a> {
     fn value(params: &'a [Ty], result: &'a Ty) -> Self {
         Self {
             declaration: None,
+            fn_receiver: None,
             constraint: None,
             substitution: TypeSubstitution::default(),
             applied: None,
@@ -362,6 +372,7 @@ impl<'a> Contract<'a> {
         let result = project(self.result, self.applied.map(|(_, result)| result));
         Presentation {
             declaration: self.declaration,
+            fn_receiver: self.fn_receiver,
             parameters,
             result,
             caller_binders,
@@ -374,6 +385,7 @@ pub(in crate::ide) struct Presentation<'a> {
     declaration: Option<&'a Declaration>,
     parameters: Vec<(&'a str, Ty)>,
     result: Ty,
+    fn_receiver: Option<&'a Ty>,
     caller_binders: HashMap<&'a str, GenericParam>,
     pub(in crate::ide) specialized: bool,
 }
@@ -391,14 +403,14 @@ impl Presentation<'_> {
         view: &ProjectView,
         hidden: &HashSet<DefinitionId>,
     ) -> String {
-        self.format_label(view, hidden, |_, _| {})
+        self.format_label(view, hidden, |_| {})
     }
 
     fn format_label(
         &self,
         view: &ProjectView,
         hidden: &HashSet<DefinitionId>,
-        mut record: impl FnMut(Span, &Ty),
+        mut record: impl FnMut(Span),
     ) -> String {
         let display = |ty: &Ty| {
             redacted(ty, hidden).display_with(&|p| {
@@ -427,7 +439,7 @@ impl Presentation<'_> {
                 label.push_str(": ");
             }
             label.push_str(&display(ty));
-            record(Span::new(start, label.len()), ty);
+            record(Span::new(start, label.len()));
         }
         label.push_str(") -> ");
         label.push_str(&display(&self.result));
@@ -443,29 +455,23 @@ impl Presentation<'_> {
     ) -> Result<SignatureInfo, AnalysisError> {
         let mut parameters = Vec::with_capacity(self.parameters.len());
         let hidden = hidden_types(module, self.types(), cancel)?;
-        let label = self.format_label(queries.analysis, &hidden, |label, ty| {
-            parameters.push(Parameter {
-                label,
-                ty: ty.clone(),
-            });
+        let label = self.format_label(queries.analysis, &hidden, |label| {
+            parameters.push(Parameter { label });
         });
-        let documentation = match self.declaration {
-            Some(Declaration {
-                id: DeclarationId::Definition(id),
-                origin,
-                ..
-            }) => queries
-                .declaration_markdown(id.module(), *origin, cancel)?
-                .filter(|text| !text.is_empty()),
-            _ => None,
-        };
-        Ok(SignatureInfo {
+        SignatureInfo::new(
+            queries,
+            self.declaration,
             label,
             parameters,
             active_parameter,
-            documentation,
-            declaration: self.declaration.and_then(Declaration::source_location),
-            result: self.result,
-        })
+            Evidence::Call {
+                parameters: self.parameters.into_iter().map(|(_, ty)| ty).collect(),
+                result: self.result,
+                callable: self
+                    .fn_receiver
+                    .map(|ty| CallableReceiver::new(queries.analysis, ty)),
+            },
+            cancel,
+        )
     }
 }

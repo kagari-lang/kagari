@@ -4,7 +4,10 @@ use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion, NameRole,
     SiteKind, candidate, expected, struct_fields,
 };
-use crate::{file::FileQueries, ide::constructors};
+use crate::{
+    file::FileQueries,
+    ide::{constructors, imports},
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identifier::is_identifier,
@@ -16,7 +19,7 @@ use kagari_sema::{
     aggregates::VariantSignature, analysis::error::AnalysisError, db::ProjectView,
     declarations::DeclarationId,
 };
-use kagari_source::diagnostic::DiagnosticKind;
+
 use kagari_syntax::{
     ast::{
         borrow::{Ast, AstNode},
@@ -31,10 +34,23 @@ use kagari_types::{
 };
 use std::collections::HashSet;
 
+fn allows_refutable(site: &CompletionSite<'_>) -> bool {
+    for node in site.enclosing.iter().rev() {
+        match node {
+            NodeRef::BindingStmt(binding) => return binding.else_block().is_some(),
+            NodeRef::ForExpr(_) => return false,
+            NodeRef::MatchExpr(_) | NodeRef::BindingCondition(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 enum Position<'a> {
-    NoVariants,
+    NoConstructors,
     Annotation(Span),
     Binding(Span),
+    Iteration(Span),
     Field { pattern: NodeRef<'a>, name: &'a str },
     Pattern { span: Span, slot: Option<Slot> },
     Arm(Span),
@@ -116,7 +132,7 @@ fn positional_slot(
 
 pub(super) fn complete(
     view: &ProjectView,
-    file: &FileQueries<'_>,
+    file: Option<&FileQueries<'_>>,
     site: &CompletionSite<'_>,
     items: &mut Vec<CompletionCandidate>,
     cancel: &CancellationToken,
@@ -141,30 +157,70 @@ pub(super) fn complete(
         });
         return Ok(());
     }
-    let (Some(position), Some(owner)) = (position(site, cancel)?, file.body_owner()) else {
+    let refutable = allows_refutable(site);
+    let non_constructor =
+        |item: &CompletionCandidate| item.kind != CompletionKind::Variant && !item.unit_constructor;
+    let body = file.and_then(|file| file.body_owner().map(|owner| (file, owner)));
+    let (Some((file, owner)), Some(position)) = (body, position(site, cancel)?) else {
+        if !refutable {
+            items.retain(non_constructor);
+        }
         return Ok(());
     };
     let Some((expected, scrutinee)) = destination(file, owner, position, cancel)? else {
-        items.retain(|item| item.kind != CompletionKind::Variant);
-        return Ok(());
-    };
-    if expected.is_unresolved() {
-        return Ok(());
-    }
-    let TyKind::Enum(ty) = expected.kind() else {
-        items.retain(|item| item.kind != CompletionKind::Variant);
-        return Ok(());
-    };
-    let catalog = file.facts().aggregates.scope(cancel)?;
-    let Some(enumeration) = catalog.enumeration(&ty.declaration) else {
+        items.retain(non_constructor);
         return Ok(());
     };
     let vacant = bare && site.replacement.start == site.replacement.end;
     let arm = scrutinee.is_some() && new_arm(site);
     if arm && vacant && checked_final_gap(file, owner, site) {
-        items.retain(|item| item.kind != CompletionKind::Variant);
+        items.retain(non_constructor);
         return Ok(());
     }
+    if expected.is_unresolved() {
+        if !refutable {
+            items.retain(non_constructor);
+        }
+        return Ok(());
+    }
+    let (true, TyKind::Enum(ty)) = (refutable, expected.kind()) else {
+        let Some(structure) = constructors::as_struct(&expected) else {
+            items.retain(non_constructor);
+            return Ok(());
+        };
+        items.retain_mut(|item| {
+            if !item.unit_constructor {
+                return item.kind != CompletionKind::Variant;
+            }
+            let Some(DeclarationId::Definition(id)) = &item.declaration else {
+                return false;
+            };
+            if &structure.declaration != id || bare && item.label == "_" {
+                return false;
+            }
+            item.ty = Some(expected.clone());
+            item.relevance = CompletionRelevance::Expected;
+            if arm {
+                item.choice = arm_template(&item.label, site);
+            }
+            true
+        });
+        if bare && !refutable {
+            // Braces would select Type, which can denote a different struct.
+            for item in items.iter_mut().filter(|item| item.unit_constructor) {
+                let path = format!("self::{}", item.label);
+                let target = imports::resolve(file.module, &path, NameNamespace::Value, cancel)?;
+                item.insertion = (target.as_ref() == Some(&structure.declaration)).then_some(path);
+            }
+            items.retain(|item| !item.unit_constructor || item.insertion.is_some());
+        }
+        return Ok(());
+    };
+    items.retain(|item| !item.unit_constructor);
+    let catalog = file.facts().aggregates.scope(cancel)?;
+    let Some(enumeration) = catalog.enumeration(&ty.declaration) else {
+        return Ok(());
+    };
     let missing = match scrutinee {
         Some(span) if arm && vacant => uncovered(file, owner, span, cancel)?,
         _ => None,
@@ -306,7 +362,7 @@ fn position<'a>(
                 if (parent.is_tuple() || parent.is_tuple_struct())
                     && positional_slot(parent, site, false, cancel)?.is_none()
                 {
-                    return Ok(Some(Position::NoVariants));
+                    return Ok(Some(Position::NoConstructors));
                 }
                 nested = true;
             }
@@ -332,15 +388,17 @@ fn position<'a>(
                         slot: Some(slot),
                     }
                 } else {
-                    Position::NoVariants
+                    Position::NoConstructors
                 });
             }
             NodeRef::MatchExpr(_) if !nested => return Ok(Some(Position::Arm(node.body_span()))),
-            NodeRef::ForExpr(_) => return Ok(Some(Position::NoVariants)),
+            NodeRef::ForExpr(expr) => {
+                return Ok(target.or_else(|| {
+                    expr.iterable()
+                        .map(|it| Position::Iteration(it.body_span()))
+                }));
+            }
             NodeRef::BindingStmt(binding) => {
-                if binding.else_block().is_none() {
-                    return Ok(Some(Position::NoVariants));
-                }
                 if target.is_none() {
                     target = binding
                         .ty()
@@ -389,11 +447,16 @@ fn destination(
                 struct_fields::expected_value(file, pattern, name, cancel)?.map(|ty| (ty, None))
             );
         }
-        Position::Binding(span) | Position::Arm(span) => {
+        Position::Binding(span) | Position::Arm(span) | Position::Iteration(span) => {
             for (id, range) in module.nodes.body_expression_sites(owner) {
                 cancel.check()?;
                 if range != span {
                     continue;
+                }
+                if matches!(position, Position::Iteration(_)) {
+                    return Ok(table
+                        .iteration(id)
+                        .map(|iteration| (iteration.item.clone(), None)));
                 }
                 if matches!(position, Position::Binding(_)) {
                     return Ok(table.expr_type(id).map(|ty| (ty, None)));
@@ -440,7 +503,7 @@ fn destination(
                 return Ok(ty.map(|ty| (ty, None)));
             }
         }
-        Position::NoVariants => {}
+        Position::NoConstructors => {}
     }
     Ok(None)
 }
@@ -454,26 +517,15 @@ fn uncovered<'a>(
     scrutinee: Span,
     cancel: &CancellationToken,
 ) -> Result<Option<HashSet<&'a str>>, Cancelled> {
-    let facts = file.facts();
-    let Some(body) = facts.typed.body(owner) else {
+    let Some(names) = constructors::uncovered(file, owner, scrutinee, cancel)? else {
         return Ok(None);
     };
-    for diagnostic in body.diagnostics() {
+    let mut missing = HashSet::with_capacity(names.len());
+    for name in names {
         cancel.check()?;
-        if let DiagnosticKind::NonExhaustiveEnumMatch {
-            uncovered_variants, ..
-        } = &diagnostic.kind
-            && diagnostic.primary_span(&facts.lowered.module, owner) == Some(scrutinee)
-        {
-            let mut missing = HashSet::with_capacity(uncovered_variants.len());
-            for name in uncovered_variants {
-                cancel.check()?;
-                missing.insert(name.as_str());
-            }
-            return Ok(Some(missing));
-        }
+        missing.insert(name.as_str());
     }
-    Ok(None)
+    Ok(Some(missing))
 }
 
 fn enum_path(
@@ -523,15 +575,19 @@ fn prepare(
         _ => spelling.push_str(constructors::pattern_suffix(variant)),
     }
     if arm {
-        let comma = if site.following == Some(TokenKind::Comma) {
-            ""
-        } else {
-            ","
-        };
-        item.choice = Insertion::Template(format!("{spelling} => $0{comma}").into());
+        item.choice = arm_template(&spelling, site);
     }
     item.detail = Some(spelling.clone());
     item.relevance = CompletionRelevance::Expected;
     item.insertion = (spelling != item.label).then_some(spelling);
     true
+}
+
+fn arm_template(spelling: &str, site: &CompletionSite<'_>) -> Insertion {
+    let comma = if site.following == Some(TokenKind::Comma) {
+        ""
+    } else {
+        ","
+    };
+    Insertion::Template(format!("{spelling} => $0{comma}").into())
 }

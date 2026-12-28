@@ -5,7 +5,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::imports::{
-    BindingOrigin, ImportKind, ResolvedTarget,
+    BindingOrigin, ImportKind,
     catalog::{LookupContext, LookupHit, LookupResult, NamespaceResult},
 };
 use kagari_sema::db::ProjectView;
@@ -36,7 +36,7 @@ pub(super) fn classifies_alias(
     while let Some(origin) = pending.pop() {
         cancel.check()?;
         let (BindingOrigin::NamedImport(id) | BindingOrigin::GlobImport(id)) = origin else {
-            direct |= matches!(origin, BindingOrigin::Declaration(reference) if hit.target == ResolvedTarget::Source(reference));
+            direct |= matches!(origin, BindingOrigin::Declaration(reference) if hit.target.source() == Some(&reference));
             continue;
         };
         if !visited.insert(id) {

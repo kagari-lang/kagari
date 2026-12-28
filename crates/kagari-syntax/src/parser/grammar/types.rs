@@ -17,6 +17,11 @@ use crate::{
 
 impl Parser<'_> {
     pub(crate) fn type_starts(&self) -> bool {
+        // A missing type leaves the item head unread. List recovery must not
+        // insert a comma and retry the same token as another type.
+        if self.at_following_item() {
+            return false;
+        }
         self.type_path_starts()
             || self.at_any(&[
                 TokenKind::Bang,
@@ -28,6 +33,10 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_type_ref(&mut self) -> Built<TypeSyntax> {
+        if self.at_following_item() {
+            self.error_here(DiagnosticKind::ExpectedType);
+            return Built::missing(self.anchor());
+        }
         self.with_nesting(Self::parse_type_inner)
             .unwrap_or_else(|| Built::missing(self.anchor()))
     }

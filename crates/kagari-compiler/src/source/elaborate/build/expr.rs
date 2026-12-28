@@ -24,6 +24,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use std::iter;
 
 impl Builder<'_, '_> {
     pub(super) fn expression(&mut self, id: ExprId) -> Result<OperationId, ElaborationError> {
@@ -177,6 +178,9 @@ impl Builder<'_, '_> {
         Ok(match syntax {
             ExprKind::Missing | ExprKind::Literal(_) => {
                 return Err(self.error(Some(span), "missing checked value"));
+            }
+            ExprKind::Name { .. } if facts.structure.is_some() => {
+                self.struct_init(facts.structure, iter::empty(), None, span)?
             }
             ExprKind::Name { .. } => {
                 let binding = self.require(facts.binding, Some(span), "missing name binding")?;

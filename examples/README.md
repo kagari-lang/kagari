@@ -18,7 +18,7 @@ the scalar, asynchronous, grammar and other contracts. Use the first command
 for the scalar syntax family and the second to verify all registered inputs.
 
 ```sh
-cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_23_syntax
+cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_24_syntax --exact
 uv run python scripts/check_language_coverage.py --execute
 ```
 
@@ -36,8 +36,9 @@ The formatter's full grammar matrix consumes the syntax fixtures without rewriti
 them and runs in CI.
 
 The [error-stack example](error-stack.kgr) intentionally returns Err: running
-`cargo run -p kagari-cli -- run examples/error-stack.kgr` prints the original
-`read_settings` stack and exits with status 1. See [the reporting contract](../docs/spec/error-reporting.md).
+`cargo run -p kagari-cli -- run examples/error-stack.kgr` reports
+`Result::Err: configuration: settings are missing` and exits with status 1.
+This is a returned error, not a runtime trap. See [the reporting contract](../docs/spec/error-reporting.md).
 
 | Executable feature | Small example or existing showcase | Expected result |
 | --- | --- | --- |
@@ -70,7 +71,7 @@ The [error-stack example](error-stack.kgr) intentionally returns Err: running
 | Guarded `match` arms and pattern-bound guard names | [match-guards.kgr](syntax/match-guards.kgr) | `42` |
 | `if val` and `while val` binding conditions | [binding-conditions.kgr](syntax/binding-conditions.kgr) | `42` |
 | Tool metadata attributes on items, fields and methods | [attributes.kgr](syntax/attributes.kgr) | `42` |
-| `|` alternatives, shared bindings, inclusive and exclusive range patterns, constant bounds | [pattern-alternatives.kgr](syntax/pattern-alternatives.kgr) | `42` |
+| `\|` alternatives, shared bindings, inclusive and exclusive range patterns, constant bounds | [pattern-alternatives.kgr](syntax/pattern-alternatives.kgr) | `42` |
 | Result error conversion through From with preserved diagnostic origins | [error-conversion.kgr](syntax/error-conversion.kgr) | `42` |
 | Body inference, local placeholders, explicit call type arguments and numeric suffixes | [type-inference.kgr](syntax/type-inference.kgr) | `42` |
 | Generic function `where` bound and trait call | [where-bounds.kgr](syntax/where-bounds.kgr) | `42` |
@@ -89,11 +90,10 @@ The [error-stack example](error-stack.kgr) intentionally returns Err: running
 | Functions, `const`, generics, structs, enums, arrays, tuples, fields, indexes, assignment and core standard modules | [standard-library.kgr](standard-library.kgr) | `(3, true, 2, true, 2, true, 12)` |
 
 The [imported-traits](imported-traits/) files show public declarations, grouped
-imports and cross-module trait implementations. Their module identities are
-bound by the `source_modules` integration test, which executes them from source
-and artifacts. [host-trait-bound.kgr](host-trait-bound.kgr) likewise requires the
-host declarations installed by the `offline_nominal` integration test. They are
-not standalone CLI programs.
+imports and cross-module trait implementations. The [compiler test](../crates/kagari-compiler/src/tests/source_programs.rs)
+loads the generic example as separate modules. [host-trait-bound.kgr](host-trait-bound.kgr)
+needs a host-supplied `demo::make` and the matching trait implementations.
+These are not standalone CLI programs.
 
 [host-interfaces.kgr](host-interfaces.kgr) demonstrates associated outputs on a
 Host handle, qualified projections and static/dynamic interface calls returning
@@ -101,17 +101,20 @@ Host handle, qualified projections and static/dynamic interface calls returning
 with its schema and bindings, compiles without invoking the callbacks, then executes
 the decoded artifact with a registered Host root. The script imports `Counter`;
 redeclaring it as `host struct Counter;` would not supply that schema. The
-`host_interfaces` integration test also covers encoded artifacts, JIT-enabled
-execution, GC, reentry, permissions and hot reload.
+[host interface tests](../crates/kagari/tests/artifact_features/host_interfaces.rs)
+exercise dispatch, permissions and rejection of invalid schemas.
 
-Rust embedding examples use common declarations, explicit `bind` and installation:
+Run these Rust examples from the repository root. The SDK defaults enable
+`source` and `native`, not `derive`, `serde`, `stdlib` or `cancellation`.
+The last example uses source tooling rather than a runtime installation:
 
 | Boundary | Command | Result |
 | --- | --- | --- |
-| Runtime-owned Opaque methods, checked Rust read/edit loans and shared identity | `cargo run -p kagari --example scoped_host` | Script heals to hp=70; after a Rust edit, script inspects hp=71 through an alias |
-| DTO derive with a retained Opaque field | `cargo run -p kagari --example value_interop` | `Applied(Response { amount: 40 })` |
-| Optional schema-backed Serde | `cargo run -p kagari --example serde_interop --no-default-features --features source,serde` | `Applied(7, 20)` |
-| Cold declarations, encoded contracts and installed callbacks | `cargo run -p kagari-runtime --example offline_host` | Immutable configuration returns 42 |
+| Runtime-owned Opaque methods, checked Rust read/edit loans and shared identity | `cargo run -p kagari --example scoped_host --features stdlib` | Script heals to hp=70; after a Rust edit, script inspects hp=71 through an alias |
+| DTO derive with a retained Opaque field | `cargo run -p kagari --example value_interop --features derive` | `Applied(Response { amount: 40 })` |
+| Optional schema-backed Serde | `cargo run -p kagari --example serde_interop --no-default-features --features source,derive,serde` | `Applied(7, 20)` and `Rejected("negative damage")` |
+| Registered callback through stripped bytecode | `cargo run -p kagari --example typed_native` | `Some(("hello", "雪,"))` and `None` |
+| Checked source attributes for a route table | `cargo run -p kagari-reflect --example routes` | Prints generated `route_info` source without executing handlers |
 
 The [embedding guide](../docs/spec/embedding-api.md#typed-native-registration)
 describes supported schemas and payload capabilities. The
@@ -154,14 +157,16 @@ fn main() -> kagari::Result<()> {
     assert_eq!(actor.call(damage, (21,))?, 42);
 
     let app = engine.export_app(manifest)?;
-    let standalone = engine.load_bytes(&app)?;
-    let damage = standalone.bind::<(i32,), i32>("damage")?;
-    assert_eq!(standalone.actor().call(damage, (21,))?, 42);
+    let application = engine.load_bytes(&app)?;
+    let damage = application.bind::<(i32,), i32>("damage")?;
+    let mut actor = application.actor();
+    assert_eq!(actor.call(damage, (21,))?, 42);
     Ok(())
 }
 ```
 
-Only the producer needs source support. A separate host can load a saved
+These are two independent installations, not a hot reload. Only the producer
+needs source support. A separate host can load a saved
 application with `engine.load_file("gameplay.kapp")?`. Execution starts when
 the host calls a bound function or runs the entry. See the
 [SDK artifact API](../docs/spec/embedding-api.md#artifact-api) for file inputs,
@@ -176,11 +181,11 @@ cargo run -p kagari --example persistent_static --no-default-features --features
 ```
 
 The example increments a `static var` counter, mutates an object stored in
-`static val`, retains a callback, and publishes new code with changed initializers.
-After reload the counter continues at 3 rather than restarting at 101. The retained
-callback runs v1 code against the current counter (13), while an ordinary v2 call
-returns 23. An untouched static first accessed through v2 still uses v1's recipe
-(10); a fresh installation uses v2's recipe (20).
+`static val`, retains a callback, then changes `version()` from 10 to 20
+without editing any initializer. After reload the counter advances from 2 to 3.
+The retained closure and an ordinary call both call the new `version()` and
+return 23. `READY` keeps its initialized value (10); the first read of `LATE`
+runs the original recipe, which calls the new helper and returns 20.
 
 `const` remains a compile-time value. `static` is explicitly typed, lazy runtime
 storage local to an installation; `val` prevents rebinding, not object mutation.
@@ -196,25 +201,26 @@ disk persistence or automatic snapshot/state migration. See the
 Run the deterministic [async_tasks host](../crates/kagari/examples/async_tasks/main.rs):
 
 ```text
-cargo run -p kagari --example async_tasks --no-default-features --features source,stdlib
+cargo run -p kagari --example async_tasks --no-default-features --features source
 ```
 
 Its [script](../crates/kagari/examples/async_tasks/script.kgr) uses a synchronous
-handler to admit an async closure, then returns before IO starts. Each ordinary
-`for` iteration awaits an RPC and a database request. Two public native providers
-share the typed completion protocol. The host drives bounded slices and can run
-another handler while the Task waits. Notifications record readiness without
-executing script. A successful report returns `300`; a second Task is cancelled by
-scope close, cleanup completes without a remote reply, and a late reply is stale.
+handler to pass a cold Future to `scope.spawn(work())`. The handler returns
+before I/O starts. `drive_ready()` drains ready work, not a time slice. Each
+iteration awaits an RPC and a database request. While the task waits the host
+can call `ping`; a one-shot wake requests another drive without running script.
+The host reads `Job.total` (300) with `reflect_get_field`. Closing a second
+task's scope and driving cleanup retires its wait; a late reply is rejected.
 The demo needs no network, timed sleeps, Actor framework or Tokio executor.
 
 This script needs custom native providers. Export a package and let the
 source-free host install those providers before loading it.
 
 ```text
-cargo run -p kagari --example async_tasks --no-default-features --features source,stdlib -- target/fixtures/async_tasks.kbc
+cargo run -p kagari --example async_tasks --no-default-features --features source -- target/fixtures/async_tasks.kbc
 uv run python scripts/check_features.py --async-only
 ```
 
-The focused command checks only the artifact-only async consumer and its dependency
-graph. The complete feature/backend matrix remains a GitHub CI responsibility.
+The first command only writes the package. The second regenerates its own
+fixtures and checks the source-free async consumer and its dependency graph.
+The complete feature/backend matrix remains a GitHub CI responsibility.

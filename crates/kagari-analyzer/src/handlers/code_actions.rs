@@ -44,7 +44,43 @@ struct ActionQuery {
     compiler: HashSet<Trigger>,
     lints: HashSet<Trigger>,
     organize: bool,
+    refactors: Refactors,
+    empty_match: bool,
+}
+
+#[derive(Default)]
+struct Refactors {
     annotation: bool,
+    extract: bool,
+    inline: bool,
+}
+
+impl Refactors {
+    fn matching(Range { start, end }: Range, only: &[CodeActionKind]) -> Self {
+        let all = only.is_empty() || only.contains(&CodeActionKind::REFACTOR);
+        let wants = |kind| all || only.contains(&kind);
+        Self {
+            annotation: wants(CodeActionKind::REFACTOR_REWRITE),
+            extract: start < end && wants(CodeActionKind::REFACTOR_EXTRACT),
+            inline: start.line == end.line && wants(CodeActionKind::REFACTOR_INLINE),
+        }
+    }
+
+    fn has_local(&self) -> bool {
+        self.extract || self.inline
+    }
+}
+
+pub(super) fn wants_local(params: &CodeActionParams) -> bool {
+    Refactors::matching(
+        params.range,
+        params.context.only.as_deref().unwrap_or_default(),
+    )
+    .has_local()
+}
+
+pub(super) fn local_kind(kind: &CodeActionKind) -> bool {
+    *kind == CodeActionKind::REFACTOR_EXTRACT || *kind == CodeActionKind::REFACTOR_INLINE
 }
 
 // Every offer replays only its own evidence. Copying the complete request
@@ -75,34 +111,53 @@ impl Trigger {
 #[serde(deny_unknown_fields)]
 enum Selector {
     Compiler(Trigger),
+    MatchArms {
+        selection: Range,
+        diagnostic: Option<Trigger>,
+    },
     Lint(Trigger),
     Annotation(Range),
+    Extract(Range),
+    Inline(Range),
     Organize,
 }
 
 impl Selector {
     fn kind(&self) -> CodeActionKind {
         match self {
-            Self::Compiler(_) | Self::Lint(_) => CodeActionKind::QUICKFIX,
+            Self::Compiler(_) | Self::MatchArms { .. } | Self::Lint(_) => CodeActionKind::QUICKFIX,
             Self::Annotation(_) => CodeActionKind::REFACTOR_REWRITE,
+            Self::Extract(_) => CodeActionKind::REFACTOR_EXTRACT,
+            Self::Inline(_) => CodeActionKind::REFACTOR_INLINE,
             Self::Organize => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         }
     }
 
-    fn query(self) -> ActionQuery {
+    fn query(&self) -> ActionQuery {
         let mut query = ActionQuery::default();
         match self {
             Self::Compiler(trigger) => {
                 query.range = trigger.range;
-                query.compiler.insert(trigger);
+                query.compiler.insert(trigger.clone());
+            }
+            Self::MatchArms {
+                selection,
+                diagnostic,
+            } => {
+                query.range = *selection;
+                if let Some(trigger) = diagnostic {
+                    query.compiler.insert(trigger.clone());
+                } else {
+                    query.empty_match = selection.start == selection.end;
+                }
             }
             Self::Lint(trigger) => {
                 query.range = trigger.range;
-                query.lints.insert(trigger);
+                query.lints.insert(trigger.clone());
             }
-            Self::Annotation(range) => {
-                query.range = range;
-                query.annotation = true;
+            Self::Annotation(range) | Self::Extract(range) | Self::Inline(range) => {
+                query.range = *range;
+                query.refactors = Refactors::matching(*range, &[self.kind()]);
             }
             Self::Organize => query.organize = true,
         }
@@ -121,17 +176,21 @@ pub(crate) fn run(
         range: params.range,
         compiler: HashSet::new(),
         lints: HashSet::new(),
-        annotation: only.is_empty()
-            || only
-                .iter()
-                .any(|kind| matches!(kind.as_str(), "refactor" | "refactor.rewrite")),
+        empty_match: false,
+        refactors: Refactors::matching(params.range, only),
         organize: only
             .iter()
             .any(|kind| matches!(kind.as_str(), "source" | "source.organizeImports")),
     };
     if only.is_empty() || only.contains(&CodeActionKind::QUICKFIX) {
+        query.empty_match = params.range.start == params.range.end;
         for diagnostic in params.context.diagnostics {
             poll(cancel)?;
+            if diagnostic.range.start > params.range.end
+                || params.range.start > diagnostic.range.end
+            {
+                continue;
+            }
             let Some(NumberOrString::String(code)) = diagnostic.code else {
                 continue;
             };
@@ -149,7 +208,7 @@ pub(crate) fn run(
         mut action,
         stamp,
         selector,
-    } in collect(input, request, &query, cancel)?
+    } in collect(input, request, &uri, &query, cancel)?
     {
         poll(cancel)?;
         if request.client.code_action_edit {
@@ -188,9 +247,14 @@ pub(crate) fn resolve(
     {
         return Err("code action input no longer matches the current document".into());
     }
-    let mut resolved = collect(input, request, &data.selector.query(), cancel)?
+    if local_kind(&data.selector.kind())
+        && (!request.client.code_action_edit || action.edit.is_some() || action.command.is_some())
+    {
+        return Err("expected a deferred local refactor".into());
+    }
+    let mut resolved = collect(input, request, &data.uri, &data.selector.query(), cancel)?
         .into_iter()
-        .find(|offer| offer.matches(&action, &data.stamp))
+        .find(|offer| offer.selector == data.selector && offer.matches(&action, &data.stamp))
         .ok_or("code action identity is invalid or stale")?
         .action;
     resolved.data = action.data;
@@ -212,6 +276,7 @@ fn decode(action: &CodeAction) -> Result<ResolveData, String> {
 fn collect(
     input: &SourceFile,
     request: &RequestInput<'_>,
+    uri: &Uri,
     query: &ActionQuery,
     cancel: &CancellationToken,
 ) -> Result<Vec<Offer>, String> {
@@ -222,31 +287,55 @@ fn collect(
     let end = offset(input, query.range.end)
         .filter(|end| at <= *end)
         .ok_or("invalid code action selection end")?;
+    let selection = Span::new(at, end);
+    // Normalized paths route requests, but don't identify the open editor buffer.
+    let local = query.refactors.has_local()
+        && request.client.document_changes
+        && workspace
+            .open
+            .get(&input.id())
+            .is_some_and(|open| open.uri.as_str() == uri.as_str());
     let mut agreed = None;
-    let mut routes = SharedRoutes::new(request.views.iter().map(AsRef::as_ref));
+    let mut routes = (query.empty_match || !query.compiler.is_empty() || !query.lints.is_empty())
+        .then(|| SharedRoutes::new(request.views.iter().map(AsRef::as_ref)));
     for (index, view) in request.views.iter().enumerate() {
         poll(cancel)?;
         let mut next = Vec::new();
-        if !query.compiler.is_empty() || !query.lints.is_empty() {
+        if let Some(routes) = &mut routes {
             next.extend(fixes(
                 input,
                 request,
                 workspace,
-                (&mut routes, index),
+                (routes, index),
                 query,
-                Span::new(at, end),
+                selection,
                 cancel,
             )?);
         }
-        if query.annotation
-            && let Some(plan) = code_actions::annotation(view, input, Span::new(at, end), cancel)
-                .map_err(|error| error.to_string())?
-        {
-            next.push(Candidate::indexed(
-                input,
+
+        let mut refactor = |selector, plan: Option<EditPlan>| {
+            if let Some(plan) = plan {
+                next.push(Candidate::indexed(input, selector, plan));
+            }
+        };
+        if query.refactors.annotation {
+            refactor(
                 Selector::Annotation(query.range),
-                plan,
-            ));
+                code_actions::annotation(view, input, selection, cancel)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        if local && query.refactors.extract {
+            refactor(
+                Selector::Extract(query.range),
+                code_actions::extract(view, input, selection, cancel).map_err(|e| e.to_string())?,
+            );
+        }
+        if local && query.refactors.inline {
+            refactor(
+                Selector::Inline(query.range),
+                code_actions::inline(view, input, selection, cancel).map_err(|e| e.to_string())?,
+            );
         }
         if query.organize {
             let mut edits = Vec::new();
@@ -293,12 +382,32 @@ fn fixes(
         }
         range(input, span)
     };
+    let mut plans = Vec::new();
+    let site = if query.empty_match && request.client.document_changes {
+        code_actions::empty_match(view, input, selection.start, cancel)
+            .map_err(|error| error.to_string())?
+    } else {
+        None
+    };
+    // An enclosing scrutinee can cover this caret. Its E0301 never owns
+    // an inner empty list, even when that list cannot be filled safely.
+    let locked = site.is_some();
+    if let Some(plan) = site.and_then(|site| site.plan) {
+        plans.push(Candidate::indexed(
+            input,
+            Selector::MatchArms {
+                selection: query.range,
+                diagnostic: None,
+            },
+            plan,
+        ));
+    }
+    let admitted = |trigger: &Trigger| !locked || trigger.code != "E0301";
     let requested = |kind: &DiagnosticKind, span| {
         let trigger = Trigger::new(selected(span)?, kind.code().to_owned(), || kind.to_string());
-        query.compiler.contains(&trigger).then_some(trigger)
+        (admitted(&trigger) && query.compiler.contains(&trigger)).then_some(trigger)
     };
-    let mut plans = Vec::new();
-    if !query.compiler.is_empty() {
+    if query.compiler.iter().any(admitted) {
         let mut constructors = HashSet::new();
         let diagnostics = view
             .diagnostics(input.id(), cancel)
@@ -337,6 +446,17 @@ fn fixes(
                 if members.record(diagnostic) {
                     continue;
                 }
+                let selector = if matches!(
+                    diagnostic.kind,
+                    DiagnosticKind::NonExhaustiveEnumMatch { .. }
+                ) {
+                    Selector::MatchArms {
+                        selection: query.range,
+                        diagnostic: Some(trigger),
+                    }
+                } else {
+                    Selector::Compiler(trigger)
+                };
                 plans.extend(
                     code_actions::semantic_fixes(
                         view,
@@ -350,9 +470,7 @@ fn fixes(
                     )
                     .map_err(|error| error.to_string())?
                     .into_iter()
-                    .map(|plan| {
-                        Candidate::indexed(input, Selector::Compiler(trigger.clone()), plan)
-                    }),
+                    .map(|plan| Candidate::indexed(input, selector.clone(), plan)),
                 );
             }
         }

@@ -254,7 +254,7 @@ pub fn array<B: Memory>(
 pub fn buffer<B: Memory>(
     b: &mut B,
     pc: usize,
-    op: InstalledOp,
+    op: &InstalledOp,
     args: CallArgs,
     result: JitSlot,
     miss: Option<B::Miss>,
@@ -263,9 +263,15 @@ pub fn buffer<B: Memory>(
     let arg = |b: &B, index| scalar_arg(args.scalars, b.body(), index);
     let position = arg(b, 0)?;
     let (kind, packed, action) = match (op, result) {
+        (InstalledOp::ReadProduct { layout, .. }, JitSlot::Group(ids, None)) => {
+            return buffer_product(b, pc, args, position, layout, Some(ids));
+        }
+        (InstalledOp::WriteProduct { layout, .. }, JitSlot::Empty) => {
+            return buffer_product(b, pc, args, position, layout, None);
+        }
         (InstalledOp::Read(kind @ ArrayKind::Wide), JitSlot::Group(ScalarGroup::Two(_), None))
         | (InstalledOp::Read(kind @ ArrayKind::Ref), JitSlot::Root(_)) => {
-            (kind, None, Move::Read(result))
+            (*kind, None, Move::Read(result))
         }
         (InstalledOp::Read(kind), JitSlot::Scalar(_))
             if !matches!(
@@ -277,10 +283,10 @@ pub fn buffer<B: Memory>(
                     | ArrayKind::Product
             ) =>
         {
-            (kind, None, Move::Read(result))
+            (*kind, None, Move::Read(result))
         }
         (InstalledOp::ReadPacked(layout), JitSlot::Root(_)) => {
-            (layout.kind(), Some(layout), Move::Read(result))
+            (layout.kind(), Some(*layout), Move::Read(result))
         }
         (InstalledOp::Write(ArrayKind::Wide), JitSlot::Empty) => (
             ArrayKind::Wide,
@@ -292,7 +298,7 @@ pub fn buffer<B: Memory>(
         ),
         (InstalledOp::WritePacked(layout), JitSlot::Empty) => (
             layout.kind(),
-            Some(layout),
+            Some(*layout),
             Move::Write(b.root_arg(args, 1)?),
         ),
         (InstalledOp::Write(ArrayKind::Ref), JitSlot::Empty) => {
@@ -305,7 +311,7 @@ pub fn buffer<B: Memory>(
                 ArrayKind::Wide | ArrayKind::Never | ArrayKind::Product
             ) =>
         {
-            (kind, None, Move::Write(b.read_bits(arg(b, 1)?)?.1))
+            (*kind, None, Move::Write(b.read_bits(arg(b, 1)?)?.1))
         }
         _ => return Err(invalid("invalid installed indexed operation")),
     };
@@ -409,7 +415,7 @@ pub fn product<B: Memory>(
     layout: &Product,
     transfer: &ProductTransfer,
 ) -> Result<(), BackendCompileError> {
-    let ids = match transfer {
+    let (ids, read) = match transfer {
         ProductTransfer::ReadRoot(dst) => {
             return b.effect_at(
                 Recovery::Always,
@@ -422,42 +428,132 @@ pub fn product<B: Memory>(
                 effect(pc, Some(index), Transfer::WriteRoot(*src)),
             );
         }
-        ProductTransfer::Read(ids) | ProductTransfer::Write(ids) => ids,
+        ProductTransfer::Read(ids) => (ids, true),
+        ProductTransfer::Write(ids) => (ids, false),
     };
     if !b.direct_heap() {
         return Err(BackendCompileError::unsupported(
             "direct product array storage",
         ));
     }
-    let fields = layout
-        .scalar_fields()
-        .filter(|fields| fields.len() == ids.len())
-        .ok_or_else(|| invalid("invalid scalar product transfer"))?;
     let CheckedIndex { ptr, position, .. } =
         checked_index(b, pc, Receiver::Local(receiver), index, None)?;
     let base = b.address(pc, ptr, heap::PRODUCT_DATA, position, layout.stride());
-    for ((offset, kind), &id) in fields.zip(ids) {
-        let offset = i32::try_from(offset).map_err(|_| invalid("product field offset"))?;
+    if read {
+        load_product(b, base, layout, ids)
+    } else {
+        store_product(b, base, layout, ids.len(), |_, i| Ok(ids[i]))
+    }
+}
+
+/// The installed call has terminal faults, not a fixed-array effect or a miss.
+fn buffer_product<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    args: CallArgs,
+    index: u32,
+    layout: &Product,
+    result: Option<ScalarGroup<u32>>,
+) -> Result<(), BackendCompileError> {
+    let CheckedIndex {
+        ptr,
+        position,
+        limit,
+    } = checked_index(b, pc, Receiver::Window(args), index, None)?;
+    // InRange proves the access, not the offset of the bitmap. Allocation
+    // checked both tails against this exact capacity, even at stride zero.
+    let capacity = limit.unwrap_or_else(|| length(b, ptr));
+    let bitmap = b.address(pc, ptr, heap::PRODUCT_DATA, capacity, layout.stride());
+    let byte = bin(b, Bin::Shr { signed: false }, position, 3);
+    let addr = b.bin(Bin::Arithmetic(Math::Add), bitmap, byte);
+    let old = b.load(
+        addr,
+        Load {
+            area: Area::Elements,
+            offset: 0,
+            bits: 8,
+        },
+    );
+    let shift = bin(b, Bin::And, position, 7);
+    let one = b.int(64, 1);
+    let mask = b.bin(Bin::Shl, one, shift);
+    let mask = b.resize(mask, 8, false);
+    let base = b.address(pc, ptr, heap::PRODUCT_DATA, position, layout.stride());
+    if let Some(ids) = result {
+        let bit = b.bin(Bin::And, old, mask);
+        let zero = b.int(8, 0);
+        let empty = b.cmp(Comparison::Eq, false, bit, zero);
+        b.trap_if(empty, pc, JitTrap::Trap)?;
+        load_product(b, base, layout, ids.as_slice())
+    } else {
+        let occupied = b.bin(Bin::Or, old, mask);
+        // Operand zero supplied the index. The rest are evaluated SSA
+        // values, not necessarily consecutive homes or definitions.
+        let count = usize::from(args.scalars.count) - 1;
+        store_product(b, base, layout, count, |b, i| {
+            scalar_arg(args.scalars, b.body(), i as u16 + 1)
+        })?;
+        b.store(addr, 0, Area::Elements, occupied);
+        Ok(())
+    }
+}
+
+fn product_fields(
+    layout: &Product,
+    count: usize,
+) -> Result<impl Iterator<Item = (usize, ArrayKind)> + '_, BackendCompileError> {
+    layout
+        .scalar_fields()
+        .filter(|fields| fields.len() == count)
+        .ok_or_else(|| invalid("invalid scalar product transfer"))
+}
+
+fn load_product<B: Memory>(
+    b: &mut B,
+    base: B::V,
+    layout: &Product,
+    ids: &[u32],
+) -> Result<(), BackendCompileError> {
+    for ((offset, kind), &id) in product_fields(layout, ids.len())?.zip(ids) {
         let width = kind.width() as u32 * 8;
-        if matches!(transfer, ProductTransfer::Read(_)) {
-            let raw = if width == 0 {
-                b.int(1, 0)
-            } else {
-                b.load(
-                    base,
-                    Load {
-                        area: Area::Elements,
-                        bits: width,
-                        offset,
-                    },
-                )
-            };
-            write(b, id, raw, kind.signed())?;
-        } else if width != 0 {
-            let value = b.read_bits(id)?.1;
-            let raw = b.resize(value, width, false);
-            b.store(base, offset, Area::Elements, raw);
+        let raw = if width == 0 {
+            b.int(1, 0)
+        } else {
+            b.load(
+                base,
+                Load {
+                    area: Area::Elements,
+                    bits: width,
+                    offset: i32::try_from(offset).map_err(|_| invalid("product field offset"))?,
+                },
+            )
+        };
+        write(b, id, raw, kind.signed())?;
+    }
+    Ok(())
+}
+
+fn store_product<B: Memory>(
+    b: &mut B,
+    base: B::V,
+    layout: &Product,
+    count: usize,
+    source: impl Fn(&B, usize) -> Result<u32, BackendCompileError>,
+) -> Result<(), BackendCompileError> {
+    let fields = product_fields(layout, count)?;
+    // Prepare target values before the first store. Only the caller owns
+    // publication, and nothing in the commit sequence can transfer control.
+    let mut stores = Vec::with_capacity(count);
+    for (i, (offset, kind)) in fields.enumerate() {
+        let width = kind.width() as u32 * 8;
+        if width != 0 {
+            let offset = i32::try_from(offset).map_err(|_| invalid("product field offset"))?;
+            let value = b.read_bits(source(b, i)?)?.1;
+            stores.push((offset, b.resize(value, width, false)));
         }
+    }
+    for (offset, raw) in stores {
+        b.store(base, offset, Area::Elements, raw);
     }
     Ok(())
 }

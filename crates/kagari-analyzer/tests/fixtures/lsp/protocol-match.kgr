@@ -1,0 +1,13 @@
+mod choices;
+
+use crate::choices::Choice;
+
+fn todo() -> i32 {
+    0
+}
+
+fn choose(value: Choice) -> i32 {
+    match value {
+        // Keep this note.
+    }
+}

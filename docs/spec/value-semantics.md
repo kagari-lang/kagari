@@ -19,6 +19,12 @@ shallow. There is no generic deep-copy or deep-freeze operation in v1.
 [Module statics](modules.md#persistent-module-statics) use the same value model:
 `static val` prevents rebinding its cell, not mutation through writable aliases.
 
+Each evaluation of a [unit constructor](syntax.md#unit-like-script-structs)
+has the same semantics as one empty braced construction. For `struct Token;`,
+`Token !== Token`, but `static val S: Token = Token;` gives `S === S`.
+`value struct Marker;` has no identity. Neither form implies equality, hashing,
+const eligibility or a particular allocation strategy.
+
 [Pattern-based declarations](syntax.md#blocks-and-statements) extract members under
 this same value model: scalar leaves copy values and object leaves retain shared
 identity. Destructuring neither moves members out nor implicitly clones/freezes an
@@ -640,19 +646,15 @@ retains the removed value, shifts the suffix and updates length and revision
 before constructing `Some(value)`. A result allocation failure at that point
 is not a missed removal.
 
-Array element and Struct field-slot replacement return `Result<(), RuntimeError>`.
-Invalid payloads, slots, layouts and write permissions fail before assignment.
-They preserve execution-rejection categories instead of collapsing failure into
-`None`. Reflective writes translate ordinary script errors to reflective-write
-errors, but retain engine-fault categories. An internal struct storage/layout
-inconsistency quarantines the runtime; it is not an ordinary script error.
-
-Array replacement bounds failures have runtime category `IndexOutOfBounds`
-(`KG_RUNTIME_INDEX_OUT_OF_BOUNDS`). The VM maps that category directly to its
-index trap; it does not infer a cause by rereading array length after a failed
-write. Earlier payload/handle/execution rejections keep their own categories.
-Reflective writes continue to expose ordinary bounds failures as reflective-write
-errors; embedding classifies them as script failures rather than engine faults.
+Invalid values, locations and write permissions fail before the final store,
+not as `None`. Array bounds failures report `IndexOutOfBounds`
+(`KG_RUNTIME_INDEX_OUT_OF_BOUNDS`). Do not infer a fault by rereading a
+location after a failed write. [Reflective access](reflection.md#access-control)
+is a separate Rust API: `ReflectionAccessError::Type` rejects an incompatible
+replacement, while `Fault` preserves execution failures such as invalid
+indices and cancellation. A successful reflective tuple update returns a new
+tuple; it does not write back to an enclosing field. A successful array
+update changes the same array observed through aliases.
 
 ## Fixed-width bitwise operations
 

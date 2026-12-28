@@ -161,7 +161,8 @@ fn root(owner: &ModuleIdentity) -> Result<DefinitionId, UnitError> {
 
 // Executable exports only include runtime-bindable leaves reachable from
 // the entry package. Preserve compiler-visible names in every library module,
-// including re-exported constants, variants and open type aliases.
+// including re-exported constants, variants and open type aliases. A unit
+// constructor is the Value entry for the same struct definition.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Export {
     name: String,
@@ -203,6 +204,7 @@ fn exports(
                 };
                 let target = match target {
                     ResolvedTarget::Source(source)
+                    | ResolvedTarget::UnitConstructor(source)
                     | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => catalog
                         .source_definition(source)
                         .ok_or(UnitError::Invalid)?

@@ -119,7 +119,13 @@ impl<'a> BodyChecker<'a> {
                 ) else {
                     return Ty::error();
                 };
-                self.check_call_arity("callable", params.len(), args.len(), callee);
+                if !params.is_empty()
+                    && let Some(diagnostic) = self.unit_call_diagnostic(call_expr, callee, args)
+                {
+                    self.diagnostics.push(diagnostic);
+                } else {
+                    self.check_call_arity("callable", params.len(), args.len(), callee);
+                }
                 for (index, ty) in params.iter().enumerate() {
                     self.check_arg_type(
                         "callable",
@@ -147,12 +153,15 @@ impl<'a> BodyChecker<'a> {
                 return Ty::unknown();
             }
             if !callee_ty.is_unresolved() {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::InvalidCallTarget {
-                        type_name: self.declarations.display_type(&callee_ty),
-                    })
-                    .with_span(self.lowered.module.expr_span(callee)),
-                );
+                let diagnostic = self
+                    .unit_call_diagnostic(call_expr, callee, args)
+                    .unwrap_or_else(|| {
+                        Diagnostic::error(DiagnosticKind::InvalidCallTarget {
+                            type_name: self.declarations.display_type(&callee_ty),
+                        })
+                        .with_span(self.lowered.module.expr_span(callee))
+                    });
+                self.diagnostics.push(diagnostic);
             }
             return Ty::error();
         };
@@ -167,6 +176,31 @@ impl<'a> BodyChecker<'a> {
         self.type_table
             .insert_call(call_expr, CallTarget::Function(id), None);
         self.infer_checked_function_call(function, call_expr, callee, args, env, expected)
+    }
+
+    fn unit_call_diagnostic(
+        &self,
+        call: ExprId,
+        callee: ExprId,
+        args: ExprList<'_>,
+    ) -> Option<Diagnostic> {
+        let module = &self.lowered.module;
+        if !args.is_empty() || self.type_table.struct_init(callee).is_none() {
+            return None;
+        }
+        let ExprKind::Name { path } = module.expr(callee).kind else {
+            return None;
+        };
+        let name = path.names(&module.nodes).to_string();
+        Some(
+            Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
+                reason: format!(
+                    "`{name}` already constructs a value; omit `()` or implement `Fn<()>` to call it"
+                ),
+                struct_name: name,
+            })
+            .with_span(module.expr_span(call)),
+        )
     }
 
     pub(super) fn associated_owner_shadowed(&self, callee: ExprId) -> bool {
@@ -648,6 +682,9 @@ impl<'a> BodyChecker<'a> {
         site
     }
 
+    /// Allocate shared slots for missing arguments unless all positions were
+    /// explicitly supplied or construction cannot complete. In either case,
+    /// still seal and diagnose unsolved variables present in the substitution.
     pub(super) fn finish_inferred_arguments(
         &mut self,
         substitution: &mut TypeSubstitution,

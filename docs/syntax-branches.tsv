@@ -52,14 +52,14 @@ stmt	1	witnessed	examples/syntax/callables.kgr	-	attribute* function_decl
 stmt	2	witnessed	examples/syntax/data-model.kgr	-	binding_stmt
 stmt	3	witnessed	examples/syntax/data-model.kgr	-	assign_stmt
 stmt	4	witnessed	examples/syntax/expressions.kgr	-	expr_stmt
-stmt	5	witnessed	examples/standard-library.kgr	-	return_stmt
-stmt	6	witnessed	examples/syntax/expressions.kgr	-	if_stmt
-stmt	7	witnessed	examples/syntax/control-flow.kgr	-	while_stmt
-stmt	8	witnessed	examples/syntax/control-flow.kgr	-	loop_stmt
-stmt	9	witnessed	examples/syntax/control-flow.kgr	-	for_stmt
-stmt	10	witnessed	examples/syntax/control-flow.kgr	-	break_stmt
-stmt	11	witnessed	examples/syntax/control-flow.kgr	-	continue_stmt
-stmt	12	witnessed	examples/syntax/blocks.kgr	-	block
+stmt	5	unverified	-	Named-body local static; the module static example does not exercise this position.	"static" ("val" | "var") IDENT type_annotation "=" expr ";"
+expr_stmt	1	witnessed	examples/syntax/expressions.kgr	-	expr ";"
+expr_stmt	2	witnessed	examples/syntax/blocks.kgr	-	block
+expr_stmt	3	witnessed	examples/syntax/blocks.kgr	-	if_expr
+expr_stmt	4	unverified	-	Parser statement tests cover an unterminated match before another statement; a tail match alone does not.	match_expr
+expr_stmt	5	witnessed	examples/syntax/control-flow.kgr	-	loop_expr
+expr_stmt	6	witnessed	examples/syntax/control-flow.kgr	-	while_expr
+expr_stmt	7	witnessed	examples/syntax/control-flow.kgr	-	for_expr
 binding_kind	1	witnessed	examples/syntax/expressions.kgr	-	"val"
 binding_kind	2	witnessed	examples/syntax/control-flow.kgr	-	"var"
 assign_op	1	witnessed	examples/standard-library.kgr	-	"="
@@ -82,6 +82,8 @@ primary_expr	5	witnessed	examples/syntax/expressions.kgr	-	parenthesized_expr
 primary_expr	6	witnessed	examples/syntax/data-model.kgr	-	tuple_expr
 primary_expr	7	witnessed	examples/syntax/data-model.kgr	-	array_expr
 primary_expr	8	witnessed	examples/syntax/data-model.kgr	-	struct_expr
+tuple_expr	1	witnessed	examples/syntax/binding-patterns.kgr	-	"(" ")"
+tuple_expr	2	witnessed	examples/syntax/data-model.kgr	-	"(" expr "," expr_list? ")"
 struct_expr	1	witnessed	examples/syntax/struct-update.kgr	-	path generic_args? "{" struct_init? "}"
 struct_expr	2	witnessed	examples/syntax/named-variants.kgr	-	explicit_enum_path "{" field_init_list? "}"
 primary_expr	9	witnessed	examples/syntax/closures.kgr	-	closure_expr
@@ -156,3 +158,8 @@ postfix_op	5	witnessed	examples/syntax/async.kgr	-	await_suffix
 primary_expr	15	witnessed	examples/syntax/callables.kgr	-	explicit_callable_path
 primary_expr	16	witnessed	examples/syntax/async.kgr	-	async_block_expr
 primary_expr	17	witnessed	examples/syntax/collection-access.kgr	-	collection_expr
+primary_expr	18	witnessed	examples/standard-library.kgr	-	return_expr
+primary_expr	19	witnessed	examples/syntax/control-flow.kgr	-	break_expr
+primary_expr	20	witnessed	examples/syntax/control-flow.kgr	-	continue_expr
+primary_expr	21	witnessed	examples/syntax/control-flow.kgr	-	while_expr
+primary_expr	22	witnessed	examples/syntax/control-flow.kgr	-	for_expr

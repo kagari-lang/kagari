@@ -309,7 +309,7 @@ impl NamespaceCatalog {
             .source_definition(source.item)
     }
 
-    /// Checks an already resolved reference or the type's actual declaration path.
+    /// Checks a resolved Type reference or the type's actual declaration path.
     /// A miss still permits a public re-export under another name. Batch such
     /// misses through `any_exposed_type_definition` after checking direct paths.
     pub fn directly_reaches_type(
@@ -319,7 +319,7 @@ impl NamespaceCatalog {
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         cancel.check()?;
-        if self.references_definition(importer, definition) {
+        if self.references_type(importer, definition) {
             return Ok(true);
         }
         let (Some(from), Some(name)) = (self.module_for_unit(importer), definition.name()) else {
@@ -347,12 +347,13 @@ impl NamespaceCatalog {
         Ok(false)
     }
 
-    fn references_definition(&self, importer: &SourceUnit, definition: &DefinitionId) -> bool {
+    fn references_type(&self, importer: &SourceUnit, definition: &DefinitionId) -> bool {
         let Some(facts) = self.imports_for_unit(importer) else {
             return false;
         };
         self.source_item(definition)
-            .is_some_and(|source| facts.foreign_sources.contains(&source))
+            .and_then(|source| facts.foreign_sources.get(&source))
+            .is_some_and(|references| references.types)
     }
 
     pub(super) fn source_item(&self, definition: &DefinitionId) -> Option<SourceDeclRef> {
@@ -705,9 +706,12 @@ impl NamespaceCatalog {
                 _ if self.namespaces.contains_key(ns) => NamespaceResult::Found(*ns),
                 _ => NamespaceResult::NotNamespace,
             },
-            ResolvedTarget::Source(source) if !self.valid(&source.unit) => {
+            ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source)
+                if !self.valid(&source.unit) =>
+            {
                 NamespaceResult::StaleSource
             }
+            ResolvedTarget::UnitConstructor(_) => NamespaceResult::NotNamespace,
             ResolvedTarget::Source(source) => {
                 let ns = NamespaceId::Associated(*source);
                 if self.namespaces.contains_key(&ns) {

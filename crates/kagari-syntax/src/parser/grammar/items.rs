@@ -7,7 +7,8 @@ use crate::{
         item::{
             AliasTarget, ConstDef, ConstInitializer, EnumDef, FnDef, FunctionBody, InlineModule,
             Item, ModuleBody, ModuleDef, ModuleForm, ModuleId, NativeTypeDef, NativeTypeModifier,
-            StaticDef, StructDef, Supertraits, TypeAlias, UseDecl, UseSuffix, UseTree, UseTreeList,
+            StaticDef, StructDef, StructForm, Supertraits, TypeAlias, UseDecl, UseSuffix, UseTree,
+            UseTreeList,
         },
         misc::{
             Field, FieldList, NamedPayload, PayloadField, TuplePayload, TypeAnnotation, Variant,
@@ -51,7 +52,7 @@ impl Parser<'_> {
         {
             self.position(1, items.len());
             let before = self.cursor();
-            if let Some(item) = self.parse_item() {
+            if let Some(item) = self.parse_item(inline) {
                 items.push(item);
             }
             if self.cursor() == before && !self.at(TokenKind::Eof) {
@@ -74,10 +75,10 @@ impl Parser<'_> {
         id
     }
 
-    fn parse_item(&mut self) -> Option<Item> {
+    fn parse_item(&mut self, inline: bool) -> Option<Item> {
         let kind = match self.attributed_item_head() {
             Some(ModifiedStruct { modifier_index }) => {
-                return Some(self.parse_struct(Some(modifier_index)));
+                return Some(self.parse_struct(Some(modifier_index), inline));
             }
             Some(UnrecognizedPrefixedItem) => {
                 let mark = self.begin();
@@ -101,7 +102,7 @@ impl Parser<'_> {
             }
             Some(TokenKind::ConstKw) => Some(Item::ConstDef(Box::new(self.parse_const(false)))),
             Some(TokenKind::StaticKw) => Some(Item::StaticDef(Box::new(self.parse_static()))),
-            Some(TokenKind::StructKw) => Some(self.parse_struct(None)),
+            Some(TokenKind::StructKw) => Some(self.parse_struct(None, inline)),
             Some(TokenKind::EnumKw) => Some(Item::EnumDef(Box::new(self.parse_enum()))),
             Some(TokenKind::TraitKw) => Some(Item::TraitDef(Box::new(self.parse_trait()))),
             Some(TokenKind::ImplKw) if !self.at(TokenKind::PubKw) => {
@@ -340,6 +341,29 @@ impl Parser<'_> {
         }
     }
 
+    /// Stop incomplete declarations before the next item, not before a `fn(...)` type.
+    pub(super) fn at_following_item(&self) -> bool {
+        match self.attributed_item_head() {
+            Some(ModifiedStruct { .. }) => true,
+            Some(Keyword(TokenKind::FnKw)) => {
+                !self.at(TokenKind::FnKw) || self.nth_nontrivia_kind(1) != Some(TokenKind::LParen)
+            }
+            Some(Keyword(
+                TokenKind::ModKw
+                | TokenKind::UseKw
+                | TokenKind::AsyncKw
+                | TokenKind::TypeKw
+                | TokenKind::ConstKw
+                | TokenKind::StaticKw
+                | TokenKind::StructKw
+                | TokenKind::EnumKw
+                | TokenKind::TraitKw
+                | TokenKind::ImplKw,
+            )) => true,
+            _ => false,
+        }
+    }
+
     fn field_starts(&self) -> bool {
         self.at_any(&[
             TokenKind::Hash,
@@ -355,7 +379,12 @@ impl Parser<'_> {
         let attributes = self.parse_attributes(Target::Nested);
         let visibility = self.parse_visibility();
         let binding = self.parse_binding_kind(DiagnosticKind::ExpectedFieldBinding);
-        let name = self.parse_name(DiagnosticKind::ExpectedFieldName);
+        let name = if self.at_following_item() {
+            self.error_here(DiagnosticKind::ExpectedFieldName);
+            Required::Missing { at: self.anchor() }
+        } else {
+            self.parse_name(DiagnosticKind::ExpectedFieldName)
+        };
         let colon = self.expect(TokenKind::Colon, DiagnosticKind::ExpectedFieldTypeSeparator);
         let ty = self.parse_type_ref();
         let site = self.end(mark);
@@ -373,7 +402,7 @@ impl Parser<'_> {
         )
     }
 
-    fn parse_struct(&mut self, modifier_index: Option<usize>) -> Item {
+    fn parse_struct(&mut self, modifier_index: Option<usize>, inline: bool) -> Item {
         let mark = self.begin();
         let attributes = self.parse_attributes(Target::Item);
         let visibility = self.parse_visibility();
@@ -425,7 +454,22 @@ impl Parser<'_> {
             }));
         }
         let where_clause = self.parse_where_clause();
-        let fields = Required::Present(self.parse_fields());
+        let form = if let Some(semicolon) = self.eat(TokenKind::Semi) {
+            Required::Present(StructForm::Unit(semicolon))
+        } else if self.at(TokenKind::LBrace)
+            || (!inline && self.at(TokenKind::RBrace))
+            || matches!(
+                self.attributed_item_kind(),
+                Some(TokenKind::ValKw | TokenKind::VarKw)
+            )
+        {
+            // Recover a missing `{` only from a field or an unclaimed closing
+            // brace. An inline module still owns its `}`.
+            Required::Present(StructForm::Record(self.parse_fields()))
+        } else {
+            self.error_here(DiagnosticKind::ExpectedStructBodyStart);
+            Required::Missing { at: self.anchor() }
+        };
         let site = self.end(mark);
         Item::StructDef(Box::new(StructDef {
             site,
@@ -436,15 +480,15 @@ impl Parser<'_> {
             name,
             generics,
             where_clause,
-            fields,
+            form,
         }))
     }
 
     fn parse_fields(&mut self) -> FieldList {
         let fields_mark = self.begin();
         let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
-        let (fields, _) = self.list(
-            TokenKind::RBrace,
+        let (fields, _) = self.list_until(
+            |parser| parser.at(TokenKind::RBrace) || parser.at_following_item(),
             Self::field_starts,
             Self::parse_field,
             1,

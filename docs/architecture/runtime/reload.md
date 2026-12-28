@@ -141,7 +141,7 @@ facts without holding unrelated executable units.
 
 ## Initial link
 
-On the two [precompiled controls](../../performance-baseline.md#precompiled-startup)
+On the two [precompiled controls](../../performance/runtime.md#precompiled-startup)
 initial directory construction and JIT projection were independent
 contributors to foreground latency. The [tiered linker](../../../crates/kagari-runtime/src/code/compiled.rs)
 can build the directory on one temporary system thread while the caller
@@ -239,7 +239,7 @@ of a released tag. A shared native allocation remains charged once
 through the last selecting view or retained computation.
 The [worker controls](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs)
 distinguish this charge from logical entry removal. See the
-[measurements](../../performance-baseline.md#incremental-reload-and-tiered-startup).
+[measurements](../../performance/runtime.md#incremental-reload-and-tiered-startup).
 
 ## Reference mechanisms and differences
 

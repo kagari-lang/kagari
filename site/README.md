@@ -65,7 +65,10 @@ node scripts/check-snippets.mjs path/to/kg
 The optional expected count asserts the current finite manual scope. Update the
 inventory and acceptance count together when deliberately adding pages. `check`
 normally derives its routes from that inventory. `npm test` needs installed
-dependencies, but does not require `dist/`.
+dependencies, but does not require `dist/`. `check-snippets.mjs` is separate:
+it runs fences containing `main` with `kg run`, checks other recognized items
+with `kg check`, and skips short fragments. It does not run project tests or
+compile Rust examples.
 
 `build:pages` runs the focused native artifact-fixture test, not the Cargo test
 suite. Ordinary `build`, `check` and `npm test` run no Cargo tests or browser tests.
@@ -226,7 +229,8 @@ main push and manual dispatch, without path filters. The build has read-only
 repository permissions and no stored checkout credentials. It uses Node 24,
 engine-strict locked installation, the visible high-threshold audit, build and
 explicit bounded Rust/target/binding-tool acquisition, WASM products and
-27-page output checks, then uploads that exact `site/dist/` with no rebuild.
+checks for 30 canonical pages (60 localized routes), then uploads that exact
+`site/dist/` with no rebuild.
 Official actions are pinned by reviewed commit SHA; workflow contract tests parse
 YAML rather than matching permission-related substrings.
 
@@ -277,7 +281,7 @@ Use the stable aliases at every MDX nesting depth:
 import { page, source } from '@site/links.mjs';
 import SourceExample from '@components/SourceExample.astro';
 
-<a href={page('start/quickstart#read-the-complete-program')}>Read the example</a>
+<a href={page('start/quickstart#what-just-happened')}>Review the example</a>
 <a href={source('docs/spec/syntax.md')}>Syntax specification (repository)</a>
 ```
 

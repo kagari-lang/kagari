@@ -1,0 +1,17 @@
+enum Event<T> {
+    Ready,
+    Data(T),
+    Error {
+        code: i32,
+    },
+}
+
+fn read(input: Event<i32>) -> i32 {
+    match input {
+        // Keep this note.
+    }
+}
+
+fn other(input: Event<bool>) {
+    match input {};
+}

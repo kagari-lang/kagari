@@ -9,3 +9,18 @@ pub async fn delayed(pending: Future<i32>, tag: i32) -> i32 {
     val value = pending.await;
     helper(value) + 100
 }
+
+value struct Id {
+    val number: i32,
+}
+
+enum Selection {
+    Empty,
+    Full([i32], i32),
+}
+
+pub async fn components(pending: Future<i32>, tag: i32) -> i32 {
+    val pair = (Id { number: tag }, [tag, 37]);
+    val selection = Selection::Empty;
+    pending.await + tag
+}

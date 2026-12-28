@@ -2,6 +2,7 @@ use super::{
     Hooks, Scratch, TestLspClient, apply_completion, check_primary, code_of, file_uri, find_range,
     from_value, items, json,
 };
+use lsp_server::ErrorCode;
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse,
     CompletionTextEdit, CompletionTriggerKind, DiagnosticSeverity, DidChangeConfigurationParams,
@@ -9,10 +10,63 @@ use lsp_types::{
     Location, MarkupContent, MarkupKind, Position, Range, SignatureHelpParams,
     TextDocumentIdentifier, TextDocumentPositionParams, Uri,
     notification::DidChangeConfiguration,
-    request::{Completion, DocumentSymbolRequest, HoverRequest, SignatureHelpRequest},
+    request::{
+        Completion, DocumentSymbolRequest, HoverRequest, ResolveCompletionItem,
+        SignatureHelpRequest,
+    },
 };
+use std::fs;
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/lsp/completion-applications.kgr");
+
+#[test]
+fn unit_auto_import_preserves_arguments_and_expires_after_provider_edit() {
+    let source = "mod api;\n\nfn build() -> api::Tag<i32> {\n    Ta::<i32>\n}\n";
+    let provider = "pub value struct Tag<T>;\n";
+    let scratch = Scratch::new();
+    let root = scratch.package("units", source);
+    fs::write(root.join("api.kgr"), provider).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let api = file_uri(&root.join("api.kgr"));
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    client.open(&api, 1, provider);
+    client.open(&file, 1, source);
+    let at = find_range(source, "    Ta").end;
+    let tags = |client: &mut TestLspClient| {
+        items(client, &file, at)
+            .into_iter()
+            .filter(|item| item.label == "Tag")
+            .collect::<Vec<_>>()
+    };
+    let [first] = tags(&mut client).try_into().unwrap();
+    check_primary(&first, false, "", "Tag");
+    client.change(&api, 2, "pub value struct Tag<T> {}\n");
+    assert!(tags(&mut client).is_empty());
+    let error = client
+        .roundtrip::<ResolveCompletionItem>(first)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+    client.change(&api, 3, provider);
+    let [current] = tags(&mut client).try_into().unwrap();
+    let resolved = client.roundtrip::<ResolveCompletionItem>(current).unwrap();
+    let edited = apply_completion(source, resolved);
+    assert!(edited.contains("use crate::api::Tag;"), "{edited}");
+    assert!(edited.contains("    Tag::<i32>\n"), "{edited}");
+    client.change(&file, 2, &edited);
+    let declaration = Location::new(api, find_range(provider, "Tag"));
+    for marker in ["Tag;", "Tag::<i32>"] {
+        assert_eq!(
+            client.definition(&file, find_range(&edited, marker).start),
+            Some(declaration.clone())
+        );
+    }
+    client.shutdown();
+}
 
 #[test]
 fn colon_trigger_completes_a_type_family_before_the_next_field() {

@@ -1,0 +1,21 @@
+mod generated;
+
+mod narrow {
+    pub type Count = u8;
+}
+
+mod wide {
+    pub type Count = u16;
+}
+
+use self::narrow::Count;
+
+pub struct Sample {
+    #[calc::weight(factor = 3)]
+    val points: Count,
+    val other: i32,
+}
+
+pub fn score() -> i32 {
+    generated::score(Sample { points: 7, other: 51 })
+}

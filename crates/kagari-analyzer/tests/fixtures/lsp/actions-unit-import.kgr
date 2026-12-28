@@ -1,0 +1,46 @@
+mod factory {
+    pub struct Marker;
+
+    pub use self::Marker as Token;
+    pub use self::Marker as Stored;
+    pub use self::Marker as Input;
+}
+
+fn keep(x: factory::Marker) -> factory::Marker {
+    match x {
+        Token => Token,
+    }
+}
+
+mod consumer {
+    use super::*;
+
+    struct Box {
+        val Stored: crate::factory::Marker,
+    }
+
+    fn check(Input: i32) {
+        val callback = |payload: i32| payload;
+        static val count: i32 = 1;
+        fn nested() {}
+        var (plain, _) = (Input, 0);
+    }
+
+    fn unpack(x: Box) -> crate::factory::Marker {
+        match x {
+            Box { Stored } => Stored,
+        }
+    }
+}
+
+fn make(x: Token) -> factory::Marker {
+    Token
+}
+
+fn another() -> factory::Marker {
+    Stored
+}
+
+fn build() -> factory::Marker {
+    Input
+}

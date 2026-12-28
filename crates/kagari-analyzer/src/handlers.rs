@@ -361,6 +361,18 @@ impl DocumentRequest {
         )
     }
 
+    pub(crate) fn needs_owner_versions(&self, client: ClientFeatures) -> bool {
+        match self {
+            Self::CodeActions(params) => {
+                client.document_changes && code_actions::wants_local(params)
+            }
+            Self::ResolveAction(_, action) => {
+                action.kind.as_ref().is_some_and(code_actions::local_kind)
+            }
+            _ => self.needs_completion_owners(),
+        }
+    }
+
     pub(crate) fn is_formatting(&self) -> bool {
         matches!(self, Self::Formatting(_) | Self::RangeFormatting(_))
     }
@@ -412,7 +424,13 @@ impl DocumentRequest {
                         navigation::highlight(input, views, position, cancel)
                     }
                     SemanticRequest::Hover => hover::run(input, views, position, cancel),
-                    SemanticRequest::Signature => signature::run(input, views, position, cancel),
+                    SemanticRequest::Signature => signature::run(
+                        input,
+                        views,
+                        position,
+                        request.client.signature_label_offsets,
+                        cancel,
+                    ),
                     SemanticRequest::Completion => {
                         completion::run(input, request, position, cancel)
                     }

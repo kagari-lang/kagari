@@ -37,7 +37,10 @@ use crate::{
         state::TypeCheckState,
         table::TypeTable,
         trait_solver::BoundScope,
-        ty::{TypeContext, display_type, needs_type_diagnostic, resolve_type, resolve_type_in},
+        ty::{
+            TypeContext, display_type, impl_header_type, needs_type_diagnostic, resolve_type,
+            resolve_type_in,
+        },
     },
     types::TyExt,
 };
@@ -190,15 +193,11 @@ pub(crate) fn check_signatures(
 
     for implementation in &lowered.module.headers.impls {
         if let Some(ty) = implementation.for_type {
-            let resolved = resolve_type_in(
+            let resolved = impl_header_type(
                 &lowered.module,
+                implementation,
                 ty,
-                TypeContext {
-                    declarations,
-                    generics: &implementation.generic_params,
-                    self_type: None,
-                    implementation: None,
-                },
+                declarations,
                 &mut type_table,
                 cancel,
             );
@@ -548,6 +547,9 @@ pub(crate) fn check_bodies_controlled(
             }
             for const_item in &lowered.module.headers.consts {
                 cancel.check()?;
+                diagnostics.extend(
+                    names.binding_conflicts(&lowered.module, BodyOwner::Const(const_item.id)),
+                );
                 let initializer = lowered.module.const_initializer(const_item.id);
                 let ty = if let Some(ty) = top_level_index.consts.get(&const_item.id) {
                     ty.clone()

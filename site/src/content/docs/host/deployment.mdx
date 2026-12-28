@@ -10,41 +10,67 @@ for production deployment, host-driven async execution, and native acceleration.
 
 ## Source-free bytecode deployment (`.kbc`)
 
-You do not need to ship the compiler frontend or raw `.kgr` files to production:
-
-1. **Build time**: compile scripts to portable `.kbc` bytecode via `kg build` or `engine.export_bytes(...)`.
-2. **Runtime host**: disable the `source` Cargo feature on `kagari` and load `.kbc` bytes via `engine.load_bytes(&bytes)`.
-
-Loaded `.kbc` artifacts are **independently verified** at load time against the
-installed native providers—no compiler crates (`kagari-syntax`, `kagari-sema`,
-`kagari-compiler`) are linked into your serving binary.
+Bundle the application and its package dependencies with `kg build --app`, or build a package with
+`kg build`. The SDK can also emit a package with `engine.export_bytes(source)?`.
+In a separate interpreter host, use `default-features = false` on `kagari` to
+omit both `source` and `native`. Enable and install the providers the artifact
+requires. `engine.load_bytes(&bytes)?` verifies and links a `.kapp` or a `.kbc`
+without external dependencies. For a split package, pass the matching dependency
+bytes via `ArtifactInput::bytes(&bytes).with_dependencies(&deps)` to `engine.load`.
 
 ## Driving async scripts from Rust
 
-Scripts never spawn hidden threads. To run `async fn` entries or supply a
-`TaskScope`:
+Bind an async entry with `program.bind_async::<Args, Ret>("name")?`. For a
+single call, `runtime.call_async(function, inputs).await` drives it to an outcome.
+To manage multiple tasks yourself:
 
-1. Create a scope from your actor: `let scope = runtime.task_scope();` and pass `scope.handle(&mut runtime)?` into script code.
-2. Bind async entries with `program.bind_async::<Args, Ret>("name")?`.
-3. Install a standard Rust `std::task::Waker` via `runtime.set_task_waker(waker)` so external I/O completions notify your host loop.
-4. Pump ready script work with `runtime.drive_ready()?`, which returns `DriveStatus::Idle` when all tasks finish or `DriveStatus::Waiting` when waiting on host I/O.
+1. If the script needs to spawn work, create `let scope = runtime.task_scope();`
+   and pass a borrow of `scope.handle(&mut runtime)?` as a `TaskScopeRoot` input.
+2. Submit with `let task = runtime.submit(function, inputs)?;`. Check
+   `task.outcome()` for that call's result, not the status of the whole actor.
+3. Call `runtime.drive_ready()?` and act on the returned status:
+   - `DriveStatus::Runnable`: drive again immediately. Work is ready; do not wait for a wake.
+   - `DriveStatus::Waiting`: arm `runtime.set_task_waker(waker.clone())` before
+     sleeping. A wake requests another drive; it does not run script. Re-arm
+     this one-shot notification before each wait.
+   - `DriveStatus::Idle`: no active work remains.
 
-See the complete runnable host driver in
+`scope.close(&mut runtime)?` stops admission and synchronously cancels and
+retires active members on the owning actor. Completed results survive. Tasks
+outside the scope that were awaiting members still need a drive to observe
+cancellation. Dropping the Rust scope owner instead requests cancellation;
+keep driving the actor to finish cleanup.
+
+A drive has no time slice. Run the two-service example with
+`cargo run -p kagari --no-default-features --features source --example async_tasks`.
+See the driver in
 <a href={source('crates/kagari/examples/async_tasks/host.rs')}><code>crates/kagari/examples/async_tasks/host.rs</code></a>.
 
 ## Choosing an execution backend
 
 | Mode | Cargo feature | Strengths | Best for |
 | --- | --- | --- | --- |
-| **Bytecode interpreter** *(default)* | *(none)* | Portable across all targets & WASM, instant startup, full hot reload & async support. | General scripting, WASM/browser, quick iteration |
-| **Cranelift JIT** *(experimental)* | `jit` | Compiles hot bytecode functions to native code in-process (`--jit=tiered` / `--jit=eager`); safe fallback to interpreter. | Compute-heavy scripts on long-lived hosts |
-| **AOT native bundles** *(experimental)* | `aot` | Compiles trusted native DLL alongside `.kbc` on the build machine (Cranelift or LLVM backend, x86_64 Windows MSVC); zero JIT compiler in production. | Latency-sensitive trusted deployments on Windows x64 |
+| **Bytecode interpreter** *(default)* | *(none)* | Runs verified bytecode without a native compiler. | General scripting, WASM/browser, quick iteration |
+| **Cranelift JIT** *(experimental)* | `jit` | Tiered starts interpreted; eager requires a native entry. | Compute-heavy scripts on long-lived hosts |
+| **AOT native bundles** *(experimental)* | SDK: `aot-build` / `aot-load`; CLI: `aot` | Compiles trusted native DLL alongside `.kbc` on the build machine (Cranelift or LLVM backend, x86_64 Windows MSVC); zero JIT compiler in production. | Latency-sensitive trusted deployments on Windows x64 |
 
 ### Loading a trusted AOT bundle
 
-Build a bundle on the build machine with `kg build --aot script.kgr -o bundle`,
-then load it in a compiler-free host via `AotBundle::load` and
-`engine.link_aot(bundle, AotPolicy::RequireEntry, &cancel)`. See the complete
+On the build machine, put `lld-link` on `PATH` or set `KAGARI_AOT_LINKER` to
+its executable path. With an AOT-enabled CLI, choose one of these commands:
+
+```sh
+kg build --aot script.kgr -o bundle
+kg build --aot=llvm script.kgr -o bundle-llvm
+```
+
+The `-o` directory must not exist, even if empty. The first command uses
+Cranelift. The second requires LLVM **22.1.8**: set `KAGARI_LLVM_BIN` to its
+`bin` directory and select a matching 22.1.8 `lld-link` separately.
+
+Establish trust in the bundle before calling `AotBundle::load` in an
+`unsafe` block. Link it with `engine.link_aot(bundle, AotPolicy::RequireEntry, &cancel)`.
+See the complete
 <a href={source('crates/kagari/examples/aot_host.rs')}><code>aot_host</code> example</a>.
 
 :::caution[AOT bundles are trusted native code]

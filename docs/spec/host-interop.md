@@ -226,12 +226,18 @@ ordinary storage from retention by a computation.
   ordinary script storage such as arrays, record fields or statics.
   Tuples are transparent to this check. A rejected store preserves the
   previous value and effects already completed while evaluating operands.
-- Retention checks inspect reachable values, including closure cells and
-  boxed interfaces, before parking. A scoped capability or one under an
-  active reservation cannot be retained. A durable proxy can remain
-  reachable after revocation, but subsequent access or transfer still
-  requires a live capability. Host results undergo the same ownership and
-  authority checks before transfer, including nested result components.
+- [Retention checks](../../crates/kagari-runtime/src/vm/host.rs) walk the
+  reachable graph, including cells, captures and boxed receivers, with
+  cycle detection. Check Script Future captures at construction and entry,
+  and live program edges again before parking: an alias can change them.
+  A scoped capability or a durable one under reservation cannot be retained.
+  A debugger-only reference that would violate this rule may be omitted;
+  a required program edge cannot be silently dropped.
+- Retention does not prove [transfer authority](../../crates/kagari-runtime/src/host/store.rs).
+  A revoked durable proxy can stay reachable. Access or transfer still
+  requires the live registration, exact schema and permitted access. Apply
+  these checks to nested Host results too. Moving the actor or rooting its
+  proxy neither renews a generation nor prolongs a scoped Rust borrow.
 
 [Range construction](syntax.md#range-expressions) is an ordinary field store.
 For example, reject storing `(0, (player, 1))` as a `RangeFrom` start when
@@ -267,10 +273,14 @@ never turns a borrowed payload into an unrestricted reference.
 ### Completion transport foundation
 
 The [detached completion](embedding-api.md#typed-async-calls-scheduling-and-native-waits)
-transfers an owned scalar, string, structural result or Host failure into
-the actor's producer slot. Completion wakes the driver, and the
-actor validates and adopts the value before exposing the result. A Rust borrow
-cannot cross suspension.
+publishes owned data or a Host failure into a reserved reply slot. Install
+the endpoint before starting the producer: an immediate reply must survive
+startup. Publish before waking. Only the owning driver may claim a reply,
+validate it under the retained result contract and convert it into a rooted
+script value. Publishing does not mean conversion or execution succeeded.
+Retirement does not require a reply. A duplicate or late send cannot resume
+the wait twice or complete another operation. A Rust borrow, `HostCtx` or
+`NativeCtx` cannot cross suspension.
 
 ### Registered cold producers and VM waits
 
@@ -282,7 +292,19 @@ worker can receive the token but never the endpoint. The endpoint can
 publish a Rust value or failure without entering the VM. The driver remains
 responsible for output conversion and script resumption.
 
-A cold Future retains its selected body and provider,
-while ordinary calls from that body select current code. Cancellation of one
-shared Task waiter does not cancel other waiters or their independently owned
-producer. See [execution](execution.md#owned-interpreter-driving).
+Providers must limit requests at admission and enforce a maximum reply
+payload size in bytes before publication. Scheduler and endpoint counts
+do not bound the size of queued Rust values. Driver-side conversion limits
+apply too late to bound that storage.
+
+Cancelling one waiter does not retire a producer still needed by others.
+When cancellation retires an unresolved endpoint, the runtime requests
+host-owned cleanup without running script or waiting for remote
+acknowledgement. Provider cleanup must be bounded, nonblocking and invoked
+at most once per producer.
+
+A service that needs access after a wait must acquire it again. For example,
+send an owned player ID, then check the current registration before applying
+the reply. Host services own IO limits, timeouts and any remote transaction.
+Stopping a local wait cannot reverse a completed remote write. See
+[task cancellation](execution.md#task-results-and-cancellation).

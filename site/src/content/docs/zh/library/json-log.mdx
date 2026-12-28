@@ -6,11 +6,11 @@ description: 使用宿主输出、精确解析与序列化 JSON，并发送结�
 import LibraryExamples from '@components/LibraryExamples.astro';
 import { source, zhPage } from '@site/links.mjs';
 
-所有与外部世界通信的标准库模块（`std::io` 与 `std::log`）都经由宿主显式安装的 Sink 工作（`kg` CLI 默认接入标准输出/错误；Rust 宿主则通过 `Engine::builder()` 自行挂载）。
+`kg run` 默认把 `std::io` 输出写到标准输出。只有用 `full-stdlib` 构建的 CLI 才提供 `std::log`，运行时将日志写到标准错误。嵌入式 Rust 宿主需自行选择模块和输出目标。
 
 ## 控制台输出（`std::io`）
 
-从 `std::io` 导入 `print` 或 `println`：
+Rust 宿主可启用 `std-io`、选中 `StdModule::Io`，再用 `.with_output(...)` 设置输出目标。脚本从 `std::io` 导入 `print` 或 `println`：
 
 ```kagari
 use std::io::{print, println};
@@ -23,7 +23,7 @@ fn main() {
 
 ## 解析与生成 JSON（`std::json`）
 
-嵌入式宿主启用 `std-json` 即可使用（`kg` 默认启用）。`json::parse` 返回 `Result<JsonValue, JsonError>`，并将**精确 64 位整数**与浮点数区分存储：
+嵌入式宿主需启用 `std-json` 并选中 `StdModule::Json`（`kg` 默认提供）。`json::parse` 返回 `Result<JsonValue, JsonError>`，并将**精确 64 位整数**与浮点数区分存储：
 
 ```kagari
 use std::io::println;
@@ -61,7 +61,15 @@ fn main() {
 
 ## 结构化日志（`std::log`）
 
-在 Rust 宿主中通过 `Engine::builder().with_log_sink(sink)` 挂载日志目标。脚本可调用 `trace`/`debug`/`info`/`warn`/`error` 发送文本日志，或通过 `write` 附带目标与有序 `Field` 发送结构化事件。构造昂贵日志内容前先调用 `enabled(level, target)` 判断过滤级别。
+要安装带日志的 CLI，在仓库根目录执行：
+
+```sh
+cargo install --locked --path crates/kagari-cli --bin kg --features full-stdlib
+```
+
+Rust 宿主需为 `kagari` 启用 `std-log`，通过 `Engine::builder().with_log_sink(sink)` 同时安装模块和接收器。仅启用 `stdlib` 不包含日志。
+
+脚本可调用 `trace`/`debug`/`info`/`warn`/`error` 发送文本日志，或通过 `write` 附带目标与有序 `Field` 发送结构化事件。构造昂贵日志内容前先调用 `enabled(level, target)` 判断过滤级别。
 
 <LibraryExamples owner="std::log" path="library/std/std/log.kgr" methods={['enabled', 'write', 'info', 'warn', 'error', 'debug', 'trace']} />
 

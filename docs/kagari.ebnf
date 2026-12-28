@@ -30,9 +30,9 @@ function_item       ::= visibility? (function_decl | native_function_decl) ;
 
 const_item          ::= visibility? "const" IDENT type_annotation? "=" expr ";" ;
 
-(* Persistent statics are module items, including inline modules, never local or
-   associated items. The explicit type must be closed under static checking;
-   initialization is an ordinary runtime expression, not const evaluation. *)
+(* Module statics may have visibility. A local static requires a named
+   body and has neither attributes nor visibility. Both require a closed
+   type and an ordinary runtime initializer, not const evaluation. *)
 static_item         ::= visibility? "static" ("val" | "var") IDENT type_annotation "=" expr ";" ;
 
 (* Transparent aliases are module items, not associated types or Native
@@ -55,7 +55,7 @@ trait_item          ::= visibility? trait_decl ;
 (* Attributes are compile-time metadata for compiler passes, generated code,
    host registration, tooling, and validation. They are not a promise of
    script-visible runtime reflection. *)
-attribute           ::= "#" "[" path attribute_args? "]" ;
+attribute           ::= "#" "[" path (attribute_args | "=" attribute_value)? "]" ;
 
 attribute_args      ::= "(" attribute_arg_list? ")" ;
 
@@ -101,7 +101,7 @@ param               ::= IDENT ":" type ;
 
 return_type         ::= "->" type ;
 
-struct_decl         ::= ("value")? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
+struct_decl         ::= ("value")? "struct" IDENT generic_param_clause? where_clause? (";" | "{" field_list? "}") ;
 
 field_list          ::= field ("," field)* (",")? ;
 
@@ -215,14 +215,7 @@ stmt                ::= attribute* function_decl
                       | binding_stmt
                       | assign_stmt
                       | expr_stmt
-                      | return_stmt
-                      | if_stmt
-                      | while_stmt
-                      | loop_stmt
-                      | for_stmt
-                      | break_stmt
-                      | continue_stmt
-                      | block ;
+                      | "static" ("val" | "var") IDENT type_annotation "=" expr ";" ;
 
 binding_stmt        ::= binding_kind range_pattern type_annotation? init_expr? ";" ;
 
@@ -247,23 +240,29 @@ assign_op           ::= "="
                       | "<<="
                       | ">>=" ;
 
-expr_stmt           ::= expr ";" ;
-
-return_stmt         ::= "return" expr? ";" ;
-
-if_stmt             ::= if_expr ;
+(* A final unterminated expression is the block tail. Before another
+   statement or tail only these six complete forms may omit the separator. *)
+expr_stmt           ::= expr ";"
+                      | block
+                      | if_expr
+                      | match_expr
+                      | loop_expr
+                      | while_expr
+                      | for_expr ;
 
 if_expr             ::= "if" condition block ("else" (if_expr | block))? ;
 
-while_stmt          ::= "while" condition block ;
+while_expr          ::= "while" condition block ;
 
-loop_stmt           ::= "loop" block ;
+for_expr            ::= "for" pattern "in" expr block ;
 
-for_stmt            ::= "for" pattern "in" expr block ;
+(* Return and break take a full operand when one starts here. The enclosing
+   statement, match arm, argument list or block owns its delimiter. *)
+return_expr         ::= "return" expr? ;
 
-break_stmt          ::= "break" expr? ";" ;
+break_expr          ::= "break" expr? ;
 
-continue_stmt       ::= "continue" ";" ;
+continue_expr       ::= "continue" ;
 
 condition           ::= binding_condition
                       | expr ;
@@ -335,18 +334,24 @@ primary_expr        ::= literal
                       | interpolated_string
                       | explicit_callable_path
                       | async_block_expr
-                      | collection_expr ;
+                      | collection_expr
+                      | return_expr
+                      | break_expr
+                      | continue_expr
+                      | while_expr
+                      | for_expr ;
 
 explicit_callable_path ::= path "::" generic_args ;
 
 interpolated_string ::= FORMAT_START FORMAT_TEXT* interpolation interpolation_part* FORMAT_END ;
 interpolation_part  ::= FORMAT_TEXT | interpolation ;
 interpolation       ::= FORMAT_OPEN IDENT interpolation_format? FORMAT_CLOSE ;
-interpolation_format ::= ":" "?" ;
+interpolation_format ::= ":" ("?" | FORMAT_SPEC) ;
 
 parenthesized_expr  ::= "(" expr ")" ;
 
-tuple_expr          ::= "(" expr "," expr_list? ")" ;
+tuple_expr          ::= "(" ")"
+                      | "(" expr "," expr_list? ")" ;
 
 expr_list           ::= expr ("," expr)* (",")? ;
 
@@ -633,8 +638,9 @@ LINE_END            ::= "\n"
                       | EOF ;
 
 (* Ordinary strings containing holes use these context-sensitive tokens. Holes
-   are exactly {name} or {name:?}: no whitespace, comments, keywords, expressions
-   or other format options. FORMAT_TEXT follows STRING_CHAR; escaped Unicode
+   contain one identifier and an optional static suffix. No expressions,
+   keywords, comments or trivia (a space can be a fill character).
+   FORMAT_TEXT follows STRING_CHAR; escaped Unicode
    braces do not open holes. Raw strings do not interpolate or process escapes.
    No f/fr prefix is accepted. Each occurrence reads/formats its name in order. *)
 FORMAT_START        ::= "\"" ;
@@ -642,3 +648,4 @@ FORMAT_END          ::= "\"" ;
 FORMAT_OPEN         ::= "{" ;
 FORMAT_CLOSE        ::= "}" ;
 FORMAT_TEXT         ::= ? one or more STRING_CHAR within an ordinary string containing holes ? ;
+FORMAT_SPEC         ::= ? nonempty static format_spec as defined in docs/spec/syntax.md ? ;

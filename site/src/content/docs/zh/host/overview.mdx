@@ -6,7 +6,7 @@ description: 构建 Engine、编译或加载字节码，并从 Rust 类型安全
 import SourceExample from '@components/SourceExample.astro';
 import { source, zhPage } from '@site/links.mjs';
 
-在 Rust 中嵌入 Kagari 遵循清晰的四步流程：**构建 `Engine`**（注册允许脚本访问的 API）、**编译或加载 `Program`**、**绑定类型化入口**，以及**在 `Runtime` 上执行**。
+在 Rust 中嵌入 Kagari 遵循清晰的四步流程：**构建 `Engine`**（注册允许脚本访问的 API）、**编译或加载 `Program`**、**绑定类型化入口**，以及**在 Actor（`Runtime`）上执行**。
 
 ## 一个完整可运行的宿主示例
 
@@ -18,7 +18,7 @@ import { source, zhPage } from '@site/links.mjs';
   result={'验证并打印 Some(("hello", "雪,")) 以及 None。'}
 />
 
-## 四个核心宿主类型
+## 核心 SDK 类型
 
 | 类型 | 职责 | 线程模型 |
 | --- | --- | --- |
@@ -31,13 +31,13 @@ import { source, zhPage } from '@site/links.mjs';
 
 `core` 与 `alloc` 始终内置，其余标准库模块在 `Engine::builder()` 上显式开启：
 
-- 开启 Cargo feature `stdlib` 并调用 `.with_stdlib()` 启用全部标准库；
-- 或仅开启特定 feature（如 `std-math`、`std-json`）并调用 `.with_std_modules([StdModule::Math])`；
-- 通过 `.with_output(...)` 挂载 `std::io`，通过 `.with_log_sink(...)` 挂载 `std::log`。
+- `stdlib` 提供 `.with_stdlib()`，选中集合、数学、随机数、JSON、调试和 I/O 六组，**不含日志**。
+- 只需部分模块时，先启用对应的 Cargo feature，再安装模块。例如开启 `std-math` 后调用 `.with_std_modules([StdModule::Math])`。
+- `.with_output(...)` 只设置输出目标，需要另行选中 I/O。开启 `std-log` 后，`.with_log_sink(...)` 则会同时选中日志模块并安装接收器。
 
 ## 调用约定与参数元组
 
-`program.bind::<Args, Ret>("name")` 使用 **Rust 元组** 表示脚本参数列表：
+先导入 `kagari::Executable`，即可调用 `program.bind::<Args, Ret>("name")`。其中 `Args` 使用 **Rust 元组** 表示脚本参数列表：
 
 - `()` — 无参数
 - `(String,)` — 单个参数（注意尾随逗号！）
@@ -50,10 +50,10 @@ import { source, zhPage } from '@site/links.mjs';
 
 - **编译错误**：返回带源码行列信息的结构化诊断。
 - **加载 / 链接错误**：在任何脚本代码执行前拦截非法字节码、缺失原生提供者或不兼容热重载候选。
-- **执行错误（Trap 与取消）**：可检查 `code()`、可选源码位置 `location()` 与脚本调用栈。
+- **执行错误（Trap 与取消）**：可检查 `ExecutionError::code()` 与可选的 `location()`。
 - **脚本返回的 `Err(e)`**：属于 `Result` 返回值的普通业务数据，而非运行时 Trap。
 
 ## 延伸阅读
 
 - 下一章：<a href={zhPage('host/native')}>原生函数、类型与 Serde 互操作</a>
-- 规范文档：<a href={source('docs/spec/embedding-api.md')}>嵌入 API 规范</a> 与 <a href={source('crates/kagari/src/error.rs')}>Rust 错误类型定义</a>
+- 规范文档：<a href={source('docs/spec/embedding-api.md')}>嵌入 API 规范</a> 与 <a href={source('crates/kagari/src/failure.rs')}>Rust 错误类型定义</a>

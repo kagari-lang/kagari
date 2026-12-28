@@ -301,20 +301,7 @@ impl<'a> Graph<'a> {
             check_cancel(cancel)?;
             let mut budget = Budget::new(config);
             let analysis = if let Some(body) = source {
-                if body.ssa.working != Default::default()
-                    || body.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
-                        matches!(
-                            op,
-                            JitInstruction::FrameFits { .. }
-                                | JitInstruction::Probe { .. }
-                                | JitInstruction::ReleaseWindow
-                        )
-                    })
-                {
-                    return Err(invalid(
-                        "native projection contains compilation-local state",
-                    ));
-                }
+                check::projection(body, cancel)?;
                 let (work, bytes) = footprint(body);
                 let result = budget
                     .spend(work, bytes)

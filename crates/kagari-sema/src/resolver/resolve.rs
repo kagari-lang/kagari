@@ -179,7 +179,7 @@ impl<'a> BodyResolver<'a> {
         self.scopes = self.local_scopes.remove(&function).unwrap_or_default();
         self.begin_body(BodyOwner::Function(function));
         for (name, id) in params {
-            self.bind_name(name, ResolvedName::Param(id), Writeability::Val);
+            self.bind_explicit_name(name, ResolvedName::Param(id), Writeability::Val);
         }
         self.resolve_block(body);
         self.pop_scope();
@@ -204,13 +204,13 @@ impl<'a> BodyResolver<'a> {
             if self.cancel.check().is_err() {
                 break;
             }
-            if let Some(path) = self.module.type_ref(id).kind.path() {
-                self.observe_path(path);
+            if let Some(path) = self.module.nodes.type_lookup_path(id) {
+                self.observe_path(path, NameNamespace::Type);
             }
         }
     }
 
-    fn observe_path(&mut self, path: PathNames<'_>) {
+    fn observe_path(&mut self, path: PathNames<'_>, terminal: NameNamespace) {
         let owner = self.scopes.last().expect("active body").owner;
         for (index, segment) in path.iter().enumerate() {
             let lookup = if index == 0 {
@@ -218,7 +218,12 @@ impl<'a> BodyResolver<'a> {
             } else {
                 Lookup::Member
             };
-            self.resolved.record_lookup(owner, segment, lookup);
+            let ns = if index + 1 == path.len() {
+                terminal
+            } else {
+                NameNamespace::Type
+            };
+            self.resolved.record_lookup(owner, segment, lookup, ns);
         }
     }
 
@@ -232,7 +237,7 @@ impl<'a> BodyResolver<'a> {
             }
             if let StmtKind::Function(id) = self.module.stmt(stmt).kind {
                 let function = &self.module.headers.functions[id.index()];
-                self.bind_name(
+                self.bind_explicit_name(
                     &function.name,
                     ResolvedName::Function(id),
                     Writeability::Val,
@@ -269,7 +274,7 @@ impl<'a> BodyResolver<'a> {
                 if let Some(block) = else_block {
                     self.resolve_block(*block);
                 }
-                self.resolve_pattern_variants(*pattern, else_block.is_some());
+                self.resolve_pattern_constructors(*pattern);
                 self.bind_pattern_locals(*pattern, *writeability);
             }
             StmtKind::Assign { target, value, .. } => {
@@ -279,7 +284,7 @@ impl<'a> BodyResolver<'a> {
             StmtKind::Expr(expr) => self.resolve_expr(*expr),
             StmtKind::Static(id) => {
                 let item = self.module.static_item(*id);
-                self.bind_name(&item.name, ResolvedName::Static(*id), item.writeability);
+                self.bind_explicit_name(&item.name, ResolvedName::Static(*id), item.writeability);
                 // Preserve lexical visibility for earlier statics and local functions.
                 // The fresh owner blocks reads of parameters and automatic locals.
                 self.resolve_initializer(
@@ -321,7 +326,7 @@ impl<'a> BodyResolver<'a> {
             ExprKind::Name {
                 path: ExprPath::Absolute(path),
             } => {
-                self.observe_path(*path);
+                self.observe_path(*path, NameNamespace::Value);
                 if let Some(hit) = self.resolved.catalog.resolve_absolute(
                     self.names,
                     *path,
@@ -502,7 +507,7 @@ impl<'a> BodyResolver<'a> {
         self.closures.push((expr_id, outer, Vec::new()));
         self.push_child_scope();
         for param in params.iter() {
-            self.bind_name(
+            self.bind_explicit_name(
                 self.module.nodes.local(param.local).name,
                 ResolvedName::Local(param.local),
                 Writeability::Val,
@@ -515,26 +520,26 @@ impl<'a> BodyResolver<'a> {
     }
 
     fn bind_pattern(&mut self, pattern: PatternId) {
-        self.resolve_pattern_variants(pattern, true);
+        self.resolve_pattern_constructors(pattern);
         self.bind_pattern_locals(pattern, Writeability::Val);
     }
 
-    fn resolve_pattern_variants(&mut self, pattern: PatternId, bare_variants: bool) {
+    fn resolve_pattern_constructors(&mut self, pattern: PatternId) {
         self.assert_current_owner(pattern.owner());
         if self.cancel.check().is_err() {
             return;
         }
         match self.module.pattern(pattern).kind {
-            PatternKind::Name { local } if bare_variants => {
-                self.record_pattern_variant(
+            PatternKind::Name { local } => {
+                self.record_pattern_constructor(
                     pattern,
                     PathNames::single(self.module.nodes.local(local).name),
                 );
             }
             PatternKind::EnumVariant { path, fields } => {
-                self.record_pattern_variant(pattern, path);
+                self.record_pattern_constructor(pattern, path);
                 for field in fields.elements.iter() {
-                    self.resolve_pattern_variants(field, bare_variants);
+                    self.resolve_pattern_constructors(field);
                 }
             }
             PatternKind::Or(fields)
@@ -542,7 +547,7 @@ impl<'a> BodyResolver<'a> {
                 elements: fields, ..
             }) => {
                 for field in fields.iter() {
-                    self.resolve_pattern_variants(field, bare_variants);
+                    self.resolve_pattern_constructors(field);
                 }
             }
             PatternKind::Struct { path, fields, .. } => {
@@ -550,14 +555,14 @@ impl<'a> BodyResolver<'a> {
                     if resolved.is_variant() {
                         self.resolved
                             .lexical
-                            .pattern_variants
+                            .pattern_constructors
                             .insert(pattern, resolved);
                     } else {
                         self.resolved.lexical.struct_patterns.insert(pattern);
                     }
                 }
                 for field in fields.iter() {
-                    self.resolve_pattern_variants(field.pattern, bare_variants);
+                    self.resolve_pattern_constructors(field.pattern);
                 }
             }
             _ => {}
@@ -571,14 +576,14 @@ impl<'a> BodyResolver<'a> {
         )
     }
 
-    fn record_pattern_variant(&mut self, pattern: PatternId, path: PathNames<'_>) {
+    fn record_pattern_constructor(&mut self, pattern: PatternId, path: PathNames<'_>) {
         let Some(resolved) = self.resolve_path(path, NameNamespace::Value) else {
             return;
         };
-        if resolved.is_variant() {
+        if resolved.pattern_constructor_id().is_some() {
             self.resolved
                 .lexical
-                .pattern_variants
+                .pattern_constructors
                 .insert(pattern, resolved);
         }
     }
@@ -591,7 +596,7 @@ impl<'a> BodyResolver<'a> {
                 && !self
                     .resolved
                     .lexical
-                    .pattern_variants
+                    .pattern_constructors
                     .contains_key(&pattern)
             {
                 self.bind_name(name, ResolvedName::Local(local), writeability);
@@ -697,11 +702,11 @@ impl<'a> BodyResolver<'a> {
                 binding,
                 Some(ResolvedName::Param(_) | ResolvedName::Local(_))
             ) {
-                self.observe_path(path);
+                self.observe_path(path, namespace);
             }
             return binding;
         }
-        self.observe_path(path);
+        self.observe_path(path, namespace);
         self.resolved
             .catalog
             .resolve_path(self.names, path, namespace, &self.cancel)
@@ -712,6 +717,28 @@ impl<'a> BodyResolver<'a> {
                     self.names.source_unit(),
                 )
             })
+    }
+
+    /// Unlike a pattern, a name-only declaration still binds for error recovery.
+    fn bind_explicit_name(
+        &mut self,
+        name: &str,
+        resolved: ResolvedName,
+        writeability: Writeability,
+    ) {
+        if !name.is_empty()
+            && let Some(outer) = self.resolve_path(PathNames::single(name), NameNamespace::Value)
+            && let Some(constructor) = outer.pattern_constructor_id()
+        {
+            let owner = self.scopes.last().expect("active body").owner;
+            self.resolved
+                .lexical
+                .binding_conflicts
+                .entry(owner)
+                .or_default()
+                .push((resolved.clone(), constructor.clone()));
+        }
+        self.bind_name(name, resolved, writeability);
     }
 
     /// Publishes one canonical binding and updates the disposable lexical frame.

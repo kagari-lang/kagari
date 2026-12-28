@@ -98,13 +98,13 @@ fn main() -> kagari::Result<()> {
     Generics, traits, interfaces, pattern matching, and <code>Option</code>/<code>Result</code> with <code>?</code>—backed by a generational, incremental GC and optional <code>value struct</code> copy semantics.
   </Card>
   <Card title="Explicit Rust host boundary" icon="setting">
-    Rust state stays outside the script heap. Expose only the native functions, fields, and scoped host objects you declare, with cooperative cancellation built in.
+    Expose only the native functions, fields and scoped Rust objects you choose. For cooperative interruption of running scripts, enable the SDK’s <code>cancellation</code> feature (off by default).
   </Card>
   <Card title="Atomic hot reload" icon="rocket">
     Replace script implementations live. New calls pick up the latest code while in-flight frames, closures, and persistent <code>static</code> cells remain safe and intact.
   </Card>
   <Card title="Batteries-included tooling" icon="laptop">
-    One CLI (<code>kg</code>) for projects, checking, linting, formatting, and bytecode builds, plus a real LSP server (<code>kagari-analyzer</code>) bundled for VS Code and Zed.
+    Use <code>kg</code> to create projects, check, lint, format, test and build bytecode. The VS Code VSIX and Zed ZIP packages bundle <code>kagari-analyzer</code>.
   </Card>
 </CardGrid>
 

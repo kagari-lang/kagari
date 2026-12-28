@@ -9,6 +9,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::SlotType},
     ids::FunctionRef,
+    layout::transport::GroupLayout,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{language::binding::option_declaration, scalar::BuiltinType, ty::Ty};
@@ -25,11 +26,12 @@ use crate::{
         },
     },
     compact::jit::JitPreparationConfig,
-    heap::GcSlot,
+    heap::{GcError, GcHeap, GcSlot},
     vm::{
         Argument, Fault, Returned, RuntimeLimits, Value, Vm,
         call::{Reply, ScriptCall},
         roots::RootSite,
+        scratch::Registers,
         tests::compile,
     },
 };
@@ -150,6 +152,142 @@ fn one_word_product_checks_its_marker_and_boolean_before_publication() {
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let invalid = [(pc, [1, 0, 0, 0]), (pc, [1, 1, 2, 0]), (pc, [2, 1, 0, 0])];
     check_scalar_publication(&mut vm, entry, target, pc, 1, &invalid, [1, 1, 0, 0]);
+}
+
+#[test]
+fn product_enum_reply_preserves_the_managed_edge_and_charges_the_whole_tree() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!(
+        "../../../../tests/fixtures/compact-product-enum.kgr"
+    ));
+    let (_, read) = function(&product, "read");
+    let (wire, lookup) = function(&product, "lookup");
+    let pc = product
+        .instructions(wire)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnRef)
+        .unwrap()
+        .start_pc;
+    let staged = link_projected(product, &cancel).unwrap();
+    let [entry, target] = [read, lookup].map(|id| staged.function_ref(&id).unwrap());
+    let banks = staged.image.function(target).unwrap().bank_extents;
+    let sizing = GcHeap::with_limit(1024);
+    let charge =
+        sizing.upcoming_tail_bytes(0, 1).unwrap() + sizing.upcoming_tail_bytes(1, 0).unwrap();
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let invalid = [(pc, [1, 1, 2, 0]), (pc, [2, 0, 2, 0])];
+    check_scalar_publication(&mut vm, entry, target, pc, 2, &invalid, [0, u64::MAX, 2, 0]);
+    vm.with_execution(banks, &cancel, |execution| {
+        execution.enter(target, &[]).unwrap();
+        let body = execution.image.function(target).unwrap();
+        execution
+            .enter_native_window(execution.scratch.frames[0], body)
+            .unwrap();
+        let shape = body.native_result().unwrap();
+        assert_eq!(
+            shape,
+            GroupLayout::ProductEnum {
+                product_tag: 0,
+                scalar: BuiltinType::I64
+            }
+        );
+        let dst = body.instruction(pc).a();
+        let frame = body.values.as_deref().unwrap();
+        let home = frame.home(dst as usize).unwrap();
+        let mut regs = Registers {
+            refs: &mut vec![GcSlot::NULL; frame.extent[0]],
+            scalars: &mut vec![99; frame.extent[1]],
+        };
+        for [tag, bits] in [[1, 0], [0, 0], [0, u64::MAX]] {
+            let result = execution
+                .return_from_jit(body, pc, [tag, bits, 2, 0])
+                .unwrap();
+            let before = execution.heap.live_bytes();
+            let Returned::Ref(value) = execution.managed_reply(result).unwrap() else {
+                panic!("expected a managed Host result");
+            };
+            if tag == 0 {
+                assert_eq!(execution.heap.live_bytes() - before, charge);
+                // SAFETY: this argument-free frame has no other live edges.
+                // The returned wrapper alone must keep its child alive.
+                unsafe {
+                    execution.heap.collect(&[value]).unwrap();
+                    let ([child], []) = execution.heap.fields(value, Some(0)).unwrap() else {
+                        panic!("expected a single product edge");
+                    };
+                    assert_eq!(
+                        execution.heap.structure_generation(*child).unwrap(),
+                        execution.image.epoch()
+                    );
+                    assert_eq!(
+                        execution.heap.fields(*child, None),
+                        Some((&[][..], &[bits][..]))
+                    );
+                }
+            }
+            regs.commit_result(
+                execution.heap,
+                Some(frame),
+                ResultSlot::Ref(dst),
+                Returned::Ref(value),
+            )
+            .unwrap();
+            assert_eq!(regs.value(home).scalars[..2], [tag, bits]);
+            let parts = execution.components(shape, value).unwrap();
+            assert_eq!(parts.words.as_slice(), &[tag, bits]);
+            assert!(parts.root.is_none());
+        }
+        let bare = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        // SAFETY: both children are live, with no intervening collection.
+        // The tuple matches Found's tag and tails, including a genuine Id.
+        let (wrong, tuple) = unsafe {
+            let wrong = execution.heap.alloc_edge(0, bare).unwrap();
+            let id = execution
+                .heap
+                .alloc_struct(execution.image.epoch(), &[], &[37])
+                .unwrap();
+            (wrong, execution.heap.alloc_tuple(&[id], &[]).unwrap())
+        };
+        assert!(matches!(
+            regs.commit_result(
+                execution.heap,
+                Some(frame),
+                ResultSlot::Ref(dst),
+                Returned::Ref(tuple)
+            ),
+            Err(Fault::InvalidAggregateLayout)
+        ));
+        assert_eq!(regs.value(home).scalars[..2], [0, u64::MAX]);
+        for slot in [bare, wrong, tuple] {
+            assert!(matches!(
+                execution.components(shape, slot),
+                Err(Fault::InvalidAggregateLayout)
+            ));
+        }
+    });
+    assert_vm_idle(&vm, 0);
+    let mut limited = Vm::dedicated(
+        vm.active.clone(),
+        RuntimeLimits {
+            max_heap_bytes: charge - 1,
+            ..Default::default()
+        },
+    );
+    limited.with_execution(banks, &cancel, |execution| {
+        execution.enter(target, &[]).unwrap();
+        let body = execution.image.function(target).unwrap();
+        execution
+            .enter_native_window(execution.scratch.frames[0], body)
+            .unwrap();
+        let result = execution.return_from_jit(body, pc, [0, 0, 2, 0]).unwrap();
+        assert!(matches!(
+            execution.managed_reply(result),
+            Err(Fault::Heap(GcError::LimitExceeded))
+        ));
+        assert_eq!(execution.heap.live_bytes(), 0);
+    });
+    assert_vm_idle(&limited, 0);
 }
 
 #[test]

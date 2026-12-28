@@ -1,0 +1,25 @@
+struct Token;
+
+fn parameter(Token: i32, x: Token) -> Token {
+    val Token = x;
+    Token
+}
+
+fn hoisted(x: Token) -> Token {
+    fn Token() {}
+    match x {
+        Token => Token,
+    }
+}
+
+fn before_function(Token: i32) {
+    fn Token() {}
+}
+
+fn before_static(Token: i32) {
+    static val Token: i32 = 0;
+}
+
+fn independent(Token: i32) -> i32 {
+    Token
+}

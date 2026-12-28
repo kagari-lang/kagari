@@ -2,10 +2,16 @@ use super::*;
 use crate::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     db::SemanticDb,
-    tests::{insert_import_test_source, with_foundation_sources, with_standard_sources},
+    tests::{
+        import_test_identity, insert_import_test_source, with_foundation_sources,
+        with_standard_sources,
+    },
     typeck::table::CallTarget,
 };
-use kagari_hir::imports::{ModuleOrderError, ResolvedTarget};
+use kagari_hir::{
+    hir::attribute::AttributeTarget,
+    imports::{ModuleOrderError, ResolvedTarget},
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
@@ -100,6 +106,154 @@ fn new_import_competitor_rechecks_the_untouched_client() {
         panic!("{error:?}")
     };
     assert!(errors.iter().any(|e| e.file==root && matches!(&e.diagnostic.kind, DiagnosticKind::ReturnTypeMismatch {function_name,expected,found} if function_name=="read" && expected=="i32" && found=="bool")),"{errors:?}");
+}
+
+#[test]
+fn unit_constructor_retarget_cannot_hide_behind_an_unchanged_type() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    // Adding a Value must not invalidate the existing Type-only body.
+    let record = "pub struct Token {} pub use pkg::fallback::*; fn make() -> Token { Token {} }";
+    let root = insert_import_test_source(&mut sources, "app", record);
+    insert_import_test_source(&mut sources, "fallback", "pub struct Token {}");
+    let view = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let before = view.check_program(root, &cancel).unwrap();
+    let app = import_test_identity("app");
+    sources
+        .set(
+            "mem://app",
+            record.replacen(" {}", ";", 1),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let added = view
+        .source_reuse()
+        .snapshot(&mut db, sources.snapshot(), &cancel)
+        .unwrap();
+    let (installed, changes) = added.check_update(root, &before, &cancel).unwrap();
+    let exports = &installed.exports().namespaces()[&app];
+    assert_eq!(exports.constructors["Token"].module(), &app);
+    assert!(changes.export_paths.is_empty());
+    assert!(changes.new_exports.is_empty());
+    assert!(changes.changed.is_empty());
+
+    sources.close_overlay("mem://app").unwrap();
+    sources
+        .set(
+            "mem://fallback",
+            "pub struct Token;".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let next = added
+        .source_reuse()
+        .snapshot(&mut db, sources.snapshot(), &cancel)
+        .unwrap();
+    let candidate = next.check_program(root, &cancel).unwrap();
+    let redirected = &candidate.exports().namespaces()[&app];
+    assert_eq!(redirected.types, exports.types);
+    assert_eq!(
+        redirected.constructors["Token"].module(),
+        &import_test_identity("fallback")
+    );
+    let error = next.check_update(root, &installed, &cancel).unwrap_err();
+    assert!(
+        matches!(&error, ProgramCheckError::Update(reason) if reason.contains("changed public paths")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn withdrawing_a_facade_constructor_rechecks_qualified_readers() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let root = insert_import_test_source(
+        &mut sources,
+        "app",
+        "use pkg::facade; pub fn read() -> bool { facade::Key === facade::Key }",
+    );
+    insert_import_test_source(&mut sources, "api", "pub struct Token;");
+    let alias = "use pkg::api::Token as Key;";
+    insert_import_test_source(&mut sources, "facade", &format!("pub {alias}"));
+    let view = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let before = view.check_program(root, &cancel).unwrap();
+    sources
+        .set("mem://facade", alias.into(), SourceLayer::Overlay)
+        .unwrap();
+    let next = view
+        .source_reuse()
+        .snapshot(&mut db, sources.snapshot(), &cancel)
+        .unwrap();
+    let fresh = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap();
+    for error in [
+        fresh.check_program(root, &cancel).unwrap_err(),
+        next.check_update(root, &before, &cancel).unwrap_err(),
+    ] {
+        let ProgramCheckError::Diagnostics(errors) = error else {
+            panic!("{error:?}")
+        };
+        assert!(errors.iter().any(|e| e.file == root && matches!(&e.diagnostic.kind, DiagnosticKind::UnknownName { name } if name.contains("Key"))), "{errors:?}");
+    }
+}
+
+#[test]
+fn adding_a_unit_constructor_rechecks_a_provisional_alias_pattern() {
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    let mut sources = SourceDatabase::default();
+    let root = insert_import_test_source(
+        &mut sources,
+        "app",
+        "use pkg::api::Token as Key; fn read(n: i32) -> i32 { match n { Key => 1 } } \
+         fn unread() { val Key = 1; } fn parameter(Key: i32) {}",
+    );
+    insert_import_test_source(&mut sources, "api", "pub struct Token {}");
+    let view = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let before = view.check_program(root, &cancel).unwrap();
+    sources
+        .set(
+            "mem://api",
+            "pub struct Token;".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let next = view
+        .source_reuse()
+        .snapshot(&mut db, sources.snapshot(), &cancel)
+        .unwrap();
+    assert!(ptr::eq(
+        next.module(root).unwrap().lowered(),
+        before.root().lowered.as_ref()
+    ));
+    let error = next.check_update(root, &before, &cancel).unwrap_err();
+    let ProgramCheckError::Diagnostics(errors) = error else {
+        panic!("{error:?}");
+    };
+    let mut sites = errors
+        .iter()
+        .map(|error| {
+            assert_eq!(error.file, root);
+            (
+                error.diagnostic.span.unwrap().start,
+                error.diagnostic.kind.code(),
+            )
+        })
+        .collect::<Vec<_>>();
+    sites.sort_unstable();
+    let text = before.root().lowered.source.text();
+    assert_eq!(
+        sites,
+        [
+            (text.find("Key =>").unwrap(), "E0307"),
+            (text.find("Key = 1").unwrap(), "E0307"),
+            (text.find("Key:").unwrap(), "E0108"),
+        ],
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -538,6 +692,39 @@ fn derived_update_preserves_installed_relationships_and_generic_calls() {
         target
     };
     let installed = selected(&baseline);
+    // A metadata-only edit must reach tools without changing the installed Hash impl.
+    let updated = edited(initial.replace("\"id\"", "\"identifier\""));
+    let file = updated.module(root).unwrap();
+    let field = file.items().structs[0].fields[0].id;
+    let attributes: Vec<_> = file
+        .lowered()
+        .module
+        .attributes()
+        .filter(|(fact, _)| fact.target == AttributeTarget::Field(field))
+        .map(|(fact, span)| {
+            (
+                fact.qualified_name(),
+                &file.source().text()[span.start..span.end],
+            )
+        })
+        .collect();
+    assert_eq!(
+        attributes,
+        [
+            (
+                Some(("codec", "rename")),
+                "#[codec::rename(\"identifier\")]"
+            ),
+            (
+                Some(("editor", "panel::hidden")),
+                "#[editor::panel::hidden]"
+            ),
+        ]
+    );
+    let (unchanged, metadata_delta) = updated.check_update(root, &baseline, &cancel).unwrap();
+    assert!(metadata_delta.changed.is_empty());
+    assert_eq!(selected(&unchanged), installed);
+
     let reordered = initial.replace("Debug, Hash", "Hash, Debug");
     let (same, delta) = edited(reordered.clone())
         .check_update(root, &baseline, &cancel)

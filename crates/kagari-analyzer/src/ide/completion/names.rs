@@ -10,7 +10,7 @@ use crate::{
     ide::{
         imports::{
             ImportMatcher, ImportSuggestion,
-            leaf::{self, Leaf},
+            leaf::{Edit as ImportEdit, Leaf},
         },
         signature::semantic,
         visibility::hidden_types,
@@ -27,7 +27,7 @@ use kagari_base::{
 use kagari_hir::{
     hir::item::Item,
     imports::{
-        BindingOrigin, NamespaceId, ResolvedTarget,
+        BindingOrigin, ImportKind, NamespaceId, ResolvedTarget,
         catalog::{LookupContext, LookupHit, LookupResult, NamespaceResult},
     },
 };
@@ -54,7 +54,6 @@ use kagari_types::{
     scalar::BuiltinType,
     surface::{builtin_type, builtin_types},
     ty::{GenericParam, NominalTy, Ty, TyKind},
-    visibility::Visibility,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -207,6 +206,7 @@ pub(super) fn literal_heads(
     let catalog = aggregates.scope(cancel)?;
 
     items.retain(|item| match item.kind {
+        CompletionKind::Struct => !item.unit_constructor,
         CompletionKind::TypeParameter => item.label == "Self",
         CompletionKind::Variant => {
             let Some(DeclarationId::Definition(id)) = &item.declaration else {
@@ -488,7 +488,9 @@ pub(super) fn in_path(
         }
     }
     let definition = match &hit.target {
-        ResolvedTarget::Source(source) => names.catalog.source_definition(source),
+        ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source) => {
+            names.catalog.source_definition(source)
+        }
         ResolvedTarget::Namespace(_) => None,
     };
     if let Some(PathOwner::Applied(span)) = owner {
@@ -537,9 +539,31 @@ fn import_items(
     let Some(unit) = names.items.source_unit() else {
         return Ok(Vec::new());
     };
-    let directive = leaf::editing(module, site.replacement);
-    let editing = directive.map(|d| d.id);
-    let visibility = directive.map_or(Visibility::Private, |d| d.visibility);
+    let mut edit = ImportEdit::at(view, module, site.replacement, cancel)?;
+    let editing = edit.directive.map(|d| d.id);
+    let written;
+    let suffix = if site.following == Some(TokenKind::ColonColon) {
+        // A group prefix or glob changes a set of bindings, not one leaf.
+        let Some(directive) = edit
+            .directive
+            .filter(|d| matches!(d.kind, ImportKind::Named { .. }))
+        else {
+            return Ok(Vec::new());
+        };
+        written = directive.path.segments();
+        let Some((_, tail)) = written
+            .strip_prefix(segments)
+            .and_then(|parts| parts.split_first())
+        else {
+            return Ok(Vec::new());
+        };
+        if tail.is_empty() {
+            return Ok(Vec::new());
+        }
+        tail
+    } else {
+        &[][..]
+    };
     let alias = site.enclosing.iter().rev().find_map(|node| match node {
         NodeRef::UseTree(tree) => tree.alias().map(|name| name.source_text()),
         _ => None,
@@ -582,36 +606,45 @@ fn import_items(
     }
     let mut result = Vec::new();
     let mut path = segments.to_vec();
+    let fixed_name = alias.or_else(|| suffix.last().copied());
     for spelling in spellings {
         cancel.check()?;
+        path.truncate(segments.len());
         path.push(spelling);
+        // Display the edited qualifier but validate the complete resulting leaf.
+        let qualifier = if suffix.is_empty() {
+            None
+        } else {
+            let Some(hit) = names
+                .catalog
+                .absolute(&context, &path, NameNamespace::Type, cancel)?
+                .hit()
+            else {
+                continue;
+            };
+            path.extend_from_slice(suffix);
+            Some(hit)
+        };
         let Some(leaf) = Leaf::lookup(module, &path, editing, cancel)? else {
             break;
         };
-        path.pop();
-        let traversal = site.following == Some(TokenKind::ColonColon);
-        let bindings = leaf.bindings(view, module, visibility);
-        let terminal = !traversal
-            && bindings.is_some()
-            && !leaf.conflicts(module, alias.unwrap_or(spelling), editing);
-        for ns in NameNamespace::ALL {
-            let Some(hit) = leaf.hit(ns) else { continue };
-            if !terminal
-                && (ns != NameNamespace::Type
-                    || (!traversal && !segments.is_empty())
-                    || !matches!(
-                        names.catalog.namespace_of(&context, &hit.target, cancel)?,
-                        NamespaceResult::Found(_)
-                    ))
-            {
-                continue;
-            }
-            if let Some(mut item) = target(view, module, spelling, hit.clone())
-                && item.kind != CompletionKind::Method
-            {
-                item.bindings = terminal.then(|| bindings.clone()).flatten();
-                result.push(item);
-            }
+        let Some(bindings) = edit.bindings(&leaf, fixed_name.unwrap_or(spelling), cancel)? else {
+            continue;
+        };
+        // One menu edit imports both slots. Prefer Type for display even
+        // when a different struct supplies the Value through a glob.
+        let display = qualifier.or_else(|| {
+            NameNamespace::ALL
+                .into_iter()
+                .find_map(|ns| leaf.hit(ns).cloned())
+        });
+        if let Some(hit) = display
+            && let Some(mut item) = target(view, module, spelling, hit)
+            && item.kind != CompletionKind::Method
+        {
+            item.unit_constructor = false;
+            item.bindings = Some(bindings);
+            result.push(item);
         }
     }
     Ok(result)
@@ -1136,7 +1169,7 @@ fn target(
 ) -> Option<CompletionCandidate> {
     let catalog = &importer.names().catalog;
     let (id, kind) = match hit.target {
-        ResolvedTarget::Source(source) => {
+        ResolvedTarget::Source(source) | ResolvedTarget::UnitConstructor(source) => {
             let id = catalog.source_definition(&source)?;
             (Some(id), kind(id.kind()?)?)
         }
@@ -1166,6 +1199,7 @@ fn target(
             item.declaration = identity;
             item
         };
+    result.unit_constructor = matches!(hit.target, ResolvedTarget::UnitConstructor(_));
     if result.label != spelling {
         result.label = spelling.into();
     }

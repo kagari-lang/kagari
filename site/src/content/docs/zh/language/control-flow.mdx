@@ -9,7 +9,7 @@ Kagari 的大多数控制流结构都是**表达式**：代码块、`if`/`else`�
 
 ## 检查溢出算术与运算符
 
-标准整数运算符（`+`、`-`、`*`、`/`、`%` 以及复合赋值 `+=` 等）默认开启**溢出检查**——发生溢出或除零时会干净地触发 Trap，而不会静默回绕：
+整数加、减、乘和取负溢出时，CLI 的 `dev` 脚本配置会触发 Trap，`--release` 则回绕。编译源码时可用 `--overflow-checks on` 或 `off` 覆盖配置；运行已有产物时沿用构建时的策略。整数 `/` 和 `%` 遇到零除数，或有符号最小值 `MIN` 与 `-1` 的组合时，始终触发 Trap。
 
 ```kagari
 val sum = 20 + 22;                    // 42
@@ -111,4 +111,4 @@ fn main() {
 ## 延伸阅读
 
 - 下一章：<a href={zhPage('language/functions')}>函数与闭包</a>
-- 规范文档：<a href={source('docs/spec/syntax.md#expressions-and-control-flow')}>表达式与控制流规范</a>
+- 规范文档：<a href={source('docs/spec/syntax.md#expressions')}>表达式与控制流规范</a>

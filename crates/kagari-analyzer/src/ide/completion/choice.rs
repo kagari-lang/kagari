@@ -4,9 +4,12 @@ use super::{
     CompletionCandidate, CompletionKind, CompletionRelevance, CompletionSite, Insertion,
     InsertionStyle, NameRole, SiteKind, ValueUse, context, detail,
     expected::{self, Destination},
-    variant_of,
+    units, variant_of,
 };
-use crate::file::FileQueries;
+use crate::{
+    file::FileQueries,
+    ide::{signature::semantic, visibility::hidden_types},
+};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
@@ -85,7 +88,9 @@ impl Decision {
         } else {
             GenericBounds::default()
         };
-        let explicit = if expected.is_some() && expression {
+        let explicit = if expression
+            && (expected.is_some() || site.following == Some(TokenKind::ColonColon))
+        {
             expected::explicit_arguments(module, site, file, cancel)?
         } else {
             None
@@ -156,6 +161,24 @@ impl Decision {
         collision: bool,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
+        if item.unit_constructor {
+            if self.expression {
+                item.ty = units::value_type(
+                    view,
+                    item,
+                    self.expected.as_ref().map(|dest| &dest.ty),
+                    self.explicit.as_deref(),
+                );
+            }
+            // Both matched and constructed values can carry private arguments
+            // inferred from a public factory. Redact only the rendered detail.
+            if let Some(ty) = &item.ty
+                && let Some(module) = view.module_by_identity(&self.module)
+            {
+                let hidden = hidden_types(module, [ty], cancel)?;
+                item.detail = Some(semantic::display_type(view, ty, &hidden));
+            }
+        }
         if let Some(expected) = &self.expected
             && item.ty.is_none()
             && variant_of(item, &expected.ty)

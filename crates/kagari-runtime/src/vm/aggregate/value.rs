@@ -42,6 +42,20 @@ impl Components {
         let valid = match (shape, words, root) {
             (GroupLayout::Enum(layout), ScalarGroup::Two(pair), None) => layout.valid(pair),
             (
+                GroupLayout::ProductEnum {
+                    product_tag,
+                    scalar,
+                },
+                ScalarGroup::Two([tag, bits]),
+                None,
+            ) => {
+                if tag == u64::from(product_tag) {
+                    valid_scalar_bits(scalar, bits)
+                } else {
+                    tag <= 1 && bits == 0
+                }
+            }
+            (
                 GroupLayout::Nested { outer, inner },
                 ScalarGroup::Three([tag, child, bits]),
                 None,
@@ -109,6 +123,27 @@ impl Execution<'_> {
                     _ => Err(Fault::InvalidAggregateLayout),
                 }
             }
+            (GroupLayout::ProductEnum { product_tag, .. }, ScalarGroup::Two([tag, bits]), None) => {
+                let tag = u16::try_from(tag).map_err(|_| Fault::InvalidAggregateLayout)?;
+                if tag != product_tag {
+                    return self.enum_leaf(tag, None, false);
+                }
+                // Admit the entire tree before allocating either object, as
+                // for VM frame packing. The fresh child needs no intervening poll.
+                let charge = self
+                    .heap
+                    .upcoming_tail_bytes(0, 1)?
+                    .checked_add(self.heap.upcoming_tail_bytes(1, 0)?)
+                    .ok_or(Fault::InvalidAggregateLayout)?;
+                let epoch = self.native_lease().epoch();
+                // SAFETY: the supplying frame is published. The child has no
+                // edges and no collection can occur before the wrapper owns it.
+                unsafe {
+                    self.poll_heap(charge)?;
+                    let child = self.heap.alloc_struct(epoch, &[], &[bits])?;
+                    Ok(self.heap.alloc_edge(tag, child)?)
+                }
+            }
             (GroupLayout::RootTuple { .. }, ScalarGroup::One(scalars), Some(root)) => {
                 self.poll_tail([1, 1])?;
                 // SAFETY: the original argument, captured field or returning
@@ -151,17 +186,30 @@ impl Execution<'_> {
         let invalid = Fault::InvalidAggregateLayout;
         let words = match shape {
             GroupLayout::Enum(layout) => ScalarGroup::Two(self.split_wide(layout, value)?),
+            GroupLayout::ProductEnum { product_tag, .. } => {
+                let mut inline = None;
+                // SAFETY: the supplying bank keeps the complete tree live.
+                let (tag, edges, fields) = unsafe { self.heap.enum_tail(value, &mut inline)? }
+                    .ok_or(Fault::InvalidAggregateLayout)?;
+                let bits = match (tag == product_tag, edges, fields) {
+                    (true, [child], []) => {
+                        // SAFETY: the wrapper retains this one-word value struct.
+                        let Some(([], [bits])) = (unsafe { self.heap.fields(*child, None) }) else {
+                            return Err(invalid);
+                        };
+                        *bits
+                    }
+                    (false, [], []) => 0,
+                    _ => return Err(invalid),
+                };
+                ScalarGroup::Two([u64::from(tag), bits])
+            }
             GroupLayout::Nested { outer, inner } => {
-                let mut inline = 0;
+                let mut inline = None;
                 // SAFETY: the argument window or returning frame roots the
                 // wrapper and its child throughout these non-collecting reads.
-                let (tag, edges, fields) = unsafe {
-                    (
-                        self.heap.layout_tag(value)?,
-                        self.heap.refs(value)?,
-                        self.heap.value_scalars(value, &mut inline)?,
-                    )
-                };
+                let (tag, edges, fields) = unsafe { self.heap.enum_tail(value, &mut inline)? }
+                    .ok_or(Fault::InvalidAggregateLayout)?;
                 let [child, bits] = match (outer.nested_width(u64::from(tag)), edges, fields) {
                     (Some(0), [], []) => [0, 0],
                     (Some(1), [], [bits]) => [0, *bits],
@@ -173,13 +221,8 @@ impl Execution<'_> {
             GroupLayout::RootEnum { root_tag, .. } => {
                 // SAFETY: the checked wrapper is live in the staged window
                 // or returning frame. Neither alternative is immediate.
-                let (tag, edges, fields) = unsafe {
-                    (
-                        self.heap.layout_tag(value)?,
-                        self.heap.refs(value)?,
-                        self.heap.scalars(value)?,
-                    )
-                };
+                let (tag, edges, fields) = unsafe { self.heap.boxed_enum_tail(value)? }
+                    .ok_or(Fault::InvalidAggregateLayout)?;
                 let (bits, root) = match (tag == root_tag, edges, fields) {
                     (true, [edge], []) => (0, *edge),
                     (false, [], [bits]) => (*bits, GcSlot::NULL),
@@ -225,16 +268,11 @@ impl Execution<'_> {
     }
 
     fn split_wide(&self, layout: WideEnum, value: GcSlot) -> Result<[u64; 2], Fault> {
-        let mut inline = 0;
+        let mut inline = None;
         // SAFETY: the verified argument or return value keeps this leaf
         // live, directly or via the shared outer variant's single edge.
-        let (tag, edges, fields) = unsafe {
-            (
-                self.heap.layout_tag(value)?,
-                self.heap.refs(value)?,
-                self.heap.value_scalars(value, &mut inline)?,
-            )
-        };
+        let (tag, edges, fields) = unsafe { self.heap.enum_tail(value, &mut inline)? }
+            .ok_or(Fault::InvalidAggregateLayout)?;
         if !edges.is_empty() || fields.len() != usize::from(layout.has_payload(tag)) {
             return Err(Fault::InvalidAggregateLayout);
         }

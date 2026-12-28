@@ -8,7 +8,11 @@
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::verify::{ParkLiveness, frame::Frame};
-use kagari_exec::abi::representation::SlotBank;
+use kagari_exec::{
+    abi::representation::SlotBank,
+    layout::frame::{Layout, Offset},
+};
+use kagari_types::ty::Ty;
 
 use crate::{
     code::CodeLease,
@@ -41,6 +45,33 @@ struct ParkedRef {
     index: usize,
     slot: GcSlot,
     watch_only: bool,
+}
+
+pub(super) enum ParkedWatch {
+    Ready(WatchValue),
+    Pack(WatchPack),
+}
+
+/// Only coordinates and immutable metadata cross the actor's poll.
+pub(super) struct WatchPack {
+    pub(super) bytes: usize,
+    start: Offset,
+    layout: Arc<Layout>,
+    epoch: u64,
+    ty: Ty,
+}
+
+impl WatchPack {
+    pub(super) fn finish(
+        self,
+        chain: &ParkedChain,
+        heap: &mut GcHeap,
+    ) -> Result<WatchValue, Fault> {
+        let words = chain.snapshot(self.start, &self.layout);
+        let value = words.pack(heap, &self.layout, self.epoch)?;
+        // SAFETY: no collection separates the fresh allocation from registration.
+        Ok(WatchValue::reference(self.ty, unsafe { heap.root(value) }?))
+    }
 }
 
 impl ParkedChain {
@@ -145,13 +176,13 @@ impl ParkedChain {
         Ok(())
     }
 
-    pub(super) fn watch(
+    pub(super) fn prepare_watch(
         &self,
         heap: &mut GcHeap,
         depth: usize,
         name: &str,
-    ) -> Result<WatchValue, Fault> {
-        let unavailable = WatchValue::UNAVAILABLE;
+    ) -> Result<ParkedWatch, Fault> {
+        let unavailable = ParkedWatch::Ready(WatchValue::UNAVAILABLE);
         let Some(saved) = self.frames.iter().rev().nth(depth) else {
             return Ok(unavailable);
         };
@@ -161,48 +192,57 @@ impl ParkedChain {
             return Ok(unavailable);
         };
         let slot = usize::from(local.slot);
-        let ty = &binding.ty;
-        let scalars = &self.scalars[frame.scalar_base as usize..];
+        let ty = binding.ty.clone();
         if local.bank == SlotBank::Scalar {
-            return Ok(WatchValue::scalar_value(ty.clone(), scalars[slot]));
+            let bits = self.scalars[frame.scalar_base as usize + slot];
+            return Ok(ParkedWatch::Ready(WatchValue::scalar_value(ty, bits)));
         }
-        let edge = |index: usize| {
-            self.refs
-                .binary_search_by_key(&index, |value| value.index)
-                .ok()
-                .map(|found| self.refs[found].slot)
-        };
-        let value = if let Some(home) = body.values.as_ref().and_then(|map| map.home(slot)) {
+        if let Some(home) = body.values.as_ref().and_then(|map| map.home(slot)) {
             let mask = body.park(frame.pc).expect("verified Await site");
             let [program, watched] = mask.words(slot / 64);
             if (program | watched) & (1 << (slot % 64)) == 0 {
                 return Ok(unavailable);
             }
-            let mut snapshot = Snapshot::EMPTY;
-            let width = home.layout.width;
-            let start = home.start;
-            let end = start.plus(width);
-            snapshot.scalars[..usize::from(width.scalars)]
-                .copy_from_slice(&scalars[start.scalars..end.scalars]);
-            for (i, pos) in (start.roots..end.roots).enumerate() {
-                snapshot.roots[i] = edge(frame.ref_base as usize + pos).unwrap_or(GcSlot::NULL);
-            }
-            match snapshot.pack(heap, &home.layout, saved.lease.epoch()) {
-                Ok(value) => value,
+            let start = frame.absolute(home.start);
+            let words = self.snapshot(start, &home.layout);
+            let bytes = match words.charge(heap, &home.layout) {
+                Ok(bytes) => bytes,
                 Err(Fault::InvalidAggregateLayout) => return Ok(unavailable),
                 Err(fault) => return Err(fault),
-            }
-        } else {
-            let Some(value) = edge(frame.ref_base as usize + slot) else {
-                return Ok(unavailable);
             };
-            value
+            return Ok(ParkedWatch::Pack(WatchPack {
+                bytes,
+                start,
+                layout: Arc::clone(&home.layout),
+                epoch: saved.lease.epoch(),
+                ty,
+            }));
+        }
+        let Some(value) = self.edge(frame.ref_base as usize + slot) else {
+            return Ok(unavailable);
         };
         // SAFETY: this chain's aggregate root protects the saved edge
         // in the same actor heap until registration succeeds.
-        Ok(WatchValue::reference(ty.clone(), unsafe {
-            heap.root(value)
-        }?))
+        let root = unsafe { heap.root(value) }?;
+        Ok(ParkedWatch::Ready(WatchValue::reference(ty, root)))
+    }
+
+    fn edge(&self, index: usize) -> Option<GcSlot> {
+        self.refs
+            .binary_search_by_key(&index, |value| value.index)
+            .ok()
+            .map(|found| self.refs[found].slot)
+    }
+
+    fn snapshot(&self, start: Offset, layout: &Layout) -> Snapshot {
+        let mut words = Snapshot::EMPTY;
+        let end = start.plus(layout.width);
+        words.scalars[..usize::from(layout.width.scalars)]
+            .copy_from_slice(&self.scalars[start.scalars..end.scalars]);
+        for (i, pos) in (start.roots..end.roots).enumerate() {
+            words.roots[i] = self.edge(pos).unwrap_or(GcSlot::NULL);
+        }
+        words
     }
 
     pub(super) fn location(&self, depth: usize) -> Option<Location> {

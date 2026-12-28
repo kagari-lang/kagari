@@ -253,6 +253,7 @@ fn project(
                     let mut item = CompletionCandidate::plain(&route.label, kind);
                     item.declaration = Some(DeclarationId::Definition(route.target.clone()));
                     item.origin = Some(route.origin);
+                    item.unit_constructor = route.unit_constructor;
                     item
                 }
             };
@@ -280,6 +281,7 @@ fn project(
 fn agree(group: &mut Group, item: CompletionCandidate) -> bool {
     if let Some(first) = group.first_mut() {
         if first.kind != item.kind
+            || first.unit_constructor != item.unit_constructor
             || first.insertion != item.insertion
             || first.bindings != item.bindings
             || first.trait_import != item.trait_import

@@ -1,11 +1,64 @@
 use crate::AnalyzerQueries;
 use crate::file::FileQueries;
 use crate::query_tests::imports_tests::insert;
-use kagari_sema::db::SemanticDb;
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
+
+#[test]
+fn unit_form_edits_refresh_an_untouched_consumer_like_fresh_analysis() {
+    let mut sources = SourceDatabase::default();
+    let api = insert(&mut sources, "api", "");
+    let text = "use pkg::api::Tag; fn make() -> Tag<i32> { Tag::<i32> }";
+    let root = insert(&mut sources, "root", text);
+    let value = text.find("Tag::<").unwrap();
+    let cancel = Default::default();
+    let mut db = SemanticDb::default();
+    for form in [" {}", "", ";", " {}"] {
+        let provider = format!("pub struct Tag<T>{form}\npub fn next() {{}}");
+        sources
+            .set("mem://api", provider, SourceLayer::Overlay)
+            .unwrap();
+        let warm = db.snapshot(sources.snapshot(), &cancel).unwrap();
+        let fresh = SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap();
+        let inspect = |view: &ProjectView| {
+            let queries = view.queries();
+            let definition = queries.definition_location(root, value, &cancel).unwrap();
+            let list = queries
+                .completion(root, value + 2, None, Default::default(), &cancel)
+                .unwrap()
+                .unwrap();
+            let tags: Vec<_> = list
+                .candidates
+                .into_iter()
+                .filter(|item| item.label == "Tag")
+                .collect();
+            (view.diagnostics(root, &cancel).unwrap(), definition, tags)
+        };
+        let result = inspect(&warm);
+        assert_eq!(result, inspect(&fresh), "{form:?}");
+        let (diagnostics, definition, tags) = result;
+        assert_eq!(
+            warm.diagnostics(api, &cancel).unwrap().is_empty(),
+            !form.is_empty()
+        );
+        if form == ";" {
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            let origin = definition.unwrap();
+            assert_eq!(origin.file, api);
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].origin, Some(origin));
+        } else {
+            assert!(!diagnostics.is_empty());
+            assert!(definition.is_none(), "{form:?}: {definition:?}");
+            assert!(tags.is_empty(), "{form:?}: {tags:?}");
+        }
+    }
+}
 
 #[test]
 fn transitive_alias_rename_invalidates_unchanged_caller() {

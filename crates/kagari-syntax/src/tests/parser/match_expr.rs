@@ -9,6 +9,7 @@ use crate::{
     kind::SyntaxKind,
     tests::common,
 };
+use kagari_source::diagnostic::DiagnosticKind;
 
 #[test]
 fn parses_match_expression_with_simple_patterns() {
@@ -53,6 +54,61 @@ fn parses_match_expression_with_simple_patterns() {
             assert!(wildcard.is_wildcard());
         }
         other => panic!("unexpected tail expression: {other:?}"),
+    }
+}
+
+#[test]
+fn constructor_patterns_retain_arguments_and_empty_parentheses_independently() {
+    for (suffix, arguments, positional) in [
+        ("", None, false),
+        ("()", None, true),
+        ("::<bool>", Some("<bool>"), false),
+        ("::<bool>()", Some("<bool>"), true),
+    ] {
+        let text = format!("fn f() {{ match x {{ api::Tag{suffix} => api::Tag{suffix} }} }}");
+        let parsed = common::parse(&text);
+        let diagnostics = parsed.diagnostics();
+        if arguments.is_some() {
+            let [error] = diagnostics.as_slice() else {
+                panic!("{text}: {diagnostics:?}");
+            };
+            assert_eq!(
+                error.kind,
+                DiagnosticKind::UnsupportedSyntax {
+                    feature: "explicit type arguments in patterns"
+                }
+            );
+            let span = error.span.unwrap();
+            assert_eq!(span.start, text.find('<').unwrap());
+            assert_eq!(&text[span.start..span.end], "<");
+        } else {
+            assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
+        }
+        let module = parsed.module();
+        let ExprView::MatchExpr(expr) = common::first_function(&module)
+            .body()
+            .unwrap()
+            .tail_expr()
+            .unwrap()
+        else {
+            panic!("expected match");
+        };
+        let arm = expr.arms().arms().next().unwrap();
+        let pattern = arm.pattern().unwrap();
+        assert_eq!(pattern.is_tuple_struct(), positional);
+        assert_eq!(pattern.elements().count(), 0);
+        let path = pattern.path().unwrap();
+        assert_eq!(path.name_text().as_deref(), Some("api::Tag"));
+        assert_eq!(
+            path.generic_args().map(|args| args.source_text()),
+            arguments
+        );
+        let expr_args = match arm.expr().unwrap() {
+            ExprView::CallExpr(call) if positional => call.generic_args(),
+            ExprView::PathExpr(path) if !positional => path.generic_args(),
+            other => panic!("unexpected expression: {other:?}"),
+        };
+        assert_eq!(expr_args.map(|args| args.source_text()), arguments);
     }
 }
 

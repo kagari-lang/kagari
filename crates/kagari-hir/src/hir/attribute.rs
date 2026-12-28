@@ -40,12 +40,21 @@ pub enum AttributeTarget {
 /// A lowered attribute attached to a source item, without interpretation of its policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttributeFact {
-    /// Attribute name as written; recovery may produce an empty name.
+    /// Normalized path without trivia. Recovery may produce an empty name.
     pub name: String,
     /// Exclusive authored form, including missing values and retained recovery.
     pub form: AttributeForm,
     /// Declaration/member in the matching module, never a portable cross-lowering ID.
     pub target: AttributeTarget,
+}
+
+impl AttributeFact {
+    /// Split a tool attribute into its namespace and remaining path.
+    /// For `#[editor::panel::hidden]` this yields `("editor", "panel::hidden")`.
+    /// A bare name such as `derive` has no namespace.
+    pub fn qualified_name(&self) -> Option<(&str, &str)> {
+        self.name.split_once("::")
+    }
 }
 
 /// Exclusive attribute syntax; empty arguments differ from a bare attribute.

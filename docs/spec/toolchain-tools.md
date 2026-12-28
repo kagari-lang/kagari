@@ -325,10 +325,32 @@ is reported in each. Request-wide errors have no variant.
 
 ## Script testing
 
+A library can put private tests beside the code they exercise. For a
+package named `combat` with the standard prelude:
+
+```text
+fn damage(attack: i32, defense: i32) -> i32 {
+    attack - defense
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn damage_reduces_defense() {
+        assert_eq(super::damage(10, 3), 7);
+    }
+}
+```
+
+`kg test -p combat --list` lists `combat::tests::damage_reduces_defense`.
+`kg test damage_reduces_defense` runs the match. The surrounding condition
+keeps the module and any helpers test-only; a module-level `#[test]` alone
+already selects its function. No `main` is required or invoked by the runner.
+
 `kg test [FILTER]` uses project selection, including `--manifest-path`,
 `--input-root`, repeated `-p` or `--workspace`, and the normal resolution
 and lock flags. Publish a lock only for a complete capture. Each selected
-member is checked separately with [test items](syntax.md#test-selection)
+member is checked separately with [test items](packages.md#test-selection)
 enabled only in that root. A production check is still a separate operation.
 No source-file mode, host contract, watch, compiled delivery or build cache
 is involved. Use [SDK suites](embedding-api.md#script-test-suites) to
@@ -337,14 +359,30 @@ provide real host bindings. The CLI installs its standard services.
 Process roots in member directory order. Check the entire variant before
 matching a nonempty case-sensitive substring against the package-qualified
 names. Order cases by module segments then function name. `--list` stops
-after checking. Skip executable preparation for a root without matches.
-Otherwise bind the entire inventory before running any selected case.
+after checking, before lowering, linking, initialization or invocation.
+Listing therefore cannot certify provider availability. Skip executable
+preparation for a root without matches. Otherwise compile, verify and link
+once for that root. Bind the entire checked inventory before running any
+selected case; one missing binding prevents all invocations in that root.
+
+Only the checked declaration can select a case. The [suite adapter](../architecture/script-testing.md#one-inventory-two-consumers)
+preserves ordinary source visibility and executable verification.
+
 Use the interpreter and development arithmetic. Run serially with a fresh
-actor for each invocation. `-j N` / `--jobs N` bounds compilation only.
+actor for each invocation. `-j N` / `--jobs N` requires a positive integer
+and bounds compilation only, within a root. See the [serial execution decision](../architecture/script-testing.md#st06-execution-measurements).
+Release each suite in turn.
 Continue after a failed case or independent root failure. On cancellation
 stop scheduling and apply the usual [cancellation contract](execution.md#opt-in-execution-cancellation).
 
-Text lists and results go to stdout. Quiet preserves names in list mode,
+Unit return passes. Use the [standard assertions](failure-semantics.md#explicit-script-failures);
+report the original error kind, not a classification inferred from text.
+For example, a trap evaluating an assertion's message remains that trap.
+Cancellation is not an assertion failure.
+
+Text lists and results go to stdout; diagnostics go to stderr. Reset and
+drain the installed sinks around each case, including traps. This does not
+redirect arbitrary process output. Quiet preserves names in list mode,
 failures and the case summary. Report script output on failures and
 cancellation. Retain at most the first 64 KiB of complete UTF-8 characters
 per invocation across text and enabled log output. Truncation never fails
@@ -361,7 +399,8 @@ or cancellation is `not_run`. Unchecked roots contribute no cases.
 Failed checks, preparation and cases fail their root. Incomplete capture
 and cancellation count as incomplete. Exit 1 also applies when an explicit
 filter matches nothing across a completely checked selection, including
-listing. Zero cases without a filter succeeds. Usage errors exit 2.
+listing. This global failure need not fail any individual root. Zero cases
+without a filter succeeds. An empty filter is a usage error (exit 2).
 
 ## Exact build reuse
 
@@ -610,6 +649,7 @@ newline = "preserve"
 unused_binding = "warn"
 unused_parameter = "warn"
 derived_hash_with_manual_eq = "warn"
+suspicious_pattern = "warn"
 unnecessary_var = "warn"
 non_snake_case = "warn"
 non_upper_camel_case = "warn"
@@ -659,9 +699,9 @@ preserve `tool::` metadata opaquely, so malformed optional policy does not becom
 language error in those paths. Other tool metadata remains opaque. Required parser,
 resolution, typing, declaration and boundary diagnostics never enter lint policy.
 
-## Six initial rules
+## Lint rules
 
-All six default to **warn**. Findings include source locations and explanatory
+All rules default to **warn**. Findings include source locations and explanatory
 notes, with no executable edits. The static [registry](../../crates/kagari-lint/src/registry.rs)
 is also exposed by `kg lint --list-rules` and `kg explain RULE`.
 
@@ -675,12 +715,30 @@ reported compiler rule or lint.
 | Rule | Scope and rationale | Warn / accepted example | Limits and exemptions |
 | --- | --- | --- | --- |
 | `derived_hash_with_manual_eq` | A derived Hash overlaps handwritten PartialEq in the same package. Equal keys must hash alike. | Manual comparison ignores a field but derived hashing includes it / derive both or implement both consistently | Uses coherence overlap, including sibling modules and generic receivers. Does not prove bound satisfiability or inspect method bodies. |
+| `suspicious_pattern` | An irrefutable binding condition, a constructor selected by field shorthand, or a bare match arm hiding a constant | `if val x = n {}` / `val x = n;` | Uses checked patterns, not capitalization. No automatic rewrite. |
 | `unused_binding` | Local and pattern bindings with no resolved reads; distinct shadowed identities stay distinct | `val unused = record_event();` / `val _unused = record_event();` | Closure reads count; writes alone do not. An initializer may have effects, so deletion is never suggested. |
 | `unused_parameter` | Unread parameters of source function and closure bodies | `fn f(value:i32) {}` / `fn f(_value:i32) {}` | Excludes bodyless signatures, implicit `self`, and underscore names. |
 | `unnecessary_var` | Initialized local `var` with no rebinding | `var count=1; consume(count);` / `var count=1; count+=1;` | Direct/compound writes and nested closure writes count. Member mutation is not rebinding. Captured variables and deferred initialization are conservatively excluded. |
 | `non_snake_case` | Functions/methods, modules, fields, locals and parameters | `fn BadName() {}` / `fn good_name() {}` | Trait implementation methods follow the declaration and are exempt independently; the trait declaration itself can warn. |
 | `non_upper_camel_case` | Named types, traits, generic type parameters, associated types and enum variants | `struct bad_name {}` / `struct GoodName {}` | Acronyms such as `HTTPServer` are accepted; internal underscores are discouraged. |
 | `non_upper_case_globals` | Top-level and associated constants | `const limit:i32=1;` / `const LIMIT:i32=1;` | Ordinary `val` bindings are not constants. |
+
+`suspicious_pattern` uses [pattern resolution](syntax.md#blocks-and-statements)
+without changing it. An irrefutable `if val` or `while val` matches whenever
+its initializer produces a value. A qualified constructor or a braced pattern
+without bindings does not trigger the condition warning. For `struct Token;`,
+`Box { Token }` matches the constructor instead of binding the field; use
+`Box { Token: saved }` to retain the field or `Box { Token: self::Token }`
+to match explicitly. This shorthand warning also applies to enum variants.
+Ordinary constructor arms and ordinary `val` declarations do not warn.
+
+With `const LIMIT: i32 = 10;`, `match 42 { LIMIT => LIMIT }` returns 42.
+The bare arm binds a local, not a constant comparison. This warning requires
+a constant in the module's Value scope (including imports) and no competing
+lexical declaration of that name in the same function. It skips local
+functions, static initializers and nested binding leaves. Use an explicit
+comparison when needed. These findings are optional lint evidence only;
+`check` and `build` do not apply the rule.
 
 The mixed implementation warning points at the selected `Hash` request.
 Related locations identify the handwritten implementations, including

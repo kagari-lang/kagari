@@ -115,7 +115,7 @@ impl Parser<'_> {
                 Built::present(Pattern::Wildcard(token), self.completed_depth)
             }
             _ if self.value_path_starts() => {
-                let path = self.parse_path_expr();
+                let path = self.parse_pattern_path();
                 if self.at(TokenKind::LParen) {
                     let mark = self.begin_at(self.first(&path, self.cursor()), path.depth);
                     let open = self.take();
@@ -200,7 +200,7 @@ impl Parser<'_> {
             }
         };
         let end = if self.value_path_starts() {
-            match self.parse_path_expr().node {
+            match self.parse_pattern_path().node {
                 Required::Present(value) => Required::Present(PatternBound::Path(value)),
                 Required::Missing { at } => Required::Missing { at },
             }

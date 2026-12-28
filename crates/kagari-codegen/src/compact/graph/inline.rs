@@ -180,6 +180,12 @@ impl Expander<'_> {
         let Some(guards) = &self.original_guards[site.target] else {
             return Ok(false);
         };
+        // The verified result type fixes the group layout, but a recovered
+        // target and its caller can independently require managed transport.
+        // A one-word group and a root have equal arity after splicing.
+        if matches!(site.result, JitSlot::Group(..)) != child.group_result.is_some() {
+            return Ok(false);
+        }
         let cost = self.costs[site.target];
         if cost.minimum > *growth
             || cost.reaches_cycle && body.banked()

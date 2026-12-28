@@ -183,7 +183,7 @@ typed constant decoding and native adapters construct the canonical form for
 their declared output. Managed reads, staged call arguments, return values
 and parked frames carry forward the bits of an already admitted value.
 Raw scalar arguments and completions validate the exact target domain before
-they enter those paths. See the [producer and boundary inventory](../../performance-baseline.md#g6--ie11-canonical-carrier-proof-before-editing).
+they enter those paths.
 
 See [execution](../../spec/execution.md#common-executable-contract) and
 [the Runtime architecture](../runtime.md). Performance measurements live with the
@@ -244,7 +244,7 @@ address is serialized, stored in a frame or trusted from a script.
   check the entire unsigned index against the u32 length, physical
   kind and stored carrier. A vacant reference cannot complete a read.
   Direct reference stores require both Host clearance and unchanged
-  [collector metadata](../../gc-implementation-design.md#arrays-and-generated-stores).
+  [collector metadata](../gc.md#arrays-and-generated-stores).
   Return to Rust **before** the store for the first registration of
   an old parent or the first write to a clean card. A later store
   to the same dirty card can complete in the segment.

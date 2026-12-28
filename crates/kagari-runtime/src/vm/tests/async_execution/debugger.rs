@@ -5,17 +5,96 @@ use kagari_bytecode::word::Opcode;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use crate::vm::{
-    Argument, RuntimeLimits, Value, Vm,
-    debug::{DebugPoint, DebugTarget, Step, StepMode},
-    driver::DriveStatus,
-    publication::SharedProgram,
+use crate::{
+    heap::GcError,
+    vm::{
+        Argument, Fault, RuntimeLimits, Value, Vm,
+        debug::{DebugPoint, DebugTarget, Step, StepMode},
+        driver::DriveStatus,
+        publication::SharedProgram,
+    },
 };
 
 use super::{assert_scalar_outcome, compile, link, patch, run_root, sources};
 
 const URI: &str = "compact-kernel-async-debugger.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-async-debugger.kgr");
+
+#[test]
+fn component_watches_admit_the_whole_value_and_keep_watch_only_edges() {
+    let cancel = CancellationToken::default();
+    let product = compile(URI, SOURCE, OptLevel::None, &cancel);
+    let (initial, [components]) = link(product, ["components"], &cancel);
+    let limits = RuntimeLimits {
+        max_heap_bytes: 4096,
+        ..RuntimeLimits::default()
+    };
+    let mut vm = Vm::actor(Arc::new(SharedProgram::new(initial)), limits);
+    let (gate, done) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+    let future = run_root(
+        &mut vm,
+        &components,
+        &[Argument::Ref(&gate), Argument::Scalar(11)],
+        &cancel,
+    );
+    let task = vm.start_task(&future).unwrap();
+    let child = vm.heap.upcoming_tail_bytes(0, 1).unwrap();
+    let total = child + vm.heap.upcoming_tail_bytes(2, 0).unwrap();
+    let mut running = None;
+    let mut observe = |point: &mut DebugPoint<'_, '_>| {
+        if point.opcode() == Opcode::Await {
+            // Exceed the heap without letting a previous observation root the array.
+            for _ in 0..=limits.max_heap_bytes / total {
+                drop(point.watch(0, "pair").unwrap());
+            }
+            running = Some(point.watch(0, "pair").unwrap());
+        }
+    };
+    assert_eq!(
+        vm.drive_observed(&mut observe, None).unwrap(),
+        DriveStatus::Waiting
+    );
+    // SAFETY: the actor is idle; the continuation and observation own roots.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    let baseline = vm.heap.live_bytes();
+    vm.heap.set_heap_limit(baseline + child);
+    assert!(matches!(
+        vm.watch_parked(&task, 0, "pair"),
+        Err(Fault::Heap(GcError::LimitExceeded))
+    ));
+    assert_eq!(vm.heap.live_bytes(), baseline, "partial child allocation");
+
+    vm.heap.set_heap_limit(baseline + total);
+    let garbage = vm.heap.alloc_leaf(0, &[0]).unwrap();
+    // SAFETY: all actor roots are registered; only the new leaf is discarded.
+    unsafe { vm.heap.leave_pending_sweep(garbage) };
+    assert_eq!(vm.heap.live_bytes(), baseline + child);
+    let parked = vm.watch_parked(&task, 0, "pair").unwrap();
+    assert_eq!(vm.heap.live_bytes(), baseline + total);
+    vm.heap.set_heap_limit(limits.max_heap_bytes);
+    let empty = vm.watch_parked(&task, 0, "selection").unwrap();
+    let empty = vm.heap.root_slot(empty.root().unwrap().root()).unwrap();
+    // SAFETY: the selected empty case needs no edge from the Full alternative.
+    assert_eq!(unsafe { vm.heap.layout_tag(empty) }.unwrap(), 0);
+    assert!(done.complete(Value::Scalar(7)).unwrap());
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+    assert_scalar_outcome(&task, 18);
+    // SAFETY: the two independent observations outlive the retired frame.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    let arrays = [running.unwrap(), parked].map(|watch| {
+        let pair = vm.heap.root_slot(watch.root().unwrap().root()).unwrap();
+        // SAFETY: the watch roots the tuple and its two children throughout.
+        unsafe {
+            let &[id, array] = vm.heap.refs(pair).unwrap() else {
+                panic!("expected an Id and an array");
+            };
+            assert_eq!(vm.heap.scalars(id).unwrap(), [11]);
+            assert_eq!(vm.heap.array_scalar(array, 1), Ok(37));
+            array
+        }
+    });
+    assert_eq!(arrays[0], arrays[1]);
+}
 
 #[test]
 fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() {

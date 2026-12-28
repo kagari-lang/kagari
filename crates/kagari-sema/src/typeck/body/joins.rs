@@ -110,7 +110,7 @@ impl BodyChecker<'_> {
         let scrutinee_ty = if scrutinee_completes {
             scrutinee_ty
         } else {
-            Ty::unknown()
+            Ty::builtin(BuiltinType::Never)
         };
         let before_arms = self.diagnostics.len();
         let mut reachable = scrutinee_completes;

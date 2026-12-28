@@ -16,6 +16,11 @@ impl BodyChecker<'_> {
         if self.cancelled() {
             return Ty::unknown();
         }
+        // Lexical conflicts belong to this root, not to an inference trial or retry.
+        self.diagnostics.extend(
+            self.names
+                .binding_conflicts(&self.lowered.module, root.body_owner()),
+        );
         #[cfg(test)]
         if tests::force_solve() {
             tests::record(self.function_name, tests::Route::Forced);

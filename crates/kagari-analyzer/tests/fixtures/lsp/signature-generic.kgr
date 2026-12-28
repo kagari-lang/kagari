@@ -1,0 +1,24 @@
+use core::result::Result;
+
+/// Errors come first.
+type Flip<Failure, Value> = Result<Value, Failure>;
+
+trait Read<A, B, C> {
+    type Item;
+}
+
+fn bound<R: Read<i32, bool, i32, Item = Result<i32, bool>>>(reader: R) {}
+
+/// Make a pair.
+fn pair<A, B>(a: A, b: B) -> (A, B) {
+    (a, b)
+}
+
+fn edit(value: Flip<bool, i32>, result: Result<i32, bool>) {
+    val local: Flip<bool, i32> = value;
+    val saved = pair::<i32, bool>;
+    val called = pair::<i32, bool>(1, true);
+    val nested = pair::<Result<i32, bool>, bool>(result, true);
+    val outer = pair(pair::<i32, bool>(1, true), false);
+    val less = pair(1 < 2, true);
+}

@@ -7,24 +7,21 @@ acceptance: `cargo clippy --workspace --all-targets -- -D warnings`.
 This page defines source ownership, fixture formats, justified integration targets
 and reusable test setup. The repository-wide contract/fixture organization
 migration is complete; Git history owns its phase ledger and command logs.
-The deferred [directory-readability follow-up](test-preparation-plan.md#directory-readability-follow-up-tp10-tp13)
-will consolidate mixed source/test files under subsystem-local test directories
-without changing semantic or harness ownership. It is recorded, not implemented.
-That follow-up and the independent remaining performance measurement work belong
-to the existing [preparation plan](test-preparation-plan.md), not parallel queues.
+Directory-readability moves (TP10–13) and slow-test preparation measurements
+remain explicitly deferred in the [roadmap](implementation-roadmap.md#test-execution-cost).
 
 [Fuzz targets, stable replay commands and Docker soak operations](../fuzz/README.md)
 cover deterministic VM/JIT/GC-stress controls, source-free stripped
 artifact checks, owner property suites (`kagari-types`, `kagari-source`,
 `kagari-format`, `kagari-bytecode`), portable Runtime Miri checks
 (`scripts/check_miri.py`), finding reduction/replay and opt-in Gitea reporting.
-The [CV01–CV06 plan](continuous-verification-design.md#6-phase-acceptance)
+The [CV01–CV06 plan](plans/continuous-verification.md#6-phase-acceptance)
 records outstanding checks. Local checkpoint rules and CI-only workspace
 scope remain unchanged.
 
 ## Match the test to its semantic owner
 
-Parser tests should not construct an SDK engine. Typing tests should use HIR;
+Parser tests should not construct an SDK engine. Typing tests should use Sema;
 runtime ownership and installation tests should exercise runtime boundaries.
 SDK conformance tests retain the full checked source/artifact/backend path when
 that path establishes the contract. Do not remove source-free, actual-native,
@@ -281,33 +278,35 @@ unclassified, removed, duplicate or unknown entries. The SDK build script
 watches both directories when present. Standalone builds do not need the
 workspace example tree.
 
-CI runs `uv run python scripts/check_language_coverage.py --execute`.
-It invokes the existing SDK and formatter tests, including cancellation,
-and accepts their evidence only on successful exit. Each classified path
-must occur once after its owner's assertions. Each routed input must also
-report both stripped VM and JIT results. Line-ending contracts report
-`#lf` and `#crlf` separately from the bytes actually supplied to the compiler.
-Paired modules share their program's result. An unexpected interpreted
-route, a duplicate or a filtered-out owner fails the check.
+[CI configuration](../.github/workflows/ci.yml) selects
+`uv run --locked python scripts/check_language_coverage.py --execute`.
+The [checker](../scripts/check_language_coverage.py) uses `compact_composition`
+and `artifact_features` with `stdlib,jit,cancellation`, plus the formatter
+library. It requires successful harnesses and exactly one matching
+`KAGARI-COVERED` marker per path. Only `ROUTED` contracts also owe one
+`KAGARI-ROUTE` each for `vm` and `native` after stripped loading. `lines`
+reports `#lf` and `#crlf` from the actual inputs; paired modules can share
+one execution. Reject missing, duplicate and unexpected markers. Static
+classification is not evidence that CI ran or that every input ran natively.
 
-[Scalar families](../crates/kagari/tests/compact_composition/language.rs)
-share source preparation and provider installation within the family. They
-check the original product in the VM and independently decode stripped bytes
-for each configured engine. The expected results are `42` at the recorded
-width or `true`. Every routed JIT run must enter compiled code. Scalar
-families, including interpolation, also reject mixed interpreter entries. The separate `calls` owner
-checks selected targets and typed evidence at individual call sites.
+At `5404d15d1` the inventory contains 51 `syntax/` paths: 47 scalar inputs,
+three specialized entries (async, bytes and chars) and one grammar witness.
+The `syntax` scalar family is row 24 of 27, not a count of syntax files.
+Recount after changes; neither count is a coverage target.
 
-Keep specialized assertions at their owners. [Evaluation](../crates/kagari/tests/compact_composition/evaluation.rs)
-checks provider ABI, ordered effects and cancellation. [Packages](../crates/kagari/tests/compact_composition/packages.rs)
-checks dependency selection and the primitive override diagnostic.
-[Entry values](../crates/kagari/tests/compact_composition/entry_values.rs)
-checks cold tasks, nonstandard results, collection callbacks, faults and
-recovery under heap pressure. Other owners retain their exact byte, effect
-and [reverse conversion](../crates/kagari/tests/artifact_features/reverse_conversions.rs)
-contracts. The unresolved `grammar-witnesses.kgr` belongs to the
-[formatter](../crates/kagari-format/src/tests.rs). Never infer a contract
-from a file name, comment, parsed signature or successful compilation alone.
+| Contract | Current owner and evidence |
+| --- | --- |
+| Scalar values and methods | [Language families](../crates/kagari/tests/compact_composition/language.rs) compile once per input. The original exported product runs in VM; independently decoded stripped bytes run in VM and, with `jit` off Wasm, JIT. Check 42 at the declared width or `true`, actual compiled entry and no mixed scalar execution. `calls` also checks individual targets. |
+| Ordered effects and faults | [Evaluation](../crates/kagari/tests/compact_composition/evaluation.rs) runs decoded products. Check provider ABI, exact messages and selected committed writes. Without execution cancellation the cancellation rows link but skip execution and do not report coverage. A passing harness without `cancellation` cannot establish those rows. |
+| Other results | [Entry values](../crates/kagari/tests/compact_composition/entry_values.rs) distinguish bytes, Unit and cold tasks; separate cases check callbacks, pressure and recovery. [Packages](../crates/kagari/tests/compact_composition/packages.rs) checks dependency selection and primitive override rejection. The [formatter](../crates/kagari-format/src/tests.rs) owns `grammar-witnesses.kgr`, not a VM. |
+| Source modules and revisions | The SDK `source_modules` example is not a library test filter. Select [source snapshots](../crates/kagari/src/engine/tests/source_snapshots.rs) for module rebinding, edited versus fresh bytes, overlays and diagnostic revisions; [SDK](../crates/kagari/tests/sdk.rs) for package edits and dependency loading; [package analysis](../crates/kagari-package/src/tests/analysis.rs) for importer visibility. |
+| Independent consumption | [Reverse conversions](../crates/kagari/tests/artifact_features/reverse_conversions.rs) checks decoded payloads. Use `scripts/check_features.py --conversions-only` for the separate frontend-free consumer. [Standalone JIT](../crates/kagari/tests/artifact_features/jit.rs) uses `--jit-only` with cancellation off and on, required and tiered entry checks. The feature switch is not itself a cancellation observation. |
+
+See [language conformance](spec/language-conformance.md) for semantics.
+A final value cannot prove exact mutation history, cleanup (rejected Host
+appends, RHS cancellation, observer-root teardown), GC behavior or a four-way
+source/artifact × VM/JIT matrix; keep those lifecycle assertions at their
+semantic owners.
 
 [Proof properties](../crates/kagari-sema/src/typeck/trait_solver/tests/properties.rs)
 exercise small acyclic graphs of associated types. The oracle uses concrete
@@ -417,18 +416,23 @@ require a separate integration executable. Cargo schedules test executables
 sequentially; the harness schedules cases within one executable concurrently.
 Compilation parallelism (`-j`) does not remove those execution barriers.
 
-The workspace keeps nine integration targets for concrete boundaries:
+Select the actual Cargo target, not the filename of a helper. These
+workspace integration targets exercise distinct boundaries:
 
 | Package / target | Reason |
 | --- | --- |
+| `kagari-syntax` / `typed_fields` | Public recovered grammar roles and retained source ownership. |
+| `kagari` / `sdk` and `sdk_values` | Public package, cache, publication and Host-value consumers. Select `source` and the required provider or derive features. |
+| `kagari` / `compact_composition` | Product assembly, independent generation, stripped execution and language contracts. `language` requires `source,stdlib`. |
+| `kagari` / `compact_jit` | Actual machine entry, fallback, guards and reload on non-Wasm targets with `source,jit`; some modules also require `stdlib`. |
 | `kagari-cli` / `toolchain` | Executes the actual `kg` binary to verify stdout/stderr, JSON, exit status, project side effects and direct SDK agreement. |
 | `kagari` / `artifact_features` | Standalone consumer checks ordinary public visibility and source-free feature/dependency isolation. |
-| `kagari` / `async_execution` | Standalone native-wait/owned-execution consumer, including builds without source/native features. Source scenarios live in the runtime unit tree. |
+| `kagari` / `async_execution` | Standalone native-wait/owned-execution consumer, including builds without source/native features. Use `--async-only` for the isolated consumer, not an ordinary source build. |
 | `kagari` / `async_facade` | External consumer of public typed async calls, direct await and externally driven execution; keeps public API visibility and lifecycle checks outside the library harness. |
 | `kagari-analyzer` / `stdio` | Launches the actual analyzer process to verify framed stdio messages, synchronization, bounded transport and shutdown. |
 | `kagari-stdlib` / `native_schema` | External derive, `native_data!` and Serde expansion against ordinary runtime visibility. Manual rollback cases live beside schema registration. |
 | `kagari-stdlib` / `allocation_contracts` | A single custom global allocator with thread-local measurement windows for the existing native/interface allocation assertions. |
-| `kagari-runtime` / `core_calls` | Provider-independent whole-call measurement with an explicitly authored application Native module and a separate allocator process. |
+| `kagari-runtime` / `core_calls` | Provider-independent calls and allocator measurement; also registers `compact_facade`, `internal_calls`, `core_foundation` and `native_scope` as modules. |
 
 Runtime's unit/test/example graph excludes kagari-stdlib. Standard-library-dependent
 fixtures and consumer scenarios live in kagari-stdlib and use public Runtime APIs;
@@ -455,8 +459,11 @@ artifact path; it checks the example result, exact sampling checksum and executi
 cleanup. That file is selected by the generated standalone manifest, not added as
 another workspace integration target or silently skipped when a product is absent.
 The full CI feature-script invocation includes this case once; `--numeric-only`
-does not run the full feature matrix. `--async-only` remains the separate async
-selection, and the two focused modes cannot be combined.
+does not run the full feature matrix. Focused `--async-only`, `--core-only`, `--standard-only`, `--native-enums-only`,
+`--mixed-only`, `--conversions-only` and `--jit-only` modes are mutually
+exclusive. Use the [feature driver](../scripts/check_features.py) for fixture
+production, environment and graph checks. A normal `--test artifact_features`
+run does not select all standalone consumers.
 
 To exercise [watch delivery](spec/toolchain-tools.md#watching-a-package)
 across the same feature boundary, copy the
@@ -473,11 +480,9 @@ Reject replay of the patch and check 43 again. The CLI Host contract
 test covers a failed intermediate edit and a second patch in one process
 but links the compiler, so it cannot establish consumer isolation.
 
-Tests that combine stdlib-created runtime objects live in
-`kagari-stdlib/src/tests/runtime_boundary`. A runtime unit harness and the ordinary
-runtime dependency used by stdlib have distinct Rust type identities. Keep these
-composition tests at the consuming layer instead of adding self aliases or
-changing production dependencies to force the types together.
+[Std execution](../crates/kagari-stdlib/src/tests/execution.rs) owns library
+composition through public Runtime APIs. Keep standard providers outside
+Runtime's unit graph. The two external Std targets require `full`.
 
 Shared fixtures serving actual external targets may use a narrow `#[path]`.
 Declare them once per harness and import that owner. Preserve feature/platform
@@ -490,10 +495,16 @@ Select by package, library and qualified test filter, for example:
 
 ```text
 cargo test -p kagari --features stdlib --test compact_composition -- language::scalar_contracts::case_01_array_operations
-cargo test -p kagari-stdlib --test allocation_contracts -- native_allocations::
+cargo test -p kagari-stdlib --features full --test allocation_contracts -- native_allocations::warmed_scalar_and_array_read_boundaries_add_no_allocations
 ```
 
-Do not combine these examples into a routine workspace sweep.
+Before recording a result, append `--list` after the harness separator
+with the same package, target and features, then run the selection without
+`--list`. Check every expected name and a positive executed count **per
+filter**; multiple filters are alternatives, so one can silently match
+nothing. Require the intended assertions and route. An ignored row,
+zero tests, `--no-run` or a successful build is not a pass. Do not combine
+these examples into a routine workspace sweep.
 
 ## Package contract owners
 
@@ -506,7 +517,7 @@ Select cases at the layer whose behavior changed; this table is not a local swee
 | Importer aliases, empty roots, visibility, unused bodies, implementation-only dependencies and retained scopes | `kagari-package/src/tests/analysis.rs` and the HIR import/sema signature owners |
 | Canonical native contracts and provider/query-setting identity | `kagari-types` native compiler-input unit case and `kagari-sema` environment-identity unit case |
 | Public export target/signature validation and malformed source-free artifacts | Compiler/bytecode export cases and runtime/VM `package_exports` unit modules |
-| Exact SDK capture, affected roots, frozen dependency constants, current generic bodies and publication through decoded artifacts | `kagari/src/engine/tests/package_inputs.rs` |
+| SDK package edits, persistent replay, dependency loading and updates | `kagari/tests/sdk.rs` and `kagari/src/engine/tests/generic_reload.rs` |
 | CLI discovery/selection, shared products, locked edits and standalone artifacts | `kagari-cli` project and artifact-pipeline cases |
 
 The [workspace/host example](../examples/package-workspace/README.md) is a runnable
@@ -594,19 +605,20 @@ acceptance remains CI-owned.
 
 ## Prepare once, execute with fresh state
 
-The [Compact composition tests](../crates/kagari/tests/compact_composition/language.rs)
-reuse a `SourceSession` and a separately installed engine across compatible
-inputs. Each fixture is checked independently and runs in a fresh actor. Do
+The [scalar families](../crates/kagari/tests/compact_composition/language.rs)
+reuse one `SourceSession` and a set of installed engines per family. Each
+input is checked independently and each execution uses a fresh actor. Do
 not share provider configuration across cases that test authorization, source
 capture or mutable callback state.
 
 For a single source case, prepare only the routes the contract requires:
 
 1. Compile the source once in the selected source profile.
-2. Prepare each selected product once: direct for the source route; one
-   encode/decode and decoded preparation for artifact routes. Artifact-only cases
-   do not prepare an unused direct product.
-3. Run the chosen source, artifact and artifact/JIT routes in separate runtimes.
+2. Export and encode once when required. Decode independently per route
+   when load isolation is part of the contract. Do not prepare an unused
+   direct product for artifact-only execution.
+3. Run the selected products in separate runtimes. Check actual entries
+   when the contract requires a particular execution mode.
 4. Assert the result while it remains rooted in that runtime.
 5. For lifecycle checks, release results and verify cleanup or actor reuse.
 
@@ -614,9 +626,7 @@ Native compilation products retain exact executable-version evidence; runtime
 installation and entry admission must still match the selected executable. An
 obsolete product must not become a back door to an old ordinary call, even when
 JIT is disabled. Use an independent installation when testing actual execution
-of the original code alongside an updated installation. The scalar families check the result on the
-original verified product, then the result and execution route on each
-independently decoded artifact. A fresh actor isolates execution state.
+of the original code alongside an updated installation.
 Heap pressure, cleanup after traps, cancellation, retained calls and host
 effects have separate assertions at their respective owners. A scalar
 result alone cannot establish that a collection occurred or roots were
@@ -629,9 +639,9 @@ as in [the source and artifact reload cases](../crates/kagari/src/engine/tests/g
 `rstest` produces qualified names with a group, ordinal and case description or
 sanitized file path. Prefer `#[base_dir]` to keep directory prefixes from consuming
 the framework's truncated file description. File ordering can change ordinals;
-update affected filters rather than retaining forwarding aliases. Preserve semantic descriptions and use selected
-`--list` output to confirm exact names when needed. Do not hide a growing
-independent case list inside one serial test. Related
+update affected filters rather than retaining forwarding aliases. Preserve
+semantic descriptions and use selected `--list` output to confirm exact names.
+Do not hide a growing independent case list inside one serial test. Related
 sequences such as trap-then-recovery or publish-then-resume-a-retained-body remain
 one scenario. Run its routes sequentially; let Rust's test harness schedule
 scenarios without a nested pool or a separate executable per scenario.
@@ -665,18 +675,18 @@ node/binding ownership against the matching lowering and analysis.
 Build selected tests first:
 
 ```text
-cargo test -p kagari --lib --no-run
+cargo test -p kagari --features stdlib,jit --test compact_composition --no-run
 ```
 
-Then select the intended cases, rather than running the whole library harness:
+Then select the intended cases, using the same harness and features:
 
 ```text
-cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_23_syntax language::scalar_contracts::case_08_default_methods
+cargo test -p kagari --features stdlib,jit --test compact_composition -- language::scalar_contracts::case_24_syntax language::scalar_contracts::case_08_default_methods
 ```
 
-These filters are a workload example, not a required local validation set. Report
-compilation separately from harness execution and
-process peak working set. Preserve the workspace profile, features, default
+These filters form one sample workload, not a required local validation set.
+Confirm both named cases ran. Report compilation separately from harness
+execution and process peak working set. Preserve the workspace profile, features, default
 parallelism and workload; record machine/toolchain and cache state. Compare current
 measurements rather than assuming the historical workspace ranking is unchanged.
 When another workload competes for CPU, continue focused correctness validation
@@ -688,9 +698,27 @@ artifact preparation, loading and execution separately before adding another
 cache. Reuse requires an explicit owner, input identity, invalidation rule and
 bounded lifetime. Do not trade validation or state isolation for a timing result.
 
+## Focused conformance and stress checks
+
+Select one relevant example at a time. These are current owner filters,
+not a record of executed checks.
+
+```text
+cargo test --locked -p kagari --lib -- module_rebinding_changes_analysis_and_artifacts_without_changing_text
+cargo test --locked -p kagari --lib -- named_and_encoded_signature_limits_report_their_own_boundaries
+cargo test --locked -p kagari --features stdlib,jit,cancellation --test compact_composition -- language::evaluation::evaluation_order
+cargo test --locked -p kagari --features stdlib,jit,cancellation --test compact_jit -- jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust
+cargo test --locked -p kagari-runtime --test core_calls -- compact_facade::reload::queued_resume_keeps_its_body_but_calls_and_submissions_see_publication
+```
+
+Use [CV02 controls](plans/continuous-verification.md#reproductions-and-acceptance-criteria)
+for realized GC stress and injected failures. For [Miri](../scripts/check_miri.py),
+require native fixture staging and nonzero passing matches per portable
+filter. Neither proves execution of emitted machine code.
+
 ## Frontend benchmark checks
 
-Use the [frontend benchmark guide](frontend-benchmarks.md) for current AST/HIR
+Use the [frontend benchmark guide](../benchmarks/frontend.md) for current AST/HIR
 commands, measurement scopes, archived comparisons and interpretation limits.
 Full timing/allocation campaigns are manual performance work, not routine local
 correctness acceptance or a substitute for owner-level regression tests.

@@ -325,7 +325,7 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
 fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter_to_a_winner() {
     let source = SourceFile::new(
         "same",
-        "pub struct Data {} pub fn value() -> i32 { 1 } fn value() -> i32 { 2 }",
+        "pub struct Data; pub fn value() -> i32 { 1 } fn value() -> i32 { 2 }",
     );
     let first = lower_module(&source);
     let second = lower_module(&source);
@@ -355,6 +355,27 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
     else {
         panic!("public type")
     };
+    let constructor = old
+        .catalog
+        .lookup_member(&ctx, &ns, "Data", NameNamespace::Value, &Default::default())
+        .unwrap()
+        .hit()
+        .unwrap();
+    assert_eq!(constructor.namespace, NameNamespace::Value);
+    assert_eq!(constructor.via, hit.via);
+    assert_eq!(constructor.target.source(), hit.target.source());
+    assert_eq!(
+        old.catalog
+            .namespace_of(&ctx, &constructor.target, &Default::default())
+            .unwrap(),
+        NamespaceResult::NotNamespace
+    );
+    assert_eq!(
+        new.catalog
+            .namespace_of(&current_ctx, &constructor.target, &Default::default())
+            .unwrap(),
+        NamespaceResult::StaleSource
+    );
     assert_eq!(
         new.catalog
             .namespace_of(&current_ctx, &hit.target, &Default::default())

@@ -1,0 +1,24 @@
+use core::ops::{Add, Mul, Neg};
+
+fn precedence(a: i32, b: i32) -> i32 {
+    val sum = a + b;
+    sum * 2i32
+}
+
+fn distinct(n: i32) -> i32 {
+    {
+        1i32
+    }
+    val x = -n;
+    x
+}
+
+fn repeated(n: i32) -> i32 {
+    val x = n * n;
+    val y = (x + n);
+    val later = || {
+        val x = n + n;
+        x
+    };
+    y
+}

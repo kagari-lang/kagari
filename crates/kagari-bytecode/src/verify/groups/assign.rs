@@ -172,12 +172,15 @@ impl Frame {
                 }
                 Operands::AggregateRead {
                     member: AggregateMember::Field(_),
+                    receiver,
                     dst: local,
                     ..
                 }
-                | Operands::StructFieldWrite { src: local, .. }
-                    if code[i].opcode != Opcode::GetStructFieldScalar =>
-                {
+                | Operands::StructFieldWrite {
+                    receiver,
+                    src: local,
+                    ..
+                } if homes[receiver as usize].is_none() => {
                     if code[i].opcode == Opcode::SetStructFieldRef {
                         op.reads[1] = None;
                     } else {
@@ -230,7 +233,7 @@ impl Frame {
                     }
                 }
                 Operands::MakeClosure { .. } | Operands::Construct { variant: None, .. }
-                    if base.is_some() =>
+                    if !grouped && base.is_some() =>
                 {
                     Action::Window {
                         base: base.expect("physical constructor window"),
@@ -239,6 +242,7 @@ impl Frame {
                 }
                 Operands::CallNative { result, .. }
                 | Operands::CallDirect { result, .. }
+                | Operands::CallClosure { result, .. }
                 | Operands::CallInterface { result, .. } => {
                     let result = if grouped {
                         let ResultSlot::Ref(slot) = result else {
@@ -351,6 +355,7 @@ impl Frame {
                 let payload = match layout(dst) {
                     GroupLayout::RootEnum { root_tag, .. } => u16::from(tag != root_tag),
                     GroupLayout::Enum(shape) => u16::from(shape.has_payload(tag)),
+                    GroupLayout::ProductEnum { product_tag, .. } => u16::from(tag == product_tag),
                     GroupLayout::Nested { outer, .. } => outer
                         .nested_width(u64::from(tag))
                         .expect("verified inhabited constructor"),
@@ -372,8 +377,16 @@ impl Frame {
             } => {
                 let src = home(receiver);
                 match member {
-                    AggregateMember::Field(field) => Action::Field {
-                        src: src + field,
+                    AggregateMember::Field(_) if inst.opcode == Opcode::GetStructFieldRef => {
+                        Action::Copy {
+                            mixed: false,
+                            src: src + u32::from(offset),
+                            dst: home(dst),
+                            width: layout(dst).width() as u16,
+                        }
+                    }
+                    AggregateMember::Field(_) => Action::Field {
+                        src: src + u32::from(offset),
                         dst,
                     },
                     AggregateMember::Tag => Action::Tag {
@@ -401,19 +414,15 @@ impl Frame {
                     }
                     AggregateMember::Payload { variant, .. } => {
                         let total = layout(receiver).width() as u16;
-                        let width = if inst.opcode == Opcode::GetEnumPayloadRef {
-                            2
+                        let (dst, width) = if inst.opcode == Opcode::GetEnumPayloadRef {
+                            (home(dst), layout(dst).width() as u16)
                         } else {
-                            1
+                            (dst, 1)
                         };
                         Action::Payload {
                             src,
                             offset: total - width,
-                            dst: if inst.opcode == Opcode::GetEnumPayloadRef {
-                                home(dst)
-                            } else {
-                                dst
-                            },
+                            dst,
                             tag: variant as u16,
                             width,
                         }

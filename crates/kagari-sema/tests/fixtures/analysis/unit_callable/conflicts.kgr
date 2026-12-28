@@ -1,0 +1,28 @@
+mod api {
+    pub struct Token;
+
+    pub struct Other;
+}
+
+use self::api::*;
+use self::Event::Named as field;
+
+enum Event {
+    Named {
+        value: i32,
+    },
+}
+
+fn conflicts(Token: i32) {
+    val callback = |Some: i32| Some;
+    static val field: i32 = 1;
+    None();
+    fn None() {}
+}
+
+fn Other() {}
+
+fn ordinary(fresh: i32, Other: i32) {
+    val fresh = fresh;
+    val callback = |fresh: i32| fresh;
+}

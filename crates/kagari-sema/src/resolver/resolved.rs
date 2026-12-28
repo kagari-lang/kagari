@@ -9,6 +9,7 @@ use kagari_hir::{
             BodyOwner, ConstId, EnumId, ExprId, FunctionId, LocalId, LoweringId, ModuleId,
             NativeTypeId, ParamId, PatternId, PlaceId, StaticId, StructId, TraitId, TypeAliasId,
         },
+        item::{Item, Module},
         nodes::HirNodes,
         path::PathNames,
         pattern::PatternKind,
@@ -16,11 +17,13 @@ use kagari_hir::{
     },
     imports::{
         ModuleImportFacts, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        bindings::PerNamespace,
         catalog::NamespaceCatalog,
         declared::SourceKey,
         scope::{DeclarationNames, NameTable},
     },
 };
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::names::NameNamespace;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -58,6 +61,8 @@ pub enum ResolvedName {
     NativeType(NativeTypeId),
     /// Semantic identity of an imported declaration or enum variant.
     Definition(DefinitionId),
+    /// The Value role of a local or imported unit-like Script struct.
+    UnitConstructor(DefinitionId),
     /// A member container identified through the namespace catalog.
     Namespace(NamespaceId),
     /// A local function slot.
@@ -84,6 +89,14 @@ pub enum ResolvedName {
 impl ResolvedName {
     pub(crate) fn is_variant(&self) -> bool {
         matches!(self, Self::Definition(id) if id.kind() == Some(DefinitionKind::Variant))
+    }
+
+    pub(super) fn pattern_constructor_id(&self) -> Option<&DefinitionId> {
+        match self {
+            Self::UnitConstructor(id) => Some(id),
+            Self::Definition(id) if self.is_variant() => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -132,6 +145,9 @@ pub fn project_name(
             catalog.module_for_namespace(id)?;
             Some(ResolvedName::Namespace(*id))
         }
+        ResolvedTarget::UnitConstructor(source) => Some(ResolvedName::UnitConstructor(
+            catalog.source_definition(source)?.clone(),
+        )),
         ResolvedTarget::Source(source) => {
             let id = catalog.source_definition(source)?;
             if importer == Some(&source.unit)
@@ -164,7 +180,7 @@ pub struct QualifiedMember {
 /// | --- | --- | --- |
 /// | `exprs` / `places` | expression/place ID -> `ResolvedName` | No recorded binding; literals and unresolved names need not have entries. |
 /// | `qualified_members` | expression ID -> owner + member spelling | Not a deferred qualified member. |
-/// | `pattern_variants` | pattern ID -> selected variant | A bare name may instead be a binding. |
+/// | `pattern_constructors` | pattern ID -> selected constructor | A bare name may instead be a binding. |
 /// | `closure_captures` | closure expression ID -> captured bindings | Getter returns an empty slice. |
 ///
 /// Resolution does not select a checked call signature. Call targets, substitutions
@@ -190,8 +206,8 @@ pub(crate) struct LexicalNames {
     bodies: Arc<HashMap<BodyOwner, Arc<BodyNameFacts>>>,
     /// Includes failed lookups, e.g. a pattern name which could become a
     /// variant. A later addition can change what such a name denotes.
-    lookups: Arc<LookupUses<String>>,
-    members: Arc<LookupUses<String>>,
+    lookups: Arc<PerNamespace<LookupUses<String>>>,
+    members: Arc<PerNamespace<LookupUses<String>>>,
     // Keep the site so update selection can exclude checked inherent calls.
     methods: Arc<LookupUses<String, ExprId>>,
     constants: Arc<HashMap<ModuleIdentity, LookupUses<DefinitionId>>>,
@@ -199,7 +215,8 @@ pub(crate) struct LexicalNames {
     /// Only misspelled identifiers need a snapshot of the best in-scope alternative.
     pub(crate) spellings: HashMap<ExprId, String>,
     pub(crate) struct_patterns: HashSet<PatternId>,
-    pub(crate) pattern_variants: HashMap<PatternId, ResolvedName>,
+    pub(crate) pattern_constructors: HashMap<PatternId, ResolvedName>,
+    pub(super) binding_conflicts: HashMap<BodyOwner, Vec<(ResolvedName, DefinitionId)>>,
 }
 
 impl ResolvedNames {
@@ -221,7 +238,15 @@ impl ResolvedNames {
     pub fn pattern_is_irrefutable(&self, body: &HirNodes, id: PatternId) -> bool {
         match body.pattern(id).kind {
             PatternKind::Wildcard => true,
-            PatternKind::Name { .. } => !self.lexical.pattern_variants.contains_key(&id),
+            PatternKind::Name { .. } => !self
+                .pattern_constructor(id)
+                .is_some_and(ResolvedName::is_variant),
+            PatternKind::EnumVariant { fields, .. } if fields.is_bare() => {
+                matches!(
+                    self.pattern_constructor(id),
+                    Some(ResolvedName::UnitConstructor(_))
+                )
+            }
             PatternKind::Tuple(elements) => elements
                 .elements
                 .iter()
@@ -263,16 +288,55 @@ impl ResolvedNames {
                 qualified_members: HashMap::default(),
                 spellings: HashMap::default(),
                 struct_patterns: HashSet::default(),
-                pattern_variants: HashMap::default(),
+                pattern_constructors: HashMap::default(),
+                binding_conflicts: HashMap::default(),
             },
         }
     }
 
-    pub(crate) fn record_lookup(&mut self, owner: BodyOwner, name: &str, kind: Lookup) {
-        let index = Arc::make_mut(match kind {
+    pub(crate) fn has_binding_conflicts(&self, owner: BodyOwner) -> bool {
+        self.lexical.binding_conflicts.contains_key(&owner)
+    }
+
+    pub(crate) fn binding_conflicts(
+        &self,
+        module: &Module,
+        owner: BodyOwner,
+    ) -> impl Iterator<Item = Diagnostic> {
+        self.lexical
+            .binding_conflicts
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(binding, constructor)| {
+                let span = match *binding {
+                    ResolvedName::Param(id) => module.parameter_site(id).name_or_full(),
+                    ResolvedName::Local(id) => module.local_span(id),
+                    ResolvedName::Function(id) => {
+                        module.item_site(Item::Function(id)).name_or_full()
+                    }
+                    ResolvedName::Static(id) => module.item_site(Item::Static(id)).name_or_full(),
+                    _ => unreachable!("only explicit lexical declarations can hide constructors"),
+                };
+                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                    name: self.lexical.bindings[binding].name.clone(),
+                })
+                .with_span(span)
+                .with_member(constructor.clone())
+            })
+    }
+
+    pub(crate) fn record_lookup(
+        &mut self,
+        owner: BodyOwner,
+        name: &str,
+        kind: Lookup,
+        ns: NameNamespace,
+    ) {
+        let index = &mut Arc::make_mut(match kind {
             Lookup::Root => &mut self.lexical.lookups,
             Lookup::Member => &mut self.lexical.members,
-        });
+        })[ns];
         let users = match index.get_mut(name) {
             Some(users) => users,
             None => index.entry(name.into()).or_default(),
@@ -282,15 +346,14 @@ impl ResolvedNames {
         }
     }
 
-    pub(crate) fn root_users(&self, name: &str) -> &[BodyOwner] {
-        self.lexical
-            .lookups
+    pub(crate) fn root_users(&self, name: &str, ns: NameNamespace) -> &[BodyOwner] {
+        self.lexical.lookups[ns]
             .get(name)
             .map_or(&[], |users| users.as_slice())
     }
 
-    pub(crate) fn member_users(&self) -> &LookupUses<String> {
-        &self.lexical.members
+    pub(crate) fn member_users(&self, ns: NameNamespace) -> &LookupUses<String> {
+        &self.lexical.members[ns]
     }
 
     pub(crate) fn has_method_calls(&self) -> bool {
@@ -381,10 +444,10 @@ impl ResolvedNames {
         self.read_body(id)?.expr_resolution(id, self.projection())
     }
 
-    /// Variant selected by the resolver for this pattern, before payload checking.
-    /// A bare name with no variant selection can introduce a local instead.
-    pub fn pattern_variant(&self, id: PatternId) -> Option<&ResolvedName> {
-        self.lexical.pattern_variants.get(&id)
+    /// Selected variant or unit struct before payload checking. A bare name
+    /// without a constructor selection introduces a local instead.
+    pub fn pattern_constructor(&self, id: PatternId) -> Option<&ResolvedName> {
+        self.lexical.pattern_constructors.get(&id)
     }
 
     /// Returns the recorded place-root binding, or `None` when no binding was recorded.

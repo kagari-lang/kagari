@@ -18,7 +18,7 @@ code committed at its creation.
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
-    let engine = Engine::builder().build()?;
+    let engine = Engine::builder().require_patch_support().build()?;
     let program = engine.compile("pub fn rate() -> i32 { 10 }")?;
     let rate = program.bind::<(), i32>("rate")?;
     let mut actor = program.actor();

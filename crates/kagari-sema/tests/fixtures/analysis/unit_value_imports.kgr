@@ -1,0 +1,11 @@
+use pkg::api::*;
+use pkg::api::Tag as Imported;
+
+struct Tag {}
+
+fn choose() {
+    val by_value = Tag::<i32>;
+    val by_type = Tag {};
+    val renamed: Imported<i32> = Imported;
+    val qualified = pkg::api::Tag::<i32>;
+}

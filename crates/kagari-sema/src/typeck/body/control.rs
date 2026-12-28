@@ -184,7 +184,7 @@ impl BodyChecker<'_> {
     ) {
         let iterable_ty = self.infer_expr_type(iterable, env);
         let element_ty = if iterable_ty.is_never() {
-            Ty::unknown()
+            iterable_ty
         } else if let ExprKind::Range {
             start,
             end: Some(end),
@@ -211,19 +211,12 @@ impl BodyChecker<'_> {
             return;
         };
         let mut body_env = env.clone();
-        self.check_pattern(pattern, &element_ty, &mut body_env);
-        if !self
-            .names
-            .pattern_is_irrefutable(&self.lowered.module.nodes, pattern)
-        {
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                    expected: "irrefutable for binding".into(),
-                    found: "refutable pattern".into(),
-                })
-                .with_span(self.lowered.module.pattern_span(pattern)),
-            );
-        }
+        self.check_irrefutable_pattern(
+            pattern,
+            &element_ty,
+            &mut body_env,
+            "irrefutable for binding",
+        );
 
         self.check_unit_loop(body, &mut body_env);
     }

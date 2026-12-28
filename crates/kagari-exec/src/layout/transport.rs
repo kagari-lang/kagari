@@ -1,12 +1,14 @@
 //! By-value execution carriers for verified nominal applications.
 //! These describe transient results and arguments. Heap storage is separate.
 
-use super::logical::{Applications, Component, Kind, Value};
+use super::logical::{Applications, Case, Component, Kind, Value};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{Ty, TyKind, substitution::MAX_TYPE_DEPTH},
 };
+
+const GROUP_WORDS: usize = 3;
 
 /// One complete scalar group at the current transport bound. Its width
 /// travels with the value, including when the elements are SSA names and
@@ -60,9 +62,15 @@ impl<T> ScalarGroup<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupLayout {
     Tuple(ScalarGroup<BuiltinType>),
-    /// Direct scalar fields of a nominal value, in declaration order.
+    /// Scalar leaves of a nominal value, in declaration order.
     Product(ScalarGroup<BuiltinType>),
     Enum(WideEnum),
+    /// One empty alternative and one single-word value struct. The managed
+    /// payload is an edge, unlike the scalar tail of a wide integer enum.
+    ProductEnum {
+        product_tag: u16,
+        scalar: BuiltinType,
+    },
     /// One integer and one opaque struct reference in separate banks.
     RootTuple {
         root_field: u16,
@@ -93,7 +101,85 @@ pub enum Managed {
     FrameBudget,
 }
 
+/// Nested products carry the proven depth so parents never expand a shared subtree.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Carrier {
+    Direct(Result<GroupLayout, Managed>),
+    NestedProduct(ScalarGroup<BuiltinType>, usize),
+}
+
+impl Carrier {
+    pub(super) fn select(value: &Value) -> Self {
+        Self::Direct(Applications::direct_carrier(value))
+    }
+
+    pub(super) fn get(&self) -> Result<GroupLayout, Managed> {
+        match self {
+            Self::Direct(shape) => *shape,
+            Self::NestedProduct(types, _) => Ok(GroupLayout::Product(*types)),
+        }
+    }
+}
+
 impl Applications {
+    /// Bind once in the owning image, after deriving struct storage and before
+    /// selecting any VM homes or machine groups. `inline` proves the complete
+    /// scalar tail for this exact application, not the array element stride.
+    pub fn bind_products(
+        &mut self,
+        inline: impl Fn(&Ty, &Case) -> bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for i in 0..self.ordered.len() {
+            cancel.check()?;
+            let row = &self.ordered[i];
+            let value = &row.value;
+            if value.kind == Kind::Product
+                && row.carrier.get() == Err(Managed::NoCarrier)
+                && value.demand.roots == 0
+                && value.demand.scalars != 0
+                && value.cases[0].inhabited()
+                && value.cases[0].fields.len() <= GROUP_WORDS
+                && inline(&row.ty, &value.cases[0])
+                && let Some((types, depth)) = self.product_fields(&value.cases[0])
+            {
+                self.ordered[i].carrier = Carrier::NestedProduct(types, depth);
+            }
+        }
+        Ok(())
+    }
+
+    // Each child has already been selected in postorder. Never walk the
+    // expanded field tree, including shared or zero-word subtrees.
+    fn product_fields(&self, case: &Case) -> Option<(ScalarGroup<BuiltinType>, usize)> {
+        let mut words = [BuiltinType::Unit; GROUP_WORDS];
+        let mut depth = 1;
+        for field in &case.fields {
+            let (types, child_depth) = match field.kind {
+                Kind::Scalar(ty) => (ScalarGroup::One([ty]), 0),
+                Kind::Product => match &self.row(&field.ty)?.carrier {
+                    Carrier::Direct(Ok(GroupLayout::Product(types))) => (*types, 1),
+                    Carrier::NestedProduct(types, depth) => (*types, *depth),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if child_depth >= MAX_TYPE_DEPTH {
+                return None;
+            }
+            depth = depth.max(child_depth + 1);
+            let first = field.first.scalars;
+            words[first..first + types.width()].copy_from_slice(types.as_slice());
+        }
+        let types = match &words[..case.demand.scalars] {
+            [a] => ScalarGroup::One([*a]),
+            [a, b] => ScalarGroup::Two([*a, *b]),
+            [a, b, c] => ScalarGroup::Three([*a, *b, *c]),
+            _ => return None,
+        };
+        Some((types, depth))
+    }
+
     /// Request a native transport after binding, before reserving the
     /// aggregate's frame window. Managed callers retain the full layout.
     pub fn transport(
@@ -106,15 +192,15 @@ impl Applications {
         if !bound {
             return Err(Managed::NoBinding);
         }
-        let shape = row.carrier?;
+        let shape = row.carrier.get()?;
         if shape.width() > available {
             return Err(Managed::FrameBudget);
         }
         Ok(shape)
     }
 
-    pub(super) fn direct_carrier(value: &Value) -> Result<GroupLayout, Managed> {
-        if value.demand.words() > 3 {
+    fn direct_carrier(value: &Value) -> Result<GroupLayout, Managed> {
+        if value.demand.words() > GROUP_WORDS {
             return Err(Managed::WordBudget);
         }
         if value.demand.roots > 1 {
@@ -137,17 +223,41 @@ impl Applications {
             cancel.check()?;
             let row = &self.ordered[i];
             if row.value.kind == Kind::Enum
-                && row.carrier == Err(Managed::NoCarrier)
-                && let Some(group) =
-                    GroupLayout::nested(&row.value, |ty| match self.row(ty)?.carrier {
+                && row.carrier.get() == Err(Managed::NoCarrier)
+                && let Some(group) = self.product_enum(&row.value).or_else(|| {
+                    GroupLayout::nested(&row.value, |ty| match self.row(ty)?.carrier.get() {
                         Ok(GroupLayout::Enum(inner)) => Some(inner),
                         _ => None,
                     })
+                })
             {
-                self.ordered[i].carrier = Ok(group);
+                self.ordered[i].carrier = Carrier::Direct(Ok(group));
             }
         }
         Ok(())
+    }
+
+    fn product_enum(&self, value: &Value) -> Option<GroupLayout> {
+        let [a, b] = value.cases.as_ref() else {
+            return None;
+        };
+        let (product_tag, field) = match (a.fields.as_ref(), b.fields.as_ref()) {
+            ([field], []) if field.kind == Kind::Product => (0, field),
+            ([], [field]) if field.kind == Kind::Product => (1, field),
+            _ => return None,
+        };
+        // Only direct products are bound at this point. Keep the existing
+        // full-width integer projection domain without granting a storage niche.
+        let GroupLayout::Product(ScalarGroup::One(
+            [scalar @ (BuiltinType::I64 | BuiltinType::U64)],
+        )) = self.row(&field.ty)?.carrier.get().ok()?
+        else {
+            return None;
+        };
+        Some(GroupLayout::ProductEnum {
+            product_tag,
+            scalar,
+        })
     }
 }
 
@@ -177,10 +287,25 @@ impl GroupLayout {
     /// for a closed two-variant declaration.
     pub fn binary_enum(self) -> bool {
         match self {
-            Self::RootEnum { .. } => true,
+            Self::RootEnum { .. } | Self::ProductEnum { .. } => true,
             Self::Enum(shape) => shape.tags.count == 2,
             Self::Nested { outer, .. } => outer.count == 2,
             Self::Tuple(_) | Self::Product(_) | Self::RootTuple { .. } => false,
+        }
+    }
+
+    /// The complete grouped child of a reference payload, excluding the
+    /// enclosing tag. Empty, scalar and ordinary root alternatives have none.
+    pub fn payload_group(self, tag: u32) -> Option<Self> {
+        match self {
+            Self::ProductEnum {
+                product_tag,
+                scalar,
+            } if tag == u32::from(product_tag) => Some(Self::Product(ScalarGroup::One([scalar]))),
+            Self::Nested { outer, inner } if outer.nested_width(u64::from(tag)) == Some(2) => {
+                Some(Self::Enum(inner))
+            }
+            _ => None,
         }
     }
 
@@ -249,7 +374,9 @@ impl GroupLayout {
         match self {
             Self::Tuple(fields) | Self::Product(fields) => fields,
             Self::RootTuple { scalar, .. } => ScalarGroup::One([scalar]),
-            Self::RootEnum { scalar, .. } => ScalarGroup::Two([BuiltinType::U64, scalar]),
+            Self::RootEnum { scalar, .. } | Self::ProductEnum { scalar, .. } => {
+                ScalarGroup::Two([BuiltinType::U64, scalar])
+            }
             Self::Enum(shape) => ScalarGroup::Two([BuiltinType::U64, shape.integer]),
             Self::Nested { inner, .. } => {
                 ScalarGroup::Three([BuiltinType::U64, BuiltinType::U64, inner.integer])

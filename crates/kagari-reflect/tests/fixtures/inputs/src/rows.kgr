@@ -1,0 +1,8 @@
+pub struct Record;
+
+#[cfg(test)]
+pub struct TestRecord;
+
+mod detail {
+    pub struct Hidden;
+}

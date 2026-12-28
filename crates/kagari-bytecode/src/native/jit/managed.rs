@@ -26,6 +26,7 @@ use crate::{
     program::{CompactFunction, ModuleRef},
     verify::{
         VerifiedCompactProgram,
+        groups::flat_product,
         layout::{EnumStorage, ModuleLayout, TailPlan},
     },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
@@ -176,11 +177,7 @@ impl<'a> Layouts<'a> {
 
     fn product(&self, receiver: u32) -> Option<&Arc<Product>> {
         let element = self.function.refs[receiver as usize].array_element()?;
-        let layout = self.program.storage_layouts().shared_product(element)?;
-        (layout.words() != 0
-            && u16::try_from(layout.words()).is_ok()
-            && layout.scalar_fields().is_some())
-        .then_some(layout)
+        flat_product(self.program, element)
     }
 
     /// The verifier matched the element layout and retired just its root.

@@ -141,7 +141,7 @@ impl Frame {
 
     #[inline]
     pub fn access(&self, ordinal: usize) -> Option<&Access> {
-        Some(&self.accesses[self.sites[ordinal / 32].index(ordinal)?])
+        Some(&self.accesses[self.sites.get(ordinal / 32)?.index(ordinal)?])
     }
 }
 
@@ -201,6 +201,7 @@ pub(super) fn prepare(
         }
         homes.resize_with(body.refs.len(), || None);
         let roles = &product.flow[i].operands.operations;
+        let mut needs_frame = iteration.is_none() || !inputs.is_empty();
         let mut capacities = vec![Width::default(); usize::from(body.max_out_refs)];
         for role in roles {
             cancel.check()?;
@@ -209,6 +210,7 @@ pub(super) fn prepare(
             // writes. Any remaining writer needs an independent home.
             if let Some(bounds) = &mut bounds {
                 for slot in roots::writes(role) {
+                    needs_frame |= homes[slot].is_some();
                     bounds[slot] = None;
                 }
             }
@@ -216,9 +218,17 @@ pub(super) fn prepare(
                 && let Some(Slot::Root(src)) = role.reads[0]
                 && let Some(home) = &homes[usize::from(src)]
             {
+                needs_frame = true;
                 let capacity = &mut capacities[usize::from(index)];
                 *capacity = capacity.union(home.layout.width);
             }
+        }
+        // With no surviving component definition or staged source there is
+        // no consumer even for a layout exemplar. Cursor storage is already
+        // part of the ordinary VM extent, independent of the component map.
+
+        if !needs_frame {
+            continue;
         }
         if let Some(bounds) = bounds {
             for (home, first) in homes.iter_mut().zip(bounds) {
@@ -306,7 +316,7 @@ impl Frame {
     ) -> Result<(), Cancelled> {
         let flow = &product.flow[i];
         let mut sites = Vec::new();
-        sites.resize_with(product.decoded[i].len().div_ceil(32), Sites::default);
+
         let id = FunctionRef::new(i);
         let iteration = product.iterations.get(&id);
         let storage = product.groups.get(&id);
@@ -422,6 +432,9 @@ impl Frame {
                 && !(consumes && self.extent[0] > self.locals.roots)
             {
                 continue;
+            }
+            if sites.len() <= ordinal / 32 {
+                sites.resize_with(ordinal / 32 + 1, Sites::default);
             }
             sites[ordinal / 32].insert(ordinal, accesses.len());
             accesses.push(Access {

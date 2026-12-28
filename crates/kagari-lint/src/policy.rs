@@ -70,8 +70,7 @@ pub(crate) fn scopes(
     for (attribute, span) in file.lowered().module.attributes() {
         cancel.check()?;
         let Some(level) = attribute
-            .name
-            .split_once("::")
+            .qualified_name()
             .and_then(|(namespace, name)| attribute_level(namespace, name))
         else {
             continue;

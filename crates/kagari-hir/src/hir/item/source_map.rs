@@ -271,19 +271,28 @@ impl Module {
         self.item_sources.uses[id.index()]
     }
 
+    /// Visits only the leaves belonging to this lowering's `use` declaration.
+    /// In `use api::{Read as Reader, detail::*};` the two sites cover
+    /// `Read as Reader` and `detail::*`. Recovery may yield no leaves.
+    pub fn use_leaves(&self, id: UseId) -> impl ExactSizeIterator<Item = (&Import, ImportSite)> {
+        let entry = &self.headers.uses[id.index()];
+        entry.imports.clone().map(move |slot| {
+            (
+                &self.headers.imports[slot],
+                ImportSite {
+                    leaf: self.item_sources.import_leaves[slot],
+                    root: self.use_site(id).tree.expect("import has a use tree"),
+                },
+            )
+        })
+    }
+
     /// Visits flattened imports in slot order with their exact leaf and root sites.
     pub fn imports_with_sites(&self) -> impl Iterator<Item = (&Import, ImportSite)> {
-        self.headers.uses.iter().flat_map(move |entry| {
-            entry.imports.clone().map(move |slot| {
-                (
-                    &self.headers.imports[slot],
-                    ImportSite {
-                        leaf: self.item_sources.import_leaves[slot],
-                        root: self.use_site(entry.id).tree.expect("import has a use tree"),
-                    },
-                )
-            })
-        })
+        self.headers
+            .uses
+            .iter()
+            .flat_map(|entry| self.use_leaves(entry.id))
     }
 
     /// Visits attributes with their full source ranges in authored order.
@@ -308,17 +317,29 @@ impl Module {
         (offset < sites[index].full.end).then(|| &self.headers.attributes[index])
     }
 
-    /// Visits only the outer attributes attached to this item. They precede
-    /// all children and are contiguous in the authored source order.
-    pub fn item_attributes(&self, item: Item) -> impl Iterator<Item = &AttributeFact> {
-        let start = self.item_site(item).full.start;
-        let index = self
-            .item_sources
-            .attributes
-            .partition_point(|site| site.full.start < start);
+    /// Visits the outer attributes and argument sites on a declaration or member.
+    /// For `#[tag] struct S { #[key] val x: i32 }` the struct selects only
+    /// `tag` and the field selects only `key`. Each owner's entries are
+    /// contiguous in source order before its children.
+    ///
+    /// The target must belong to this lowering. Panics for an invalid slot.
+    pub fn target_attribute_sites(
+        &self,
+        target: AttributeTarget,
+    ) -> impl Iterator<Item = (&AttributeFact, &AttributeSite)> {
+        let start = self.attribute_target_span(target).start;
+        let sites = &self.item_sources.attributes;
+        let index = sites.partition_point(|site| site.full.start < start);
         self.headers.attributes[index..]
             .iter()
-            .take_while(move |fact| fact.target == AttributeTarget::Item(item))
+            .zip(&sites[index..])
+            .take_while(move |(fact, _)| fact.target == target)
+    }
+
+    /// Visits only the outer attributes attached to this item.
+    pub fn item_attributes(&self, item: Item) -> impl Iterator<Item = &AttributeFact> {
+        self.target_attribute_sites(AttributeTarget::Item(item))
+            .map(|(fact, _)| fact)
     }
 
     /// Returns the full written extent of an attribute's target, including recovery.

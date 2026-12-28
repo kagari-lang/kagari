@@ -55,22 +55,24 @@ Kagari 目前直接从 Git 仓库源码构建。请**不要**运行 `cargo insta
 
 ## 可选的原生执行后端（JIT / AOT）
 
-默认构建包含可移植字节码解释器。你可以按需通过 Cargo feature 启用 JIT 或 AOT 后端：
+CLI 默认编入 Cranelift JIT，但 `kg run` 默认用解释器，指定 `--jit=tiered` 或 `--jit=eager` 才会启用 JIT。Cargo feature 只影响本次构建的二进制，不会改变 `PATH` 上已安装的 `kg`。
 
 ```sh
-# 启用 Cranelift JIT（支持 --jit=tiered 与 --jit=eager）
-cargo build --release --locked -p kagari-cli --bin kg --features jit
+# 构建不含 JIT 的版本
+cargo build --release --locked -p kagari-cli --bin kg --no-default-features
 
 # 启用 AOT 原生包构建与加载（x86_64 Windows MSVC）
 cargo build --release --locked -p kagari-cli --bin kg --features aot
 ```
+
+**生成 AOT 包**时，需要能通过 `PATH` 找到 `lld-link`，或将 `KAGARI_AOT_LINKER` 设为链接器可执行文件路径。`kg build --aot` 默认使用 Cranelift。若选择 `--aot=llvm`，请将 `KAGARI_LLVM_BIN` 设为 LLVM **22.1.8** 中包含 `opt`、`llc`、`llvm-remarkutil` 和 `llvm-mc` 的目录，所选的 `lld-link` 也必须是 22.1.8。两种后端都要求 `-o` 指定的输出目录尚不存在，不要预先创建。
 
 各后端的平台范围与限制见 <a href={zhPage('reference/status')}>当前状态与边界</a> 与
 <a href={source('crates/kagari-cli/Cargo.toml')}><code>crates/kagari-cli/Cargo.toml</code></a>。
 
 ## 可选：单独安装语言服务器
 
-VS Code 与 Zed 扩展会自动内置 `kagari-analyzer`。如果你使用其他支持 LSP 的编辑器（如 Neovim、Helix），可以直接安装服务端二进制：
+VS Code 的 VSIX 和 Zed 的 ZIP 安装包包含 `kagari-analyzer`，但 Zed 开发暂存目录不含此程序。使用开发扩展或其他 LSP 编辑器时，可在仓库根目录单独安装，并确保编辑器能找到它：
 
 ```sh
 cargo install --locked --path crates/kagari-analyzer

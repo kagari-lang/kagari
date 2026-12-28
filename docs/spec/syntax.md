@@ -277,7 +277,7 @@ and backslashes must be escaped.
 Cooked byte characters and `b"..."` byte strings support `\'`, `\"`, `\\`, `\n`,
 `\r`, `\t`, `\0` and `\xNN` with exactly two hexadecimal digits covering 00-FF.
 Unicode `\u{...}` escapes and unknown escapes are errors. Unescaped content must
-be ASCII: `b"中文"` is invalid, not an implicit UTF-8 encoding. Escaped arbitrary
+be ASCII: `b"café"` is invalid, not an implicit UTF-8 encoding. Escaped arbitrary
 bytes, including NUL and FF, do not undergo UTF-8 validation.
 
 Raw byte strings use `br"..."` or `br#"..."#`, with zero through 255 hashes and
@@ -337,7 +337,8 @@ The following token families are part of the source syntax:
 - arithmetic operators: `+`, `-`, `*`, `/`, `%`
 - logical operators: `!`, `&&`, `||`
 - comparison operators: `==`, `!=`, `===`, `!==`, `<`, `<=`, `>`, `>=`
-- assignment operators: `=`, `+=`, `-=`, `*=`, `/=`
+- bitwise and shift operators: `!`, `&`, `|`, `^`, `<<`, `>>`
+- assignment operators: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
 - range operators: `..`, `..=`
 - path and member operators: `::`, `.`
 - function and match arrows: `->`, `=>`
@@ -387,7 +388,7 @@ attribute_arg_list
 attribute_arg   ::= IDENT "=" attribute_value
                   | attribute_value ;
 
-attribute_value ::= literal
+attribute_value ::= scalar_literal
                   | path
                   | "[" attribute_arg_list? "]" ;
 ```
@@ -409,12 +410,18 @@ Notes:
   binders, parents and required member shapes; installed Rust bindings are irrelevant.
 - Only outer `#[...]` attributes are supported. The legacy `@...` form and
   inner `#![...]` attributes are rejected. This syntax does not introduce macros.
-- an intended future use is `#[reflect]`
-- `#[meta(...)]` and names under `#[tool::...]` are preserved as structured,
-  source-positioned analysis metadata. They do not change runtime behavior.
-  The [linter](toolchain-tools.md#configuration-and-precedence) interprets
-  `tool::allow`, `tool::warn` and `tool::deny`; ordinary checking preserves these
-  opaquely. Invalid lint policy never suppresses required language diagnostics.
+- `#[meta(...)]` and every qualified attribute path are preserved as
+  structured metadata with source locations. The first path segment names
+  the tool and the remaining segments name an operation within that tool.
+  For example, `#[codec::rename("x")]` and `#[editor::panel::hidden]` can
+  annotate the same field. Attribute names require no registration or
+  imports. They do not resolve as module paths or grant runtime access.
+- The frontend checks syntax even when no tool consumes the attribute.
+  Each tool interprets its own names, arguments and targets. Only an exact
+  name can select a built-in behavior. For example, `#[codec::derive(Hash)]`
+  requests no implementation. The [linter](toolchain-tools.md#configuration-and-precedence)
+  interprets `tool::allow`, `tool::warn` and `tool::deny` and ignores
+  `rpc::allow`. Invalid lint policy never suppresses required diagnostics.
   [Built-in derive](#built-in-derive) supplies standard trait implementations.
   `#[reflect]` is reserved and diagnosed until its behavior is implemented.
   Legacy `#[requires]` and `#[profile]` remain rejected; they do not establish
@@ -583,8 +590,8 @@ trait aliases. `type` is used for aliases and associated types, not for nominal
 struct declarations. Transparent aliases reject `builtin_type` and `lang`
 attributes; those attributes cannot discard the target or grant it a new Native
 identity. `native` is a reserved keyword, not an attribute
-name or an ordinary identifier. Ordinary `meta` and `tool` metadata remains
-allowed under its existing validation rules. Rust-side registration aliases are
+name or an ordinary identifier. Aliases allow `meta` and qualified tool
+attributes under the ordinary metadata rules. Rust-side registration aliases are
 not this source-language feature. See [module alias names and visibility](modules.md#transparent-alias-names)
 and [enforced alias bounds and interface values](traits.md#type-alias-bounds-and-interface-values).
 
@@ -706,7 +713,7 @@ Notes:
 ### Structs and Enums
 
 ```ebnf
-struct_decl     ::= "value"? "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
+struct_decl     ::= "value"? "struct" IDENT generic_param_clause? where_clause? (";" | "{" field_list? "}") ;
 
 field_list      ::= field ("," field)* (",")? ;
 
@@ -728,6 +735,50 @@ payload_field   ::= IDENT ":" type ;
 
 type_list       ::= type ("," type)* (",")? ;
 ```
+
+#### Unit-like Script structs
+
+A real `;` in place of the field list declares a unit-like struct. This is
+independent of `value`. Missing syntax, empty braces and provider declarations
+never introduce this [Value binding](modules.md).
+
+```text
+struct Token;
+value struct Tag<T>;
+fn example() {
+    val a = Token;
+    val b = Token {};
+    val c: Tag<i32> = Tag;
+    val d = Tag::<i32>;
+    val e: Tag<i32> = Tag::<_>;
+}
+```
+
+The selected Value path constructs the exact declared type. Ordinary struct
+inference, arity and bounds apply; unresolved arguments are errors. An explicit
+`::<...>` supplies the full positional list. Only the arguments use Type lookup.
+`Tag<i32> {}` is still a Type literal; bare `Tag<i32>` is not a new expression.
+`Token { ..a }` follows ordinary update rules. `Token()` is `(Token)()`:
+construct once and apply the [callable protocol](traits.md#unified-callable-protocol).
+Without `Fn<()>`, use `Token` instead.
+
+In every pattern, including declaration leaves and field shorthand, a visible
+unit constructor wins wherever a bare unit variant would. Qualified paths
+are explicit patterns. The selected constructor must match the scrutinee's
+nominal type with its inferred arguments. It is irrefutable on that type,
+binds nothing and performs no construction or comparison. A mismatch is not
+a binder. Neither `Token()` nor explicit `Tag::<bool>` is a unit pattern.
+For `struct Box { val Token: Token }`, `match b { Box { Token } => Token }`
+returns a fresh object; `Box { Token: t } => t` returns the stored object.
+Use `val Box { Token: t } = b;` to bind that object in a declaration.
+
+In an ordinary `val`/`var` without `else` or in `for`, a unit struct
+constructor pattern must be explicit, even in a tuple, alternative or field
+shorthand. `val Token = t;` and `for Token in xs {}` would silently bind
+nothing. Use a fresh name to retain the value, `_` to discard it, or a
+qualified pattern such as `self::Token` to match the constructor. A braced
+`Token {}` pattern uses Type lookup. This restriction does not apply to
+`match`, binding conditions or a declaration with `else`.
 
 #### Value structs
 
@@ -966,13 +1017,15 @@ parenthesized_type ::= "(" type ")" ;
 generic_args    ::= "<" generic_arg ("," generic_arg)* (",")? ">" ;
 generic_arg     ::= type | associated_type_binding ;
 associated_type_binding ::= IDENT "=" type ;
-qualified_type  ::= "<" type "as" trait_ref ">" "::" IDENT ;
+qualified_type  ::= "<" type "as" trait_ref ">" "::" IDENT generic_args? ;
 
 where_clause    ::= "where" where_predicate ("," where_predicate)* (",")? ;
 
 where_predicate ::= type ":" type_bound_list ;
 
-trait_ref       ::= path generic_args? ;
+trait_ref       ::= path trait_arguments? ;
+trait_arguments ::= generic_args | callable_arguments ;
+callable_arguments ::= "(" type_list? ")" ("->" type)? ;
 
 path            ::= (path_segment | "Self") ("::" path_segment)* ;
 
@@ -984,14 +1037,17 @@ Kagari does not include Rust reference type syntax such as `&T`, and it does not
 Trait names may be used directly as interface types.
 Kagari does not expose Rust-style `dyn` trait-object, boxed trait-object, or borrow-dependent trait-object syntax.
 
-The empty tuple type `()` is Kagari's unit type.
-As in Rust, `(T)` groups a type and `(T,)` is a one-element tuple type.
-It represents the absence of a meaningful value and is the default result type for functions that do not produce a value.
-Source code does not need to spell a trailing `()` expression; a block with no tail expression produces `()`.
+The empty tuple type `()` is Kagari's unit type and the default result type
+for functions without a declared result. The empty tuple expression `()`
+produces the unit value, as does a normally completing block without a tail.
+`(T)` groups a type and `(T,)` is a one-element tuple type. Likewise, `(x)`
+groups an expression and `(x,)` constructs a one-element tuple.
 
 Ordinary associated types use `type Item;` in traits and `type Item = T;`
 in trait implementations. Trait arguments can bind outputs (`Reader<Item = i32>`),
 and types can project them (`Self::Item`, `R::Item`, `<R as Reader>::Item`).
+In [`<Identity as Family>::Item<i32>`](../../examples/syntax/generic-associated-types.kgr),
+`<i32>` applies to the associated type `Item`, not to the trait `Family`.
 A trailing header `where` precedes the opening brace of a struct, enum or trait;
 for a trait it follows any supertraits. The subject is the whole written type:
 `where Box<T>: Marker` requires `Box<T>`, not `T`, to implement `Marker`.
@@ -1114,7 +1170,13 @@ assign_op       ::= "="
                   | "+="
                   | "-="
                   | "*="
-                  | "/=" ;
+                  | "/="
+                  | "%="
+                  | "&="
+                  | "|="
+                  | "^="
+                  | "<<="
+                  | ">>=" ;
 
 expr_stmt       ::= expr ";"
                   | block | if_expr | match_expr | loop_expr | while_expr | for_expr ;
@@ -1147,7 +1209,10 @@ the comparison is the tail. Parenthesize the callee to call a block result
 here, as in `(if ok { f } else { g })(x)`. In an initializer or another operand
 the ordinary postfix grammar still applies. Extending an expression with a
 field, operator or other suffix removes the semicolon exemption.
-A binding or assignment still requires its own semicolon.
+A binding or assignment still requires its own semicolon. Assignment is a
+statement, not an expression. Both shift assignments require adjacent
+operator characters. See [value semantics](value-semantics.md#evaluation-and-assignment) for target
+evaluation, the compound read and the final write.
 
 `return` exits the current callable. `break` and `continue` target the innermost
 enclosing loop body in that callable. All three have type `!` and can appear
@@ -1204,9 +1269,13 @@ The annotation describes the whole initializer and supplies its inference/coerci
 context. Leaf types come from checked projections, without per-leaf conversions.
 The initializer resolves in the previous lexical scope and executes exactly once;
 all new leaves become visible together after declaration completion. Thus RHS `x`
-in `val (x, y) = (x + 1, 3);` denotes the previous binding. Without `else`, bare names and shorthand
-bind even when shadowing constants or constructors such as `None`. With `else`,
-bare variant names resolve as in `match` and binding conditions.
+in `val (x, y) = (x + 1, 3);` denotes the previous binding. As in `match`,
+`for` and binding conditions, each bare name (including a shorthand leaf)
+selects a visible Value constructor before introducing a local. A selected
+variant or unit struct never binds, even on a payload or type mismatch.
+Neither a Type-only alias nor a constant is such a constructor. Ordinary
+locals may shadow other locals. This selection does not depend on `else`,
+capitalization, mutability or the initializer type.
 `_` creates no local. The outer `val`/`var` controls every real leaf; rebinding an
 extracted leaf does not write back to the source object. Object leaves retain shared
 identity, and captured `var` leaves use shared cells.
@@ -1293,7 +1362,8 @@ A position in an Array or standard List requires `u64` on normally completing
 paths. Tuple selectors and user-defined `Index<Key>` keep their own rules.
 When index evaluation always exits, an Array retains its known element type;
 a Tuple has no selected member type. Invalid receiver kinds and Tuple binding
-writeability remain checked, including reflection index writes.
+writeability remain checked. Rust [indexed reflection](reflection.md#access-control)
+is a separate operation, not a Script assignment form.
 A field read whose receiver cannot complete has no produced receiver or member
 value. It does not resolve a field target or result layout. Missing member names
 and receiver expression errors still diagnose; normally completing receivers
@@ -1345,7 +1415,10 @@ literal can still receive its result type from its expected callable signature.
 `Result<T, !>` can contain `Ok(T)` but cannot contain an `Err` value. Empty matches
 can eliminate a value of an uninhabited type. User-defined zero-variant enums
 remain distinct types. No arbitrary trait obligations
-are waived because a value or expression is uninhabited.
+are waived because a value or expression is uninhabited. For an input of
+`!`, alternatives of one pattern must agree on structural context regardless
+of order. A wildcard supplies no constraint; `(_ | A | B)` cannot reconcile
+distinct unit struct owners `A` and `B`. This does not reorder matching.
 
 Loops and recursive calls returning Never retain cooperative cancellation,
 execution storage limits, roots and cleanup. It does not change trap
@@ -1366,12 +1439,18 @@ logic_and_expr  ::= equality_expr ("&&" equality_expr)* ;
 
 equality_expr   ::= compare_expr (("==" | "!=" | "===" | "!==") compare_expr)* ;
 
-compare_expr    ::= additive_expr (("<" | "<=" | ">" | ">=") additive_expr)* ;
+compare_expr    ::= bit_or_expr (("<" | "<=" | ">" | ">=") bit_or_expr)* ;
+
+bit_or_expr     ::= bit_xor_expr ("|" bit_xor_expr)* ;
+bit_xor_expr    ::= bit_and_expr ("^" bit_and_expr)* ;
+bit_and_expr    ::= shift_expr ("&" shift_expr)* ;
+shift_expr      ::= additive_expr (("<<" | ">>") additive_expr)* ;
 
 additive_expr   ::= multiplicative_expr (("+" | "-") multiplicative_expr)* ;
 
-multiplicative_expr
-                ::= unary_expr (("*" | "/" | "%") unary_expr)* ;
+multiplicative_expr ::= cast_expr (("*" | "/" | "%") cast_expr)* ;
+
+cast_expr       ::= unary_expr ("as" type)* ;
 
 unary_expr      ::= ("!" | "-") unary_expr
                   | postfix_expr ;
@@ -1425,7 +1504,8 @@ loop_expr       ::= "loop" block ;
 parenthesized_expr
                 ::= "(" expr ")" ;
 
-tuple_expr      ::= "(" expr "," expr_list? ")" ;
+tuple_expr      ::= "(" ")"
+                  | "(" expr "," expr_list? ")" ;
 
 expr_list       ::= expr ("," expr)* (",")? ;
 
@@ -1582,6 +1662,9 @@ an overload or a constructor call. No import is required. A local `Range`
 can change what a written type or literal names, never what `a..b` constructs.
 An expected type cannot change the form: `val r: core::ops::Range<i32> = 1..=2;`
 is invalid. `..` is `RangeFull`, with no inferred or implicit type argument.
+Core deliberately declares `RangeFull` with braces. Explicitly importing it
+therefore leaves a same-named function in Value scope unaffected. Write `..`
+or `RangeFull {}`, not bare `RangeFull`.
 
 Both `a..=` and `..=` are errors: `..=` always requires an end. Preserve the
 operator, the missing position and any start for diagnostics and completion;
@@ -1695,6 +1778,11 @@ field_pattern   ::= IDENT
                   | IDENT ":" pattern ;
 ```
 
+A constructor pattern uses a plain path. For example, match a value of type
+`Option<i32>` with `Option::Some(item)`, not `Option::<i32>::Some(item)`.
+Explicit type arguments in a pattern are rejected even when the parser can
+retain them for recovery. A constructor expression can supply type arguments.
+
 `(p)` groups a pattern; `(p,)` is a one-element tuple pattern. Tuples and positional
 variants accept at most one `..` per list, including `(..)` and `Packet::Data(..)`.
 In `(first, .., last)` the prefix counts from the start and the suffix from the
@@ -1773,7 +1861,9 @@ A test requires a synchronous Script body with no generic parameters,
 no arguments and a checked unit result. The root entry `main` cannot
 be a test. Visibility is unchanged. A re-export has no separate test
 identity. An invalid test declaration reports E0064. Validate the
-whole selected variant before filtering cases.
+whole selected variant before filtering cases. The [CLI runner](toolchain-tools.md#script-testing)
+and [SDK suites](embedding-api.md#script-test-suites) use this selection;
+assertions themselves are available outside test builds.
 
 ## Non-Grammatical Constraints
 
@@ -1813,6 +1903,12 @@ inc();                    // n is now 2
 - ordinary object mutation follows type, field, and host policy
 
 ### Ordinary Parameter Semantics
+
+Function and closure parameters, block-local functions and local statics
+introduce names, not patterns. They cannot hide a visible Value constructor
+(unit struct or enum variant). Check before installing the name, including
+functions visible throughout the block. This does not reserve field labels,
+Type-only names or ordinary local names.
 
 Ordinary parameters use the language's ordinary value model:
 
@@ -2004,7 +2100,7 @@ See [the value contract](value-semantics.md#repeat-arrays-and-bulk-replacement).
 
 Parsing, type checking, cold script Future factories and interpreted `.await` are
 implemented, including ordinary for-body awaits and generic Fn calls. The
-[async executable contracts](../async-execution-design.md#executable-contracts)
+[async executable contracts](../architecture/async.md#executable-contracts)
 define the checked handoff.
 
 Reserved `async fn`, explicit `async |args| body` / `async || body`, `async { body }`
