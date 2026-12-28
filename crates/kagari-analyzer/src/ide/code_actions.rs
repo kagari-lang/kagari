@@ -1,7 +1,10 @@
 //! Source edits justified by a retained semantic snapshot.
 
 mod bindings;
+#[cfg(test)]
+mod extract_tests;
 mod import_fixes;
+mod local;
 #[cfg(test)]
 mod match_arms_tests;
 mod missing;
@@ -12,6 +15,7 @@ pub mod trait_members;
 use self::{missing::Request, trait_members::TraitFixes};
 use crate::{
     AnalyzerQueries,
+    file::SelectedBody,
     ide::{
         annotations,
         imports::{self, SourceEdit, leaf::Bindings},
@@ -36,11 +40,25 @@ use kagari_syntax::{
     token::TokenKind,
 };
 use kagari_types::ty::Ty;
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+};
+
+/// Physical selection, written operand and checked evaluation path. Body-local
+/// slots are meaningful only during planning, never when comparing owners.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LocalEvidence {
+    selection: local::Origin,
+    expression: Range<usize>,
+    anchor: Range<usize>,
+    steps: Vec<local::Step>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditTarget {
     Declaration(DefinitionId, FileSpan),
+    Local(Box<LocalEvidence>),
     /// The same arm text can refer to different applications or aliases.
     MatchArms {
         applied: Ty,
@@ -62,6 +80,43 @@ pub struct EditPlan {
     pub title: String,
     pub edits: Vec<SourceEdit>,
     pub target: Option<EditTarget>,
+}
+
+/// Extract one complete, independently typed first operand in this physical file.
+/// Missing syntax or semantic evidence withholds the edit; cancellation propagates.
+pub fn extract(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    cancel.check()?;
+    let Some(input) = view.physical_sources().file(source.id()) else {
+        return Ok(None);
+    };
+    if input.revision() != source.revision() {
+        return Ok(None);
+    }
+    let Some(expression) = local::trim(input.text(), selection) else {
+        return Ok(None);
+    };
+    let Some(module) = view.queries().analysis_at(source.id(), expression.start) else {
+        return Ok(None);
+    };
+    let syntax = module.syntax();
+    let Some(site) = local::site(module, &syntax, expression, cancel)? else {
+        return Ok(None);
+    };
+    let Some(body) = SelectedBody::at(module, expression.start, cancel)? else {
+        return Ok(None);
+    };
+    let file = body.queries(cancel);
+    if !module.declarations_eligible(cancel)? {
+        return Ok(None);
+    }
+    let plan = site.plan(&file, input, selection, cancel);
+    cancel.check()?;
+    Ok(plan)
 }
 
 /// Add or remove an annotation only for a binding with independent inference.

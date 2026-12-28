@@ -165,6 +165,7 @@ pub(crate) fn capabilities(
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
                     CodeActionKind::REFACTOR_REWRITE,
+                    CodeActionKind::REFACTOR_EXTRACT,
                     CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
                 ]),
                 resolve_provider: Some(true),

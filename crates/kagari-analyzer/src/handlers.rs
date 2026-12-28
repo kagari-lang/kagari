@@ -27,12 +27,13 @@ use kagari_sema::db::ProjectView;
 use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyOutgoingCallsParams,
-    CallHierarchyPrepareParams, CodeAction, CodeActionParams, CodeLens, CodeLensParams,
-    CompletionItem, CompletionParams, DocumentFormattingParams, DocumentHighlightParams,
-    DocumentRangeFormattingParams, DocumentSymbolParams, FoldingRangeParams, GotoDefinitionParams,
-    HoverParams, InlayHintParams, ReferenceParams, RenameParams, SelectionRangeParams,
-    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyItem,
-    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
+    CallHierarchyPrepareParams, CodeAction, CodeActionKind, CodeActionParams, CodeLens,
+    CodeLensParams, CompletionItem, CompletionParams, DocumentFormattingParams,
+    DocumentHighlightParams, DocumentRangeFormattingParams, DocumentSymbolParams,
+    FoldingRangeParams, GotoDefinitionParams, HoverParams, InlayHintParams, ReferenceParams,
+    RenameParams, SelectionRangeParams, SignatureHelpParams, TextDocumentIdentifier,
+    TextDocumentPositionParams, TypeHierarchyItem, TypeHierarchyPrepareParams,
+    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
     request::{
         CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
         CodeActionRequest, CodeActionResolveRequest, CodeLensRequest, CodeLensResolve, Completion,
@@ -359,6 +360,16 @@ impl DocumentRequest {
             self,
             Self::Resolve(..) | Self::Semantic(SemanticRequest::Completion, _)
         )
+    }
+
+    pub(crate) fn needs_owner_versions(&self, client: ClientFeatures) -> bool {
+        match self {
+            Self::CodeActions(params) => {
+                client.document_changes && code_actions::wants_extract(params)
+            }
+            Self::ResolveAction(_, action) => action.kind == Some(CodeActionKind::REFACTOR_EXTRACT),
+            _ => self.needs_completion_owners(),
+        }
     }
 
     pub(crate) fn is_formatting(&self) -> bool {

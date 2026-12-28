@@ -1,6 +1,7 @@
 //! Apply code action and auto-import completion edits through the running LSP.
 
 mod completion;
+mod extract;
 
 use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::{language::offset, main_loop::Hooks, protocol::local_file_path};

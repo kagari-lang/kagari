@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{handlers::lifecycle::ClientFeatures, state::text::OpenDocument};
+use kagari_analyzer::workspace::include_builtins;
 use kagari_core_source::include_foundation;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
@@ -376,6 +377,43 @@ fn match_arm_replay_distinguishes_selections_even_for_identical_edits() {
     assert!(!changed.matches(&caret.action, &caret.stamp));
     assert!(!triggered.matches(&caret.action, &caret.stamp));
     assert!(!selected.matches(&triggered.action, &triggered.stamp));
+}
+
+#[test]
+fn extract_intersection_and_replay_require_the_same_local_proof() {
+    let text = include_str!("../../../tests/fixtures/lsp/protocol-extract.kgr");
+    let example = Example::with_text(text);
+    let input = &example.input;
+    let cancel = CancellationToken::default();
+    let physical = SourceSnapshot::single_file(input.clone());
+    let view = SemanticDb::default()
+        .snapshot(include_builtins(physical, &cancel).unwrap(), &cancel)
+        .unwrap();
+    let start = text.find("price * count").unwrap();
+    let product = Span::new(start, start + "price * count".len());
+    let sum = Span::new(start, start + "price * count + fee".len());
+    let plan = |span| {
+        code_actions::extract(&view, input, span, &cancel)
+            .unwrap()
+            .unwrap_or_else(|| panic!("expected extraction at {span:?}"))
+    };
+    let original = plan(product);
+    // Hold the selector, edit bytes and workspace fixed; change only the proof.
+    let mut other = original.clone();
+    other.target = plan(sum).target;
+    let candidate = |plan| {
+        Candidate::indexed(
+            input,
+            Selector::Extract(range(input, product).unwrap()),
+            plan,
+        )
+    };
+    let mut agreed = Some(vec![candidate(original.clone())]);
+    edits::intersect(&mut agreed, vec![candidate(other.clone())]);
+    assert!(agreed.unwrap().is_empty());
+    let offer = |plan| example.offers(vec![candidate(plan)]).pop().unwrap();
+    let issued = offer(original);
+    assert!(!offer(other).matches(&issued.action, &issued.stamp));
 }
 
 #[test]

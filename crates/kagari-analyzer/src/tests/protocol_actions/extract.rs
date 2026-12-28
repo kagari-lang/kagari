@@ -1,0 +1,231 @@
+//! Exercise extraction through admission, deferred replay and publication.
+
+use super::{actions, apply, find_range};
+use crate::{
+    main_loop::Hooks,
+    protocol::local_file_path,
+    tests::harness::{Gate, Scratch, TestLspClient, file_uri, folder},
+};
+use lsp_server::{ErrorCode, RequestId};
+use lsp_types::{
+    ClientCapabilities, CodeAction, CodeActionKind, DidChangeWorkspaceFoldersParams,
+    DocumentChanges, OneOf, Uri, WorkspaceFoldersChangeEvent,
+    notification::DidChangeWorkspaceFolders, request::CodeActionResolveRequest,
+};
+use serde_json::{from_value, json};
+use std::{slice, sync::Arc};
+
+const INPUT: &str = include_str!("../../../tests/fixtures/lsp/protocol-extract.kgr");
+const PRODUCT: &str = "price * count";
+const EXTRACT: CodeActionKind = CodeActionKind::REFACTOR_EXTRACT;
+
+fn capabilities(versioned: bool, data: bool) -> ClientCapabilities {
+    from_value(json!({
+        "workspace": {"workspaceEdit": {"documentChanges": versioned}},
+        "textDocument": {"codeAction": {"dataSupport": data, "resolveSupport": {"properties": ["edit"]}}}
+    }))
+    .unwrap()
+}
+
+fn offered(client: &mut TestLspClient, file: &Uri) -> CodeAction {
+    let [action] = actions(client, file, find_range(INPUT, PRODUCT), vec![], EXTRACT)
+        .try_into()
+        .expect("one extraction");
+    assert_eq!(action.title, "Extract variable");
+    assert_eq!(action.kind, Some(EXTRACT));
+    assert_ne!(action.is_preferred, Some(true));
+    assert!(action.command.is_none());
+    action
+}
+
+fn applied(action: CodeAction, file: &Uri, version: i32) -> String {
+    let edit = action.edit.unwrap();
+    assert!(edit.changes.is_none());
+    let Some(DocumentChanges::Edits(documents)) = edit.document_changes else {
+        panic!("expected documentChanges")
+    };
+    let [document] = documents.as_slice() else {
+        panic!("expected only the open input: {documents:?}")
+    };
+    assert_eq!(document.text_document.uri.as_str(), file.as_str());
+    assert_eq!(document.text_document.version, Some(version));
+    let [OneOf::Left(insert), OneOf::Left(replace)] = document.edits.as_slice() else {
+        panic!("expected insertion and replacement: {document:?}")
+    };
+    assert_eq!(replace.range, find_range(INPUT, PRODUCT));
+    assert_eq!(replace.new_text, "extracted");
+    let edited = apply(INPUT, vec![insert.clone(), replace.clone()]);
+    assert_eq!(
+        edited,
+        INPUT.replace(
+            "return price * count",
+            "val extracted = price * count;\n    return extracted"
+        )
+    );
+    edited
+}
+
+#[test]
+fn extract_filters_and_replays_the_exact_open_uri_and_selection() {
+    let scratch = Scratch::new();
+    let root = scratch.package("extract", INPUT);
+    let alias = file_uri(&root.join("root.kgr"));
+    let open: Uri = alias
+        .as_str()
+        .replace("root.kgr", "%72oot.kgr")
+        .parse()
+        .unwrap();
+    assert_ne!(open.as_str(), alias.as_str());
+    assert_eq!(local_file_path(&open), local_file_path(&alias));
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities(true, true),
+    );
+    client.open(&open, 7, INPUT);
+    let action = offered(&mut client, &open);
+    assert!(action.edit.is_none());
+    assert_eq!(action.data.as_ref().unwrap()["uri"], open.as_str());
+    let selection = find_range(INPUT, PRODUCT);
+    for only in [None, Some(CodeActionKind::REFACTOR)] {
+        assert_eq!(
+            actions(&mut client, &open, selection, vec![], only),
+            slice::from_ref(&action)
+        );
+    }
+    assert!(
+        actions(
+            &mut client,
+            &open,
+            selection,
+            vec![],
+            CodeActionKind::REFACTOR_REWRITE
+        )
+        .is_empty()
+    );
+
+    // Both ranges select the same expression and produce byte-identical edits.
+    let [padded] = actions(
+        &mut client,
+        &open,
+        find_range(INPUT, " price * count "),
+        vec![],
+        EXTRACT,
+    )
+    .try_into()
+    .unwrap();
+    let mut moved = action.clone();
+    moved.data.as_mut().unwrap()["selector"] = padded.data.unwrap()["selector"].clone();
+    let mut redirected = action.clone();
+    redirected.data.as_mut().unwrap()["uri"] = json!(alias);
+    for changed in [moved, redirected] {
+        let error = client
+            .roundtrip::<CodeActionResolveRequest>(changed)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+    }
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(action)
+        .unwrap();
+    let edited = applied(resolved, &open, 7);
+    client.change(&open, 8, &edited);
+    let checked = client.wait_publication(|p| p.uri == open && p.version == Some(8));
+    assert!(checked.diagnostics.is_empty(), "{checked:?}");
+    client.shutdown();
+}
+
+#[test]
+fn extract_requires_document_changes_but_not_lazy_resolution() {
+    let scratch = Scratch::new();
+    let root = scratch.package("extract", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    for versioned in [false, true] {
+        let mut client = TestLspClient::start_with_capabilities(
+            &scratch.0,
+            &[&root],
+            Hooks::default(),
+            capabilities(versioned, !versioned),
+        );
+        client.open(&file, 11, INPUT);
+        if versioned {
+            let action = offered(&mut client, &file);
+            assert!(action.data.is_none());
+            applied(action, &file, 11);
+            client.close(&file);
+        }
+        assert!(
+            actions(
+                &mut client,
+                &file,
+                find_range(INPUT, PRODUCT),
+                vec![],
+                EXTRACT
+            )
+            .is_empty()
+        );
+        client.shutdown();
+    }
+}
+
+#[test]
+fn extract_rejects_same_text_advance_reopen_and_owner_loss_during_resolve() {
+    let scratch = Scratch::new();
+    let root = scratch.package("extract", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let (gate, hold) = Gate::new("extract resolved against the original owner");
+    let id = RequestId::from(9001);
+    let watch = id.clone();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks {
+            request: Some(Arc::new(move |id, _| {
+                if *id == watch {
+                    hold();
+                }
+            })),
+            ..Default::default()
+        },
+        capabilities(true, true),
+    );
+    client.open(&file, 7, INPUT);
+    let old = offered(&mut client, &file);
+    client.change(&file, 8, INPUT);
+    let advanced = client
+        .roundtrip::<CodeActionResolveRequest>(old)
+        .unwrap_err();
+    assert!(advanced.message.contains("stale"), "{advanced:?}");
+    let before_close = offered(&mut client, &file);
+    client.close(&file);
+    client.open(&file, 8, INPUT);
+    let reopened = client
+        .roundtrip::<CodeActionResolveRequest>(before_close)
+        .unwrap_err();
+    assert_eq!(reopened.code, ErrorCode::RequestFailed as i32);
+
+    let fresh = offered(&mut client, &file);
+    client.request_with_id::<CodeActionResolveRequest>(id.clone(), fresh.clone());
+    gate.wait();
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: vec![],
+            removed: vec![folder(&root)],
+        },
+    });
+    client.fence();
+    gate.release();
+    assert_eq!(
+        client.response(&id).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    // The loose file still admits the same edit, but not the package's offer.
+    let loose = offered(&mut client, &file);
+    let stale = client
+        .roundtrip::<CodeActionResolveRequest>(fresh)
+        .unwrap_err();
+    assert!(stale.message.contains("stale"), "{stale:?}");
+    let resolved = client.roundtrip::<CodeActionResolveRequest>(loose).unwrap();
+    applied(resolved, &file, 8);
+    client.shutdown();
+}

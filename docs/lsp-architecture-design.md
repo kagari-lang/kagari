@@ -1697,7 +1697,7 @@ is implied.
 
 ## 9. Proposed expression editing and generic help
 
-**Generic signatures implemented; rewrites proposed.** [Checkpoints and baseline](implementation-roadmap.md#expression-editing-and-generic-help)
+**Generic signatures, explicit arm completion and extraction implemented; postfix blocked.** [Checkpoints and baseline](implementation-roadmap.md#expression-editing-and-generic-help)
 track approval and validation. Distinguish three user intents:
 
 | Gesture | Promise | Existing route |
@@ -1951,6 +1951,13 @@ user-defined namesake. Budget parser depth for the generated calls. Unlike
 never apply them automatically. Missing field repairs are unchanged.
 
 ### Local refactors must preserve evaluation
+
+[Extract variable](../crates/kagari-analyzer/src/ide/code_actions/local.rs)
+uses the named function or method's root block. It requires a nonempty
+expression selection and a versioned, editable open document. It checks
+physical parameter origins, concrete scalar applications and the first
+operand path. A request may reuse intrinsic exclusivity for the same
+receiver and complete interface application, never across snapshots.
 
 For `fn cost(price: i32, count: i32, fee: i32) -> i32` selecting the
 product in `return price * count + fee;` can yield:

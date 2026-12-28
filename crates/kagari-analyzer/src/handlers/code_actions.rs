@@ -45,6 +45,7 @@ struct ActionQuery {
     lints: HashSet<Trigger>,
     organize: bool,
     annotation: bool,
+    extract: bool,
     empty_match: bool,
 }
 
@@ -82,6 +83,7 @@ enum Selector {
     },
     Lint(Trigger),
     Annotation(Range),
+    Extract(Range),
     Organize,
 }
 
@@ -90,6 +92,7 @@ impl Selector {
         match self {
             Self::Compiler(_) | Self::MatchArms { .. } | Self::Lint(_) => CodeActionKind::QUICKFIX,
             Self::Annotation(_) => CodeActionKind::REFACTOR_REWRITE,
+            Self::Extract(_) => CodeActionKind::REFACTOR_EXTRACT,
             Self::Organize => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
         }
     }
@@ -120,10 +123,22 @@ impl Selector {
                 query.range = *range;
                 query.annotation = true;
             }
+            Self::Extract(range) => {
+                query.range = *range;
+                query.extract = true;
+            }
             Self::Organize => query.organize = true,
         }
         query
     }
+}
+
+pub(super) fn wants_extract(params: &CodeActionParams) -> bool {
+    let only = params.context.only.as_deref().unwrap_or_default();
+    params.range.start < params.range.end
+        && (only.is_empty()
+            || only.contains(&CodeActionKind::REFACTOR)
+            || only.contains(&CodeActionKind::REFACTOR_EXTRACT))
 }
 
 pub(crate) fn run(
@@ -138,6 +153,7 @@ pub(crate) fn run(
         compiler: HashSet::new(),
         lints: HashSet::new(),
         empty_match: false,
+        extract: wants_extract(&params),
         annotation: only.is_empty()
             || only
                 .iter()
@@ -172,7 +188,7 @@ pub(crate) fn run(
         mut action,
         stamp,
         selector,
-    } in collect(input, request, &query, cancel)?
+    } in collect(input, request, &uri, &query, cancel)?
     {
         poll(cancel)?;
         if request.client.code_action_edit {
@@ -211,7 +227,12 @@ pub(crate) fn resolve(
     {
         return Err("code action input no longer matches the current document".into());
     }
-    let mut resolved = collect(input, request, &data.selector.query(), cancel)?
+    if matches!(data.selector, Selector::Extract(_))
+        && (!request.client.code_action_edit || action.edit.is_some() || action.command.is_some())
+    {
+        return Err("expected a deferred extract action".into());
+    }
+    let mut resolved = collect(input, request, &data.uri, &data.selector.query(), cancel)?
         .into_iter()
         .find(|offer| offer.selector == data.selector && offer.matches(&action, &data.stamp))
         .ok_or("code action identity is invalid or stale")?
@@ -235,6 +256,7 @@ fn decode(action: &CodeAction) -> Result<ResolveData, String> {
 fn collect(
     input: &SourceFile,
     request: &RequestInput<'_>,
+    uri: &Uri,
     query: &ActionQuery,
     cancel: &CancellationToken,
 ) -> Result<Vec<Offer>, String> {
@@ -245,6 +267,13 @@ fn collect(
     let end = offset(input, query.range.end)
         .filter(|end| at <= *end)
         .ok_or("invalid code action selection end")?;
+    // Normalized paths route requests, but don't identify the open editor buffer.
+    let extract = query.extract
+        && request.client.document_changes
+        && workspace
+            .open
+            .get(&input.id())
+            .is_some_and(|open| open.uri.as_str() == uri.as_str());
     let mut agreed = None;
     let mut routes = SharedRoutes::new(request.views.iter().map(AsRef::as_ref));
     for (index, view) in request.views.iter().enumerate() {
@@ -269,6 +298,16 @@ fn collect(
             next.push(Candidate::indexed(
                 input,
                 Selector::Annotation(query.range),
+                plan,
+            ));
+        }
+        if extract
+            && let Some(plan) = code_actions::extract(view, input, Span::new(at, end), cancel)
+                .map_err(|error| error.to_string())?
+        {
+            next.push(Candidate::indexed(
+                input,
+                Selector::Extract(query.range),
                 plan,
             ));
         }

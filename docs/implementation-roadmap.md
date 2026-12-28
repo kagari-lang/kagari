@@ -6571,6 +6571,22 @@ selectable at its own site. In-memory tests covered application, identity,
 version rejection, partial coverage, comments and a 512-variant enum. The
 postfix-to-action sequence must wait for a viable trigger.
 
+**LSP30.** Extraction requires an exact selection and a proven first operand
+in a named function or method root block. In stdio, extract `price * count`
+from `return price * count + fee;` between a print before the expression
+and one after the call. VM and eager JIT returned 42 for `(6, 7, 0)` and
+trapped on overflow for `(2147483647, 2, 1)` after only the first print,
+both before and after applying the actual versioned edits. Protocol controls
+reject changed URIs, epochs, owners and versions. Review caught non-ASCII
+trivia before an attached comment and repeated implementation searches.
+Use lexical trivia. Prove intrinsic exclusivity once per distinct receiver
+and applied interface in a request; retain per-node evidence. Re-review:
+Windows x64, Intel 24 logical CPUs, Rust 1.101, default dev build, features
+and parallelism, warm stdio resolve median of seven for 4,180 multiplications
+with 800 each of `Mul<Ti> for i32` and `Mul<i32> for Ti`: 98.34 ms before,
+4.89 ms after (4.64 ms without the cross implementations). Not build time
+or an editor latency claim.
+
 | Phase | Deliverable | Required distinguishing controls |
 | --- | --- | --- |
 | LSP26 | Generic signature help independent of rewrites | `Result`, reordered alias, applied path → call, missing slot/close, comparison, associated binding, label-offset negotiation, stale dependency and owner disagreement. No trigger-only commit. |

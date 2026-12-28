@@ -102,6 +102,12 @@ impl Candidate {
         if self.edits.is_empty() {
             return None;
         }
+        if matches!(self.selector, Selector::Extract(_))
+            && (!document_changes
+                || !matches!(self.evidence, Evidence::Indexed(Some(EditTarget::Local(_)))))
+        {
+            return None;
+        }
         if let Evidence::Compiler(record, _) = &self.evidence {
             if !document_changes {
                 return None;
@@ -226,7 +232,7 @@ pub(super) fn offers(
             &candidate.selector,
             &candidate.title,
             &changes,
-            evidence_stamp(workspace, &candidate.evidence),
+            evidence_stamp(workspace, request, &candidate.evidence),
         ));
         if !seen.insert(changes) {
             continue;
@@ -237,7 +243,9 @@ pub(super) fn offers(
             .extend(candidate.edits.iter().map(|edit| edit.span.file));
         let is_preferred = match &candidate.evidence {
             Evidence::Compiler(_, Applicability::MaybeIncorrect)
-            | Evidence::Indexed(Some(EditTarget::MatchArms { .. })) => Some(false),
+            | Evidence::Indexed(Some(EditTarget::MatchArms { .. } | EditTarget::Local(_))) => {
+                Some(false)
+            }
             _ => None,
         };
         result.push(Offer {
@@ -259,10 +267,17 @@ fn site(span: FileSpan) -> (FileId, Revision, usize, usize) {
     (span.file, span.revision, span.range.start, span.range.end)
 }
 
-fn evidence_stamp(workspace: &WorkspaceInputs, evidence: &Evidence) -> u64 {
+fn evidence_stamp(
+    workspace: &WorkspaceInputs,
+    request: &RequestInput<'_>,
+    evidence: &Evidence,
+) -> u64 {
     let document = |span: FileSpan| (site(span), workspace.open.get(&span.file));
     match evidence {
         Evidence::Indexed(None) => STAMPS.hash_one(()),
+        Evidence::Indexed(Some(EditTarget::Local(local))) => {
+            STAMPS.hash_one((local, request.owner_versions))
+        }
         Evidence::Indexed(Some(EditTarget::Declaration(id, origin))) => {
             STAMPS.hash_one((id, document(*origin)))
         }

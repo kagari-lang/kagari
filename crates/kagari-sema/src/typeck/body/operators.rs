@@ -3,9 +3,10 @@
 //! invalid operands produce diagnostics without inventing executable operations.
 
 use crate::{
-    aggregates::implementations::search::ProofOutcome,
+    aggregates::{CatalogView, implementations::search::ProofOutcome},
     builtin::surface,
     language::{semantics as traits, semantics::callable_signature},
+    semantic::body::ModuleFacts,
     typeck::{
         BodyTypeEnv, body::BodyChecker, queries::SemaQueries, table::CallTarget,
         trait_solver::BODY_SEARCH_LIMITS,
@@ -19,7 +20,8 @@ use kagari_hir::hir::{
         literal::LiteralKind,
         ops::{BinaryOp, PrefixOp},
     },
-    ids::ExprId,
+    ids::{ExprId, HirOwner},
+    nodes::HirNodes,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
@@ -27,6 +29,55 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
+
+fn arithmetic_protocol(op: BinaryOp) -> Option<Protocol> {
+    match op {
+        BinaryOp::Add => Some(Protocol::Add),
+        BinaryOp::Sub => Some(Protocol::Sub),
+        BinaryOp::Mul => Some(Protocol::Mul),
+        BinaryOp::Div => Some(Protocol::Div),
+        BinaryOp::Rem => Some(Protocol::Rem),
+        _ => None,
+    }
+}
+
+impl ModuleFacts {
+    /// Identify direct numeric arithmetic in a valid body using its own nodes and catalog.
+    /// Without the language trait in scope, `infer_binary_operator` must use the
+    /// scalar rule. Require that rule's concrete operands and result as well:
+    /// a missing call alone also occurs for recovery, equality and diverging inputs.
+    pub fn direct_arithmetic(
+        &self,
+        nodes: &HirNodes,
+        catalog: &CatalogView<'_>,
+        id: ExprId,
+    ) -> Option<(Protocol, BuiltinType)> {
+        let HirOwner::Body(owner) = id.owner() else {
+            return None;
+        };
+        let ExprKind::Binary { lhs, op, rhs } = nodes.try_expr(id)?.kind else {
+            return None;
+        };
+        let operation = arithmetic_protocol(op)?;
+        let table = self.type_table();
+        if !self.body_is_valid(owner)
+            || catalog.protocol(operation).is_some()
+            || table.call_resolution(id).is_some()
+            || [lhs, rhs, id].into_iter().any(|expr| {
+                table.interface_coercion(expr).is_some() || table.callable_coercion(expr).is_some()
+            })
+        {
+            return None;
+        }
+        let left = table.expr_type_ref(lhs)?;
+        let TyKind::Builtin(scalar) = left.kind() else {
+            return None;
+        };
+        (surface::supports_arithmetic(left, table.expr_type_ref(rhs)?)
+            && table.expr_type_ref(id)? == left)
+            .then_some((operation, *scalar))
+    }
+}
 
 impl BodyChecker<'_> {
     pub(super) fn infer_prefix_operator(
@@ -102,18 +153,12 @@ impl BodyChecker<'_> {
         expected: Option<&Ty>,
     ) -> Ty {
         let arithmetic = match op {
-            BinaryOp::Add => Some(Protocol::Add),
-            BinaryOp::Sub => Some(Protocol::Sub),
-            BinaryOp::Mul => Some(Protocol::Mul),
-            BinaryOp::Div => Some(Protocol::Div),
-            BinaryOp::Rem => Some(Protocol::Rem),
             BinaryOp::BitAnd => Some(Protocol::BitAnd),
             BinaryOp::BitOr => Some(Protocol::BitOr),
             BinaryOp::BitXor => Some(Protocol::BitXor),
             BinaryOp::Shl => Some(Protocol::Shl),
             BinaryOp::Shr => Some(Protocol::Shr),
-
-            _ => None,
+            _ => arithmetic_protocol(*op),
         };
         let numeric_context =
             expected.filter(|ty| arithmetic.is_some() && matches!((ty).kind(), TyKind::Builtin(_)));
