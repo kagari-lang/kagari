@@ -69,7 +69,7 @@ new annotation reached the actor. Address every stage:
    source or watches is not the same operation. Compare stripped and retained
    execution, access, fault and reload behavior with independent bytecode.
 
-For proposed `Program`/`SharedProgram` queries, enumerate concrete linked
+For proposed SDK `Program` queries, enumerate concrete linked
 applications in **one committed snapshot**, not generic templates. Walk
 cyclic and diamond re-exports with a visited set, deduplicate by canonical
 applied identity and distinguish `Box<i32>` from `Box<bool>`. Select by

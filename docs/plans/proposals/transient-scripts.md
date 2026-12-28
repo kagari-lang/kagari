@@ -121,7 +121,7 @@ no epoch change and no overlay JIT work.
 ### TS04. SDK and deployment checks
 
 Proposed operations: compile or prepare against source, inspect external
-requirements offline, `SharedProgram::link_transient_bytes`, bind typed,
+requirements offline, `Program::link_transient_bytes`, bind typed,
 scoped or async entries, then call on the selected `Runtime`. Reuse existing
 conversion and cancellation paths. Compare the same bytes on source-started
 and compiler-free servers. Check targeted repair, batch reuse across actors,

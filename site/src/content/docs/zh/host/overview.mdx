@@ -37,7 +37,7 @@ import { source, zhPage } from '@site/links.mjs';
 
 ## 调用约定与参数元组
 
-先导入 `kagari::Executable`，即可调用 `program.bind::<Args, Ret>("name")`。其中 `Args` 使用 **Rust 元组** 表示脚本参数列表：
+直接调用 `program.bind::<Args, Ret>("name")` 绑定函数。用 **Rust 元组** 表示参数列表 `Args`。
 
 - `()` — 无参数
 - `(String,)` — 单个参数（注意尾随逗号！）

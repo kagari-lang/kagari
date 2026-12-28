@@ -24,8 +24,7 @@ distinguishes current and old code. Kagari retains the generations still
 needed by admitted frames and values under its own
 [selection rules](../spec/module-activation.md#live-installations-and-call-selection).
 
-Program bindings can be reused across sibling actors. Rooted objects and
-Host capabilities cannot. Start with the [field and call walkthrough](runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
+Start with the [field and call walkthrough](runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
 or follow [one call](runtime/calls.md) through the backends.
 
 ## Actor-owned Rust data

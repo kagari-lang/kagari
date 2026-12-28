@@ -11,6 +11,8 @@ import { source, zhPage } from '@site/links.mjs';
 
 `actor()` 创建的实例会跟随更新。要在同一进程中对比新旧逻辑，可以用 `fixed_actor()` 创建另一个实例，将代码固定在创建时的版本。它拥有独立的状态。
 
+源码更新需要默认开启的 `source` 特性。示例通过 `require_patch_support()` 在链接时拒绝只能执行、无法打补丁的程序。仅发布二进制补丁的宿主可以关闭 `source`。
+
 ```rust
 use kagari::prelude::*;
 
@@ -34,7 +36,7 @@ fn main() -> kagari::Result<()> {
 
 单个源文件可用 `reload_source` 替换。使用 `compile_package` 加载的包可以通过 `reload_changed()` 检查磁盘变化。也可以用 `reload_files` 提交内存中的修改，或用 `reload_package`、`reload_package_from` 从磁盘重新读取项目。
 
-只有字节码的宿主可以先用 `prepare_patch` 验证针对当前版本的补丁，再用 `publish` 提交。完整应用可通过 `Engine::load` 另行加载，创建独立的程序。
+发布二进制补丁时，宿主通过 `owners` 指定允许修改的模块。用 `prepare_patch(bytes, &owners, &cancel)` 对照当前版本验证补丁，再用 `publish(draft)` 提交。发布成功后，原来的源码重编译上下文会被清除。通过 `Engine::load` 加载完整的 `.kbc` 或 `.kapp` 会创建独立的程序。
 
 ## 跨版本的调用选择规则
 
@@ -48,7 +50,7 @@ fn main() -> kagari::Result<()> {
 | 已创建的闭包与冷 `Future` | 保留原函数体和类型环境 |
 | 已准入的排队调用 | 保留准入时选择的入口 |
 
-旧函数体恢复执行时，内部的普通调用会使用实例当前采用的版本。固定实例、调用帧、闭包或任务等仍然持有的旧代码会继续保留。
+旧函数体恢复执行时，内部的普通调用会使用实例当前采用的版本。固定实例、调用帧、闭包、任务或静态变量的初始化逻辑仍然引用的旧代码会继续保留。
 
 ## 跨热重载持久保存 `static` 状态
 

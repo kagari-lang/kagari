@@ -528,6 +528,7 @@ pattern. Root and Borrow describe access, not new declaration kinds.
 | Model | Owner and observable effect |
 | --- | --- |
 | **Value** | The recipient owns converted scalars, text, DTOs or collections. Editing a copy leaves the source unchanged; explicit root fields still refer to their original objects. |
+| **[Actor data](spec/embedding-api.md#actor-data)** | A live Runtime owns Rust state outside the GC. Synchronous callbacks borrow it by type. Compatible updates preserve it. |
 | **Native** | The actor manages a [registered Rust payload](spec/host-interop.md#native-payload-accounting). Trace retained edges. An exclusive edit changes the same object for all aliases. |
 | **Shared** | A [Rust snapshot](spec/embedding-api.md#rust-snapshot-ownership) can share immutable storage across actors. A projected child retains its owner. Changes require a new snapshot. |
 | **Host** | A [checked proxy](spec/host-interop.md#external-host-access-and-scope) accesses external Rust state. A scoped capability expires on exit; a durable one remains revocable even when rooted. |
@@ -613,9 +614,9 @@ AOT scheduling use the interpreter. No native stack survives suspension.
 
 ## Live installations and publication
 
-An actor takes one coherent selection at outer entry or drive. Synchronous
-reentry keeps it. Actors already created before conversion to a shared program
-keep their original view. Publication need not wait for every actor to be idle.
+A live actor adopts one committed revision at outer entry or drive.
+Synchronous reentry keeps that selection. A fixed actor keeps the image
+captured at creation. Publication need not wait for every actor to be idle.
 
 - Ordinary calls, including named handles, recursive calls, interface slots and
   calls from Rust callbacks, select the current implementation of the checked

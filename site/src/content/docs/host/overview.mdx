@@ -46,8 +46,8 @@ explicitly on `Engine::builder()`:
 
 ## Calling conventions and argument tuples
 
-Import `kagari::Executable` for `bind`. In `program.bind::<Args, Ret>("name")`,
-`Args` is a **Rust tuple**:
+Call `program.bind::<Args, Ret>("name")` directly on the program.
+Use a **Rust tuple** for `Args`.
 
 - `()` — zero arguments
 - `(String,)` — one argument (note the trailing comma!)

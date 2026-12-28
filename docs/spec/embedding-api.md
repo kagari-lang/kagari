@@ -704,11 +704,15 @@ give the caller a checked handle and access to its own `Runtime`.
 
 Each constructor creates an independent heap, static cells and task scheduler.
 Use one actor for one game or several actors for independent rooms.
+The two constructors accepting [actor data](#actor-data) also give each
+instance its own Rust value.
 
 | Constructor | Code selection | Execution limits |
 | --- | --- | --- |
 | `actor()` | Follow compatible publications | Engine defaults |
 | `actor_with_limits(limits)` | Follow compatible publications | Supplied limits |
+| `actor_with_data(data)` | Follow compatible publications | Engine defaults |
+| `actor_with_limits_and_data(limits, data)` | Follow compatible publications | Supplied limits |
 | `fixed_actor()` | Pin the image committed at construction | Engine defaults |
 | `fixed_actor_with_limits(limits)` | Pin the image committed at construction | Supplied limits |
 

@@ -119,7 +119,8 @@ value observation, not discarded results):
 - **Call-boundary costs (SA21 / C20–C22 / B3):** compare warm scalar, borrowed
   array, owned String, nested DTO and reentrant callback separately from
   registration parsing; measure [root slab](../crates/kagari-runtime/src/heap/roots.rs)
-  pending drops (C21) and `Program` vs `SharedProgram` boundaries (C22). Keep
+  pending drops (C21). For C22, compare [fixed and live actor entry](performance/runtime.md#fixed-and-live-actor-entry-on-windows)
+  at the same revision and separate scratch ownership from adoption. Keep
   interior mutability where it models scoped access; never hold payload/frame
   loans across callbacks.
 - **Artifact reachability (N4):** add 32/256 unused private functions and
