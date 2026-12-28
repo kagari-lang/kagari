@@ -119,6 +119,10 @@ cargo run -p kagari-cli -- lint examples/syntax/value-struct.kgr -D warnings
 cargo run -p kagari-cli -- run examples/syntax/value-struct.kgr
 cargo run -p kagari-cli -- run --jit=tiered examples/syntax/value-struct.kgr
 
+# In a Kagari package, list tests or run them serially
+kg test --list
+kg test
+
 # Compile a module tree without project discovery
 cargo run -p kagari-cli -- compile examples/syntax/value-struct.kgr --emit kbc,dep-info --out-dir out
 
@@ -139,10 +143,7 @@ builds (`.kbc`), disassembly (`kg inspect`), and JSON diagnostics, and
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
-    let engine = Engine::builder()
-        .with_stdlib()      // optional: select Std modules or full stdlib
-        .with_tiered_jit()  // optional (with `jit` feature): eager or tiered JIT
-        .build()?;
+    let engine = Engine::builder().build()?;
 
     let program = engine.compile("pub fn add(a: i32, b: i32) -> i32 { a + b }")?;
     let add = program.bind::<(i32, i32), i32>("add")?;
@@ -153,6 +154,8 @@ fn main() -> kagari::Result<()> {
 }
 ```
 
+- **Feature selection:** the example uses the default SDK. `stdlib`, `jit` and
+  execution `cancellation` are separate opt-ins.
 - **Compiler-free host:** disable default features and load precompiled
   bytecode via `engine.load_bytes(bytes)`.
 - **Host interop, cancellation & hot reload:** see the
@@ -164,15 +167,10 @@ fn main() -> kagari::Result<()> {
 
 ## Performance
 
-[AWFY](benchmarks/suites/awfy/README.md) execution times after 30 warmups on
-Windows 11 x64 (Core i9-12900K), comparing Kagari's eager Cranelift JIT
-with OpenJDK 17.0.7 HotSpot.
-
-| Benchmarks | Kagari JIT time / HotSpot time (geometric mean) |
-| --- | ---: |
-| Micro (9) | 1.65× |
-| Macro (5) | 6.55× |
-| **All 14** | **2.70×** |
+Use the [benchmark guide](benchmarks/README.md) to reproduce a comparison.
+The [performance index](docs/performance-baseline.md) separates build and load
+costs from steady execution. In particular, the [AWFY suite](benchmarks/suites/awfy/README.md)
+compares warm execution, not time to first result.
 
 ---
 
@@ -190,7 +188,7 @@ freely while architecture and performance are actively refined.
 | Project goals & crate architecture | [docs/project_goal.md](docs/project_goal.md), [docs/architecture.md](docs/architecture.md) |
 | Language & runtime specs | [docs/spec/syntax.md](docs/spec/syntax.md), [docs/spec/value-semantics.md](docs/spec/value-semantics.md), [docs/spec/runtime.md](docs/spec/runtime.md) |
 | Embedding, hot reload & JIT specs | [docs/spec/embedding-api.md](docs/spec/embedding-api.md), [docs/spec/module-activation.md](docs/spec/module-activation.md), [docs/spec/jit.md](docs/spec/jit.md) |
-| Consolidated architecture review | [docs/architecture-review-consolidated.md](docs/architecture-review-consolidated.md) |
+| Open findings and evidence | [Review](docs/review.md), [performance](docs/performance-baseline.md) |
 | Active roadmap | [docs/implementation-roadmap.md](docs/implementation-roadmap.md) |
 | Engineering & contributor rules | [AGENTS.md](AGENTS.md) |
 

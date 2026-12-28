@@ -2704,7 +2704,7 @@ Checked HIR / Sema
       └─ existing checked Compact projection → Cranelift JIT / AOT
 ```
 
-The [architecture](architecture.md#L20-L21) does not give native codegen a
+The [architecture](architecture.md) does not give native codegen a
 second source or SSA entry point. No source analysis is required at execution.
 Debug and Release share language semantics, evaluation order, exact checked
 arithmetic, completed effects, [call selection](spec/module-activation.md#live-installations-and-call-selection),

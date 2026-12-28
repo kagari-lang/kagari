@@ -122,7 +122,7 @@ At 10M lines the [initial goals](../implementation-roadmap.md#proposed-operating
 allow 30 microseconds of wall time per line for clean KAPP, 1,718 bytes
 per line of build peak and 161 bytes per line of warm process working set.
 These are diagnostic ratios for one workload, never admission checks.
-The [494,852-line record](../implementation-roadmap.md#where-the-current-measurements-stop)
+The [494,852-line record](../implementation-roadmap.md)
 has 47.97 s for KAPP production (about 97 microseconds per line) without
 the subsequent independent verify. The [earlier host study](../performance-baseline.md#mixed-package-aot-memory)
 reports 213.21 MiB after a short call (about 452 bytes per line) at

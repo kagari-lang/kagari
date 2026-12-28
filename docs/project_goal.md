@@ -48,7 +48,7 @@ the current model. Host services own resource lifecycle, synchronization and IO.
 Runtime is Send and not Sync: hosts can move its ownership between workers outside
 active synchronous scopes while retaining exclusive execution. Typed host values,
 objects and prepared calls retain their script dependencies automatically through
-checked runtime-owned roots. The [runtime ownership and host object design](runtime-ownership-and-host-api-design.md)
+checked runtime-owned roots. The [SDK threading contract](spec/embedding-api.md#threading-and-isolates)
 defines these boundaries. Thread transfer does not enable concurrent script heap access.
 
 `val` prevents slot rebinding, `var` permits writes and `const` denotes a checked

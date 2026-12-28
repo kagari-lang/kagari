@@ -833,7 +833,7 @@ full workspace and exhaustive feature/backend matrices remain CI-only.
 
 ### Auxiliary storage after FA03
 
-[D01–D05](implementation-roadmap.md#dependency-and-codec-refresh-before-04)
+[D01–D05](implementation-roadmap.md)
 replaced the historical bincode dependency referenced above. The
 [canonical key contract](architecture.md#canonical-keys-and-stored-records)
 retains the original fixed-width identity bytes separately from Postcard

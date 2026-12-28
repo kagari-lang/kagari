@@ -1,7 +1,7 @@
 # Editor experience: baseline cases and controls
 
 The original A–H observations describe the audited package, **not** the
-current checkout. See the [implementation evidence](../implementation-roadmap.md#implementation-evidence)
+current checkout. See the [implementation evidence](../implementation-roadmap.md)
 for LSP19–LSP25. The [progressive editing follow-up](#progressive-editing-follow-up)
 uses a later package and its own comparison controls.
 
@@ -39,7 +39,7 @@ checking the result. A clean diagnostic list does not prove target identity.
 
 ## Progressive editing follow-up
 
-**Baseline observations below predate the fixes.** See the [checkout results](../implementation-roadmap.md#progressive-editing-before-postfix-expansion).
+**Baseline observations below predate the fixes.** See the [checkout results](../implementation-roadmap.md).
 In a rebuilt debug server, `Ha` and `HashMap::ne` both supplied the import.
 `m.` had 13 candidates including `insert`, `get` and `len` before either
 argument was known. `insert(1, ¦)` selected slot 1 and retained `value: V`;
@@ -445,7 +445,7 @@ Append `fn next() {}` on the following line in each case:
 
 ## Capability gaps and limits
 
-These are packaged baseline observations. The [source checkpoints](../implementation-roadmap.md#editing-checkpoints)
+These are packaged baseline observations. The [source checkpoints](../implementation-roadmap.md)
 now cover generic signature help, explicit match arm completion and
 versioned local extraction and inlining. [Postfix client replay](../implementation-roadmap.md#postfix-client-gate)
 identified a stale replacement hazard even with a short word edit and

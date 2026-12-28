@@ -2,7 +2,7 @@
 
 [Audit index](README.md)
 
-Scope covers [steps 16–18](../implementation-roadmap.md#1619-reuse-work-across-processes) at `896408c6d`.
+Scope covers [steps 16–18](../implementation-roadmap.md) at `896408c6d`.
 The initial observations are followed by measured controls for steps 16 and 18.
 MIR counts below describe the earlier implementation. See
 [the isolated comparison](#isolating-scalar-replay) for its removal.

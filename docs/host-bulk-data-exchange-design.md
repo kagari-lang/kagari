@@ -1,6 +1,6 @@
 # Host bulk data exchange
 
-[BX01](implementation-roadmap.md#bx01-host-array-borrowing) extends the
+[BX01](implementation-roadmap.md) extends the
 [Borrow model](architecture.md#host-data-interaction-models) to fixed
 numeric Script arrays. The [embedding API](spec/embedding-api.md#fixed-numeric-array-loans)
 and [Host interop rules](spec/host-interop.md#fixed-array-loans) define

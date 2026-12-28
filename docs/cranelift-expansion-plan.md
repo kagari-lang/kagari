@@ -18,7 +18,7 @@ and does not add AOT scheduling, native suspension or a new calling convention.
 ## 1. Locked Architectural Decisions
 
 Four foundational decisions govern `J01`–`J06` and reconcile the previously
-deferred [native execution API boundary review](implementation-roadmap.md#deferred-native-execution-api-boundary-review):
+deferred [native execution API boundary review](implementation-roadmap.md):
 
 1. **Preserve strict crate dependency boundaries (zero gate relaxation):**
    - Existing feature gates

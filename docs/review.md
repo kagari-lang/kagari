@@ -1713,7 +1713,7 @@ registration. The [embedding guide](spec/embedding-api.md#typed-native-registrat
 owns DTO/Serde conversion and runnable consumers. Rust traits and Kagari traits
 remain independent. 9G removes the former script wrapper path without adding
 borrowed returns or extending Host/Opaque access. The
-[roadmap](implementation-roadmap.md#host-registration-and-interop-delivery)
+[roadmap](implementation-roadmap.md)
 records scope and pending exhaustive CI.
 
 ### Call-boundary cost follow-up

@@ -8,7 +8,7 @@ and linked draft chapters is a proposal unless explicitly marked shipped.
 SL01–03 are implemented. SL04a–c are the existing design references for
 [files and tools](stdlib/io.md).
 
-The [NC checkpoint](implementation-roadmap.md#native-collections-final-acceptance),
+The [NC checkpoint](implementation-roadmap.md),
 original SL acceptance samples and Native experiments below describe earlier
 revisions. Their measurements and test outcomes do not establish SC acceptance.
 

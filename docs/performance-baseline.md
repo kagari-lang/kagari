@@ -3390,7 +3390,7 @@ evidence from workloads with long names. PartialEq alone changed from
 ## Step 04 on macOS
 
 **Mac series, reduced coverage, 21 December 2026.** Started from clean `39b84b5d5`.
-All timings predate the [source reload correction](implementation-roadmap.md#source-reload-dependency-correction-before-04)
+All timings predate the [source reload correction](implementation-roadmap.md)
 in `733eb293d`. The integrated checkout has a different fingerprint.
 Rebuild the tools for a fresh series and keep the original samples separate.
 macOS 26.6.2 arm64 (native), MacBookPro18,2 M1 Max 8P + 2E, 32 GiB,
@@ -20489,5 +20489,5 @@ An explicit `put` per pair fails too. The literal reuses one receiver
 temporary, while explicit calls load a local receiver each time before
 optimization. Its successful run still reused 9,995 constants across
 the optimized module. The exact contribution of scalar reuse requires
-a separate [controlled comparison](implementation-roadmap.md#collection-construction-and-large-functions).
+a separate [controlled comparison](implementation-roadmap.md).
 These are input-specific results, not a general capacity guarantee.

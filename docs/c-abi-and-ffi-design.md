@@ -1,7 +1,7 @@
 # C ABI and Cross-Language FFI Architecture (`FFI01`–`FFI06`)
 
 **Status:** queued design written on 2026-12-19; implementation not yet started.
-The [roadmap](implementation-roadmap.md#c-abi-and-cross-language-bindings) owns
+The [roadmap](implementation-roadmap.md) owns
 activation. This document specifies the canonical C ABI crate
 (`crates/kagari-capi`) layered above the public Rust SDK (`crates/kagari`), and
 the official binding blueprints for the four priority host languages:

@@ -76,7 +76,7 @@ The project retains its exact source and lowering; the bounded
 [source](../crates/kagari-sema/src/db/source_cache.rs) and
 [semantic](../crates/kagari-sema/src/db/semantic_cache.rs) caches do not replace the
 view's source-bound facts. Analyzer has one query adapter over `ProjectView`.
-The [roadmap](implementation-roadmap.md#fa06-semantic-views-and-in-memory-reuse)
+The [roadmap](implementation-roadmap.md)
 links the checkpoint evidence; remaining preparation costs belong to the
 [repository review](review.md#remaining-frontend-preparation-costs).
 

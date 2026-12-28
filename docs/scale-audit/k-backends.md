@@ -4,7 +4,7 @@
 
 Static review at `896408c6d`. [Roadmap 04–06](../implementation-roadmap.md#0406-measure-before-changing-ownership) measures build and execution separately.
 [10](../implementation-roadmap.md#deployment-and-runtime-memory) owns preparation, [15](../implementation-roadmap.md#1315-bound-parallel-work) owns offline workers.
-The [older 285 of 28,599 trace](../implementation-roadmap.md#where-the-current-measurements-stop) is a coverage warning. This review makes no speedup or RSS claim.
+The [older 285 of 28,599 trace](../implementation-roadmap.md) is a coverage warning. This review makes no speedup or RSS claim.
 
 ## Actual preparation and dispatch
 

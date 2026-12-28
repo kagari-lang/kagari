@@ -1,7 +1,7 @@
 # Transient Script Execution for Live-Ops and Targeted Actor Repair (`TS01`–`TS05`)
 
 **Status:** queued design written on 2026-12-18; implementation not yet started.
-The [roadmap](implementation-roadmap.md#transient-live-ops-scripts) owns activation.
+The [roadmap](implementation-roadmap.md) owns activation.
 Phase 1 (`TS01`–`TS04`, Option A) delivers source-compiled and precompiled
 **Transient Overlay KBC** execution against live `SharedProgram` installations
 without waiting on incremental compilation. Phase 2 (`TS05`, Option B) adds a

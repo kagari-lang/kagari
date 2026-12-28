@@ -3,7 +3,7 @@
 [Audit index](README.md)
 
 Static review at `896408c6d`. [Library contract](../spec/artifacts.md#compiler-inputs) and
-[roadmap 16–19](../implementation-roadmap.md#library-units-and-reuse). A pair removes the need for the original source tree.
+[roadmap 16–19](../implementation-roadmap.md). A pair removes the need for the original source tree.
 Its implementation supplies reproducible syntax. Concrete code still belongs to the consuming build.
 The [diamond experiment](evidence.md) covers stale selection. The original findings below describe that baseline. The numbered measurements describe subsequent changes.
 

@@ -1,13 +1,13 @@
 # Interface type tests and downcast execution plan
 
 Status: agreed design recorded on 2026-10-16; implementation has not started.
-The [roadmap](implementation-roadmap.md#interface-type-tests-and-downcast) owns
+The [roadmap](implementation-roadmap.md) owns
 queue placement. This plan owns DC01-DC04, remaining design decisions, acceptance
 and the progress ledger. Recording this plan does not start implementation.
 Examples below are proposed behavior, not currently executable APIs.
 
 Storage inventory refresh, 2026-10-18: the prioritized
-[runtime storage redesign](implementation-roadmap.md#runtime-storage-redesign) and
+[runtime storage redesign](implementation-roadmap.md) and
 [object overhead work](implementation-roadmap.md#object-storage-overhead) are locally complete.
 DC01 remains queued and unstarted. The inventory reflects runtime `65bbf477`:
 shared descriptions, compact directory entries, packed fields and direct snapshot
