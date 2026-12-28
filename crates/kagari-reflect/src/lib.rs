@@ -17,6 +17,7 @@ use thiserror::Error;
 
 pub mod attributes;
 pub mod declaration;
+pub mod semantics;
 pub mod syntax;
 
 #[cfg(test)]
@@ -44,6 +45,7 @@ pub enum SelectionError {
 /// A single package in one frontend snapshot, ordered by logical module path.
 #[derive(Debug)]
 pub struct Declarations<'a> {
+    project: &'a ProjectView,
     modules: Vec<Module<'a>>,
 }
 
@@ -87,7 +89,7 @@ impl<'a> Declarations<'a> {
                 return Err(SelectionError::Ambiguous(pair[0].identity().clone()));
             }
         }
-        Ok(Self { modules })
+        Ok(Self { project, modules })
     }
 
     /// Visit the selected modules. Poll the caller's cancellation token

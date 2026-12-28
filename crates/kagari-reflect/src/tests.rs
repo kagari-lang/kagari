@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 mod inputs;
 mod inventory;
+mod signatures;
 
 #[test]
 fn incomplete_source_never_returns_a_partial_inventory() {

@@ -533,6 +533,18 @@ access in a sibling reported E0101 on `x.points`. The SDK is a CLI test
 dependency only. The focused toolchain test, both fixture format checks
 and the four local repository checks passed.
 
+**CT2a checkpoint.** `Declarations::signatures` checks Sema's shared
+eligibility once and borrows per-module diagnostics on failure. The
+frontend compares the actual immutable project behind each handle. Two
+snapshots may share an unchanged lowering but resolve imports differently.
+`Signatures::resolve` only returns recorded, resolved signature facts.
+For example an unknown constant annotation can have a recovery type whose
+diagnostic belongs to later constant checking. This query returns
+`Unavailable` at the annotation and leaves that later check intact.
+Three focused SDK tests and Sema's independent signature cancellation test
+passed, including retry, cold bodies, snapshot clones, foreign handles and
+an invalid sibling. Both fixtures and all local repository checks passed.
+
 #### CT1 — Source declarations and generation
 
 1. **CT1a. Establish the frontend boundary.** Inspect the current workspace
