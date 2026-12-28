@@ -2,9 +2,10 @@
 
 A verified Compact executable can be linked by an `Engine` with the independently
 installed providers it requires. Each `Runtime` is a single actor. It owns its
-mutable script state and executes one synchronous activation or driver step at a
-time. Actors of a linked program can share immutable executable code, sealed
-provider definitions and typed callable handles. See [embedding](embedding-api.md)
+mutable script state and admits one exclusive driver at a time. A synchronous
+callback can reenter under that same execution authority. Actors of a linked
+program can share immutable executable code, sealed provider definitions and
+program bindings. See [embedding](embedding-api.md)
 and [activation](module-activation.md).
 
 ## Machine and resource boundaries
@@ -49,6 +50,23 @@ A native edit that may replace a traced edge must protect the displaced live val
 before the exclusive payload loan ends. Dynamic borrows prohibit conflicting
 loans. Synchronous Rust-to-script reentry protects outer roots and frame suffixes,
 revalidates the callback's parameters and isolates inner traps.
+
+### External roots
+
+A public managed handle retains a registered value in exactly one actor.
+Resolution checks the owning heap, live slot and generation; the typed
+boundary also checks the expected carrier. A matching index or a sibling
+actor of the same program is insufficient. The target of a lease does not
+change, though the target object's contents may. Root a returned reference
+before releasing its last temporary protection, including a payload extracted
+from an enclosing result. Failed conversion releases unpublished temporaries.
+
+The last lease drop requests release without touching the heap. A collection
+can conservatively keep a value released during that collection. A remaining
+lease must still protect it. Reuse cannot make a stale handle valid. A lease
+does not keep the actor alive: after teardown it can be dropped safely but
+cannot be imported into another actor. See the [root slab](../architecture/runtime.md#values-and-roots)
+and [threading rules](embedding-api.md#threading-and-isolates).
 
 ### Collection, pressure and failure
 

@@ -13,8 +13,8 @@ the Rust host controls scheduling, I/O completion, and cancellation.
 ## Cold futures: `async fn`, `async {}`, and `.await`
 
 An `async fn` returns a **cold `Future<T>`**. Calling it captures its arguments
-without running the body; work begins only when you `.await` it or submit it to
-a `TaskScope`:
+without running the body. Awaiting it drives the work. Submitting it to a
+`TaskScope` queues it for the host to drive later:
 
 ```kagari
 async fn fetch_bonus(level: i32) -> i32 {
@@ -40,7 +40,7 @@ closures (which return a fresh `Future<T>` on each call):
 ## Composing futures with `join` and `try_join`
 
 Import `join` or `try_join` from `std::task` (or `core::task`) to run two cold
-futures concurrently and wait for both:
+futures cooperatively. The combined future is itself cold until driven:
 
 ```kagari
 use std::task::join;
@@ -65,6 +65,10 @@ To launch independent concurrent tasks whose lifetime is bounded by the host,
 a Rust host passes a **`TaskScope`** capability into your script. Scripts cannot
 forge a `TaskScope` on their own.
 
+`scope.spawn` takes a cold `Future<T>`, not a function or closure. Here
+`background_step(21)` creates the future before admission. An `Err` admits
+nothing; after `Ok(task)`, execution failures belong to the task.
+
 ```kagari
 use std::task::{SpawnError, Task, TaskScope};
 
@@ -81,8 +85,12 @@ pub async fn run_job(scope: TaskScope) -> Result<i32, SpawnError> {
 ### Lifecycle guarantees
 
 - **Scope owns admitted tasks**: Dropping a `Task<T>` handle does **not** cancel
-  the task—the host's `TaskScope` keeps driving it until completion or scope
-  shutdown.
+  the task—the scope retains it.
+- **Closing the scope**: `scope.close(&mut runtime)?` on the owning actor stops
+  admission and synchronously terminates active members as cancelled. It does
+  not erase completed results or run waiters outside the scope. The host must
+  drive those waiters to let them observe cancellation. Dropping the Rust scope
+  owner instead requests cancellation; the host must drive cleanup.
 - **Admission errors are explicit**: `scope.spawn(...)` returns
   `Result<Task<T>, SpawnError>` (`ScopeClosed`, `CapacityExceeded`, or
   `DispatchUnavailable`).
@@ -90,17 +98,18 @@ pub async fn run_job(scope: TaskScope) -> Result<i32, SpawnError> {
   cancellation of a running task. Completed tasks are unaffected, and cancelling
   a waiting task detaches its wait without cancelling unrelated tasks.
 - **Hot reload safe**: Already-created futures and admitted tasks retain their
-  selected code generation while ordinary inner helper calls select the latest
-  published implementation.
+  selected code generation while ordinary inner calls use the version
+  the actor has adopted for this drive.
 
 ## Driving async scripts from Rust
 
-Because scheduling belongs to the host, `kg run` executes synchronous `main()`
-entries; asynchronous script entries and `TaskScope`s are driven by your Rust
-host runtime. See <a href={page('host/deployment')}>Execution modes, async and deployment</a>
+`kg run` executes a synchronous `main()`. When driving async work from Rust,
+call `runtime.drive_ready()` again immediately on `DriveStatus::Runnable`.
+Only `DriveStatus::Waiting` calls for arming a one-shot waker before sleeping;
+`DriveStatus::Idle` means no active work remains. See <a href={page('host/deployment')}>Execution modes, async and deployment</a>
 and the full runnable <a href={source('crates/kagari/examples/async_tasks/main.rs')}><code>async_tasks</code> host example</a>.
 
 ## Further reading
 
 - Next: <a href={page('library/overview')}>Standard library and prelude</a>
-- Normative specs: <a href={source('docs/async-execution-design.md')}>async execution</a> and <a href={source('docs/host-task-scope-design.md')}>host task scopes</a>
+- Normative specs: <a href={source('docs/spec/execution.md')}>async execution</a> and <a href={source('docs/spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits')}>host task scopes</a>

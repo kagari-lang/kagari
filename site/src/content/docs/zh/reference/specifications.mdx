@@ -18,7 +18,7 @@ import { source, zhPage } from '@site/links.mjs';
 | 集合接口与只读视图 | <a href={source('docs/spec/collection-access.md')}>Collection access</a> |
 | JSON 与标准原生声明 | <a href={source('docs/spec/json.md')}>JSON</a> · <a href={source('docs/spec/standard-declarations.md')}>Standard declarations</a> |
 | 模块、包与工作区 | <a href={source('docs/spec/modules.md')}>Modules</a> · <a href={source('docs/spec/packages.md')}>Packages</a> · <a href={source('docs/spec/module-loading.md')}>Loading</a> |
-| 异步执行与宿主任务作用域 | <a href={source('docs/async-execution-design.md')}>Async execution</a> · <a href={source('docs/host-task-scope-design.md')}>Host task scopes</a> |
+| 异步执行与宿主任务作用域 | <a href={source('docs/spec/execution.md')}>执行契约</a> · <a href={source('docs/spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits')}>宿主任务作用域与调度</a> |
 
 ## 运行时、宿主嵌入与执行后端
 
@@ -26,6 +26,7 @@ import { source, zhPage } from '@site/links.mjs';
 | --- | --- |
 | Rust 嵌入 SDK | <a href={source('docs/spec/embedding-api.md')}>Embedding API</a> · <a href={source('docs/native-registration.md')}>原生注册指南</a> |
 | 宿主对象、作用域借用与字段访问 | <a href={source('docs/spec/host-interop.md')}>Host interop</a> |
+| 源码声明与运行时反射 | <a href={source('docs/architecture/compile-time-reflection.md')}>编译期反射</a> · <a href={source('docs/spec/reflection.md')}>反射契约</a> |
 | 热重载与惰性静态初始化 | <a href={source('docs/spec/module-activation.md')}>Module activation & reload</a> |
 | 失败语义、Trap、取消与安全边界 | <a href={source('docs/spec/failure-semantics.md')}>Failure semantics</a> · <a href={source('docs/spec/execution.md')}>Execution</a> · <a href={source('docs/spec/security.md')}>Security</a> |
 | 运行时内存与 GC 边界 | <a href={source('docs/spec/runtime.md')}>Runtime</a> · <a href={source('docs/architecture/runtime.md')}>运行时架构地图</a> |

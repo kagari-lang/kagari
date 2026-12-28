@@ -7,10 +7,11 @@ immutable products, Runtime-owned current state and prepared final call bindings
 Import resolution is a compile-time and link-time operation. It does not execute script code. Cyclic imports are allowed when their declarations and linked contracts are valid.
 
 An `Engine` links the complete verified executable closure against its sealed
-providers before returning a `Program`. `Program::runtime` creates independent
-actors, and `Program::into_shared` provisions a live installation whose actors
-observe compatible publication. Each actor owns its heap, Host capabilities,
-static cells, tasks and limits. Import resolution performs no initialization.
+providers before returning a `Program`. The SDK's `Program::actor` and the
+lower-level `Program::runtime` create independent actors. `Program::into_shared`
+provisions a live installation whose actors observe compatible publication.
+Each actor owns its heap, Host capabilities, static cells, tasks and limits.
+Import resolution performs no initialization.
 
 ## Reload scope
 
@@ -64,7 +65,8 @@ The linker checks the actual width of each prepared operand. An instruction
 with a narrow operand places no count limit on unrelated bodies.
 Typed function handles and named function values
 select current bodies. Public path lookup happens at
-binding: changing an alias does not retarget a retained binding to another declaration.
+binding. A retained binding never changes declaration; the [public path
+rule](#public-namespace-continuity) rejects redirecting an installed alias.
 Implementation selection does not repeat trait inference or erase lexical type,
 receiver, argument, result or host-borrow checks.
 
@@ -237,8 +239,9 @@ can depend on it. Keep the current image, handles, cells and source baseline int
 expected base and atomically installs the candidate. A stale or cancelled
 preparation leaves the current code unchanged. Preparation and publication are
 metadata operations and execute no candidate entries, initializers, callbacks or
-Host mutations. A running or parked activation retains its selected body; its next
-ordinary call can observe the new publication.
+Host mutations. A running or parked activation retains its selected body. Its ordinary
+calls see the new publication after [actor adoption](#selected-code-and-adoption),
+not merely because another worker committed it.
 
 One publication covers one complete installation, including affected imported
 modules. It is not a global update of every installation using a package. Code
@@ -436,20 +439,23 @@ compiler, verifier and runtime rather than independently reimplemented solvers.
 
 ## Async activation
 
-The implemented [async executable contracts](execution.md#structured-two-input-composition)
-define the checked handoff.
+[Scope admission](execution.md#futures-and-scope-admission) claims a Future
+already selected at construction. Neither queueing nor first drive rebinds
+it. A parked computation resumes with the original body, types and provider
+contract; its ordinary calls use the actor's adopted publication. Compatible
+publication neither migrates suspended state nor cancels work.
 
-Cold Futures and waiting executions retain their original body, types and native
-provider contracts across compatible publication; ordinary calls made by those
-bodies select current implementations. Publication preserves parked computations
-and does not migrate actor state.
+An initializer cannot suspend. The VM rejects [spawn](../../crates/kagari-runtime/src/vm/driver/script.rs)
+and [await](../../crates/kagari-runtime/src/vm/futures.rs) while an initializer
+frame is active, including under indirect calls and synchronous reentry.
+No scheduler turn may strand an `Initializing` cell. Ordinary failure and
+[cancellation](execution.md#opt-in-execution-cancellation) rules apply.
 
-While any static initializer is active in a session, cold Future creation (script
-or native), spawn, creation of an async scope and await are rejected before their
-effects or parking. Indirect calls and synchronous host reentry inherit this
-marker. An initializer cannot suspend; owned execution slicing continues to a
-valid parking boundary rather than stranding an Initializing cell. Cooperative
-cancellation remains active.
+Initialization must also reject cold Script or Native Future creation and
+new async scopes before their effects. **Implementation check outstanding:**
+[`make_future`](../../crates/kagari-runtime/src/vm/futures.rs) checks captures
+but has no equivalent initializer test. Verify direct and indirect construction
+and provider paths separately; rejecting an await does not prove this rule.
 
 An async closure may itself be a stored value: storing the closure is not creating
 its Future. During ordinary execution, Future/Task handles may be stored under

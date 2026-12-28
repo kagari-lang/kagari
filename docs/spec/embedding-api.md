@@ -2,9 +2,8 @@
 
 Use the `kagari` crate as the SDK. Its `Engine` holds a frozen provider installation,
 `Program` owns a linked image and `SharedProgram` coordinates a live installation.
-All three are `Send + Sync`. The SDK re-exports the actual actor type from
-`kagari-runtime`. Move a `Runtime` between threads with exclusive access. Each
-actor owns its script state, roots, Host capabilities and pending work.
+The SDK re-exports `Runtime` from `kagari-runtime`. Each [actor](#threading-and-isolates)
+owns its script state, roots, Host capabilities and pending work.
 
 ## Getting started
 
@@ -684,7 +683,13 @@ directory under the same authority as `compile_package`. Only the root
 includes [test declarations](syntax.md#test-selection). Check the entire
 variant, then compile, verify, link and bind all entries before returning
 `engine::source::testing::TestSuite`. A missing provider can fail preparation.
-The suite has no disk cache, artifact export or reload path.
+The token passed to `compile_tests_with_cancel` controls preparation only.
+
+`TestSuite` privately owns one immutable linked program and all typed test
+bindings. It exposes no raw slots, program or generated adapter paths. Cases
+cannot accept a caller's actor or rebind to another image. Repeated runs
+reuse the installation, not the actor. Changing providers requires a new
+suite. There is no disk cache, artifact export, publication or reload path.
 
 `suite.cases()` yields borrowed `TestCase` values ordered by module path
 segments and function name. `name()` includes the package name.
@@ -699,13 +704,17 @@ context. `TestAnalysis::check` validates the closure and marked signatures.
 Its snapshot and root are available for optional rules even when strict
 checking fails. No runtime installation is required.
 
-`case.run()` and `case.run_with_cancel(token)` create a fresh actor each time.
-The test entry uses an ordinary typed unit call through a generated function
-with the marked declaration's source origin. The engine's limits apply
-including that call. Unit return passes. Preserve the original error on failure.
-Neither preparation nor invocation calls an ordinary `main`. Actor state is
-discarded even on a trap. Installed Rust callbacks can keep shared state and
-external effects. The host owns fixture setup, synchronization and cleanup.
+`case.run()` and `case.run_with_cancel(token)` use a fresh actor per run.
+The latter token controls only that invocation. The ordinary typed unit call
+through the [generated adapter](../script-testing-design.md)
+retains the marked declaration's source origin and counts toward the engine's
+limits. Unit return passes. Preserve the original error on failure. Neither
+preparation nor invocation calls an ordinary `main`.
+
+Discarding the actor even on a trap does not reset shared Rust state or roll
+back external writes. The host owns fixture setup, synchronization and teardown
+for each invocation, including cleanup on error or cancellation. A setup
+failure is not a passing case.
 
 ### Package compilation cache
 
@@ -799,11 +808,28 @@ during a non-allocating workload. See [execution](execution.md) for both policie
 
 ## Retained objects and prepared calls
 
-Actor-local opaque roots protect their referenced values across collection. They
-validate the actor and exact type on import and access. Closures, created Futures
-and admitted activations retain their selected executable. Ordinary calls from
-any of those bodies still select the current implementation. Typed bound
-functions retain a declaration and a binding domain rather than freezing its body.
+A managed result carries an opaque [root lease](runtime.md#external-roots),
+not a borrowed heap pointer. Keep it across calls and collections. A lease
+preserves identity, not a snapshot of mutable fields. A rooted Host proxy
+cannot prevent revocation or extend a `scope_host` loan.
+
+Bind public functions, fields and methods once on the linked program. Reuse
+those descriptors with compatible actors of that installation. A cache key
+must distinguish the installation, declaration, applied types, access and
+Rust carriers. A name or Rust `TypeId` alone is insufficient. Binding does
+not compile code, pin a named body or remove receiver, ownership, generation
+and loan checks at use. A retained binding keeps its declaration; ordinary
+calls select its [current implementation](module-activation.md#live-installations-and-call-selection).
+
+In [host_objects](../../crates/kagari/examples/host_objects.rs),
+`bind_struct_field::<i32>` checks `Player.hp`. Writing 90 through an alias
+and calling `damage(10)` on the original receiver returns 80. The method's
+argument tuple excludes the receiver. `bind_interface_method` checks an
+applied view; `call_interface_method` uses that view's checked table, not a
+new trait search. A descriptor gives no right to apply an offset to a
+foreign object. For comparison, [scoped_host](../../crates/kagari/examples/scoped_host.rs)
+uses a `NativeRoot<Player>`: the Script call changes 60 to 70 and a checked
+`edit_native` makes 71 visible through the same root.
 
 ## Error and diagnostic model
 
@@ -1073,10 +1099,19 @@ stack frames and runtime state from its verified metadata.
 
 ## Threading and isolates
 
-Immutable checked executable products and shared program state support multiple
-actors. An actor has one mutable owner at a time and its roots and Host values
-stay local. Detached producer completion may wake the owning driver. It does
-not run script on the producer thread or grant access to actor-local objects.
+The SDK's `Engine`, `Program` and `SharedProgram` are `Send + Sync`.
+`Runtime` is `Send`, not `Sync`. Move ownership between workers outside
+active calls, scoped loans and borrowed views. Parked actor-owned work moves
+with the actor. Only its current exclusive driver executes script; there is
+no permanent OS-thread affinity, concurrent heap access or implicit executor.
+See the [SDK trait and binding checks](../../crates/kagari/tests/sdk.rs).
+
+Moving a transferable root lease or dropping it on another thread does not
+transfer the object to another actor. Access still requires its owner.
+Actor-owned Rust payloads must support transfer; shared provider callbacks
+must also support concurrent use by different actors. Keep thread-affine
+resources in a Host service and exchange owned IDs or messages. A detached
+completion can wake the driver but cannot run script or access its heap.
 
 ## Typed async calls, scheduling and native waits
 
@@ -1084,8 +1119,8 @@ not run script on the producer thread or grant access to actor-local objects.
 output argument against the installed result codec. Ordinary and async
 bindings accept the same typed inputs. The actor prepares the inputs once
 for the factory call. No argument bank or borrowed Rust value is saved in
-the suspended frame. A host can retain the resulting cold Future, submit it
-or admit it through a scope.
+the suspended frame. A host can retain the resulting cold Future without
+claiming it. [Host task admission](#host-task-scopes) depends on its kind.
 
 `actor.call_async(function, inputs).await` submits once and drives until
 that call has an outcome, even when another invocation is still waiting.
@@ -1107,15 +1142,47 @@ copy of the current value. An execution failure keeps its original location.
 Decoding a business `Result::Err` succeeds with that value. Explicit host
 signatures can use `kagari::advanced::{FutureRoot, StringRoot, Outcome}`.
 
-`drive_ready()` drains the ready FIFO
-until all remaining work is waiting or finished; `drive_observed(observer)` uses
-the same policy with pre-instruction observation. Calls and loops do not yield
-automatically, and awaiting an already-ready result continues inline. There is
-no `drive_bounded` API or implicit CPU-fairness guarantee. With `cancellation`
-enabled, token cancellation and an armed watchdog provide cooperative interruption,
-not scheduling slices or hard deadlines. Default-off active execution has no
-interruption guarantee; ingress/lifecycle and queued/waiting retirement still
-check cancellation independently. GC is allocation-driven, not a fairness poll.
+`drive_ready()` and `drive_observed(observer)` drain the same FIFO of
+submitted invocations, managed Tasks and structured branches. The observed
+drive stays entirely interpreted, but exposes pre-instruction events only
+for host-owned Script invocation roots, not for Script-spawned Tasks or
+internal branches. Observation does not pause execution. Neither drive
+limits CPU time per task: a loop can prevent the drive from returning.
+See [owned driving](execution.md#owned-interpreter-driving)
+and [execution cancellation](execution.md#opt-in-execution-cancellation).
+
+### Host task scopes
+
+`actor.task_scope()` creates a host owner. `scope.handle(&mut actor)?`
+produces an `advanced::TaskScopeRoot` for a typed handler such as
+`program.bind::<(TaskScopeRoot,), bool>(name)`. Pass `(&handle,)` to the
+call. The rooted capability permits [Script admission](execution.md#futures-and-scope-admission),
+not driving, closing or keeping the owner open. See the
+[two-service host](../../crates/kagari/examples/async_tasks/host.rs).
+
+`actor.create_future(function, inputs, cancel)?` evaluates the factory once
+without claiming its result. `scope.spawn(&mut actor, &future)?` admits only
+a cold Script Future or a structured composition (`join` or `try_join`) as
+the top-level task. `submit` and `submit_with_cancel` run the factory once
+synchronously, then apply the same rule without a scope.
+
+A direct Endpoint Future such as the input from `actor.pending::<i32>()`
+fails host admission with `Fault::InvalidEntry` (SDK classification:
+`RuntimeErrorKind::EngineFault`). A Script wrapper can instead take the
+Endpoint as an argument and await it or pass it to Script `TaskScope.spawn`.
+Rejected admission leaves a cold input unclaimed. Host `spawn` returns a
+typed task or an execution error without running the task body.
+
+A task handle lets the host observe the outcome or request cancellation.
+Dropping it alone does not cancel the task. Dropping the `EntryTask` from
+`start_entry(cancel)` requests cancellation.
+
+`scope.close(&mut actor)?` checks the owning actor, closes admission and
+synchronously retires active members without running their bodies or waiting
+for remote acknowledgement. Completed results survive. Dropping the owner,
+even on another thread, instead requests cancellation; drive the actor for
+cleanup or drop it. Retained capabilities cannot reopen the scope. Neither
+operation forcibly interrupts an active drive.
 
 ### Driving a long-running actor
 
@@ -1134,9 +1201,20 @@ shutdown and worker notifications deliverable when the inbox is full.
    then drive retirement. Late replies cannot resume retired work. The host
    reconciles any external effects already completed.
 
-Limiting admission does not bound the duration of a drive.
-`advanced::TaskScopeRoot` carries a rooted scope when script code needs to
-spawn related work, as in the [two-service host](../../crates/kagari/examples/async_tasks/host.rs).
+A racing notification can leave `Runnable` work; drive again. `Idle` is
+not a particular invocation's result. Read `outcome()` for that. The actor
+keeps the ready queue and replies. A capacity-one wake mailbox can coalesce
+notifications only if a turn is already guaranteed. Re-arm before each
+sleep. A `Waker` cannot report disconnection: detect loss of the driver and
+arrange shutdown rather than silently losing the only request to drive.
+
+`take_task_event()` drains bounded diagnostics for failed managed Script
+Tasks, **including failures observed by waiters**. `TaskEvent::Failed`
+identifies task and scope, available origin and spawn site, and the original
+failure with cancellation cause and bounded dependency history. Buffered
+failures precede `Suppressed { count }` for overflow. Success, including a
+business `Err`, produces no event. Ignoring reports does not delay retirement
+or consume active task capacity.
 
 ### Registering asynchronous Native functions
 

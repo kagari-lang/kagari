@@ -4,13 +4,9 @@
 Compact program to produce an immutable `Program`. `SharedProgram` adds atomic
 publication for that program's installation. Each `Runtime` is an independent
 actor with its own heap, capabilities, static cells, tasks and execution limits.
-Typed handles may be reused across actors of the same linked program. Heap roots
-and Host capabilities remain actor-local.
-
-If you are new to the runtime codebase, start with the
-[Runtime reading guide](runtime-reading-guide.md) for the 5-box mental model,
-3-stage core file path, noise zones to skip, and a step-by-step memory
-walkthrough.
+Program bindings can be reused across sibling actors. Rooted objects and
+Host capabilities cannot. Start with the [field and call walkthrough](runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
+or follow [one call](runtime/calls.md) through the backends.
 
 ## Single Runtime and preparation boundary
 
@@ -38,9 +34,32 @@ from per-call carrier and capability validation.
 | [`heap`](../../crates/kagari-runtime/src/heap.rs) | Allocate and trace actor-local nonmoving storage, roots, and managed payloads. |
 | [`host`](../../crates/kagari-runtime/src/host.rs) | Seal Rust schema/field bindings and validate capabilities and dynamically scoped loans to external state. |
 | [`native`](../../crates/kagari-runtime/src/native.rs) | Link exact concrete imports and callable witnesses to typed adapters and registered storage. |
-| [`task`](../../crates/kagari-runtime/src/task.rs) | Drive actor-owned tasks, parked continuations, scopes, and producer completion. |
+| [`task`](../../crates/kagari-runtime/src/task.rs) | Hold readiness, cancellation and completion state. The [VM driver](../../crates/kagari-runtime/src/vm/driver.rs) owns scheduling, parking and retirement. |
 
-The SDK facade composes these owners. It contains no alternate execution loop.
+The SDK composes these owners. An [actor](../../crates/kagari-runtime/src/vm.rs)
+can move between workers outside synchronous loans. Execution borrows its
+mutable parts for one turn; a callback cannot retain that borrow. A shared
+program does not own actor roots. Neither its immutable code nor a worker's
+[Scratch pool](runtime/calls.md#selection-and-frame-entry) is a second VM.
+
+### Execution design choices
+
+- [Lua 5.4](https://www.lua.org/source/5.4/lvm.c.html) passes arguments in
+  overlapping register windows. Kagari overlaps verified windows where the
+  layout allows it, but separates scalar bits from managed slots and preserves
+  checked overflow, component homes and the caller's fault PC.
+- [HotSpot 21 frame scanning](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/runtime/frame.cpp)
+  illustrates why a VM transition needs a walkable frame chain. Here only
+  one actor stops. Publish pending frames and roots before collection,
+  reentry or inspection. A noncollecting leaf cannot turn a committed effect
+  into a miss. Loop cancellation and allocation pressure are separate checks.
+- [V8 handles](https://v8.dev/docs/embed#handles-and-garbage-collection)
+  distinguish scoped access from persistent retention. Kagari traces active
+  banks directly and registers escaping values, without a moving heap or
+  reference counts on internal edges. [mlua 0.11.6](https://docs.rs/mlua/0.11.6/mlua/trait.UserDataMethods.html)
+  illustrates typed receiver injection; here exact nominal signatures and
+  applied interface witnesses come from checked installation, not dynamic
+  member lookup. Live receiver, bounds, loan and generation checks remain.
 
 ### Program product, installation and publication
 
@@ -91,47 +110,14 @@ metadata change. For a queued large array this requires the destination
 card to be dirty. Otherwise dispatch stops before the write and the Rust
 interpreter performs the checked operation once.
 
-A successful reference update in an old object belongs to the
-[heap log](../../crates/kagari-runtime/src/heap/barrier.rs) before any
-transfer. This includes a captured cell, a cached result and a traced
-Native payload. A new object starts young. Initial writes that cannot
-span a collection need no log entry. A constructor that calls script,
-such as `Array::from_fn`, uses the ordinary setter after each return.
-Moving a root or clearing a capture introduces no managed edge in an
-old object. There is no root log.
-
-The [stopped collector](../../crates/kagari-runtime/src/heap/collection.rs)
-shares root discovery, edge tracing, retirement and storage commit across
-both generations. In a young collection the roots and remembered parents
-seed the young graph. For an old array of 129 references, a write to slot
-128 selects a one-element final card. A successful stop promotes every
-survivor in place. Only [activated pages](../../crates/kagari-runtime/src/heap/page.rs)
-and newly allocated blocks need young sweep. A full trace ignores ages
-and processes current roots afresh, including escaped literal ownership
-and closure binding selection.
-
-During [incremental marking](../gc-implementation-design.md#incremental-major)
-an old object's mark means discovered. The
-[tracer](../../crates/kagari-runtime/src/heap/collection/trace.rs)
-visits up to 1,024 slots at a time from a reference tail. Run newly
-discovered children before taking another chunk. A million one-edge
-records in one array can otherwise all accumulate in the worklist.
-Only unfinished tails need both an owner and a next physical index.
-Borrow the current tail again on resume. A Future may
-have lost every capture since that index was saved. A Minor reads
-all dirty parents, even undiscovered ones. It submits old targets
-and preserves marks on promotions before clearing the log. Moving
-the only edge from slot 128 into an already scanned slot 1 records
-both cards. A closing Minor sees the moved edge even if no earlier
-young collection was due. Fresh full collection abandons tentative
-marks, including per-binding and per-literal marks.
-
-[Raw weak keys](../../crates/kagari-runtime/src/heap/weak.rs) remain valid
-until internal detachment. Each table reserves young registration space
-with the entry. A Future claim can remove the value earlier. Native Drop
-finishes before any affected slot can be reused. Awaitable and code lease
-destruction runs after all raw indices and storage agree, even if a
-previous release unwound.
+For example, in an old array of 129 references, a write at index 128
+selects a one-element final card. The [barrier](../gc-implementation-design.md#one-write-barrier)
+must finish before any transfer. A fresh constructor needs no log until
+it can collect; `Array::from_fn` uses the checked setter after each callback.
+Moving a root or clearing a capture adds no edge to an old object. See
+[Minor and Major closure](../gc-implementation-design.md#tracing-and-commit)
+and [weak retirement](../gc-implementation-design.md#weak-state-leases-and-destruction)
+for when those edges and their backing leases can be released.
 
 A [value struct](../architecture.md#value-struct-layout-and-execution)
 can occupy several scalar words behind one logical field. Prepared field
@@ -297,47 +283,54 @@ at that instruction. Every frame in the captured chain therefore has a verified
 [`Await` mask](../spec/bytecode.md#async-execution-contract). A synchronous call
 to an async factory only constructs a cold Future.
 
-Future entry takes its inputs from captures. The root starts at zero in both
-banks and each child starts immediately after the parent's locals. The chain
-owns one scalar prefix and one ordered list of retained references indexed by
-absolute slot. Each saved frame keeps its exact code lease for resume and
-debugging. The awaited operand has its own root. Program edges are checked
-together, then optional watch-only edges are filtered before registration.
+[Script admission](../../crates/kagari-runtime/src/vm/driver/script.rs)
+checks scope authority and the cold input, budgets the Task and `Ok` together
+and roots both before committing. A ticket reserved during preparation cannot
+run yet. Retire it if cancellation or closure wins. A queued Script Future
+keeps a root until its captures enter Scratch; an external wait transfers
+its endpoint. A [queued pair](../../crates/kagari-runtime/src/vm/driver/join/owned.rs)
+reserves both immediate branches with the parent. The dependency walk follows
+both shared waits and owned branches, including a running waiter temporarily
+absent from the task map. Active task capacity and [pair nesting](../../crates/kagari-runtime/src/vm/driver/join.rs)
+bound scheduler bookkeeping, not the amount of provider IO or the duration
+of a drive. See [admission tests](../../crates/kagari-runtime/src/native/bundled/task_tests.rs).
+
+[Parking](../../crates/kagari-runtime/src/vm/parking.rs) starts the root frame
+at zero in both banks. A nested Future uses captures, not caller arguments.
+It starts after the parent's locals, or after its complete window when the
+parent has component homes. Save one scalar prefix and sparse references in
+absolute slot order, including live component edges. Each frame retains its
+exact code lease. The awaited operand has its own root. Check program edges
+together, then filter optional watch-only edges. A rooted heap aggregate
+protects the saved edges; the sparse list also stores their slots for
+restore. Running and parked [watches](../../crates/kagari-runtime/src/vm/tests/async_execution/debugger.rs)
+admit a whole value snapshot before packing any component.
 
 Restore reserves the maximum bank ends across all frames, since a caller can
 have a wider outgoing window than its child. Only the top frame determines the
 initial bank lengths. Outgoing windows carry no saved values.
 
-The scheduler has no paid-but-unexecuted dispatch slot or budget-yield phase.
-Completion notifications still coalesce through `Queued/Running/Notified` tickets;
-a notification arriving during execution queues the task after its waiting state
-is installed. Cancellation, watchdog arbitration, scope/group cleanup and terminal
-publication retain their separate responsibilities. After adoption, an unobserved
-drive in a JIT installation can enter eligible synchronous native bodies. Async
-resumes and resumed mid-body PCs remain interpreted. Observed drives disable
-native execution for the whole drive, including branches and synchronous reentry.
-AOT scheduling remains interpreted; neither IP14 nor J07 adds native suspension.
+The [ready queue](../../crates/kagari-runtime/src/task/ready.rs) coalesces
+notifications. A wake during dispatch changes `Running` to `Notified`;
+parking queues the ticket only after installing its wait. Host wake
+registration and the queue recheck share a lock. Drop or invoke a displaced
+or ready waker outside that lock: even destruction can notify the queue.
+
+After adoption, an unobserved drive in a JIT installation can enter
+eligible synchronous machine code. Async resumes and resumed mid-body PCs
+remain interpreted. Observed drives disable generated code for the whole
+drive, including branches and synchronous reentry.
+AOT scheduling remains interpreted. No machine frame is suspended.
 
 ### Execution policy and allocation boundaries
 
-[`kagari_exec::abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs)
-is the sole effective Cargo execution policy. The default-off `cancellation`
-feature is forwarded through SDK, Runtime, compiler, Std and codegen. When enabled,
-Script calls and taken back edges cover runaway loops and recursion. Native
-code owns cooperative checks on potentially unbounded paths outside those
-boundaries. Default-off active execution has no interruption guarantee.
-
-Finite primitives use the same algorithm in either mode. Do not add a token,
-chunk loop or undo path solely to interrupt a copy or scan. Existing internal
-polls in some finite operations are [pending removal](../interpreter-performance-plan.md#ip15-finite-native-operations),
-not a promised response interval. A request during a commit can be observed
-later; an already observed termination cannot be ignored.
-
-Tokens themselves, compilation and explicit provider token checks, Host ingress/lifecycle checks,
-queued/waiting and scope retirement, terminal arbitration and sticky nested
-failures remain active. Host borrowing, owner/generation checks and resource limits
-are unchanged. An armed watchdog is not a hard deadline or forced preemption.
-Policy changes checks, not context layouts: fields remain present in both modes.
+The [execution policy](../spec/execution.md#opt-in-execution-cancellation)
+controls automatic checks at Script calls and taken back edges. Cargo
+features change the checks, not the context layout. Default-off execution
+still preserves explicit token checks, Host ingress, queued and waiting
+retirement, terminal arbitration and sticky reentry failures. A finite
+copy or scan need not poll at a fixed interval. Never split a commit to
+service a cancellation request.
 
 GC is separate: an allocating owner supplies complete roots before managed
 allocation or backing growth and ends conflicting loans before calling
@@ -411,20 +404,10 @@ reference result. A failed status never consumes the PC/result. Later scheduler
 terminal arbitration retains this Return location without adding a Return poll.
 See [native return admission](../../crates/kagari-runtime/src/vm/jit.rs).
 
-Both Web products leave automatic cancellation off by default. Opting in
-forwards the feature to Runtime, Std and the SDK when present. Cargo features
-are additive. Verify default-off execution and the absence of automatic
-cancellation helpers in independent consumers outside workspace unification.
-Even an opted-in Worker cannot process a cancellation message while stuck in its
-own infinite loop; Playground Stop/Reset terminate and replace it. The
-[execution specification](../spec/execution.md) owns semantics and
-[IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
-is the single integration/validation owner; J07 backend selection above is unchanged.
-
 ### Values and roots
 
-Machine scalars and checked reference slots are distinct banks. Each actor grows
-its VM scratch lazily. The heap uses 4 KiB pages and seven fixed size classes for
+Machine scalars and checked reference slots are distinct banks. Scratch
+grows on demand. The heap uses 4 KiB pages and seven fixed size classes for
 small objects, with a separately accounted large-object route. Page reuse is
 bounded. Runtime-owned aggregates and Native managed payloads expose only their
 verified tracing edges. The reference bank is a bank of managed **slots**, not
@@ -434,14 +417,24 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
-An external lease cannot change target. Each successful insertion
-extends one interval in the [root slab](../../crates/kagari-runtime/src/heap/roots.rs).
-Minor reads the current entries in that interval and clears it on
-commit. Major also visits the initial slab range in steps, using the
-same slot budget as old edges. Reuse behind the cursor and growth
-past the original end are both insertions. See the
-[coverage argument](../gc-implementation-design.md#root-coverage).
-VM banks, scopes and statics are always scanned together.
+The [root slab](../../crates/kagari-runtime/src/heap/roots.rs) stores the
+managed slot. `Root` shares an `Arc<Lease>` containing an index, generation
+and release queue, never a payload pointer. Queue identity distinguishes
+actors even after heap destruction. Last drop can run off-thread: it appends
+the ID under the queue mutex without touching the slab. Extending the slab
+reserves queue space for all live and reusable entries. Draining keeps that
+capacity, so reuse and simultaneous last drops need no growth. On insertion
+or a collecting drain the actor frees matching entries, advancing generations
+without wrapping and retiring exhausted slots. A live lease never changes
+target. This makes the [recent insertion interval](../gc-implementation-design.md#root-coverage)
+sufficient for young tracing.
+
+Keep ordinary object edges in traced storage, not owning public handles.
+A Native payload and a closure capturing it can then die together. A root
+hidden in a Rust callback remains an external owner until released; GC does
+not scan the Rust stack or infer edges in Host services. Moving or concurrent
+collection would require new address, loan and synchronization proofs;
+`Send` supplies none of them.
 
 Only the last available page of a class accepts new slots. Its current
 free word records all holes, including those left by the preceding sweep.
@@ -610,7 +603,7 @@ requires 20 aligned bytes and the next slot would charge 32. A Native
 builder that outlives its fill call retains private block ownership
 until the VM receives and publishes the result.
 
-Explicit roots cover live/parked bank prefixes, host-visible managed roots,
+Explicit roots cover active banks, registered parked edges, external leases,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
 diagnostic metadata supply origins. External Rust payloads live in the Host store
 and are reached through validated capabilities. The collector can finalize
@@ -812,7 +805,7 @@ intervals pass validation. No pointer or slice survives the short heap operation
 Growth allocates a new object with the old one still rooted and charged.
 The Script owner publishes
 the replacement after preparing it. Physical capacity determines the managed
-scan range, even for a nearly empty buffer. See the [sparse scan control](../performance-baseline.md#sc06-script-collections-windows-x64).
+scan range, even for a nearly empty buffer. See the [sparse scan control](../performance-baseline.md).
 
 For example, inserting into a Vec with spare capacity validates the value and
 both ranges before `shift_right`. The move and fill are one bounded operation.
@@ -907,15 +900,6 @@ independently of returned values and explicit backtraces. A reentrant
 failure unwinds its own frame/scratch suffix before control returns to the Host
 callback. Already committed effects remain visible.
 
-## Test ownership
-
-Wire limits, typed operands, and proof rejection belong to Bytecode. Runtime owns
-native admission and payload/Host loans, actor roots, GC, publication and task
-lifetimes. SDK, CLI and Web cover their actual public routes: default artifact
-loading, source-free execution, checked source preparation, and diagnostics and
-lifecycle propagation. Strict-provenance Miri exercises focused heap and
-reentry/loan witnesses. Full feature, backend and platform matrices belong to CI.
-
 ### Background compilation and activation snapshots
 
 The [tiered policy](../spec/jit.md#optional-background-compilation)
@@ -949,3 +933,34 @@ live allocations occupy the budget, the requested root can sample again
 after retirement frees space. If the compiled batch itself cannot fit,
 discard that result. Smaller independent jobs and earlier entries remain
 usable. A shared allocation releases its charge with its last owner.
+
+## Test ownership
+
+Wire limits, typed operands, and proof rejection belong to Bytecode. Runtime owns
+native admission and payload/Host loans, actor roots, GC, publication and task
+lifetimes. SDK, CLI and Web cover their actual public routes: default artifact
+loading, source-free execution, checked source preparation, and diagnostics and
+lifecycle propagation. Strict-provenance Miri exercises focused heap and
+reentry/loan witnesses. Full feature, backend and platform matrices belong to CI.
+
+Use these boundary cases when changing more than one owner. They are
+review criteria, not claims of passing coverage:
+
+- Park v1, change the local bank sizes of a helper in v2, then resume.
+  Pass both a string and a scalar, grow Scratch during synchronous Host
+  reentry and force GC. Check the old resume PC, new callee, exact values,
+  live literal, released dead local and once-only effects after the wait.
+  An inner call on another actor on the same thread needs a distinct loan.
+- Across three publications, keep an old closure live for one collection,
+  then release it while its spawned job remains active. A later failure
+  must identify the original spawn site without the diagnostic itself
+  pinning code. Distinguish other live leases from diagnostics and check
+  sibling actors collecting independently.
+- Reject a scoped Host proxy at the attempted static store. On unwind,
+  restore outer reservations. When replacing a traced payload's sole child,
+  protect the displaced edge before the loan ends and force collection at
+  the next legal boundary. Neither a raw loan nor a pending write may park.
+- For a proposed fast path, count warmed Rust and managed allocations
+  separately, inspect actual machine entry, spills and helper transitions,
+  and compare matched calls with binding and compilation excluded. Keep a
+  trapping or collecting fallback as an independent control.

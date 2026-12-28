@@ -2186,7 +2186,7 @@ Distinguish `i32` multiplication from user `Mul` and `PartialEq`. Never split
 A new function is not a larger `val`. A [named local function](spec/syntax.md#blocks-and-statements)
 is visible throughout its block, cannot capture outer locals or generics,
 and must take explicit inputs. A new call can add a [cancellation point](spec/execution.md#opt-in-execution-cancellation),
-change stack and trap frames and introduce a [published reload key](spec/module-activation.md#L174-L180).
+change stack and trap frames and introduce a [published reload key](spec/module-activation.md).
 Returning mutated locals as a tuple can delay writes past a trap. Rust
 borrowing is not a substitute for Kagari's shared objects or Host loans.
 

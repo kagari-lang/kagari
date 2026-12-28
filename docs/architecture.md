@@ -581,7 +581,7 @@ The first await or successful admission claims it once. `create_future` does
 not queue it; `scope.spawn` accepts the evaluated Future, not a factory.
 Rejection leaves a cold input unclaimed. `submit` combines creation and admission;
 `start_entry` queues the entry itself. Admission does not run the queued body.
-See [scope ownership](spec/embedding-api.md).
+See [scope ownership](spec/embedding-api.md#host-task-scopes).
 
 The [driver](spec/execution.md#owned-interpreter-driving) drains ready work in
 FIFO order. Calls, loops and ready awaits do not yield. Only an unfinished await

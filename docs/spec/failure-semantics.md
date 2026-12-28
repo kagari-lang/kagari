@@ -169,7 +169,7 @@ requires a host-owned transaction; Kagari does not infer or emulate one.
 
 ## Async outcomes
 
-See [task results and cancellation](execution.md)
+See [task results and cancellation](execution.md#task-results-and-cancellation)
 for admission, wait ownership and terminal arbitration.
 
 Await returns T, without an implicit Result wrapper. Business Err is an ordinary

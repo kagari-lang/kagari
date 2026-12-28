@@ -1,188 +1,71 @@
-# Runtime Reading Guide
+# Runtime reading guide
 
-This guide is a practical onboarding map for reading and understanding
-`kagari-runtime` (and its Cranelift JIT boundary) without getting lost in the
-rest of the repository. Use it alongside the shorter
-[runtime overview](runtime.md) and the
-[performance-first architecture review](../runtime-architecture-review.md).
+Follow an instruction from a verified product to a published result. The
+[Runtime overview](runtime.md) maps owners; [one call](runtime/calls.md)
+explains frame changes, generated code and Native transitions in detail.
 
----
+## 1. Start at the executable boundary
 
-## 1. You Can Ignore the Compiler Frontend (`syntax` / `hir` / `sema` / `mir`)
+Runtime does not depend on source analysis. Both source and artifact paths
+supply a verified Compact program. The [linker](../../crates/kagari-runtime/src/code.rs)
+checks it against the installed providers and prepares bodies. Verification
+establishes types, initialized reads, bank bounds and access. It cannot
+establish a future receiver's generation, dynamic index or available space.
+A word PC identifies the portable operation. Linked instructions use dense
+ordinals and preserve the original location for traps and observation.
 
-`kagari-runtime` has a strict Cargo dependency boundary: it does **not** depend
-on `kagari-syntax`, `kagari-hir`, `kagari-sema`, `kagari-mir`, or
-`kagari-compiler`.
+## 2. Locate the active frame
 
-When studying the runtime, treat everything upstream as a black box:
+Read `Vm`, `Execution` and `CallFrame` in [vm.rs](../../crates/kagari-runtime/src/vm.rs).
+The actor owns the adopted image, heap, Host store, statics, tasks and limits.
+An execution borrows these for a turn. A 24-byte frame records body, PC,
+reference and scalar bases, image and destination. A retained image index
+selects the older code lease needed by that frame.
 
-```text
-.kgr source ──► [ Frontend + MIR + Verifier ] ──► VerifiedCompactProgram
-                                                               │
-                                                only thing the Runtime sees
-                                                               ▼
-                                                        kagari-runtime
-```
+[Scratch](../../crates/kagari-runtime/src/vm/scratch.rs) owns frames, leases,
+guard cleanup, `ScalarBank` and `Vec<GcSlot>`. A dedicated actor keeps its
+own scratch; shared actors borrow a box from the current thread's bounded
+pool. Scalar bits are not roots. A managed slot can be vacant, a pointer or
+an immediate enum on 64-bit targets. A [component home](runtime/calls.md#selection-and-frame-entry)
+can give one logical value several scalar and root positions. Do not infer
+one heap allocation per source aggregate or dereference every reference lane.
 
-You only need **three handoff invariants** from the compiler to understand the
-runtime:
+## 3. Follow dispatch and allocation
 
-1. **Split register banks per function:** Every function's locals and
-   temporaries are already partitioned into two flat arrays:
-   - `scalars: [u64]` — integers, booleans, floats (untagged raw bits).
-   - `refs: [GcSlot]` — managed words: null, an object pointer or a reference-free
-     [inline enum](runtime.md#values-and-roots) on 64-bit targets. The collector
-     follows only the object pointers.
-2. **Split object layout:** Every heap struct/enum/tuple stores its reference
-   fields first (contiguous `[GcSlot]`) and its scalar fields second
-   (contiguous `[u64]`).
-3. **Static checking is already done:** Types, slot bounds, initialization, and
-   monomorphization (expanding `foo<i32>`, `Point`, etc.) happen before the
-   runtime executes a single instruction.
+In [`drive_until_boundary`](../../crates/kagari-runtime/src/vm/dispatch.rs)
+follow `LoadImmI` and `AddI32` through the current register slices. End
+those loans before changing frames or growing banks. A taken backward edge
+checks cancellation when enabled; it does not collect or yield. On macOS
+ARM64 a [segment](runtime/scalar-execution.md#arm64-instruction-segments-on-macos)
+can finish several operations. An overflowing add leaves the destination
+untouched and returns to Rust at the original operation.
 
----
+Trace construction through [`execute_effect`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs).
+Publish live roots before polling allocation pressure. Follow a small slot
+from [page allocation](../../crates/kagari-runtime/src/heap/page.rs) to the
+[kind-specific layout](../../crates/kagari-runtime/src/heap/storage.rs).
+An ordinary boxed record stores reference fields before scalar fields.
+A surviving young parent stays at the same address. Give it a new child
+and follow the [post-store barrier](../gc-implementation-design.md#one-write-barrier)
+into the next Minor, even if an old scan has not yet visited the parent.
 
-## 2. The 5-Box Mental Model
+## 4. Cross a boundary
 
-Strip away hot reload, async tasks, reflection, debugger hooks, and external
-Host FFI, and the entire runtime reduces to **five core pieces**:
-
-```text
-  [1. Immutable Code]    ProgramImage / CodeLease
-                         └─ PreparedFunc[] (decoded instruction arrays + constants)
-                                  │ fetch instruction
-                                  ▼
-  [2. Execution Loop]    Execution::drive_until_boundary()
-                         └─ one loop matching the prepared dispatch byte
-                            ├─ scalar math / jumps / direct calls ──► [3. Scratch]
-                            ├─ structs / arrays / boxed enums / strings ──► [4. GcHeap]
-                            ├─ Rust stdlib / Host calls           ──► [5a. Native]
-                            └─ JIT-compiled scalar bodies         ──► [5b. Cranelift JIT]
-
-  [3. Call & Value Stack] Scratch (dedicated or borrowed from a thread-local pool)
-                          ├─ scalars: Vec<u64>       ← all active frames' scalar locals
-                          ├─ refs:    Vec<GcSlot>    ← all active frames' ref locals (GC roots!)
-                          ├─ frames:  Vec<CallFrame> ← active call stack (24 bytes/frame)
-                          ├─ images:  retained code leases for older frames
-                          └─ guards:  pending cleanup scopes
-
-  [4. Heap & GC]         GcHeap (4 KiB size-classed pages + large `individual` blocks)
-                         ├─ [8 B ObjHeader] + storage selected by object kind
-                         └─ Nonmoving Minor collections and incremental Major work
-```
-
-Hold those five names in your head—`PreparedFunc`, `drive_until_boundary`,
-`Scratch`, `GcHeap`, and `Native`/`JIT`—and every file in `kagari-runtime` maps
-onto one of them.
-
----
-
-## 3. Three-Stage Reading Path
-
-Read in **data-flow order**, not alphabetical directory order.
-
-### Stage 1: Stack Layout & Interpreter Loop
-
-1. **[`vm/scratch.rs`](../../crates/kagari-runtime/src/vm/scratch.rs#L8-L23)**
-   - Read `Scratch` (`refs`, `scalars`, `frames`, `images`, `guards`) and
-     notice how `Loan` ([L325-L372](../../crates/kagari-runtime/src/vm/scratch.rs#L325-L372))
-     borrows a `Scratch` from a thread-local pool so idle actors stay small.
-2. **[`vm.rs`](../../crates/kagari-runtime/src/vm.rs#L343-L355)**
-   - Read three structs only:
-     - `Vm` ([L343-L355](../../crates/kagari-runtime/src/vm.rs#L343-L355)):
-       the persistent per-actor state (`heap`, `active` image, `statics`, `limits`).
-     - `CallFrame` ([L514-L523](../../crates/kagari-runtime/src/vm.rs#L514-L523)):
-       24 bytes holding `body`, `pc`, `ref_base`, `scalar_base`, `image`, and
-       `destination`.
-     - `Execution` ([L632-L647](../../crates/kagari-runtime/src/vm.rs#L632-L647)):
-       the short-lived mutable borrow bundle created for one VM run.
-3. **[`vm/dispatch.rs`](../../crates/kagari-runtime/src/vm/dispatch.rs)**
-   - In `drive_until_boundary`, start with the two loans. The remaining
-     instructions come from the selected immutable body. The reference
-     and scalar slices in `Registers` come from the active frame of Scratch.
-   - Trace `LoadImmI` and `AddI32`. The local lane indexes the scalar slice.
-     A floating multiply can instead arrive as `Dispatch::MulF64`, with
-     its original `NumericBinary` visible to observers.
-   - On macOS ARM64, [advance](../../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
-     can finish several of those instructions in one visit. It borrows
-     the same registers and instruction array. For example an overflowing
-     add leaves its destination untouched. Rust sees the original add,
-     publishes the failing PC and handles the fault. See the
-     [eligibility and exit rules](runtime/scalar-execution.md#arm64-instruction-segments-on-macos).
-   - Follow `ForLoopI32` through the checked update and the cancellation
-     check on a taken edge. No automatic GC poll occurs on this edge.
-   - Follow `CallDirect` and `ReturnScalar` through the overlapping
-     windows below. A register loan never survives a change of frame.
-   - `CallNative` enters the selected adapter from this loop. Look in
-     [`execute_effect`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
-     for construction, reference stores and suspension. Compiled effects
-     enter through `dispatch_effect`.
-
-### Stage 2: Object Memory Layout & Garbage Collector
-
-4. **[`heap/storage.rs`](../../crates/kagari-runtime/src/heap/storage.rs)**
-   - Read `ObjKind`, `ObjHeader` (8 bytes including `gc_color`, `kind`,
-     `layout_tag` and `aux`), `FieldCounts`, `TailHeader` (second length
-     for wide tails and Futures), and `GcPtr`.
-5. **[`heap/page.rs`](../../crates/kagari-runtime/src/heap/page.rs)**
-   - Follow a slot through `Classes::allocate`, `PageHeader::mark` and
-     `Page::sweep`. The occupied, marked and old bitmaps distinguish
-     allocation, discovery and generation. A surviving young object
-     becomes old at the same address.
-   - Store a new child in that old parent. Follow
-     [`Remembered::store`](../../crates/kagari-runtime/src/heap/barrier.rs)
-     to see how Minor and Major share one log of changed parents.
-     Large reference arrays also record the affected cards.
-6. **[`heap/collection.rs`](../../crates/kagari-runtime/src/heap/collection.rs)**
-   - Start at [`poll_with`](../../crates/kagari-runtime/src/vm.rs).
-     An allocating caller publishes roots before `GcHeap::collect_due`.
-     Follow `run_stop` through [discovery](../../crates/kagari-runtime/src/heap/collection/trace.rs)
-     and [reclamation](../../crates/kagari-runtime/src/heap/collection/sweep.rs).
-   - A Minor traces the young child through the logged parent even if
-     Major has yet to scan that parent. Only old marking work can remain
-     queued when the actor resumes. Compare the synchronous full trace
-     in `GcHeap::collect`.
-
-### Stage 3: Rust Interop & Cranelift JIT Boundary
-
-7. **[`vm/native.rs`](../../crates/kagari-runtime/src/vm/native.rs#L482-L615)**
-   - Read `call_native` and `call_linked_native` to see how a script call hands
-     argument windows to Rust, checks cancellation/reentry, and writes back the
-     result.
-8. **[`vm/jit.rs`](../../crates/kagari-runtime/src/vm/jit.rs#L123-L358)** and
-   **[`kagari-codegen-cranelift/src/jit/compact/lower.rs`](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)**
-   - Read `try_run_native`, `Invocation::helper`, `native_poll`, and
-     `native_call`. A compiled frame can reenter the runtime for calls
-     and effects. Follow the scalar input stores and the renewal of both banks across
-     this transition. The interpreter comparisons exclude compiled frames.
-
----
-
-## 4. Four "Noise Zones" to Skip on the First Pass
-
-Once you can follow one synchronous call, read these sections for the
-additional boundaries each feature introduces.
-
-1. **Contract, wire & reload machinery** (`kagari-exec/`, `kagari-bytecode/`,
-   `kagari-runtime/src/code/reload*`, `vm/publication.rs`):
-   serialization, verification, and cross-version compatibility proofs.
-2. **Async tasks & parking** (`vm/driver.rs`, `vm/parking.rs`, `vm/futures.rs`,
-   `task/`): cooperative cancellation, suspended call-chain snapshots, and task
-   queues.
-3. **Tooling & conversion layers** (`vm/dto/`, `code/reflection*`,
-   `vm/debug*`): Serde value bridges, reflection metadata, and debugger hooks.
-4. **[Arrays, buffers and guards](runtime.md#arrays-buffers-and-guards)**:
-   follow an insertion from [Vec](../../library/std/std/collections/sequence/vec.kgr)
-   through [Alloc](../../library/core/alloc/buffer.kgr) to typed GC storage in
-   `heap/storage/arrays.rs`. The Script method owns the length and revision;
-   `vm/native/guard.rs` restores synchronous access state on exit.
-
----
+- **Rust:** [`call_native` and `call_linked_native`](../../crates/kagari-runtime/src/vm/native.rs)
+  use checked windows. End incompatible loans before GC or reentry. Nested
+  failure unwinds only its suffix; publish results before dropping protection.
+- **Machine code:** follow `select_native_entry`, `invoke_machine_entry`
+  and `Invocation::helper` in [vm/jit.rs](../../crates/kagari-runtime/src/vm/jit.rs).
+  Publish pending frames before a collecting transfer and refresh bank
+  projections after it. Never restart a body after a committed effect.
+- **Wait or reload:** [parking](runtime.md#owned-task-driving) retains
+  initialized demand at unfinished awaits, not a thread or a Scratch loan.
+  [Adoption](runtime/reload.md#actor-entry-and-the-published-epoch) changes
+  ordinary call selection without rewriting existing frames.
 
 ## 5. Walk through a field read and two calls
 
-This example passes a Point to a separate function so the compiler must
-materialize it. If you instead create a local Point in main and pass its
+This example follows a product that materializes a Point at a call. If you instead create a local Point in main and pass its
 two fields directly to add, release optimization can remove the object
 and both field reads. Inspecting those two programs shows the difference.
 
@@ -205,7 +88,7 @@ fn main() -> i32 {
 }
 ```
 
-Here is the stripped product from `kg build`. Numbers on the left are
+In this stripped `kg build` example the numbers on the left are
 word PCs within each body. The runtime converts them to instruction
 ordinals when linking. Each body has its own lane numbers.
 
@@ -308,6 +191,7 @@ cargo run -p kagari-cli -- inspect target/sample.kbc --function '@240'
 
 Replace `@240` with the slot printed for your own main.
 Start with a 5-line scalar function, then add a `struct`, then a function call,
-and watch how the emitted opcodes map 1-to-1 onto
+and compare the wire operations with prepared dispatch. Specialization and
+batching can change the execution path. Follow the original operation in
 [`vm/dispatch.rs`](../../crates/kagari-runtime/src/vm/dispatch.rs) and
 [`vm/dispatch/effects.rs`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs).

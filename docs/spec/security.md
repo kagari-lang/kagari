@@ -17,11 +17,12 @@ not configurable permissions. Reflection cannot manufacture undeclared members,
 bypass readonly fields or expose unrestricted Rust references. Host field and
 method access preserves scoped borrows, no-escape, identity and lifetime checks.
 
-Candidate initialization cannot perform external effects, access any static cell,
-or escape its staged installation through an external call route. Publication itself
-requires an idle synchronous host boundary and cannot run inside callbacks/reentry.
-These atomic-publication safeguards are execution-phase invariants, not a host
-privilege matrix.
+[Publication](module-activation.md#publication-boundary) installs validated
+executable metadata without executing the candidate. It runs no initializer
+or Host callback and mutates no actor cell. An actor adopts a coherent selection on outer entry
+or drive; synchronous reentry cannot change it mid-turn. Another actor need
+not be idle. A scope handle, wake notification or completion endpoint gives
+no authority to publish code, access the heap or extend a Host loan.
 
 ## Execution control
 

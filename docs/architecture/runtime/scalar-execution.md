@@ -183,7 +183,7 @@ typed constant decoding and native adapters construct the canonical form for
 their declared output. Managed reads, staged call arguments, return values
 and parked frames carry forward the bits of an already admitted value.
 Raw scalar arguments and completions validate the exact target domain before
-they enter those paths. See the [producer and boundary inventory](../../performance-baseline.md#g6--ie11-canonical-carrier-proof-before-editing).
+they enter those paths.
 
 See [execution](../../spec/execution.md#common-executable-contract) and
 [the Runtime architecture](../runtime.md). Performance measurements live with the
