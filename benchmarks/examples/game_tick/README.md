@@ -31,7 +31,7 @@ state and the committed points. The order is fixed across all workers.
 The four script workers use eager JIT and checked script arithmetic.
 All except `fixed` subscribe to a shared live installation. Compare
 `jit` with `fixed` for actual public costs and repeat with the
-[matched Scratch control](../../../docs/jit-v2-architecture-design.md#publication-admission-and-retained-code)
+[matched Scratch control](../../../docs/architecture-audit/jit.md#publication-admission-and-retained-code)
 to separate storage effects. The `issued` contrast isolates persistent
 effects of Host history, including any change to allocation admission.
 It adds a setup call, so its first tick can already have warmed code.

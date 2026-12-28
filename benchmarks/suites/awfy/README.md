@@ -162,7 +162,7 @@ external benchmark checkout or JDK is needed for VM and vendored Lua runs.
 
 ### HotSpot acceptance
 
-For the [NA07 and NA09 scorecard](../../../docs/native-execution-architecture-design.md#scorecard)
+For the [NA07 and NA09 scorecard](../../../docs/plans/native-execution.md#scorecard)
 use all 14 full inputs, ordinary GC, a release JIT worker and explicit
 wrapping script arithmetic. The default checked policy still applies
 to `quick` and `accept`. A checked JIT result cannot fill this score.
@@ -236,7 +236,7 @@ verified invocations have finished. Linking a reporting expression can
 invalidate a class hierarchy assumption in already compiled benchmark
 code. Check compilation and GC in separate fresh processes. Keep these
 diagnostic samples out of comparisons. See the
-[investigation](../../../docs/jit-v2-architecture-design.md#jv82-defer-java-reporting-until-after-measurement).
+[investigation](../../../docs/architecture-audit/jit.md#jv82-defer-java-reporting-until-after-measurement).
 
 VM-only development timing has no frame probe. Correctness checks and the first
 full VM round verify execution frames. Native requests always probe the selected

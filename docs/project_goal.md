@@ -24,7 +24,7 @@ An application should be able to grow through ordinary modules, generic
 use and additional business rules without splitting deployments to evade
 arbitrary compiler or loader totals. A small live fix should cost work
 proportional to the affected code and its dependencies. The
-[scale plan](native-execution-architecture-design.md#large-project-acceptance)
+[scale plan](plans/native-execution.md#large-project-acceptance)
 defines how to demonstrate these goals.
 
 Generics and nominal traits are ordinary modeling tools, not optional advanced

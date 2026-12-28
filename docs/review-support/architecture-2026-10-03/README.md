@@ -1,10 +1,15 @@
 # Architecture review probes
 
-Companion sources for the [2026-10-03 measurements](../../performance-baseline.md),
-written against commit `9581f5ad2a754911d1edb92eb35e957a18d7b5df`.
-They are a separate workspace, not production dependencies or correctness tests.
-Run the commands below from the reviewed repository root. Build first; run
-measurements serially, without competing build/test processes.
+**Historical API only.** These independent probes use retired SDK, bytecode
+and runtime interfaces. They are neither current build instructions nor
+correctness tests. For the [measurement baseline](../../performance/startup.md#architecture-review-measurements-2026-10-03),
+use a disposable checkout of `9581f5ad2a754911d1edb92eb35e957a18d7b5df`.
+Restore this entire probe directory, including its standalone manifest and
+both binaries' sources, from `478df5ff9` into the same relative location.
+Do not combine today's path dependencies with that checkout.
+
+Run the following **only at that historical root**. Build first and run
+serially without competing builds or tests.
 
 ```sh
 mkdir -p target/architecture-review

@@ -1,6 +1,6 @@
 # Storage: layout, live roots and reclamation
 
-[Evidence index](../performance-baseline.md) · [Runtime](runtime.md) · [Value layout](../value-layout-design.md)
+[Evidence index](../performance-baseline.md) · [Runtime](runtime.md) · [Value layout](../plans/value-layout.md)
 
 A narrower object can leave capacity behind. A cheaper traversal can still
 need every root. These studies use historical Runtime representations;

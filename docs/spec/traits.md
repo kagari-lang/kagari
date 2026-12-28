@@ -856,7 +856,7 @@ retain their checked call and operator rules.
 ## Planned Downcast
 
 `x.is::<Player>() -> bool` and `x.downcast::<Player>() -> Option<Player>`
-are **not implemented**. The [DC01–04 plan](../interface-downcast-plan.md)
+are **not implemented**. The [DC01–04 plan](../plans/interface-downcast.md)
 requires a valid interface receiver, concrete nominal identity, complete
 ordered type arguments and compatible versions. A valid mismatch gives
 `false` or `None`; an invalid or revoked handle remains an error. A match
@@ -1350,7 +1350,7 @@ indirect closure dispatch. No inlining guarantee is part of this contract.
 ## Async callable contract
 
 Implemented for functions and explicit async closures. The
-[async executable contracts](../async-execution-design.md#executable-contracts)
+[async executable contracts](../architecture/async.md#executable-contracts)
 define the checked handoff.
 
 Async callables expose synchronous `Fn(A) -> Future<T>` factory behavior.

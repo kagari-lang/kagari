@@ -82,9 +82,9 @@ method binding and interface dispatch are not dynamic invocation by name.
 ## Optional Script Reflection
 
 No script reflection API is available. Use ordinary checked field and index
-syntax. The [RF proposals](../reflection-architecture-design.md#1-architectural-position--plane-split)
+syntax. The [RF proposals](../plans/reflection.md#1-architectural-position--plane-split)
 for metadata propagation, export enumeration, dynamic inspection and a
 script type key are not part of this contract. Neither `is` nor `downcast`
-is supplied by reflection; [interface recovery](../interface-downcast-plan.md)
+is supplied by reflection; [interface recovery](../plans/interface-downcast.md)
 is a separate proposal. No descriptive key can justify an unchecked cast,
 runtime type mutation or publication bypass.

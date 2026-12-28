@@ -2,7 +2,7 @@
 
 **ISA 2.** Chapters 1–14 define the executable contract. The compiler,
 independent producers and editing tools share one set of ordered records.
-The [acceptance plan](../native-execution-architecture-design.md#na05-c-p2b-v-compact-verification)
+The [acceptance plan](../plans/native-execution.md#na05-c-p2b-v-compact-verification)
 tracks V6 validation. The [architecture](../architecture.md#compact-verification-boundary)
 defines ownership. Rebuild earlier unpublished products with the current writer.
 
@@ -405,7 +405,7 @@ checks the predecessor and decodes the dedicated patch stream. The
 [installation directory](../../crates/kagari-bytecode/src/patch.rs)
 resolves both in-memory and binary changes for the same verifier.
 Optional diagnostics may describe only some executable starts. The
-[layout design](../value-layout-design.md) owns machine-dependent storage.
+[layout design](../plans/value-layout.md) owns machine-dependent storage.
 
 ### Character representation and validation
 
@@ -506,7 +506,7 @@ The semantic contract is in [builtins](builtins.md#iteration-protocols).
 ### Current suspension data
 
 Future factories, Future/Task await and generic script spawn are implemented. The
-[async executable contracts](../async-execution-design.md#executable-contracts)
+[async executable contracts](../architecture/async.md#executable-contracts)
 define the checked handoff.
 
 Portable metadata identifies the checked Future and Task roles, native producers, factory

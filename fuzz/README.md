@@ -136,7 +136,7 @@ Use the resulting `target/release/examples/verify` executable.
   `controls` includes an intentionally oversized entry so the rejection
   path stays exercised even when all generated programs compile.
 
-See [the audit and measurement method](../docs/native-execution-architecture-design.md#compact-jit-coverage-before-04).
+See [the audit and measurement method](../docs/plans/native-execution.md#compact-jit-coverage-before-04).
 
 ### Comparing deterministic JIT work across commits
 
@@ -154,7 +154,7 @@ The comparison checks generated sources, scales, architecture, OS, debug
 assertions and counter keys. Record commits, toolchain and exact build
 flags separately. Only fixed samples are comparable. The adaptive grid
 can differ between runs. A higher count is a review signal even when the
-difference is constant. See [CV04](../docs/continuous-verification-design.md#metamorphic-jit-checks-cv04)
+difference is constant. See [CV04](../docs/plans/continuous-verification.md#metamorphic-jit-checks-cv04)
 for the contracts, negative controls and limitations.
 
 ## Stable replay without nightly

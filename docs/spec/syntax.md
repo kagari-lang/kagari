@@ -2100,7 +2100,7 @@ See [the value contract](value-semantics.md#repeat-arrays-and-bulk-replacement).
 
 Parsing, type checking, cold script Future factories and interpreted `.await` are
 implemented, including ordinary for-body awaits and generic Fn calls. The
-[async executable contracts](../async-execution-design.md#executable-contracts)
+[async executable contracts](../architecture/async.md#executable-contracts)
 define the checked handoff.
 
 Reserved `async fn`, explicit `async |args| body` / `async || body`, `async { body }`

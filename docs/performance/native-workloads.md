@@ -1,8 +1,8 @@
 # Native workload evidence
 
-Use these results to select discriminating controls for the [workload plan](../native-runtime-workloads-plan.md).
+Use these results to select discriminating controls for the [workload plan](../plans/native-workloads.md).
 Only the Windows **wrapping** comparison below uses the current arithmetic
-for [scoring](../native-execution-architecture-design.md#scorecard). All results
+for [scoring](../plans/native-execution.md#scorecard). All results
 are historical, not measurements of the documentation revision. Keep the
 working-set, GC and actual-route controls even where a local target passed.
 
@@ -10,9 +10,9 @@ working-set, GC and actual-route controls even where a local target passed.
 
 **Scope, 2026-12-26.** Assess the RS v2 proposal for a register ABI,
 broader inlining and a copying nursery against the
-[arithmetic-matched scorecard](../native-execution-architecture-design.md#scorecard).
+[arithmetic-matched scorecard](../plans/native-execution.md#scorecard).
 Keep W6 and the current ABI as controls. Compare complete execution
-paths against the [same work model](../native-runtime-workloads-plan.md#whole-invocation-awfy-work-model)
+paths against the [same work model](../plans/native-workloads.md#whole-invocation-awfy-work-model)
 before selecting an ABI, inlining or collector migration. No new roadmap
 phase starts here.
 
@@ -177,7 +177,7 @@ build layout can change elapsed time even where the tested path is unused.
 
 No general table migration was accepted. Match workers, change a single
 reader and repeat on independent layouts. Recheck patch and retention costs
-under [JB3](../native-runtime-workloads-plan.md#jb3-retain-publication-tables).
+under [JB3](../plans/native-workloads.md#jb3-retain-publication-tables).
 The same older campaign saw 1,642,073 matching bindings in 1,642,393 Havlak
 closure requests, but only 66 of 1,200 in CD. Do not carry that CD miss
 rate forward to W6.
@@ -208,7 +208,7 @@ of the score. They distinguish three reasons for a surviving call.
   −23.0%; −30.9% also skipped empty representative paths. DeltaBlue's
   −29.0% combined three traversals with variable registration. Expanding
   `Plan.execute` alone gave +2.6%. These edits also change dispatch and
-  allocation. Classify [actual rejection reasons](../native-runtime-workloads-plan.md#ji4-closure-construction-at-the-first-use)
+  allocation. Classify [actual rejection reasons](../plans/native-workloads.md#ji4-closure-construction-at-the-first-use)
   before changing recovery.
 
 ### Java controls and attribution
@@ -322,7 +322,7 @@ excluding projection.
 
 ### JB2 scalar calls
 
-Follow the [closed call contract](../native-execution-architecture-design.md#general-native-calls).
+Follow the [closed call contract](../plans/native-execution.md#general-native-calls).
 Only the installed, audited operation
 can select a local process target. Keep the direct scalar path
 independent of aggregate transport. The existing [NI01 driver](../../benchmarks/examples/intrinsics/measure.rs)
@@ -450,7 +450,7 @@ against shared credit gave +.61% for repeat, −.12% for Storage and
 
 ### Integer carriers
 
-**Integer carriers, 2026-12-26.** The [implementation](../value-layout-design.md#connect-the-existing-producers)
+**Integer carriers, 2026-12-26.** The [implementation](../plans/value-layout.md#connect-the-existing-producers)
 reuses the prepared signature, VM layout and JIT call slot. Deleted the
 captured checked and overflowing thunks, private pair builder and duplicate
 per-operation destinations. Reuse the existing ordinary reference conversion
@@ -566,7 +566,7 @@ location and subsequent actor reuse.
 ### Closure first use
 
 Six Havlak and three DeltaBlue traversals could place a closure on the
-nonempty arm. See [JI4](../native-runtime-workloads-plan.md#ji4-closure-construction-at-the-first-use)
+nonempty arm. See [JI4](../plans/native-workloads.md#ji4-closure-construction-at-the-first-use)
 for the competing refusal causes.
 
 * **Isolation.** Use `jit-calls` for 50,003 applications of a counted
@@ -714,7 +714,7 @@ the last round, without continuous sampling. Times in ms.
 | CD | 52.043 | 25.786 | 2.018 | 2.016 (1.974–2.055) |
 | Havlak | 153.925 | 31.097 | 4.950 | 4.985 (4.603–5.690) |
 
-As a checked control only, the [scorecard](../native-execution-architecture-design.md#scorecard)
+As a checked control only, the [scorecard](../plans/native-execution.md#scorecard)
 geometric means are 1.616× micro, 1.979× macro and 1.738× overall.
 Numerically all three exceed NA07 (1.30× / 1.80× / 1.30×). NA09 remains open.
 Six cases miss the independent per-case target. CD, DeltaBlue and
@@ -1412,7 +1412,7 @@ synchronous stop.
 
 ## Offline models
 
-**Not production results.** These experiments constrain the [candidate](../jit-and-nursery-architecture-redesign.md).
+**Not production results.** These experiments constrain the [candidate](../plans/jit-and-nursery.md).
 C denotes the proposed walkable native segment, H default HotSpot.
 T used a moving young space, one survival,
 remembered parents and direct-old placement of large arrays. N substituted

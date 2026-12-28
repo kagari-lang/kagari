@@ -1,6 +1,6 @@
 # Value costs: stored bytes, transfers and observable allocation
 
-[Layout tasks and gates](../value-layout-design.md) · [Record producer control](records.md)
+[Layout tasks and gates](../plans/value-layout.md) · [Record producer control](records.md)
 
 These are historical comparisons. A root-free representation can still cross
 Runtime, and a value with no payload can still need bounds and occupancy.
@@ -134,7 +134,7 @@ Subtract the zero-step helper count only in the last column.
 
 All six loops had zero managed allocations. The two wrapped cases with
 2,048 extra crossings show why narrowing an element cannot by itself fix
-transport. Use the [asymmetric prefix check](../value-layout-design.md#cut-5-installed-product-access)
+transport. Use the [asymmetric prefix check](../plans/value-layout.md#cut-5-installed-product-access)
 in addition to the symmetric checksum.
 
 ## Value transfer consolidation results
@@ -166,7 +166,7 @@ at 1024 steps private calls were 1026/3079 and the outer callback workload
 body occupied 6024/5056 machine bytes (on/off, including its applicable
 adapters and fallback). `storage` still adds two 64 B objects per additional
 wide element. `advance(1024)` remains 2053 / 131456 on VM and 4 / 320 on JIT.
-See [remaining limits](../value-layout-design.md#cut-6-callback-and-enum-results).
+See [remaining limits](../plans/value-layout.md#cut-6-callback-and-enum-results).
 
 ## Real calls
 

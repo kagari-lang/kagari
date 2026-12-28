@@ -286,7 +286,7 @@ capture. [Disk polling](spec/embedding-api.md#source-updates) compares against
 the last successful disk capture, not subsequent in-memory edits. Only a winning
 package publication can refresh the restart delivery. Skip that reuse when
 staging or realigned anonymous implementations can give the live revision
-different identities from a fresh build. See the [incremental model](incremental-compilation-model.md#what-ships-and-what-remains-a-target).
+different identities from a fresh build. See the [incremental model](plans/incremental-compilation.md#what-ships-and-what-remains-a-target).
 
 ## From checked source to Compact
 
@@ -309,7 +309,7 @@ Freeze body identities, lexical associations, layouts and initializer commitment
 before optimization. A pass may remove an operation but cannot erase an obligation
 of a retained caller or reopen discovery. Only normally completing paths supply
 join values; divergence can remove later operand demands. See [demand and freeze](architecture/compiler.md#demand-and-freeze)
-and [worker boundaries](incremental-compilation-model.md#parallel-execution).
+and [worker boundaries](plans/incremental-compilation.md#parallel-execution).
 
 ### Bounded flow, debug availability and MIR deletion
 
@@ -532,7 +532,7 @@ pattern. Root and Borrow describe access, not new declaration kinds.
 
 A renderer can keep an array rooted between ticks and borrow its pixels while
 Script is stopped. To keep the old frame while Script draws the next, take an
-owned copy. **Exchange** through a persistent channel is a [proposal](host-bulk-data-exchange-design.md#bx02b-persistent-exchange),
+owned copy. **Exchange** through a persistent channel is a [proposal](plans/host-bulk-exchange.md#bx02b-persistent-exchange),
 not a longer loan. Detached completions cannot extend a borrow either.
 
 [Host field writes](spec/host-interop.md#host-field-reads-and-writes) prepare an
@@ -672,7 +672,7 @@ Current linking does **not** attach an independent program to an existing
 actor. The [public-contract proposal](spec/bytecode.md#references-to-an-installed-program)
 would need an explicit target installation, checked public applications, separate
 statics and publication histories, and retention for escaped work. It differs
-from the [restricted repair overlay](transient-script-design.md). Neither is a
+from the [restricted repair overlay](plans/transient-scripts.md). Neither is a
 privileged execution mode or a way to roll back completed writes.
 
 ## Source tools
@@ -698,7 +698,7 @@ on demand over immutable views. The LSP main loop owns physical inputs, overlays
 context versions and publication. A shared file can have different bindings in
 two roots. Workers return observations, not live file IDs. Reject stale results
 against the owning context, request and document revision. A diagnostic clear
-is not proof of a clean project. See the [editing and replay guide](lsp-architecture-design.md).
+is not proof of a clean project. See the [editing and replay guide](architecture/lsp.md).
 
 ### Debugger and Tooling
 

@@ -19,7 +19,7 @@ These are the implemented declaration (CT1) and signature (CT2) queries.
 The `kagari-reflect` dependency graph ends at Sema, not at the embedding
 engine. No plugin, build hook, CLI command, MIR, bytecode or running actor
 is required. [Runtime access](../spec/reflection.md#access-control) has a
-different authority boundary. [CT3 and Serde](../reflection-architecture-design.md#ct3--conditional-extensions)
+different authority boundary. [CT3 and Serde](../plans/reflection.md#ct3--conditional-extensions)
 are conditional proposals.
 
 ## Try the examples

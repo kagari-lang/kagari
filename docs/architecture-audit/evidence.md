@@ -1,6 +1,10 @@
 # Focused checks at `688ad383c`
 
-> H0 snapshot · [Current findings and priorities](README.md)
+These results belong to `688ad383c`, not current limits. The direct and
+wire outcomes also repeated at `2a9b5244a` (JIT disabled for projection).
+Use [the updated solver measurements](../scale-audit/i-verifier.md) for
+subsequent behavior. Keep Watch initialization and interval layout fixed
+when comparing strides; the later replay uses different inputs.
 
 Windows x86-64, rustc 1.100.1, workspace test profile and default features.
 A temporary Rust driver linked the built libraries and called the public
@@ -47,8 +51,10 @@ a final `ReturnUnit` for each program. Generate fresh inputs per case.
    +1. At 8,192 blocks reducing the bank to 32,704 also succeeds. Call
    [local_roots](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-bytecode/src/verify/roots.rs#L177-L196)
    on function zero after each success. Both return a map. There is no
-   Await. The separate park scratch check cannot fail first under the
-   present [row dimensions](a06.md). That fifth conclusion is analytical.
+   Await. At `688ad383c` the forward bitmap charge covered the same
+   block count and at least the backward row width. With equal byte
+   ceilings the separate backward scratch check could not fail first.
+   This is a deduction, not an isolated backward measurement.
 3. **Switch.** Use one i32 parameter, 40,000 unused i32 locals and a
    table with distinct i32 keys 0 through 1,023. All arms and the default
    jump +1. Each one-word Switch selects parameter 0 and table 0. The
@@ -99,29 +105,14 @@ The [handoff](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3
 [second clipping operation](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-runtime/src/code/symbols.rs#L28-L41)
 were traced in code. This probe stopped before linking.
 
-## Existing contract checks
+## Separating downstream costs
 
-Run each command on one line. The first selected eight passing tests
-across bytecode, compiler and runtime. The second selected seven across
-those crates and MIR. Six more checked aggregate staging, Host reentry,
-watch shadowing, losing candidates, scoped retention and mixed Native
-results. Three Cranelift tests compiled and invoked machine code.
-The final four exercised Buffer holes, tiered compilation budgets and
-Cranelift object emission. All 28 passed.
-
-```text
-cargo test --locked --no-fail-fast -p kagari-bytecode -p kagari-compiler -p kagari-runtime --lib -- named_async_factories_preserve_dual_banks_and_resume_watches park_masks_follow_join_loop_staged_arguments_and_initialized_watches park_mask_distinguishes_resume_watches_from_the_old_await_destination parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease nested_await_releases_dead_caller_refs_and_caches_the_exact_callee_result editing_between_shared_switch_targets_splits_only_the_changed_offsets jit_projection_preserves_dense_and_sparse_switch_carriers a_back_edge_can_invalidate_a_previous_window_proof
-cargo test --locked --no-fail-fast -p kagari-compiler -p kagari-mir -p kagari-bytecode -p kagari-runtime --lib -- worklist_chain_and_converging_demands_do_not_regenerate_bodies monomorphizes_reachable_arguments_and_deduplicates_instances call_operands_but_not_watch_only_heap_locals_are_program_roots forwarding_collapses_only_the_agreeing_column_and_retains_the_first_trap installed_caller_checks_relocated_operands_and_transitive_local_tables jit_update_preparation_and_publication_discard_failed_candidates closure_call_cancellation_and_reservation_failure_leave_staging_unmodified
-cargo test --locked --no-fail-fast -p kagari-compiler -p kagari-runtime --lib -- source_free_aggregates_have_exact_local_layouts_and_ordered_windows shadowed_watch_only_references_across_await_follow_build_policy native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell a_binding_from_a_losing_candidate_cannot_enter_the_winners_new_slot native_mixed_return_checks_tag_and_root_before_committing_either_bank
-cargo test --locked -p kagari-codegen-cranelift --lib -- compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back
-cargo test --locked --no-fail-fast -p kagari-runtime -p kagari-codegen-cranelift --lib -- packed_enum_preserves_holes_across_overlapping_moves_and_copies_the_prefix variable_sized_switches_and_native_ssa_share_the_compilation_budget missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job compact_object_defines_sparse_exports_and_measures_native_text
-```
-
-The [compiled async case](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-compiler/src/bytecode/compact_emit/tests/async_resume.rs#L55)
-exercises None, Debug and Release lowering. The [runtime case](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-runtime/src/vm/tests/async_execution.rs#L720)
-keeps old bodies across publication while inner calls select new code.
-The [JIT preparation test](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-runtime/src/vm/tests/jit.rs#L244)
-uses a controlled compiler. Projection and injected entry tests do not
-establish machine-code performance. The separate [Cranelift tests](https://github.com/kagari-lang/kagari/blob/688ad383ce63997ed4efab3668478806666a37e2/crates/kagari-codegen-cranelift/src/jit/compact/tests.rs#L251-L277) use constructed JIT bodies.
-Full workspace and platform matrices
-remain in CI scope.
+At `2a9b5244a` the successful wide cases also produced local root maps
+through `ProjectionFacts::prepare` without a mounted image. The rejected
+8,192-block case stopped **before** projection. At 32,704 rather than
+32,768 references it passed. The old layout implied 8,192 × 512 × 16 =
+64 MiB of root lanes, not an observed allocation on rejection. Forward
+admission masked the 32 MiB backward limit; the [later isolated solver
+control](../scale-audit/i-verifier.md) measures it independently. Repeat
+full link and patch separately from direct and wire admission. Projection
+and controlled compiler callbacks do not establish machine execution.

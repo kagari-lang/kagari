@@ -2,11 +2,11 @@
 
 **Implemented foundations.** [API index and notation](../standard-library-inventory.md#application-api-index)
 · [Schedule](../implementation-roadmap.md#implementation-order)
-· [Service ownership](../stdlib-expansion-plan.md#application-standard-library)
+· [Service ownership](../plans/stdlib.md#application-standard-library)
 
 ## Before 04
 
-The [build and installation contract](../stdlib-expansion-plan.md#migration-and-official-binary)
+The [build and installation contract](../plans/stdlib.md#migration-and-official-binary)
 separates the six-group profile from independently selected services.
 Use the installed contracts rather than migration examples:
 

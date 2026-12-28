@@ -167,6 +167,6 @@ Compare `None` and `Release` on the same input, then repeat through independent
 bytecode. Check result bits, traps, origins, completed Host writes, captured
 state, cancellation, suspension and current inner calls after reload. Sample
 real native entry separately from eligibility. Compare serial and parallel
-[ordered output](../incremental-compilation-model.md#parallel-execution).
+[ordered output](../plans/incremental-compilation.md#parallel-execution).
 Measure instruction counts outside unobserved timings. Passing these controls
-does not authorize [additional call rewrites](../compiler-mir-modernization-plan.md#deferred-call-rewrites).
+does not authorize [additional call rewrites](../plans/compiler-mir.md#deferred-call-rewrites).

@@ -114,7 +114,7 @@ reviewable, with explicit ownership and the plan's migration/build boundaries.
   program through source and independent bytecode, including split packages.
   Exercise realistic growth and true boundaries. Report the first blocker,
   peak memory and stage costs before claiming support. Follow the
-  [active scale plan](docs/native-execution-architecture-design.md#large-project-acceptance).
+  [active scale plan](docs/plans/native-execution.md#large-project-acceptance).
 
 ### Explaining Problems and Design Changes
 

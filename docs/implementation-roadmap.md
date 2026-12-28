@@ -26,7 +26,7 @@ own comparisons and their limits. Git retains completed work.
 
 ### Application delivery and scale measurements
 
-Keep the [Std queue](stdlib-expansion-plan.md) in order: [files and mounted I/O](stdlib/io.md)
+Keep the [Std queue](plans/stdlib.md) in order: [files and mounted I/O](stdlib/io.md)
 (SL04), [clocks and bounded tasks](stdlib/time.md), [formats and codecs](stdlib/data.md),
 then [HTTP and SQLite](stdlib/services.md). Check a directory batch, a date
 boundary with a test clock, configuration validation before publication and
@@ -43,8 +43,8 @@ Check isolated features, the official CLI, fresh projects and stripped consumers
 ## Large project roadmap
 
 Target one deployable application per root on a development workstation,
-without requiring package splits to evade quotas. Use the [incremental model](incremental-compilation-model.md),
-[scale audit](scale-audit/README.md) and [Native acceptance plan](native-execution-architecture-design.md).
+without requiring package splits to evade quotas. Use the [incremental model](plans/incremental-compilation.md),
+[scale audit](scale-audit/README.md) and [Native acceptance plan](plans/native-execution.md).
 A correct full rebuild is a fallback, not incremental acceptance.
 
 ### Cross-package build measurements
@@ -272,7 +272,7 @@ Update help, SDK and specs together if selected.
 
 ## Value layout and allocation
 
-Use the [value layout plan](value-layout-design.md) and [native workloads](native-runtime-workloads-plan.md).
+Use the [value layout plan](plans/value-layout.md) and [native workloads](plans/native-workloads.md).
 Distinguish logical layout, stored offsets, VM homes and call transport. Count
 physical allocations, not just helper calls. Keep low-heap, stripped and real
 non-inlined calls as controls.
@@ -306,7 +306,7 @@ measure it under 25–26 even if the loop-local version disappears at 24.
 
 ## Execution performance and integration
 
-[Native](native-execution-architecture-design.md) owns NA05–09. Run NA05-E
+[Native](plans/native-execution.md) owns NA05–09. Run NA05-E
 workload and regression checks at every affected checkpoint and carry the
 evidence into Step 30. Recheck existing LLVM consumers under NA06 whenever
 shared facts, layouts, calls or roots change. Regressions block that change.
@@ -339,7 +339,7 @@ Check tick-local entries, signed zero/NaN and actual pixels, not cumulative coun
 
 ### Interpreter performance follow-up
 
-The [interpreter plan](interpreter-performance-plan.md) retains separate misses:
+The [interpreter plan](plans/interpreter-performance.md) retains separate misses:
 
 - **IP12:** lifecycle collection timing remains unresolved with and without
   affinity. Separate work and retained shape from uncertainty before tuning.
@@ -357,18 +357,18 @@ The [interpreter plan](interpreter-performance-plan.md) retains separate misses:
   5.4.9 time on one machine, with uncertainty near parity. An aggregate, ARM64
   segment or JIT result cannot substitute. Keep the IE23 1.10× and OC10 1.15×
   speed challenges, mixed-width regressions and [CM06 compiler scale, linking
-  and peak costs](compiler-mir-modernization-plan.md) separate.
+  and peak costs](plans/compiler-mir.md) separate.
 
 ### Bytecode optimization
 
-[BO04 and BO08](bytecode-optimization-plan.md) remain independent of IP12 and
+[BO04 and BO08](plans/bytecode-optimization.md) remain independent of IP12 and
 of each other. BO04 has four lifecycle rows above 1.05×; BO08 has two
 unrestricted collection misses. Different affinity failures and later BO19
 scalar controls do not close them. No further tuning phase is implied.
 
 ### Modular bytecode and applications
 
-[BL06](bytecode-size-and-loading-plan.md) still misses Core first/repeat load
+[BL06](plans/bytecode-loading.md) still misses Core first/repeat load
 and staging and Host first load against MB00. Isolate SDK allocation and
 snapshot handoff from decode, verification and Runtime link. Track heap after
 adoption through retirement before changing storage or caching.
@@ -385,8 +385,8 @@ import binding and checked MIR lowering before proposing persistent state.
 Keep cold scalar Storage 26/27 staging distinct from active expansion crossing
 32→33 definitions. The earlier staging fix is not an open regression by
 default. Recheck both with surviving calls, 128/129 site placement and unchanged
-VM layout. Reconcile [JIT review](jit-v2-architecture-design.md) MIR and update
-evidence separately. The [codegen proposal](unified-codegen-abstraction-design.md)
+VM layout. Reconcile [JIT review](architecture-audit/jit.md) MIR and update
+evidence separately. The [codegen proposal](plans/shared-codegen.md)
 still needs decisions on GC placement, LLVM and BX04 sequencing.
 
 Keep residual calls physical. General non-leaf expansion requires measured
@@ -394,7 +394,7 @@ residual cost and a separate recovery decision: post-allocation values, frame
 capacity, live roots, pending callers, reentry, exact faults, invalidation and
 no replay of effects. Delayed initialization is a distinct ABI gate: prove first
 exposure under GC, stale sibling handling and the sole parent alias. General VM
-inlining, deoptimization and a [nursery redesign](jit-and-nursery-architecture-redesign.md)
+inlining, deoptimization and a [nursery redesign](plans/jit-and-nursery.md)
 are not activated.
 
 ### Cranelift AOT deployment
@@ -405,7 +405,7 @@ execution, source-free loading and old-generation cleanup. Linux loaders and
 cross-compilation are separate. Before registry publication replace workspace
 source fingerprints with a packaged build contract.
 
-**[LLVM LA02](llvm-aot-design.md) remains open.** Scalar, direct-call and
+**[LLVM LA02](plans/llvm-aot.md) remains open.** Scalar, direct-call and
 managed subsets exist. Run full and deliberately partial Static Windows DLLs
 under their entry policies; verify both fallback directions, machine/stack
 evidence, invalid bundles, failed publication and update rejection. Check nested
@@ -434,7 +434,7 @@ and Script ownership. Attribute these costs independently:
 ### Collection follow-ups
 
 Keep content Hash, list APIs, iterator callback choices and ordered collections
-with [Std](stdlib-expansion-plan.md). An ordered `IndexSet` collection is not
+with [Std](plans/stdlib.md). An ordered `IndexSet` collection is not
 the indexed-write trait. Transparent Serde collection codecs are separate.
 Backing stores beyond `u32::MAX` elements are unscheduled; keep `u64` positions.
 Before widening, test both sides of 2³² with zero-width and real payloads,
@@ -444,7 +444,7 @@ allocation failure, tracing, offsets, range proofs and ordinary-array footprint.
 
 ### Host bulk exchange order
 
-Keep [BX01](host-bulk-data-exchange-design.md) packed UI as the comparison
+Keep [BX01](plans/host-bulk-exchange.md) packed UI as the comparison
 and Retro-NES as the scalar control. **BX03.2–5 stay paused** after IP20
 unless records show a specific benefit or a concrete schema need justifies the
 cost. Consider BX02a only for a measured copy/allocation into synchronous
@@ -478,7 +478,7 @@ state replacement and related UP05 integration. Serde does not restore this scop
 
 ### Expression editing and generic help
 
-[Analyzer source](lsp-architecture-design.md) includes progressive editing,
+[Analyzer source](architecture/lsp.md) includes progressive editing,
 LSP26 generic signature help, explicit LSP29 missing-arm completion with checked
 `todo()`, LSP30 extraction of a proven first operand and LSP31 inlining at a
 sole resolved read. Generic help is not argument insertion. Existing `.await`
@@ -564,13 +564,13 @@ Use the [architecture audit](architecture-audit/README.md) as hypotheses.
 Recheck remaining closure signatures, URI clipping, VM entry and task resume
 for duplicate proofs. Compare error order and work removed. At 23 measure
 Watch aliases and Buffer prefix reads with different loans, holes, cancellation
-and GC. Check [collector review](gc-implementation-redteam-review.md) findings
+and GC. Check [collector review](architecture-audit/gc.md) findings
 individually, including M3 against current fixes. The architecture viewer stays
 paused at P2; it is not an acceptance gate.
 
 ### HIR storage and attribute refactor
 
-[HIR review](hir-model-review.md) retains declaration-input items 4–5 and 7–9;
+[HIR review](architecture-audit/hir.md) retains declaration-input items 4–5 and 7–9;
 check item 6 at Runtime-only positional registration. Reassess visibility,
 reverse lookup, trait applicability, normalization, helper/test ownership and
 copied-source consumers. Complete private import/namespace/solver documentation
@@ -598,7 +598,7 @@ or bound storage by allocations and retained bytes. Naming cleanup is separate.
 ### Native model replacement
 
 Rebase declaration error ownership on authored inputs before implementation.
-[Provider products](native-model-design.md), prebuild versus generated code,
+[Provider products](plans/native-providers.md), prebuild versus generated code,
 HOST/TARGET bootstrap, field adapters, preparation caches and automatic discovery
 remain separate. Share declaration traversal only where acquisition and HIR agree;
 pair source and lowering inside the owning graph, not a cross-layer parse cache.
@@ -645,7 +645,7 @@ from unrelated CI or count absent cases as passed.
 | --- | --- |
 | Analyzer and Sema | `auto_import_limit_applies_after_checked_selection_and_is_retriggerable` assumes `fu` cannot match `RangeFull`; `invalid_write_indexes_preserve_target_context_and_projected_members` loses `Cell<T>` after a boolean index. Neither is a postfix defect. Recheck local associated-function type arguments (E0203 wording) and generic module values (missing E0107/E0205). |
 | Navigation and invalidation | Grouped and repeated-`super` prefixes returned unwanted hits. Check imported constants without retargeting aliases and inferred foreign fields through unchanged facades using snapshot-local IDs. Distinguish the repaired Native dependency route. |
-| [Frontend FA02/FA05](frontend-and-identity-architecture-plan.md) | Recheck package-batch incompatible-update classification separately from detached MIR `MissingBinding("requested output module")`; async provenance setup lacked task/prelude bindings. Check root generic impl overlap, specialized bounds, transitive Core artifact membership and wildcard `pkg::facade::cmp` resolution. |
+| [Frontend FA02/FA05](plans/frontend-acceptance.md) | Recheck package-batch incompatible-update classification separately from detached MIR `MissingBinding("requested output module")`; async provenance setup lacked task/prelude bindings. Check root generic impl overlap, specialized bounds, transitive Core artifact membership and wildcard `pkg::facade::cmp` resolution. |
 | Identity, coherence and lint | Retained scope/exact trait parent and unused linked-header coherence witnesses hit orphan checks before their intended boundary. Async-block capture imported `Future` without Core. Recheck the formatting override, canonical member docs and shared/interface provenance fixtures, including `make_shared` returning `i32` instead of `Shared<i32>`. |
 | Executable admission | Reproduce accepted forged constraint operation (case 3) and cleared trait references independently. Check nested signature final-load contract mismatch, unknown/wrong Native entry rejected before provider loading and unavailable source-only function queries. Preserve negative proof checks. |
 | Compiler and MIR | Isolate aggregate instance accounting at limit 4, generic shared Add missing a checked callable requirement and multiple constrained/unconstrained Option or Result impls producing `InvalidInstance`. Recheck foreign shared aggregate return (invalid access flow) and direct symbolic tuple coercion (`InvalidPublicAbi`) through source and stripped execution. |
@@ -669,10 +669,10 @@ versions are queued, not current package guarantees.
   cleanup on worker/writer failure. Thread-local capture alone is insufficient.
 - Measure project formatting before sharing acquisition parses. Preserve failed
   discovery before writeback. On-type formatting, import sorting, comment reflow,
-  skip regions, stdin overlays, daemon, autofix and [additional lints](check-and-lint-architecture-design.md)
+  skip regions, stdin overlays, daemon, autofix and [additional lints](plans/check-and-lint.md)
   are separate from build watch. KBC disassembly does not imply decompilation,
   malformed-input browsing, MIR/native inspection or an editor protocol.
-- [REPL](repl-design.md) needs snippet ownership, reset and redefinition rules.
+- [REPL](plans/repl.md) needs snippet ownership, reset and redefinition rules.
   Invalid input must not commit; traps preserve completed effects. Public function
   selection, argument forwarding and standalone provider discovery need explicit
   mode contracts. Legacy analyzer repository removal needs separate authorization
@@ -748,7 +748,7 @@ fuzzing is not exhaustive. Keep the Windows [structure checker upgrade gate](str
 
 ### Continuous verification and automated testing
 
-[CV01–06](continuous-verification-design.md) remain open. Compare narrower
+[CV01–06](plans/continuous-verification.md) remain open. Compare narrower
 default members on Linux and Windows. Assert loop cancellation on each backend,
 replay injected root failures and distinguish seed smoke from exploration by
 stage, backend and fallback. Keep Phase B generation deferred. Preserve CV04
@@ -760,7 +760,7 @@ and explicit GC-stress occupancy, reentry and resume regressions.
 
 ### Test execution cost
 
-[Preparation](test-preparation-plan.md) still needs matched time and retention
+[Preparation](plans/test-preparation.md) still needs matched time and retention
 measurements. Separate SDK teardown heap waits and proof-catalog reconstruction
 from retained HIR, long individual cases and CLI child work. Preserve fresh
 mutable state. TP10–13 directory work stays deferred; no whole-suite speedup
@@ -772,10 +772,10 @@ These require separate selection. Use the linked plans for entry criteria.
 
 | Proposal | Boundary before implementation |
 | --- | --- |
-| [Interface type tests and downcast](interface-downcast-plan.md) · DC01–04 | Refresh storage inventory; settle nominal identity, applied arguments, invalid handles, Host exclusion and cross-version provenance. Reflection is not downcast. |
-| [Debugger](debugger-design.md), [observability](runtime-observability-design.md) and [reflection](reflection-architecture-design.md) | Observed driving and parked watches do not provide interactive pause or DAP. Keep shared snippet evaluation, JIT coexistence, CT3/Serde and RF metadata/access separate. |
+| [Interface type tests and downcast](plans/interface-downcast.md) · DC01–04 | Refresh storage inventory; settle nominal identity, applied arguments, invalid handles, Host exclusion and cross-version provenance. Reflection is not downcast. |
+| [Debugger](plans/debugger.md), [observability](plans/runtime-observability.md) and [reflection](plans/reflection.md) | Observed driving and parked watches do not provide interactive pause or DAP. Keep shared snippet evaluation, JIT coexistence, CT3/Serde and RF metadata/access separate. |
 | Fixed-size value arrays | Specify length in the type and measure copy/stack cost before placement. Preserve shared arrays. Ordinary struct scalar packing is a separate post-30 question. |
 | Async and Host extensions | Task/TaskScope ownership, async Rust closure registration, dynamic/race/timeout composition, generated views and static-watch UI remain separate. |
-| [Bytecode protection](bytecode-protection-design.md) · BP01–05 | Deferred. Host owns sealing and opening; preserve independent verification, symbol maps, cancellation and reload. |
-| [Transient live-ops scripts](transient-script-design.md) · TS01–05 | Unstarted. Keep overlay lifetime separate from global publication. TS05 waits for checked symbols without upstream syntax replay. Independent cross-installation linking requires explicit authority, no new game specialization and retained-call cleanup. |
-| [C ABI and bindings](c-abi-and-ffi-design.md) · FFI01–06 | Unstarted. Reconcile initial installation versus patch publication first. Keep the ABI above the Rust SDK with explicit handle, callback, panic and async ownership. |
+| [Bytecode protection](plans/bytecode-protection.md) · BP01–05 | Deferred. Host owns sealing and opening; preserve independent verification, symbol maps, cancellation and reload. |
+| [Transient live-ops scripts](plans/transient-scripts.md) · TS01–05 | Unstarted. Keep overlay lifetime separate from global publication. TS05 waits for checked symbols without upstream syntax replay. Independent cross-installation linking requires explicit authority, no new game specialization and retained-call cleanup. |
+| [C ABI and bindings](plans/ffi.md) · FFI01–06 | Unstarted. Reconcile initial installation versus patch publication first. Keep the ABI above the Rust SDK with explicit handle, callback, panic and async ownership. |

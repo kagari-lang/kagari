@@ -1,7 +1,7 @@
 # Files and tools
 
 **Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
-· [Service ownership and CLI](../stdlib-expansion-plan.md#running-an-application)
+· [Service ownership and CLI](../plans/stdlib.md#running-an-application)
 · [Next module group](time.md)
 
 A batch program receives `input` and `output` mounts. It enumerates only the

@@ -1,6 +1,6 @@
 # E · Ready work, memory and failure order
 
-[Scale audit](README.md) · See the [parallel contract](../incremental-compilation-model.md#parallel-execution).
+[Scale audit](README.md) · See the [parallel contract](../plans/incremental-compilation.md#parallel-execution).
 
 A job count limits active workers, not completed files awaiting publication,
 shared inputs or scratch in one huge body. Compare against serial results

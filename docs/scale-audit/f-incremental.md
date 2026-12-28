@@ -1,6 +1,6 @@
 # F · Does a hit remove the expensive work?
 
-[Scale audit](README.md) · The [incremental model](../incremental-compilation-model.md) owns current replay.
+[Scale audit](README.md) · The [incremental model](../plans/incremental-compilation.md) owns current replay.
 
 The step 16–18 counts describe earlier codecs, including a scalar MIR
 recipe **since removed**. Compare each edited output with a cache-disabled

@@ -1,7 +1,7 @@
 # HTTP, persistence and network services
 
 **Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
-· [Installation](../stdlib-expansion-plan.md#installation-and-ownership)
+· [Installation](../plans/stdlib.md#installation-and-ownership)
 · [Data formats](data.md) · [Async lifecycle](time.md)
 
 The initial delivery supports a CLI job with an installed HTTP client and

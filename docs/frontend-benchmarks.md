@@ -321,7 +321,7 @@ ordinary timing. The following historical controls explain why.
   build, the trial cost 1.091 cold and 1.114 after signatures, with more
   requests but unchanged peak. This prices a discarded prefix, not real
   fallback frequency. Later operand-context corrections were not timed.
-  See the [SE05 gate](hir-model-review.md#se05-entry-criteria).
+  See the [SE05 gate](architecture-audit/hir.md#se05-entry-criteria).
 
 These Windows build 26300 x64 samples used Intel family 6 model 151 (24
 logical CPUs), Rust 1.100.0, default features and Cargo parallelism, fresh

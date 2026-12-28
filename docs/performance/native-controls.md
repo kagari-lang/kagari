@@ -1,6 +1,6 @@
 # Native controls: execution, deployment and scale
 
-These are revision-specific controls for the [Native plan](../native-execution-architecture-design.md).
+These are revision-specific controls for the [Native plan](../plans/native-execution.md).
 Use [workload evidence](native-workloads.md) for W6 and the
 Windows wrapping score. Do not splice workers, arithmetic policies or
 hardware. Commands describe reproductions, not validation of this document.
@@ -229,7 +229,7 @@ These were correctness and code-generation probes, not throughput tests.
   arbitrary metadata can move across a call.
 
 Apple arm64 was cross-generated only. Neither this output nor the Windows
-wrapper proves [mixed-stack GC and recovery](../native-execution-architecture-design.md#root-handoff-before-frame-retirement).
+wrapper proves [mixed-stack GC and recovery](../plans/native-execution.md#root-handoff-before-frame-retirement).
 The offsets are observations, not platform constants.
 
 ## Width and call placement
@@ -274,11 +274,11 @@ These are NA00 at `e6f933387`, not unresolved Storage failures. Repeat
 The later rare fixture consumes every argument, nine locals instead of the
 older eight. Check the first leaf and partial argument values, not just the
 visit count. Keep both hot placements, helpers and counters independent.
-See [why the fixes differ](../jit-v2-architecture-design.md#scalar-staging-and-expanded-inputs).
+See [why the fixes differ](../architecture-audit/jit.md#scalar-staging-and-expanded-inputs).
 
 ### Surviving calls and preparation controls
 
-The [NA05 protocol](../native-execution-architecture-design.md#na05-c-p0-native-call-protocol)
+The [NA05 protocol](../plans/native-execution.md#na05-c-p0-native-call-protocol)
 counts actual transfers at each edge. In the historical [four-mode driver](https://github.com/kagari-lang/kagari/blob/d10614a18ac045421cd6ae4ccacbc15852554f73/benchmarks/tools/jit_calls.py),
 run a fresh eager worker per row on identical stripped checked KBC. Set
 only the listed variables to `1`; leave the others unset.
@@ -447,7 +447,7 @@ VM workers took 1,583.00 s. The three-engine workers took
 235.93 s. Both wall times include warmups and startup,
 which are excluded from the sample medians.
 
-The [scorecard](../native-execution-architecture-design.md#scorecard) columns divide process-median summaries.
+The [scorecard](../plans/native-execution.md#scorecard) columns divide process-median summaries.
 Paired columns divide within each rotated round and show the median
 and range of three ratios. The VM comparison is unpaired. Group rows
 give equal-weight geometric means of the corresponding per-case
@@ -538,7 +538,7 @@ selection through the adopted slot and the short old entry remain
 observable costs. Current execution with old state / fresh, repeated /
 once and unrelated / repeated loop ratios were 0.986–1.015 across the
 two modes. Unused Host registration gave 0.985–1.025. The off-mode
-live / fixed loop still exceeds the later [1.03 subscription target](../native-execution-architecture-design.md#hot-reload-acceptance).
+live / fixed loop still exceeds the later [1.03 subscription target](../plans/native-execution.md#hot-reload-acceptance).
 Keep those costs separate from the warmed retained handler gate.
 
 ## Cold division counterexample
@@ -615,7 +615,7 @@ return, the optimized path loads HP first and rematerializes 50003
 inside the loop, 15 instructions. Both execute one field load, one
 checked subtraction, one store and no loop call. This isolates code
 generation sensitivity but does not establish a hardware stall cause.
-The next experiment belongs in the [JIT scorecard](../native-execution-architecture-design.md#scorecard) work.
+The next experiment belongs in the [JIT scorecard](../plans/native-execution.md#scorecard) work.
 Separate exit ordering and range cleanup from e-graph rewriting and
 measure loop-carried field dependencies, constant placement and cold
 costs independently. Require all three workloads. Do not encode a
@@ -769,7 +769,7 @@ the library functions. A lower time does not establish fault equivalence.
 
 **Final supplemental replay.** Compare `013d336b2` plus the [fixture](../../benchmarks/examples/intrinsics/migration.kgr)
 with the selected NI06 implementation, **not** the [45-body trial](#ni06-library-decisions).
-Run `65536 migration` on both. The AOT regressions on `zero` and `nul` remain [NI09 controls](../native-execution-architecture-design.md#later-intrinsic-work);
+Run `65536 migration` on both. The AOT regressions on `zero` and `nul` remain [NI09 controls](../plans/native-execution.md#later-intrinsic-work);
 the JIT improvement does not transfer to ordinary reloadable calls.
 
 | Migration control, ns | VM | JIT | AOT |
@@ -897,7 +897,7 @@ Full backend and platform coverage remains with CI.
 ## Scale and delivery
 
 These P2b-S samples through `8196a1c43` predate later verifier and build
-changes. Keep the [integration contract](../native-execution-architecture-design.md#large-project-acceptance)
+changes. Keep the [integration contract](../plans/native-execution.md#large-project-acceptance)
 independent. At `98c7ad1ce`, 1,024 → 1,025 distinct `apply<T>(x:T)->T`
 applications first failed lowering. Hold wrapper count fixed and reuse the
 first type in the last wrapper. Also compare 4,097+0 vs 4,096+1 and

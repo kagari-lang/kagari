@@ -2,7 +2,7 @@
 
 This catalog records shipped signatures and design proposals. The
 [roadmap](implementation-roadmap.md#implementation-order) owns the delivery
-order and the [Std plan](stdlib-expansion-plan.md#application-standard-library)
+order and the [Std plan](plans/stdlib.md#application-standard-library)
 owns architecture, migration and acceptance. Current behavior belongs to
 the [specifications](README.md#language-and-execution-specifications).
 
@@ -11,8 +11,8 @@ the [specifications](README.md#language-and-execution-specifications).
 **Application foundations are implemented.** Later chapters describe proposed
 public contracts, including changes to existing signatures. The numbered sections label shipped
 and proposed operations separately. A draft name neither registers a
-provider nor changes the prelude. See the [feature table](stdlib-expansion-plan.md#build-selections)
-for proposed Cargo selections and the [release build](stdlib-expansion-plan.md#migration-and-official-binary)
+provider nor changes the prelude. See the [feature table](plans/stdlib.md#build-selections)
+for proposed Cargo selections and the [release build](plans/stdlib.md#migration-and-official-binary)
 for the ready-to-use CLI.
 
 | I want to… | API design | Shipped starting point |
@@ -1212,7 +1212,7 @@ cold/single-drive and has no method surface; `.await` is syntax, not await(). Ta
 supports repeat awaits. Runtime remains single-driver and Send + !Sync.
 `join` treats both outputs as data. `try_join` returns the first observed `Err`
 with its payload after sibling cleanup. Traps and cancellation remain separate
-[execution failures](async-execution-design.md#failure-and-cancellation).
+[execution failures](architecture/async.md#failure-and-cancellation).
 
 **Draft.** See [timers and composition](stdlib/time.md#timers-and-composition)
 for bounded fan-in, race and select. Existing pair operations keep their
@@ -1297,7 +1297,7 @@ does not require bundling every provider or enabling it in every embedding.
 
 This is one catalog, not a second implementation queue. Before implementing a draft:
 
-1. Select the canonical owner, [Cargo feature](stdlib-expansion-plan.md#rules-for-library-owners),
+1. Select the canonical owner, [Cargo feature](plans/stdlib.md#rules-for-library-owners),
    prerequisites and prelude policy. Verify source-free installation and
    exclusion from a host that did not select the library.
 2. Approve exact bounds, returns, units, eager/lazy behavior, callback order/count,

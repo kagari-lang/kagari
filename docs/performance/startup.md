@@ -193,7 +193,7 @@ exercises arithmetic, comparisons, a loop and recursive Fibonacci.
 | Ten, Core / Full | 81,546 / 687,381 | 1,643 / 1,643 |
 | Many, Core / Full | 72,147 / 748,380 | 8,347 / 8,347 |
 
-One Full also ran on a source-free Core host. The [nine size gates](../bytecode-size-and-loading-plan.md#size-controls)
+One Full also ran on a source-free Core host. The [nine size gates](../plans/bytecode-loading.md#size-controls)
 distinguish byte ceilings from the requirement that One match across selections.
 
 ### BL06 latency comparisons
@@ -225,7 +225,7 @@ application (one KAPP) uses **BL00**, not MB06.
 | Diamond, retest | 0.791 | 0.679 | 0.701 | 0.726 |
 
 Host repeat load failed initially and passed on retest. Host first load and
-Core first load, repeat load and staging [missed in both samples](../bytecode-size-and-loading-plan.md#open-result-for-small-inputs).
+Core first load, repeat load and staging [missed in both samples](../plans/bytecode-loading.md#open-result-for-small-inputs).
 
 ### Reader cost isolation
 

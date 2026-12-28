@@ -30,13 +30,14 @@ which checks survive the handoff. For a concrete operation, start here:
 | Parse and check a declaration | [Grammar](kagari.ebnf) → [syntax tree](architecture/syntax.md) → [HIR](architecture/hir.md) → [worked example](architecture/hir-flow.md) |
 | Compile a generic call | [Compiler and MIR](architecture/compiler.md) → [Compact verification](architecture.md#compact-verification-boundary) → [native lowering](architecture/native.md) |
 | Execute or replace code | [Runtime walkthrough](architecture/runtime-reading-guide.md) → [ownership](architecture/runtime.md) → [calls](architecture/runtime/calls.md), [scalar execution](architecture/runtime/scalar-execution.md) or [publication](architecture/runtime/reload.md) |
-| Suspend a task or collect memory | [Async execution](async-execution-design.md), [collector](gc-implementation-design.md) |
-| Build a tool | [Compile-time reflection](architecture/compile-time-reflection.md), [language server and editing](lsp-architecture-design.md), [script tests](architecture/script-testing.md) |
+| Suspend a task or collect memory | [Async execution](architecture/async.md), [collector](architecture/gc.md) |
+| Build a tool | [Compile-time reflection](architecture/compile-time-reflection.md), [language server and editing](architecture/lsp.md), [script tests](architecture/script-testing.md) |
 
 ## Work and evidence
 
 - [Roadmap](implementation-roadmap.md): order, prerequisites, deferred decisions
-  and acceptance still owed. Follow its links to individual designs.
+  and acceptance still owed. [Plans](plans/) describe the remaining work and
+  its acceptance criteria; the roadmap distinguishes active from deferred work.
 - [Open findings](review.md): unresolved issues and how to check them. See the
   [cross-layer](architecture-audit/README.md) and [scale](scale-audit/README.md)
   investigations for focused reproductions and limits.

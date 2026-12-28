@@ -1,6 +1,6 @@
 # Interpreter evidence: when a faster path is not a win
 
-[Open gates](../interpreter-performance-plan.md) · [Protocol](../../benchmarks/README.md#beforeafter-workflow) · [Whole applications](applications.md)
+[Open gates](../plans/interpreter-performance.md) · [Protocol](../../benchmarks/README.md#beforeafter-workflow) · [Whole applications](applications.md)
 
 Ratios here are elapsed candidate/control unless marked. Historical
 matched suite: vendored PUC Lua 5.4.9, warmed interpreter, no JIT. Count
@@ -111,7 +111,7 @@ at 1.0725 and Native at 1.0886. After the arithmetic adapter repair, the final
 BO12 image (`207901bd948e`) passed the original, forms and numeric suites.
 BO12 **carried forward the BO11 controls without rerunning them**: those
 fixtures used typed RR/RK operations, not the repaired `Value` adapter or
-shared KR/KK arithmetic. Neither result closes [BO04 or BO08](../bytecode-optimization-plan.md)
+shared KR/KK arithmetic. Neither result closes [BO04 or BO08](../plans/bytecode-optimization.md)
 or IP12.
 
 On the i9, same Rust 1.99.1, BO13–16

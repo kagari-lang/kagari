@@ -2,7 +2,7 @@
 
 This describes the running synchronous system. The [backend contract](../spec/codegen-backend.md),
 [JIT](../spec/jit.md), [AOT](../spec/aot.md) and [Runtime calls](../architecture/runtime/calls.md)
-own the detailed rules. The [Native plan](../native-execution-architecture-design.md)
+own the detailed rules. The [Native plan](../plans/native-execution.md)
 owns changes, including compiled suspension. A selected native body can
 perform a Runtime operation or enter an interpreted callee.
 
@@ -33,7 +33,7 @@ slot have different lifetimes. A transfer can invalidate all derived addresses.
   and [memory](../../crates/kagari-codegen-llvm/src/function/memory.rs)
   primitives for its [admitted subset](../spec/aot.md#supported-deployment).
   A shared primitive does not imply equivalent coverage, private conventions
-  or a portable process address. The [builder and pass proposals](../unified-codegen-abstraction-design.md)
+  or a portable process address. The [builder and pass proposals](../plans/shared-codegen.md)
     remain under review.
 
 ## Admission and publication
@@ -109,5 +109,5 @@ an actor helper. Reborrowed heap pointers need renewal even on misses.
   barriers and mutation order. Unit success reports commitment, not another
   copy of the receiver. A sticky failure cannot replay a committed move.
 
-See [workload controls](../native-runtime-workloads-plan.md#post-gc-comparisons)
+See [workload controls](../plans/native-workloads.md#post-gc-comparisons)
 for the distinction between lookup, staging, dispatch and allocation.

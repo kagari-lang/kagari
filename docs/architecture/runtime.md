@@ -86,7 +86,7 @@ After [admission](../../crates/kagari-bytecode/src/verify.rs) the
 interpreter executes the original calls, including getters and setters.
 [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs) uses evaluated
 arguments after ordinary target selection and polling. A frame owns
-one checked [layout](../value-layout-design.md#canonical-vm-frame-layout).
+one checked [layout](../plans/value-layout.md#canonical-vm-frame-layout).
 Admission protects the input window and previous result until the child
 can enter. Success transfers the whole result before retiring its roots.
 Dynamic selection, debugger entry and observation all use this contract.
@@ -111,12 +111,12 @@ card to be dirty. Otherwise dispatch stops before the write and the Rust
 interpreter performs the checked operation once.
 
 For example, in an old array of 129 references, a write at index 128
-selects a one-element final card. The [barrier](../gc-implementation-design.md#one-write-barrier)
+selects a one-element final card. The [barrier](gc.md#one-write-barrier)
 must finish before any transfer. A fresh constructor needs no log until
 it can collect; `Array::from_fn` uses the checked setter after each callback.
 Moving a root or clearing a capture adds no edge to an old object. See
-[Minor and Major closure](../gc-implementation-design.md#tracing-and-commit)
-and [weak retirement](../gc-implementation-design.md#weak-state-leases-and-destruction)
+[Minor and Major closure](gc.md#tracing-and-commit)
+and [weak retirement](gc.md#weak-state-leases-and-destruction)
 for when those edges and their backing leases can be released.
 
 A [value struct](../architecture.md#value-struct-layout-and-execution)
@@ -363,7 +363,7 @@ write records always require that fresh trace.
 The live charge includes direct JIT allocations. Only successful stops
 advance the baseline. No allocator maintains a separate generation counter.
 
-The [collector](../native-runtime-workloads-plan.md#g6-pacing-integration-and-activation)
+The [collector](../plans/native-workloads.md#g6-pacing-integration-and-activation)
 starts a Major after a committed Minor when either old growth reaches
 half the previous retained charge or total allocation reaches four
 times that charge. Each trigger has a 16 MiB minimum. Volume pressure
@@ -426,7 +426,7 @@ reserves queue space for all live and reusable entries. Draining keeps that
 capacity, so reuse and simultaneous last drops need no growth. On insertion
 or a collecting drain the actor frees matching entries, advancing generations
 without wrapping and retiring exhausted slots. A live lease never changes
-target. This makes the [recent insertion interval](../gc-implementation-design.md#root-coverage)
+target. This makes the [recent insertion interval](gc.md#root-coverage)
 sufficient for young tracing.
 
 Keep ordinary object edges in traced storage, not owning public handles.
@@ -446,7 +446,7 @@ fails at the last slot leaves the bit set and the same page active.
 At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
 partitions its pages into vacant, partially occupied and full pages.
 During incremental sweep the
-[frozen prefix](../gc-implementation-design.md#page-and-block-ownership)
+[frozen prefix](gc.md#page-and-block-ownership)
 is excluded even if it has holes. Freeze clears direct allocation masks.
 Each slice removes owners from the end of the frozen prefix. Rebuild
 the active word after rotating the available and touched boundaries.

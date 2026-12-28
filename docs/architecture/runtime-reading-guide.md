@@ -46,7 +46,7 @@ from [page allocation](../../crates/kagari-runtime/src/heap/page.rs) to the
 [kind-specific layout](../../crates/kagari-runtime/src/heap/storage.rs).
 An ordinary boxed record stores reference fields before scalar fields.
 A surviving young parent stays at the same address. Give it a new child
-and follow the [post-store barrier](../gc-implementation-design.md#one-write-barrier)
+and follow the [post-store barrier](gc.md#one-write-barrier)
 into the next Minor, even if an old scan has not yet visited the parent.
 
 ## 4. Cross a boundary

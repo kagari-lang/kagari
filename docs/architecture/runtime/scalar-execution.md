@@ -244,7 +244,7 @@ address is serialized, stored in a frame or trusted from a script.
   check the entire unsigned index against the u32 length, physical
   kind and stored carrier. A vacant reference cannot complete a read.
   Direct reference stores require both Host clearance and unchanged
-  [collector metadata](../../gc-implementation-design.md#arrays-and-generated-stores).
+  [collector metadata](../gc.md#arrays-and-generated-stores).
   Return to Rust **before** the store for the first registration of
   an old parent or the first write to a clean card. A later store
   to the same dirty card can complete in the segment.

@@ -2,7 +2,7 @@
 
 **Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
 · [Current task foundation](../standard-library-inventory.md#existing-task-foundation)
-· [Provider lifecycle](../stdlib-expansion-plan.md#calls-cancellation-and-reload)
+· [Provider lifecycle](../plans/stdlib.md#calls-cancellation-and-reload)
 
 For a daily quest, map the wall timestamp to the player's calendar date.
 For a 30-second cooldown, subtract two readings of the same monotonic clock.

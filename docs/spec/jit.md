@@ -668,7 +668,7 @@ deadline. Cargo features are additive: use independent consumers to verify both
 effective modes and default generated code without cancellation helpers; workspace
 `--all-targets` unification cannot establish the default-off path. These policies
 are owned by [execution](execution.md#opt-in-execution-cancellation). See the
-[execution controls](../interpreter-performance-plan.md#execution-and-numeric-controls).
+[execution controls](../plans/interpreter-performance.md#execution-and-numeric-controls).
 J07's synchronous scheduler capability, observed-drive exclusion and AOT fallback
 selection above are unchanged.
 

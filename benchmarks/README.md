@@ -97,7 +97,7 @@ compiled text bytes are per linked image, not hot execution time or RSS.
 ### Java controls for matched workloads
 
 [MatchedRunner](tools/MatchedRunner.java) uses JDK 17 or later. Compile once.
-Omit names to run all controls, including the eight [JIT v2 kernels](../docs/jit-v2-architecture-design.md#same-machine-java-controls)
+Omit names to run all controls, including the eight [JIT v2 kernels](../docs/architecture-audit/jit.md#same-machine-java-controls)
 and selected [micro cases](suites/matched/micro_ops/).
 
 ```sh
@@ -455,7 +455,7 @@ The raw workers have no actor, quota, collection or reload behavior.
 Account separately for those differences even on equivalent payloads.
 
 Run from the repository root. Keep builds and diagnostics outside timing.
-The [audit](../docs/jit-v2-architecture-design.md#compiler-and-jit-audit)
+The [audit](../docs/architecture-audit/jit.md#compiler-and-jit-audit)
 specifies the case order, aggregation, machine and limits of comparison.
 
 ```sh
@@ -829,7 +829,7 @@ outside that window.
 The unchanged 4,096-call scalar control took 311.7 µs before the adapter
 and 177.6 µs after. The ranges overlapped (176.6–338.7 and 174.2–183.4 µs).
 The separate baseline process also varied substantially on A. This sample
-does not establish a scalar speedup. The [Retro-NES comparison](../docs/host-bulk-data-exchange-design.md#retro-nes-integration)
+does not establish a scalar speedup. The [Retro-NES comparison](../docs/plans/host-bulk-exchange.md#retro-nes-integration)
 includes the producer and actual JIT execution.
 
 ### UI record production
@@ -847,12 +847,12 @@ For IP20 timing, both builds run three warmups and eleven samples per
 route. Pass `--reverse` to reverse backend, size, treatment and initial
 producer order. Set `UI_RECORDS_KBC` to a distinct disposable output path
 for each process to compare the exact stripped bytes used for execution.
-Use the [IP20 protocol](../docs/interpreter-performance-plan.md#ip20-validation)
+Use the [IP20 protocol](../docs/plans/interpreter-performance.md#ip20-validation)
 for retention. The earlier exploratory numbers below use fewer samples.
 
 The same row builder writes 17 consecutive `i32` words or one `UiNode`
 value. This isolates the data representation within the
-[UI workload](../docs/host-bulk-data-exchange-design.md#ui-baseline).
+[UI workload](../docs/plans/host-bulk-exchange.md#ui-baseline).
 It excludes the KUIF header, UI routing, growth, callback, Host validation
 and GPUI. Each variant gets a fresh actor with fixed row and byte capacity.
 `reserve` includes array initialization. `backfill` closes parents with a
@@ -896,7 +896,7 @@ charges per 10,001-node frame with UTF-8 enabled.
 Skipping the byte loop saved 5,000 VM objects and 160,000 charged bytes
 in both representations. The record delta remained. These are managed
 allocation charges, independent of the 68-byte inline array stride.
-See the [decision and next experiment](../docs/host-bulk-data-exchange-design.md#bx03-implementation-stages).
+See the [decision and next experiment](../docs/plans/host-bulk-exchange.md#bx03-implementation-stages).
 
 ## Incremental builds and source reload
 
@@ -1188,7 +1188,7 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A vm roots 524288 65536 8 
   the size in bytes of the slowest call. Those clocks include system
   stalls and can perturb small releases. Repeat official AWFY with the same
   precompiled KBC and the [existing pair runner](tools/awfy_pair.py).
-  See the [collector comparison](../docs/native-runtime-workloads-plan.md#w6-generational-and-incremental-gc)
+  See the [collector comparison](../docs/plans/native-workloads.md#w6-generational-and-incremental-gc)
   for inputs, conditions, phase boundaries and known limitations.
 
 ## Standard library

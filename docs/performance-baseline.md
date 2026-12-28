@@ -15,8 +15,8 @@ owns open work. A measured result is not necessarily a passing result.
 | Where does compilation spend time? | [Frontend](performance/frontend.md): lexer and tree experiments, semantic queries, handoff, MIR and derive. |
 | When does the user see a correct answer? | [Feedback](performance/feedback.md): resident checking, invalidation, LSP over stdio and formatting. |
 | Why is a small application slow to start? | [Startup](performance/startup.md): admission versus installation, failed pruning, Host costs, modular bytecode, browser and SDK controls. |
-| Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See the [stop conditions](interpreter-performance-plan.md). |
-| Does storage survive a call or escape? | [Values](performance/values.md): allocation slopes, calls, joins, element access and register returns. The [layout plan](value-layout-design.md) defines the remaining proofs and gates. |
+| Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See the [stop conditions](plans/interpreter-performance.md). |
+| Does storage survive a call or escape? | [Values](performance/values.md): allocation slopes, calls, joins, element access and register returns. The [layout plan](plans/value-layout.md) defines the remaining proofs and gates. |
 | Is a faster codec equivalent? | [Collections and JSON](performance/collections.md): construction, retained storage, rejected prototype and matched codec. |
 | Would test workers help? | [ST06](architecture/script-testing.md#st06-execution-measurements): short assertions slowed down and ordered capture retained more output. Execution stays serial; `-j` controls compilation. |
 | What remains after installation? | [Runtime](performance/runtime.md): SDK calls, actor contention, reload, retention and GC. [Storage](performance/storage.md) separates object layout from root traversal. |
