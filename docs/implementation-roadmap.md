@@ -6562,6 +6562,15 @@ owner removal and transition into the value list. Library and protocol checks
 sample recovery, split namespaces, aliases and dependency-only edits. No
 client launch or package update; exhaustive matrices remain in CI.
 
+**LSP29 (explicit action only).** The [arm action](lsp-architecture-design.md#explicit-match-arm-completion)
+uses current coverage and the trait stub's checked Core placeholder. A
+nested empty match initially admitted an enclosing E0301 as well. Independent
+stdio re-review confirmed that the caret now owns only the inner list, even
+when both placeholder spellings are blocked. The outer diagnostic remains
+selectable at its own site. In-memory tests covered application, identity,
+version rejection, partial coverage, comments and a 512-variant enum. The
+postfix-to-action sequence must wait for a viable trigger.
+
 | Phase | Deliverable | Required distinguishing controls |
 | --- | --- | --- |
 | LSP26 | Generic signature help independent of rewrites | `Result`, reordered alias, applied path → call, missing slot/close, comparison, associated binding, label-offset negotiation, stale dependency and owner disagreement. No trigger-only commit. |

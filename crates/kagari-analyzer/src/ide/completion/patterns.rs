@@ -19,7 +19,7 @@ use kagari_sema::{
     aggregates::VariantSignature, analysis::error::AnalysisError, db::ProjectView,
     declarations::DeclarationId,
 };
-use kagari_source::diagnostic::DiagnosticKind;
+
 use kagari_syntax::{
     ast::{
         borrow::{Ast, AstNode},
@@ -517,26 +517,15 @@ fn uncovered<'a>(
     scrutinee: Span,
     cancel: &CancellationToken,
 ) -> Result<Option<HashSet<&'a str>>, Cancelled> {
-    let facts = file.facts();
-    let Some(body) = facts.typed.body(owner) else {
+    let Some(names) = constructors::uncovered(file, owner, scrutinee, cancel)? else {
         return Ok(None);
     };
-    for diagnostic in body.diagnostics() {
+    let mut missing = HashSet::with_capacity(names.len());
+    for name in names {
         cancel.check()?;
-        if let DiagnosticKind::NonExhaustiveEnumMatch {
-            uncovered_variants, ..
-        } = &diagnostic.kind
-            && diagnostic.primary_span(&facts.lowered.module, owner) == Some(scrutinee)
-        {
-            let mut missing = HashSet::with_capacity(uncovered_variants.len());
-            for name in uncovered_variants {
-                cancel.check()?;
-                missing.insert(name.as_str());
-            }
-            return Ok(Some(missing));
-        }
+        missing.insert(name.as_str());
     }
-    Ok(None)
+    Ok(Some(missing))
 }
 
 fn enum_path(

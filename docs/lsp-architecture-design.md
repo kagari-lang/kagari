@@ -408,10 +408,9 @@ with completion. Preserve written expressions, guards, comments and order.
 Use an exactly typed visible parameter or local for shorthand. Local statics
 can run an initializer on read. For E0301 use Sema's uncovered variants
 and a path confirmed in the active module. Append catch-all payload patterns
-for partially covered variants. Currently, if any value is missing, offer
-a non-preferred action with unresolved `__todo` expressions only when that
-name is free. [LSP29](#explicit-match-arm-completion) changes the placeholder
-for match arms only. Require versioned edits even for a completed field list.
+for partially covered variants. Missing field values still use unresolved
+`__todo` expressions only when that name is free. [Match arms](#explicit-match-arm-completion)
+use checked Core calls. Require versioned edits even for a completed field list.
 Repair and replay use the same owner checks and parser depth limits.
 
 [Annotation rewrites](../crates/kagari-analyzer/src/ide/annotations.rs)
@@ -1926,10 +1925,11 @@ Only the first qualifies. `0..n.for` must not select the whole range.
 
 #### Explicit match arm completion
 
-**Approved for LSP29, not yet implemented.** Postfix inserts only the
-skeleton. After reanalysis, offer the same explicit, non-preferred “Add
-missing match arms” action inside `match x { ¦ }` and at E0301 on `x`.
-Handwritten empty matches work identically. Keep E0301 on the scrutinee and
+**Implemented independently of postfix.** Offer the same explicit,
+non-preferred “Add missing match arms with TODOs” action inside
+`match x { ¦ }` and at E0301 on `x`. When the caret selects an intact
+empty list, do not fall back to an enclosing E0301, even if the selected
+list has no safe repair. Keep E0301 on the scrutinee and
 retain the [diagnostic route](../crates/kagari-analyzer/src/handlers/code_actions.rs)
 for partially covered matches too.
 
@@ -1942,7 +1942,7 @@ versioned action for the same edit. Revalidate the original selection and
 semantic evidence on resolve. Withhold on stale or conflicting owners.
 
 For new arms on either route, share the [trait stub's Core function identity
-check](../crates/kagari-analyzer/src/ide/trait_stubs.rs) and account for the
+check](../crates/kagari-analyzer/src/ide/placeholder.rs) and account for the
 actual lexical scope at the insertion point. Prefer `todo()` when it denotes
 Core's function; otherwise use `core::panic::todo()` only if that path is
 proven too. If neither spelling is safe, withhold the action. Never call a

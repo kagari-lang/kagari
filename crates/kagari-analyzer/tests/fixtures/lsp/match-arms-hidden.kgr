@@ -1,0 +1,16 @@
+mod api {
+    mod detail {
+        pub enum Event {
+            Idle,
+        }
+    }
+
+    pub fn get() -> detail::Event {
+        detail::Event::Idle
+    }
+}
+
+fn read() {
+    val input = api::get();
+    match input {};
+}

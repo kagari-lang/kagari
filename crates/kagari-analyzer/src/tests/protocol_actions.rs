@@ -3,7 +3,7 @@
 mod completion;
 
 use super::harness::{Scratch, TestLspClient, file_uri};
-use crate::{language::offset, main_loop::Hooks};
+use crate::{language::offset, main_loop::Hooks, protocol::local_file_path};
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::host_declarations::Evidence;
 use kagari_source::{
@@ -490,21 +490,25 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
         missing.message.contains("unguarded arm") && missing.message.contains("_ => <value>"),
         "{missing:?}"
     );
-    // The compiler fallback stays advice. The IDE may separately add the
-    // uncovered variant with an explicit unresolved expression to fill in.
-    let scaffolds = actions(
+    // A partially covered match still needs its diagnostic, not just a caret.
+    let inside = find_range(ARGUMENTS, "Choice::Left").start;
+    assert!(
+        actions(
+            &mut client,
+            &file,
+            Range::new(inside, inside),
+            vec![],
+            CodeActionKind::QUICKFIX,
+        )
+        .is_empty()
+    );
+    match_action(actions(
         &mut client,
         &file,
         missing.range,
         vec![missing],
         CodeActionKind::QUICKFIX,
-    );
-    let [scaffold] = scaffolds.as_slice() else {
-        panic!("{scaffolds:?}")
-    };
-    assert_eq!(scaffold.title, "Add missing match arms with TODOs");
-    assert_ne!(scaffold.is_preferred, Some(true));
-    assert!(scaffold.edit.is_none() && scaffold.data.is_some());
+    ));
 
     let choose = |client: &mut TestLspClient, diagnostic| {
         quickfix(
@@ -567,12 +571,13 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
         .find(|d| code_of(d, "E0301"))
         .unwrap()
         .clone();
-    let scaffold = quickfix(
+    let scaffold = match_action(actions(
         &mut client,
         &file,
-        missing,
-        "Add missing match arms with TODOs",
-    );
+        missing.range,
+        vec![missing],
+        CodeActionKind::QUICKFIX,
+    ));
     let resolved = client
         .roundtrip::<CodeActionResolveRequest>(scaffold)
         .unwrap();
@@ -581,18 +586,139 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
         repaired,
         updated.replace(
             "Choice::Left => 1,",
-            "Choice::Left => 1,\n        Choice::Right => __todo,"
+            "Choice::Left => 1,\n        Choice::Right => todo(),"
         )
     );
     client.change(&file, 40, &repaired);
-    let after_scaffold = client.wait_diagnostics(&file, 40);
-    let [unresolved] = after_scaffold.diagnostics.as_slice() else {
-        panic!("{after_scaffold:?}")
-    };
-    assert!(code_of(unresolved, "E0101"));
-    assert_eq!(unresolved.range, find_range(&repaired, "__todo"));
+    assert_repaired_match(&mut client, &file, 40, &repaired);
     assert!(!after.diagnostics.iter().any(|d| code_of(d, "E0204")));
     client.shutdown();
+}
+
+#[test]
+fn empty_match_caret_and_diagnostic_replay_the_same_versioned_quickfix() {
+    const INPUT: &str = include_str!("../../tests/fixtures/lsp/protocol-match.kgr");
+    const CHOICES: &str = include_str!("../../tests/fixtures/lsp/protocol-match-choices.kgr");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", INPUT);
+    let file = file_uri(&root.join("root.kgr"));
+    let choices = root.join("choices.kgr");
+    fs::write(&choices, CHOICES).unwrap();
+    let choices = file_uri(&choices);
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } },
+        "textDocument": {
+            "codeAction": { "resolveSupport": { "properties": ["edit"] }, "dataSupport": true }
+        }
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 7, INPUT);
+    let missing = diagnostic(&mut client, &file, 7, "E0301");
+    let scrutinee = Range::new(
+        find_range(INPUT, "match ").end,
+        find_range(INPUT, "match value").end,
+    );
+    assert_eq!(missing.range, scrutinee);
+    let inside = find_range(INPUT, "match value {\n    ").end;
+    let caret = Range::new(inside, inside);
+    assert!(actions(&mut client, &file, caret, vec![], CodeActionKind::REFACTOR).is_empty());
+    let outside = Range::new(scrutinee.start, scrutinee.start);
+    assert!(
+        actions(
+            &mut client,
+            &file,
+            outside,
+            vec![],
+            CodeActionKind::QUICKFIX
+        )
+        .is_empty()
+    );
+
+    let at_caret = |client: &mut TestLspClient| {
+        match_action(actions(
+            client,
+            &file,
+            caret,
+            vec![],
+            CodeActionKind::QUICKFIX,
+        ))
+    };
+    // Moving the enum changes the target evidence but neither the caller nor the edit.
+    let stale = at_caret(&mut client);
+    let moved = format!("// moved\n{CHOICES}");
+    client.open(&choices, 1, &moved);
+    let error = client
+        .roundtrip::<CodeActionResolveRequest>(stale)
+        .unwrap_err();
+    assert!(error.message.contains("stale"), "{error:?}");
+
+    let from_caret = at_caret(&mut client);
+    let from_diagnostic = match_action(actions(
+        &mut client,
+        &file,
+        scrutinee,
+        vec![missing.clone()],
+        CodeActionKind::QUICKFIX,
+    ));
+    let unfiltered = match_action(actions(&mut client, &file, caret, vec![missing], None));
+    let mut resolve = |action| {
+        let resolved = client
+            .roundtrip::<CodeActionResolveRequest>(action)
+            .unwrap();
+        versioned_edit(&file, 7, resolved)
+    };
+    let edit = resolve(from_caret.clone());
+    assert_eq!(edit, resolve(from_diagnostic));
+    assert_eq!(edit, resolve(unfiltered));
+    let repaired = apply(INPUT, vec![edit]);
+    assert_eq!(
+        repaired,
+        INPUT.replace(
+            "// Keep this note.",
+            "// Keep this note.\n        Choice::Left => core::panic::todo(),\n        Choice::Right => core::panic::todo(),"
+        )
+    );
+    client.change(&file, 8, &repaired);
+    assert_repaired_match(&mut client, &file, 8, &repaired);
+    assert_eq!(
+        client.definition(&file, find_range(&repaired, "Right").start),
+        Some(Location::new(choices, find_range(&moved, "Right")))
+    );
+    let error = client
+        .roundtrip::<CodeActionResolveRequest>(from_caret)
+        .unwrap_err();
+    assert!(error.message.contains("current document"), "{error:?}");
+    client.shutdown();
+}
+
+#[track_caller]
+fn match_action(offered: Vec<CodeAction>) -> CodeAction {
+    let [action] = offered.try_into().expect("expected one match quickfix");
+    assert_eq!(action.title, "Add missing match arms with TODOs");
+    assert_eq!(action.kind, Some(CodeActionKind::QUICKFIX));
+    assert_ne!(action.is_preferred, Some(true));
+    assert!(action.edit.is_none() && action.data.is_some());
+    action
+}
+
+fn assert_repaired_match(client: &mut TestLspClient, file: &Uri, version: i32, text: &str) {
+    let after = client.wait_publication(|p| &p.uri == file && p.version == Some(version));
+    assert!(after.diagnostics.is_empty(), "{after:?}");
+    let target = client
+        .definition(file, find_range(text, "todo(),").start)
+        .unwrap();
+    let path = local_file_path(&target.uri).unwrap();
+    assert!(path.ends_with("core/panic.kgr"), "{path:?}");
+    assert_eq!(
+        target.range,
+        find_range(&fs::read_to_string(path).unwrap(), "todo")
+    );
 }
 
 #[test]
@@ -775,7 +901,7 @@ fn actions(
     file: &Uri,
     range: Range,
     diagnostics: Vec<Diagnostic>,
-    kind: CodeActionKind,
+    kind: impl Into<Option<CodeActionKind>>,
 ) -> Vec<CodeAction> {
     client
         .roundtrip::<CodeActionRequest>(CodeActionParams {
@@ -783,7 +909,7 @@ fn actions(
             range,
             context: CodeActionContext {
                 diagnostics,
-                only: Some(vec![kind]),
+                only: kind.into().map(|kind| vec![kind]),
                 trigger_kind: None,
             },
             work_done_progress_params: Default::default(),

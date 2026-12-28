@@ -2,12 +2,14 @@
 
 mod bindings;
 mod import_fixes;
+#[cfg(test)]
+mod match_arms_tests;
 mod missing;
 #[cfg(test)]
 mod tests;
 pub mod trait_members;
 
-use self::trait_members::TraitFixes;
+use self::{missing::Request, trait_members::TraitFixes};
 use crate::{
     AnalyzerQueries,
     ide::{
@@ -33,11 +35,19 @@ use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     token::TokenKind,
 };
+use kagari_types::ty::Ty;
 use std::collections::{HashMap, hash_map::Entry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditTarget {
     Declaration(DefinitionId, FileSpan),
+    /// The same arm text can refer to different applications or aliases.
+    MatchArms {
+        applied: Ty,
+        enumeration: FileSpan,
+        path: (DefinitionId, FileSpan),
+        todo: (DefinitionId, FileSpan),
+    },
     Import {
         origin: FileSpan,
         bindings: Option<Bindings>,
@@ -75,6 +85,26 @@ pub fn annotation(
     )
 }
 
+/// A complete empty arm list owns the caret even when no safe edit exists.
+#[derive(Debug)]
+pub struct EmptyMatch {
+    pub plan: Option<EditPlan>,
+}
+
+/// Select the list from syntax before checking its body. `None` means the
+/// caret is outside an intact empty list, not that planning failed.
+pub fn empty_match(
+    view: &ProjectView,
+    source: &SourceFile,
+    at: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<EmptyMatch>, AnalysisError> {
+    let Some(module) = view.queries().analysis_at(source.id(), at) else {
+        return Ok(None);
+    };
+    missing::empty_match(view, module, at, cancel)
+}
+
 /// Suggests edits supported by an exact Sema diagnostic and source range.
 pub fn semantic_fixes(
     view: &ProjectView,
@@ -86,19 +116,19 @@ pub fn semantic_fixes(
     let Some(span) = diagnostic.span else {
         return Ok(Vec::new());
     };
+    let entries = |request| {
+        let Some(module) = view.queries().analysis_at(source.id(), span.start) else {
+            return Ok(Vec::new());
+        };
+        Ok(missing::entries(view, module, span, request, cancel)?
+            .into_iter()
+            .collect())
+    };
     match &diagnostic.kind {
-        DiagnosticKind::InvalidStructInitializer { .. } => {
-            Ok(missing::entries(view, source, span, None, cancel)?
-                .into_iter()
-                .collect())
-        }
+        DiagnosticKind::InvalidStructInitializer { .. } => entries(Request::Fields),
         DiagnosticKind::NonExhaustiveEnumMatch {
             uncovered_variants, ..
-        } => Ok(
-            missing::entries(view, source, span, Some(uncovered_variants), cancel)?
-                .into_iter()
-                .collect(),
-        ),
+        } => entries(Request::Diagnostic(uncovered_variants)),
         DiagnosticKind::UnknownName { .. }
         | DiagnosticKind::InvalidValueTarget { .. }
         | DiagnosticKind::UnknownType { .. }

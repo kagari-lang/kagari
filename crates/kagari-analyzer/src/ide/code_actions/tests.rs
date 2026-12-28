@@ -1104,28 +1104,6 @@ fn missing_labels_preserve_existing_effects_and_require_matching_visible_locals(
     }
 }
 
-#[test]
-fn match_arms_use_checked_partial_payload_and_guard_coverage_in_order() {
-    let suffix = "        Signal::Pair(..) => 2,\n        Signal::Hit { .. } => 3,\n        Signal::Done => 4,\n";
-    let partial = AGGREGATES.replace(suffix, "");
-    let fixed = repair(&partial, "E0301").unwrap();
-    let expected = suffix
-        .replace("=> 2", "=> __todo")
-        .replace("=> 3", "=> __todo")
-        .replace("=> 4", "=> __todo");
-    assert_eq!(fixed, AGGREGATES.replace(suffix, &expected));
-    check_expressions(&fixed, 3);
-    check_expressions(&fixed.replace("__todo", "0"), 0);
-
-    let aliases = partial.replace("Signal<i32>", "Signal").replace(
-        "use crate::events::Signal;",
-        "type Other = crate::events::Signal<bool>;\ntype Signal = crate::events::Signal<i32>;",
-    );
-    let fixed = repair(&aliases, "E0301").unwrap();
-    assert!(fixed.contains(&expected), "{fixed}");
-    check_expressions(&fixed.replace("__todo", "0"), 0);
-}
-
 fn analyze(text: &str, cancel: &CancellationToken) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let module = ModuleIdentity::root("actions");

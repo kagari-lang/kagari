@@ -236,7 +236,8 @@ pub(super) fn offers(
             .borrow_mut()
             .extend(candidate.edits.iter().map(|edit| edit.span.file));
         let is_preferred = match &candidate.evidence {
-            Evidence::Compiler(_, Applicability::MaybeIncorrect) => Some(false),
+            Evidence::Compiler(_, Applicability::MaybeIncorrect)
+            | Evidence::Indexed(Some(EditTarget::MatchArms { .. })) => Some(false),
             _ => None,
         };
         result.push(Offer {
@@ -261,19 +262,28 @@ fn site(span: FileSpan) -> (FileId, Revision, usize, usize) {
 fn evidence_stamp(workspace: &WorkspaceInputs, evidence: &Evidence) -> u64 {
     let document = |span: FileSpan| (site(span), workspace.open.get(&span.file));
     match evidence {
-        Evidence::Indexed(target) => STAMPS.hash_one(target.as_ref().map(|target| match target {
-            EditTarget::Declaration(id, origin) => (Some(id), document(*origin), None, None),
-            EditTarget::Import {
-                origin,
-                bindings,
-                member,
-            } => (
-                None,
-                document(*origin),
-                bindings.as_ref(),
-                member.map(document),
-            ),
-        })),
+        Evidence::Indexed(None) => STAMPS.hash_one(()),
+        Evidence::Indexed(Some(EditTarget::Declaration(id, origin))) => {
+            STAMPS.hash_one((id, document(*origin)))
+        }
+        Evidence::Indexed(Some(EditTarget::MatchArms {
+            applied,
+            enumeration,
+            path,
+            todo,
+        })) => STAMPS.hash_one((
+            applied,
+            document(*enumeration),
+            &path.0,
+            document(path.1),
+            &todo.0,
+            document(todo.1),
+        )),
+        Evidence::Indexed(Some(EditTarget::Import {
+            origin,
+            bindings,
+            member,
+        })) => STAMPS.hash_one((document(*origin), bindings.as_ref(), member.map(document))),
         Evidence::Compiler(record, applicability) => {
             let labels: Vec<_> = record
                 .labels

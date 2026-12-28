@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::{handlers::lifecycle::ClientFeatures, state::text::OpenDocument};
+use kagari_core_source::include_foundation;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     diagnostic::Severity,
     identity::FileSpan,
@@ -11,7 +13,11 @@ use kagari_source::{
     },
     source_database::SourceSnapshot,
 };
-use lsp_types::{DocumentChanges, OneOf, Position, TextEdit};
+use lsp_types::{
+    CodeActionContext, Diagnostic, DocumentChanges, OneOf, Position, TextDocumentIdentifier,
+    TextEdit,
+};
+use serde_json::from_value;
 use std::sync::Arc;
 
 struct Example {
@@ -23,7 +29,11 @@ struct Example {
 
 impl Example {
     fn new() -> Self {
-        let input = Arc::new(SourceFile::new("untitled:caller", "🧵x"));
+        Self::with_text("🧵x")
+    }
+
+    fn with_text(text: &str) -> Self {
+        let input = Arc::new(SourceFile::new("untitled:caller", text));
         let other = Arc::new(SourceFile::new("untitled:callee", "α\r\n界y"));
         let physical = SourceSnapshot::single_file(input.clone())
             .include_files([other.clone()], &CancellationToken::default())
@@ -80,12 +90,12 @@ impl Example {
         .collect()
     }
 
-    fn offers(&self, candidates: Vec<Candidate>) -> Vec<Offer> {
-        let request = RequestInput {
+    fn request(&self) -> RequestInput<'_> {
+        RequestInput {
             open_files: &[],
             module_files: None,
             owner_versions: &[],
-            views: &[],
+            views: &self.workspace.views,
             lexical: None,
             client: ClientFeatures {
                 document_changes: true,
@@ -99,10 +109,13 @@ impl Example {
             completion: Default::default(),
             format: None,
             generation: 1,
-        };
+        }
+    }
+
+    fn offers(&self, candidates: Vec<Candidate>) -> Vec<Offer> {
         edits::offers(
             &self.input,
-            &request,
+            &self.request(),
             &self.workspace,
             candidates,
             &CancellationToken::default(),
@@ -239,6 +252,130 @@ fn agree_on_evidence_before_deduplicating_edits_and_keep_distinct_alternatives()
     example.secondary.range = Span::new(4, 7);
     edits::intersect(&mut agreed, example.candidates(shared()));
     assert!(agreed.unwrap().is_empty());
+}
+
+#[test]
+fn nested_empty_list_owns_the_caret_even_when_no_safe_call_exists() {
+    let cancel = CancellationToken::default();
+    let fixture = include_str!("../../../tests/fixtures/lsp/match-arms.kgr");
+    for blocked in [false, true] {
+        let branch = if blocked {
+            "val todo = 0; val core = 0; match input {}"
+        } else {
+            "match input {}"
+        };
+        let text = fixture.replace(
+            "match input {};",
+            &format!("match (if true {{ {branch} }} else {{ input }}) {{}};"),
+        );
+        let mut example = Example::with_text(&text);
+        let input = &example.input;
+        let physical = SourceSnapshot::single_file(input.clone());
+        let view = SemanticDb::default()
+            .snapshot(
+                include_foundation(physical.clone(), &cancel).unwrap(),
+                &cancel,
+            )
+            .unwrap();
+        let inner = text.rfind("match input {").unwrap() + "match input {".len();
+        let outer = text.rfind("{};").unwrap() + 1;
+        let span = view
+            .diagnostics(input.id(), &cancel)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind.code() == "E0301")
+            .filter_map(|d| d.span)
+            .find(|s| s.start < inner && inner < s.end)
+            .expect("outer E0301 must cover the caret");
+        example.workspace.physical = physical;
+        example.workspace.views.push(Arc::new(view));
+
+        let request = example.request();
+        let actions = |at, kind| {
+            let params = CodeActionParams {
+                text_document: TextDocumentIdentifier::new(example.input.name().parse().unwrap()),
+                range: range(&example.input, Span::new(at, at)).unwrap(),
+                context: CodeActionContext {
+                    only: Some(vec![kind]),
+                    diagnostics: vec![Diagnostic {
+                        range: range(&example.input, span).unwrap(),
+                        code: Some(NumberOrString::String("E0301".into())),
+                        source: Some("kagari".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            from_value::<Vec<CodeAction>>(run(&example.input, &request, params, &cancel).unwrap())
+                .unwrap()
+        };
+        let assert_edit = |at, expected| {
+            let candidates = actions(at, CodeActionKind::QUICKFIX);
+            let [action] = candidates.as_slice() else {
+                panic!("expected one match action: {candidates:?}")
+            };
+            let resolved: CodeAction =
+                from_value(resolve(&example.input, &request, action.clone(), &cancel).unwrap())
+                    .unwrap();
+            let Some(DocumentChanges::Edits(documents)) = resolved.edit.unwrap().document_changes
+            else {
+                panic!("versioned edit required")
+            };
+            let [OneOf::Left(edit)] = documents[0].edits.as_slice() else {
+                panic!("one insertion required")
+            };
+            assert_eq!(
+                edit.range,
+                range(&example.input, Span::new(expected, expected)).unwrap()
+            );
+        };
+        assert_edit(text.find("if true").unwrap(), outer);
+        assert!(actions(inner, CodeActionKind::REFACTOR).is_empty());
+        if blocked {
+            assert!(actions(inner, CodeActionKind::QUICKFIX).is_empty());
+        } else {
+            assert_edit(inner, inner);
+        }
+    }
+}
+
+#[test]
+fn match_arm_replay_distinguishes_selections_even_for_identical_edits() {
+    let example = Example::new();
+    let range = range(&example.input, example.primary.range).unwrap();
+    let diagnostic = Trigger::new(range, "E0301".into(), String::new);
+    let offer = |selection, diagnostic| {
+        let selector = Selector::MatchArms {
+            selection,
+            diagnostic,
+        };
+        let replay = selector.query();
+        assert_eq!(replay.range, selection);
+        assert_eq!(replay.empty_match, replay.compiler.is_empty());
+        let plan = EditPlan {
+            title: "Add missing match arms with TODOs".into(),
+            target: None,
+            edits: vec![imports::SourceEdit {
+                span: example.primary.range,
+                text: "same edit".into(),
+            }],
+        };
+        example
+            .offers(vec![Candidate::indexed(&example.input, selector, plan)])
+            .pop()
+            .unwrap()
+    };
+    let a = Range::new(range.start, range.start);
+    let b = Range::new(range.end, range.end);
+    let caret = offer(a, None);
+    let changed = offer(b, None);
+    let triggered = offer(a, Some(diagnostic.clone()));
+    let selected = offer(range, Some(diagnostic));
+    assert!(!changed.matches(&caret.action, &caret.stamp));
+    assert!(!triggered.matches(&caret.action, &caret.stamp));
+    assert!(!selected.matches(&triggered.action, &triggered.stamp));
 }
 
 #[test]
