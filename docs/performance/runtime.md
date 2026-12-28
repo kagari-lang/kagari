@@ -2,6 +2,97 @@
 
 [Evidence index](../performance-baseline.md) · [Publication contract](../architecture/runtime/reload.md) · [Scale release protocol](scale/runtime-memory.md#revision-lifetimes)
 
+## Fixed and live actor entry on Windows
+
+A temporary control at `77ba8b320` changed only the initial
+[`Vm::dedicated` scratch field](../../crates/kagari-runtime/src/vm.rs)
+on two of four actors before first entry. Compile once per backend,
+bind once, create two fixed actors, convert the same program, then
+create two live actors. In each pair assign one boxed scratch buffer
+and one [thread-local loan](../../crates/kagari-runtime/src/vm/scratch.rs).
+This compares current entry paths independently of scratch ownership.
+It does not benchmark a hypothetical rewritten exclusive program.
+
+Median nanoseconds per prebound synchronous Rust call, including conversion
+and return. The SDK exposes fixed with owned scratch versus live with
+pooled scratch.
+
+| Backend and body | Fixed, owned | Fixed, pooled | Live, owned | Live, pooled |
+| --- | ---: | ---: | ---: | ---: |
+| Interpreter, add one | 73.70 | 77.79 | 73.49 | 77.61 |
+| JIT, add one | 120.35 | 124.49 | 118.72 | 125.64 |
+| Interpreter, sum 1,000 terms | 4,090.19 | 4,125.04 | 4,093.65 | 4,099.01 |
+| JIT, sum 1,000 terms | 374.58 | 378.06 | 371.09 | 380.14 |
+
+Compute paired differences within each round before aggregation.
+On the add call, live minus fixed with the same scratch was −0.07 / +0.14 ns
+with owned scratch and +0.25 / −0.05 ns with pooled scratch (interpreter /
+JIT). All four comparisons changed sign across processes. There is no
+stable measured gain from avoiding the version check here. For live actors,
+pooling added 4.36 / 4.84 ns on this short call, positive in all ten
+processes. The two exposed paths differed by 6.28% / 3.49% for add and 0.30% /
+1.49% for the loop. The loop deltas changed sign. No general speedup claim.
+
+- Windows 11 build 26300, i9-12900K (16 cores, 24 logical), rustc 1.101.0
+  (4fe83d837), x86_64 MSVC, LLVM 23.1.8. Workspace release with fat LTO,
+  default Cargo parallelism, SDK defaults plus `stdlib,jit`, system allocator,
+  no disk compilation cache. A single worker pinned to logical CPU 4.
+  Use the interpreter and eager `with_jit()` separately.
+- Generate `add(n: i32) = n + 1` and a while-loop summing i32 values
+  from zero up to an exclusive bound. Verify all four routes with backend
+  counts over 100 calls, then turn observation off. For the columns A to D
+  above rotate ABDC, BCAD, CDBA, DACB. Discard four full warmup rounds,
+  then take 12 rounds in each of ten sequential processes. Report the
+  median of process medians. Each sample checks the sum of returned results
+  from 160,000 calls with 41, or 2,000 interpreter / 32,000 JIT calls
+  with 1,000. Inputs use `black_box`.
+- Outside timing, check each actor's counter starts at one. After all
+  timed calls, reload add to return `n + 2`. Fixed and live actors
+  returned 42 and 43 respectively and all counters advanced to two.
+  Median source compilation including link took 88.35 / 87.26 ms.
+  The one-function reload took 0.87 / 1.10 ms before actor adoption.
+  No concurrent writers, first-adoption timing, async throughput, AOT,
+  other platforms or real application latency were measured.
+
+Two independent memory costs matter.
+
+1. **Per actor.** With the same release interpreter and a live installation,
+   reserve a vector for 8,192 actors before sampling, create them and call
+   `sum(32)` once per actor. Compare baseline-adjusted Windows private
+   commit and working set in five alternating pairs of fresh processes.
+   Owned scratch added 1.59 MiB of private commit and 1.52 MiB of working
+   set across the warmed actors. These are process deltas affected by heap
+   reuse. Larger stacks may retain more. Keep the live default pooled and
+   the fixed path dedicated. Task drives already borrow scratch. Do not
+   add a tuning switch without an application-level need.
+2. **Per installation.** A live actor keeps the publication and
+   [reload indexes](../../crates/kagari-runtime/src/code.rs) alive after the
+   host drops `Program`. A fixed actor holds its image alone. In a separate
+   dev-profile probe (optimization level 1, same machine, SDK features
+   and interpreter, one unpinned thread), export in-memory source with N
+   public `f_i(x: i32) = x + i` functions once. Load the same bytes afresh,
+   bind `f0`, drop the program, call once and keep only the actor and
+   binding. Count live allocation requests above the pre-load baseline
+   using a forwarding system allocator. After one warmup pair and five
+   alternating pairs, median live-minus-fixed retention was 4.8 KiB at
+   N=1, 86.4 KiB at 256 and 655.7 KiB at 2,048. At 2,048 the median
+   temporary peak during load was about 4.19 MiB in both paths. This
+   includes all measured allocation differences, not RSS or an index size
+   formula. The retained indexes are shared by sibling actors. A host
+   keeping the update handle already retains them.
+
+The unified SDK cutover repeated the two exposed paths with
+`fixed_actor()` and `actor()` on one program, no scratch override, five
+processes in the same release environment and fixed/live, live/fixed,
+live/fixed, fixed/live order. All ten publication and counter checks
+passed. Median fixed/live call costs in ns were 71.52/75.91 for interpreted
+add, 116.93/119.90 for JIT add, 4,117.15/4,112.57 for the interpreted loop
+and 373.71/377.61 for the JIT loop. Compile plus link took 85.15/80.80 ms
+and source reload 0.86/1.11 ms (interpreter/JIT). The dev retention
+control with derive also enabled measured 4.8, 86.0 and 656.3 KiB
+extra live retention after the call. These checks confirm the ownership
+tradeoff without establishing a speedup between builds.
+
 ## Rust SDK call and installation costs
 
 The December 14, 2026 Windows comparison used an Intel Core i7-10700F

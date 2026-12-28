@@ -1,12 +1,49 @@
 # Runtime architecture
 
-`Engine` owns sealed Host and Native providers. It links a verified, source-free
-Compact program to produce an immutable `Program`. `SharedProgram` adds atomic
-publication for that program's installation. Each `Runtime` is an independent
+The Runtime `Engine` owns sealed Host and Native providers. At the Compact
+layer it links a verified, source-free executable into `compact::Program`.
+`compact::SharedProgram` coordinates atomic publication. The [SDK](../spec/embedding-api.md#installed-programs-and-public-paths)
+exposes one `Program` for that installation. Each `Runtime` is an independent
 actor with its own heap, capabilities, static cells, tasks and execution limits.
-Program bindings can be reused across sibling actors. Rooted objects and
-Host capabilities cannot. Start with the [field and call walkthrough](runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
+Typed handles may be reused across actors of the same linked program. Heap roots
+and Host capabilities remain actor-local.
+
+An SDK `actor()` follows compatible updates. A `fixed_actor()` captures
+a single committed image and creates independent state with no publication
+subscription. Binding and creation have separate observation points.
+Shared handles resolve only where their declaration exists. [Entry and
+memory measurements](../performance/runtime.md#fixed-and-live-actor-entry-on-windows)
+cover dedicated synchronous scratch on fixed actors, thread-local loans
+on live actors and the lifetime of the publication indexes.
+
+[Wasmtime 36 Module](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Module.html)
+and [Store](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Store.html)
+also separate shareable code from instance state. Kagari supports live
+publication through the same public program type. [Erlang/OTP 25](https://www.erlang.org/docs/25/reference_manual/code_loading.html)
+distinguishes current and old code. Kagari retains the generations still
+needed by admitted frames and values under its own
+[selection rules](../spec/module-activation.md#live-installations-and-call-selection).
+
+Start with the [field and call walkthrough](runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
 or follow [one call](runtime/calls.md) through the backends.
+
+## Actor-owned Rust data
+
+Each [VM](../../crates/kagari-runtime/src/vm.rs) owns one optional
+`Box<dyn Any + Send>` outside the GC and independent of the Host store.
+A data-free actor allocates nothing for this slot. Ordinary calls, scoped
+Host entry and task drives lend the slot to the same execution context.
+Native dispatch borrows the value by exact type on demand. The context
+borrow enforces exclusivity across reentry without a lock. A parked frame
+retains no such borrow. Publication replaces code and leaves data in place.
+Drop order retires tasks before releasing Rust state.
+
+Like Wasmtime 36's [Store](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Store.html)
+and [Caller](https://docs.rs/wasmtime/36.0.0/wasmtime/struct.Caller.html),
+the current invocation lends access to instance state. Kagari keeps
+the [actor data](../spec/embedding-api.md#actor-data) type out of the
+Runtime signature, installation and JIT ABI. Actors sharing one installation
+can supply different types.
 
 ## Single Runtime and preparation boundary
 

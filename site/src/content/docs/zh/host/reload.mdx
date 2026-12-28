@@ -5,44 +5,52 @@ description: 原子发布兼容的新脚本版本，同时保留进行中的调�
 
 import { source, zhPage } from '@site/links.mjs';
 
-Kagari 支持在 `SharedProgram` 上进行**原子级在线代码替换**——让你在不重启宿主、不破坏运行中状态的前提下实时更新业务规则、数值公式或玩法逻辑。
+一个 `Program` 可以为一个或多个运行实例原子发布兼容的脚本改动。保留原来的实例和函数句柄即可继续调用，静态变量和堆中已有的状态也会保留。
 
-## 发布源码更新
+## 更新一段脚本
 
-启用 `source` 编译脚本，在创建 Actor **之前**调用 `.into_shared()`，并保留绑定好的函数句柄。`reload_source` 用于替换单份独立源码；多文件或包更新可在原编译上下文中使用 `reload_files`、`reload_package` 或 `reload_package_from`。
+`actor()` 创建的实例会跟随更新。要在同一进程中对比新旧逻辑，可以用 `fixed_actor()` 创建另一个实例，将代码固定在创建时的版本。它拥有独立的状态。
+
+源码更新需要默认开启的 `source` 特性。示例通过 `require_patch_support()` 在链接时拒绝只能执行、无法打补丁的程序。仅发布二进制补丁的宿主可以关闭 `source`。
 
 ```rust
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder().require_patch_support().build()?;
-    let program = engine.compile("pub fn rate() -> i32 { 10 }")?.into_shared();
+    let program = engine.compile("pub fn rate() -> i32 { 10 }")?;
     let rate = program.bind::<(), i32>("rate")?;
     let mut actor = program.actor();
+    let mut control = program.fixed_actor();
 
     assert_eq!(actor.call(rate, ())?, 10);
 
     program.reload_source("pub fn rate() -> i32 { 25 }")?;
     assert_eq!(actor.call(rate, ())?, 25);
+    assert_eq!(control.call(rate, ())?, 10);
     Ok(())
 }
 ```
 
+## 更新包或发布补丁
+
+单个源文件可用 `reload_source` 替换。使用 `compile_package` 加载的包可以通过 `reload_changed()` 检查磁盘变化。也可以用 `reload_files` 提交内存中的修改，或用 `reload_package`、`reload_package_from` 从磁盘重新读取项目。
+
+发布二进制补丁时，宿主通过 `owners` 指定允许修改的模块。用 `prepare_patch(bytes, &owners, &cancel)` 对照当前版本验证补丁，再用 `publish(draft)` 提交。发布成功后，原来的源码重编译上下文会被清除。通过 `Engine::load` 加载完整的 `.kbc` 或 `.kapp` 会创建独立的程序。
+
 ## 跨版本的调用选择规则
 
-二进制更新需用 `prepare_patch(bytes, &owners, &cancel)` 校验补丁，`owners` 由宿主指定允许修改的模块，再调用 `publish(draft)` 发布。完整的 `.kbc` 或 `.kapp` 用于初次加载，不是补丁。发布独立补丁后，原源码重编译上下文不再保留。
-
-Actor 在外层调用入口或调度驱动时采用当前发布版本，同一轮同步重入保持该选择。下表中的“当前版本”指该 Actor 已采用的版本。
+普通实例在下一次外层调用或驱动时采用已提交的版本。同步重入期间，实例沿用本次执行开始时的版本。固定版本的实例始终使用创建时的代码。
 
 | 计算形态 | 热重载后执行哪个版本？ |
 | --- | --- |
-| 通过既有 `TypedFunc` 句柄发起的新调用 | **当前版本** |
-| 普通直接调用、接口调用与辅助函数调用 | **当前版本** |
-| 调用栈上正在执行中的旧帧 | **保留原版本**（但其内部发起的普通调用会走当前版本） |
-| 已创建的闭包与冷 `Future` | **保留创建时的函数体与类型环境**（内部普通调用走当前版本） |
-| 已准入 / 排队中的 `Task` | **保留原入口版本**直到结束 |
+| 通过已有 `TypedFunc` 句柄发起的调用 | 实例当前采用的版本 |
+| 普通直接调用、接口调用和辅助函数调用 | 实例当前采用的版本 |
+| 已经开始执行的调用帧 | 继续执行原函数体 |
+| 已创建的闭包与冷 `Future` | 保留原函数体和类型环境 |
+| 已准入的排队调用 | 保留准入时选择的入口 |
 
-保留的静态初始化配方也可能让旧代码继续存活。
+旧函数体恢复执行时，内部的普通调用会使用实例当前采用的版本。固定实例、调用帧、闭包、任务或静态变量的初始化逻辑仍然引用的旧代码会继续保留。
 
 ## 跨热重载持久保存 `static` 状态
 

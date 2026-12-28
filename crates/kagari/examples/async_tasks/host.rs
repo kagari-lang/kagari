@@ -9,7 +9,7 @@ use std::{
 };
 
 use kagari::{
-    DriveStatus, Executable, Runtime, RuntimeErrorKind, ValType, Value,
+    DriveStatus, Runtime, RuntimeErrorKind, ValType, Value,
     advanced::{CancellationToken, HostError, TaskScopeRoot},
 };
 

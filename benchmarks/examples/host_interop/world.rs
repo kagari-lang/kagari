@@ -2,7 +2,7 @@
 
 use std::{cell::Cell, time::Instant};
 
-use kagari::{Engine, Executable, HostType, KagariValue, Result};
+use kagari::{Engine, HostType, KagariValue, Result};
 
 use super::sample;
 

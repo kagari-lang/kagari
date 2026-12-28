@@ -24,7 +24,7 @@ logic on trusted systems. Ordinary trusted deployments need no extra layer.
   the detected kind against the file extension and calls `verify_executable`
   on root and companions. Byte slices also require graph verification.
 - [Binary updates](../../../crates/kagari/src/program/reload.rs) use
-  `SharedProgram::prepare_patch` with a Host-supplied owner set and current
+  `Program::prepare_patch` with a Host-supplied owner set and current
   base. This is not another `Engine::load`. Publication checks installation
   and predecessor. Only a successful binary publication discards source replay.
 - [Executable origins](../../spec/bytecode.md#executable-origins-and-final-pcs)
@@ -46,7 +46,7 @@ to an unprotected load.
 - Separate a client `ArtifactOpener` from a build-only `ArtifactSealer`.
   A source-free client must not need sealing or signing authority. Proposed
   SDK registration belongs on `EngineBuilder`; carry the installed policy
-  through `Engine`, `Program` and `SharedProgram`. Keep hooks `Send + Sync`,
+  through `Engine` and `Program`. Keep hooks `Send + Sync`,
   byte-oriented and cancellable, usable without filesystem access on wasm.
 - Bind only context available symmetrically at both ends, at least root versus
   dependency. A package ID inside ciphertext cannot be required before opening.

@@ -23,7 +23,7 @@ use crate::{
     },
     compact::jit::TieredStats,
     host::{HostFault, HostSchema},
-    vm::{ExecutionError, RuntimeLimits, Vm, publication::SharedProgram as Publication},
+    vm::{ActorData, ExecutionError, RuntimeLimits, Vm, publication::SharedProgram as Publication},
 };
 
 use crate::compact::patch::PatchBase;
@@ -269,6 +269,19 @@ impl SharedProgram {
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
     pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
         Runtime::new(Vm::actor(self.publication.clone(), limits))
+    }
+
+    /// Create a live actor owning one Rust value outside its managed heap.
+    pub fn runtime_with_data<T: Any + Send>(&self, limits: RuntimeLimits, data: T) -> Runtime {
+        let mut vm = Vm::actor(self.publication.clone(), limits);
+        vm.actor_data = ActorData::new(data);
+        Runtime::new(vm)
+    }
+
+    /// Capture one committed image and create fresh, independent execution
+    /// state. This actor keeps the image even when the installation advances.
+    pub fn fixed_runtime(&self, limits: RuntimeLimits) -> Runtime {
+        Runtime::new(Vm::dedicated(self.publication.snapshot(), limits))
     }
 
     /// Resolve the entry and its signature in one committed publication.

@@ -1,7 +1,7 @@
 //! A derived request retains the identity of an opaque Native payload.
 use kagari::{
     advanced::{CancellationToken, NativeRoot},
-    prelude::{Engine, Executable, KagariValue, NativeType, Root},
+    prelude::{Engine, KagariValue, NativeType, Root},
 };
 
 #[derive(Clone, Copy, Debug, NativeType)]

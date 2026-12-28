@@ -4,7 +4,7 @@
 #[cfg(feature = "jit")]
 use kagari::engine::with_jit;
 use kagari::{
-    Engine, Error, Executable, Runtime, RuntimeLimits, SharedProgram, TypedFunc,
+    Engine, Error, Program, Runtime, RuntimeLimits, TypedFunc,
     engine::source::{SourceSession, export},
     error::EmbeddingError,
 };
@@ -157,12 +157,7 @@ impl Entries {
 
 // The SDK file route consumes supplied edits only. The original package
 // control rereads a mutable project, including its dependency closure.
-fn apply(
-    shared: &SharedProgram,
-    root: &Path,
-    patch: &PatchItem,
-    files: bool,
-) -> (f64, Option<String>) {
+fn apply(program: &Program, root: &Path, patch: &PatchItem, files: bool) -> (f64, Option<String>) {
     let target = root.join(&patch.file);
     let backup = if files {
         None
@@ -171,7 +166,7 @@ fn apply(
         fs::write(&target, &patch.content).expect("write patch");
         original
     };
-    let before = shared.patch_predecessor().expect("patch support");
+    let before = program.patch_predecessor().expect("patch support");
     let stage = observe::span(match patch.kind.as_str() {
         "fanout_l0" => "sdk.fanout",
         "additive_decl" => "sdk.addition",
@@ -181,9 +176,9 @@ fn apply(
     });
     let start = Instant::now();
     let result = if files {
-        shared.reload_files([(&patch.file, &patch.content)])
+        program.reload_files([(&patch.file, &patch.content)])
     } else {
-        shared.reload_package()
+        program.reload_package()
     };
     let elapsed = ms(start);
     drop(stage);
@@ -199,17 +194,20 @@ fn apply(
                        && message.contains("leaf_salt"))),
             "{error:?}"
         );
-        assert_eq!(shared.patch_predecessor(), Some(before));
+        assert_eq!(program.patch_predecessor(), Some(before));
         (elapsed, Some(format_error(&error)))
     } else {
         result.unwrap_or_else(|e| panic!("{}: {}", patch.kind, format_error(&e)));
-        assert_ne!(shared.patch_predecessor().expect("published patch"), before);
+        assert_ne!(
+            program.patch_predecessor().expect("published patch"),
+            before
+        );
         (elapsed, None)
     }
 }
 
 fn reloads(
-    shared: &SharedProgram,
+    program: &Program,
     actor: &mut Runtime,
     entries: &Entries,
     manifest: &Path,
@@ -223,9 +221,9 @@ fn reloads(
     let spec: PatchSpec = from_str(&raw).expect("parse reload_patches.json");
     assert_eq!(opts.seed, spec.seed);
     let root = manifest.parent().expect("manifest directory");
-    let hot_leaf = shared.bind::<(i64,), i64>("hot_leaf").unwrap();
-    let save = shared.bind::<(i64,), i64>("save_closure").unwrap();
-    let saved = shared.bind::<(), i64>("call_saved_closure").unwrap();
+    let hot_leaf = program.bind::<(i64,), i64>("hot_leaf").unwrap();
+    let save = program.bind::<(i64,), i64>("save_closure").unwrap();
+    let saved = program.bind::<(), i64>("call_saved_closure").unwrap();
     let captured = actor.call(save, (spec.seed,)).expect("save_closure");
     let check_saved = |actor: &mut Runtime| {
         let live = actor.call(hot_leaf, (spec.seed,)).expect("hot_leaf");
@@ -259,7 +257,7 @@ fn reloads(
             };
             restore = Some((reverse, previous));
         }
-        let (elapsed, diagnostic) = apply(shared, root, patch, opts.files);
+        let (elapsed, diagnostic) = apply(program, root, patch, opts.files);
         let (next, broad) = entries.measure(actor, opts);
         let values = (next.value, broad.as_ref().map(|r| r.value));
         assert_eq!(
@@ -279,7 +277,7 @@ fn reloads(
                 .expect("generated module path")
                 .replace('/', "::");
             added = Some(
-                shared
+                program
                     .bind::<(i64,), i64>(&format!("{module}::added_helper"))
                     .expect("new public function"),
             );
@@ -298,7 +296,7 @@ fn reloads(
     }
 
     let recovery = restore.map(|(reverse, expected)| {
-        let (elapsed, _) = apply(shared, root, &reverse, opts.files);
+        let (elapsed, _) = apply(program, root, &reverse, opts.files);
         let (next, broad) = entries.measure(actor, opts);
         let values = (next.value, broad.as_ref().map(|r| r.value));
         assert_eq!(values, expected, "operation after rejection");
@@ -335,19 +333,18 @@ fn run_package(manifest: &Path, opts: &Options) -> Value {
     let providers_ms = ms(start);
     drop(setup);
     let compile = observe::span("sdk.compile");
-    let shared = engine
+    let program = engine
         .compile_package(manifest)
-        .unwrap_or_else(|e| panic!("compile_package failed:\n{}", format_error(&e)))
-        .into_shared();
+        .unwrap_or_else(|e| panic!("compile_package failed:\n{}", format_error(&e)));
     let compile_ms = ms(start);
     drop(compile);
 
-    let mut actor = shared.actor();
+    let mut actor = program.actor();
     let entries = Entries {
-        checksum: shared.bind("main_checksum").expect("bind main_checksum"),
+        checksum: program.bind("main_checksum").expect("bind main_checksum"),
         broad: opts
             .broad
-            .then(|| shared.bind("broad_trace").expect("bind broad_trace")),
+            .then(|| program.bind("broad_trace").expect("bind broad_trace")),
     };
     let cold = call(&mut actor, entries.checksum, opts, "host.call");
     if let Some(expected) = opts.expected {
@@ -367,7 +364,7 @@ fn run_package(manifest: &Path, opts: &Options) -> Value {
         .broad
         .map(|entry| call(&mut actor, entry, opts, "host.broad"));
     let initial = (cold.value, broad.as_ref().map(|r| r.value));
-    let (reloads, recovery) = reloads(&shared, &mut actor, &entries, manifest, opts, initial);
+    let (reloads, recovery) = reloads(&program, &mut actor, &entries, manifest, opts, initial);
 
     json!({
         "jit": opts.jit, "compile_ms": compile_ms, "providers_ms": providers_ms,

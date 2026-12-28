@@ -262,9 +262,9 @@ Keep [BX01](plans/host-bulk-exchange.md) packed UI as baseline and Retro-NES as
 scalar control. **BX03.2–5 stay paused** after IP20; activate BX02a/BX02b only
 for measured copy/live-producer needs; BX04 JIT/C stay gated.
 
-Keep Host installations, actor data, subscriptions, UI loops and diagnostics
-isolated (no Host borrow across suspension; validate signatures/captures before
-rooting; release roots once on teardown). **Cancelled (not deferred):** UP03
+Keep subscriptions, UI loops and diagnostics separate from [actor data](spec/embedding-api.md#actor-data).
+Validate signatures and captures before rooting, release roots once on teardown
+and end Host borrows before suspension. **Cancelled (not deferred):** UP03
 state snapshots/schema migration, UP04 actor state replacement and UP05.
 
 ## Open review and documentation work

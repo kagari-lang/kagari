@@ -444,6 +444,7 @@ mod tests {
         assert!(!vm.heap.collection_due());
         vm.heap.fail_mark_growth = true;
         let mut execution = Execution {
+            actor_data: &mut Default::default(),
             conversion_limits: Default::default(),
             native: None,
             observation: None,

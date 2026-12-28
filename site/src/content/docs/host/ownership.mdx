@@ -16,6 +16,20 @@ Rust's aliasing rules.
 | **DTO conversion** (`KagariSchema` / primitives) | Independent copies on each side | Ordinary script values | Requests, configs, events, small return payloads |
 | **Managed native object** (`pub native struct` + `NativeRoot<T>`) | Kagari GC heap | Shared object with declared methods | Script-created entities holding opaque Rust payloads |
 | **Scoped host object** (`pub host struct` + `Runtime::scope_host`) | External Rust owner | Checked handle valid only inside the scope | Lending `&mut World`, game state, or session handles during a call |
+| **Actor data** (`Program::actor_with_data`) | One live Runtime | Only operations exposed by the host | Independent room or session state behind the same callbacks |
+
+## Actor data in synchronous callbacks
+
+Create two rooms with `program.actor_with_data(Room { score: 0 })` and
+`program.actor_with_data(Room { score: 100 })`. Register a single
+`func_with_ctx` callback. In the callback, `cx.actor_data_mut::<Room>()?`
+borrows the room for the current actor. A `host_func` callback can use
+the same accessor. Rust can inspect `actor.actor_data::<Room>()` between
+calls. The score survives reload and the room drops with its actor.
+
+Choose a private Rust type that is `Send + 'static`. Every trusted provider
+with a context can request that type. End borrows before reentry or
+suspension. Send owned inputs to workers and reacquire state on resume.
 
 ## Managed native objects and loans
 
@@ -53,9 +67,9 @@ When Rust retains ownership of external state, bind a scoped entrypoint with
   them so GC can reclaim the objects.
 - **Synchronous reentry**: Inside `HostCtx::reenter`, the outer caller's stack
   values remain safely rooted; release any Rust payload loans before reentering.
-- **One driver per actor**: Each `Runtime` has its own GC heap. Actors on
-  different threads can share a `SharedProgram`, not concurrent mutable access
-  to one heap.
+- **Exclusive execution.** Share a `Program` across threads and create
+  independent instances with `actor()`. Each `Runtime` owns a GC heap
+  and can be driven by only one thread at a time.
 
 ## Cooperative cancellation
 

@@ -1,6 +1,6 @@
 //! Borrow strings for one callback and return an owned pair through stripped KBC.
 //! Optionally supply a dedicated declaration output directory for the editor.
-use kagari::{Engine, Executable};
+use kagari::Engine;
 use std::env;
 
 fn main() -> kagari::Result<()> {

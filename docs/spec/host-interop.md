@@ -7,6 +7,11 @@ the script heap. A verified program may name only declarations and operations
 for which it carries checked contracts. See the SDK's
 [ownership models](embedding-api.md#ownership-models) for choosing a carrier.
 
+[Actor data](embedding-api.md#actor-data) belongs to a Runtime. A trusted
+synchronous callback can access it even when the script has no Host
+handles. It adds no script declaration, parameter or provider contract
+field and leaves existing Host reservations in force.
+
 ## Type registration
 
 Use `HostPackage::install` or `install_with_providers` with trusted

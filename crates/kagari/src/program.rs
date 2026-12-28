@@ -23,17 +23,11 @@ pub(crate) struct Limits {
     pub conversion: ConversionLimits,
 }
 
-/// A detached executable. Actors created here keep this image across publication.
-pub struct Program {
-    pub(crate) inner: compact::Program,
-    pub(crate) limits: Limits,
-    #[cfg(feature = "source")]
-    pub(crate) replay: Option<SourceState>,
-}
-
-/// One live installation. Clones share the same publication history.
+/// One live installation. Clones share the same code and publication history.
+/// Each actor owns independent mutable state and follows compatible updates
+/// unless created with [`Program::fixed_actor`].
 #[derive(Clone)]
-pub struct SharedProgram {
+pub struct Program {
     inner: compact::SharedProgram,
     #[cfg(feature = "source")]
     replay: Arc<Mutex<Option<SourceState>>>,
@@ -41,42 +35,140 @@ pub struct SharedProgram {
 }
 
 impl Program {
-    /// Move this image into a new installation. Existing actors remain detached.
-    pub fn into_shared(self) -> SharedProgram {
-        SharedProgram {
-            inner: self.inner.into_shared(),
-            limits: self.limits,
+    pub(crate) fn new(
+        inner: compact::Program,
+        limits: Limits,
+        #[cfg(feature = "source")] replay: Option<SourceState>,
+    ) -> Self {
+        Self {
+            inner: inner.into_shared(),
             #[cfg(feature = "source")]
-            replay: Arc::new(Mutex::new(self.replay)),
+            replay: Arc::new(Mutex::new(replay)),
+            limits,
         }
     }
-}
 
-mod sealed {
-    pub trait Sealed {}
-}
+    #[cfg(all(test, feature = "source"))]
+    pub(crate) fn into_replay_parts(self) -> (compact::SharedProgram, Option<SourceState>) {
+        let replay = self.replay.lock().unwrap().clone();
+        (self.inner, replay)
+    }
 
-/// Each lookup resolves against a single committed image. Handles can be reused
-/// by actors in the same lineage, subject to the handle's introduction revision.
-pub trait Executable: sealed::Sealed {
+    /// Exact predecessor for encoding an independent patch, or `None`
+    /// for an execution-only installation. It conveys no write authority.
+    pub fn patch_predecessor(&self) -> Option<[u8; 32]> {
+        self.inner.patch_predecessor()
+    }
+
+    /// Whether ordinary integer arithmetic in this executable checks overflow.
+    /// The setting is fixed across compatible updates.
+    pub fn overflow_checks(&self) -> bool {
+        self.inner.overflow_policy().is_checked()
+    }
+
+    /// Create an isolated Runtime that adopts updates at outer execution boundaries.
+    pub fn actor(&self) -> Runtime {
+        self.actor_with_limits(self.limits.runtime)
+    }
+
+    /// Override execution limits for this actor only.
+    pub fn actor_with_limits(&self, limits: RuntimeLimits) -> Runtime {
+        self.inner
+            .runtime(limits)
+            .with_conversion_limits(self.limits.conversion)
+    }
+
+    /// Create a live actor owning one Rust value. Synchronous callbacks
+    /// receiving a context can borrow the value by its exact type. Reload
+    /// preserves it. The value is dropped with the actor, outside the GC.
+    ///
+    /// ```
+    /// # #[cfg(feature = "source")]
+    /// # fn main() -> kagari::Result<()> {
+    /// use kagari::prelude::*;
+    ///
+    /// struct Room { score: i32 }
+    ///
+    /// let engine = Engine::builder()
+    ///     .module("game", |m| {
+    ///         m.func_with_ctx("add_score", |cx: &mut NativeCtx<'_, '_>, n: i32| {
+    ///             let room = cx.actor_data_mut::<Room>()?;
+    ///             room.score = room.score.saturating_add(n);
+    ///             Ok::<_, NativeFault>(room.score)
+    ///         })
+    ///     })?
+    ///     .build()?;
+    /// let program = engine.compile(
+    ///     "use game::add_score; pub fn reward(n: i32) -> i32 { add_score(n) }"
+    /// )?;
+    /// let reward = program.bind::<(i32,), i32>("reward")?;
+    /// let mut a = program.actor_with_data(Room { score: 0 });
+    /// let mut b = program.actor_with_data(Room { score: 100 });
+    /// assert_eq!(a.call(reward, (5,))?, 5);
+    /// assert_eq!(b.call(reward, (5,))?, 105);
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "source"))]
+    /// # fn main() {}
+    /// ```
+    pub fn actor_with_data<T: Any + Send>(&self, data: T) -> Runtime {
+        self.actor_with_limits_and_data(self.limits.runtime, data)
+    }
+
+    /// Supply Rust data and override execution limits for this actor only.
+    /// Value conversions still use the engine's conversion limits.
+    pub fn actor_with_limits_and_data<T: Any + Send>(
+        &self,
+        limits: RuntimeLimits,
+        data: T,
+    ) -> Runtime {
+        self.inner
+            .runtime_with_data(limits, data)
+            .with_conversion_limits(self.limits.conversion)
+    }
+
+    /// Start a fresh Runtime pinned to the current code. No heap or
+    /// static state is copied, and later publications have no effect.
+    pub fn fixed_actor(&self) -> Runtime {
+        self.fixed_actor_with_limits(self.limits.runtime)
+    }
+
+    /// Pin the current code with custom execution limits for this actor.
+    pub fn fixed_actor_with_limits(&self, limits: RuntimeLimits) -> Runtime {
+        self.inner
+            .fixed_runtime(limits)
+            .with_conversion_limits(self.limits.conversion)
+    }
+
     /// Bind a synchronous function to its exact script signature.
-    fn bind<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<TypedFunc<A, R>>;
+    pub fn bind<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<TypedFunc<A, R>> {
+        Ok(self.inner.bind(path)?)
+    }
 
     /// Bind a Future factory for submission to an actor. Borrowed inputs live only
     /// through the factory call. The actor converts the completed result to `R`.
-    fn bind_async<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<AsyncFunc<A, R>>;
-
-    /// Bind a Host receiver followed by the arguments in `A`.
-    fn bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
+    pub fn bind_async<A: CallParameters, R: CallResult>(
         &self,
         path: &str,
-    ) -> Result<ScopedFunc<T, A, R>>;
+    ) -> Result<AsyncFunc<A, R>> {
+        Ok(self.inner.bind_async(path)?)
+    }
+
+    /// Bind a Host receiver followed by the arguments in `A`.
+    pub fn bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<ScopedFunc<T, A, R>> {
+        Ok(self.inner.bind_scoped_from_signature(path)?)
+    }
 
     /// Bind a dynamic call and inspect its supported signature.
-    fn function(&self, path: &str) -> Result<Func>;
+    pub fn function(&self, path: &str) -> Result<Func> {
+        Ok(self.inner.function(path)?)
+    }
 
     /// Bind a method without type arguments.
-    fn bind_method<A: CallParameters, R: CallResult>(
+    pub fn bind_method<A: CallParameters, R: CallResult>(
         &self,
         ty: &str,
         name: &str,
@@ -85,7 +177,7 @@ pub trait Executable: sealed::Sealed {
     }
 
     /// Bind a public associated function without type arguments.
-    fn bind_associated<A: CallParameters, R: CallResult>(
+    pub fn bind_associated<A: CallParameters, R: CallResult>(
         &self,
         ty: &str,
         name: &str,
@@ -94,157 +186,59 @@ pub trait Executable: sealed::Sealed {
     }
 
     /// Bind a method on an already linked closed application.
-    fn bind_method_with_types<A: CallParameters, R: CallResult>(
+    pub fn bind_method_with_types<A: CallParameters, R: CallResult>(
         &self,
         ty: &str,
         owner_args: &[Ty],
         name: &str,
         args: &[Ty],
-    ) -> Result<StructMethod<A, R>>;
+    ) -> Result<StructMethod<A, R>> {
+        Ok(self.inner.bind_method(ty, owner_args, name, args)?)
+    }
 
     /// Bind an associated function on an already linked closed application.
-    fn bind_associated_with_types<A: CallParameters, R: CallResult>(
+    pub fn bind_associated_with_types<A: CallParameters, R: CallResult>(
         &self,
         ty: &str,
         owner_args: &[Ty],
         name: &str,
         args: &[Ty],
-    ) -> Result<TypedFunc<A, R>>;
+    ) -> Result<TypedFunc<A, R>> {
+        Ok(self
+            .inner
+            .bind_associated_function(ty, owner_args, name, args)?)
+    }
 
     /// Inspect a public function with no type arguments.
-    fn function_metadata(&self, path: &str) -> RustResult<FunctionMetadata, PublicPathError>;
+    pub fn function_metadata(&self, path: &str) -> RustResult<FunctionMetadata, PublicPathError> {
+        self.inner.function_metadata(path)
+    }
 
     /// Inspect a function exported for this exact set of type arguments.
-    fn function_metadata_with_types(
+    pub fn function_metadata_with_types(
         &self,
         path: &str,
         args: &[Ty],
-    ) -> RustResult<FunctionMetadata, PublicPathError>;
+    ) -> RustResult<FunctionMetadata, PublicPathError> {
+        self.inner.function_metadata_with_types(path, args)
+    }
 
     /// Inspect a linked public type.
-    fn public_type(&self, path: &str, args: &[Ty]) -> RustResult<TypeMetadata, TypeMetadataError>;
+    pub fn public_type(
+        &self,
+        path: &str,
+        args: &[Ty],
+    ) -> RustResult<TypeMetadata, TypeMetadataError> {
+        self.inner.public_type(path, args)
+    }
 
     /// Resolve a typed public field.
-    fn bind_struct_field<T: ValueType>(
+    pub fn bind_struct_field<T: ValueType>(
         &self,
         path: &str,
         args: &[Ty],
         field: &str,
-    ) -> RustResult<StructField<T>, StructFieldBindError>;
+    ) -> RustResult<StructField<T>, StructFieldBindError> {
+        self.inner.bind_struct_field(path, args, field)
+    }
 }
-
-macro_rules! executable {
-    ($ty:ty) => {
-        impl $ty {
-            /// Exact predecessor for encoding an independent patch, or `None`
-            /// for an execution-only installation. It conveys no write authority.
-            pub fn patch_predecessor(&self) -> Option<[u8; 32]> {
-                self.inner.patch_predecessor()
-            }
-
-            /// Whether ordinary integer arithmetic in this executable checks overflow.
-            /// The setting is fixed across compatible updates.
-            pub fn overflow_checks(&self) -> bool {
-                self.inner.overflow_policy().is_checked()
-            }
-
-            /// Create an isolated Runtime with the engine's defaults.
-            pub fn actor(&self) -> Runtime {
-                self.actor_with_limits(self.limits.runtime)
-            }
-
-            /// Override execution limits for this actor only.
-            pub fn actor_with_limits(&self, limits: RuntimeLimits) -> Runtime {
-                self.inner
-                    .runtime(limits)
-                    .with_conversion_limits(self.limits.conversion)
-            }
-        }
-
-        impl sealed::Sealed for $ty {}
-
-        impl Executable for $ty {
-            fn bind<A: CallParameters, R: CallResult>(
-                &self,
-                path: &str,
-            ) -> Result<TypedFunc<A, R>> {
-                Ok(self.inner.bind(path)?)
-            }
-
-            fn bind_async<A: CallParameters, R: CallResult>(
-                &self,
-                path: &str,
-            ) -> Result<AsyncFunc<A, R>> {
-                Ok(self.inner.bind_async(path)?)
-            }
-
-            fn bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
-                &self,
-                path: &str,
-            ) -> Result<ScopedFunc<T, A, R>> {
-                Ok(self.inner.bind_scoped_from_signature(path)?)
-            }
-
-            fn function(&self, path: &str) -> Result<Func> {
-                Ok(self.inner.function(path)?)
-            }
-
-            fn bind_method_with_types<A: CallParameters, R: CallResult>(
-                &self,
-                ty: &str,
-                owner_args: &[Ty],
-                name: &str,
-                args: &[Ty],
-            ) -> Result<StructMethod<A, R>> {
-                Ok(self.inner.bind_method(ty, owner_args, name, args)?)
-            }
-
-            fn bind_associated_with_types<A: CallParameters, R: CallResult>(
-                &self,
-                ty: &str,
-                owner_args: &[Ty],
-                name: &str,
-                args: &[Ty],
-            ) -> Result<TypedFunc<A, R>> {
-                Ok(self
-                    .inner
-                    .bind_associated_function(ty, owner_args, name, args)?)
-            }
-
-            fn function_metadata(
-                &self,
-                path: &str,
-            ) -> RustResult<FunctionMetadata, PublicPathError> {
-                self.inner.function_metadata(path)
-            }
-
-            fn function_metadata_with_types(
-                &self,
-                path: &str,
-                args: &[Ty],
-            ) -> RustResult<FunctionMetadata, PublicPathError> {
-                self.inner.function_metadata_with_types(path, args)
-            }
-
-            fn public_type(
-                &self,
-                path: &str,
-                args: &[Ty],
-            ) -> RustResult<TypeMetadata, TypeMetadataError> {
-                self.inner.public_type(path, args)
-            }
-
-            fn bind_struct_field<T: ValueType>(
-                &self,
-                path: &str,
-                args: &[Ty],
-                field: &str,
-            ) -> RustResult<StructField<T>, StructFieldBindError> {
-                self.inner.bind_struct_field(path, args, field)
-            }
-        }
-    };
-}
-
-executable!(Program);
-executable!(SharedProgram);

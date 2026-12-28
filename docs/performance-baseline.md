@@ -19,7 +19,7 @@ owns open work. A measured result is not necessarily a passing result.
 | Does storage survive a call or escape? | [Values](performance/values.md): allocation slopes, calls, joins, element access and register returns. The [layout plan](plans/value-layout.md) defines the remaining proofs and gates. |
 | Is a faster codec equivalent? | [Collections and JSON](performance/collections.md): construction, retained storage, rejected prototype and matched codec. |
 | Would test workers help? | [ST06](architecture/script-testing.md#st06-execution-measurements): short assertions slowed down and ordered capture retained more output. Execution stays serial; `-j` controls compilation. |
-| What remains after installation? | [Runtime](performance/runtime.md): SDK calls, actor contention, reload, retention and GC. [Storage](performance/storage.md) separates object layout from root traversal. |
+| What remains after installation? | [Runtime](performance/runtime.md) covers [fixed and live actor entry](performance/runtime.md#fixed-and-live-actor-entry-on-windows), contention, reload, retention and GC. [Storage](performance/storage.md) separates object layout from root traversal. |
 | Does a local win survive the application? | [Applications](performance/applications.md): paired interpreter runs, reload and backend entry. [Native workloads](performance/native-workloads.md) and [native controls](performance/native-controls.md) separate machine code, helpers, storage and deployment. |
 
 ## Reading the numbers

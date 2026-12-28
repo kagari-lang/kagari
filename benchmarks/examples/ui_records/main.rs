@@ -9,7 +9,7 @@ use std::{
 };
 
 use kagari::{
-    ArrayRoot, Engine, Executable, Program,
+    ArrayRoot, Engine, Program,
     engine::source::{SourceSession, prepare},
 };
 use kagari_base::cancellation::CancellationToken;

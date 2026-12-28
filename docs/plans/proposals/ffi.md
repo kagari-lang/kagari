@@ -49,7 +49,7 @@ flowchart TD
     JAVA["Java / Kotlin (JDK 22+)<br/>jextract FFM (Panama) + kagari-java"]
 
     CAPI["crates/kagari-capi<br/>cdylib + staticlib + cbindgen include/kagari.h<br/>Opaque handles, KagariVal, CHostObject, KagariCompleter"]
-    SDK["crates/kagari (Public Rust SDK)<br/>Engine, SharedProgram, Runtime, NativeModule, Root, Task"]
+    SDK["crates/kagari (Public Rust SDK)<br/>Engine, Program, Runtime, NativeModule, Root, Task"]
     RT["kagari-runtime + kagari-bytecode + optional kagari-compiler / cranelift"]
 
     CPP --> CAPI
@@ -89,10 +89,10 @@ idiomatic GC/event-loop ergonomics matter.)*
 | --- | --- | --- | --- |
 | `KagariEngineBuilder*` | `EngineBuilder` | Single-owner (`!Sync`) | Consumed by `kagari_engine_build`, or freed by `kagari_engine_builder_free` |
 | `KagariEngine*` | `Engine` (`Arc`) | **`Send + Sync`** | Ref-counted; `kagari_engine_clone` / `kagari_engine_free` |
-| `KagariSharedProgram*` | `SharedProgram` (`Arc`) | **`Send + Sync`** | Shared across all player actors; `kagari_program_clone` / `kagari_program_free` |
+| `KagariSharedProgram*` | SDK `Program` | **`Send + Sync`** | Shared across all player actors; `kagari_program_clone` / `kagari_program_free` |
 | `KagariPreparedUpdate*` | `PreparedUpdate` | Single owner | Consumed once by publication, including on conflict; free an abandoned draft without publishing |
 | `KagariRuntime*` | `Runtime` (Actor) | **`Send`, NOT `Sync`** | One mutable owner at a time (e.g. one actor mailbox); `kagari_runtime_free` |
-| `KagariFunc*` | `Func` / `AsyncFunc` | **`Send + Sync`** | Reusable across actors of the same `SharedProgram`; `kagari_func_free` |
+| `KagariFunc*` | `Func` / `AsyncFunc` | **`Send + Sync`** | Reusable across actors of the same SDK `Program`; `kagari_func_free` |
 | `KagariRoot` | `uint64_t` slot ID | **Actor-local (`!Send`)** | Valid only with its owning `KagariRuntime*`; `kagari_root_drop(rt, root)` |
 | `KagariCancel*` | `CancellationToken` | **`Send + Sync`** | Triggerable from any thread; `kagari_cancel_trigger` / `kagari_cancel_free` |
 | `KagariCompleter*` | Detached completion sender | **`Send` (one-shot)** | Consumed exactly once by `kagari_completer_resolve` / `reject` / `cancel` |

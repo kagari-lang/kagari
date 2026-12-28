@@ -8,9 +8,7 @@ use std::{
     time::Duration,
 };
 
-use kagari::{
-    DriveStatus, Executable, Program, RuntimeErrorKind, Task, advanced::CancellationToken,
-};
+use kagari::{DriveStatus, Program, RuntimeErrorKind, Task, advanced::CancellationToken};
 
 use super::{HostResult, host::Notify, provider::FakeIo};
 

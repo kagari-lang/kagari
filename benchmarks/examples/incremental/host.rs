@@ -5,7 +5,7 @@ use super::{
     measure, queries,
     workload::{capture, input},
 };
-use kagari::{Engine, Executable, engine::source::SourceSession, module::HostContract};
+use kagari::{Engine, engine::source::SourceSession, module::HostContract};
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::modules::VirtualSources;
 

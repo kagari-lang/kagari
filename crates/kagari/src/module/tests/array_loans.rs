@@ -11,14 +11,14 @@ use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::compact::gc_stress::Schedule;
 
 use crate::{
-    ArrayRoot, Engine, Error, Executable, NativeFault, Result, Root, RuntimeErrorKind,
+    ArrayRoot, Engine, Error, NativeFault, Result, Root, RuntimeErrorKind,
     advanced::{BindError, CancellationToken, ConversionLimits},
 };
 
 #[test]
 fn rooted_array_follows_its_actor_across_reload() -> Result<()> {
     let source = include_str!("../../../tests/fixtures/embedding/jit/tiered-closure.kgr");
-    let live = Engine::builder().build()?.compile(source)?.into_shared();
+    let live = Engine::builder().build()?.compile(source)?;
     assert!(matches!(
         live.bind::<(), ArrayRoot<f32>>("make"),
         Err(Error::Bind(BindError::Signature))

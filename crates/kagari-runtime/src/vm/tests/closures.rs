@@ -172,6 +172,7 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     };
     let mut scratch = Scratch::default();
     let result = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,
@@ -229,6 +230,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
         };
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            actor_data: &mut Default::default(),
             conversion_limits: Default::default(),
             native: None,
             observation: None,

@@ -23,10 +23,9 @@ import { source, zhPage } from '@site/links.mjs';
 | 类型 | 职责 | 线程模型 |
 | --- | --- | --- |
 | **`Engine`** | 持有已注册原生模块、可选标准库配置及编译器/加载器设置。 | 构建后不可变，可安全共享。 |
-| **`Program`** | 验证并链接好的独立程序镜像。 | 从它创建的 Actor 保持使用该镜像。 |
-| **`SharedProgram`** | `program.into_shared()` 创建的可更新安装实例。 | 克隆共享发布历史；需要跟随热重载时，从此实例创建 Actor。 |
-| **`TypedFunc<Args, Ret>`** | `program.bind::<Args, Ret>("name")` 检查签名后返回的类型化句柄。 | 可在同一安装实例内跨兼容更新复用。 |
-| **`Runtime`** | 拥有独立的脚本 GC 堆与调用栈。 | 单一可变所有者（`&mut actor`），同一时刻仅单线程驱动。 |
+| **`Program`** | 管理已链接的脚本程序。单个或多个实例都可以热重载。 | 可跨线程共享。克隆的句柄指向同一个程序，拥有相同的发布权限。 |
+| **`TypedFunc<Args, Ret>`** | 由 `program.bind::<Args, Ret>("name")` 返回的静态类型检查句柄。 | 可跨多次调用与兼容热重载复用。 |
+| **`Runtime`（Actor）** | 拥有独立的脚本 GC 堆与调用栈。 | 单一可变所有者（`&mut actor`），同一时刻仅单线程驱动。 |
 
 ## 按需裁剪标准库模块
 
@@ -38,7 +37,7 @@ import { source, zhPage } from '@site/links.mjs';
 
 ## 调用约定与参数元组
 
-先导入 `kagari::Executable`，即可调用 `program.bind::<Args, Ret>("name")`。其中 `Args` 使用 **Rust 元组** 表示脚本参数列表：
+直接调用 `program.bind::<Args, Ret>("name")` 绑定函数。用 **Rust 元组** 表示参数列表 `Args`。
 
 - `()` — 无参数
 - `(String,)` — 单个参数（注意尾随逗号！）

@@ -230,15 +230,12 @@ impl Engine {
         )?;
         if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
             let inner = self.0.engine.link(verified, cancel)?;
-            return Ok(Program {
-                inner,
-                limits: self.0.limits,
-                replay: Some(SourceState::Captured(Arc::new(Capture {
-                    location,
-                    inputs,
-                    providers: session.source_providers,
-                }))),
-            });
+            let source = SourceState::Captured(Arc::new(Capture {
+                location,
+                inputs,
+                providers: session.source_providers,
+            }));
+            return Ok(Program::new(inner, self.0.limits, Some(source)));
         }
         cancel.check()?;
         let queries = cache
@@ -427,7 +424,7 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{error::EmbeddingError, program::Executable};
+    use crate::error::EmbeddingError;
     use kagari_hir::hir::ids::BodyOwner;
     use kagari_sema::{program::CheckedProgram, typeck::table::BodyCheckResult};
     use std::ptr;
@@ -454,10 +451,10 @@ mod tests {
         let engine = Engine::builder().build()?;
         let initial = engine.compile_package_with_cancel(&manifest, &cancel)?;
         let score = initial.bind::<(), i32>("score")?;
-        let runtime = initial.inner.into_shared();
+        let (runtime, replay) = initial.into_replay_parts();
         let mut actor = runtime.runtime(Default::default());
         let policy = runtime.overflow_policy();
-        let Some(SourceState::Checked(first)) = initial.replay else {
+        let Some(SourceState::Checked(first)) = replay else {
             panic!("expected a source build")
         };
         // This fixture has four authored files. No provider document may

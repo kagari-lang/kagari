@@ -1,7 +1,7 @@
 #![cfg(feature = "source")]
 
 use super::stripped_change;
-use crate::{Engine, Error, Executable, SharedProgram, error::EmbeddingError};
+use crate::{Engine, Error, Program, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
@@ -20,7 +20,7 @@ const STATIC_RETYPED: &str =
 
 // Installed cells have no replacement form. Even an authentic initializer
 // paired with a changed declaration cannot shadow an existing cell by addition.
-fn reject_cell_change(program: &SharedProgram, source: &str, cancel: &CancellationToken) {
+fn reject_cell_change(program: &Program, source: &str, cancel: &CancellationToken) {
     let bytes = Engine::builder()
         .build()
         .unwrap()
@@ -86,8 +86,7 @@ fn persistent_static_char_preserves_state_and_rejects_integer_retyping(#[case] d
                 .build()
                 .unwrap()
                 .compile(STATIC_CHAR)
-                .unwrap()
-                .into_shared(),
+                .unwrap(),
             None,
         )
     };
@@ -323,12 +322,7 @@ fn removing_the_last_caller_does_not_unfreeze_generic_bounds() {
         "trait Eligible {}",
         "trait Eligible {} impl Eligible for i32 {}",
     );
-    let program = Engine::builder()
-        .build()
-        .unwrap()
-        .compile(&source)
-        .unwrap()
-        .into_shared();
+    let program = Engine::builder().build().unwrap().compile(&source).unwrap();
     let score = program.bind::<(), i32>("score").unwrap();
     let mut actor = program.actor();
     assert_eq!(actor.call(score, ()).unwrap(), 42);

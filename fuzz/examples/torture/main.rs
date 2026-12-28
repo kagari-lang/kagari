@@ -13,7 +13,7 @@
 mod cases;
 mod venom;
 
-use kagari::{Engine, Executable, ExecutionError, Runtime, RuntimeErrorKind as Kind};
+use kagari::{Engine, ExecutionError, Runtime, RuntimeErrorKind as Kind};
 use kagari_base::observe;
 use kagari_runtime::compact::RuntimeLimits;
 use serde_json::{Value, from_str, json};

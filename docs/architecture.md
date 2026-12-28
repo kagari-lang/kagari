@@ -507,8 +507,10 @@ frozen address. No runtime implementation search or inference is involved.
 
 An immutable [Engine](spec/embedding-api.md) shares sealed providers and actor
 defaults. Independent `SourceSession`s own source environments. Linking creates
-a `Program`; `into_shared()` enables coordinated publication. A source-backed
+one SDK `Program` whose clones share publication history. A source-backed
 program can retain edit inputs. A binary installation needs none.
+`actor()` follows compatible publications. `fixed_actor()` pins the image
+current at creation. Each actor starts with its own state.
 
 Binding follows the verified [public namespace](spec/embedding-api.md#installed-programs-and-public-paths)
 one component at a time. A discoverable generic declaration need not have a
@@ -526,6 +528,7 @@ pattern. Root and Borrow describe access, not new declaration kinds.
 | Model | Owner and observable effect |
 | --- | --- |
 | **Value** | The recipient owns converted scalars, text, DTOs or collections. Editing a copy leaves the source unchanged; explicit root fields still refer to their original objects. |
+| **[Actor data](spec/embedding-api.md#actor-data)** | A live Runtime owns Rust state outside the GC. Synchronous callbacks borrow it by type. Compatible updates preserve it. |
 | **Native** | The actor manages a [registered Rust payload](spec/host-interop.md#native-payload-accounting). Trace retained edges. An exclusive edit changes the same object for all aliases. |
 | **Shared** | A [Rust snapshot](spec/embedding-api.md#rust-snapshot-ownership) can share immutable storage across actors. A projected child retains its owner. Changes require a new snapshot. |
 | **Host** | A [checked proxy](spec/host-interop.md#external-host-access-and-scope) accesses external Rust state. A scoped capability expires on exit; a durable one remains revocable even when rooted. |
@@ -562,8 +565,8 @@ checks accumulated literal backing. Live text can outlast its defining code.
 
 [`RuntimeLimits`](../crates/kagari-runtime/src/vm.rs) bounds committed VM stack
 storage (`max_stack_bytes`, default 8 MiB) and managed heap storage
-(`max_heap_bytes`, default `usize::MAX`). `actor()` inherits engine defaults;
-`actor_with_limits` overrides them for one actor. Reentry shares execution
+(`max_heap_bytes`, default `usize::MAX`). Live and fixed actors inherit
+engine defaults unless created with explicit limits. Reentry shares execution
 storage. [Machine stack and reentry checks](spec/security.md#execution-control),
 Host conversion limits and source settings are separate. These are not RSS,
 wall-clock or instruction limits.
@@ -611,9 +614,9 @@ AOT scheduling use the interpreter. No native stack survives suspension.
 
 ## Live installations and publication
 
-An actor takes one coherent selection at outer entry or drive. Synchronous
-reentry keeps it. Actors already created before conversion to a shared program
-keep their original view. Publication need not wait for every actor to be idle.
+A live actor adopts one committed revision at outer entry or drive.
+Synchronous reentry keeps that selection. A fixed actor keeps the image
+captured at creation. Publication need not wait for every actor to be idle.
 
 - Ordinary calls, including named handles, recursive calls, interface slots and
   calls from Rust callbacks, select the current implementation of the checked

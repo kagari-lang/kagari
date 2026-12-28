@@ -149,7 +149,7 @@ The last two commands inspect and execute the checked artifact. Running a
 `integer_overflow`. For the embedding API, use
 `Engine::builder().with_overflow_checks(false)` for source builds or
 `ArtifactOptions::release().with_overflow_checks(true)` for a checked export.
-`Program::overflow_checks()` and `SharedProgram::overflow_checks()` report
+`Program::overflow_checks()` reports
 the installed setting even when the loading engine has another source default.
 See [integer semantics](value-semantics.md#explicit-integer-arithmetic).
 

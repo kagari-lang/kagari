@@ -1,0 +1,9 @@
+use game::add_score;
+
+pub fn reward(n: i32) -> i32 {
+    add_score(n)
+}
+
+pub fn unrelated() -> i32 {
+    42
+}

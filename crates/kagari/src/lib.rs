@@ -45,7 +45,7 @@ pub use kagari_runtime::{
         collections::{SharedList, SharedMap, SharedSet},
     },
 };
-pub use program::{Executable, Program, SharedProgram};
+pub use program::Program;
 
 #[cfg(feature = "derive")]
 pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData, NativeType, SharedType};

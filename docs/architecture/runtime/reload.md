@@ -4,8 +4,9 @@
 verified image to the selected sealed providers. A usable publication
 contract also produces a [directory](../../../crates/kagari-bytecode/src/patch/directory.rs)
 of immutable installation facts and stable slots. An execution-only
-installation can still run. Converting the program to a shared program
-leaves previously created actors on their original view.
+installation can still run. The SDK creates a live installation from the
+linked Compact program. Its `Program::actor()` follows publications while
+`Program::fixed_actor()` pins the image captured at creation.
 
 ## Preparing a change
 
@@ -94,12 +95,13 @@ a target without necessarily exposing the target's containing module.
 Function metadata reads the current slot's signature and optional
 [labels](../../../crates/kagari-runtime/src/code/reload/descriptions.rs).
 Changing the implementation updates every alias. An input without labels
-clears them only for its supplied bodies. Fixed programs keep the lookup
-facts needed by callers without a publication history.
+clears them only for its supplied bodies. The low-level Compact program
+retains its original lookup facts until moved into a live installation.
 
 ## Actor entry and the published epoch
 
-An actor owns its adopted root. Outer entry compares the adopted epoch
+An actor owns its adopted root. A fixed actor only uses its captured
+image. For a live actor, outer entry compares the adopted epoch
 with the installation's published epoch. On a mismatch it captures a
 committed root under the publication mutex, then releases the mutex.
 A first entry also checks the visible static prefix. Reserve the missing
@@ -110,9 +112,9 @@ uses the existing activation throughout.
 
 The synchronous entry path borrows the resolved definition for bank
 sizing, argument placement, native selection and initial dispatch.
-Keep resource, handle and cancellation checks at entry. A thread lends
-one boxed scratch allocation to the drive. Reentry cannot borrow the
-outer drive's live banks. A synchronous return releases the loan. An
+Keep resource, handle and cancellation checks at entry. The drive uses
+[actor-owned or pooled scratch](calls.md). Reentry cannot borrow the
+outer drive's live banks. A synchronous return releases any loan. An
 escaped computation needs its own exact lease.
 
 For example, if B adds a lazy cell and C changes its ordinary helper, an

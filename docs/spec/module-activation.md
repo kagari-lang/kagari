@@ -7,11 +7,9 @@ immutable products, Runtime-owned current state and prepared final call bindings
 Import resolution is a compile-time and link-time operation. It does not execute script code. Cyclic imports are allowed when their declarations and linked contracts are valid.
 
 An `Engine` links the complete verified executable closure against its sealed
-providers before returning a `Program`. The SDK's `Program::actor` and the
-lower-level `Program::runtime` create independent actors. `Program::into_shared`
-provisions a live installation whose actors observe compatible publication.
-Each actor owns its heap, Host capabilities, static cells, tasks and limits.
-Import resolution performs no initialization.
+providers. The [SDK `Program`](embedding-api.md#installed-programs-and-public-paths)
+creates independent actors. Each actor owns its heap, Host capabilities,
+static cells, tasks and limits. Import resolution performs no initialization.
 
 ## Reload scope
 
@@ -24,7 +22,7 @@ business libraries, follows the same compatible publication rules. There is
 no package annotation, manifest switch or per-dependency opt-out.
 
 This boundary applies to source, package graphs, applications and native
-successors. Interpreter and JIT actors follow their installation. Static AOT
+successors. Live interpreter and JIT actors follow their installation. Static AOT
 rejects all successors. Reloadable AOT uses the same boundary subject to
 [entry requirements](aot.md#build-load-and-publication). Execution tier,
 fallback and the availability of source files do not change eligibility.
@@ -44,9 +42,12 @@ admitted that application is also fixed. Optimizations still require
 
 ## Live installations and call selection
 
-One linked program establishes the installation identity. `SharedProgram`
-publishes an `Update` while preserving that identity. Typed binding records the
-checked declaration and can be used by sibling actors of the same installation.
+One linked program establishes the installation identity. Publication through
+any clone of `Program` preserves that identity. An ordinary actor follows
+committed changes at outer entry. A fixed actor pins the committed image at
+creation. In the rules below, current code means the actor's adopted image.
+A typed binding records a checked declaration. Sibling actors of the same
+installation can use it.
 A nominal value, root, continuation or external Host capability also requires its
 own actor and generation checks. Equal names and identical executable bytes give
 an independently linked program a separate identity domain.
@@ -235,13 +236,13 @@ Preparation captures the expected live publication and verifies changed
 bindings and additions against installed contracts and providers.
 A compatibility failure rejects the update before any execution
 can depend on it. Keep the current image, handles, cells and source baseline intact.
-`SharedProgram::publish` serializes the single publication, rechecks the
+`Program::publish` serializes the single publication, rechecks the
 expected base and atomically installs the candidate. A stale or cancelled
 preparation leaves the current code unchanged. Preparation and publication are
 metadata operations and execute no candidate entries, initializers, callbacks or
-Host mutations. A running or parked activation retains its selected body. Its ordinary
-calls see the new publication after [actor adoption](#selected-code-and-adoption),
-not merely because another worker committed it.
+Host mutations. Synchronous reentry uses the same view as the outer turn.
+A parked activation retains its selected body. After a live actor adopts a
+change on a subsequent drive, ordinary calls from that body see the new code.
 
 One publication covers one complete installation, including affected imported
 modules. It is not a global update of every installation using a package. Code

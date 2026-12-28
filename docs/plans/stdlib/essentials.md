@@ -39,5 +39,5 @@ Core-only contract does not require a log provider or a dynamic formatter.
   fixture providers with the corresponding services.
 * **Host usability.** Provide a readable diagnostic summary with file,
   location and message while preserving structured records. Show a
-  background worker preparing reload against a cloned SharedProgram.
+  background worker preparing reload against a cloned SDK `Program`.
   Never hold a frame-loop lock during compilation.

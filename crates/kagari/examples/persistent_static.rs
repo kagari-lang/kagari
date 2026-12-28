@@ -1,7 +1,7 @@
 //! Persistent state, fixed recipes and current helper calls through the source embedding API.
 //! Run: cargo run -p kagari --example persistent_static --no-default-features --features source
 
-use kagari::{Engine, Executable, Runtime, SharedProgram, advanced::CancellationToken};
+use kagari::{Engine, Program, Runtime, advanced::CancellationToken};
 
 const V1: &str = r#"
 struct Box { var value: i32 }
@@ -21,7 +21,7 @@ pub fn ready() -> i32 { READY }
 pub fn late() -> i32 { LATE }
 "#;
 
-fn call(actor: &mut Runtime, program: &SharedProgram, entry: &str) -> i32 {
+fn call(actor: &mut Runtime, program: &Program, entry: &str) -> i32 {
     actor
         .call_with_cancel(
             program.bind::<(), i32>(entry).unwrap(),
@@ -34,7 +34,7 @@ fn call(actor: &mut Runtime, program: &SharedProgram, entry: &str) -> i32 {
 fn main() {
     let cancel = CancellationToken::default();
     let engine = Engine::builder().require_patch_support().build().unwrap();
-    let program = engine.compile(V1).unwrap().into_shared();
+    let program = engine.compile(V1).unwrap();
     let mut runtime = program.actor();
     let retained_current_code = program.bind::<(), i32>("current_code").unwrap();
 
@@ -89,7 +89,7 @@ fn main() {
     println!("First read of untouched LATE after reload: {late} (V1 recipe, V2 helper)");
 
     // A separate runtime installs new cells rather than reusing this installation.
-    let fresh = engine.compile(&v2).unwrap().into_shared();
+    let fresh = engine.compile(&v2).unwrap();
     let mut fresh_runtime = fresh.actor();
     let installed = (
         call(&mut fresh_runtime, &fresh, "next"),

@@ -28,9 +28,9 @@ shared storage, offsets and the process-local hash are not serialized.
 Physical source origins and file revisions are separate diagnostic inputs. Runtime
 handles and epochs identify an installation/generation, not another source field
 inside `ModuleIdentity`. [Package identity](packages.md#package-identity) defines
-source-derived families and exact selections. Linking returns a `Program`. Public paths
-resolve through its checked namespace, not source acquisition or physical
-executable slots. `into_shared()` enables publication. The [embedding specification](embedding-api.md#installed-programs-and-public-paths)
+source-derived families and exact selections. An SDK `Program` owns one
+installation. It resolves public paths through its checked namespace and
+coordinates compatible updates. The [embedding specification](embedding-api.md#installed-programs-and-public-paths)
 owns that API, and the [activation specification](module-activation.md#live-installations-and-call-selection)
 owns its lifecycle and call selection.
 

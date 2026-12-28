@@ -38,7 +38,7 @@ mod products;
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::standard;
 use kagari::{
-    Engine as SdkEngine, Error, Executable, Runtime,
+    Engine as SdkEngine, Error, Runtime,
     engine::{
         core_engine,
         source::{ArtifactOptions, SourceSession, export, prepare},
@@ -282,7 +282,7 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
     let checked = session
         .compile_source(SourceFile::new(uri, before))
         .unwrap();
-    let shared = engine.compile(before).unwrap().into_shared();
+    let shared = engine.compile(before).unwrap();
     let mut actor = shared.actor();
     let factory = shared.bind_async::<(), i32>("work").unwrap();
     let old = actor.submit_with_cancel(factory, (), &cancel).unwrap();
@@ -658,12 +658,11 @@ fn synchronous_entry_reload_preserves_dedicated_installations_and_call_cancellat
         .unwrap()
         .compile("fn main() -> i32 { 1 }")
         .unwrap();
-    let mut dedicated = program.actor();
-    let shared = program.into_shared();
-    let mut actor = shared.actor();
+    let mut dedicated = program.fixed_actor();
+    let mut actor = program.actor();
     let value = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();
     assert_eq!(value(&mut actor), Some(1));
-    shared.reload_source("fn main() -> i32 { 2 }").unwrap();
+    program.reload_source("fn main() -> i32 { 2 }").unwrap();
 
     let cancelled = CancellationToken::default();
     cancelled.cancel();

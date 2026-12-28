@@ -143,7 +143,7 @@ repository root with the SDK's `source` feature. The default member is
 The application includes both packages and needs no additional files.
 
 ```rust
-use kagari::{ArtifactInput, Engine, Executable};
+use kagari::{ArtifactInput, Engine};
 
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder().build()?;

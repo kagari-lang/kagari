@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use kagari::{Engine, Executable, ModuleBuilder, Result};
+use kagari::{Engine, ModuleBuilder, Result};
 
 use super::sample;
 

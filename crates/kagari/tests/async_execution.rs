@@ -3,7 +3,6 @@
 mod fixture;
 
 use std::{
-    cell::RefCell,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -19,17 +18,13 @@ use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::{
     compact::{
         CompactProviders, DriveStatus, FutureRoot, HostError, HostPackage, LinkError, NativeCtx,
-        NativeFault, NativeFn, NativeLinkFault, PendingNative, Program, StringRoot, TaskScopeRoot,
-        typed,
+        NativeFault, NativeFn, NativeLinkFault, PendingNative, SharedProgram, StringRoot,
+        TaskScopeRoot, typed,
     },
     error::RuntimeErrorKind,
 };
 
 type Requests = Sender<(i32, Completion<String>, CancellationToken)>;
-
-thread_local! {
-    static REQUESTS: RefCell<Option<Requests>> = const { RefCell::new(None) };
-}
 
 struct Request;
 
@@ -38,14 +33,14 @@ impl NativeFn for Request {
     type Output = PendingNative<StringRoot>;
 
     fn call(cx: &mut NativeCtx<'_, '_>, (value,): (i32,)) -> Result<Self::Output, NativeFault> {
-        let sender = REQUESTS.with_borrow(|slot| slot.as_ref().unwrap().clone());
+        let sender = cx.actor_data::<Requests>()?.clone();
         cx.pending::<String>(move |completion, producer| {
             assert!(sender.send((value, completion, producer)).is_ok());
         })
     }
 }
 
-fn provider_program(cancel: &CancellationToken) -> Program {
+fn provider_program(cancel: &CancellationToken) -> SharedProgram {
     let (contract, request) = fixture::provider();
     #[cfg(feature = "source")]
     let bytes = fixture::emit(
@@ -73,7 +68,7 @@ fn provider_program(cancel: &CancellationToken) -> Program {
         .unwrap()
         .into_parts()
         .0;
-    engine.link(product, cancel).unwrap()
+    engine.link(product, cancel).unwrap().into_shared()
 }
 
 #[cfg(not(feature = "source"))]
@@ -111,9 +106,8 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
         .bind_async::<(TaskScopeRoot, FutureRoot<StringRoot>), StringRoot>("scoped")
         .unwrap();
     let resumes = program.bind::<(), i32>("resumes").unwrap();
-    let (send, requests) = mpsc::channel();
-    assert!(REQUESTS.replace(Some(send)).is_none());
-    let mut actor = program.runtime(Default::default());
+    let (send, requests): (Requests, _) = mpsc::channel();
+    let mut actor = program.runtime_with_data(Default::default(), send);
 
     drop(actor.call_with_cancel(cold, (17,), &cancel).unwrap());
     assert!(
@@ -156,6 +150,9 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     assert!(peer.outcome().is_none());
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 0);
 
+    // The suspended peer must pick up the new destination when it calls request again.
+    let (send, follow_ups) = mpsc::channel();
+    *actor.actor_data_mut::<Requests>().unwrap() = send;
     let wake = Arc::new(Wakes::default());
     actor.set_task_waker(Waker::from(wake.clone()));
     thread::spawn(move || {
@@ -169,6 +166,11 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
         peer.outcome().is_none(),
         "host notification does not enter the actor"
     );
+    assert!(follow_ups.try_recv().is_err());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    let (value, complete, _) = follow_ups.try_recv().unwrap();
+    assert_eq!(value, 22);
+    assert!(complete.complete("ack".into()).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let text = peer.outcome().unwrap().result().unwrap();
     assert_eq!(actor.string(&text).unwrap(), "one reply 🦀");
@@ -176,7 +178,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 1);
     assert_eq!(wake.0.load(Ordering::SeqCst), 1);
     assert!(requests.try_recv().is_err());
-    drop(REQUESTS.take());
+    assert!(follow_ups.try_recv().is_err());
 }
 
 #[test]
@@ -190,9 +192,8 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
         .bind_async::<(FutureRoot<StringRoot>,), StringRoot>("receive")
         .unwrap();
     let resumes = program.bind::<(), i32>("resumes").unwrap();
-    let (send, requests) = mpsc::channel();
-    assert!(REQUESTS.replace(Some(send)).is_none());
-    let mut actor = program.runtime(Default::default());
+    let (send, requests): (Requests, _) = mpsc::channel();
+    let mut actor = program.runtime_with_data(Default::default(), send);
     let input = actor.call_with_cancel(cold, (4,), &cancel).unwrap();
     let running = actor
         .submit_with_cancel(receive, (&input,), &cancel)
@@ -215,5 +216,4 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
         "input.await"
     );
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 0);
-    drop(REQUESTS.take());
 }

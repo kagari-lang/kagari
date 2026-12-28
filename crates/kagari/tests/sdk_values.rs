@@ -23,6 +23,7 @@ mod shared;
 #[path = "sdk_values/ui.rs"]
 mod ui;
 
+use std::{cell::Cell, sync::Arc};
 #[cfg(feature = "derive")]
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -528,7 +529,7 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         if demand.field == "scores" && demand.owner.name() == Some("Ranking")),
         "{error}"
     );
-    let program = consumer.compile_module("game", script)?.into_shared();
+    let program = consumer.compile_module("game", script)?;
     let build = program.bind::<(Vec<(i32, i64)>,), Ranking>("build")?;
     program.reload_source(script)?;
     let board = program.actor().call(build, (vec![(2, 3), (2, 7)],))?;
@@ -711,6 +712,53 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
 }
 
 #[test]
+fn context_callbacks_use_actor_data_without_host_handles() -> kagari::Result<()> {
+    #[derive(Default)]
+    struct Room {
+        score: Cell<i32>,
+        lease: Arc<()>,
+    }
+
+    let engine = Engine::builder()
+        .module("game", |module| {
+            module.func_with_ctx("add_score", |cx: &mut NativeCtx<'_, '_>, n: i32| {
+                if n != 0 {
+                    *cx.actor_data_mut::<Room>()?.score.get_mut() += n;
+                }
+                Ok::<_, NativeFault>(cx.actor_data::<Room>()?.score.get())
+            })
+        })?
+        .build()?;
+    let program = engine.compile(include_str!("fixtures/sdk/actor-data.kgr"))?;
+    let reward = program.bind::<(i32,), i32>("reward")?;
+    let mut a = program.actor_with_data(Room::default());
+    let mut b = program.actor_with_data(Room::default());
+    *b.actor_data_mut::<Room>().unwrap().score.get_mut() = 100;
+    assert_eq!(a.call(reward, (5,))?, 5);
+    assert_eq!(b.call(reward, (5,))?, 105);
+    let room = a.actor_data::<Room>().unwrap();
+    assert_eq!(room.score.get(), 5);
+    let lease = Arc::downgrade(&room.lease);
+    drop(a);
+    assert!(lease.upgrade().is_none());
+    assert_eq!(b.call(reward, (0,))?, 105);
+
+    let unrelated = program.bind::<(), i32>("unrelated")?;
+    for (mut actor, amount, message) in [
+        (program.actor(), 0, "actor has no data"),
+        (program.actor_with_data(()), 1, "actor data type mismatch"),
+    ] {
+        assert!(actor.actor_data::<Room>().is_none());
+        assert!(actor.actor_data_mut::<Room>().is_none());
+        let error = actor.call(reward, (amount,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+        assert_eq!(error.to_string(), NativeFault::Failed(message).to_string());
+        assert_eq!(actor.call(unrelated, ())?, 42);
+    }
+    Ok(())
+}
+
+#[test]
 fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kagari::Result<()> {
     let defaults = RuntimeLimits::default();
     assert_eq!(defaults.max_stack_bytes, 8 * 1024 * 1024);
@@ -728,14 +776,17 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
     let program = engine.compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
     let write = program.bind::<(String,), String>("write")?;
     let calls = program.bind::<(), i32>("calls")?;
-    let dedicated_default = program.actor();
+    let dedicated_default = program.fixed_actor();
     let overrides = RuntimeLimits {
         max_heap_bytes: 4096,
         ..defaults
     };
-    let dedicated = program.actor_with_limits(overrides);
-    let shared = program.into_shared();
-    for mut actor in [dedicated, shared.actor_with_limits(overrides)] {
+    let dedicated = program.fixed_actor_with_limits(overrides);
+    for mut actor in [
+        dedicated,
+        program.actor_with_limits(overrides),
+        program.actor_with_limits_and_data(overrides, ()),
+    ] {
         let err = actor.call(write, ("12345".into(),)).unwrap_err();
         assert_eq!(
             err.conversion_stage(),
@@ -748,7 +799,11 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
         assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(actor.call(calls, ())?, 1);
     }
-    for mut actor in [dedicated_default, shared.actor()] {
+    for mut actor in [
+        dedicated_default,
+        program.actor(),
+        program.actor_with_data(()),
+    ] {
         assert_eq!(
             actor.call(calls, ()).unwrap_err().kind(),
             RuntimeErrorKind::StackOverflow

@@ -1,6 +1,6 @@
 //! Script suites exercise the public SDK with one installed Rust provider.
 use crate::{
-    Engine, Error, Executable, Result, RuntimeErrorKind, RuntimeLimits,
+    Engine, Error, Result, RuntimeErrorKind, RuntimeLimits,
     advanced::{BindError, CancellationToken},
 };
 use std::{

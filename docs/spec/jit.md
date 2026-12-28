@@ -129,8 +129,8 @@ publication encoding on large directories.
 Workers own immutable projected input. They cannot borrow an actor,
 enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
-`Program::tiered_stats` describes its exact image and
-`SharedProgram::tiered_stats` describes the current publication. Each
+At the Compact layer, `Program::tiered_stats` describes its exact image
+and `SharedProgram::tiered_stats` describes the current publication. Each
 reports completed batches, published entries, text bytes, installed table
 bytes and the first bounded diagnostic. Tables cover the wire index,
 sparse units, machine origins and current leaf directory. They exclude

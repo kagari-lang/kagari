@@ -1,9 +1,7 @@
 //! Identical positive loops with different materialized call chains on zero.
 
 use super::{Kernel, N, measure, setup};
-use kagari::{
-    Engine, Executable, Program, Result, Runtime, RuntimeErrorKind, RuntimeLimits, TypedFunc,
-};
+use kagari::{Engine, Program, Result, Runtime, RuntimeErrorKind, RuntimeLimits, TypedFunc};
 
 const NESTED: &str = include_str!("admission.kgr");
 const EXPECTED: i32 = N * (N + 1) / 2;

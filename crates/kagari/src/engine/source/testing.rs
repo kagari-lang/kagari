@@ -6,10 +6,11 @@ use super::{
     compilation::{lowering_error, verify_mir},
     driver::{Driver, emit},
 };
-use crate::{CompileResult, Engine, Executable, Program, Result, TypedFunc, error::EmbeddingError};
+use crate::{CompileResult, Engine, Result, TypedFunc, error::EmbeddingError, program::Limits};
 use kagari_base::cancellation::CancellationToken;
 use kagari_compiler::source::program::prepare_test_program;
 use kagari_package::snapshot::ProgramInputs;
+use kagari_runtime::compact::Program;
 use kagari_sema::{
     db::ProjectView,
     program::testing::{TestDeclaration, TestInventory},
@@ -50,11 +51,7 @@ impl CheckedTests {
         };
         let mir = verify_mir(prepared, None)?;
         let verified = emit(mir, &options, Driver::default().with_jobs(self.jobs))?;
-        let program = Program {
-            inner: engine.engine.link(verified, cancel)?,
-            limits: engine.limits,
-            replay: None,
-        };
+        let program = engine.engine.link(verified, cancel)?;
         let mut entries = Vec::with_capacity(names.len());
         for (case, path) in self.cases().iter().zip(names) {
             cancel.check()?;
@@ -66,7 +63,11 @@ impl CheckedTests {
                 function: program.bind::<(), ()>(&path)?,
             });
         }
-        Ok(TestSuite { program, entries })
+        Ok(TestSuite {
+            program,
+            limits: engine.limits,
+            entries,
+        })
     }
 }
 
@@ -157,6 +158,7 @@ fn analyze(
 /// session or actor survives preparation.
 pub struct TestSuite {
     program: Program,
+    limits: Limits,
     entries: Vec<Entry>,
 }
 
@@ -170,16 +172,15 @@ struct Entry {
 impl TestSuite {
     /// Iterate in canonical module and function order without running script code.
     pub fn cases(&self) -> impl ExactSizeIterator<Item = TestCase<'_>> + '_ {
-        self.entries.iter().map(|entry| TestCase {
-            program: &self.program,
-            entry,
-        })
+        self.entries
+            .iter()
+            .map(|entry| TestCase { suite: self, entry })
     }
 }
 
 /// One test bound to the installation that checked its declaration.
 pub struct TestCase<'suite> {
-    program: &'suite Program,
+    suite: &'suite TestSuite,
     entry: &'suite Entry,
 }
 
@@ -208,9 +209,12 @@ impl TestCase<'_> {
     /// Run with the installation's limits and a per-invocation cancellation token.
     pub fn run_with_cancel(&self, cancel: &CancellationToken) -> Result<()> {
         cancel.check()?;
+        let limits = self.suite.limits;
         Ok(self
+            .suite
             .program
-            .actor()
+            .runtime(limits.runtime)
+            .with_conversion_limits(limits.conversion)
             .call_with_cancel(self.entry.function, (), cancel)?)
     }
 }

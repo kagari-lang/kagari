@@ -5,54 +5,68 @@ description: Publish compatible script updates atomically while preserving activ
 
 import { page, source } from '@site/links.mjs';
 
-Kagari supports **atomic live code replacement** on a `SharedProgram`—letting
-you tweak rules, formulas, or gameplay logic while the host keeps running and
-in-flight state stays safe.
+A `Program` publishes compatible updates atomically for one or many
+actors. Keep the same runtime and bound handles to preserve script state.
 
-## Publish a source update
+## Updating a script
 
-Compile with `source`, call `.into_shared()` **before** creating actors, and
-keep the bound handle. `reload_source` replaces a single loose source; for
-multiple files or packages use `reload_files`, `reload_package` or
-`reload_package_from` with the original compilation context.
+An ordinary `actor()` follows updates. To compare behavior across revisions,
+use `fixed_actor()` to create a second instance with fresh state and the
+code committed at its creation.
+
+Source updates require the default `source` feature. This example uses
+`require_patch_support()` to reject execution-only programs at link time.
+A host can publish binary patches without enabling `source`.
 
 ```rust
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder().require_patch_support().build()?;
-    let program = engine.compile("pub fn rate() -> i32 { 10 }")?.into_shared();
+    let program = engine.compile("pub fn rate() -> i32 { 10 }")?;
     let rate = program.bind::<(), i32>("rate")?;
     let mut actor = program.actor();
+    let mut control = program.fixed_actor();
 
     assert_eq!(actor.call(rate, ())?, 10);
 
     program.reload_source("pub fn rate() -> i32 { 25 }")?;
     assert_eq!(actor.call(rate, ())?, 25);
+    assert_eq!(control.call(rate, ())?, 10);
     Ok(())
 }
 ```
 
+## Updating packages and publishing patches
+
+Use `reload_source` for a single source document. For a package loaded with
+`compile_package`, poll for disk edits with `reload_changed()`. Submit
+in-memory edits with `reload_files`, or reread the project using
+`reload_package` or `reload_package_from`.
+
+For binary updates, the host chooses the modules a patch may change. Use
+`prepare_patch(bytes, &owners, &cancel)` to verify the patch against the
+current revision and `publish(draft)` to commit it. A successful binary
+publication discards the source replay context. Loading a complete
+`.kbc` or `.kapp` with `Engine::load` creates a separate installation.
+
 ## How call selection works across versions
 
-For a binary update, use `prepare_patch(bytes, &owners, &cancel)` with the
-modules the host authorizes, then `publish(draft)`. A complete `.kbc` or `.kapp`
-is an initial load, not a patch. Publishing an independent patch discards the
-source replay context.
-
-An actor adopts the current publication on outer entry or a scheduler drive.
-Synchronous reentry keeps that selection for the turn. In the table, “current”
-means the revision this actor has adopted.
+An ordinary actor adopts committed updates on the next outer entry or
+drive. Synchronous reentry keeps the turn's existing view. Fixed actors
+continue to use the image captured at creation.
 
 | Kind of computation | Which version runs after reload? |
 | --- | --- |
-| New calls through existing `TypedFunc` bindings | **Current version** |
-| Ordinary direct, interface, and helper calls | **Current version** |
-| Already-active call frames on the stack | **Pinned version** (inner helper calls use the current version) |
-| Already-created closures and cold `Future`s | **Pinned body & type environment** (inner helper calls use the current version) |
-| Queued / admitted `Task`s | **Pinned entry** until completion |
+| Calls through existing `TypedFunc` bindings | Actor's adopted version |
+| Ordinary direct, interface, and helper calls | Actor's adopted version |
+| Already-active frames | Original body |
+| Already-created closures and cold `Future`s | Original body and type environment |
+| Admitted queued calls | Entry selected at admission |
 
-A retained initializer recipe can also keep old code alive.
+Ordinary calls inside a resumed body use the actor's adopted version.
+Old code stays alive while required by fixed actors, frames, closures,
+tasks or retained static initializers.
 
 ## Persistent `static` cells across reload
 

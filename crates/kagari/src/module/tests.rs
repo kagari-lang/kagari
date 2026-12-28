@@ -1,8 +1,8 @@
 mod array_loans;
 
 use crate::{
-    Completion, Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx,
-    NativeFault, NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,
+    Completion, Engine, Error, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
+    NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,
     advanced::{
         CancellationToken, ConversionLimits, DefinitionId, DefinitionKind, HostCtx,
         HostDeclaration, HostFn, InstallError, LinkError, Managed, ManagedOutput, ModuleIdentity,
@@ -40,6 +40,7 @@ impl HostFn for ReadLevel {
         cx: &mut HostCtx<'_, 'call, '_>,
         (player,): (NativeRef<'call, SharedHost<Player, Player>>,),
     ) -> std::result::Result<i32, NativeFault> {
+        *cx.actor_data_mut::<u32>()? += 1;
         cx.read(&player, |player| player.level)
     }
 }
@@ -178,15 +179,17 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
     let install = || Engine::builder().add_modules([inventory(2)?, combat(COMBAT)?]);
     let engine = install()?.build()?;
     let source = include_str!("../../tests/fixtures/sdk_modules.kgr");
-    let live = engine.compile(source)?.into_shared();
+    let live = engine.compile(source)?;
     let hit = live.bind_scoped::<Player, (), i32>("hit")?;
-    let mut actor = live.actor();
+    let mut actor = live.actor_with_data(0_u32);
     let mut player = Player { hp: 100, level: 3 };
     assert_eq!(actor.scope_host(&hit, &mut player, ())?, 79);
     assert_eq!((player.hp, player.level), (79, 3));
+    assert_eq!(actor.actor_data::<u32>(), Some(&1));
     live.reload_source(include_str!("../../tests/fixtures/sdk/hit-update.kgr"))?;
     assert_eq!(actor.scope_host(&hit, &mut player, ())?, 76);
     assert_eq!(player.hp, 76);
+    assert_eq!(actor.actor_data::<u32>(), Some(&2));
 
     let bytes = engine.export_bytes(source)?;
     let (_, attachment) =
@@ -249,10 +252,11 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
     ] {
         let program = installation.load_bytes(&bytes)?;
         let run = program.bind_scoped::<Player, (), i32>("hit")?;
-        let mut actor = program.actor();
+        let mut actor = program.actor_with_data(0_u32);
         let mut player = Player { hp: 100, level: 3 };
         assert_eq!(actor.scope_host(&run, &mut player, ())?, result);
         assert_eq!((player.hp, player.level), (hp, 3));
+        assert_eq!(actor.actor_data::<u32>(), Some(&1));
         assert_eq!(actor.jit_entries(), u64::from(jit), "hit");
     }
     Ok(())

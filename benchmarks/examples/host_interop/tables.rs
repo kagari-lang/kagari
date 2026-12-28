@@ -2,7 +2,7 @@
 //! Setup ends with a live actor and a root. Each execution reuses that root.
 use std::{sync::Arc, time::Instant};
 
-use kagari::{Engine, Executable, KagariValue, Result, Root, Shared, SharedType};
+use kagari::{Engine, KagariValue, Result, Root, Shared, SharedType};
 
 use super::sample;
 

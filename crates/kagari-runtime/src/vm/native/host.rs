@@ -29,6 +29,28 @@ pub struct HostCtx<'view, 'call, 'vm> {
 }
 
 impl<'call> HostCtx<'_, 'call, '_> {
+    /// Borrow this actor's Rust data under the same rules as [`NativeCtx::actor_data`].
+    pub fn actor_data<T: Any + Send>(&self) -> Result<&T, NativeFault> {
+        self.native.actor_data()
+    }
+
+    /// Edit this actor's Rust data. End the borrow before reentry or Host
+    /// payload access. Existing Host reservations remain in effect.
+    ///
+    /// ```compile_fail,E0499
+    /// use kagari_runtime::compact::{HostCtx, NativeFault, TypedFunc};
+    ///
+    /// fn nested(cx: &mut HostCtx<'_, '_, '_>, f: TypedFunc<(), ()>) -> Result<(), NativeFault> {
+    ///     let count = cx.actor_data_mut::<i32>()?;
+    ///     cx.reenter(f, ())?;
+    ///     *count += 1;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn actor_data_mut<T: Any + Send>(&mut self) -> Result<&mut T, NativeFault> {
+        self.native.actor_data_mut()
+    }
+
     pub fn cancel(&self) -> &CancellationToken {
         self.native.cancel()
     }
@@ -112,6 +134,30 @@ impl Drop for HostCtx<'_, '_, '_> {
 }
 
 impl<'call, 'vm> NativeCtx<'call, 'vm> {
+    /// Borrow the current actor's Rust data. Missing data or a different
+    /// concrete type fails the lookup. A prior terminal failure takes precedence.
+    /// Workers must take owned inputs. The context loan cannot escape.
+    ///
+    /// ```compile_fail,E0521
+    /// use kagari_runtime::compact::NativeCtx;
+    ///
+    /// fn start(cx: &NativeCtx<'_, '_>) {
+    ///     let count = cx.actor_data::<i32>().unwrap();
+    ///     std::thread::spawn(move || *count);
+    /// }
+    /// ```
+    pub fn actor_data<T: Any + Send>(&self) -> Result<&T, NativeFault> {
+        self.execution.check_reentry_failure()?;
+        self.execution.actor_data.get()
+    }
+
+    /// Edit this actor's Rust data for the duration of the context borrow.
+    /// Lookup errors match [`Self::actor_data`]. Edits survive traps and cancellation.
+    pub fn actor_data_mut<T: Any + Send>(&mut self) -> Result<&mut T, NativeFault> {
+        self.execution.check_reentry_failure()?;
+        self.execution.actor_data.get_mut()
+    }
+
     fn host_handle_at(&self, index: usize) -> Result<HostHandle, Fault> {
         let slot = self.execution.scratch.refs[index];
         // SAFETY: the coordinate is within the checked rooted outgoing window.

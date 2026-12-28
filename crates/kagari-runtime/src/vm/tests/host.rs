@@ -502,6 +502,7 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     }
                 };
                 let mut execution = Execution {
+                    actor_data: &mut Default::default(),
                     conversion_limits: Default::default(),
                     native: None,
                     observation: None,
@@ -827,6 +828,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
         let during_store = CancellationToken::default();
         let mut scratch = Scratch::default();
         let execution = Execution {
+            actor_data: &mut Default::default(),
             conversion_limits: Default::default(),
             native: None,
             observation: None,
@@ -981,6 +983,7 @@ fn probe_storage_operand(
         }
     };
     let result = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,

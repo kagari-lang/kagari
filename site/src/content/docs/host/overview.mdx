@@ -27,10 +27,9 @@ and calls the script's public `split_text` function with typed Rust values:
 | Type | Role | Threading |
 | --- | --- | --- |
 | **`Engine`** | Owns installed native modules, optional stdlib profile, and compiler/loader setup. | Immutable once built; shareable across programs. |
-| **`Program`** | A detached, verified image. | Actors created from it keep that image. |
-| **`SharedProgram`** | A live installation created by `program.into_shared()`. | Clones share publication history; create actors from this installation to follow reloads. |
-| **`TypedFunc<Args, Ret>`** | A handle checked by `program.bind::<Args, Ret>("name")`. | Reusable within its installation across compatible updates. |
-| **`Runtime`** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
+| **`Program`** | Owns a linked installation and publishes compatible updates for one or many actors. | Shareable across threads. Clones share the same revision and publication rights. |
+| **`TypedFunc<Args, Ret>`** | A statically checked handle returned by `program.bind::<Args, Ret>("name")`. | Reusable across calls and compatible reloads. |
+| **`Runtime` (actor)** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
 
 ## Selecting standard library modules
 
@@ -47,8 +46,8 @@ explicitly on `Engine::builder()`:
 
 ## Calling conventions and argument tuples
 
-Import `kagari::Executable` for `bind`. In `program.bind::<Args, Ret>("name")`,
-`Args` is a **Rust tuple**:
+Call `program.bind::<Args, Ret>("name")` directly on the program.
+Use a **Rust tuple** for `Args`.
 
 - `()` — zero arguments
 - `(String,)` — one argument (note the trailing comma!)

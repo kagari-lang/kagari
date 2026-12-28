@@ -1,4 +1,4 @@
-use kagari::{Engine, Executable, Result as KagariResult};
+use kagari::{Engine, Result as KagariResult};
 use kagari_runtime::compact::StringRoot;
 #[cfg(feature = "jit-dump")]
 use kagari_runtime::compact::jit::measure_invocation;

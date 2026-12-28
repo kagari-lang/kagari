@@ -126,6 +126,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         consumed = Some((frame.body, unused));
     };
     let mut execution = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,
@@ -278,6 +279,7 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
     vm.heap.fail_object_allocation = true;
     let scratch = vm.dedicated.as_deref_mut().unwrap();
     let mut execution = Execution {
+        actor_data: &mut Default::default(),
         conversion_limits: Default::default(),
         native: None,
         observation: None,
