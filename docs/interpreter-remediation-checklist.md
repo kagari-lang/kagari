@@ -940,7 +940,7 @@ keeps ownership of slot and destination contracts.
 | A4c entry `Poll`; A4d reference-window clearing | IE06 and IE07 |
 | A2c and A2d sealed read wire replacement | IE13 |
 | P0.4 and A1a–A1c startup | unchanged; stays in the compact review's [§9.1](compact-performance-review.md#91-p04-design-direction-refining-in-parallel--do-not-block-hot-path-work) |
-| BO09–BO12 [prepared scalar execution](bytecode-optimization-plan.md#prepared-scalar-execution-follow-up-bo09-bo12) | prior art for IE01 on the retired runtime |
+| BO09–BO12 [prepared scalar execution](bytecode-optimization-plan.md) | prior art for IE01 on the retired runtime |
 | [IP09](interpreter-performance-plan.md#ip09--internal-call-admission-and-return) and [IP10](interpreter-performance-plan.md#ip10--instruction-and-operand-model) | design constraints still apply; their runtime was retired |
 
 ## 7. What stays as is

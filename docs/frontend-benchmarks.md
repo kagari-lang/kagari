@@ -279,6 +279,59 @@ Source backing, shared standard sources and process facilities remain alive thro
 zero and are not inherently a leak. Unlike the narrower AST parser/view window,
 this checkpoint does not mean every process owner has been released.
 
+## Checking route controls
+
+Compare the [same operations](#hir-workloads-and-query-routes) before and after
+a change. Keep the [syntax experiments](architecture/syntax.md#storage-decisions-and-counterexamples)
+separate from typed checking. For Sema, record declaration preparation,
+selected-body checks, full snapshots, direct completions, retries, solver
+rounds and release costs separately. Run counting instrumentation outside
+ordinary timing. The following historical controls explain why.
+
+- **Storage versus reuse.** FA04 (`9f79426a5` versus `1e5a3e0a2` with the
+  matching workload driver) reduced first-snapshot requested bytes on
+  `plain/96` from 47.05 to 44.05 MB and `many_small_functions/384` from
+  46.49 to 43.60 MB. Moving spans alone had slightly **increased** both.
+  This was owned per-body storage, not a borrowed-arena cutover. On FA05
+  the plain sample retained 30.33 MB but one cold snapshot moved 1,484 →
+  1,504 ms. These are single observations, not throughput or RSS evidence.
+- **Keep the previous result alive.** FA06 versus `52500e4c0` on
+  `dependency_edit/96` (three interleaved pairs) moved the body-edit snapshot
+  541.899 → 58.400 ms while cold analysis moved 552.414 → 571.856 ms.
+  The unchanged selected-body route reused the actual view. After releasing
+  views the database still held about 2.3 MB extra until its own release.
+  Compare [fresh versus retained requests](performance-baseline.md),
+  not just the cost of reading a held result.
+- **Candidate and inference costs.** SE01's two-pair `generic/96` cold sample
+  moved 1,498 → 259 ms, not a measurement of dense impl throughput. SE02
+  versus `67b771484` (seven pairs) gave 1.013 for the same route despite a
+  fast repeated single-key proof. A signature-edit drop ratio of 1.358 did
+  not reproduce consistently: 13 further pairs gave 1.091 for result release
+  and 1.035 including the database. Splitting drops shifted the variation;
+  do not attribute it to retained proof caches. SE03 versus `38b3635ec`
+  (five pairs) reduced requests by 1.7–2.2% across four workloads without
+  reducing measured peak bytes or solver rounds.
+- **Direct versus forced solver.** SE04 versus `616e059f7` (five pairs)
+  measured cold ratios of 0.497, 0.484 and 0.661 on `plain`, `generic` and
+  `dependency_edit` at 96, but 0.993 for the selected body. Instrumented
+  controls saw no retries on those suites or `many_small_functions/384`.
+  Instead generate 96 functions starting `var total = x + 0;`, followed by
+  24 `total += 1;` writes and `val step = 1; total + step`. All retried.
+  Against forcing the solver for just those functions in the same counting
+  build, the trial cost 1.091 cold and 1.114 after signatures, with more
+  requests but unchanged peak. This prices a discarded prefix, not real
+  fallback frequency. Later operand-context corrections were not timed.
+  See the [SE05 gate](hir-model-review.md#se05-entry-criteria).
+
+These Windows build 26300 x64 samples used Intel family 6 model 151 (24
+logical CPUs), Rust 1.100.0, default features and Cargo parallelism, fresh
+processes and scenario databases, builds excluded. FA used optimized bench
+profiles; SE used release, serial alternating processes, one warmup and no
+OS cache-flush guarantee. Report requested bytes above the allocation-window
+baseline separately from operation medians and paired elapsed-time ratios.
+The campaigns are not one continuous comparison. Do not multiply their ratios
+or substitute old archives for matching contemporary controls.
+
 ## HIR archives and comparisons
 
 Archives made with a different HIR harness or runner, including reports with

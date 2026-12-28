@@ -28,7 +28,7 @@ which checks survive the handoff. For a concrete operation, start here:
 | Operation | Reading path |
 | --- | --- |
 | Parse and check a declaration | [Grammar](kagari.ebnf) → [syntax tree](architecture/syntax.md) → [HIR](architecture/hir.md) → [worked example](architecture/hir-flow.md) |
-| Compile a generic call | [Compiler and MIR](compiler-mir-architecture-design.md) → [Compact verification](architecture.md#compact-verification-boundary) → [native lowering](native-execution-architecture-design.md) |
+| Compile a generic call | [Compiler and MIR](architecture/compiler.md) → [Compact verification](architecture.md#compact-verification-boundary) → [native lowering](native-execution-architecture-design.md) |
 | Execute or replace code | [Runtime walkthrough](architecture/runtime-reading-guide.md) → [ownership](architecture/runtime.md) → [calls](architecture/runtime/calls.md), [scalar execution](architecture/runtime/scalar-execution.md) or [publication](architecture/runtime/reload.md) |
 | Suspend a task or collect memory | [Async execution](async-execution-design.md), [collector](gc-implementation-design.md) |
 | Build a tool | [Compile-time reflection](architecture/compile-time-reflection.md), [language server and editing](lsp-architecture-design.md), [script tests](script-testing-design.md) |

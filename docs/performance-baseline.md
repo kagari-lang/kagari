@@ -4481,7 +4481,7 @@ is in session construction and package loading.
 
 Initial A at `7e0acd701`, final B at `c313ad10e`, clean main.
 Use the [full protocol](#ie14-m1-max-controls-2026-12-14) and
-[study](compiler-mir-modernization-plan.md#oc01oc10-cross-function-optimization-and-abstraction-costs).
+[study](compiler-mir-modernization-plan.md).
 Apple M1 Max 32 GiB, macOS 26.6.2 ARM64, Rust/Cargo 1.100.0, LLVM 23.1.5,
 Cranelift 0.137.1, Release opt-level 3, default jobs. Warm Cargo targets,
 locked dependencies, source, jit, stdlib, vendored PUC Lua 5.4.9.
@@ -4504,7 +4504,7 @@ A had 14 KBC hits and 258.18 s in workers. B wall 250.48 s, setup 2.32 s
 including Cargo 0.10 s, KBC 1.99 s for 14 misses in four compiler
 processes, workers 248.16 s. B load averages 12.27/10.95/10.44 →
 2.13/5.76/8.24, no reported thermal or power warning. The
-[initial session](compiler-mir-modernization-plan.md#oc01-starting-evidence)
+[initial session](compiler-mir-modernization-plan.md)
 finished with much higher load. No processor affinity or hardware
 counter attribution.
 
@@ -4532,7 +4532,7 @@ Leads 6 → 10. All VM medians improved across live sessions. Largest
 gain List. Smallest Sieve. Only List met its named challenge. Queens
 crosses parity between rounds. Overall, micro and macro remain below
 1.15×. Use the independent comparison for the VM effect. The
-[first integrated worker](compiler-mir-modernization-plan.md#oc10-array-payload-follow-up)
+[first integrated worker](compiler-mir-modernization-plan.md)
 also had a different live Lua denominator. For instance List ran
 in 559.57 then 561.11 ms yet scored 0.9963× then 1.0373× Lua.
 Do not attribute the change in lead count to the array rule.
@@ -4653,7 +4653,7 @@ Even flat branches and Host controls shifted. The direct field loop can
 forward a stored value where the replaceable method cannot. The shared proof removes physical call
 work in Forward. An ordinary VM Step still has a staged argument and
 a dispatch. The JIT fast arm also removes the packet and helper.
-See [ablation](compiler-mir-modernization-plan.md#oc03oc04-current-image-substitution)
+See [ablation](compiler-mir-modernization-plan.md)
 and [machine code](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
 
 ### OC10 reload and retirement
@@ -4711,7 +4711,7 @@ code retain those weak references.
 
 ### OC10 collection controls
 
-Rebuild the [collection harness](compiler-mir-modernization-plan.md#ie21-collections-callbacks-and-sealed-storage)
+Rebuild the [collection harness](compiler-mir-modernization-plan.md)
 at each revision. Run the same setup and independent checks on each
 product before measurement. VM only, no observer for time, ns per
 unit, two orders, three warmups and eleven samples. Record canonical
@@ -4803,7 +4803,7 @@ not other runtime helpers.
 | tuple | 200007 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 0 |
 | guard_checks | 262158 | 1 | 65538 | 65539 | 0 | 0 | 0 | 0 | 65537 | 0 | 3 | 3 | 0 | 0 |
 
-Object reservations follow the [OC02 method](compiler-mir-modernization-plan.md#oc02-single-struct-enum-storage).
+Object reservations follow the [OC02 method](compiler-mir-modernization-plan.md).
 The peak is charged live bytes when reserving. The root count is the
 largest VM root slice at a sweep. No sweep yields zero for the last
 two sweep statistics. Separately owned buffer capacity and executable
@@ -4842,19 +4842,19 @@ in each. Mutable callbacks in each also remain physical. Each constructs
 6,256 objects over 6,250 eight-item batches. The array wrapper change
 removed 5,461,000 Storage objects and 87,376,000 object bytes, with
 1,999 → 1,499 sweeps. Compare the [fixed executable and fixed product
-controls](compiler-mir-modernization-plan.md#oc10-array-payload-follow-up).
+controls](compiler-mir-modernization-plan.md).
 
 Separate sizes via size_of on the counted build. The matched Forward
 image has 281 bodies of which 10 have actions, 135 closure table slots
 and 4 interface contracts. Header change +24 B per body, +8 B per
 closure slot and +16 B per interface contract amount to 7,888 B
 additional inline storage in those arrays. This excludes allocator
-rounding and transient verification data. See [review](compiler-mir-modernization-plan.md#oc10-integrated-decision)
+rounding and transient verification data. See [review](compiler-mir-modernization-plan.md)
 for code and metadata costs.
 
 ### OC10 compiler scale
 
-Repeat [OC05](compiler-mir-modernization-plan.md#oc05-sealed-liveness-results)
+Repeat [OC05](compiler-mir-modernization-plan.md)
 with both integrated products. Warm Core session per process, two processes
 per version with the same input order. A/B ms through link, MIR ms,
 emission ms, allocator peak MB in the largest phase, B final blocks,
@@ -5077,7 +5077,7 @@ RSS or a general bound on retained generations or interned names.
 Compare all 14 verified full KBC inputs including repeated libraries.
 All hashes change, including shared interpolation code. The final
 worker and IE19 C3 have byte-identical KBC inputs. Use the
-[flow diagnostic](compiler-mir-modernization-plan.md#ie19-producer-placement-and-sliding-calls)
+[flow diagnostic](compiler-mir-modernization-plan.md)
 on each set. Count each final body definition once per product.
 Start blocks at entry, targets and the next instruction after any
 successor set other than a single fallthrough. Both have 3,778 bodies,
@@ -5101,13 +5101,13 @@ avoided. Dispatches 3,476,307,543 (reconstructed) → 3,475,572,830
 (counted). The 541,405 omitted copies remove one reference source read
 and one staging write apiece. No reduction in mandatory verification,
 root checks or Native crossings. Window restoration and traceable
-references are distinguished in [IE19](compiler-mir-modernization-plan.md#ie19-consumers-and-outgoing-capacity).
+references are distinguished in [IE19](compiler-mir-modernization-plan.md).
 
 Mach-O worker bytes 25,592,752 → 25,624,416 including fixture growth.
 With identical fixtures 25,625,728 → 25,624,416. Matched text
 12,961,640 → 12,963,560 B, Rust drive 15,512 → 17,128 B with
 234 → 295 static SP references. The final ARM segment including its
-table occupies 3,544 B. See [IE22](compiler-mir-modernization-plan.md#ie22-portable-selection-and-arm64-numeric-exits)
+table occupies 3,544 B. See [IE22](compiler-mir-modernization-plan.md)
 for machine checks and mixed-width regressions.
 
 ## IE14 M1 Max controls 2026-12-14
@@ -5209,7 +5209,7 @@ placement matter. Check elimination on the same input and body.
 Temporary Release SDK example, no default features, source + jit,
 same IE14 host and jobs. VM uses no native backend. Warm Core session,
 fixed literal vocabulary, same whole-file replacement base and a fresh
-complete successor on every edit. The [plan](compiler-mir-modernization-plan.md#ie18-linked-interpreter-candidates)
+complete successor on every edit. The [plan](compiler-mir-modernization-plan.md)
 describes the discarded alternate-record candidate A. Use the
 [source update test](../crates/kagari/tests/async_facade/typed_calls.rs)
 for the retained closure pattern and [publication boundary](spec/module-activation.md#publication-boundary)
@@ -5597,7 +5597,7 @@ order `7fb7ff74ca9122b6b097b213bc3597f3c388942053cb5cfe296099a7f9f501a5`.
 Candidate `74b67c26d69c5c109222b83f739309aa5f368bf0ba910e4bf8beff08e0cc4065`,
 25,588,160 bytes, incremental Cargo 8.95 s. Dispatch 14,716 → 15,584 B.
 No change to dynamic dispatch count. Dev ABBA saved 7.13% over 14 cases.
-The separate [arithmetic controls](compiler-mir-modernization-plan.md#ie10-typed-execution-selection)
+The separate [arithmetic controls](compiler-mir-modernization-plan.md)
 in ns per iteration for f32, f64, u64, shift and divide respectively were
 11.20 → 11.09, 11.20 → 6.83, 5.07 → 4.97, 7.56 → 7.45 and 8.07 → 8.19.
 The last candidate processes measured 8.31 and 8.07. No claim for small
@@ -5637,7 +5637,7 @@ process medians in ms. Include Storage because it regressed in dev.
 | Towers | 1469.60 / 1475.49 | 1412.12 / 1409.22 | −4.20% |
 | Storage | 1175.61 / 1160.84 | 1186.68 / 1196.65 | +2.01% |
 
-Read these numbers alongside the [placement control](compiler-mir-modernization-plan.md#ie10-integration-and-a-stronger-placement-control).
+Read these numbers alongside the [placement control](compiler-mir-modernization-plan.md).
 The main indirect branch at 42fc is in a favorable position in this build.
 Future changes can move it. The instruction counts and eliminated ownership
 transitions are more portable evidence than the exact elapsed changes.
@@ -5728,7 +5728,7 @@ samples per fresh process. Process medians in ms.
 | Towers | 1330.76 / 1331.69 | 1330.35 / 1334.93 | +0.11% |
 | Havlak | 2020.78 / 2006.87 | 2013.76 / 1980.55 | −0.83% |
 
-No material speed claim. The [earlier controls](compiler-mir-modernization-plan.md#ie12-remove-redundant-stack-state)
+No material speed claim. The [earlier controls](compiler-mir-modernization-plan.md)
 also saw regressions. At 0x1006048e4–4900 two loads and two additions
 form the ends, down from four each. Adding all five committed byte
 counts still requires overflow checks. The loop grows 15,148 → 15,212 B,
@@ -5779,7 +5779,7 @@ vs 211 after borrowing registers and 281 initially. This includes overflow
 checks, null and immediate rejection, array kind, full-width unsigned
 index against actual length, bool kind and canonical value. Five indirect
 branches remain. Path instructions do not measure cycles. In particular
-the [conditional select control](compiler-mir-modernization-plan.md#ie12-arm64-branch-dependency)
+the [conditional select control](compiler-mir-modernization-plan.md)
 hurts despite similar counts.
 
 ## IE13 first M1 Max comparison
@@ -5790,7 +5790,7 @@ independently clear parity (1.0300× and 1.0410×). The largest remaining
 deficits are Towers, DeltaBlue and List.
 
 This is the first integration control, before the counted i32 step.
-See the [additional experiments](compiler-mir-modernization-plan.md#ie13-short-numeric-loops).
+See the [additional experiments](compiler-mir-modernization-plan.md).
 Only the i32 counted step changes after this checkpoint.
 
 Repeat `uv run python scripts/bench.py run awfy --full --engines vm,lua`
@@ -5861,7 +5861,7 @@ The fixed ARM64 leaf begins at 0x1006e9100. 2,332 B instructions and
 1,024 B relative table at 0x1006e9a1c, excluding the 60 B gap to the
 next symbol. All 256 offsets checked against aligned code in the leaf.
 41 primary keys enter handlers and 215 go to the uncommitted return at
-0x1006e9118. Byte-identical to the [numeric and caller checkpoint](compiler-mir-modernization-plan.md#ie12-residual-exits-and-selected-callers)
+0x1006e9118. Byte-identical to the [numeric and caller checkpoint](compiler-mir-modernization-plan.md)
 including the table. B call_native 312 B at 0x10060c628.
 Release size_of for Scratch 184 → 144 B and NativeOutput 32 → 40 B.
 Unchanged sizes in bytes are CallFrame 24, PreparedFunc 376, GcHeap 544,
@@ -5885,7 +5885,7 @@ counters. They cannot resolve the fraction of the gap to Lua.
 | DeltaBlue | 1,467 | 851 | try_call_active_closure 202, call_linked_native 127, buffer_operation 61 |
 | Json | 1,502 | 917 | execute_effect 281, call_linked_native 212, call_native and materialize_native_output 95 each |
 
-[Independent collection controls](compiler-mir-modernization-plan.md#ie11-aggregate-projections-and-independent-collections)
+[Independent collection controls](compiler-mir-modernization-plan.md)
 on the same fixed inputs, ABBA, two warmups and five calibrated 50 ms
 samples. Process medians in ms, Vec 9.119 / 9.001 → 7.322 / 7.298 and
 HashMap 11.039 / 11.029 → 9.780 / 9.767. The Script collections still
@@ -5893,8 +5893,8 @@ execute their guards, calls and Buffer access. No Lua score for these.
 
 ### Independent numeric controls
 
-Use the [scalar recurrence protocol](compiler-mir-modernization-plan.md#ie10-typed-execution-selection)
-with the [extended set](compiler-mir-modernization-plan.md#ie12-transfers-on-the-compact-field-layout).
+Use the [scalar recurrence protocol](compiler-mir-modernization-plan.md)
+with the [extended set](compiler-mir-modernization-plan.md).
 The two engines receive the same kg-built KBC for each input. One warmup,
 three calibrated 50 ms samples, ABBA. Process medians in ns per loop
 iteration. The last column counts instructions executed in the ARM leaf
@@ -5923,7 +5923,7 @@ arguments and calls the leaf. Even an unmapped opcode needs six entry
 instructions and two for return at 0x1006e9100–1c. A register binary
 also checks up to five secondary keys. At 0x1006040c8–e0 Rust reconstructs
 the suffix length using madd, sub, lsr and a reciprocal multiply before
-executing the word. See the [intervention](compiler-mir-modernization-plan.md#ie13-short-numeric-loops)
+executing the word. See the [intervention](compiler-mir-modernization-plan.md)
 for measured transition effects. Do not generalize the AWFY result to
 all numerical code.
 
@@ -5933,13 +5933,13 @@ all numerical code.
 Micro 1.0089× and macro 1.0816×. 7 leads and 7 deficits.
 Round GMs 1.0360× and 1.0324×. Largest deficits in Towers, DeltaBlue and List.
 The [review](runtime-architecture-review.md#14-interpreter-convergence-on-apple-arm64)
-covers remaining work and the [plan](compiler-mir-modernization-plan.md#ie13-integration-decision)
+covers remaining work and the [plan](compiler-mir-modernization-plan.md)
 records integration limits. The lead is narrow and specific to this host.
 
 ### Official pairs
 
 A is [IE06](#ie06-arm64-interpreter-baseline-2026-12-14) at `9f985d07f`.
-B is clean `53e16951b` after the [counted step](compiler-mir-modernization-plan.md#ie13-short-numeric-loops).
+B is clean `53e16951b` after the [counted step](compiler-mir-modernization-plan.md).
 Repeat `uv run python scripts/bench.py run awfy --full --engines vm,lua`.
 Same M1 Max, toolchains, Release profile, features, cancellation off,
 normal GC, warmups, samples, input sizes and workload hash as A. No
@@ -6079,7 +6079,7 @@ body and require every site's execution count to match the consumer.
 360,518,707 precede direct calls, 70,281,630 Native calls, 23,516,358
 closure calls and 83,619,106 other constructions and concatenation.
 Equal frequencies do not prove the absence of alternate entries for
-fusion. The [call packing and chaining experiments](compiler-mir-modernization-plan.md#ie12-short-transfers-after-segmentation)
+fusion. The [call packing and chaining experiments](compiler-mir-modernization-plan.md)
 show why this number is not a forecast of removable time.
 
 Measure heap admissions and GC separately at the same points as IE06.
@@ -6157,7 +6157,7 @@ and an unsigned add still exits four times per turn.
 | bool negation | 6.548 / 6.531 | 4.513 / 4.445 | -31.51% |
 | i32 divide and add | 9.825 / 9.835 | 6.583 / 6.565 | -33.12% |
 
-Separate [collection controls](compiler-mir-modernization-plan.md#ie11-aggregate-projections-and-independent-collections)
+Separate [collection controls](compiler-mir-modernization-plan.md)
 on the same fixed products, ABBA, two warmups and five calibrated
 50 ms samples. Process medians in ms.
 
@@ -6299,7 +6299,7 @@ and the five macro cases 0.8425× geometrically.
 
 ## IE05 interpreter experiments Windows 2026-12-13
 
-[Decision and scope](compiler-mir-modernization-plan.md#ie05-portable-leaves-and-dispatch-experiments).
+[Decision and scope](compiler-mir-modernization-plan.md).
 Same [handoff machine, toolchain, features, cache and estimator](#call-window-handoff-awfy-windows-2026-12-13):
 Windows x64 i9-12900K, rustc 1.100.0 MSVC, LLVM 23.1.5, default Cargo jobs,
 workspace Release `kagari-bench`, normal GC, no cancellation, debugger or
@@ -6480,11 +6480,11 @@ are 30.71%/32.67%. Do **not** subtract this from Release: different codegen
 and the Release helper column excludes the out-of-line carrier check.
 RIP sampling is neither a branch-miss counter nor an estimate of removable
 cycles. No PMU counters were collected. See the [static path reconstruction
-and decisions](compiler-mir-modernization-plan.md#ie01-release-path-reconstruction).
+and decisions](compiler-mir-modernization-plan.md).
 
 ## Call window handoff AWFY Windows 2026-12-13
 
-`030515784` vs the [call window change](compiler-mir-modernization-plan.md#call-window-follow-up).
+`030515784` vs the [call window change](compiler-mir-modernization-plan.md).
 Same [Windows 11 build 26300, i9-12900K, 64 GiB](#linked-field-dispatch-awfy-windows-2026-12-13),
 Rust 1.100.0 MSVC, LLVM 23.1.5, workspace Release, default Cargo jobs,
 `source,jit,stdlib`, cancellation off, interpreter only, normal GC. Control
@@ -6570,7 +6570,7 @@ Separate full-input CPU 4 VM ABBA, same KBC, two warmups, three samples,
 no batching, mean of two process medians: NBody 821.045 → 656.245 ms
 (−20.07%), List 1,267.892 → 933.954 ms (−26.34%), Json 1,948.318 →
 1,855.612 ms (−4.76%). Only these three cases were paired at full size.
-See [field dispatch attribution](compiler-mir-modernization-plan.md#field-dispatch-follow-up)
+See [field dispatch attribution](compiler-mir-modernization-plan.md)
 for the mechanisms, alternatives and limits.
 
 ## Compiler modernization AWFY Windows 2026-12-13
@@ -12349,7 +12349,7 @@ three initializations, 5,000 * eight handlers, two final-check handlers and RETU
 Fallback instruction words still occupy code storage; they do not add five dispatches
 per successful iteration.
 
-The proposed [Kagari target](bytecode-optimization-plan.md#direct-target-instruction-shape-2026-10-27)
+The proposed [Kagari target](bytecode-optimization-plan.md)
 has eleven semantic instructions, four target scalar locations and 30,005 dynamic
 operations with the entry guard retained (30,004 after proving that guard true).
 Both engines can use one scratch register, write the final remainder directly to
@@ -14186,7 +14186,7 @@ There was no collection optimization, poll reduction, inline-hint sequence or ne
 fast interpreter. The final comparison below reruns affected suites after that code
 change, using the same CPU, image baseline, sample count and thresholds.
 
-For new runs, follow the [three-suite procedure](bytecode-optimization-plan.md#performance-budgets-and-reproducible-measurement).
+For new runs, follow the [three-suite procedure](bytecode-optimization-plan.md).
 The historical freeze commands at the specified revision were:
 
 ```text
@@ -16196,7 +16196,7 @@ handlers read inputs before computation and commit after success. Named/paramete
 homes and managed storage retain their existing boundaries. The
 [architecture](architecture.md) and
 [public frame contract](spec/execution.md#public-frame-access) own these mechanisms;
-the [active plan](bytecode-optimization-plan.md#authorized-general-follow-up-2026-10-27)
+the [active plan](bytecode-optimization-plan.md)
 owns the still-open integrated acceptance.
 
 This is a general, conservative selection, with no benchmark-name recognition,
@@ -16622,7 +16622,7 @@ read-before-write commits, manual entry and logical polling remain authoritative
 The catalog uses direct RR/RK arithmetic handlers, with conditions, count domains,
 conversion domains and uncommon KR/KK shapes represented as data where appropriate.
 The [architecture](architecture.md#numeric-scalar-library-ownership) and
-[active plan](bytecode-optimization-plan.md#prepared-scalar-execution-follow-up-bo09-bo12)
+[active plan](bytecode-optimization-plan.md)
 own the implemented boundaries and checkpoint ledger.
 
 ### Method and measured images
@@ -16986,7 +16986,7 @@ Use `uv run python scripts/bench.py freeze --name dispatch-before` and compare w
 `uv run python scripts/bench.py run matched --baseline dispatch-before`. Repeat both
 with `--group forms` and a distinct baseline name. Check the original results
 with `uv run python scripts/bench.py gates <results.json> --target arithmetic=0.95`, forms with
-the default 1.05 limit. The [plan](bytecode-optimization-plan.md#scalar-dispatch-follow-up-bo17-bo19)
+the default 1.05 limit. The [plan](bytecode-optimization-plan.md)
 records the rejected images, diagnosis, exact timestamps and local validation.
 Baseline image SHA-256 is
 `d7c2457b345ba1ead750d3d51b72da2618032efaca5a982a552facefdb180697`;
@@ -17114,7 +17114,7 @@ in the ablation comparison (paired ratio 0.91325), so this is an observed image
 difference, not an isolated atomic-load cost. Code-generation/layout effects and
 environmental variation remain possible contributors.
 
-The [diagnostic ledger](bytecode-optimization-plan.md#cancellation-ablation-diagnostic-2026-10-27)
+The [diagnostic ledger](bytecode-optimization-plan.md)
 records every Kagari pair, hashes, environment, reproduction, A/A evidence and
 restoration. Production source and the default release binary were restored and
 the arithmetic checksum check passes. This experiment weakens cancellation and
@@ -17142,7 +17142,7 @@ effects remain an attribution limit, particularly for the combined experiment.
 An identical-image A/A control gives Kagari ratio 1.01110 and Lua ratio 1.00667;
 it does not isolate layout effects between different images.
 
-The [diagnostic ledger](bytecode-optimization-plan.md#abandonment-and-combined-polling-ablation-2026-10-27)
+The [diagnostic ledger](bytecode-optimization-plan.md)
 retains per-pair numbers, exact changes, hashes, environment, commands and restoration.
 Neither ablation is an accepted implementation or a change to BO19's production
 performance claim; production retains both polling guarantees.

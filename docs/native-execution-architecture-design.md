@@ -11860,7 +11860,7 @@ M1 Max arm64, macOS 26.6.2, rustc 1.100.0, default Cargo parallelism,
 release worker with source, jit and stdlib, VM selected, checked arithmetic,
 normal GC, cancellation off. Prebuild both KBCs, use fresh serial processes
 in reverse order on round two, two warmups and three samples each. Count
-instructions separately. See [IE20](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination)
+instructions separately. See [IE20](compiler-mir-modernization-plan.md)
 for the earlier storage and fixed-target experiments.
 
 #### NA05 fast path review
@@ -14410,7 +14410,7 @@ claim is part of this review.
 
 **Route B public protocol approved, 2026-12-17. P2b and W2 locally accepted, 2026-12-18.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
-[MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
+[MC01](architecture/compiler.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
 Do not restore `InterfaceViewRecord`, `InterfaceResultAdapter`, special
 result witnesses or collection-specific vtable logic. The [current

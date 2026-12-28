@@ -2919,9 +2919,9 @@ finite copies need no per-byte polling or rollback.
 This review covers `9f985d07f` through `53e16951b`. It supersedes
 the implementation descriptions in earlier passes for the [interpreter](architecture/runtime/scalar-execution.md),
 [managed representation](architecture/runtime.md#values-and-roots) and
-[call handoff](architecture/runtime/calls.md). The [experiments](compiler-mir-modernization-plan.md#ie06ie13-arm64-interpreter-study)
+[call handoff](architecture/runtime/calls.md). The [experiments](compiler-mir-modernization-plan.md)
 separate controls from retained changes. Reference mechanisms and pinned
-sources are in [IE09](compiler-mir-modernization-plan.md#ie09-source-checks-for-arm64-experiments).
+sources are in [IE09](compiler-mir-modernization-plan.md).
 Only PUC Lua was timed as a language control in the Mac comparison.
 
 ### Follow one update
@@ -2982,7 +2982,7 @@ would change the count. This says nothing about a cycle lower bound.
 | Field and variant | Verified logical field, packed bank-local position and expected tag | Follow the current receiver. Check the actual tag, shape, bounds and write restrictions. Another alias can change the value. A tuple, cell or guarded view cannot use an ordinary mutable struct write. |
 | Array and Buffer | Verified receiver and element types, read or write lane | Check current length and physical representation. Vacant reference slots and Buffer initialization remain observable. |
 | Direct call and return | The installation verifies the signature, bank counts, result kind and destination. | Select current target. Check available stack and depth, publish call site and loan arguments. Retire child references and restore the suspended selected frame. |
-| Closure and interface | Callable and interface contracts, declared slots | The receiver, retained image, capture environment and current provider still matter. The [one-entry proof](compiler-mir-modernization-plan.md#ie12-exposure-after-linking-bank-extents) cannot survive a different weak entry. |
+| Closure and interface | Callable and interface contracts, declared slots | The receiver, retained image, capture environment and current provider still matter. The [one-entry proof](compiler-mir-modernization-plan.md) cannot survive a different weak entry. |
 | Allocation and GC | The constructor fixes the tail counts and edge positions | Charge actual storage, retain input roots at the poll, publish once. Marking has to discover live edges. The physical wrapper count depends on the representation. |
 | String, Native and Host | Concrete adapter and typed input and return layouts | Resolve live slots, validate ranges, observe cancellation and root a result across allocating projections. Scope, actor, generation, dynamic loans and Host retention checks are independent of static typing. |
 
@@ -3060,7 +3060,7 @@ little support to prioritizing collector throughput for these two cases.
   and 9,837,600 precede enums. [Lua](../benchmarks/upstream/awfy/lua/towers.lua#L42-L61)
   transfers a disk or nil. An extra wrapper is an implementation choice.
   Treating an absent value and an uninitialized Buffer slot identically
-  would change behavior. [Tagged-edge trials](compiler-mir-modernization-plan.md#ie11-integrated-tagged-edge-probe)
+  would change behavior. [Tagged-edge trials](compiler-mir-modernization-plan.md)
   show a local benefit but add checks to unrelated pointer paths.
 - **List.** Of 348,906,011 steps, 272,115,000 are in
   [is_shorter_than](../benchmarks/suites/awfy/micro/list.kgr#L39-L51).
@@ -3093,14 +3093,14 @@ little support to prioritizing collector throughput for these two cases.
   iteration. Kagari completes 99.4% of steps in the ARM leaf. There are
   no managed allocations on this path. It still performs 74,507,423
   binary numeric operations, 16,640,095 JumpIfFalse and 8,345,191
-  JumpBack. The [pair experiments](compiler-mir-modernization-plan.md#ie12-transfers-on-the-compact-field-layout)
+  JumpBack. The [pair experiments](compiler-mir-modernization-plan.md)
   did not justify the extra selection. Neither these counts nor the
   rounded timing gap identify a unique remaining cause.
 - **Queens.** [Testing a square](../benchmarks/suites/awfy/micro/queens.kgr#L11-L35)
   stops at the first conflict. It can require three array references,
   three checked indices and the reads themselves. The full input has
   12,082,001 direct calls, 37,273,005 staging moves and 14,520,000
-  scalar array reads. The [counted step](compiler-mir-modernization-plan.md#ie13-short-numeric-loops)
+  scalar array reads. The [counted step](compiler-mir-modernization-plan.md)
   helps loop control. It leaves all that data movement intact.
 - **Short functions.** Permute's six-instruction swap executes 10,078,000
   times. The Queens getter uses 66,840,000 steps. Saving a
@@ -3130,9 +3130,9 @@ little support to prioritizing collector throughput for these two cases.
 3. **Collection calls.** Measure whether a sealed, bounded storage read
    can borrow existing coordinates through the current provider without
    a second preparation. Preserve access and initialization checks.
-   The [independent collection controls](compiler-mir-modernization-plan.md#ie11-aggregate-projections-and-independent-collections)
+   The [independent collection controls](compiler-mir-modernization-plan.md)
    matter here. The AWFY SOM vector is a different program from Std Vec.
-4. **Conversion chains.** The [short loops](compiler-mir-modernization-plan.md#ie13-short-numeric-loops)
+4. **Conversion chains.** The [short loops](compiler-mir-modernization-plan.md)
    regress when each step reenters Rust. Compare general sequences on
    real clients before expanding the leaf. Any new mechanism needs to
    preserve narrowing behavior, independent shift counts, trap PCs and
@@ -3153,7 +3153,7 @@ open independently of interpreter throughput.
 
 ## 15. Calls and abstraction costs
 
-[IE14–IE23](compiler-mir-modernization-plan.md#ie23-integrated-decision)
+[IE14–IE23](compiler-mir-modernization-plan.md)
 revisited the open mechanisms in §14. The [paired measurements](performance-baseline.md#ie23-integrated-comparison)
 support three narrow changes. First, a verified scalar leaf can read
 staged inputs in place. It needs no child window when the entire body
@@ -3188,13 +3188,13 @@ for replacing indirect branches alone.
 
 The owner subsequently chose [physical heap accounting](spec/runtime.md#collection-pressure-and-failure)
 in OC02, allowing representation changes to move the success threshold. See
-[the threshold witness](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination).
+[the threshold witness](compiler-mir-modernization-plan.md).
 There is no measured reason here to freeze ordinary calls, waive storage
 checks, expose null to scripts, disable backtraces or change arithmetic.
 
 ## 16. Shared optimization and physical work
 
-[OC01–OC10](compiler-mir-modernization-plan.md#oc10-integrated-decision)
+[OC01–OC10](compiler-mir-modernization-plan.md)
 replaced the narrow direct scalar leaf check with a bounded expression
 shared by the interpreter and JIT. A valid result requires two independent
 facts. The admitted product proves the expression for its own body and

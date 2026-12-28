@@ -92,7 +92,7 @@ widths, reference banks, call windows, exact fault origins and actual Return
 word PCs. A missing native body retains its bytecode implementation.
 LLVM consumes checked execution facts without consulting source analysis.
 
-The [earlier MIR proposal](compiler-mir-architecture-design.md#64-future-native-backends-cranelift-jit-and-llvm-aot-readiness)
+The [earlier MIR proposal](architecture/compiler.md)
 identifies a useful optimization experiment. Compare reconstructed SSA
 against a projection from optimized typed MIR on the same kernels. Measure
 compile time, duplicated work, lost loop or type information and final code.

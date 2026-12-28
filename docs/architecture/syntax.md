@@ -310,6 +310,42 @@ borrow the original bytes; helpers returning `String` allocate. In particular,
 whereas `source_text()` retains exact spelling. Literal text access does not decode
 escapes or remove delimiters; literal decoding belongs to kagari-source.
 
+### Storage decisions and counterexamples
+
+The [expression enum](../../crates/kagari-syntax/src/ast/expr.rs) stores
+`Expr::PathExpr(PathExpr)` inline. This is not a whole-tree conversion:
+`Pattern::Path` still boxes its payload. The [parser](../../crates/kagari-syntax/src/parser/core.rs)
+uses a LIFO scratch vector for unexpected tokens. A frame records its start,
+so completing a nested frame drains its own suffix and abandonment can truncate
+it without consuming the parent's entries. Scratch is not a second retained
+recovery tree. See the [SY02 controls](../performance-baseline.md).
+
+- **SY01:** [Lazy splits and compact ranges](../performance-baseline.md)
+  preserved spans but lost on repeated long-gap scans and ordinary dense-file
+  reads respectively. Keep the eager sparse map. Include repeated `full_span`
+  reads as well as parse/drop in comparisons.
+- **SY03:** [Bounded byte search](../performance-baseline.md)
+  cut bundled-source parse time by 9.1% in the paired median but lost on
+  ordinary inputs. It did not ship. Isolate the cursor change first if revisited.
+  Compare exact token kinds and spans on LF, CRLF, bare CR, Unicode, EOF,
+  ordinary and fuzz inputs, plus cancellation inside long comments. Traversal
+  alone cannot establish token equivalence.
+- **SY04 is not activated.** [Allocation and layout evidence](../performance-baseline.md)
+  differed between generated binary expressions, the corpus and bundled code;
+  a single-family index with an inline site grew `Expr` on wasm32. Require
+  current real-path CPU and allocation attribution to remaining boxes or child
+  lists, not aggregate parse/lower time or completion of a lexer experiment.
+
+If that gate is met, compare just the dominant family in `ParsedFile`-owned
+safe `Send + Sync` typed vectors with four-byte IDs against the immediately
+preceding accepted build. Stage nested lists until each range can be appended
+contiguously. Dropping an ID does not free a rejected subtree: roll pools back
+at rejection or bound and measure discarded storage, and expose **no** rejected
+node through a published view. Preserve parser limits, recovery, exact locations,
+borrowed `Ast` access and formatter and HIR attribute readers of `data()`.
+Measure [AST and downstream HIR](../frontend-benchmarks.md) time and retention
+before broadening the experiment. No allocator or storage cutover follows.
+
 ## Retained logical modules and exact parse reuse
 
 ```mermaid
@@ -425,9 +461,9 @@ Primary comparisons inspected 2026-11-05 support these responsibility boundaries
   centralizes progress observations, but its operation counter and resumable
   callback machinery do not fit Kagari's discard-on-cancel snapshot operation.
 
-These comparisons justify API ownership, not performance claims. The
-[measurements](../performance-baseline.md#coarse-syntax-cancellation-first-version)
-record the actual throughput noise and selected response/cleanup timings.
+These comparisons justify API ownership, not performance claims. Measure
+request-to-stop and cleanup separately from uncancelled throughput; fast
+parse/drop alone does not establish responsiveness inside a long token.
 
 ## Formatting
 

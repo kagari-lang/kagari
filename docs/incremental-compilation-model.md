@@ -51,12 +51,31 @@ can have separate sessions for different roots, unsaved edits or processes.
 The editor owns scheduling and presentation. The installation owns concrete
 applications, verification and publication.
 
-Treat any existing `BodySession` as a migration candidate. Keep useful storage
-only if it can restore these same facts with validated context, identity and
-dependencies. A miss or unverifiable record triggers recomputation. Remove
-duplicate partitioning and invalidation rules with their last consumer.
-Mapping existing entry points to these responsibilities requires a separate
-implementation review.
+## What ships and what remains a target
+
+[Resident views](architecture/hir.md#cross-view-reuse) retain the original
+source and lowering. Reusing a detached fact never transfers source-unit
+identity, lexical bindings, diagnostic eligibility or permission to publish.
+[Local compiler sessions](architecture.md#local-compiler-sessions) also have
+real disk reuse. The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
+can supply a [`BodySession`](../crates/kagari-sema/src/db/persistence.rs).
+[Body replay](../crates/kagari-sema/src/typeck/check/body_memo.rs) prefers
+resident results. Supported persistent function records validate structural
+identity, the query domain and observed answers in first-read order. Rebind
+against the current resolution and source maps. The first mismatch, an
+unsupported record or a missing proof means recheck. A conservative workspace
+key can still invalidate unrelated bodies. A valid record does not replace
+resolution or the proof of complete module checking.
+
+The rest of this document describes the **target**, not a claim that the
+current implementation persists arbitrary errors, every semantic dependency,
+MIR or machine code. Use packages, declaration regions, bodies and concrete
+instances as useful units. Do not persist an entry per expression or solver
+goal. Key executable work by the full application and lexical parent, not a
+slot. Bind reuse to compiler and format identity, limits, lowering options,
+provider context and target. Recomputing a changed input to an equal result
+can stop invalidation of its readers, but replace its own dependencies even
+then. Validate before materializing; never assume a hash hit is a proof.
 
 ## Ownership and lifetime
 
@@ -221,7 +240,10 @@ can affect both. Keep the reads used to normalize the head. Narrow only
 when different heads cannot match. Check full trait arguments, bounds and
 associated outputs under the ordinary selection rules. For coherence,
 compare potentially overlapping headers even if their bounds fail today.
-No per-argument index or second copy of the candidate sets is needed.
+The [first-input index](architecture/hir.md#trait-search-budget-and-replay)
+can additionally prune proof work. Receiver plus wildcard reads are still a
+safe conservative dependency: a smaller search is not permission to forget
+negative input lookups or new candidates.
 
 Changing only the return type of `fn f() -> i64 { 1i64 }` to `bool` must
 recheck `f` even with zero callers. Passing the expected type implicitly
@@ -375,6 +397,70 @@ bytecode to carry compiler history.
 
 ## Parallel execution
 
+### Shipped worker boundaries
+
+The [project worker contract](spec/toolchain-tools.md#project-check-workers)
+limits a root to 32 workers including the caller, not 32 input files. Without
+`-j`, [CLI project builds](../crates/kagari-cli/src/project.rs) use available
+parallelism, falling back to one worker. [Standalone `kg build --aot`](../crates/kagari-cli/src/args.rs)
+defaults to one worker. Ordinary single-file builds reject `-j`. SDK
+`check_program` selects one worker.
+
+[Scoped workers](../crates/kagari-base/src/parallel.rs) have no
+global pool. Nested calls and wasm run on the caller. If a helper cannot start,
+the remaining workers drain the same queue. Separate invocations do not share
+a jobserver. `-j` governs compilation, not concurrent script execution.
+
+| Work today | What stays ordered or private |
+| --- | --- |
+| [Discovery](../crates/kagari-package/src/modules.rs) and [physical source preparation](../crates/kagari-sema/src/db/source_preparation.rs) | The traversal owns membership. Batch workers can prepare pending physical parses and root lowerings. Source-order delivery assigns inline identities and diagnostic ownership. |
+| [Project checking](../crates/kagari-sema/src/db/views/schedule.rs) | Prepare signatures, imports and constants first. Workers take unchecked files, including within a package, not arbitrary expressions or a wave per package SCC. No check reads another staged body. Join and check cancellation before installing results in the view. Diagnostics are data, collected in reachable order. [Presentation limits](../crates/kagari-sema/src/db/full.rs) do not turn invalid input into a successful check. |
+| [Concrete scheduling](../crates/kagari-compiler/src/source/program/scheduler.rs) | Initial independent complete-application owners can use local planners. Deliver discoveries in order. Inherited recursive scopes across modules, later demands and installed changes require their ordered owner. Do not revive a whole-program instruction or specialization quota. |
+| [MIR](../crates/kagari-mir/src/passes/batch.rs), [emission](../crates/kagari-compiler/src/bytecode/compact_emit.rs) and [Compact checking](../crates/kagari-bytecode/src/verify.rs) | Verify originals, transform disjoint functions and reverify. Assign slots and wrapper owners before local emission. Join ranges in order; keep patch first-use references and cross-module validation with the assembler/verifier. |
+| [Cranelift object emission](../crates/kagari-codegen-cranelift/src/object.rs) | Baseline Windows x64 AOT starts from a complete working graph. Workers have private scratch modules. One output module publishes code, symbols and table rows by body index. This does not imply concurrent live JIT publication. |
+
+### Ordered failure and cancellation
+
+`try_for_each_ordered` permits at most one unpublished result per worker
+and reuses worker scratch. If task 310 fails before task 2 finishes, it
+must **not** signal a first-arrival stop that hides task 2's error. Deliver
+results by input index; only a failure at the ordered frontier can stop
+publication. Discard partial output, wake waiters and join before propagating
+failure or panic. The queue does not poll for its callers: pass the request
+token into long work and check at admission and publication boundaries.
+External cancellation is not a synthetic error from a later worker.
+
+The [MIR transform queue](../crates/kagari-mir/src/passes/batch.rs) can
+stop **issuing new work** after a failure because all earlier functions
+have already been claimed. Those workers finish. The owner takes the least
+failing module/function position, not the first report. It verifies the
+fully transformed prefix: a verification error in an earlier module takes
+precedence over a later module's transform failure. It never verifies a
+partially transformed module. Only the queue cursor and active workers need
+to keep each borrowed layout index alive.
+
+### Step 20 controls
+
+The [parallel study](scale-audit/e-parallel.md) includes earlier package
+schedulers as controls, not the current file queue. Hold inputs and policy
+fixed; compare one, four and default workers on independent modules, one
+wide file, cycles, a diamond, skewed suppliers and overlapping requests.
+Force a late error to finish first, cancel during preparation, long body work
+and just before publication, then retry. Compare selected facts, diagnostic
+order and truncation, resource failures, public ABI fingerprints, complete
+artifact bytes and generated library images with serial output. Check
+source-free load, retained updates, wasm serial behavior and actual native
+symbols, manifests and Windows consumer separately.
+
+Record stage wall and CPU times, queue waits, overlap, cancellation-to-join
+latency, peak RSS and retained bytes after repeated failures and retirement.
+Count shared inputs once, plus live environments, staged products, per-worker
+scratch and stacks. A matching artifact or one faster dispatch sample is not
+end-to-end acceptance. Measure cold build, restored build and resident edit
+separately; an unrun worker or platform matrix remains open.
+
+### Target scheduling model
+
 Minimize elapsed time for a correct revision within the memory budget.
 Parallelism applies to the work that survives invalidation. Scheduling
 must never turn a leaf edit back into a root traversal. Within a compiler
@@ -475,7 +561,10 @@ unrelated bodies and perform no global header pass. A local declaration
 edit must avoid a package-wide pass when its dependency region is bounded.
 For a genuinely broad edit compare the same final input with a cold build.
 Test restoration after deletion, partial writes, option changes and changed
-index assignments. These are predictions to test.
+index assignments. In verification runs recompute selected hits independently,
+compare canonical outputs and fingerprints and check projected diagnostics.
+Do not silently reuse an old error after adding a previously absent impl.
+These are predictions to test.
 
 ## What this design leaves out
 

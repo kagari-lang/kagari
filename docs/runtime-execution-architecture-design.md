@@ -136,7 +136,7 @@ Target crate and module topology:
 
 - **Clean `.kbc` boundary (`kagari-bytecode` → `kagari-runtime`):**
   `RE01`–`RE02` keep the runtime independent of compiler/MIR internals. Starting
-  at `RE03` (paired with [`MC03`](compiler-mir-architecture-design.md#6-compile-time-kbc-emission--fast-on-verifier-mc03)),
+  at `RE03` (paired with [`MC03`](architecture/compiler.md)),
   `kagari-compiler` emits compact Dual-Bank (`refs` + `scalars`) `CompactOp(u32)`
   `.kbc` bytecode with Two-Pool LSRA, dual call-window coalescing, and `O(N)`
   peephole fusion already completed at compile time — so `kagari-runtime`
@@ -800,7 +800,7 @@ To avoid maintaining duplicate register-allocation and fusion engines across
 `kagari-compiler` and `kagari-runtime` — and to keep `ProgramImage` load and
 hot-reload publication sub-millisecond — preparation splits cleanly along the
 `.kbc` boundary (see
-[Compiler & MIR Architecture (`MC01`–`MC03`)](compiler-mir-architecture-design.md)):
+[Compiler & MIR Architecture (`MC01`–`MC03`)](architecture/compiler.md)):
 
 - **Compile-time `.kbc` emission (`kagari-compiler`, `MC03`) — runs once per
   compile/reload build (`O(N)` / `O(N log N)`):**

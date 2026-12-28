@@ -16,6 +16,7 @@ the documentation conventions.
 | --- | --- |
 | Where do analysis inputs and intermediate tables come from? | [Detailed analysis walkthrough](hir-flow.md): acquisition, scope construction, import solving, checking and handoff. |
 | What do HIR and Sema do from input to compiler handoff? | [Analysis flow](#analysis-flow-from-source-to-checked-facts), then follow one call across the stages. |
+| What survives a different source allocation? | [Module and definition identity](#module-and-definition-identity), distinct from ownership of source positions. |
 | Where do node IDs find their data? | [Storage and IDs](#storage-and-ids), then the matching `Module` or `HirNodes` collection. |
 | Where is the field record for `point.y`? | [AggregateCatalog](../../crates/kagari-sema/src/aggregates.rs) traces lookup from a receiver type and field name, then from a resolved field ID. |
 | How does a source expression acquire a type and a selected call? | [One function through the tables](#one-function-through-the-tables), then `ModuleFacts` and its per-body results. |
@@ -27,7 +28,7 @@ Build the navigable API guide with
 `cargo doc -p kagari-hir -p kagari-sema -p kagari-analyzer --no-deps --document-private-items`;
 start at `target/doc/kagari_hir/index.html` for lowering or
 `target/doc/kagari_sema/index.html` for semantic analysis.
-The source links below point to each contract's owner. The [performance record](../performance-baseline.md#hir-architecture-and-candidate-filtering-macos-2026-11-06)
+The source links below point to each contract's owner. The [benchmark guide](../frontend-benchmarks.md#checking-route-controls)
 keeps workloads, measurement boundaries and limitations separate from API guarantees.
 
 ## Analysis flow: from source to checked facts
@@ -201,6 +202,40 @@ Private tests live under their owning module's `tests/` or `tests.rs`, using
 ordinary Rust modules. Public semantic cases remain in the crate's `tests/`
 tree. Production directories no longer mix in flat sibling `*_tests.rs` files;
 this organization preserves access to private contracts without widening APIs.
+
+## Module and definition identity
+
+[Base identity values](../../crates/kagari-base/src/identity.rs) travel between
+source, checked facts and executable declarations. They are neither interned
+addresses nor authorization. `PackageId` shares an opaque `Arc<str>`; an alias
+such as `rules` resolves to that package in the importing scope. A standalone
+source uses a root whose package encodes the source name, not a path parsed
+from the URI.
+
+`ModuleIdentity` shares immutable data through `Arc`. It stores the package,
+concatenated UTF-8 segments and their exclusive byte ends. For `['ab','c']`
+and `['a','bc']` the text is `abc` but the ends are `[2,3]` and `[1,3]`.
+They are distinct even for prefix comparison. A root has no ends. Segments
+are borrowed slices; navigation constructs values without modifying parents.
+Path-only predicates ignore the package; `is_within` checks it too. Equality
+compares values, with pointer equality as a shortcut and a process-local
+hash for fast rejection. Ordering compares package then lexical segments.
+Never persist that hash or use it as a fingerprint or ordering key.
+
+| Boundary | Check |
+| --- | --- |
+| Packing in `new`, `child` and `join` | The sum of segment bytes fits `u16` **inclusive**: 65,535 bytes, excluding package and separators. A multibyte character consumes its UTF-8 length. Check before append; no truncation or splitting characters. This is not a segment-count or grammar check. |
+| `validate_source` | At most **64 segments**, nonempty package and identifier segments. A path of 65 one-byte identifiers can be constructed but fails source validation. |
+| [Serde](../../crates/kagari-base/src/identity/codec.rs) | `PackageId` is a string newtype. `ModuleIdentity` is a struct with `package` then `path` (a sequence of strings), not packed memory. Enforce 64 segments on write **and** read, checking actual elements even without a reliable length hint. Enforce the packed byte bound while reading. Accept valid UTF-8 byte visits and the newtype wrapper, not malformed UTF-8. A wire value still needs source validation when used as source. |
+| [Definition](../../crates/kagari-base/src/identity/definition.rs) | `DefinitionId::root` checks module path count. Child identity extends a parent by kind, name and occurrence, with its own depth bound. The module path and declaration chain are not one shared counter. A [portable reference](../../crates/kagari-base/src/identity/wire.rs) only addresses its own dictionary. |
+
+The [identity tests](../../crates/kagari-base/src/identity/tests.rs) distinguish
+binary bytes, JSON maps, wrapper visits and the two independent limits. If an
+inline child cannot be represented, strict analysis fails. Diagnostic recovery
+can report the child's name range and continue on other files, not issue a
+partial checked project. Package discovery must report the provider origin
+and offending spelling rather than a relative lookup key. Lint needs a child
+identity for recognized policies, not for every unrelated attribute.
 
 ## Storage and IDs
 
@@ -1093,7 +1128,7 @@ arbitrary `source_target_at` winner. See
 
 The [solver](../../crates/kagari-hir/src/imports/solver.rs) seeds declarations once
 and replaces one module's contributions at a time. For the lifetime of a
-solve, [ImportSeed](../../crates/kagari-hir/src/imports/resolve.rs#L30-L86)
+solve, [ImportSeed](../../crates/kagari-hir/src/imports/resolve.rs)
 groups original strong item and module declarations by resolved target.
 It borrows the immutable seed catalog. Revising a draft scope changes import
 contributions only. A new solve builds its own index, and published graphs
@@ -1288,6 +1323,31 @@ filtering visibility; hidden candidates do not consume proof checks. Whole-modul
 and selected-body facts share the prepared module declarations but have distinct
 analysis-owned binding identities.
 
+### Trait search budget and replay
+
+A lookup in the [frozen index](../../crates/kagari-sema/src/aggregates/candidates.rs)
+starts with a trait and a conservative receiver head plus wildcard candidates.
+An unknown head needs the whole trait bucket. A known first trait input can
+narrow explicit applications: scan the shorter ordered list including its
+wildcards, merge in declaration order, poll cancellation, apply visibility
+and exclude only provably disjoint remaining heads. A missing argument,
+projection, dynamic value subject to canonicalization, binder or unresolved
+input is not evidence of disjointness. Inference without a known input must
+retain the wider lookup. Raw declaration scans still poll but are not proofs.
+
+[Search accounting](../../crates/kagari-sema/src/aggregates/implementations.rs)
+charges **each surviving candidate before matching**, even an arity or nested
+argument mismatch. With zero checks an empty unrelated bucket can return zero;
+one surviving candidate exhausts that allowance. A disjoint first input can
+save the charge; two different inner types sharing both outer heads cannot.
+Intrinsic proofs, projection rewrites and recursion keep their own charges
+within the root. Ordinary body limits are 4,096 checks and depth 64, not caps
+on declarations. Check expansion before growing substitutions: repeatedly
+mapping `T` to `(T,T)` can exceed type size before depth. Neither cancellation
+nor exhaustion means no solution. [Overlap](../../crates/kagari-sema/src/aggregates/implementations/overlap.rs)
+asks which headers could conflict, not which goal succeeds today. Preserve
+reachability, original order and both defining spans for each affected root.
+
 A body checker owns its [trait-query memo](../../crates/kagari-sema/src/typeck/trait_solver.rs)
 for one catalog view and one shared snapshot of its caller assumptions. A bound
 such as `T: Family<Item = i32>` can prove membership and reduce the associated
@@ -1300,15 +1360,47 @@ explicit roots consult the memo. Replay checks cancellation and depth and debits
 the cold query's checks; neither the memo nor its assumption snapshot is published
 with checked facts. Lexical extension-trait discovery is separate.
 
+The [root search](../../crates/kagari-sema/src/aggregates/implementations/search.rs)
+keeps active obligations private. Proof, concrete selection and projection
+have separate keys and outcomes. The empty environment and a nonempty shared
+`BoundScope` are distinct; a different nonempty snapshot runs cold. Header-only
+normalization ignores caller bounds and has a distinct mode. A type with no
+projection takes the direct path after the cancellation check. Unresolved
+keys, cycles, independent unaccounted searches, recovery, ambiguity, deferred
+projections and transient errors cannot establish reusable answers. Stable
+negative answers such as an unsatisfied goal are not transient errors.
+
+On a hit, check cancellation, remaining checks and minimum available depth
+**before** returning the answer. Debit the recorded checks even though no
+candidate is revisited. Depth may be required without descending. Replaying
+selection can leave too little budget for associated output instantiation;
+that failure is not a cached selection failure. See the [cold search](../../crates/kagari-sema/src/aggregates/implementations/tests/search.rs)
+and [replay controls](../../crates/kagari-sema/src/typeck/trait_solver/tests.rs).
+This borrows the required-depth witness from [rustc's search graph](https://github.com/rust-lang/rust/tree/5f4effd579500175af844241eb179e756190f1e7/compiler/rustc_type_ir/src/search_graph),
+not its nested reuse or cycle policy.
+
+### Inference and retry
+
 Body-local [inference slots](../../crates/kagari-sema/src/typeck/inference.rs)
 retain stable expression-role and type-hole IDs across solving rounds. Aliased
 variables share an unbound representative or an occurs-checked solution.
 Equality constraints retain independent compatible bindings after a mismatch;
 projections can compare equal after substitution but are not injective. The
 [callee binder matcher](../../crates/kagari-sema/src/typeck/generic_match.rs)
-infers declared type arguments, not these temporary variables. The final
-checked pass still owns diagnostics and prevents unresolved variables from
-entering checked facts.
+infers declared type arguments, not these temporary variables. For example, [LIFO equality](../../crates/kagari-sema/src/typeck/inference/equate.rs)
+compares `(?U, ?T, ?T)` with `(bool, i32, i64)` from the right. It retains
+`?T = i64` and still binds `?U = bool` despite the middle conflict. `Unknown`
+and `Error` do not impose constraints. Neither rank nor path compression
+chooses the merged numeric kind or divergence default. Only links and bindings
+advance the inference revision, not allocation of a role or compression.
+Expression roles use `usize`, not an eight-bit argument position. Annotation
+holes use `TypeRefId`. [Resolution](../../crates/kagari-sema/src/typeck/inference/resolve.rs)
+reuses inference-free children without mutating the table. At a fixed point
+[the solver](../../crates/kagari-sema/src/typeck/body/solving.rs) tries numeric
+(`i32` or `f64`), propagation residual and finally `never` defaults in that
+order, retrying on progress. Each round restores the body checkpoint and
+truncates tentative diagnostics. The final checked pass owns diagnostics and
+prevents unresolved variables from entering checked facts.
 
 A function or runtime static initializer with immediate type context can finish
 in one [direct checking traversal](../../crates/kagari-sema/src/typeck/body/direct.rs).
@@ -1325,7 +1417,17 @@ over retry. A successful trial
 only commits to the caller's checking state; the caller still checks return or
 initializer compatibility, anchors diagnostics, records validity and publishes
 its result. Neither trial state nor its trait memo is reused across a retry.
-Constant evaluation does not use the trial.
+Constant evaluation does not use the trial. In `val step = 1; total_i64 + step`,
+context reaches the literal only from a later use. Merely editing the final
+inferred argument list can leave an earlier interface conversion missing.
+The [later-context fixture](../../crates/kagari-sema/tests/fixtures/typeck/direct-later-context.kgr)
+distinguishes that failure from an annotation already sufficient at entry.
+Compare a fresh forced-solver run on checked facts, validity and ordered
+diagnostics, including a cap of one. Lexical conflicts belong to the root,
+not to both trial and retry. A completed call uses one finalized
+`AppliedCallSignature` for argument checks and fact recording.
+
+### Cross-view reuse
 
 **Reuse is narrower than retention.** An old view keeps its exact HIR, source maps
 and coordinates after an edit or cache eviction. A new view always prepares its own

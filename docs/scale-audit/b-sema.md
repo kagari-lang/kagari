@@ -28,7 +28,7 @@ without arguments needs no input bucket. A parameterized implementation
 with an open first input still participates in wildcard lookup. Select the shorter candidate
 list, merge wildcards in definition order, poll cancellation and check
 visibility before filtering on the remaining head. A disjoint receiver
-with the same tag costs no proof either. The [charging rule](../sema-engine-redesign-plan.md#3-explicit-search-budget-contract-intentional-contract-update)
+with the same tag costs no proof either. The [charging rule](../architecture/hir.md)
 still covers actual matches, unresolved heads, recursive proof and
 replay. Deeply nested arguments sharing both heads remain unpruned.
 No extra answer cache survives the catalog. Signature diagnostics group
@@ -187,7 +187,7 @@ at 4,095–4,097 and vary unrelated traits independently.
 
 For large buckets evaluate a secondary concrete argument head plus wildcard
 merge in canonical order. Fall back for projections and uncertain shapes.
-This changes [SE01 charging](../sema-engine-redesign-plan.md#3-explicit-search-budget-contract-intentional-contract-update).
+This changes [SE01 charging](../architecture/hir.md).
 Specify the change before implementation and invalidate dependent answers,
 including negative lookups. Keep expansion, recursion and [replay costs](../../crates/kagari-sema/src/typeck/trait_solver/tests.rs#L196-L231).
 [Rust 1.85 trait lookup](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/trait_def.rs#L89-L153)

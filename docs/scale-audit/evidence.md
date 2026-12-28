@@ -47,7 +47,7 @@ for n in (1365, 1366, 2000, 2048, 2049):
 
 Failures reported `trait assumption expansion (limit 4096)`. At 1,366
 the diagnostic pointed at A0. This finite shallow input exercises
-resource policy even with no method calls. Review the [search contract](../sema-engine-redesign-plan.md#3-explicit-search-budget-contract-intentional-contract-update)
+resource policy even with no method calls. Review the [search contract](../architecture/hir.md)
 before changing charging semantics.
 
 **Causal hypothesis.** [Expansion](../../crates/kagari-sema/src/aggregates/refinements.rs#L36-L83)

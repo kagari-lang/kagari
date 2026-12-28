@@ -27,7 +27,7 @@ not execution faults.
 | Follow a question | Detailed owner |
 | --- | --- |
 | Which declaration does a call name? | [Syntax](architecture/syntax.md), [HIR and Sema walkthrough](architecture/hir-flow.md), [query and ID guide](architecture/hir.md) |
-| Which instances must the compiler emit? | [Compiler](compiler-mir-architecture-design.md) and [Compact verification](#compact-verification-boundary) |
+| Which instances must the compiler emit? | [Compiler](architecture/compiler.md) and [Compact verification](#compact-verification-boundary) |
 | Where does a value live across a call? | [Runtime](architecture/runtime.md), [instruction walkthrough](architecture/runtime-reading-guide.md), [call path](architecture/runtime/calls.md) |
 | Which implementation runs after an edit? | [Publication](architecture/runtime/reload.md) and [native execution](native-execution-architecture-design.md) |
 | What can a tool see or run? | [Source reflection](architecture/compile-time-reflection.md), [script testing](script-testing-design.md), [observation](spec/debugger.md) |
@@ -208,7 +208,7 @@ including cycles, and projects a valid typed value to importers by declaration,
 not by re-evaluating alias syntax. Changing `CODE` from `7` to `9` changes the
 new consumer's answer even when its import is unchanged. A retained view still
 answers `7` at its own source site. [Import reuse](architecture/hir.md#reusing-import-decisions-after-an-edit)
-and [semantic reuse](architecture/hir.md) have different inputs.
+and [semantic reuse](architecture/hir.md#cross-view-reuse) have different inputs.
 
 ### Checked packages across roots
 
@@ -286,7 +286,7 @@ capture. [Disk polling](spec/embedding-api.md#source-updates) compares against
 the last successful disk capture, not subsequent in-memory edits. Only a winning
 package publication can refresh the restart delivery. Skip that reuse when
 staging or realigned anonymous implementations can give the live revision
-different identities from a fresh build. See the [incremental model](incremental-compilation-model.md).
+different identities from a fresh build. See the [incremental model](incremental-compilation-model.md#what-ships-and-what-remains-a-target).
 
 ## From checked source to Compact
 
@@ -308,12 +308,12 @@ declaration after deduplication, not unrelated applications.
 Freeze body identities, lexical associations, layouts and initializer commitments
 before optimization. A pass may remove an operation but cannot erase an obligation
 of a retained caller or reopen discovery. Only normally completing paths supply
-join values; divergence can remove later operand demands. See [demand and freeze](compiler-mir-architecture-design.md)
+join values; divergence can remove later operand demands. See [demand and freeze](architecture/compiler.md#demand-and-freeze)
 and [worker boundaries](incremental-compilation-model.md#parallel-execution).
 
 ### Bounded flow, debug availability and MIR deletion
 
-[MIR edges](compiler-mir-architecture-design.md) carry
+[MIR edges](architecture/compiler.md#ssa-edges-and-observable-effects) carry
 simultaneous arguments by successor ordinal, even for two branches to the same
 block. Logical temporaries are not physical slots. Deletion compacts instructions,
 scopes and origins together. Verify the original graph before transforming it and

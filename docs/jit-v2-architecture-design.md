@@ -1740,7 +1740,7 @@ rules.
 
 [Heap limits](spec/runtime.md#collection-pressure-and-failure) charge
 physical storage. A direct `Some(node)` can reuse an existing root.
-A nested sum may still require a box under the [layout rules](compiler-mir-modernization-plan.md#oc10-integrated-decision).
+A nested sum may still require a box under the [layout rules](compiler-mir-modernization-plan.md).
 Before eliminating a physical object prove identity, escape, effects,
 aliases and lifetime. Keep the [collection boundary](spec/execution.md#allocation-driven-collection)
 on each remaining allocation and backing growth. A pure call, return or
