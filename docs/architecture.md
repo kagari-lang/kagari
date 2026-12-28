@@ -54,10 +54,12 @@ live receiver and an authorized loan on the calling actor.
 | `kagari-syntax`, `kagari-hir`, `kagari-sema` | Recoverable syntax, structural lowering and namespaces, then resolution, inference and checked facts. No dependency on Exec or Runtime. |
 | `kagari-compiler`, `kagari-mir` | Admit checked inputs, specialize and lower, verify and transform typed control flow, emit Compact. |
 | `kagari-bytecode` | Editable executable records, wire formats, relocation, independent verification, inspection and native projection. |
-| `kagari-codegen` and its Cranelift and LLVM backends | Build a working graph from the projection, lower physical operations and produce target code. |
+| `kagari-codegen`, `kagari-codegen-cranelift`, `kagari-codegen-llvm` | Build a working graph from the projection, lower physical operations and produce Cranelift JIT/AOT or LLVM AOT target code. |
 | `kagari-runtime` | Link verified products, publish updates, drive the VM and tasks, trace actor state and enforce Native and Host access. |
-| `kagari` | SDK composition: provider selection, source sessions, preparation, linking, actor defaults and coordinated updates. |
-| `kagari-cli`, `kagari-web` | Adapt these owners to command-line and browser inputs, execution and output. |
+| `kagari-image-data`, `kagari-core-image`, `kagari-stdlib` | Supply immutable bundled platform bytes, Core/Alloc image evidence and optional Std providers without coupling consumers to a compiler. |
+| `kagari`, `kagari-derive` | SDK composition (provider selection, source sessions, preparation, linking, actor defaults, coordinated updates) and procedural macros for typed Host/DTO bindings. |
+| `kagari-analyzer`, `kagari-format`, `kagari-lint`, `kagari-reflect` | Source tooling: LSP analysis and editing, syntax-only formatting, semantic linting and compile-time source reflection. |
+| `kagari-cli`, `kagari-web` | Adapt these owners to command-line (`kg`) and browser/WASM inputs, execution and output. |
 
 A semantic and an executable function declaration share `FnSignatureCore`.
 Only the latter carries implementation and receiver policy. A structural
@@ -672,7 +674,7 @@ Current linking does **not** attach an independent program to an existing
 actor. The [public-contract proposal](spec/bytecode.md#references-to-an-installed-program)
 would need an explicit target installation, checked public applications, separate
 statics and publication histories, and retention for escaped work. It differs
-from the [restricted repair overlay](plans/transient-scripts.md). Neither is a
+from the [restricted repair overlay](plans/proposals/transient-scripts.md). Neither is a
 privileged execution mode or a way to roll back completed writes.
 
 ## Source tools

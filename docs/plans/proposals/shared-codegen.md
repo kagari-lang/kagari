@@ -7,13 +7,13 @@ proposal; they are neither evidence of delivery nor new release requirements.
 
 ## Current implementation
 
-Both Cranelift and LLVM implement [shared physical lowering](../architecture/native.md#shared-physical-lowering)
-through `Emit` and `Memory`. Codegen owns [typed graph rewrites](../../crates/kagari-codegen/src/compact/graph.rs),
-[guards](../../crates/kagari-codegen/src/compact/guards.rs) and the physical call
-schedule. Cranelift still chooses root homes using its own [placement costs](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs).
-LLVM already lowers an [admitted subset](llvm-aot.md#implementation-and-evidence).
+Both Cranelift and LLVM implement [shared physical lowering](../../architecture/native.md#shared-physical-lowering)
+through `Emit` and `Memory`. Codegen owns [typed graph rewrites](../../../crates/kagari-codegen/src/compact/graph.rs),
+[guards](../../../crates/kagari-codegen/src/compact/guards.rs) and the physical call
+schedule. Cranelift still chooses root homes using its own [placement costs](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs).
+LLVM already lowers an [admitted subset](../llvm-aot.md#implementation-and-evidence).
 This is not a common builder, uniform pass pipeline or shared GC placement.
-The [backend contract](../spec/codegen-backend.md) and [NA06](native-execution.md#na06-llvm-integration)
+The [backend contract](../../spec/codegen-backend.md) and [NA06](../native-execution.md#na06-llvm-integration)
 continue to protect existing consumers, including source-free input.
 
 ## Proposed migration and acceptance conditions
@@ -39,9 +39,9 @@ a textual mock cannot establish machine layout or stack safety. For CG03,
 separate shared liveness and publication obligations from home selection.
 Compare the targets' physical options, transfer points and measured costs
 before moving the heuristic. Deletion requires a working replacement and
-[handoff evidence](native-execution.md#root-handoff-before-frame-retirement).
+[handoff evidence](../native-execution.md#root-handoff-before-frame-retirement).
 
-For CG05, [BX04 JIT](host-bulk-exchange.md#bx04-jit-access-to-external-buffers)
+For CG05, [BX04 JIT](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers)
 requires a shipped BX02 path and measured repeated checks. The proposal
 does not authorize BX02, LLVM buffer access or C projection. Prove backing
 identity, authority, extent, aliasing and borrow lifetime on every path,
@@ -67,11 +67,11 @@ after invalidation. A memory hint or effect flag cannot grant a loan.
 
 ## C6 and B2: remaining shared work
 
-Review the actual [numeric](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/numeric.rs),
-[text](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs),
-[bulk](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs),
-short equality and [allocation](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
-paths against [LLVM selection and lowering](../../crates/kagari-codegen-llvm/src/function.rs)
+Review the actual [numeric](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/numeric.rs),
+[text](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs),
+[bulk](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs),
+short equality and [allocation](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+paths against [LLVM selection and lowering](../../../crates/kagari-codegen-llvm/src/function.rs)
 when extending NI or LA04–05. Inventory each supported operation, exact
 provider, general entry and rejection before adding primitives. A missing
 LLVM selection is not evidence of two implementations. A process leaf is
@@ -93,5 +93,5 @@ verify the mutated object after return. Check independent roots, rollback,
 partial results, bank growth, traps and actor reuse on stripped VM, actual
 JIT and applicable AOT routes. Compare final IR, work counts, code size,
 preparation and unobserved execution, including unsupported fallback.
-[Delayed initialization](native-execution.md#delayed-initialization-abi-gate)
+[Delayed initialization](../native-execution.md#delayed-initialization-abi-gate)
 and general non-leaf recovery require separate ABI decisions.

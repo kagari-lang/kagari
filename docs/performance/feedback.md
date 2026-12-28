@@ -1,6 +1,6 @@
 # Feedback: first diagnostic, clean root or saved workspace?
 
-[Evidence index](../performance-baseline.md) · [Stdio workload](../frontend-benchmarks.md) · [Fresh CLI delivery](edits.md)
+[Evidence index](../performance-baseline.md) · [Stdio workload](../../benchmarks/frontend.md) · [Fresh CLI delivery](edits.md)
 
 All measurements stop at a protocol or analysis boundary. Record document
 version, URI, root identity, expected type and range, not just the first
@@ -131,7 +131,7 @@ glob row and nearly unchanged chain prevent a blanket incremental claim.
 
 ### Mac LSP05
 
-The [stdio scale runner](../frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)
+The [stdio scale runner](../../benchmarks/frontend.md#lsp-synthetic-multi-package-workspace-over-stdio)
 generated separate 500-file and 1,500-file workspaces. Each has twelve packages,
 200 authored lines per file, cross-module imports, a package dependency,
 documented declarations and trait implementations. The documents total
@@ -169,7 +169,7 @@ build time was unrecorded. Each run started a fresh analyzer, completed the
 cold workspace and index checks, then took 20 navigation samples per method
 after two warmups. The 12 packages used 200 authored lines per file, zero
 diagnostic debounce and one workspace-check thread. The timed runs had no
-Cargo or editor work in parallel. See the [stdio recipe](../frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio).
+Cargo or editor work in parallel. See the [stdio recipe](../../benchmarks/frontend.md#lsp-synthetic-multi-package-workspace-over-stdio).
 
 Edit-to-reply and publication latency in milliseconds at p95. Peak working
 set covers the complete analyzer process.

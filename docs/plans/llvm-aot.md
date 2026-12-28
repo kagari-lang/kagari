@@ -95,7 +95,7 @@ widths, reference banks, call windows, exact fault origins and actual Return
 word PCs. A missing native body retains its bytecode implementation.
 LLVM consumes checked execution facts without consulting source analysis.
 
-Only investigate [loss in reconstruction](native-execution.md#compact-and-ssa-reconstruction) on a measured miss. Compare reconstructed SSA
+Only investigate [loss in reconstruction](native-execution.md#semantic-facts-and-proof-ownership) on a measured miss. Compare reconstructed SSA
 against a projection from optimized typed MIR on the same kernels. Measure
 compile time, duplicated work, lost loop or type information and final code.
 Keep direct MIR input experimental. Prefer independently checked facts
@@ -212,7 +212,7 @@ A synchronous activation has a stable adopted image. Test
 image assumptions at admission where sufficient. Test dynamic receivers
 at use. Private visibility alone never freezes an ordinary call.
 
-Follow the [shared proof lifetimes](native-execution.md#assumptions-across-publication).
+Follow the [shared proof lifetimes](native-execution.md#bindings-and-hot-reload).
 Optimize the current image as a unit. Ship a native retained route for
 bodies that can outlive it. For example, the old multiplier closure can
 load the adopted `damage` entry through a slot. Use conservative effects
@@ -241,7 +241,7 @@ No OSR, general deoptimization or restarting an entered body.
    entries and provider compatibility before commit. Never compile on load.
 4. Reclaim obsolete images after all code owners release them. Test a lagging
    actor, a stale sibling, cancellation, failed link and multiple generations.
-   Use the [sustained server run](native-execution.md#sustained-server-run)
+   Use the [sustained server run](native-execution.md#sustained-server-run--closing-na09)
    to establish actual library retirement, not just unreachability of a slot.
 
 Defer reuse of individual functions across generations. Such reuse would
@@ -267,7 +267,7 @@ For checked arithmetic use the width- and signedness-correct
 `llvm.*.with.overflow` operation and a failure edge with its source origin.
 For wrapping operations use plain fixed-width `add`, `sub` and `mul`.
 Neither mode authorizes `nsw` or `nuw` without an independent proof.
-Under [D04–D06](native-execution.md#integer-arithmetic),
+Under [D04–D06](native-execution.md#product-decisions),
 guard division and remainder by zero and signed `MIN / -1` and `MIN % -1`
 in both modes before emitting the affected IR operation, unless a proof
 excludes the failing inputs. Preserve the original trap location.
@@ -362,7 +362,7 @@ alone cannot describe the actor's retained frames or Host scopes.
 
 Use verified layout and access facts for direct fields, arrays and enum
 payloads. Keep uncertain cases on checked helpers. A getter retains its
-declaring body's access rights. Apply [D03 field stability](native-execution.md#d03-field-stability)
+declaring body's access rights. Apply [D03 field stability](native-execution.md#product-decisions)
 per initialized script field. A fixed array reference permits element
 writes through a writable alias. Do not infer LLVM `readonly` or `noalias`
 for an entire object from its `val` fields or a read-only Host view.
@@ -542,7 +542,7 @@ collection, reentry and actor reuse through LLVM remain open.
 
 ### LA04 collection across an interpreted caller
 
-The [mixed direct call case](native-execution.md#na06-local-roots-across-mixed-direct-calls)
+The [mixed direct call case](native-execution.md#na06-llvm-integration)
 now preserves the caller's live array and retires its dead array
 independently of native selection. The partial package also omits
 pressure and retains consume. Its 14 KiB test expects one interpreted
@@ -565,7 +565,7 @@ computations. Match work and live state, report paired medians and
 ranges by platform, and separate cold and first-use costs. For retained
 handlers report surviving indirect call costs, Runtime transfers,
 extra text and library lifetime through
-the [server run](native-execution.md#sustained-server-run).
+the [server run](native-execution.md#sustained-server-run--closing-na09).
 Keep bytecode-only successor measurements separate from native results.
 
 | Workload | Target Kagari elapsed time / Rust elapsed time |

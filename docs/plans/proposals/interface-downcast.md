@@ -1,7 +1,7 @@
 # Interface type tests and downcast execution plan
 
-**Queued, not implemented.** The [roadmap](../implementation-roadmap.md#other-queued-designs)
-owns scheduling. This plan owns DC01–04. [Reflection](../spec/reflection.md#optional-script-reflection)
+**Queued, not implemented.** The [roadmap](../../implementation-roadmap.md#other-queued-designs)
+owns scheduling. This plan owns DC01–04. [Reflection](../../spec/reflection.md#optional-script-reflection)
 provides neither operation. All call examples below are targets.
 
 ## Outcome and bounded scope
@@ -24,20 +24,20 @@ invocation, a public raw TypeId API or user-supplied type identity methods.
 Recheck these boundaries at DC01. The Compact model at `5404d15d1` does not
 require the earlier snapshot-store design:
 
-- [Interface construction and upcasts](../../crates/kagari-runtime/src/vm/interfaces.rs)
+- [Interface construction and upcasts](../../../crates/kagari-runtime/src/vm/interfaces.rs)
   pair an application index with a scalar or reference receiver. The source
   local, original box or temporary Native root protects the receiver across
-  allocation. Direct Host proxies must pass retention checks. [Heap tests](../../crates/kagari-runtime/src/heap/tests.rs)
+  allocation. Direct Host proxies must pass retention checks. [Heap tests](../../../crates/kagari-runtime/src/heap/tests.rs)
   distinguish reference edges from scalars. Never treat a slot or a copied
   index as a root, nominal identity or proof of access.
 - Dispatch combines the box with the caller's view in the execution image.
   Establish which linked facts prove the full applied type across publications
   before choosing a representation. A method table or field layout alone is
-  insufficient. Reuse [checked ownership](../architecture/runtime.md#values-and-roots).
-- [Sema](../../crates/kagari-sema/src/typeck/body/methods.rs) owns member resolution;
-  [generic call syntax](../kagari.ebnf) exists. Start from [interface identity](../../crates/kagari/tests/fixtures/language/interface_identity/),
-  [Host interfaces](../../crates/kagari/tests/artifact_features/host_interfaces.rs)
-  and [generic reload](../../crates/kagari/src/engine/tests/generic_reload.rs).
+  insufficient. Reuse [checked ownership](../../architecture/runtime.md#values-and-roots).
+- [Sema](../../../crates/kagari-sema/src/typeck/body/methods.rs) owns member resolution;
+  [generic call syntax](../../kagari.ebnf) exists. Start from [interface identity](../../../crates/kagari/tests/fixtures/language/interface_identity/),
+  [Host interfaces](../../../crates/kagari/tests/artifact_features/host_interfaces.rs)
+  and [generic reload](../../../crates/kagari/src/engine/tests/generic_reload.rs).
   These are controls for the surrounding behavior, not recovery tests.
 
 For example, a Player becomes an Actor interface through a checked implementation
@@ -100,7 +100,7 @@ failure and cancellation behavior still apply when constructing a result.
 
 ### Values, roots and access
 
-Recovery follows [ordinary value semantics](../spec/value-semantics.md): ordinary object structs and
+Recovery follows [ordinary value semantics](../../spec/value-semantics.md): ordinary object structs and
 collections retain shared object identity; value structs, scalars, strings, tuples and enums
 follow their existing value semantics. Copying an aggregate preserves sharing of
 its object members. No deep copy, consuming move or Rust-style reference-return
@@ -140,7 +140,7 @@ Recovery does not migrate objects, rewrite original interface dispatch tables or
 redirect an active call to the newest publication. DC01 must trace the recovered
 value through field access, concrete method calls, generic operation bindings and
 conversion back to an interface, recording which retained version supplies each
-operation. Preserve [implemented current-call selection](../spec/module-activation.md#live-installations-and-call-selection)
+operation. Preserve [implemented current-call selection](../../spec/module-activation.md#live-installations-and-call-selection)
 and exact retained computation bodies; do not invent an independent downcast
 dispatch policy or bypass compatible-publication validation.
 
@@ -244,7 +244,7 @@ reported without claiming it passed.
 
 ## Validation policy and selection
 
-Use [repository verification policy](../../AGENTS.md#verification-and-tooling).
+Use [repository verification policy](../../../AGENTS.md#verification-and-tooling).
 Select affected contract tests and a small adjacent regression set, not a local
 workspace sweep. Reuse the identity, host-interface and generic-reload owners
 linked above, HIR trait tests and existing executable verifier tests. Add cases
@@ -261,5 +261,5 @@ distinct evidence even when they share a script fixture.
 | Executable products | Source-free serialized execution, rejection of undeclared or unreachable targets, forged target/result/generic evidence rejection and pre-entry backend selection. |
 
 Report the selected checks, actual routes, failures and unrun CI scope at
-each implementation checkpoint under the [repository rules](../../AGENTS.md#validation-and-execution).
+each implementation checkpoint under the [repository rules](../../../AGENTS.md#verification-and-tooling).
 Do not infer native coverage from fallback or add a speculative matching cache.

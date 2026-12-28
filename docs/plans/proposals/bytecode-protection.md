@@ -9,7 +9,7 @@ approved by this design.
 
 A Host distributing scripts to an untrusted client may want authenticated
 delivery and less readable private metadata. These are distinct objectives.
-[Artifact commitments](../spec/artifacts.md) check consistency, not the sender.
+[Artifact commitments](../../spec/artifacts.md) check consistency, not the sender.
 Renaming or stripping cannot authenticate a file. A client that executes code
 can observe its plaintext and behavior; neither encryption nor obfuscation
 promises secrecy from that client. Keep secrets and authoritative business
@@ -17,17 +17,17 @@ logic on trusted systems. Ordinary trusted deployments need no extra layer.
 
 ## Current baseline and ownership
 
-- [Framing](../../crates/kagari-bytecode/src/artifact/framing.rs) separates the
+- [Framing](../../../crates/kagari-bytecode/src/artifact/framing.rs) separates the
   executable delivery and optional source tail inside `KBCE`. Source text is
-  not executable authority. The [SDK](../../crates/kagari/src/engine/input.rs)
+  not executable authority. The [SDK](../../../crates/kagari/src/engine/input.rs)
   bounds file acquisition by `MAX_ENVELOPE_BYTES` and addressable size, checks
   the detected kind against the file extension and calls `verify_executable`
   on root and companions. Byte slices also require graph verification.
-- [Binary updates](../../crates/kagari/src/program/reload.rs) use
+- [Binary updates](../../../crates/kagari/src/program/reload.rs) use
   `SharedProgram::prepare_patch` with a Host-supplied owner set and current
   base. This is not another `Engine::load`. Publication checks installation
   and predecessor. Only a successful binary publication discards source replay.
-- [Executable origins](../spec/bytecode.md#executable-origins-and-final-pcs)
+- [Executable origins](../../spec/bytecode.md#executable-origins-and-final-pcs)
   identify image, epoch, function and logical PC. Source mapping and watches
   are optional. Stripping a source attachment alone does not remove every
   diagnostic, reflection, export or declaration name.
@@ -92,7 +92,7 @@ signature proves compatibility.
 ## BP04–BP05: optional experiments
 
 **BP04.** Only consider scoped, opt-in MIR edits for constants or lightweight
-predicates. Preserve the [frozen inventory](../architecture/compiler.md#demand-and-freeze),
+predicates. Preserve the [frozen inventory](../../architecture/compiler.md#demand-and-freeze),
 checked overflow and trap order, single evaluation, allocation and effects,
 polling on loops, roots and safepoints. Verify edited MIR and independently
 verify the final ordinary Compact product. Control-flow flattening can add
@@ -101,7 +101,7 @@ and execution instead of assuming zero cost.
 
 **BP05.** Seeded opcode tables would couple every tool and client to a build,
 breaking ordinary independent inspection and portability. Evaluation only:
-compare trusted [AOT deployment](../spec/aot.md) and Host-owned code first. No
+compare trusted [AOT deployment](../../spec/aot.md) and Host-owned code first. No
 nonstandard ISA or alternate reader without a separate architecture decision.
 
 ## Acceptance criteria when activated

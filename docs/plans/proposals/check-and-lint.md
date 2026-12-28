@@ -2,18 +2,18 @@
 
 ## Current boundary
 
-[Project checking](../spec/toolchain-tools.md#project-checking) reports mandatory
-errors; `kg lint` also applies [optional policy](../spec/toolchain-tools.md#configuration-and-precedence).
+[Project checking](../../spec/toolchain-tools.md#project-checking) reports mandatory
+errors; `kg lint` also applies [optional policy](../../spec/toolchain-tools.md#configuration-and-precedence).
 Both can check Normal and Test separately. `kg test` does not run optional
-lints. `kg build --watch` is a [build and patch workflow](../spec/toolchain-tools.md#watching-a-package),
+lints. `kg build --watch` is a [build and patch workflow](../../spec/toolchain-tools.md#watching-a-package),
 not `check --watch`, `lint --watch` or a daemon. A persistent service is
-[deferred](../implementation-roadmap.md#toolchain-distribution-and-modes).
+[deferred](../../implementation-roadmap.md#toolchain-distribution-and-modes).
 
-The [registry](../../crates/kagari-lint/src/registry.rs) owns current rules.
-[Lint evidence](../../crates/kagari-lint/src/lib.rs) can replay policy without a
+The [registry](../../../crates/kagari-lint/src/registry.rs) owns current rules.
+[Lint evidence](../../../crates/kagari-lint/src/lib.rs) can replay policy without a
 new semantic check. CLI project configuration is not automatic LSP parity:
-[open diagnostics](../../crates/kagari-analyzer/src/main_loop/publication.rs)
-use default policy. The [editor suppression action](../../crates/kagari-analyzer/src/ide/code_actions.rs)
+[open diagnostics](../../../crates/kagari-analyzer/src/main_loop/publication.rs)
+use default policy. The [editor suppression action](../../../crates/kagari-analyzer/src/ide/code_actions.rs)
 uses `#[tool::allow("unused_parameter")]`-style syntax. Only exact
 `tool::allow`, `tool::warn` and `tool::deny` paths are lint controls.
 An IDE repair is not a batch `--fix` implementation.
@@ -49,7 +49,7 @@ a broken body, an unopened `mod child;` and a package pass skipped on edit.
 A lower config `allow` cannot erase the expectation. Higher CLI `-A`, `-W`
 or `-D` overrides it. Permit suppression of `unfulfilled_expectation`.
 
-Measure invalidation at [HIR fingerprints](../../crates/kagari-hir/src/hir/item/fingerprint.rs),
+Measure invalidation at [HIR fingerprints](../../../crates/kagari-hir/src/hir/item/fingerprint.rs),
 header equality, body reuse and patch selection before changing any key.
 An edit confined to lint policy on a public or local function should require
 no semantic eviction or code regeneration. Refresh lint evidence, tool

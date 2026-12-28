@@ -1,7 +1,7 @@
 # Files and tools
 
-**Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
-· [Service ownership and CLI](../plans/stdlib.md#running-an-application)
+**Draft for review.** [API index and notation](../../standard-library-inventory.md#application-api-index)
+· [Service ownership and CLI](../stdlib.md#running-an-application)
 · [Next module group](time.md)
 
 A batch program receives `input` and `output` mounts. It enumerates only the
@@ -37,7 +37,7 @@ components. Traversal and expansion belong to a directory handle.
 
 ## Byte streams and terminals
 
-Only [text output](../standard-library-inventory.md#14-host-services-and-tooling)
+Only [text output](../../standard-library-inventory.md#14-host-services-and-tooling)
 ships today: one `std::io` output binding serves `print` and `println`.
 It grants neither input nor a second error stream. The other operations
 below are proposed, and no stream implies a filesystem mount.

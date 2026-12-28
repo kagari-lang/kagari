@@ -193,8 +193,8 @@ exercises arithmetic, comparisons, a loop and recursive Fibonacci.
 | Ten, Core / Full | 81,546 / 687,381 | 1,643 / 1,643 |
 | Many, Core / Full | 72,147 / 748,380 | 8,347 / 8,347 |
 
-One Full also ran on a source-free Core host. The [nine size gates](../plans/bytecode-loading.md#size-controls)
-distinguish byte ceilings from the requirement that One match across selections.
+One Full also ran on a source-free Core host. All nine historical size gates
+passed, including matching One across Core and Full Std selections.
 
 ### BL06 latency comparisons
 
@@ -225,7 +225,8 @@ application (one KAPP) uses **BL00**, not MB06.
 | Diamond, retest | 0.791 | 0.679 | 0.701 | 0.726 |
 
 Host repeat load failed initially and passed on retest. Host first load and
-Core first load, repeat load and staging [missed in both samples](../plans/bytecode-loading.md#open-result-for-small-inputs).
+Core first load, repeat load and staging missed in both samples (see
+[open loading gate](../implementation-roadmap.md#modular-bytecode-and-applications)).
 
 ### Reader cost isolation
 
@@ -300,9 +301,9 @@ warmup. Sum fresh construction and compile before taking medians. “Current”
 in this table means the October candidate only.
 
 All values below are milliseconds, median [minimum, maximum], with five samples
-per condition. [Complete observations, product hashes and probe sources](../measurements/compilation-startup-2026-10-21.json)
-retain every timing/memory sample, including first-process initialization and the
-separate excluded profile. Zero browser execution samples reflect timer resolution,
+per condition. Complete observations, product hashes and probe sources are
+retained in Git history (`3fa074480:docs/measurements/compilation-startup-2026-10-21.json`),
+including first-process initialization and the separate excluded profile. Zero browser execution samples reflect timer resolution,
 not a zero-cost execution claim.
 
 | Browser workload / revision | First compile/load | Fresh construction + compile/load | Retained compile/load | External artifact admission |

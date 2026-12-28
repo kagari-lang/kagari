@@ -7,7 +7,7 @@ checks and unresolved library experiments, not a second language specification.
 
 ## Everyday APIs before roadmap step 04
 
-The everyday APIs (`64e855c21`) and [application foundations](../stdlib/essentials.md)
+The everyday APIs (`64e855c21`) and [application foundations](stdlib/essentials.md)
 (`220326c25`) are implemented. The earlier SL01–03 work is covered by these contracts:
 
 | Owner | Installed behavior |
@@ -17,7 +17,7 @@ The everyday APIs (`64e855c21`) and [application foundations](../stdlib/essentia
 
 ### Remaining API decisions
 
-Keep [conversions, approximate assertions and Host usability](../stdlib/essentials.md#follow-ups-outside-the-gate)
+Keep [conversions, approximate assertions and Host usability](stdlib/essentials.md#follow-ups-outside-the-gate)
 separate from [collection drafts](../standard-library-inventory.md#5-collection-interfaces).
 Capacity and conditional Eq already exist. Content Hash, set algebra,
 `get_or_insert_with`, general list `dedup`/`reverse`/`retain` and Vec
@@ -138,13 +138,13 @@ Add a feature with its first implementation.
 
 | Area | Proposed selection | Boundary to demonstrate |
 | --- | --- | --- |
-| [Foundations](../stdlib/essentials.md) | Core/Alloc including interpolation, `std-collections` and optional `std-log` | A log sink needs no logging framework, clock or filesystem. |
-| [Files and tools](../stdlib/io.md) | `std-path`, `std-io`, `std-fs`, `std-temp`, `std-env`, `std-args`, `std-watch`, `std-process` | A directory needs paths and stream types. Paths alone need no files. Temp uses files. Files alone need no watcher, process or terminal grant. |
-| [Time](../stdlib/time.md) | `std-time`, `std-datetime`, `std-tzdb`, `std-timer`, `std-channel` | Offset dates need neither a zone database nor a scheduler. Keep existing Future operations independent of timers. |
-| [Data](../stdlib/data.md) | `std-codec`, `std-json`, `std-csv`, `std-toml`, `std-ini`, `std-bytes`, `std-regex` | Shared conversion has no concrete format dependency. Keep small binary and text encodings with bytes when dependency-free. In-memory decoding requires no filesystem. |
-| [Services](../stdlib/services.md) | `std-url`, `std-uuid`, `std-entropy`, `std-http`, `std-sql`, `std-sqlite` | URL parsing needs no client. UUID parsing needs no entropy. SQLite selects SQL. SQL alone selects no driver. |
-| [Network](../stdlib/services.md#networks-and-drivers) | `std-net`, `std-tls`, `std-websocket` and individual server and driver adapters | Keep sockets usable without TLS. Expose HTTPS when the transport supports it. Separate PostgreSQL, MySQL and Redis. |
-| [Utilities](../stdlib/packages.md) | `std-compress`, `std-zstd`, `std-archive`, `std-digest`, `std-decimal`, `std-statistics`, `std-unicode`, `std-diff` | Keep large tables, codecs and drivers out of simple string, number and collection operations. |
+| [Foundations](stdlib/essentials.md) | Core/Alloc including interpolation, `std-collections` and optional `std-log` | A log sink needs no logging framework, clock or filesystem. |
+| [Files and tools](stdlib/io.md) | `std-path`, `std-io`, `std-fs`, `std-temp`, `std-env`, `std-args`, `std-watch`, `std-process` | A directory needs paths and stream types. Paths alone need no files. Temp uses files. Files alone need no watcher, process or terminal grant. |
+| [Time](stdlib/time.md) | `std-time`, `std-datetime`, `std-tzdb`, `std-timer`, `std-channel` | Offset dates need neither a zone database nor a scheduler. Keep existing Future operations independent of timers. |
+| [Data](stdlib/data.md) | `std-codec`, `std-json`, `std-csv`, `std-toml`, `std-ini`, `std-bytes`, `std-regex` | Shared conversion has no concrete format dependency. Keep small binary and text encodings with bytes when dependency-free. In-memory decoding requires no filesystem. |
+| [Services](stdlib/services.md) | `std-url`, `std-uuid`, `std-entropy`, `std-http`, `std-sql`, `std-sqlite` | URL parsing needs no client. UUID parsing needs no entropy. SQLite selects SQL. SQL alone selects no driver. |
+| [Network](stdlib/services.md#networks-and-drivers) | `std-net`, `std-tls`, `std-websocket` and individual server and driver adapters | Keep sockets usable without TLS. Expose HTTPS when the transport supports it. Separate PostgreSQL, MySQL and Redis. |
+| [Utilities](stdlib/packages.md) | `std-compress`, `std-zstd`, `std-archive`, `std-digest`, `std-decimal`, `std-statistics`, `std-unicode`, `std-diff` | Keep large tables, codecs and drivers out of simple string, number and collection operations. |
 
 #### Migration and official binary
 
@@ -377,13 +377,13 @@ Each row links its API chapter. A passing example alone does not prove failure h
 
 | Case | Observable result | Failure or lifecycle witness |
 | --- | --- | --- |
-| [Event rules](../stdlib/essentials.md) | A list and interface perform the same edits and emit one captured record. | Failed assertion identifies the caller. No log sink grants file access. |
-| [Directory report](../stdlib/io.md) | Walk two subdirectories, filter filenames and replace a report from streamed lines. | Reject escape via an intermediate link. Interrupted staging leaves the old report. |
-| [Daily reset](../stdlib/time.md) | Cross midnight with a fake civil clock and measure cooldown on monotonic time. | Cancel a pending timer during reload and release it exactly once. |
-| [Configuration reload](../stdlib/data.md) | Decode typed data, validate and publish one immutable replacement. | Malformed or cyclic input leaves the old generation usable. |
-| [Import and sync](../stdlib/services.md) | Insert CSV rows in SQLite and query them. Fetch JSON from a loopback server using an explicitly installed client. | Roll back a bad row. Exercise a timeout and a redirected request outside the grant. Never imply a transaction across HTTP and SQL. |
-| [Game service](../stdlib/services.md#networks-and-drivers) | Route two connections through bounded streams. Change one business handler while the first waits. | Observe pinned and fresh calls, disconnect, backpressure and driver cleanup. |
-| [Export and reuse](../stdlib/packages.md) | Produce a bounded archive and read it from another package. | Reject expanded-size overflow, unsafe entry names and a missing optional provider. |
+| [Event rules](stdlib/essentials.md) | A list and interface perform the same edits and emit one captured record. | Failed assertion identifies the caller. No log sink grants file access. |
+| [Directory report](stdlib/io.md) | Walk two subdirectories, filter filenames and replace a report from streamed lines. | Reject escape via an intermediate link. Interrupted staging leaves the old report. |
+| [Daily reset](stdlib/time.md) | Cross midnight with a fake civil clock and measure cooldown on monotonic time. | Cancel a pending timer during reload and release it exactly once. |
+| [Configuration reload](stdlib/data.md) | Decode typed data, validate and publish one immutable replacement. | Malformed or cyclic input leaves the old generation usable. |
+| [Import and sync](stdlib/services.md) | Insert CSV rows in SQLite and query them. Fetch JSON from a loopback server using an explicitly installed client. | Roll back a bad row. Exercise a timeout and a redirected request outside the grant. Never imply a transaction across HTTP and SQL. |
+| [Game service](stdlib/services.md#networks-and-drivers) | Route two connections through bounded streams. Change one business handler while the first waits. | Observe pinned and fresh calls, disconnect, backpressure and driver cleanup. |
+| [Export and reuse](stdlib/packages.md) | Produce a bounded archive and read it from another package. | Reject expanded-size overflow, unsafe entry names and a missing optional provider. |
 
 At each checkpoint choose owner tests for ordinary, boundary and interrupted
 operations. Compare selected source and stripped executions. Sample actual
@@ -391,7 +391,7 @@ native entry and VM parity for new executable paths. Exercise denied grants
 and reload for effectful surfaces. Check unused-group size and idle state
 when installation changes. Check affected image/map pairs and independent
 consumers, including artifact-only Wasm for SL04. Run targeted Miri for new
-unsafe or traced storage code and the [implementation gates](../../AGENTS.md#validation-and-execution).
+unsafe or traced storage code and the [implementation gates](../../AGENTS.md#verification-and-tooling).
 The full platform and backend matrix belongs in CI.
 Move each accepted contract into its spec with implementation and retire its
 draft. Leave unimplemented proposals marked as such.
@@ -414,13 +414,13 @@ typed parameters and an asynchronous transaction lifetime.
 
 ## Files and tools: SL04
 
-The three parts have independent acceptance. The [IO chapter](../stdlib/io.md)
+The three parts have independent acceptance. The [IO chapter](stdlib/io.md)
 owns proposed signatures. Keep [installation](#installation-and-ownership)
 and grants separate, including in the CLI.
 
 ### `SL04a` — Pure Lexical Path (`std::path`)
 
-Implement [lexical paths](../stdlib/io.md#paths) without IO. Cover platform
+Implement [lexical paths](stdlib/io.md#paths) without IO. Cover platform
 roots, drive-relative children, dot segments and portable patterns on
 Unix, Windows and Wasm. No lexical check grants access.
 
@@ -428,14 +428,14 @@ Unix, Windows and Wasm. No lexical check grants access.
 
 The [current provider](../../crates/kagari-stdlib/src/portable.rs) selects
 one output group. Separate stream installation before exposing
-[stdin and stderr](../stdlib/io.md#byte-streams-and-terminals). Provide
+[stdin and stderr](stdlib/io.md#byte-streams-and-terminals). Provide
 structured IoError variants for NotFound, PermissionDenied, InvalidData,
 UnexpectedEof, Closed, WriteZero, LimitExceeded and Other. Keep engine
 cancellation separate.
 
 ### `SL04c` — Host-Mounted Directory-Confined Filesystem (`std::fs`)
 
-First deliver [mounted reads](../stdlib/io.md#mounted-files), then independent
+First deliver [mounted reads](stdlib/io.md#mounted-files), then independent
 write grants. Require handle-anchored confinement during actual operations,
 including rename and staging. Default embedded and CLI installations have
 no mounts. Browser builds expose no native filesystem. Test partial writes,
@@ -532,7 +532,7 @@ increasing peak allocation requests; those runs predate Host byte ceilings.
    of an already built tape. Rerun the complete 64-key nested 2,979-byte
    Unicode input with the original byte oracle. Independently count calls,
    copied bytes, allocations and GC outside timing. Separate managed heap
-   charges from temporary Rust storage. Retain the [JSON conversion gate](../stdlib/data.md#shared-conversion-model).
+   charges from temporary Rust storage. Retain the [JSON conversion gate](stdlib/data.md#shared-conversion-model).
 3. Check a shared child versus a cycle, escaping, pretty printing and exact
    [input/output limits](../spec/json.md#limits-and-errors) on one stripped
    product under uncapped, input-only and output-only installations. Check

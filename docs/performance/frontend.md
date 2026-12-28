@@ -1,6 +1,6 @@
 # Frontend: which work survives a cheaper parse?
 
-[Evidence index](../performance-baseline.md) · [Workloads](../frontend-benchmarks.md) · [Resident feedback](feedback.md)
+[Evidence index](../performance-baseline.md) · [Workloads](../../benchmarks/frontend.md) · [Resident feedback](feedback.md)
 
 ## SY01 trivia-boundary experiments
 
@@ -252,8 +252,9 @@ validation walks and teardown, and do not execute or load code.
 
 ## Bounded analysis and MIR compaction
 
-21 October 2026. The [raw observations, warmups and probe sources](../measurements/analysis-efficiency-2026-10-21.json)
-are the reproduction record. Temporary drivers were removed. These compare
+21 October 2026. The raw observations, warmups and probe sources are retained
+in Git history (`3fa074480:docs/measurements/analysis-efficiency-2026-10-21.json`).
+Temporary drivers were removed. These compare
 algorithms on the same inputs, not two complete revisions.
 
 Native x86_64-pc-windows-msvc on Windows 11 Professional 10.0.26300, Intel i9-12900K

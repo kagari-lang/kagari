@@ -1,19 +1,19 @@
 # Frontend benchmarks
 
 This guide owns the current AST, HIR and language-server benchmark procedures. Recorded observations
-belong in [Performance Measurements](performance-baseline.md); they apply only to
+belong in [Performance Measurements](../docs/performance-baseline.md); they apply only to
 their recorded images, inputs and environment. The runners validate evidence and
 report measurements, not performance acceptance budgets. Historical Rowan migration
 thresholds are not current policy.
 
-Run commands from the repository root. The [frontend dispatcher](../benchmarks/tools/frontend.py)
+Run commands from the repository root. The [frontend dispatcher](tools/frontend.py)
 selects the underlying driver with `--group ast`, `--group hir` or `--group lsp`.
 Use workspace release profiles, default Cargo parallelism and an otherwise idle
 machine for performance campaigns. Keep build time separate from measured
 operations. Do not run builds, tests or other
 benchmarks concurrently with timing; record machine/toolchain, features, environment,
 cache state and workload alongside any result. These are manual campaigns, not the
-small correctness checks used for routine local validation (see [testing](testing.md#frontend-benchmark-checks)).
+small correctness checks used for routine local validation (see [testing](../docs/testing.md#frontend-benchmark-checks)).
 
 `kagari-hir` owns `ast_baseline` (syntax and structural lowering).
 `kagari-analyzer` owns `hir_baseline` and `hir_memory` (analysis through
@@ -198,7 +198,7 @@ and user documents. No executable providers are installed: the `install` block
 assembles the source capture with the selected scopes. `SemanticDb::snapshot` is
 declaration-only, but the benchmark's direct `snapshot` block also batches checks
 of all supplied logical modules. Repeat routes can exercise the
-[Sema caches](architecture/hir.md#query-work-reuse-and-publication); they do not
+[Sema caches](../docs/architecture/hir.md#query-work-reuse-and-publication); they do not
 assert a hit. Retained views keep their original facts and locations after edits.
 
 | Route | Measured work and preparation |
@@ -282,7 +282,7 @@ this checkpoint does not mean every process owner has been released.
 ## Checking route controls
 
 Compare the [same operations](#hir-workloads-and-query-routes) before and after
-a change. Keep the [syntax experiments](architecture/syntax.md#storage-decisions-and-counterexamples)
+a change. Keep the [syntax experiments](../docs/architecture/syntax.md#storage-decisions-and-counterexamples)
 separate from typed checking. For Sema, record declaration preparation,
 selected-body checks, full snapshots, direct completions, retries, solver
 rounds and release costs separately. Run counting instrumentation outside
@@ -300,7 +300,7 @@ ordinary timing. The following historical controls explain why.
   541.899 → 58.400 ms while cold analysis moved 552.414 → 571.856 ms.
   The unchanged selected-body route reused the actual view. After releasing
   views the database still held about 2.3 MB extra until its own release.
-  Compare [fresh versus retained requests](performance/frontend.md#repeated-queries-versus-a-fresh-database),
+  Compare [fresh versus retained requests](../docs/performance/frontend.md#repeated-queries-versus-a-fresh-database),
   not just the cost of reading a held result.
 - **Candidate and inference costs.** SE01's two-pair `generic/96` cold sample
   moved 1,498 → 259 ms, not a measurement of dense impl throughput. SE02
@@ -321,7 +321,7 @@ ordinary timing. The following historical controls explain why.
   build, the trial cost 1.091 cold and 1.114 after signatures, with more
   requests but unchanged peak. This prices a discarded prefix, not real
   fallback frequency. Later operand-context corrections were not timed.
-  See the [SE05 gate](review/hir.md#se05-entry-criteria).
+  See the [SE05 gate](../docs/review/hir.md#se05-entry-criteria).
 
 These Windows build 26300 x64 samples used Intel family 6 model 151 (24
 logical CPUs), Rust 1.100.0, default features and Cargo parallelism, fresh

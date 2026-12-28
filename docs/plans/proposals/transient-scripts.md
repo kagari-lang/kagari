@@ -1,9 +1,9 @@
 # Transient scripts for targeted actor repair
 
-**Unstarted proposal, TS01–TS05.** The [roadmap](../implementation-roadmap.md)
+**Unstarted proposal, TS01–TS05.** The [roadmap](../../implementation-roadmap.md)
 owns activation. No overlay format, visibility override, per-call limit
 switch, SDK entry or CLI command below is an installed contract. The
-[temporary program design](../architecture.md#temporary-scripts-on-an-actor)
+[temporary program design](../../architecture.md#temporary-scripts-on-an-actor)
 is a different proposal: ordinary independent programs with public game
 contracts, separate statics and retained callbacks. Do not combine their
 privileges or lifetime assumptions implicitly.
@@ -17,7 +17,7 @@ records the result. The entry checks current state, grants the missing
 item and calls the game's recalculation method. It uses that actor's game
 cells and services. It must not change the installation epoch, extend game
 publication demands or run on unrelated actors. Unlike a [REPL](repl.md),
-there is no accumulated session. Unlike [reload](../architecture/runtime/reload.md),
+there is no accumulated session. Unlike [reload](../../architecture/runtime/reload.md),
 the repair does not replace the game's entry points.
 
 Completed writes survive cancellation, a later trap or script retirement.
@@ -45,7 +45,7 @@ Use one verified executable route for both inputs:
   out to multiple servers. Authorization does not replace verification.
 - **Option B, TS05:** defer a `.kmeta` input until checked symbols and all
   required generic evidence are available without upstream syntax replay.
-  Do not reconstruct a Sema database from a stripped [application](../spec/artifacts.md):
+  Do not reconstruct a Sema database from a stripped [application](../../spec/artifacts.md):
   concrete layouts and instantiated bodies do not recover generic definitions
   or complete re-export scopes. Change only compiler input, not execution.
 
@@ -54,7 +54,7 @@ Use one verified executable route for both inputs:
 1. **Access and specialization.** The overlay sketch considered a default-off
    `bypass_visibility` and overlay-local compilation of missing game generic
    instances. Neither follows from Host approval of a file. Reconcile with
-   [declared access](../spec/security.md#language-and-interface-contracts) and
+   [declared access](../../spec/security.md#language-and-interface-contracts) and
    independent linking, which grants no private access and permits only
    already available concrete game applications. Without explicit authority
    reject private demands and missing applications. Never suppress a source
@@ -69,11 +69,11 @@ Use one verified executable route for both inputs:
    the exact code, captures and provider contracts must remain live instead.
 3. **Artifact identity.** `TransientOverlay`, `KPAT` and `.kpatch` are sketch
    names, not a reservation or a new interpretation of a publication patch.
-   Settle framing and collision rules with the [artifact owner](../spec/artifacts.md)
+   Settle framing and collision rules with the [artifact owner](../../spec/artifacts.md)
    and specify independent rejection rules before changing the reader.
 4. **Limits.** The sketch proposes tighter per-call stack and managed storage
    limits. Define interaction with existing live charge, nested calls, waits
-   and restoration on all exits first. Keep [execution cancellation](../spec/execution.md#opt-in-execution-cancellation)
+   and restoration on all exits first. Keep [execution cancellation](../../spec/execution.md#opt-in-execution-cancellation)
    feature-dependent. Never promise that a token alone stops a blocking call.
 
 ## Stages and acceptance
@@ -88,7 +88,7 @@ Do not create a second evaluator.
 
 ### TS02. Portable overlay
 
-Compiler lowering would emit existing [Compact operations](../spec/bytecode.md),
+Compiler lowering would emit existing [Compact operations](../../spec/bytecode.md),
 local layouts, functions, constants, typed entries and optional debug data.
 Record the overflow policy and exact external requirements: module and
 callable identities with applications and signatures, nominal layouts and
@@ -109,8 +109,8 @@ base on outer entry. Body-only game updates should remain usable. Reject stale
 requirements before script effects; test mismatched inputs independently of
 changes already rejected by ordinary publication.
 
-Use existing Scratch, [call handoff](../architecture/runtime/calls.md) and the
-[actor driver](../architecture/runtime.md#owned-task-driving). Interpret overlay
+Use existing Scratch, [call handoff](../../architecture/runtime/calls.md) and the
+[actor driver](../../architecture/runtime.md#owned-task-driving). Interpret overlay
 bodies without scheduling their compilation. Eligible game callees can use
 native code. Ordinary calls use the adopted image; an existing closure or
 Future still uses its exact selection. Force GC and synchronous reentry from

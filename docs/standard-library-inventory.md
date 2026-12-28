@@ -18,12 +18,12 @@ for the ready-to-use CLI.
 | I want to… | API design | Shipped starting point |
 | --- | --- | --- |
 | Write business rules and explain failures | [Collection results](spec/collection-access.md#shared-interface-surface), [assertions](spec/failure-semantics.md#explicit-script-failures), [formatting](spec/syntax.md#interpolated-strings), [logs](spec/builtins.md#structured-logs) | [Carriers](#2-option-result-and-controlflow), [collection interfaces](#5-collection-interfaces) |
-| Read files and build CLI tools | [Paths](stdlib/io.md#paths), [streams](stdlib/io.md#byte-streams-and-terminals), [mounted files](stdlib/io.md#mounted-files), [environment and processes](stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
-| Schedule a daily job | [Clocks](stdlib/time.md#durations-and-clocks), [calendar](stdlib/time.md#calendar-and-zones), [timers and fan-in](stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
-| Import and validate data | [Shared conversion](stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](stdlib/data.md#text-formats), [binary, Base64, hex and regex](stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
-| Call an API and store results | [URL and UUID](stdlib/services.md#url-and-identifiers), [HTTP](stdlib/services.md#http-client), [SQL and SQLite](stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
-| Serve requests and stream data | [Networks and drivers](stdlib/services.md#networks-and-drivers), [channels and streams](stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
-| Export or reuse a package | [Utilities](stdlib/packages.md#utilities), [official packages](stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
+| Read files and build CLI tools | [Paths](plans/stdlib/io.md#paths), [streams](plans/stdlib/io.md#byte-streams-and-terminals), [mounted files](plans/stdlib/io.md#mounted-files), [environment and processes](plans/stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
+| Schedule a daily job | [Clocks](plans/stdlib/time.md#durations-and-clocks), [calendar](plans/stdlib/time.md#calendar-and-zones), [timers and fan-in](plans/stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
+| Import and validate data | [Shared conversion](plans/stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](plans/stdlib/data.md#text-formats), [binary, Base64, hex and regex](plans/stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
+| Call an API and store results | [URL and UUID](plans/stdlib/services.md#url-and-identifiers), [HTTP](plans/stdlib/services.md#http-client), [SQL and SQLite](plans/stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
+| Serve requests and stream data | [Networks and drivers](plans/stdlib/services.md#networks-and-drivers), [channels and streams](plans/stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
+| Export or reuse a package | [Utilities](plans/stdlib/packages.md#utilities), [official packages](plans/stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
 
 The chapters use the notation below. An operation written as `Type.method`
 takes that receiver. `Type::method` is static. Tables group related names
@@ -1214,13 +1214,13 @@ supports repeat awaits. Runtime remains single-driver and Send + !Sync.
 with its payload after sibling cleanup. Traps and cancellation remain separate
 [execution failures](architecture/async.md#failure-and-cancellation).
 
-**Draft.** See [timers and composition](stdlib/time.md#timers-and-composition)
+**Draft.** See [timers and composition](plans/stdlib/time.md#timers-and-composition)
 for bounded fan-in, race and select. Existing pair operations keep their
 current lifecycle. The proposed ordered outputs use fixed arrays.
 
 ### Pure time values and explicit providers
 
-[Time and tasks](stdlib/time.md) separates pure Duration, Timestamp and
+[Time and tasks](plans/stdlib/time.md) separates pure Duration, Timestamp and
 calendar values from installed clocks, timers and rule databases. The
 new types and services are proposals.
 
@@ -1250,11 +1250,11 @@ cryptographic RNG is not installed by this module.
 explicit `ToJson` / `FromJson` conversions. JSON values are ordinary script data,
 not Runtime reflection values or host-side Serde DTOs.
 
-See the [shared conversion proposal](stdlib/data.md#shared-conversion-model)
+See the [shared conversion proposal](plans/stdlib/data.md#shared-conversion-model)
 before introducing additional JSON-specific implementations. [Format
-adapters](stdlib/data.md#text-formats), [byte operations](stdlib/data.md#bytes-codecs-and-matching),
-[URL and UUID](stdlib/services.md#url-and-identifiers) and
-[optional products](stdlib/packages.md) remain drafts.
+adapters](plans/stdlib/data.md#text-formats), [byte operations](plans/stdlib/data.md#bytes-codecs-and-matching),
+[URL and UUID](plans/stdlib/services.md#url-and-identifiers) and
+[optional products](plans/stdlib/packages.md) remain drafts.
 
 Persisted hashes and serialized ordering must not depend accidentally on runtime
 lookup hashes or unspecified hash-container traversal. Code identity and arbitrary

@@ -1,15 +1,15 @@
 # Candidate: recoverable native segments and nursery alternatives
 
 **Research only.** RS is neither the production architecture nor a second
-implementation sequence. The [next-machine protocol](native-workloads.md#research-protocol-for-the-next-machine)
-governs the comparison. Retain [W6](native-workloads.md#w6-generational-and-incremental-gc)
+implementation sequence. The [next-machine protocol](../native-workloads.md#research-protocol-for-the-next-machine)
+governs the comparison. Retain [W6](../native-workloads.md#w6-generational-and-incremental-gc)
 unless an alternative pays for its own costs. No stage, numerical prediction,
-GC or ABI change is approved by this note. The [scorecard](native-execution.md#scorecard)
+GC or ABI change is approved by this note. The [scorecard](../native-execution.md#scorecard)
 uses wrapping arithmetic. The Mac `dda6749e2` comparison used checked arithmetic.
 
 ## What could justify a change
 
-The [Windows run](../performance/native-workloads.md#windows-awfy-and-the-redesign-decision)
+The [Windows run](../../performance/native-workloads.md#windows-awfy-and-the-redesign-decision)
 missed five paired gates. Giving Storage and Havlak Java parity still leaves
 1.460× overall. Even with the proposed improvements to the five misses,
 the illustrative micro group stays at 1.401×. The old 1.13× projection,
@@ -30,7 +30,7 @@ that rely on reducing checks or omitting charging, cold code or old work.
   recursive groups. Specialize proven closure receivers, then rerun alias,
   range, escape, scalar replacement and loop simplification on the joined
   graph. Preserve a checked residual call. No universal inlining: measure
-  growth, compile work and spills. Most [traversal refusals](native-workloads.md#ji4-closure-construction-at-the-first-use)
+  growth, compile work and spills. Most [traversal refusals](../native-workloads.md#ji4-closure-construction-at-the-first-use)
   were not first blocked by recovery.
 * Test merging Bounce's scalar at the join without moving either store.
   A `val` reference does not make GC header flags or the referenced bytes
@@ -52,14 +52,14 @@ that rely on reducing checks or omitting charging, cold code or old work.
   alignment, ARM64 segments, AOT and external data consumers to agree.
   No automatic struct repacking or Host view follows from native lowering.
 * Keep arbitrary Rust callbacks behind validated authority, loans, polling,
-  panic and sticky-error boundaries. Only [audited scalar leaves](native-execution.md#scalar-call-contract)
+  panic and sticky-error boundaries. Only [audited scalar leaves](../native-execution.md#scalar-call-contract)
   have their narrower contract. A borrowed receiver does not grant
-  collection or reentry. No Host buffer hoist without [BX04 evidence](host-bulk-exchange.md#bx04-jit-access-to-external-buffers).
+  collection or reentry. No Host buffer hoist without [BX04 evidence](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers).
 
 ## Recoverable native segment
 
-This candidate must first meet the independent [non-leaf recovery gate](native-execution.md#design-required-before-general-non-leaf-expansion).
-Changing local initialization alone has a different [ABI gate](native-execution.md#delayed-initialization-abi-gate).
+This candidate must first meet the independent [non-leaf recovery gate](../native-execution.md#design-required-before-general-non-leaf-expansion).
+Changing local initialization alone has a different [ABI gate](../native-execution.md#delayed-initialization-abi-gate).
 Current publication remains mandatory until the execution and JIT contracts
 and all consumers migrate together.
 
@@ -73,7 +73,7 @@ functions. No consumer requires a second evaluation of `next_length`.
 A byte offset into a movable payload is usable only with its live base
 and a still-valid access proof. Preserve the original order of checks.
 
-**Ownership.** Keep the [verified program](../spec/execution.md#common-executable-contract)
+**Ownership.** Keep the [verified program](../../spec/execution.md#common-executable-contract)
 as the portable input. Do not encode a register, a compiler decision or
 a machine map in Compact. Use one installed revision per synchronous
 turn, one native stack segment per uninterrupted entry from Runtime,
@@ -94,9 +94,9 @@ A general entry can bridge retained code through Runtime. Never select
 a map by the latest function ordinal. Retire code only after the last
 active or parked owner and reader releases it. Charge executable and
 metadata bytes separately. Rebuild affected consumers under the
-[patch rules](../spec/jit.md#optimization-dependencies-across-patches),
+[patch rules](../../spec/jit.md#optimization-dependencies-across-patches),
 including absorbed callees, provider effects and stack bounds. Avoid
-per-call version checks where the [turn snapshot](../spec/module-activation.md#selected-code-and-adoption)
+per-call version checks where the [turn snapshot](../../spec/module-activation.md#selected-code-and-adoption)
 proves stability. Synchronous Host reentry sees that same adoption.
 A resumed old body keeps its own code but selects the newly adopted
 ordinary callees. Check saved target identity before using a specialized
@@ -121,7 +121,7 @@ Map and code lifetime must agree across adoption and active readers.
 
 [Cranelift user maps](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/ir/user_stack_maps.rs)
 describe explicit stack slots, not a walker or a register-save protocol.
-Apply the [root handoff gate](native-execution.md#root-handoff-before-frame-retirement)
+Apply the [root handoff gate](../native-execution.md#root-handoff-before-frame-retirement)
 independently of motion: a last-use argument can be absent from its caller
 map, and a return PC does not identify the next suspended frame.
 The frontend spiller may cover calls to noncollecting helpers too.
@@ -135,8 +135,8 @@ values. A map cannot reconstruct a lost value or a dead borrow.
 
 ### Migration and rejection gates
 
-1. Before implementation amend [optimized synchronous calls](../spec/execution.md#optimized-synchronous-calls)
-   and the [native ABI](../spec/jit.md#runtime-abi-and-safepoints) to allow
+1. Before implementation amend [optimized synchronous calls](../../spec/execution.md#optimized-synchronous-calls)
+   and the [native ABI](../../spec/jit.md#runtime-abi-and-safepoints) to allow
    a complete walkable segment to publish live roots and logical
    frames without constructing a bank frame for every suspended call.
    Until then the current full-chain rule governs. Keep Compact, VM,
@@ -159,7 +159,7 @@ values. A map cannot reconstruct a lost value or a dead borrow.
    edge. Keep VM bridges, independent root oracles and dynamic checks.
    Compare matched complete runs with execution and memory limits held
    fixed, including first call, code and map size, compile work, peak
-   RSS, pause tails and the [embedding controls](../performance/native-workloads.md#execution-outside-awfy).
+   RSS, pause tails and the [embedding controls](../../performance/native-workloads.md#execution-outside-awfy).
 4. Gate motion separately. Prove every writable root and payload visitor
    before enabling it. Verify adversarial promotion, reference equality,
    handle generation, old-to-young mutation, collection failure, panic
@@ -174,20 +174,20 @@ for references used after a moving safepoint.
 - Separate bump allocation from object relocation. Compare reservation
   and fill on the same flat stream and full tree. Test collection frequency,
   survivors, old work, pause distributions and retained bytes separately
-  on Havlak and multiple actors. Keep [actual storage charges](../spec/runtime.md#collection-pressure-and-failure)
+  on Havlak and multiple actors. Keep [actual storage charges](../../spec/runtime.md#collection-pressure-and-failure)
   including padding and cards. A 72-byte young array promoted into a
   128-byte old slot needs 56 more charged bytes. A logical-size charge
   changes this contract. Reserve for live Eden overflow as well as aged
   survivors before any irreversible forwarding.
-- Keeping young survivors changes the [one-survival rule](../spec/runtime.md#collection-pressure-and-failure).
+- Keeping young survivors changes the [one-survival rule](../../spec/runtime.md#collection-pressure-and-failure).
   A handle held through two Minors can still name a young object after
-  [the recent interval clears](../../crates/kagari-runtime/src/heap/roots.rs).
+  [the recent interval clears](../../../crates/kagari-runtime/src/heap/roots.rs).
   Rescan it or retain its location and price that work. A flush at Remark
-  alone misses [Start followed directly by Finish](../../crates/kagari-runtime/src/heap/collection.rs).
-  Even zero promotion does not suppress the [volume trigger](../../crates/kagari-runtime/src/heap/collection.rs)
+  alone misses [Start followed directly by Finish](../../../crates/kagari-runtime/src/heap/collection.rs).
+  Even zero promotion does not suppress the [volume trigger](../../../crates/kagari-runtime/src/heap/collection.rs)
   for reclaiming abandoned old graphs. Resolve these cases before choosing
   a nursery policy.
-- Keep [field reuse](../../crates/kagari-codegen/src/compact/graph/memory.rs)
+- Keep [field reuse](../../../crates/kagari-codegen/src/compact/graph/memory.rs)
   separate. Bounce can test merging a scalar from both predecessors
   without moving either committed store or changing overflow behavior.
   If the collector moves objects, even a `val` reference field in an old
@@ -221,5 +221,5 @@ residence needs its own contract: a parent can promote while a newer child
 stays young, without a new store. Expose that edge, renew recent roots and
 retain age/mark state across every old-cycle transition. Include evictions,
 old debt and peak committed memory. A full walk is an oracle, not a free
-replacement for remembered edges. The [offline controls](../performance/native-workloads.md#offline-models)
+replacement for remembered edges. The [offline controls](../../performance/native-workloads.md#offline-models)
 do not implement this system.

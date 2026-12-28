@@ -1,8 +1,8 @@
 # Time and tasks
 
-**Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
-· [Current task foundation](../standard-library-inventory.md#existing-task-foundation)
-· [Provider lifecycle](../plans/stdlib.md#calls-cancellation-and-reload)
+**Draft for review.** [API index and notation](../../standard-library-inventory.md#application-api-index)
+· [Current task foundation](../../standard-library-inventory.md#existing-task-foundation)
+· [Provider lifecycle](../stdlib.md#calls-cancellation-and-reload)
 
 For a daily quest, map the wall timestamp to the player's calendar date.
 For a 30-second cooldown, subtract two readings of the same monotonic clock.
@@ -85,13 +85,13 @@ std::task
   Preserve input order independent of completion order. Start each cold
   Future once. Validate duplicate or already driven inputs through the
   existing Future admission rules. Clean up partial startup.
-* Use the existing [structured join rules](../spec/execution.md#structured-two-input-composition)
+* Use the existing [structured join rules](../../spec/execution.md#structured-two-input-composition)
   for cancellation and cleanup. First observed failure stops admission.
   For simultaneous ready results use input order. Select returns which
   input won. Both race and select retire the losing owned wait. A timeout
   does not cancel another owner's Task. Never wrap an engine trap as Timeout.
 * The output has exactly the input length. Use a fixed array to avoid
-  adding a collections dependency to [std::task](../../library/std/std/task.kgr).
+  adding a collections dependency to [std::task](../../../library/std/std/task.kgr).
   Keep the existing pair combinators in Core and share wait cleanup.
   For a generic result do not expose a partially initialized array.
 

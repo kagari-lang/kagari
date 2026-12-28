@@ -4,7 +4,7 @@ The [Runtime API](../../crates/kagari-runtime/src/api/runtime/debug.rs)
 can observe a drive and inspect a task parked at an await. Neither operation
 creates a debugger stop. Interactive breakpoints, pause/resume, variable
 editing, expression evaluation, DAP and mixed native debugging are
-[design work](../plans/debugger.md), not available requests.
+[design work](../plans/proposals/debugger.md), not available requests.
 
 ## Observing a drive
 
@@ -110,5 +110,5 @@ uninitialized, initializing, ready and failed states without running code.
 These are Rust host operations, not a script API or a runtime protocol
 session. Tools own presentation and transport. They cannot use a location
 as a resumable continuation or a watch as permission to mutate a frame.
-The [interactive design](../plans/debugger.md#7-phased-implementation-plan-d01d04)
+The [interactive design](../plans/proposals/debugger.md#7-phased-implementation-plan-d01d04)
 requires separate stop lifetimes, cancellation and publication controls.

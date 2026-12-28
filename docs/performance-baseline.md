@@ -15,7 +15,7 @@ owns open work. A measured result is not necessarily a passing result.
 | Where does compilation spend time? | [Frontend](performance/frontend.md): lexer and tree experiments, semantic queries, handoff, MIR and derive. |
 | When does the user see a correct answer? | [Feedback](performance/feedback.md): resident checking, invalidation, LSP over stdio and formatting. |
 | Why is a small application slow to start? | [Startup](performance/startup.md): admission versus installation, failed pruning, Host costs, modular bytecode, browser and SDK controls. |
-| Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See the [stop conditions](plans/interpreter-performance.md). |
+| Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See [open interpreter gates](implementation-roadmap.md#interpreter-performance-follow-up). |
 | Does storage survive a call or escape? | [Values](performance/values.md): allocation slopes, calls, joins, element access and register returns. The [layout plan](plans/value-layout.md) defines the remaining proofs and gates. |
 | Is a faster codec equivalent? | [Collections and JSON](performance/collections.md): construction, retained storage, rejected prototype and matched codec. |
 | Would test workers help? | [ST06](architecture/script-testing.md#st06-execution-measurements): short assertions slowed down and ordered capture retained more output. Execution stays serial; `-j` controls compilation. |
@@ -38,7 +38,7 @@ owns open work. A measured result is not necessarily a passing result.
 
 ## Raw observations
 
-The 21 October 2026 studies retain their inputs and full observations:
-[analysis efficiency](measurements/analysis-efficiency-2026-10-21.json)
-and [compilation and startup](measurements/compilation-startup-2026-10-21.json).
-For the separate October 3 study see the [historical probe scope](performance/startup.md#architecture-review-measurements-2026-10-03).
+The 21 October 2026 raw JSON dumps (`docs/measurements/analysis-efficiency-2026-10-21.json`
+and `docs/measurements/compilation-startup-2026-10-21.json`) are retained in
+Git history at commit `3fa074480`. For the separate October 3 study see the
+[historical probe scope](performance/startup.md#architecture-review-measurements-2026-10-03).

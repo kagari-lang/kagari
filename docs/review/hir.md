@@ -1,8 +1,8 @@
 # HIR and Sema: open design questions
 
 [HIR](../architecture/hir.md) and the [walkthrough](../architecture/hir-flow.md)
-describe the implementation. The [acceptance plan](../plans/frontend-acceptance.md)
-keeps the affected failures and CI hold. This review does not authorize a
+describe the implementation. The [roadmap](../implementation-roadmap.md#known-failures-to-reconcile)
+tracks remaining acceptance failures and CI holds. This review does not authorize a
 migration. The external-arena/direct-reference proposal was withdrawn, not
 implemented by moving owned node tables into individual bodies. A retained
 snapshot must outlive a request, and eviction must not invalidate its source
@@ -86,7 +86,7 @@ is useful without adopting rustc's lifetime, cycle or cache model.
 if profiling real inference-heavy bodies *after* direct checking shows repeated
 [`solve_root`](../../crates/kagari-sema/src/typeck/body/solving.rs) rounds on
 fallback dominate. An expensive synthetic retry or a cold snapshot speedup
-is insufficient. Use the [measurement controls](../frontend-benchmarks.md#checking-route-controls).
+is insufficient. Use the [measurement controls](../../benchmarks/frontend.md#checking-route-controls).
 Before designing the replacement:
 
 1. Inventory every `CheckingMode` branch, `is_solving`, `uses_inference`, direct

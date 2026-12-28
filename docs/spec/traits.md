@@ -856,7 +856,7 @@ retain their checked call and operator rules.
 ## Planned Downcast
 
 `x.is::<Player>() -> bool` and `x.downcast::<Player>() -> Option<Player>`
-are **not implemented**. The [DC01–04 plan](../plans/interface-downcast.md)
+are **not implemented**. The [DC01–04 plan](../plans/proposals/interface-downcast.md)
 requires a valid interface receiver, concrete nominal identity, complete
 ordered type arguments and compatible versions. A valid mismatch gives
 `false` or `None`; an invalid or revoked handle remains an error. A match

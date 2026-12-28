@@ -285,7 +285,7 @@ more per parent update. At 10,001 nodes with 2,501 updates this adds
 15,003 objects and 3,840,768 charged bytes per frame, even with byte
 copying disabled. This cost precedes any potential Host borrow.
 
-[IP20 VM data production](interpreter-performance.md#ip20-vm-data-production)
+[IP20 VM data production](../performance/records.md)
 confirmed the decision. At 10,001 nodes with updates and UTF-8 the
 paired record / word time ratio was 1.1635 on VM and 1.0050 on JIT.
 Both direct-store experiments regressed ordinary VM word production.
@@ -296,7 +296,7 @@ explicitly accepted. Savings common to both producers do not count
 as evidence for a record API.
 
 Keep each checkpoint buildable. Run focused tests and the
-[repository checks](../../AGENTS.md#validation-and-execution). Leave full
+[repository checks](../../AGENTS.md#verification-and-tooling). Leave full
 workspace and platform matrices to CI. Keep the record adapter private
 until both the link and memory checks are in place.
 
@@ -423,7 +423,7 @@ native Script arrays with actual JIT entry. This work is independent of C.
 
 ### BX04 C projection
 
-Follow [FFI01 and FFI02](ffi.md) and the corresponding
+Follow [FFI01 and FFI02](proposals/ffi.md) and the corresponding
 BX02 ownership contract. Define `KagariTypedView` as a proposed tagged
 argument with fixed-width kind and flags, address, element count and any
 required verified layout. Resolve the impact on `KagariVal` size and the

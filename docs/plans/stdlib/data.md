@@ -1,7 +1,7 @@
 # Data formats and text
 
-**Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
-· [Current JSON contract](../spec/json.md)
+**Draft for review.** [API index and notation](../../standard-library-inventory.md#application-api-index)
+· [Current JSON contract](../../spec/json.md)
 · [Consumption by HTTP and SQL](services.md)
 
 A configuration reload reads a bounded input, decodes it into fresh
@@ -53,7 +53,7 @@ stripped consumer before freezing dispatch or adding code generation.
   Preserve the current untyped JSON parser's own duplicate-key policy.
   A typed path needing duplicate evidence must see tokens before map
   construction. Reject overflow and unsupported data instead of narrowing.
-* Reuse the [JSON limits and cycle policy](../spec/json.md). Track the
+* Reuse the [JSON limits and cycle policy](../../spec/json.md). Track the
   active path, allow repeated acyclic references and unwind scratch on
   failure. CSV rows use a restricted flat model. TOML has no null. A
   format that cannot represent an event returns UnsupportedType.

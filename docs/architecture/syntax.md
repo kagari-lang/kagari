@@ -343,7 +343,7 @@ contiguously. Dropping an ID does not free a rejected subtree: roll pools back
 at rejection or bound and measure discarded storage, and expose **no** rejected
 node through a published view. Preserve parser limits, recovery, exact locations,
 borrowed `Ast` access and formatter and HIR attribute readers of `data()`.
-Measure [AST and downstream HIR](../frontend-benchmarks.md) time and retention
+Measure [AST and downstream HIR](../../benchmarks/frontend.md) time and retention
 before broadening the experiment. No allocator or storage cutover follows.
 
 ## Retained logical modules and exact parse reuse

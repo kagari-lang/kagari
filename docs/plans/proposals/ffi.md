@@ -1,7 +1,7 @@
 # C ABI and Cross-Language FFI Architecture (`FFI01`–`FFI06`)
 
 **Proposal only.** No public C ABI, header, binding package or supported
-platform is implied by the sketches below. The [roadmap](../implementation-roadmap.md#other-queued-designs)
+platform is implied by the sketches below. The [roadmap](../../implementation-roadmap.md#other-queued-designs)
 owns activation. The proposed C ABI crate
 (`crates/kagari-capi`) would sit above the public Rust SDK (`crates/kagari`)
 and support bindings for four priority language families:
@@ -31,7 +31,7 @@ roots, host callbacks, cooperative cancellation, and async tasks.
    destructors.
 5. **No mandatory Rust async runtime:** Async interop exposes Kagari's explicit
    `submit` + `KagariCompleter` + `drive_ready` state machine
-   ([embedding-api.md](../spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)),
+   ([embedding-api.md](../../spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)),
    bridging natively to C++ event loops, C# `Task`, Go goroutines, and Java
    `CompletableFuture` without pulling Tokio into `libkagari`.
 6. **Workspace build isolation:** `crates/kagari-capi` (`cdylib` + `staticlib`)
@@ -210,8 +210,8 @@ KagariStatus kagari_runtime_call(
 
 ### Installation versus patch publication
 
-Follow [Rust installation](../spec/embedding-api.md#artifact-api) and
-[patch publication](../spec/embedding-api.md#incremental-update-target).
+Follow [Rust installation](../../spec/embedding-api.md#artifact-api) and
+[patch publication](../../spec/embedding-api.md#incremental-update-target).
 A complete application or package starts a **new** installation; supply
 any required companion packages separately. An application cannot carry
 custom Host requirements. The binding examples therefore assume a patchable
@@ -459,13 +459,13 @@ of handwritten glue on top of auto-generated raw bindings):
 auto engine = kagari::EngineBuilder{}
     .enable_jit(true)
     .enable_std(kagari::Std::All)
-    .add_module("game::host", [](kagari::ModuleBuilder& m) {
-        m.add_fn("pub fn log_damage(uid: i64, dmg: i32)", [](int64_t uid, int32_t dmg) {
+    .add_module("game::host", [](../kagari::ModuleBuilder& m) {
+        m.add_fn("pub fn log_damage(uid: i64, dmg: i32)", [](../int64_t uid, int32_t dmg) {
             spdlog::info("uid={} dmg={}", uid, dmg);
         });
         m.add_async_fn("pub async fn fetch_price(id: i32) -> i32",
-            [](int32_t id, kagari::Completer<int32_t> done) {
-                rpc_pool.fetch_price(id, [d = std::move(done)](int32_t price) mutable {
+            [](../int32_t id, kagari::Completer<int32_t> done) {
+                rpc_pool.fetch_price(id, [d = std::move(done)](../int32_t price) mutable {
                     d.resolve(price);
                 });
             });

@@ -1,7 +1,7 @@
 # HTTP, persistence and network services
 
-**Draft for review.** [API index and notation](../standard-library-inventory.md#application-api-index)
-· [Installation](../plans/stdlib.md#installation-and-ownership)
+**Draft for review.** [API index and notation](../../standard-library-inventory.md#application-api-index)
+· [Installation](../stdlib.md#installation-and-ownership)
 · [Data formats](data.md) · [Async lifecycle](time.md)
 
 The initial delivery supports a CLI job with an installed HTTP client and
@@ -65,7 +65,7 @@ std::http
   the actual destination at connection time and every redirect. Do not
   transfer credentials across origins implicitly. Redact sensitive fields
   in errors and logs. Installing this client gives no socket or listener.
-* The proposed Script wrapper calls the [Native producer](../spec/embedding-api.md#registering-asynchronous-native-functions)
+* The proposed Script wrapper calls the [Native producer](../../spec/embedding-api.md#registering-asynchronous-native-functions)
   on first drive. Edits through request aliases before that call are visible;
   the call snapshots owned arguments, so later edits cannot change the send.
 * HTTP status including 404 or 500 is a response. Distinguish invalid

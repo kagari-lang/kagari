@@ -1,6 +1,6 @@
 # UI production: allocation removal versus end-to-end work
 
-[IP20 decision](../plans/interpreter-performance.md#ip20-vm-data-production) · 26 December 2026
+[IP20 decision](../implementation-roadmap.md#interpreter-performance-follow-up) · 26 December 2026
 
 In the [UI replay](../plans/host-bulk-exchange.md#ui-baseline) a VM
 frame of 10,001 nodes took 22.34 ms packed vs 4.94 ms for merged labels.
@@ -49,7 +49,7 @@ layouts, backend entry, byte counts on each invocation and final words
 and used bytes against Rust outside timing. Cross both sizes with complete
 parents or backfill and UTF-8 copying on or off. Report the median and
 range of paired ratios of process medians. Export and load are individual
-observations per process. Apply [performance acceptance](../plans/interpreter-performance.md#verification-and-performance-acceptance)
+observations per process. Apply [before/after acceptance](../../benchmarks/README.md#beforeafter-workflow)
 without favorable reruns. The headless UI trace is a separate integration
 check. Full workspace tests and platform matrices stay in CI.
 

@@ -847,7 +847,7 @@ For IP20 timing, both builds run three warmups and eleven samples per
 route. Pass `--reverse` to reverse backend, size, treatment and initial
 producer order. Set `UI_RECORDS_KBC` to a distinct disposable output path
 for each process to compare the exact stripped bytes used for execution.
-Use the [IP20 protocol](../docs/plans/interpreter-performance.md#ip20-validation)
+Use the [IP20 protocol](../docs/performance/records.md#ip20-validation)
 for retention. The earlier exploratory numbers below use fewer samples.
 
 The same row builder writes 17 consecutive `i32` words or one `UiNode`
@@ -1224,7 +1224,8 @@ default to all families at size 96; pass `--workload plain` for a focused check.
 36 files and one sample; its latency is not timing evidence. HIR and LSP use
 `target/bench/runs/` by default. AST timing retains its own frozen executable
 and metadata under `target/ast-baseline/`. Frontend drivers own their comparison
-formats; do not pass them to the interpreter `gates` command.
+formats; do not pass them to the interpreter `gates` command. See the
+[frontend benchmark guide](frontend.md) for AST, HIR and LSP workloads and controls.
 
 ## Report format
 

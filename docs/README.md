@@ -13,7 +13,7 @@
 | Question | Contract |
 | --- | --- |
 | What can I write? | [Syntax](spec/syntax.md), [traits and interfaces](spec/traits.md), [builtins](spec/builtins.md), [values and assignment](spec/value-semantics.md) |
-| What does the library provide? | [Declarations](spec/standard-declarations.md), [collection access](spec/collection-access.md), [JSON](spec/json.md). The [API inventory](standard-library-inventory.md) also labels proposals. |
+| What does the library provide? | [Declarations](spec/standard-declarations.md), [collection access](spec/collection-access.md), [JSON](spec/json.md). The [API inventory](standard-library-inventory.md) and [stdlib drafts](plans/stdlib.md) label unshipped proposals. |
 | Where do names and code come from? | [Packages](spec/packages.md), [modules](spec/modules.md), [loading](spec/module-loading.md), [activation and reload](spec/module-activation.md) |
 | What happens during execution? | [Execution and cancellation](spec/execution.md), [runtime](spec/runtime.md), [failure semantics](spec/failure-semantics.md), [diagnostics](spec/error-reporting.md) |
 | What can a host expose or inspect? | [Embedding](spec/embedding-api.md), [interop](spec/host-interop.md), [authority](spec/security.md), [reflection](spec/reflection.md), [debug observation](spec/debugger.md) |
@@ -36,26 +36,30 @@ which checks survive the handoff. For a concrete operation, start here:
 ## Work and evidence
 
 - [Roadmap](implementation-roadmap.md): order, prerequisites, deferred decisions
-  and acceptance still owed. [Plans](plans/) describe the remaining work and
-  its acceptance criteria; the roadmap distinguishes active from deferred work.
+  and acceptance still owed. The [plan index](plans/README.md) separates active
+  plans (`plans/`) from unstarted or deferred proposals (`plans/proposals/`).
 - [Open findings](review.md): unresolved issues and how to check them. See the
   [subsystem checks](review.md#checks-by-subsystem) and [large-project studies](performance/scale.md#measurement-guides)
   for focused reproductions and limits.
 - [Performance evidence](performance-baseline.md): measurements by question,
   including negative results. Use the [benchmark procedures](../benchmarks/README.md)
-  and [frontend benchmarks](frontend-benchmarks.md) for new comparisons.
+  and [frontend benchmarks](../benchmarks/frontend.md) for new comparisons.
 - [Testing](testing.md), [syntax witnesses](syntax-coverage.md), [structure checks](structure-checks.md)
   and [contributor instructions](../AGENTS.md): select the checks that establish the contract.
 
 ## Documentation lifecycle
 
-Describe observable behavior in the spec, implementation decisions at their
-architecture owner and usage in the guide. Link rather than copying a claim.
-When a plan ends, move outstanding work to the roadmap or review, retain only
-decision-relevant measurements with their conditions, and remove the plan.
-Git owns implementation history. A routine CI obligation needs no phase log;
-a specific failing or unverified condition still needs an owner.
+Follow the [documentation rules in AGENTS.md](../AGENTS.md#documentation-rules):
+docs describe **current state**, never a chronological journal. Describe
+observable behavior in `spec/`, internal ownership in `architecture/`, user
+guides in `site/` (updating EN and ZH together), active multi-phase work in
+`plans/`, deferred designs in `plans/proposals/`, open counterexamples in
+`review/` and decision-relevant measurements in `performance/`. Link rather
+than copying a claim. When a plan ends, promote landed behavior, move any
+surviving gate to the roadmap or review, and remove the plan; Git owns history.
 
-Update callers and anchors with the change. Some documents are test inputs:
-check the [grammar witnesses](syntax-coverage.md) and [bytecode conformance examples](spec/bytecode/conformance.md)
-before changing their structure. Update both guide languages together.
+Update callers and anchors with the change, and run
+`uv run --locked scripts/check_docs.py` plus `git diff --check`. Some documents
+are test inputs: check the [grammar witnesses](syntax-coverage.md) and
+[bytecode conformance examples](spec/bytecode/conformance.md) before changing
+their structure.

@@ -184,3 +184,19 @@ Keep checked growth, recursion, convergence, stack and cancellation guards.
 admission **and** [linked symbols](../../crates/kagari-runtime/src/code/symbols.rs),
 full and patch. Only remove repeated clipping for proven admitted documents.
 Optional manifest loss is not executable rejection.
+
+## Deferred call rewrites
+
+Three portable call rewrites remain **unenabled** and require independent
+source-free verification, publication authority and runtime admission before
+any future activation:
+
+- **Sealed-foundation leaf inlining:** only authenticated immutable foundation
+  helpers; neither `#[inline]`, size nor private visibility freezes a target
+  across reload.
+- **Local interface devirtualization:** eliding lookup from a verified
+  `MakeInterface` still owes method admission, receiver checks and current
+  implementation selection after reload.
+- **Tier-0 primitive substitution:** requires an authenticated immutable
+  provider and equivalent bounds, overflow, alias, trap and cancellation
+  behavior at the original call site.

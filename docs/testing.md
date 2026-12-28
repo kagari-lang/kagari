@@ -7,11 +7,8 @@ acceptance: `cargo clippy --workspace --all-targets -- -D warnings`.
 This page defines source ownership, fixture formats, justified integration targets
 and reusable test setup. The repository-wide contract/fixture organization
 migration is complete; Git history owns its phase ledger and command logs.
-The deferred [directory-readability follow-up](plans/test-preparation.md#directory-readability-follow-up-tp10-tp13)
-will consolidate mixed source/test files under subsystem-local test directories
-without changing semantic or harness ownership. It is recorded, not implemented.
-That follow-up and the independent remaining performance measurement work belong
-to the existing [preparation plan](plans/test-preparation.md), not parallel queues.
+Directory-readability moves (TP10–13) and slow-test preparation measurements
+remain explicitly deferred in the [roadmap](implementation-roadmap.md#test-execution-cost).
 
 [Fuzz targets, stable replay commands and Docker soak operations](../fuzz/README.md)
 cover deterministic VM/JIT/GC-stress controls, source-free stripped
@@ -305,10 +302,11 @@ Recount after changes; neither count is a coverage target.
 | Source modules and revisions | The SDK `source_modules` example is not a library test filter. Select [source snapshots](../crates/kagari/src/engine/tests/source_snapshots.rs) for module rebinding, edited versus fresh bytes, overlays and diagnostic revisions; [SDK](../crates/kagari/tests/sdk.rs) for package edits and dependency loading; [package analysis](../crates/kagari-package/src/tests/analysis.rs) for importer visibility. |
 | Independent consumption | [Reverse conversions](../crates/kagari/tests/artifact_features/reverse_conversions.rs) checks decoded payloads. Use `scripts/check_features.py --conversions-only` for the separate frontend-free consumer. [Standalone JIT](../crates/kagari/tests/artifact_features/jit.rs) uses `--jit-only` with cancellation off and on, required and tiered entry checks. The feature switch is not itself a cancellation observation. |
 
-See [language conformance](spec/language-conformance.md) for semantics and
-[unmatched lifecycles](plans/test-preparation.md#unmatched-lifecycle-checks)
-for the limits of this mapping. A final value cannot prove exact mutation
-history, cleanup or a four-way source/artifact × VM/JIT matrix.
+See [language conformance](spec/language-conformance.md) for semantics.
+A final value cannot prove exact mutation history, cleanup (rejected Host
+appends, RHS cancellation, observer-root teardown), GC behavior or a four-way
+source/artifact × VM/JIT matrix; keep those lifecycle assertions at their
+semantic owners.
 
 [Proof properties](../crates/kagari-sema/src/typeck/trait_solver/tests/properties.rs)
 exercise small acyclic graphs of associated types. The oracle uses concrete
@@ -720,7 +718,7 @@ filter. Neither proves execution of emitted machine code.
 
 ## Frontend benchmark checks
 
-Use the [frontend benchmark guide](frontend-benchmarks.md) for current AST/HIR
+Use the [frontend benchmark guide](../benchmarks/frontend.md) for current AST/HIR
 commands, measurement scopes, archived comparisons and interpretation limits.
 Full timing/allocation campaigns are manual performance work, not routine local
 correctness acceptance or a substitute for owner-level regression tests.

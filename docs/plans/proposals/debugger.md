@@ -1,10 +1,10 @@
 # Interactive Debugger Architecture (`D01`–`D04`)
 
-**Queued proposal, D01–D04.** The [current API](../spec/debugger.md) observes
+**Queued proposal, D01–D04.** The [current API](../../spec/debugger.md) observes
 an interpreted drive and reads running or await-parked bindings. It cannot
 stop a drive, edit variables or speak DAP. The commands, wire service,
 controller, metadata extensions and JIT policy below are targets. The
-[roadmap](../implementation-roadmap.md#other-queued-designs) owns activation.
+[roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
 
 ## 1. Goals & Target Experience (Java JDWP / IntelliJ Parity)
 
@@ -83,12 +83,12 @@ inspection response carries detached display data and opaque stop-scoped IDs.
 
 ### 3.1 Existing Foundation vs. Required Upgrades
 
-Current [vm/debug.rs](../../crates/kagari-runtime/src/vm/debug.rs) provides
+Current [vm/debug.rs](../../../crates/kagari-runtime/src/vm/debug.rs) provides
 `DebugPoint`, `DebugSite`, `Location`, `Step` and `watch(depth, name)`
 inside a synchronous callback. D01 would address four gaps:
 
 1. **Lexical shadowing & full local enumeration:**
-   - Current [binding()](../../crates/kagari-runtime/src/vm/debug.rs)
+   - Current [binding()](../../../crates/kagari-runtime/src/vm/debug.rs)
      declines simultaneous matches in distinct homes and cannot list all live locals
      in a frame.
    - **Upgrade:** extend `DebugLocal` with `scope_depth: u16`,
@@ -193,7 +193,7 @@ Supports Java-style live value editing while paused, with strict soundness:
     executes it inside a
     **nested synchronous `Execution` frame** with:
     - an effective cooperative timeout. Do not offer unbounded evaluation
-      without [execution cancellation](../spec/execution.md#opt-in-execution-cancellation).
+      without [execution cancellation](../../spec/execution.md#opt-in-execution-cancellation).
       A timer cannot preempt a blocking Host callback;
     - **Watch / Hover / Conditional Breakpoint policy:** defaults to read-only /
       side-effect-guarded mode (host-configurable; rejects mutating Host calls
@@ -242,11 +242,11 @@ Supports Java-style live value editing while paused, with strict soundness:
     substituting current bytes for a stripped or older frame.
   - Ordinary calls inside an old retained frame step seamlessly into the new
     epoch's code, matching
-    [reload call selection](../spec/module-activation.md#live-installations-and-call-selection).
+    [reload call selection](../../spec/module-activation.md#live-installations-and-call-selection).
 
 ### 5.3 Per-Actor, Per-Exact-Body JIT Coexistence (`D04`)
 
-D04 would extend [JIT selection](../spec/jit.md)
+D04 would extend [JIT selection](../../spec/jit.md)
 without mutating shared `CodeLease` dispatch tables across actors:
 
 - **Eligibility is per-actor and per-exact-body `(lease_id, body_index)`:**
@@ -285,7 +285,7 @@ deterministically in Rust in milliseconds:
      reload across epochs, inspects retained-source `sourceReference`, detaches
      and verifies the host keeps running cleanly.
 3. **Layer 3 — Thin IDE wiring smoke check:**
-   - Verifies [editors/vscode/package.json](../../editors/vscode/package.json)
+   - Verifies [editors/vscode/package.json](../../../editors/vscode/package.json)
      `debuggers` manifest and launches `kg dap` over stdio/TCP cleanly.
 
 ## 7. Phased Implementation Plan (`D01`–`D04`)
@@ -321,5 +321,5 @@ debug-root/borrow boundary tests where `unsafe` is touched.
 - **DAP Specification:** standard IDE wire protocol (`stdio` + `tcp`) targeting
   VS Code, Zed, Neovim and IntelliJ without per-IDE VM coupling.
 
-After implementation, lasting contracts move into [spec/debugger.md](../spec/debugger.md)
-and [architecture.md](../architecture.md), and this design document is retired.
+After implementation, lasting contracts move into [spec/debugger.md](../../spec/debugger.md)
+and [architecture.md](../../architecture.md), and this design document is retired.

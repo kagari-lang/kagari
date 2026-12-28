@@ -1,7 +1,7 @@
 # Interactive REPL & Embeddable Console Architecture (`R01`–`R02`)
 
 **Proposal only.** Neither `kg repl`, the embedded console nor the shared
-`SnippetCompiler` is available. The [roadmap](../implementation-roadmap.md)
+`SnippetCompiler` is available. The [roadmap](../../implementation-roadmap.md)
 owns activation of R01–R02. The proposed incremental console would share
 its snippet compiler with the
 [interactive debugger's Tier 2 expression evaluator](debugger.md#43-conditional-breakpoints-logpoints--two-tier-expression-evaluation).
@@ -90,7 +90,7 @@ Each submitted snippet is parsed with `kagari-syntax` and classified:
 2. **Pure item declarations (`fn`, `struct`, `enum`, `trait`, `impl`, `use`, `const`, `type`):**
    - Staged into a candidate virtual module alongside existing declarations.
    - **Compatible function redefinition (`fn foo` with matching signature):**
-     would replace the item through a checked [source update](../spec/embedding-api.md#source-updates)—existing
+     would replace the item through a checked [source update](../../spec/embedding-api.md#source-updates)—existing
      closures and admitted frames retain selected bodies; ordinary calls,
      including inner calls, use the adopted implementation.
    - **Incompatible/duplicate type or signature redefinition:** rejected by
@@ -114,11 +114,11 @@ Each submitted snippet is parsed with `kagari-syntax` and classified:
   `declarations`, `bindings`, and heap state remain **100% unchanged**.
 - **Runtime trap or observed cancellation:** `Ctrl+C` would request
   cancellation, not preempt a Host callback. Loop interruption requires
-  [opt-in execution cancellation](../spec/execution.md#opt-in-execution-cancellation).
+  [opt-in execution cancellation](../../spec/execution.md#opt-in-execution-cancellation).
   - Displays the formatted fault and exact snippet span.
   - Completed mutations on pre-existing objects or `var` bindings remain
     (explicitly non-transactional, matching
-    [evaluation and assignment](../spec/value-semantics.md#evaluation-and-assignment)).
+    [evaluation and assignment](../../spec/value-semantics.md#evaluation-and-assignment)).
   - Any *new* bindings declared in the failed cell are **not** committed to
     `BindingTable`, so subsequent cells never see uninitialized variables.
 - **Host / GC safety:** REPL bindings use the exact same `Root` and Host-storage
@@ -137,7 +137,7 @@ Each submitted snippet is parsed with `kagari-syntax` and classified:
 
 Sharing synthesis would not grant a console's mutation authority to a
 watch. Debug evaluation needs a real stop and retained environment; the
-[current observer](../spec/debugger.md) provides neither a pause loop nor an
+[current observer](../../spec/debugger.md) provides neither a pause loop nor an
 entry point for nested evaluation.
 
 ## 4. Terminal UX, Multi-Line Input & Meta-Commands
@@ -225,6 +225,6 @@ git diff --check
 
 Plus focused crate tests (`kagari`, `kagari-cli`, `kagari-analyzer`). After
 implementation completes, lasting CLI/SDK contracts move to
-[spec/toolchain-tools.md](../spec/toolchain-tools.md) and
-[spec/embedding-api.md](../spec/embedding-api.md), and this design document is
+[spec/toolchain-tools.md](../../spec/toolchain-tools.md) and
+[spec/embedding-api.md](../../spec/embedding-api.md), and this design document is
 retired.

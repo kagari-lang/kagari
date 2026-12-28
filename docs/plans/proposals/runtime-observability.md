@@ -1,11 +1,11 @@
 # Runtime and GC observability proposals
 
 **Deferred, OB1–OB4.** These are proposed APIs and gates, not debugger
-features or supported CLI flags. [Backend observation](../../crates/kagari-runtime/src/api/runtime.rs)
+features or supported CLI flags. [Backend observation](../../../crates/kagari-runtime/src/api/runtime.rs)
 already counts interpreter and machine entries on request. Tier statistics
 cover compilation, `gc-stress` exercises the collector and
-[`gc-stats`](../../crates/kagari-runtime/src/heap/metrics.rs) and
-[`jit-dump`](../../crates/kagari-runtime/src/jit_metrics.rs) provide diagnostic
+[`gc-stats`](../../../crates/kagari-runtime/src/heap/metrics.rs) and
+[`jit-dump`](../../../crates/kagari-runtime/src/jit_metrics.rs) provide diagnostic
 builds. Intrusive census runs cannot establish ordinary pause, memory or
 throughput results. None provides the proposed production actor snapshot.
 
@@ -14,7 +14,7 @@ throughput results. None provides the proposed production actor snapshot.
 Propose `Runtime::gc_stats() -> GcStats` for an allocation-free, constant-time
 read. Like Go's memory statistics, report structured totals; unlike a
 process-wide report, measure one actor. Distinguish occupied charge from
-reserved storage as in V8 heap statistics. [Pages](../architecture/runtime.md#values-and-roots)
+reserved storage as in V8 heap statistics. [Pages](../../architecture/runtime.md#values-and-roots)
 belong to one actor and one size class. There is no shared page pool or
 separate nursery vector. Neither number represents process RSS.
 
@@ -70,7 +70,7 @@ capacity, object kind and top closures. Do not enlarge headers to imitate
 nominal type histograms.
 
 1. Commit active allocation words before enumerating occupied slots. A
-   [string fill](../../crates/kagari-runtime/src/heap/strings.rs) does not
+   [string fill](../../../crates/kagari-runtime/src/heap/strings.rs) does not
    consume its free bit until successful admission. Do not inspect an
    unfinished header. Check failed fills at the final free bit.
 2. Within frozen storage inspect only marked survivors. Account for dead
@@ -78,7 +78,7 @@ nominal type histograms.
    closure index. Require `total_live_bytes + unswept_garbage_bytes` to
    match the snapshot charge, including interleaved Minor and direct JIT
    allocations. Outside frozen storage occupancy is not proof of reachability.
-3. Use actual [header and side-table evidence](../../crates/kagari-runtime/src/heap/storage.rs).
+3. Use actual [header and side-table evidence](../../../crates/kagari-runtime/src/heap/storage.rs).
    Group struct and tuple shapes by `u32` counts, including wide tails over
    65,535 fields. A struct epoch is not a nominal type ID. Use Native storage
    tags, public array categories, string, interface, Host proxy, Future and

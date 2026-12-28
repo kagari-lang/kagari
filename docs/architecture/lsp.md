@@ -16,7 +16,7 @@ remove it before making a request.
 
 ## 1. Workload and boundaries
 
-Use the [multi-package stdio workload](../frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)
+Use the [multi-package stdio workload](../../benchmarks/frontend.md#lsp-synthetic-multi-package-workspace-over-stdio)
 (300k–500k lines, 1,000–3,000 files as design sizes, not input limits).
 
 ### Performance Targets (Illustrative Budgets for a 300k LOC Warm Session)
@@ -322,7 +322,7 @@ text the user ends up with. Follow the [fixture rules](../testing.md).
 | --- | --- |
 | [Query library](../../crates/kagari-analyzer/src/ide.rs) and semantic owners | Use recovered text and precise cursor positions. Assert ranking, checked identity, source ranges and edits. Apply a fix and query both the repaired site and an unrelated control. A clean diagnostic list alone cannot rule out silent capture. |
 | [In-memory LSP](../../crates/kagari-analyzer/src/tests/harness.rs) | Exercise the production loop with negotiated features, versioned edits, UTF-16 positions, changed owners, stale or altered resolve data, cancellation and publication order. |
-| [Real process](../frontend-benchmarks.md) | Check framing, clean stdout, file watching, external tools, cold discovery and warm costs. Confirm the returned identity and the current analysis on both broken and repaired versions. |
+| [Real process](../../benchmarks/frontend.md) | Check framing, clean stdout, file watching, external tools, cold discovery and warm costs. Confirm the returned identity and the current analysis on both broken and repaired versions. |
 | [Zed](../../editors/zed/README.md#isolated-native-editor-smoke) and [VS Code](../../editors/tests/vscode-host/README.md) | Use isolated profiles. Verify launch, filtering, cursor movement, tab stops, pairing, undo and saved text. A correct wire response can still leave the wrong edit in the host. |
 
 ### Editing sequences

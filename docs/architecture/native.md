@@ -33,7 +33,7 @@ slot have different lifetimes. A transfer can invalidate all derived addresses.
   and [memory](../../crates/kagari-codegen-llvm/src/function/memory.rs)
   primitives for its [admitted subset](../spec/aot.md#supported-deployment).
   A shared primitive does not imply equivalent coverage, private conventions
-  or a portable process address. The [builder and pass proposals](../plans/shared-codegen.md)
+  or a portable process address. The [builder and pass proposals](../plans/proposals/shared-codegen.md)
     remain under review.
 
 ## Admission and publication

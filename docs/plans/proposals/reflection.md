@@ -1,10 +1,10 @@
 # Reflection: conditional source queries and runtime proposals
 
-[CT1–CT2](../architecture/compile-time-reflection.md) read selected declarations
-and recorded signatures. [Runtime reflection](../spec/reflection.md) already
+[CT1–CT2](../../architecture/compile-time-reflection.md) read selected declarations
+and recorded signatures. [Runtime reflection](../../spec/reflection.md) already
 provides restricted typed access in Rust. The extensions below are **not
-implemented contracts**. The [roadmap](../implementation-roadmap.md) owns
-activation. Specify any portable change in the [bytecode chapters](../spec/bytecode.md)
+implemented contracts**. The [roadmap](../../implementation-roadmap.md) owns
+activation. Specify any portable change in the [bytecode chapters](../../spec/bytecode.md)
 before implementing it.
 
 ## CT3 — Conditional extensions
@@ -42,7 +42,7 @@ new annotation reached the actor. Address every stage:
 
 1. Define the accepted metadata shape, visibility, duplicate and ordering
    rules in Sema. Reject duplicate keys or merge deterministically before
-   emission. [Admission](../../crates/kagari-bytecode/src/program/sections/admit.rs)
+   emission. [Admission](../../../crates/kagari-bytecode/src/program/sections/admit.rs)
    can discard the **whole** optional section on one invalid subject or
    duplicate. Do not rely on that as the source diagnostic.
 2. Carry selected descriptions through checked declarations, compiler
@@ -53,13 +53,13 @@ new annotation reached the actor. Address every stage:
    trait-view ordinal. Cover parameters and re-exports too.
 3. Detect metadata-only additions, changes and removals independently of
    executable invalidation. Specify what omission means in a partial patch.
-   [Patch resolution](../../crates/kagari-bytecode/src/patch/resolve.rs) remaps
+   [Patch resolution](../../../crates/kagari-bytecode/src/patch/resolve.rs) remaps
    function and parameter references; also account for module relocation,
    static row offsets after prepended cell references and removed reference-only
    functions. Do not leave discarded rows addressable.
 4. Carry installed types referenced only by descriptions through patch scope
    and encoding. Verify type, field and variant subjects against the exact
-   predecessor layouts. Extend [description storage](../../crates/kagari-runtime/src/code/reload/descriptions.rs)
+   predecessor layouts. Extend [description storage](../../../crates/kagari-runtime/src/code/reload/descriptions.rs)
    beyond function labels. Merge deltas with untouched descriptions in the
    same publication as code. Rejected, stale or cancelled updates must not
    expose a partial metadata change. Keep older selections readable for
@@ -107,7 +107,7 @@ every child of a `&self` traversal.
   and actor root ownership; an immediate or payload alias has no independent
   struct-generation header. Read the active variant before payload access.
   Retain children only on demand and release them on collapse or invalidation.
-- **Mutation:** require the same [access checks](../spec/reflection.md#access-control)
+- **Mutation:** require the same [access checks](../../spec/reflection.md#access-control)
   as typed access, including exact carrier, public writable field, generation,
   storage checks and GC barriers. Refuse value-struct mutation, stale roots,
   private fields and borrowed or non-storable Host values. Verify that rejection
