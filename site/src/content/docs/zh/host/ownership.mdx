@@ -17,13 +17,13 @@ import { source, zhPage } from '@site/links.mjs';
 
 ## 托管原生对象与借用检查
 
-使用 `pub native struct` 时，Rust 通过 `actor.root_native(value)` 在脚本堆中分配不透明载荷。返回的 `NativeRoot<T>` 会在 GC 期间将其牢牢扎根；克隆该句柄指向同一个底层对象。
+用 `let player = actor.root_native(value, &cancel)?;` 创建托管载荷。`NativeRoot<T>` 在所属 Actor 上保活该对象，不实现 `Clone`。多次调用时传入 `(&player,)`，或将 `&player` 借给 `read_native` 和 `edit_native`，访问的都是同一个对象。
 
 方法回调（`NativeLoanFn`）在调用期间通过 `SharedReceiver<T>` 或 `MutableReceiver<T>` 借用载荷：
 - 冲突的并发可变借用会在运行时被干净拒绝；
 - 持有借用期间禁止分配脚本对象或重入脚本代码。
 
-本地运行示例：`cargo run -p kagari --example scoped_host`（<a href={source('crates/kagari/examples/scoped_host.rs')}>源码</a>）。
+本地运行示例：`cargo run -p kagari --example scoped_host --features stdlib`（<a href={source('crates/kagari/examples/scoped_host.rs')}>源码</a>）。
 
 ## 作用域外部宿主访问
 
@@ -37,15 +37,13 @@ import { source, zhPage } from '@site/links.mjs';
 
 - **显式 Root**：`EntryValue`、`NativeRoot<T>` 以及类型化脚本 Root 负责在对应 Actor 上保活托管值；不再使用时及时丢弃，GC 即可回收。
 - **同步重入**：通过 `HostCtx::reenter` 从原生回调再次调用脚本时，外层调用栈的值仍受 Root 保护；重入前请先释放 Rust 载荷借用。
-- **单线程单 Actor**：每个 `Actor` 拥有独立的 GC 堆。多个线程可以共享同一个 `Program`（通过 `.into_shared()`）并各自创建独立 `Actor`，不要把同一个 `Actor` 并发跨线程共享。
+- **一个 Actor 同时只能由一个线程驱动**：每个 `Runtime` 拥有独立的 GC 堆。不同线程上的 Actor 可以共享 `SharedProgram`，不能并发修改同一个堆。
 
 ## 协作式取消
 
-将 `CancellationToken` 传入 `call_with_cancel` 或 `run_entry`：
+向 `call_with_cancel` 或 `run_entry` 传入 `kagari::advanced::CancellationToken` 的引用。SDK 的 `cancellation` feature **默认关闭**。宿主入口和提供者的显式检查仍然有效，已排队或等待中的任务仍可取消，作用域也能清理，但不能保证打断正在执行的循环。
 
-- 脚本循环、函数调用与异步挂起点会自动轮询取消标记，并以 `KG_RUNTIME_CANCELLED` 安全中止；
-- 耗时较长的 Rust 原生循环内请定期调用 `cx.check_cancel()`；
-- 取消**不会**强行打断阻塞中的操作系统调用或回滚已完成副作用。后续新调用请使用新的 `CancellationToken`。
+启用 `cancellation` 后，脚本会在调用和实际发生的向后跳转处协作检查取消请求。执行中观察到取消时报告 `KG_RUNTIME_CANCELLED`。耗时的原生循环应定期调用 `cx.check_cancel()?` 并传播错误；可能阻塞的 I/O 需自行设置超时。取消不能强行中断阻塞中的回调，也不会回滚已完成的副作用。下一次独立调用请使用新令牌。
 
 ## 延伸阅读
 

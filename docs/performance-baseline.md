@@ -18,7 +18,7 @@ owns open work. A measured result is not necessarily a passing result.
 | Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See the [stop conditions](interpreter-performance-plan.md). |
 | Does storage survive a call or escape? | [Values](performance/values.md): allocation slopes, calls, joins, element access and register returns. The [layout plan](value-layout-design.md) defines the remaining proofs and gates. |
 | Is a faster codec equivalent? | [Collections and JSON](performance/collections.md): construction, retained storage, rejected prototype and matched codec. |
-| Would test workers help? | [ST06](script-testing-design.md): short assertions slowed down and ordered capture retained more output. Execution stays serial; `-j` controls compilation. |
+| Would test workers help? | [ST06](architecture/script-testing.md#st06-execution-measurements): short assertions slowed down and ordered capture retained more output. Execution stays serial; `-j` controls compilation. |
 | What remains after installation? | [Runtime](performance/runtime.md): SDK calls, actor contention, reload, retention and GC. [Storage](performance/storage.md) separates object layout from root traversal. |
 | Does a local win survive the application? | [Applications](performance/applications.md): paired interpreter runs, reload and backend entry. [Native workloads](performance/native-workloads.md) and [native controls](performance/native-controls.md) separate machine code, helpers, storage and deployment. |
 

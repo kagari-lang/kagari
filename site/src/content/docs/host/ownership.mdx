@@ -19,16 +19,17 @@ Rust's aliasing rules.
 
 ## Managed native objects and loans
 
-With `pub native struct`, Rust allocates an opaque payload on the script heap
-via `actor.root_native(value)`. The returned `NativeRoot<T>` keeps the object
-alive across GC cycles; cloning the handle shares the same object.
+Create a managed payload with `let player = actor.root_native(value, &cancel)?;`.
+The `NativeRoot<T>` lease keeps it alive on that actor. It is not `Clone`:
+pass `(&player,)` to successive typed calls, or borrow `&player` for
+`read_native` and `edit_native`. Each access refers to the same object.
 
 Method callbacks (`NativeLoanFn`) borrow the payload via `SharedReceiver<T>` or
 `MutableReceiver<T>` for the duration of the call:
 - Conflicting simultaneous mutable borrows are rejected cleanly at runtime.
 - Loans cannot allocate script objects or reenter script code while held.
 
-Try it locally: `cargo run -p kagari --example scoped_host`
+Try it locally: `cargo run -p kagari --example scoped_host --features stdlib`
 (<a href={source('crates/kagari/examples/scoped_host.rs')}>source</a>).
 
 ## Scoped external host access
@@ -52,20 +53,23 @@ When Rust retains ownership of external state, bind a scoped entrypoint with
   them so GC can reclaim the objects.
 - **Synchronous reentry**: Inside `HostCtx::reenter`, the outer caller's stack
   values remain safely rooted; release any Rust payload loans before reentering.
-- **One actor per thread at a time**: Each `Actor` owns its own GC heap. Share
-  one `Program` (via `.into_shared()`) across many actors on different threads,
-  never one actor's mutable heap across threads simultaneously.
+- **One driver per actor**: Each `Runtime` has its own GC heap. Actors on
+  different threads can share a `SharedProgram`, not concurrent mutable access
+  to one heap.
 
 ## Cooperative cancellation
 
-Pass a `CancellationToken` to `call_with_cancel` or `run_entry`:
+Pass a `kagari::advanced::CancellationToken` by reference to `call_with_cancel`
+or `run_entry`. The SDK's `cancellation` feature is **off by default**. Host
+entry checks, explicit provider checks, cancellation of queued or waiting work
+and scope cleanup still apply. They cannot guarantee interruption of a running
+loop.
 
-- Script loops, function calls, and async suspension points poll cancellation
-  automatically and abort cleanly with `KG_RUNTIME_CANCELLED`.
-- Inside long-running native Rust loops, call `cx.check_cancel()` periodically.
-- Cancellation does **not** forcibly interrupt a blocking Rust FFI/syscall or
-  roll back already-completed side effects. Use a fresh `CancellationToken` for
-  subsequent root calls.
+Enable `cancellation` for cooperative checks at script calls and taken backward
+jumps. A cancellation observed during execution reports `KG_RUNTIME_CANCELLED`.
+In long native loops, propagate `cx.check_cancel()?` and arrange timeouts for
+blocking I/O. Cancellation cannot interrupt a blocked callback or undo completed
+side effects. Use a fresh token for the next independent call.
 
 ## Further reading
 

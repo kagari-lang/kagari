@@ -28,7 +28,7 @@ fn main() -> i32 {
 ```
 
 - `std::io::print` and `std::io::println` appear in the **Output** panel when `main()` finishes.
-- The return value of `main()` appears in the **Result** panel with full precision (including 64-bit integers like `u64`).
+- The **Result** panel shows a tagged result. `i64` and `u64` use decimal strings to preserve precision. Long strings can be truncated and opaque results show their kind, not their contents.
 - Click any diagnostic's location button to jump straight to that line and column in the editor.
 
 ## Sandbox limits
@@ -38,8 +38,8 @@ fn main() -> i32 {
 - **Resource caps**: source up to **256 KiB** UTF-8; output up to **256 messages / 64 KiB** per run (**4 KiB** per message). Output flushes once execution returns.
 
 :::tip[Working on multi-file projects?]
-Install the local CLI in the <a href={page('start/quickstart')}>Quickstart</a> for
-multi-module projects, `Kagari.toml` workspaces, formatting, and full LSP support.
+<a href={page('start/installation')}>Install the CLI</a> for multi-module projects,
+workspaces and formatting. For LSP support, <a href={page('start/editors')}>set up your editor</a>.
 :::
 
 For exact browser adapter formats and WASM build provenance, see

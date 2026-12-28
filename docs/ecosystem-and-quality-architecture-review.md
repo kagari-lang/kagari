@@ -417,7 +417,7 @@ Two embedding issues remain.
 6. **Stale docs/unverified products:**
    [kagari-web/README.md](../crates/kagari-web/README.md#L6) still references
    removed `web-time 1.1.0`, and browser test scripts were not re-run after
-   transfer-slicing removal ([site/README.md](../site/README.md#L161-L165)).
+   transfer-slicing removal ([site/README.md](../site/README.md)).
 
 ### 6.2 Cross-Platform Divergences & CI Matrix Gaps
 
@@ -452,7 +452,7 @@ rebased onto
 [native-execution-architecture-design.md](native-execution-architecture-design.md):
 
 1. **Direct register calls & inlining vs stale `dispatch_table` / exclusion gates:**
-   [debugger-design.md](debugger-design.md#L41-L42) still references mutating
+   [debugger-design.md](debugger-design.md) still references mutating
    `dispatch_table`, and under `NA02`–`NA05` direct calls/inlining bypass
    `try_run_native()` and `ActorNative.exclusions`, so keeping caller `A` native
    while breakpointing callee `B` silently skips breakpoints.
@@ -492,7 +492,7 @@ rebased onto
   ranges directly enable external symbol maps and inline-aware safepoint CPU
   sampling; `NA04`'s bump-cursor refill slow path directly enables zero-fast-path-cost
   refill-boundary allocation profiling (OpenJDK JFR / Go `MemProfileRate` model).
-- **Sequencing:** `kg test` ([script-testing-design.md](script-testing-design.md))
+- **Sequencing:** `kg test` ([script-testing-design.md](architecture/script-testing.md))
   is decoupled from `NA00`–`NA09` ABI churn and can ship first; `kg repl`
   ([repl-design.md](repl-design.md)) and `D01`–`D04` should follow `NA03` so
   mixed stacks and `CodeLease` retention accounting are designed once.

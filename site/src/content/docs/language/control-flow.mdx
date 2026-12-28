@@ -10,9 +10,10 @@ Most control-flow constructs in Kagari are **expressions**: blocks, `if`/`else`,
 
 ## Checked arithmetic and operators
 
-Standard integer operators (`+`, `-`, `*`, `/`, `%`, compound `+=` etc.) are
-**checked**—overflow and division by zero trap cleanly instead of silently
-wrapping:
+For integer `+`, `-`, `*` and negation, the CLI’s `dev` script profile traps
+on overflow; `--release` wraps. `--overflow-checks on` or `off` overrides the
+profile when compiling source. Artifacts keep the policy they were built with.
+Integer `/` and `%` always trap on zero divisors and on signed `MIN` with `-1`.
 
 ```kagari
 val sum = 20 + 22;           // 42
@@ -122,4 +123,4 @@ Nested loops also support labeled `break` and `continue` (`'outer: for ... { bre
 ## Further reading
 
 - Next: <a href={page('language/functions')}>Functions and closures</a>
-- Normative spec: <a href={source('docs/spec/syntax.md#expressions-and-control-flow')}>expressions and control flow</a>
+- Normative spec: <a href={source('docs/spec/syntax.md#expressions')}>expressions and control flow</a>

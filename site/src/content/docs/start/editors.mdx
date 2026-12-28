@@ -6,10 +6,9 @@ description: Install VS Code or Zed support with the bundled kagari-analyzer lan
 import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 import { page, source } from '@site/links.mjs';
 
-Kagari provides local extensions for **VS Code** and **Zed**, both powered by the
-`kagari-analyzer` Language Server Protocol (LSP) server. Each extension bundles
-syntax highlighting, file icons, and `kagari-analyzer` so you get full IDE
-intelligence without extra runtime setup.
+The VS Code VSIX and Zed ZIP each bundle a platform-specific `kagari-analyzer`.
+The Zed **development stage** contains the adapter and grammar inputs, **not**
+the server. Syntax highlighting can work even when the server is missing.
 
 ## What you get out of the box
 
@@ -25,9 +24,9 @@ buffers, and multi-package `Kagari.toml` workspaces:
 
 ## Prerequisites for building local extensions
 
-Because extensions are not published to marketplaces yet, package them once from
-your checkout. You need **Node 22.12+**, **npm**, **Python 3**, **Rust/Cargo**,
-and a native C/C++ toolchain (Visual Studio C++ Build Tools on Windows).
+For a source build, use **Node 22.12+**, **npm**, **Python 3**, **Rust/Cargo**
+and a C/C++ toolchain (Visual Studio C++ Build Tools on Windows). These are
+build prerequisites, not requirements for users of a packaged extension.
 
 From the repository root:
 
@@ -62,31 +61,29 @@ For Extension Development Host workflows and client settings, see the
 <a href={source('editors/vscode/README.md')}>VS Code adapter guide</a>.
   </TabItem>
   <TabItem label="Zed">
+**Packaged install:** From `editors/`, run `npm run package:zed` to build a
+ZIP for the current platform. Close Zed, then run `npm run install:zed` to
+install that trusted ZIP in your default profile. Clear any old
+`lsp.kagari-analyzer.binary.path` override to use the bundled executable.
+For an existing ZIP, follow <a href={source('editors/zed/INSTALL.txt')}>the installation instructions</a>.
+
+**Development install:** Use this instead to work on the extension itself.
 <Steps>
-1. **Stage a local dev extension** (from `editors/`):
-
-   ```sh
-   npm run stage:zed
-   ```
-
-   The command prints an `extensionDirectory` path containing the staged grammar,
-   queries, and analyzer integration.
-
-2. **Install in Zed:**
-
-   Run **Extensions → Install Dev Extension** and select the printed
-   `extensionDirectory`. Do not select `editors/zed/` directly.
-
-3. **Keep the staged directory** in place while the extension is installed, and
-   re-run `npm run stage:zed` after updating grammar or queries.
+1. From the repository root, run `cargo install --locked --path crates/kagari-analyzer`.
+   Put the binary on the worktree `PATH` visible to Zed or set
+   `lsp.kagari-analyzer.binary.path` to its absolute path. An explicit path wins
+   over a bundled binary, which in turn wins over `PATH`.
+2. From `editors/`, run `npm run stage:zed`. In Zed, choose **Extensions → Install
+   Dev Extension** and select the printed `extensionDirectory`, not `editors/zed/`.
+3. Keep the entire stage, including the sibling grammar repository. Restage and
+   reinstall after changing the adapter, grammar or queries.
 </Steps>
 
-Zed compiles a real Tree-sitter WASM grammar (requiring WASI SDK 34). See the
-<a href={source('editors/zed/README.md#real-wasm-build')}>Zed WASM build guide</a>
-for platform setup details.
+See the <a href={source('editors/zed/README.md#prerequisites')}>Zed build prerequisites</a>
+for WASI SDK 34 and the `wasm32-wasip2` Rust target.
   </TabItem>
   <TabItem label="Other LSP editors">
-Install `kagari-analyzer` onto your `PATH`:
+From the repository root, install `kagari-analyzer` onto your `PATH`:
 
 ```sh
 cargo install --locked --path crates/kagari-analyzer

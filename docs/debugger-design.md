@@ -1,12 +1,9 @@
 # Interactive Debugger Architecture (`D01`–`D04`)
 
-**Status:** architecture rebased onto the Compact runtime and Cranelift JIT
-dispatch model on 2026-12-10; design review ready, implementation not yet
-started (`D01`–`D04` queued). The user confirmed synchronous host-thread
-waiting and the complete Java/IntelliJ-grade feature scope (Launch + TCP
-Attach, full scopes & lazy object expansion, `setVariable`, conditional/hit/log
-& trap breakpoints, Tier 1 + Tier 2 expression evaluation, async tasks as
-threads, live hot reload, and per-function JIT coexistence). The
+**Queued proposal, D01–D04.** The [current API](spec/debugger.md) observes
+an interpreted drive and reads running or await-parked bindings. It cannot
+stop a drive, edit variables or speak DAP. The commands, wire service,
+controller, metadata extensions and JIT policy below are targets. The
 [roadmap](implementation-roadmap.md#other-queued-designs) owns activation.
 
 ## 1. Goals & Target Experience (Java JDWP / IntelliJ Parity)
@@ -18,7 +15,7 @@ IDEA—including **live remote attach**, **instant object tree inspection**,
 **hot reload without losing source fidelity**, and **near-zero overhead on
 non-breakpoint code**.
 
-### Confirmed Behavioral Contracts
+### Requirements for an interactive debugger
 
 1. **Synchronous host-thread pause (preserving Rust call chains):**
    - At a safe debug point, the VM pauses *inside* the current synchronous call
@@ -36,10 +33,11 @@ non-breakpoint code**.
      enabled by the embedding host (disabled by default for security). IDEs can
      attach to a live game engine or server over TCP, set breakpoints, inspect
      live state, hot reload, and detach cleanly without restarting the host.
-3. **Zero-overhead unattached & per-function JIT coexistence:**
-   - Unattached actors execute 100% at native Cranelift JIT speed.
-   - Even while attached, **functions without active breakpoints keep running
-     in JIT** via the Cranelift `dispatch_table` (see [Section 5](#5-hot-reload-async-tasks--jit-coexistence)).
+3. **Unattached cost and per-function JIT coexistence (D04):**
+   - Measure unattached overhead against the same eligible baseline.
+   - Allow eligible bodies without breakpoints to stay native when no
+     other stop condition requires interpretation. Decide at actor entry
+     selection, never by mutating a shared dispatch table (see [Section 5](#5-hot-reload-async-tasks--jit-coexistence)).
    - Inside the interpreter, a per-`BodyIndex` breakpoint table/bitset ensures
      the debug controller is entered only on a matching breakpoint PC, active
      step, trap breakpoint, or explicit pause flag—not on every opcode.
@@ -86,13 +84,12 @@ inspection response carries detached display data and opaque stop-scoped IDs.
 ### 3.1 Existing Foundation vs. Required Upgrades
 
 Current [vm/debug.rs](../crates/kagari-runtime/src/vm/debug.rs) provides
-`DebugPoint`, `DebugSite`, `Location`, `Step`, and single-name `watch(name)`
-inside a passive synchronous `Observer` callback. It has four concrete gaps that
-`D01` closes:
+`DebugPoint`, `DebugSite`, `Location`, `Step` and `watch(depth, name)`
+inside a synchronous callback. D01 would address four gaps:
 
 1. **Lexical shadowing & full local enumeration:**
-   - Current [binding()](../crates/kagari-runtime/src/vm/debug.rs#L167-L182)
-     rejects shadowed variables of the same name and cannot list all live locals
+   - Current [binding()](../crates/kagari-runtime/src/vm/debug.rs)
+     declines simultaneous matches in distinct homes and cannot list all live locals
      in a frame.
    - **Upgrade:** extend `DebugLocal` with `scope_depth: u16`,
      `kind: LocalKind` (`Param | Local | Capture | Receiver`), and
@@ -100,7 +97,7 @@ inside a passive synchronous `Observer` callback. It has four concrete gaps that
      at `frame.pc`, choosing the deepest active lexical scope when shadowing
      occurs (matching Java's `LocalVariableTable`).
 2. **Fast per-body breakpoint table (`BreakpointIndex`):**
-   - Each linked `CodeLease` maintains a compact per-`BodyIndex` breakpoint
+   - Each controller maintains a compact per-image, per-`BodyIndex` breakpoint
      structure (`has_breakpoints: bool` + sorted/hashed `pc -> BreakpointEntry`
      entries with optional `condition`, `hit_count`, `log_message`, `temporary`).
    - Source breakpoints are resolved per `(image_id, epoch, body_index, pc)`;
@@ -111,15 +108,16 @@ inside a passive synchronous `Observer` callback. It has four concrete gaps that
    - Expanding a complex value allocates an opaque
      `VariablesReference = (stop_id, handle_id)` backed by a stop-scoped
      `Vec<Root>` inside `StopState`:
-     - `Struct` / `Tuple` / `Enum`: expanded on demand using existing declared
-       reflection metadata (including enum variant name + payload).
+     - `Struct` / `Tuple` / `Enum`: expand only through checked access.
+       General variant and payload inspection depends on [RF2](reflection-architecture-design.md#rf2--owned-inspection-versus-live-access)
+       or equivalent reviewed support. Missing descriptions stay unavailable.
      - `Array` / `Vec` / `HashMap` / `HashSet`: **indexed/paginated slices**
-       (`start`, `count`, e.g., 100 items per page) so 100,000-element
-       collections never freeze the IDE.
+       (`start`, `count`, e.g., 100 items per page). Require bounded work
+       and declared collection access, not private representation reads.
      - `Cell`: transparently displays the inner value (with type/mutability
        metadata) instead of an opaque internal cell wrapper.
-     - `Interface`: displays **both** the declared static trait and the concrete
-       runtime type, expanding concrete fields safely.
+     - `Interface`: show the declared trait. Concrete type and field
+       inspection needs separate visibility and receiver evidence.
      - `Host` handle: expands **only** declared readable Host fields through the
        existing checked Host access path (respecting active borrow scopes;
        inaccessible/conflicting fields report `"<unavailable: borrowed>"`
@@ -129,8 +127,8 @@ inside a passive synchronous `Observer` callback. It has four concrete gaps that
      stale IDE requests carrying an old `stop_id` fail cleanly without touching
      runtime state.
 4. **Trap / exception breakpoint state:**
-   - When `Fault` occurs (overflow, bounds, invalid cast, uncaught error, host
-     fault) and trap breakpoints are enabled, `Execution` pauses **before
+   - When `Fault` occurs (overflow, bounds or Host failure, not a returned
+     `Err`) and trap breakpoints are enabled, `Execution` pauses **before
      unwinding the frame stack**, exposing the exact failing frame, `Location`,
      and locals. Continuing then propagates the original `Fault` normally (never
      retrying the failed instruction).
@@ -180,8 +178,9 @@ Supports Java-style live value editing while paused, with strict soundness:
   - Parses identifier lookup (lexical scope priority), chained `.field`,
     `[index]`, `.len()`, unary/binary scalar ops (`+`, `-`, `*`, `/`, `%`,
     `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`), and literals.
-  - Sub-10 µs, zero allocation for scalar expressions, 100% side-effect-free,
-    zero dependency on `kagari-compiler`.
+  - Target sub-10 µs and no allocation for scalar expressions; measure both.
+    Require read-only operations without compiler dependencies. Do not call
+    arbitrary getters, overloaded operators or cold static initializers.
 - **Tier 2 — Full Kagari Expression Evaluator (IntelliJ-grade, when `kagari-compiler` is available):**
   - Shares the `SnippetCompiler` core in `kagari` (SDK) with the
     [interactive REPL](repl-design.md#34-reuse-by-debugger-tier-2-expression-evaluator),
@@ -190,10 +189,12 @@ Supports Java-style live value editing while paused, with strict soundness:
     captures, receiver, module imports and type parameters of that `CodeLease`).
   - Compiles the expression on the fly into an ephemeral 1-function
     `CompactProgram` taking captured paused-frame values as parameters, verifies
-    and links it against the actor's active image, and executes it inside a
+    and links it against the selected frame's retained environment, and
+    executes it inside a
     **nested synchronous `Execution` frame** with:
-    - a short Watchdog timeout (e.g., 500 ms default, configurable) so an
-      accidental infinite loop in a watch expression cannot hang the IDE;
+    - an effective cooperative timeout. Do not offer unbounded evaluation
+      without [execution cancellation](spec/execution.md#opt-in-execution-cancellation).
+      A timer cannot preempt a blocking Host callback;
     - **Watch / Hover / Conditional Breakpoint policy:** defaults to read-only /
       side-effect-guarded mode (host-configurable; rejects mutating Host calls
       unless explicitly allowed);
@@ -208,7 +209,7 @@ Supports Java-style live value editing while paused, with strict soundness:
 
 | Event | Behavior |
 | --- | --- |
-| **Explicit Detach** | Clear all breakpoints, drop `StopState`, restore JIT `dispatch_table` entries, resume execution cleanly. |
+| **Explicit Detach** | Clear all breakpoints, drop `StopState`, remove actor-local entry overrides, resume execution cleanly. |
 | **Unexpected TCP/stdio Disconnect** | Default for standalone CLI (`kg debug`): cancel via `Fault::Cancelled`. Default for embedded host Attach (`DebugServer`): **detach-and-continue** (configurable to cancel) so closing an IDE never crashes a live game server. |
 | **DAP Terminate / Stop** | Signal cooperative cancellation (`Fault::Cancelled`); never `std::process::exit` an embedding host. |
 | **Watchdog / Host Cancellation while Paused** | Wake the wait immediately, drop `StopState`, and unwind cleanly through `Fault::Cancelled`. |
@@ -236,16 +237,16 @@ Supports Java-style live value editing while paused, with strict soundness:
     `CodeLease` and emit DAP `breakpoint` changed events (updating verified line
     numbers immediately).
   - Any older retained frame still on the stack (or parked in a `Future`)
-    inspects its **exact retained `SourcePackage` snapshot** (sent via DAP
-    `sourceReference` when its content differs from current disk files), so
-    displayed lines never drift out of sync with executing instructions.
+    uses its **exact retained source**, if available (DAP `sourceReference`
+    when different from disk). Report unavailable source rather than
+    substituting current bytes for a stripped or older frame.
   - Ordinary calls inside an old retained frame step seamlessly into the new
     epoch's code, matching
     [reload call selection](spec/module-activation.md#live-installations-and-call-selection).
 
 ### 5.3 Per-Actor, Per-Exact-Body JIT Coexistence (`D04`)
 
-Integrates cleanly with the [Cranelift JIT](native-execution-architecture-design.md)
+D04 would extend [JIT selection](spec/jit.md)
 without mutating shared `CodeLease` dispatch tables across actors:
 
 - **Eligibility is per-actor and per-exact-body `(lease_id, body_index)`:**
@@ -257,8 +258,8 @@ without mutating shared `CodeLease` dispatch tables across actors:
     active—route to the interpreter at entry, while unattached actors and
     non-breakpoint bodies may continue running natively.
   - v1 does **not** promise mid-function JIT→Interpreter deoptimization;
-    pausing an already-entered JIT body takes effect at the next safe poll/call
-    boundary.
+    an already-entered native body needs a proven handoff at a supported
+    boundary. A cancellation poll alone is not a debugger stop.
 
 ## 6. Fast Automated Testing Strategy (No Flaky UI Driving)
 

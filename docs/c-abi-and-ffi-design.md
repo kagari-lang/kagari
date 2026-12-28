@@ -1,10 +1,10 @@
 # C ABI and Cross-Language FFI Architecture (`FFI01`–`FFI06`)
 
-**Status:** queued design written on 2026-12-19; implementation not yet started.
-The [roadmap](implementation-roadmap.md) owns
-activation. This document specifies the canonical C ABI crate
-(`crates/kagari-capi`) layered above the public Rust SDK (`crates/kagari`), and
-the official binding blueprints for the four priority host languages:
+**Proposal only.** No public C ABI, header, binding package or supported
+platform is implied by the sketches below. The [roadmap](implementation-roadmap.md#other-queued-designs)
+owns activation. The proposed C ABI crate
+(`crates/kagari-capi`) would sit above the public Rust SDK (`crates/kagari`)
+and support bindings for four priority language families:
 **C / C++**, **C# (.NET / Unity)**, **Go**, and **Java / Kotlin (JDK 22+ FFM)**.
 
 ## 1. Goals and Architectural Principles
@@ -36,8 +36,8 @@ roots, host callbacks, cooperative cancellation, and async tasks.
    `CompletableFuture` without pulling Tokio into `libkagari`.
 6. **Workspace build isolation:** `crates/kagari-capi` (`cdylib` + `staticlib`)
    must not force `source`, `jit`, or `cancellation` feature unification onto
-   unrelated workspace builds (see
-   [ecosystem-and-quality-architecture-review.md](ecosystem-and-quality-architecture-review.md)).
+   unrelated workspace builds. Check the resolved feature graph separately
+   for each distributed library.
 
 ## 2. Layered Architecture
 
@@ -90,6 +90,7 @@ idiomatic GC/event-loop ergonomics matter.)*
 | `KagariEngineBuilder*` | `EngineBuilder` | Single-owner (`!Sync`) | Consumed by `kagari_engine_build`, or freed by `kagari_engine_builder_free` |
 | `KagariEngine*` | `Engine` (`Arc`) | **`Send + Sync`** | Ref-counted; `kagari_engine_clone` / `kagari_engine_free` |
 | `KagariSharedProgram*` | `SharedProgram` (`Arc`) | **`Send + Sync`** | Shared across all player actors; `kagari_program_clone` / `kagari_program_free` |
+| `KagariPreparedUpdate*` | `PreparedUpdate` | Single owner | Consumed once by publication, including on conflict; free an abandoned draft without publishing |
 | `KagariRuntime*` | `Runtime` (Actor) | **`Send`, NOT `Sync`** | One mutable owner at a time (e.g. one actor mailbox); `kagari_runtime_free` |
 | `KagariFunc*` | `Func` / `AsyncFunc` | **`Send + Sync`** | Reusable across actors of the same `SharedProgram`; `kagari_func_free` |
 | `KagariRoot` | `uint64_t` slot ID | **Actor-local (`!Send`)** | Valid only with its owning `KagariRuntime*`; `kagari_root_drop(rt, root)` |
@@ -165,12 +166,22 @@ KagariStatus kagari_engine_compile_source(
     KagariSharedProgram** out_program,
     KagariError** out_err
 );
-KagariStatus kagari_program_reload_bytes(
+KagariStatus kagari_program_prepare_patch(
     const KagariSharedProgram* program,
-    KagariSlice kbc_or_kapp,
+    KagariSlice patch,
+    const KagariModuleIdentity* writable_owners,
+    size_t owner_count,
+    const KagariCancel* cancel,
+    KagariPreparedUpdate** out_draft,
+    KagariError** out_err
+);
+KagariStatus kagari_program_publish(
+    const KagariSharedProgram* program,
+    KagariPreparedUpdate* draft,
     const KagariCancel* cancel,
     KagariError** out_err
 );
+void kagari_prepared_update_free(KagariPreparedUpdate* draft);
 
 // 3. Function binding & actor creation
 KagariStatus kagari_program_bind_func(
@@ -197,14 +208,35 @@ KagariStatus kagari_runtime_call(
 );
 ```
 
-*(Future [Transient Live-Ops Scripts](transient-script-design.md) plug directly
-into this same pattern via `kagari_program_link_transient_bytes` and
-`kagari_runtime_call_transient`.)*
+### Installation versus patch publication
+
+Follow [Rust installation](spec/embedding-api.md#artifact-api) and
+[patch publication](spec/embedding-api.md#incremental-update-target).
+A complete application or package starts a **new** installation; supply
+any required companion packages separately. An application cannot carry
+custom Host requirements. The binding examples therefore assume a patchable
+package with its required providers installed. Check patch support at load
+when the foreign caller requires updates.
+
+The proposed owner array represents exact module identities selected by
+Host policy, never names guessed from the patch. Specifying its lossless C
+representation and companion-package inputs remains an FFI01 requirement.
+Validate counts, lengths and identities before conversion. Borrow the array
+and bytes only for preparation. A successful draft owns its inputs and is
+bound to one installation and predecessor. Publication consumes it once;
+failed preparation, cancellation before commit and stale or foreign drafts
+must leave the prior installation intact. Advance a producer sequence only
+after success. A binary commit clears source replay. Cancellation after
+commit cannot undo it. The example `apply_patch` helpers below combine these
+two calls, not a reload from a second complete artifact.
+
+[Transient scripts](transient-script-design.md) would require a separate
+binding decision.
 
 ## 4. Value Transport, GC Roots, and High-Throughput Data Tiers
 
-Cross-language FFI overhead is dominated by boundary crossings, especially in
-Go (`cgo`), Java, and C#. `kagari-capi` therefore supports three explicit tiers:
+Compare three proposed transport tiers. Measure crossing, copying and
+allocation costs separately for each language before choosing a default:
 
 | Tier | Mechanism | Allocation Cost | Best Used For |
 | --- | --- | --- | --- |
@@ -440,7 +472,7 @@ auto engine = kagari::EngineBuilder{}
     })
     .build().value();
 
-auto program = engine.load_bytes(kapp_bytes).value();
+auto program = engine.load_bytes(package_bytes).value();
 auto on_tick = program.bind<int32_t(kagari::Root&, double)>("game::on_tick").value();
 auto buy_item = program.bind_async<std::vector<uint8_t>(std::span<const uint8_t>)>("game::buy_item").value();
 
@@ -450,7 +482,7 @@ auto cancel = kagari::CancelToken::with_timeout(50ms);
 auto hp = actor.call(on_tick, player_root, 0.016, cancel);
 auto reply = co_await actor.call_async(buy_item, proto_bytes, cancel);
 
-program.reload_bytes(kapp_v2_bytes).value();
+program.apply_patch(patch_bytes, writable_owners).value();
 ```
 
 ### 7.2 C# / .NET 8+ and Unity (`bindings/dotnet/`)
@@ -488,7 +520,7 @@ using var engine = new KagariEngineBuilder()
     })
     .Build();
 
-using var program = engine.LoadBytes(kappBytes);
+using var program = engine.LoadBytes(packageBytes);
 using var onTick = program.Bind<KagariRoot, double, int>("game::on_tick");
 using var buyItem = program.BindAsync<ReadOnlyMemory<byte>, byte[]>("game::buy_item");
 
@@ -498,7 +530,7 @@ using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 int hp = actor.Call(onTick, playerRoot, 0.016, cts.Token);
 byte[] reply = await actor.CallAsync(buyItem, protoBytes, cts.Token);
 
-program.ReloadBytes(kappV2Bytes);
+program.ApplyPatch(patchBytes, writableOwners);
 ```
 
 ### 7.3 Go (`bindings/go/`)
@@ -549,7 +581,7 @@ eng, err := kagari.NewEngineBuilder().
     Build()
 defer eng.Close()
 
-prog, err := eng.LoadBytes(ctx, kappBytes)
+prog, err := eng.LoadBytes(ctx, packageBytes)
 defer prog.Close()
 onTick, err := prog.Bind("game::on_tick")
 buyItem, err := prog.BindAsync("game::buy_item")
@@ -563,7 +595,7 @@ defer cancel()
 hp, err := actor.CallI32(callCtx, onTick, playerRoot, 0.016)
 reply, err := actor.CallAsyncBytes(callCtx, buyItem, protoBytes)
 
-err = prog.ReloadBytes(ctx, kappV2Bytes)
+err = prog.ApplyPatch(ctx, patchBytes, writableOwners)
 ```
 
 ### 7.4 Java / Kotlin (JDK 22+ FFM / Panama, `bindings/java/`)
@@ -600,7 +632,7 @@ try (var engine = KagariEngine.builder()
                     }));
         })
         .build();
-     var program = engine.loadBytes(kappBytes);
+     var program = engine.loadBytes(packageBytes);
      var actor = program.createRuntime()) {
 
     var onTick = program.bind("game::on_tick");
@@ -612,7 +644,7 @@ try (var engine = KagariEngine.builder()
         byte[] bytes = reply.join();
     }
 
-    program.reloadBytes(kappV2Bytes);
+    program.applyPatch(patchBytes, writableOwners);
 }
 ```
 
@@ -635,7 +667,7 @@ try (var engine = KagariEngine.builder()
 
 | Phase | Scope | Primary Deliverables | Exit Verification |
 | --- | --- | --- | --- |
-| **FFI01** | Core `crates/kagari-capi` + `cbindgen` | Engine/Program/Runtime lifecycle, `load_bytes`, `compile_source`, `reload_bytes`, `KagariVal`, `KagariRoot`, `KagariError`, `KagariCancel`, `include/kagari.h` | Pure C11 integration test compiled with host CC/MSVC covering load, call, root lifetime, reload, error/backtrace, cancellation, and panic-catch |
+| **FFI01** | Core `crates/kagari-capi` + `cbindgen` | Engine/Program/Runtime lifecycle, `load_bytes`, `compile_source`, `prepare_patch`, `publish`, draft cleanup, `KagariVal`, `KagariRoot`, `KagariError`, `KagariCancel`, `include/kagari.h` | Pure C11 integration test compiled with host CC/MSVC covering load, call, root lifetime, reload, error/backtrace, cancellation, and panic-catch |
 | **FFI02** | Reverse FFI & Async Bridge | `KagariModuleBuilder`, `KagariHostFn` + `drop_userdata`, `CHostObject`, synchronous reentry, `submit` + `KagariCompleter` + `wake_cb` + `drive_ready` | Multi-threaded C11 async test (worker thread resolves `KagariCompleter` while actor thread drives), GC-during-callback test, scoped-host-escape rejection, ASan/leak check |
 | **FFI03** | C++20 Binding | Header-only `bindings/cpp/include/kagari.hpp` + CMake package | C++20 test suite: RAII cleanup, typed calls, lambda callbacks, custom `HostType`, reload & coroutine awaiter |
 | **FFI04** | C# / .NET / Unity Binding | `csbindgen` generation + `bindings/dotnet/Kagari.Net` | .NET 8 test suite with `[UnmanagedCallersOnly]` static callbacks, `GCHandle` leak check, `Task<T>` async RPC, `Span<byte>` DTO roundtrip, NativeAOT publish smoke test |
@@ -650,9 +682,12 @@ try (var engine = KagariEngine.builder()
 - **GC + foreign callback stress:** Force GC inside a script function called
   reentrantly from a foreign callback while multiple `KagariRoot` handles are
   held on the foreign side.
-- **Hot reload continuity:** Hold a `KagariFunc*` in C++/C#/Go/Java, call
-  `kagari_program_reload_bytes`, and verify subsequent calls automatically
-  dispatch to the updated implementation without rebinding.
+- **Update continuity:** Hold a `KagariFunc*` across a compatible patch in
+  C++/C#/Go/Java. Verify fresh calls select the adopted implementation
+  without rebinding while an admitted invocation retains its original body
+  and its ordinary inner calls use adopted code. Test foreign/stale drafts,
+  unauthorized owners, abandoned drafts, cancellation and a complete artifact
+  supplied as a patch. No failed update may change dispatch or leak a draft.
 - **Cancellation parity:** Verify both `cancellation` off and on builds; under
   `cancellation` on, triggering `KagariCancel*` from a foreign timer thread
   terminates an infinite script loop cleanly and leaves the `KagariRuntime*`

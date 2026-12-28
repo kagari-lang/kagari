@@ -8,7 +8,7 @@ import { page, source } from '@site/links.mjs';
 
 Embedding Kagari follows a four-step pipeline: **build an `Engine`** with the
 APIs you choose to expose, **compile or load a `Program`**, **bind typed
-entrypoints**, and **execute on an `Actor`**.
+entrypoints**, and **execute on an actor (`Runtime`)**.
 
 ## A complete working host
 
@@ -22,27 +22,33 @@ and calls the script's public `split_text` function with typed Rust values:
   result={'Checks and prints Some(("hello", "雪,")) and then None.'}
 />
 
-## The four core types
+## Core SDK types
 
 | Type | Role | Threading |
 | --- | --- | --- |
 | **`Engine`** | Owns installed native modules, optional stdlib profile, and compiler/loader setup. | Immutable once built; shareable across programs. |
-| **`Program`** | A verified, linked script installation (call `.into_shared()` for hot reload & multi-actor sharing). | Immutable code image; safe to share across actors. |
-| **`Function<Args, Ret>`** | A statically checked handle returned by `program.bind::<Args, Ret>("name")`. | Reusable across calls and compatible reloads. |
-| **`Actor` / `Runtime`** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
+| **`Program`** | A detached, verified image. | Actors created from it keep that image. |
+| **`SharedProgram`** | A live installation created by `program.into_shared()`. | Clones share publication history; create actors from this installation to follow reloads. |
+| **`TypedFunc<Args, Ret>`** | A handle checked by `program.bind::<Args, Ret>("name")`. | Reusable within its installation across compatible updates. |
+| **`Runtime`** | Owns one independent script GC heap and call stack. | Single-owner mutable (`&mut actor`); one thread at a time. |
 
 ## Selecting standard library modules
 
 `core` and `alloc` are always included. Opt into standard library modules
 explicitly on `Engine::builder()`:
 
-- Enable Cargo feature `stdlib` and call `.with_stdlib()` for the full standard library.
-- Or enable individual Cargo features (such as `std-math` or `std-json`) and call `.with_std_modules([StdModule::Math])`.
-- Attach `.with_output(...)` for `std::io` and `.with_log_sink(...)` for `std::log`.
+- `stdlib` makes `.with_stdlib()` available. It selects collections, math,
+  random, JSON, debug and I/O, **not** logging.
+- To select fewer groups, enable their Cargo features and install them, for
+  example `std-math` with `.with_std_modules([StdModule::Math])`.
+- Select I/O before attaching `.with_output(...)`; the sink alone does not
+  select it. With `std-log`, `.with_log_sink(...)` both selects logging and
+  installs the sink.
 
 ## Calling conventions and argument tuples
 
-`program.bind::<Args, Ret>("name")` takes a **Rust tuple** for the argument list:
+Import `kagari::Executable` for `bind`. In `program.bind::<Args, Ret>("name")`,
+`Args` is a **Rust tuple**:
 
 - `()` — zero arguments
 - `(String,)` — one argument (note the trailing comma!)
@@ -59,10 +65,10 @@ Kagari distinguishes compile-time, load-time, and runtime failures:
 
 - **Compile errors**: return structured source diagnostics (line/column spans).
 - **Load/link errors**: catch invalid bytecode, missing native providers, or incompatible reload candidates before any script runs.
-- **Execution errors (traps & cancellation)**: inspect `code()` and optional `location()` + script stack trace.
+- **Execution errors (traps & cancellation)**: inspect `ExecutionError::code()` and the optional `location()`.
 - **Returned script `Err(e)`**: ordinary data returned by a `Result`-returning script function—not a runtime trap.
 
 ## Further reading
 
 - Next: <a href={page('host/native')}>Native functions, types and Serde</a>
-- Normative specs: <a href={source('docs/spec/embedding-api.md')}>embedding API</a> and <a href={source('crates/kagari/src/error.rs')}>Rust error types</a>
+- Normative specs: <a href={source('docs/spec/embedding-api.md')}>embedding API</a> and <a href={source('crates/kagari/src/failure.rs')}>Rust error types</a>

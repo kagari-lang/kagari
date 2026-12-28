@@ -57,16 +57,24 @@ You do **not** need Node.js or npm to build `kg` or run Kagari scripts. Node is 
 
 ## Optional native execution features
 
-By default, `kg` builds with the portable bytecode interpreter. You can opt into
-JIT or AOT backends via Cargo features:
+The CLI builds with Cranelift JIT support by default, but `kg run` uses the
+interpreter unless you select `--jit=tiered` or `--jit=eager`. Cargo features
+change the binary you build, not an existing `kg` on your `PATH`.
 
 ```sh
-# Enable the Cranelift JIT (--jit=tiered / --jit=eager)
-cargo build --release --locked -p kagari-cli --bin kg --features jit
+# Build without JIT support
+cargo build --release --locked -p kagari-cli --bin kg --no-default-features
 
 # Enable AOT bundle building/loading (x86_64 Windows MSVC)
 cargo build --release --locked -p kagari-cli --bin kg --features aot
 ```
+
+To **produce** an AOT bundle, put `lld-link` on `PATH` or set
+`KAGARI_AOT_LINKER` to the linker executable. `kg build --aot` uses Cranelift
+by default. For `--aot=llvm`, set `KAGARI_LLVM_BIN` to the LLVM **22.1.8**
+directory containing `opt`, `llc`, `llvm-remarkutil` and `llvm-mc`. The selected
+`lld-link` must also be 22.1.8 for this backend. For either backend, pass `-o`
+a directory path that does not yet exist; do not create it first.
 
 See <a href={page('reference/status')}>Status and limits</a> and
 <a href={source('crates/kagari-cli/Cargo.toml')}><code>crates/kagari-cli/Cargo.toml</code></a>
@@ -74,8 +82,9 @@ for backend details and platform support.
 
 ## Optional: install the language server standalone
 
-VS Code and Zed packages bundle `kagari-analyzer` automatically. If you use
-another LSP-capable editor (such as Neovim or Helix), install the server directly:
+The VS Code VSIX and Zed ZIP bundle `kagari-analyzer`. A Zed development
+stage does not. For that workflow or another LSP editor, install the server
+from the repository root and make sure the editor can find it:
 
 ```sh
 cargo install --locked --path crates/kagari-analyzer

@@ -325,10 +325,32 @@ is reported in each. Request-wide errors have no variant.
 
 ## Script testing
 
+A library can put private tests beside the code they exercise. For a
+package named `combat` with the standard prelude:
+
+```text
+fn damage(attack: i32, defense: i32) -> i32 {
+    attack - defense
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn damage_reduces_defense() {
+        assert_eq(super::damage(10, 3), 7);
+    }
+}
+```
+
+`kg test -p combat --list` lists `combat::tests::damage_reduces_defense`.
+`kg test damage_reduces_defense` runs the match. The surrounding condition
+keeps the module and any helpers test-only; a module-level `#[test]` alone
+already selects its function. No `main` is required or invoked by the runner.
+
 `kg test [FILTER]` uses project selection, including `--manifest-path`,
 `--input-root`, repeated `-p` or `--workspace`, and the normal resolution
 and lock flags. Publish a lock only for a complete capture. Each selected
-member is checked separately with [test items](syntax.md#test-selection)
+member is checked separately with [test items](packages.md#test-selection)
 enabled only in that root. A production check is still a separate operation.
 No source-file mode, host contract, watch, compiled delivery or build cache
 is involved. Use [SDK suites](embedding-api.md#script-test-suites) to
@@ -337,14 +359,30 @@ provide real host bindings. The CLI installs its standard services.
 Process roots in member directory order. Check the entire variant before
 matching a nonempty case-sensitive substring against the package-qualified
 names. Order cases by module segments then function name. `--list` stops
-after checking. Skip executable preparation for a root without matches.
-Otherwise bind the entire inventory before running any selected case.
+after checking, before lowering, linking, initialization or invocation.
+Listing therefore cannot certify provider availability. Skip executable
+preparation for a root without matches. Otherwise compile, verify and link
+once for that root. Bind the entire checked inventory before running any
+selected case; one missing binding prevents all invocations in that root.
+
+Only the checked declaration can select a case. The [suite adapter](../architecture/script-testing.md#one-inventory-two-consumers)
+preserves ordinary source visibility and executable verification.
+
 Use the interpreter and development arithmetic. Run serially with a fresh
-actor for each invocation. `-j N` / `--jobs N` bounds compilation only.
+actor for each invocation. `-j N` / `--jobs N` requires a positive integer
+and bounds compilation only, within a root. See the [serial execution decision](../architecture/script-testing.md#st06-execution-measurements).
+Release each suite in turn.
 Continue after a failed case or independent root failure. On cancellation
 stop scheduling and apply the usual [cancellation contract](execution.md#opt-in-execution-cancellation).
 
-Text lists and results go to stdout. Quiet preserves names in list mode,
+Unit return passes. Use the [standard assertions](failure-semantics.md#explicit-script-failures);
+report the original error kind, not a classification inferred from text.
+For example, a trap evaluating an assertion's message remains that trap.
+Cancellation is not an assertion failure.
+
+Text lists and results go to stdout; diagnostics go to stderr. Reset and
+drain the installed sinks around each case, including traps. This does not
+redirect arbitrary process output. Quiet preserves names in list mode,
 failures and the case summary. Report script output on failures and
 cancellation. Retain at most the first 64 KiB of complete UTF-8 characters
 per invocation across text and enabled log output. Truncation never fails
@@ -361,7 +399,8 @@ or cancellation is `not_run`. Unchecked roots contribute no cases.
 Failed checks, preparation and cases fail their root. Incomplete capture
 and cancellation count as incomplete. Exit 1 also applies when an explicit
 filter matches nothing across a completely checked selection, including
-listing. Zero cases without a filter succeeds. Usage errors exit 2.
+listing. This global failure need not fail any individual root. Zero cases
+without a filter succeeds. An empty filter is a usage error (exit 2).
 
 ## Exact build reuse
 

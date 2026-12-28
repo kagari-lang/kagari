@@ -1,6 +1,11 @@
 # Host bulk data exchange
 
-[BX01](implementation-roadmap.md) extends the
+**Decision:** BX01 is implemented. [BX03.1](#bx03-implementation-stages)
+measured producer costs, not permission to register records. BX03.2–BX03.5
+remain paused. [BX02 and BX04](#deferred-proposals) need independent
+evidence; neither an array loan nor a layout match authorizes them.
+
+[BX01](implementation-roadmap.md#host-bulk-exchange-order) extends the
 [Borrow model](architecture.md#host-data-interaction-models) to fixed
 numeric Script arrays. The [embedding API](spec/embedding-api.md#fixed-numeric-array-loans)
 and [Host interop rules](spec/host-interop.md#fixed-array-loans) define

@@ -17,6 +17,11 @@ and the [runtime contracts](architecture/runtime.md#closed-native-bindings).
   an owned Core or standard installation. Both take the selected records,
   a cancellation token and a configuration closure. On success they return
   the engine and the closure's result. Failed installation publishes no engine.
+- The [SDK builder](#authored-source-providers) can author a closed module
+  from a typed callback. This convenience is not a way to authorize an
+  arbitrary import in an incoming artifact. In the lower-level API the
+  host selects the `ExecutableModule` records; a `NativeModule` of bundled
+  implementation selectors cannot replace that selection.
 - For external Rust state use the separate [Host APIs](#registering-host-fields).
   A typed Native receiver loan is also a separate registration because
   the method declares its required access.
@@ -48,8 +53,10 @@ fn install() -> kagari::Result<Engine> {
 }
 ```
 
-The host can export authored declarations to a dedicated tooling directory
-with `engine.export_declarations(dir)`. An artifact-only consumer registers
+The host can [export declarations](spec/packages.md#editor-declaration-exports)
+to a dedicated tooling directory with `engine.export_declarations(dir)`.
+The editor mirror supplies names, not live bindings. Rebuild it after a
+provider change; do not feed it back as installation evidence. An artifact-only consumer registers
 the same callback and uses `engine.load_bytes(bytes)`. The installed provider
 must agree with the verified call signature, regardless of available source.
 

@@ -5,17 +5,17 @@ description: 原子发布兼容的新脚本版本，同时保留进行中的调�
 
 import { source, zhPage } from '@site/links.mjs';
 
-Kagari 支持在共享 `Program` 上进行**原子级在线代码替换**——让你在不重启宿主、不破坏运行中状态的前提下实时更新业务规则、数值公式或玩法逻辑。
+Kagari 支持在 `SharedProgram` 上进行**原子级在线代码替换**——让你在不重启宿主、不破坏运行中状态的前提下实时更新业务规则、数值公式或玩法逻辑。
 
-## 10 行 Rust 完成热重载
+## 发布源码更新
 
-加载程序后调用 `.into_shared()`，保留已绑定的函数句柄，随时通过 `reload_source`、`reload_files`、`reload_package`、`reload_package_from` 或 `reload_bytes` 发布新版本：
+启用 `source` 编译脚本，在创建 Actor **之前**调用 `.into_shared()`，并保留绑定好的函数句柄。`reload_source` 用于替换单份独立源码；多文件或包更新可在原编译上下文中使用 `reload_files`、`reload_package` 或 `reload_package_from`。
 
 ```rust
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
-    let engine = Engine::builder().build()?;
+    let engine = Engine::builder().require_patch_support().build()?;
     let program = engine.compile("pub fn rate() -> i32 { 10 }")?.into_shared();
     let rate = program.bind::<(), i32>("rate")?;
     let mut actor = program.actor();
@@ -30,17 +30,19 @@ fn main() -> kagari::Result<()> {
 
 ## 跨版本的调用选择规则
 
-热重载发布对共享程序而言是**原子**的，绝不会中途篡改正在执行的函数帧；各 Actor 在下一次外层进入时切换至新版本：
+二进制更新需用 `prepare_patch(bytes, &owners, &cancel)` 校验补丁，`owners` 由宿主指定允许修改的模块，再调用 `publish(draft)` 发布。完整的 `.kbc` 或 `.kapp` 用于初次加载，不是补丁。发布独立补丁后，原源码重编译上下文不再保留。
+
+Actor 在外层调用入口或调度驱动时采用当前发布版本，同一轮同步重入保持该选择。下表中的“当前版本”指该 Actor 已采用的版本。
 
 | 计算形态 | 热重载后执行哪个版本？ |
 | --- | --- |
-| 通过既有 `Function` 句柄发起的新调用 | **最新发布版本** |
-| 普通直接调用、接口调用与辅助函数调用 | **最新发布版本** |
-| 调用栈上正在执行中的旧帧 | **保留原版本**（但其内部发起的普通调用会走最新版本！） |
-| 已创建的闭包与冷 `Future` | **保留创建时的函数体与类型环境**（内部普通调用走最新版本！） |
+| 通过既有 `TypedFunc` 句柄发起的新调用 | **当前版本** |
+| 普通直接调用、接口调用与辅助函数调用 | **当前版本** |
+| 调用栈上正在执行中的旧帧 | **保留原版本**（但其内部发起的普通调用会走当前版本） |
+| 已创建的闭包与冷 `Future` | **保留创建时的函数体与类型环境**（内部普通调用走当前版本） |
 | 已准入 / 排队中的 `Task` | **保留原入口版本**直到结束 |
 
-一旦不再有活跃调用帧、闭包或任务引用旧版本代码，旧代码世代会被自动回收。
+保留的静态初始化配方也可能让旧代码继续存活。
 
 ## 跨热重载持久保存 `static` 状态
 

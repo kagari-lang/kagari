@@ -11,8 +11,10 @@ math, and reproducible seeded randomness with zero hidden global state.
 
 ## Explicit integer overflow policies
 
-Ordinary operators (`+`, `-`, `*`, `/`) trap on overflow. When you need another
-policy, choose it explicitly on any integer type (`i8..i64`, `u8..u64`):
+The script profile determines whether integer addition, subtraction,
+multiplication and negation trap on overflow (`dev`) or wrap (`release`) by
+default. To keep a calculation independent of that setting, use an explicit
+method:
 
 | Family | Behavior on overflow | Examples |
 | --- | --- | --- |

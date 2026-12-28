@@ -96,13 +96,13 @@ fn main() -> kagari::Result<()> {
     完整支持泛型、Trait、接口、模式匹配与 <code>Option</code>/<code>Result</code>（含 <code>?</code>）；底层由分代增量 GC 管理，并提供可选的 <code>value struct</code> 值拷贝语义。
   </Card>
   <Card title="显式、安全的 Rust 宿主边界" icon="setting">
-    Rust 状态始终位于脚本堆之外。只有显式声明并绑定的原生函数、字段与作用域宿主对象才能被脚本访问，内置协作式取消机制。
+    脚本只能访问宿主显式开放的原生函数、字段和作用域对象。如需协作式中断正在执行的脚本，请开启 SDK 默认关闭的 <code>cancellation</code> feature。
   </Card>
   <Card title="原子级在线热重载" icon="rocket">
     支持在运行中安全替换脚本实现：新调用立即走新代码，正在执行的调用栈、已创建的闭包以及 <code>static</code> 持久状态保持完整安全。
   </Card>
   <Card title="开箱即用的工具链与 LSP" icon="laptop">
-    统一命令行工具 <code>kg</code> 涵盖建项目、类型检查、Lint、格式化与字节码构建；内置 <code>kagari-analyzer</code> LSP，VS Code 与 Zed 开箱即享补全、诊断、跳转与重命名。
+    用 <code>kg</code> 建项目、检查类型、运行 Lint、格式化、测试与构建字节码。VS Code 的 VSIX 和 Zed 的 ZIP 安装包均包含 <code>kagari-analyzer</code>。
   </Card>
 </CardGrid>
 

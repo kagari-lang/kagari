@@ -30,7 +30,7 @@ not execution faults.
 | Which instances must the compiler emit? | [Compiler](architecture/compiler.md) and [Compact verification](#compact-verification-boundary) |
 | Where does a value live across a call? | [Runtime](architecture/runtime.md), [instruction walkthrough](architecture/runtime-reading-guide.md), [call path](architecture/runtime/calls.md) |
 | Which implementation runs after an edit? | [Publication](architecture/runtime/reload.md) and [native execution](architecture/native.md) |
-| What can a tool see or run? | [Source reflection](architecture/compile-time-reflection.md), [script testing](script-testing-design.md), [observation](spec/debugger.md) |
+| What can a tool see or run? | [Source reflection](architecture/compile-time-reflection.md), [script testing](architecture/script-testing.md), [observation](spec/debugger.md) |
 
 The [specifications](README.md) define behavior. The [roadmap](implementation-roadmap.md)
 tracks open work; [measurements](performance-baseline.md) describe particular
@@ -684,7 +684,7 @@ can inspect private declarations and request signatures; generated files still
 undergo ordinary checking. [Runtime access](spec/reflection.md#access-control)
 requires declared metadata, a valid actor root and the actual member rights.
 
-[`kg test` and the SDK](script-testing-design.md) share Sema's inventory
+[`kg test` and the SDK](architecture/script-testing.md) share Sema's inventory
 for a Test root with Normal dependencies. Listing stops after checking. Preparation
 adds ordinary adapters in the defining modules, verifies and links the complete
 root and binds its cases. No caller chooses arbitrary private IDs. Each invocation

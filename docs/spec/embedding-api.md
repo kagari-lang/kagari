@@ -706,7 +706,7 @@ checking fails. No runtime installation is required.
 
 `case.run()` and `case.run_with_cancel(token)` use a fresh actor per run.
 The latter token controls only that invocation. The ordinary typed unit call
-through the [generated adapter](../script-testing-design.md)
+through the [generated adapter](../architecture/script-testing.md#one-inventory-two-consumers)
 retains the marked declaration's source origin and counts toward the engine's
 limits. Unit return passes. Preserve the original error on failure. Neither
 preparation nor invocation calls an ordinary `main`.

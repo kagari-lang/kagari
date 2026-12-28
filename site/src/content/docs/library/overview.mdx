@@ -14,16 +14,18 @@ install only the surface their scripts need:
 | **`alloc`** | Immutable `String` and fixed-capacity `Buffer<T>` backing store. | No |
 | **`std`** *(optional)* | `Vec`, `VecDeque`, `HashMap`, `HashSet`, read-only collection views (`List`/`Map`/`Set`), `std::math`, `std::random`, `std::json`, `std::log`, `std::io`, and re-exports of `core`/`alloc`. | Only `std::io` and `std::log` need host sinks |
 
-The `kg` CLI installs the full standard library by default. Rust hosts choose
-which modules to enable via `Engine::builder()`.
+The default `kg` build includes collections, math, random, JSON, debug and I/O.
+For `std::log`, build the CLI with `full-stdlib`. In Rust, `stdlib` plus
+`.with_stdlib()` selects the six standard groups; logging needs `std-log`
+and `.with_log_sink(...)` separately.
 
 ## What is in the prelude?
 
 With the standard prelude active, everyday types and traits are available
 without writing `use`:
 
-- **Types & variants**: `String`, `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Vec`
-- **Core traits**: `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `From`, `Into`, `Iterator`, `Iterable`, `IteratorExt`, `FromIterator`
+- **Types & variants**: `String`, `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Vec`, `Future`, `Task`, `TaskScope`, `SpawnError`
+- **Core traits**: `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `From`, `Into`, `TryFrom`, `TryInto`, `Fn`, `Iterator`, `Iterable`, `IteratorExt`, `FromIterator`
 - **Assertions**: `assert`, `assert_with`, `assert_eq`, `assert_eq_with`, `assert_ne`, `assert_ne_with`
 
 Specialized types—such as `HashMap`, `HashSet`, `VecDeque`, `List`, `MutableList`,

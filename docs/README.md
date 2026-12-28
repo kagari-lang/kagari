@@ -31,7 +31,7 @@ which checks survive the handoff. For a concrete operation, start here:
 | Compile a generic call | [Compiler and MIR](architecture/compiler.md) → [Compact verification](architecture.md#compact-verification-boundary) → [native lowering](architecture/native.md) |
 | Execute or replace code | [Runtime walkthrough](architecture/runtime-reading-guide.md) → [ownership](architecture/runtime.md) → [calls](architecture/runtime/calls.md), [scalar execution](architecture/runtime/scalar-execution.md) or [publication](architecture/runtime/reload.md) |
 | Suspend a task or collect memory | [Async execution](async-execution-design.md), [collector](gc-implementation-design.md) |
-| Build a tool | [Compile-time reflection](architecture/compile-time-reflection.md), [language server and editing](lsp-architecture-design.md), [script tests](script-testing-design.md) |
+| Build a tool | [Compile-time reflection](architecture/compile-time-reflection.md), [language server and editing](lsp-architecture-design.md), [script tests](architecture/script-testing.md) |
 
 ## Work and evidence
 

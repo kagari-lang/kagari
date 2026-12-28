@@ -1,10 +1,9 @@
 # Interactive REPL & Embeddable Console Architecture (`R01`–`R02`)
 
-**Status:** queued design written on 2026-12-10; implementation not yet started
-(`R01`–`R02`). The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
-owns activation. This document specifies the persistent incremental execution
-model for `kg repl` and embeddable host consoles, and defines the shared
-`SnippetCompiler` core reused by the
+**Proposal only.** Neither `kg repl`, the embedded console nor the shared
+`SnippetCompiler` is available. The [roadmap](implementation-roadmap.md)
+owns activation of R01–R02. The proposed incremental console would share
+its snippet compiler with the
 [interactive debugger's Tier 2 expression evaluator](debugger-design.md#43-conditional-breakpoints-logpoints--two-tier-expression-evaluation).
 
 ## 1. Goals & Experience Target
@@ -26,8 +25,8 @@ statically typed, GC-backed, hot-reloadable scripting language:
   the actor's async driver.
 - **IDE-grade terminal UX & host embedding:** smart multi-line continuation,
   syntax highlighting and Tab completion powered directly by `kagari-syntax`
-  and `kagari-analyzer`, instant `Ctrl+C` cancellation without losing session
-  state, and a UI-agnostic `ReplSession` that game engines or servers can embed
+  and `kagari-analyzer`, cooperative `Ctrl+C` cancellation and a UI-agnostic
+  `ReplSession` that game engines or servers can embed
   as a live developer console with custom Host APIs.
 - **No second interpreter or standalone top-level-statement grammar hack:**
   reuses the existing checked compiler, Compact verifier, `CodeLease`, GC roots,
@@ -91,9 +90,9 @@ Each submitted snippet is parsed with `kagari-syntax` and classified:
 2. **Pure item declarations (`fn`, `struct`, `enum`, `trait`, `impl`, `use`, `const`, `type`):**
    - Staged into a candidate virtual module alongside existing declarations.
    - **Compatible function redefinition (`fn foo` with matching signature):**
-     replaces the item and publishes via `Engine::publish` hot reload—existing
-     closures and live objects stay valid, and subsequent calls select the new
-     body automatically.
+     would replace the item through a checked [source update](spec/embedding-api.md#source-updates)—existing
+     closures and admitted frames retain selected bodies; ordinary calls,
+     including inner calls, use the adopted implementation.
    - **Incompatible/duplicate type or signature redefinition:** rejected by
      default with a clear diagnostic suggesting `:reset` (or optional explicit
      shadowing in a later slice), never corrupting the live session.
@@ -113,11 +112,13 @@ Each submitted snippet is parsed with `kagari-syntax` and classified:
 
 - **Syntax / Type / Link failure:** rejected before publication or execution.
   `declarations`, `bindings`, and heap state remain **100% unchanged**.
-- **Runtime Trap (`Fault`) or `Ctrl+C` (`Fault::Cancelled`):**
+- **Runtime trap or observed cancellation:** `Ctrl+C` would request
+  cancellation, not preempt a Host callback. Loop interruption requires
+  [opt-in execution cancellation](spec/execution.md#opt-in-execution-cancellation).
   - Displays the formatted fault and exact snippet span.
   - Completed mutations on pre-existing objects or `var` bindings remain
     (explicitly non-transactional, matching
-    [implementation-roadmap.md](implementation-roadmap.md#toolchain-distribution-and-modes)).
+    [evaluation and assignment](spec/value-semantics.md#evaluation-and-assignment)).
   - Any *new* bindings declared in the failed cell are **not** committed to
     `BindingTable`, so subsequent cells never see uninitialized variables.
 - **Host / GC safety:** REPL bindings use the exact same `Root` and Host-storage
@@ -134,7 +135,10 @@ Each submitted snippet is parsed with `kagari-syntax` and classified:
   compiled ephemeral function executes in a Watchdog-guarded nested frame on the
   paused thread.
 
-One single snippet synthesis and type-environment binding path serves both tools.
+Sharing synthesis would not grant a console's mutation authority to a
+watch. Debug evaluation needs a real stop and retained environment; the
+[current observer](spec/debugger.md) provides neither a pause loop nor an
+entry point for nested evaluation.
 
 ## 4. Terminal UX, Multi-Line Input & Meta-Commands
 

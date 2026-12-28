@@ -5,21 +5,22 @@ description: Publish compatible script updates atomically while preserving activ
 
 import { page, source } from '@site/links.mjs';
 
-Kagari supports **atomic live code replacement** on a shared `Program`—letting
+Kagari supports **atomic live code replacement** on a `SharedProgram`—letting
 you tweak rules, formulas, or gameplay logic while the host keeps running and
 in-flight state stays safe.
 
-## Reloading in 10 lines of Rust
+## Publish a source update
 
-Call `.into_shared()` when loading a program, keep your bound handles, and
-publish updated code with `reload_source`, `reload_files`, `reload_package`,
-`reload_package_from`, or `reload_bytes`:
+Compile with `source`, call `.into_shared()` **before** creating actors, and
+keep the bound handle. `reload_source` replaces a single loose source; for
+multiple files or packages use `reload_files`, `reload_package` or
+`reload_package_from` with the original compilation context.
 
 ```rust
 use kagari::prelude::*;
 
 fn main() -> kagari::Result<()> {
-    let engine = Engine::builder().build()?;
+    let engine = Engine::builder().require_patch_support().build()?;
     let program = engine.compile("pub fn rate() -> i32 { 10 }")?.into_shared();
     let rate = program.bind::<(), i32>("rate")?;
     let mut actor = program.actor();
@@ -34,19 +35,24 @@ fn main() -> kagari::Result<()> {
 
 ## How call selection works across versions
 
-Publication is **atomic** for the shared installation and never hijacks a call
-mid-frame. Actors adopt the new version on their next outer entry:
+For a binary update, use `prepare_patch(bytes, &owners, &cancel)` with the
+modules the host authorizes, then `publish(draft)`. A complete `.kbc` or `.kapp`
+is an initial load, not a patch. Publishing an independent patch discards the
+source replay context.
+
+An actor adopts the current publication on outer entry or a scheduler drive.
+Synchronous reentry keeps that selection for the turn. In the table, “current”
+means the revision this actor has adopted.
 
 | Kind of computation | Which version runs after reload? |
 | --- | --- |
-| New calls through existing `Function` bindings | **Latest published version** |
-| Ordinary direct, interface, and helper calls | **Latest published version** |
-| Already-active call frames on the stack | **Pinned version** (inner helper calls still select latest!) |
-| Already-created closures and cold `Future`s | **Pinned body & type environment** (inner helper calls still select latest!) |
+| New calls through existing `TypedFunc` bindings | **Current version** |
+| Ordinary direct, interface, and helper calls | **Current version** |
+| Already-active call frames on the stack | **Pinned version** (inner helper calls use the current version) |
+| Already-created closures and cold `Future`s | **Pinned body & type environment** (inner helper calls use the current version) |
 | Queued / admitted `Task`s | **Pinned entry** until completion |
 
-Old code generations are automatically reclaimed once no active frames,
-closures, or tasks reference them.
+A retained initializer recipe can also keep old code alive.
 
 ## Persistent `static` cells across reload
 

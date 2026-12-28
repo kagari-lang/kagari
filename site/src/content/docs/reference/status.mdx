@@ -18,13 +18,13 @@ on the roadmap so you can evaluate it honestly.
 | Memory management (GC) | **Ready** | Generational, incremental tracing GC for script objects; `value struct` for inline copy values; isolated from Rust host memory. |
 | Standard library | **Ready (focused)** | `core` / `alloc` / `std`: `Vec`, `VecDeque`, `HashMap`, `HashSet`, read-only `List`/`Map`/`Set` views, strings, iterators, `num`/`math`/`random`, `json`, `log`, `io`. |
 | Rust host SDK & hot reload | **Ready** | Typed closures, `native struct`, scoped `host struct`, Serde DTO interop, declaration exports, atomic live reload preserving active frames & `static` cells. |
-| CLI & formatting/linting | **Ready** | `kg new`, `init`, `check`, `lint`, `fmt`, `build`, `run`, `inspect`, `clean`, incremental project builds, JSON diagnostics. |
-| Editor & LSP (`kagari-analyzer`) | **Ready (local)** | Bundled in local VS Code & Zed extensions: live diagnostics, completion, hover, goto-definition, references, rename, semantic tokens, outline, formatting. Not yet on public marketplaces. |
-| Cranelift JIT | **Experimental** | Optional `--features jit` (`--jit=tiered` / `--jit=eager`) on source and `.kbc` artifacts; unsupported paths fall back to the interpreter before entry. |
+| CLI & formatting/linting | **Ready** | `kg test` runs project tests serially. `kg check --tests` checks both variants without running them. The CLI also supports formatting, linting, incremental builds and JSON diagnostics. |
+| Editor & LSP (`kagari-analyzer`) | **Ready (local)** | VSIX and Zed ZIP packages include the analyzer; a Zed dev stage needs a separate executable. Features: live diagnostics, completion, hover, goto-definition, references, rename, semantic tokens, outline, formatting. Not yet on public marketplaces. |
+| Cranelift JIT | **Experimental** | Built into the default CLI, off at run time. `--jit=tiered` starts interpreted; `--jit=eager` requires a native entry. The SDK feature `jit` is optional. |
 | AOT native bundles | **Experimental** | Optional `--features aot` (Cranelift & LLVM backends) for x86_64 Windows MSVC trusted DLL bundles alongside `.kbc`; not general cross-compilation or standalone binaries. |
-| Interactive debugger / DAP | **Planned** | `DebugSession` currently supports rooted snapshots and binding watches; interactive breakpoint pausing and DAP adapters are designed but not yet shipped. |
-| `const fn` & reflection | **Planned** | Compile-time constants are currently scalar-only; runtime reflection and interface downcasting are designed in roadmap plans. |
-| Package registry, `kg repl`, `kg test` | **Planned** | Package dependencies currently use local paths or host-supplied sources; no remote registry, REPL, or built-in test runner yet. |
+| Debug observation | **Limited** | Hosts can observe pre-instruction sites with `drive_observed` and inspect retained locals with `watch_parked`. No interactive breakpoint pauses or DAP adapter. |
+| Reflection | **Limited** | `kagari-reflect` exposes package declarations and attributes without checking function bodies. At runtime, hosts can inspect supported actor roots and access public fields and array/tuple elements with exact type checks. Field writes require `pub var`; reflection cannot change type definitions. |
+| `const fn`, package registry, `kg repl` | **Planned** | Constants are scalar-only. Dependencies use local paths or host-supplied sources. |
 
 ## Core runtime guarantees and boundaries
 
@@ -36,7 +36,7 @@ on the roadmap so you can evaluate it honestly.
 
 ### Failures do not roll back side effects
 
-`Result` + `?` handles expected domain errors. Traps (overflow, out-of-bounds
+`Result` + `?` handles expected domain errors. Traps (checked overflow, out-of-bounds
 indexing, division by zero) and cancellation abort execution and clean up
 runtime resources cleanly, **without** rolling back earlier mutations. Hosts that
 need transactional rollback should model it explicitly. See
@@ -44,11 +44,11 @@ need transactional rollback should model it explicitly. See
 
 ### Security model
 
-Kagari is designed primarily for trusted or host-curated scripts. Cooperative
-cancellation and call-depth limits prevent runaway script loops, but do not
-provide OS-level process sandboxing or forcibly interrupt a blocking Rust
-callback. For untrusted multi-tenant workloads, combine Kagari with host-level
-deadlines and isolation. See <a href={source('docs/spec/security.md')}>security and access</a>.
+Kagari is designed primarily for trusted or host-curated scripts. Call-depth
+limits do not stop infinite loops. The SDK’s `cancellation` feature is off by
+default. Even when enabled, cancellation is cooperative: it cannot interrupt a
+blocking Rust callback. For untrusted multi-tenant workloads, use host-level
+deadlines and process isolation. See <a href={source('docs/spec/security.md')}>security and access</a>.
 
 ## Further reading
 

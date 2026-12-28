@@ -6,13 +6,14 @@ description: Write to host output, parse and serialize exact JSON values and emi
 import LibraryExamples from '@components/LibraryExamples.astro';
 import { page, source } from '@site/links.mjs';
 
-Standard library modules that communicate with the outside world (`std::io` and
-`std::log`) go through sinks installed by the host (`kg` installs stdout/stderr
-automatically; Rust hosts configure their own sinks via `Engine::builder()`).
+`kg run` sends `std::io` output to stdout. Structured logs go to stderr only
+in a CLI built with `full-stdlib`. Rust hosts choose the modules and sinks
+separately from the CLI.
 
 ## Console output (`std::io`)
 
-Import `print` or `println` from `std::io`:
+In Rust, enable `std-io`, select `StdModule::Io` and attach `.with_output(...)`.
+In a script, import `print` or `println` from `std::io`:
 
 ```kagari
 use std::io::{print, println};
@@ -25,7 +26,7 @@ fn main() {
 
 ## Parsing and writing JSON (`std::json`)
 
-Enable `std-json` in embedded hosts (included by default in `kg`). `json::parse`
+In Rust, enable `std-json` and select `StdModule::Json` (`kg` includes it by default). `json::parse`
 returns `Result<JsonValue, JsonError>` and preserves **exact 64-bit integers**
 separately from floats:
 
@@ -69,7 +70,15 @@ containers—edits appear immediately on the next `stringify` or
 
 ## Structured logging (`std::log`)
 
-In Rust hosts, install a sink with `Engine::builder().with_log_sink(sink)`.
+To install a logging-enabled CLI from the repository root:
+
+```sh
+cargo install --locked --path crates/kagari-cli --bin kg --features full-stdlib
+```
+
+In Rust, enable `std-log` on `kagari` and call
+`Engine::builder().with_log_sink(sink)` to install both module and sink.
+`stdlib` alone does not include logging.
 Scripts can log plain messages (`trace`, `debug`, `info`, `warn`, `error`) or
 structured key-value events via `write` with ordered `Field` entries. Call
 `enabled(level, target)` first before building expensive diagnostic payloads.

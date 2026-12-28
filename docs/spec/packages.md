@@ -1,10 +1,11 @@
 # Source packages and workspaces
 
-Kagari distributes packages as source and compiles a selected package together with
-its declared dependencies into one Program. Each package has one unnamed root
-module and may expose many host-callable functions. There are no separate library
-or executable targets, independently compiled package libraries or binary linker.
-Loading a Program does not execute a function or initialize module state.
+Source compilation selects a package and its declared dependency graph.
+Each package has one unnamed root module and may expose many host-callable
+functions. There are no separate library or executable targets in a source
+manifest. [Binary distribution](toolchain-tools.md#distributing-bytecode)
+can still use a root and matching package companions. Loading a program
+does not execute a function or initialize module state.
 
 `kagari-package` owns acquisition and graph resolution. HIR checks an immutable
 source environment; executable loading and calls do not read manifests, fetch
@@ -393,16 +394,29 @@ not a separate interpretation of package syntax. See [source-tool selection](too
 
 ## Test selection
 
-Ordinary requests exclude test declarations. A test request enables them
-only for its selected root. Each selected workspace member is a separate
-root with ordinary dependencies, even when a dependency is also selected.
-Mode participates in discovery and analysis reuse without changing package
-identity or lock resolution. An excluded external module is never probed
-by compilation. A selected one follows the usual ambiguity, containment
-and input checks. Project formatting follows all authored member modules.
-See [test attributes](syntax.md#test-selection) and the
-[implementation plan](../script-testing-design.md#implementation-gates-and-acceptance)
-for availability of test tooling.
+[Test attributes](syntax.md#test-selection) select items, not packages.
+Resolve the ordinary graph and lock once. Choose the mode per package in
+**each** selected program. If `app` depends on `lib`, testing both gives
+`Test(app) + Normal(lib)` and separately `Test(lib)` in either member order.
+Even a public test helper in `lib` is invisible to `app`. There is no
+implicit `tests/` scan or separate dependency class.
+
+Apply the same structural selection before scheduling external reads,
+expanding inline modules and registering names. Check syntax and control
+placement throughout opened files, but never probe an excluded external
+child, even for ambiguity. Selected children retain the ordinary containment
+and input checks. Project formatting follows all authored member modules:
+a missing test child can fail formatting even if a Normal build succeeds.
+
+Share discovery only for the same package selection **and effective mode**.
+Keep the mode through capture, outline comparison and semantic reuse;
+unchanged bytes can share parsing but not a different mode's declarations.
+[Checking both variants](toolchain-tools.md#checking-both-variants) is
+separate from [running tests](toolchain-tools.md#script-testing). Test
+analysis uses fresh state, not persisted hints or executable deliveries.
+Test inputs cannot feed ordinary build, export, watch or reload. Ordinary
+programs contain no executable tests; attached source and private caches
+may still include the original text. Selection is not source redaction.
 
 ## Checking and host entries
 

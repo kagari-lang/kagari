@@ -6,7 +6,7 @@ description: 安装内置 kagari-analyzer 语言服务器的 VS Code 或 Zed 扩
 import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 import { source, zhPage } from '@site/links.mjs';
 
-Kagari 提供面向 **VS Code** 与 **Zed** 的本地编辑器扩展，均内置 **`kagari-analyzer`** 语言服务器（LSP）。安装扩展后即可同时获得语法高亮、文件图标与完整的语义 IDE 能力，无需额外配置运行环境。
+VS Code 的 VSIX 与 Zed 的 ZIP 安装包都包含对应平台的 `kagari-analyzer`。Zed **开发暂存目录**只提供适配器和语法等构建输入，**不含分析器可执行文件**。即使语法高亮正常，也不代表语言服务器已经启动。
 
 ## 开箱即用的 IDE 能力
 
@@ -21,7 +21,7 @@ Kagari 提供面向 **VS Code** 与 **Zed** 的本地编辑器扩展，均内置
 
 ## 构建本地扩展的环境要求
 
-由于扩展尚未上架公开插件市场，需要先在仓库中本地打包一次。构建依赖 **Node 22.12+**、**npm**、**Python 3**、**Rust/Cargo** 以及原生 C/C++ 编译工具链（Windows 需安装 Visual Studio C++ Build Tools）。
+从源码构建需要 **Node 22.12+**、**npm**、**Python 3**、**Rust/Cargo** 和 C/C++ 工具链（Windows 需 Visual Studio C++ Build Tools）。直接安装打包好的扩展不需要这套构建环境。
 
 在仓库根目录执行：
 
@@ -53,27 +53,19 @@ npm ci
 调试扩展宿主或调整客户端配置见 <a href={source('editors/vscode/README.md')}>VS Code 扩展指南</a>。
   </TabItem>
   <TabItem label="Zed">
+**安装打包版本**：在 `editors/` 执行 `npm run package:zed`，生成当前平台的 ZIP。关闭 Zed 后运行 `npm run install:zed`，将刚生成的可信 ZIP 安装到默认配置目录。若曾设置 `lsp.kagari-analyzer.binary.path`，请先清除覆盖项，才能使用随包提供的分析器。已有 ZIP 时可直接按<a href={source('editors/zed/INSTALL.txt')}>安装说明</a>操作。
+
+**开发扩展**：如果要修改扩展本身，改用以下流程。
 <Steps>
-1. **生成本地开发扩展目录**（在 `editors/` 目录下）：
-
-   ```sh
-   npm run stage:zed
-   ```
-
-   命令会打印出一个 `extensionDirectory` 路径，其中包含打包好的语法、查询与分析器集成。
-
-2. **在 Zed 中加载：**
-
-   执行 **Extensions → Install Dev Extension**，选择上一步打印的 `extensionDirectory`。请**不要**直接选择 `editors/zed/`。
-
-3. **保留该暂存目录**：扩展安装期间需保持该目录存在；更新语法或查询后重新运行 `npm run stage:zed` 即可。
+1. 在仓库根目录运行 `cargo install --locked --path crates/kagari-analyzer`。确保 Zed 在工作区能通过 `PATH` 找到分析器，或将 `lsp.kagari-analyzer.binary.path` 设为可执行文件的绝对路径。查找顺序是显式路径、随包提供的程序、工作区 `PATH`。
+2. 在 `editors/` 执行 `npm run stage:zed`。在 Zed 中选择 **Extensions → Install Dev Extension**，选中命令打印的 `extensionDirectory`，不要直接选 `editors/zed/`。
+3. 使用期间保留整个暂存目录，包括扩展旁的语法仓库。修改适配器、语法或查询后，重新暂存并重新安装。
 </Steps>
 
-Zed 需编译真实的 Tree-sitter WASM 语法（依赖 WASI SDK 34），详细平台配置见
-<a href={source('editors/zed/README.md#real-wasm-build')}>Zed WASM 构建指南</a>。
+WASI SDK 34 和 Rust `wasm32-wasip2` 目标的配置见 <a href={source('editors/zed/README.md#prerequisites')}>Zed 构建要求</a>。
   </TabItem>
   <TabItem label="其他 LSP 编辑器">
-将 `kagari-analyzer` 安装到系统 `PATH`：
+在仓库根目录执行以下命令，将 `kagari-analyzer` 安装到 `PATH`：
 
 ```sh
 cargo install --locked --path crates/kagari-analyzer

@@ -15,9 +15,12 @@ Authored files + generated files
   -> normal package discovery, type checking and compilation
 ```
 
-No compiler plugin, build hook or CLI command is required. The SDK's
-normal dependency graph ends at Sema. Source queries need no MIR,
-bytecode, execution engine, GC access or runtime metadata.
+These are the implemented declaration (CT1) and signature (CT2) queries.
+The `kagari-reflect` dependency graph ends at Sema, not at the embedding
+engine. No plugin, build hook, CLI command, MIR, bytecode or running actor
+is required. [Runtime access](../spec/reflection.md#access-control) has a
+different authority boundary. [CT3 and Serde](../reflection-architecture-design.md#ct3--conditional-extensions)
+are conditional proposals.
 
 ## Try the examples
 
@@ -181,6 +184,11 @@ fill that gap. Listing implementations does not prove a caller's trait
 obligation. The SDK cannot synthesize arbitrary applications, evaluate
 constants, inspect running objects or grant generated code special access.
 
+Like [rust-analyzer's `AnalysisHost` and snapshot](https://github.com/rust-lang/rust/blob/1.92.0/src/tools/rust-analyzer/crates/ide/src/lib.rs#L154-L179),
+the input owner is distinct from the query view. Unlike automatic cancellation
+on edits, Kagari permits an old view to remain live; the consumer controls
+cancellation. No separate reflection cache owns another copy of the facts.
+
 Handles refer to one immutable project. Clones of that project share the
 same facts. A query rejects a handle from another snapshot even if the
 file text is unchanged. Rebind after edits, copy any results the tool
@@ -206,6 +214,10 @@ and poll it while consuming long iterators or emitting output.
    can access private fields of its ancestors under [module visibility](../spec/modules.md).
    The same read from a sibling can fail with E0101. Normal checks and
    [activation rules](../spec/module-activation.md) still apply.
+
+Discard incomplete output on failure or cancellation. Release old query
+views and generation scratch once the consumer has copied its results;
+the normal build reads files, not retained handles.
 
 The [integration example](../../crates/kagari-cli/tests/reflection.rs)
 uses these steps to generate a weighted field read. Changing only the
