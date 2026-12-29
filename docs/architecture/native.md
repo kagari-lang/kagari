@@ -59,8 +59,9 @@ slot have different lifetimes. A transfer can invalidate all derived addresses.
   from the first input mask. Apply liveness with the exact owning lease.
 * **Completion.** Private success can transfer directly. For published
   success validate the exit, commit once, renew bases and reload live
-  results. Poll at the actual Return even on success. Cancellation between
-  that poll and scheduler publication reports this Return, not entry.
+  results. Record the actual Return even on success. If terminal arbitration
+  discards success for cancellation, report this Return, not entry. Return
+  itself is [not a poll](../spec/execution.md#opt-in-execution-cancellation).
   Unwind only the admitted suffix on fault, stack exhaustion, sticky
   cancellation or panic. Never unwind Rust through generated frames.
   Never restart after effects. Synchronous reentry gets its own admission

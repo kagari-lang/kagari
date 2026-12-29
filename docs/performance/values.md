@@ -7,6 +7,68 @@ Runtime, and a value with no payload can still need bounds and occupancy.
 Count helper calls, managed allocations, charged bytes and first observation
 separately. A compiler-generated fallback is not a machine-code sample.
 
+## Independent scalar layout controls
+
+[08 design](../plans/proposals/architecture/object-and-value-model.md) ·
+Standalone Rust model (`value_layout.rs`). Synthetic
+x64 spacing controls, **not** Kagari throughput or live heap measurements.
+A uses eight-byte slots (ordinary scalar tail); B uses natural widths in
+source order (current scalar Product element); C groups by decreasing
+alignment with stable ties and intact children; D opens one nested prefix
+before grouping. Keep declared offsets on a stride tie within the chosen
+child structure. No Kagari reference, allocator, collector, compiler or VM.
+
+| Shape | Scalar stride A / B / C / D, bytes | Modeled small object class A / B / C / D, bytes |
+| --- | --- | --- |
+| `u8,u64,u8,u32` | 32 / 24 / 16 / 16 | 48 / 32 / 32 / 32 |
+| `u64,u32,u8,u8` | 32 / 16 / 16 / 16 | 48 / 32 / 32 / 32 |
+| `(u64,u8),u32` | 24 / 24 / 24 / 16 | 32 / 32 / 32 / 32 |
+| `i32,i32` | 16 / 8 / 8 / 8 | 32 / 16 / 16 / 16 |
+| One reference plus `i32,i32` | 16 / 8 / 8 / 8 | 32 / 32 / 32 / 32 |
+| One reference plus `bool,i64,i32` | 24 / 24 / 16 / 16 | 48 / 48 / 32 / 32 |
+| Six `f64`, one `i32` | 56 / 56 / 56 / 56 | 64 / 64 / 64 / 64 |
+
+Stride excludes references and array metadata. Class adds an eight-byte header,
+eight bytes per reference and a word-rounded tail, then rounds to the current
+[small slot](../../crates/kagari-runtime/src/heap/page.rs). Do not multiply
+object class by array count for inline elements. A million interleaved elements
+save 8 MB of payload B → C, whereas B and C cost the same as separate objects.
+
+Windows 11 x64 build 26300, Core i9-12900K, 24 logical CPUs, rustc 1.101.0
+MSVC LLVM 23.1.8. Standalone `rustc --edition 2024 -O -D warnings benchmarks/tools/value_layout.rs -o target/value_layout.exe`,
+no Cargo features or dependencies, default compiler parallelism, one worker.
+Run `target/value_layout.exe --measure` in five fresh serial processes with
+one reused binary. No cache flush or core pinning. Each operation uses fresh
+initialized buffers of 1,000,000 rows per policy. Rotate A–D starting order
+across two warmups and twelve timed passes; median of process medians in µs
+per pass. Exclude build, loading, allocation, initialization, permutation
+and result checks. Same dynamic offset kernel, four-byte counter access even
+in A; update is a read/increment/write. Shuffled indices use a fixed seed.
+Copy the nested child fieldwise into a separate 16-byte stride, then test
+extraction and insertion separately using initialized block copies where
+intact (A–C) versus field reconstruction (D). Verify sums, updated rows,
+neighbors and child contents outside timing. Ratios are ranges of five
+within-process median ratios; above one favors the denominator.
+
+| Row / operation | A | B | C | D | B/C | C/D |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Interleaved / sequential | 1499 | 1205 | 823 | 819 | 1.43–1.49 | 0.98–1.03 |
+| Interleaved / shuffled | 6628 | 6403 | 5355 | 5576 | 1.15–1.22 | 0.92–1.06 |
+| Interleaved / update | 2047 | 1558 | 1009 | 1020 | 1.43–1.55 | 0.95–1.08 |
+| Nested / sequential | 1263 | 1249 | 1258 | 882 | 0.97–1.05 | 1.34–1.47 |
+| Nested / shuffled | 6154 | 6017 | 6164 | 5375 | 0.95–1.00 | 1.09–1.21 |
+| Nested / update | 1467 | 1480 | 1513 | 1042 | 0.96–1.03 | 1.41–1.55 |
+| Nested / fieldwise copy | 1763 | 1797 | 1798 | 1390 | 0.94–1.03 | 1.20–1.34 |
+| Nested / extract | 1771 | 1735 | 1792 | 1432 | 0.96–1.00 | 1.24–1.33 |
+| Nested / insert | 1908 | 1800 | 1783 | 1509 | 0.97–1.09 | 1.14–1.31 |
+
+Prioritize an integrated B/C scalar-array comparison. C/D on flat rows and
+A/B/C on nested rows have identical accessed offsets and strides: differences
+there are noise controls. In D the counter occupies child padding. A full
+child store would overwrite it; the copy kernel is not interchangeable.
+No conclusion about planning time, register pressure, writes through aliases,
+GC scans or calls that already have a contiguous child to pass.
+
 ## Range values on Windows
 
 Compare `b4a18b3a2` with the RG5 working tree. Windows 11 x64, i9-12900K,

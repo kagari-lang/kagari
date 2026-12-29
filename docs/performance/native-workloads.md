@@ -188,6 +188,54 @@ page reuse), matched `Sync` (G6 visitor/Minor + synchronous Major) and G6
   debt (earlier 32+8 MiB control peaked at 1,304 MiB vs G6's 128 MiB); no
   separate quota scheduler was adopted.
 
+## Independent reservation controls
+
+[09 design](../plans/proposals/architecture/managed-memory.md) ·
+Standalone Rust (`allocation_runs.rs`). **Not a W6, JIT or
+AWFY timing.** Compare two compiled word drains, not a copying nursery or the
+cost of a single instruction. Both take the lowest free slot, check a shared
+byte ceiling and write one ordinal in its first eight bytes. `Bits` clears one
+bit per claim. `Runs` extracts the next contiguous extent from the same mask
+and bumps a byte offset within it. Both include opening each word. Neither
+returns to an owner on its last bit as the generated path must today. The
+optimized x64 `Runs` store retains a bounds check absent in `Bits` (`rustc`
+with `--emit asm`). A target backend may generate different checks and spills.
+
+Windows 11 x64 build 26300, i9-12900K, 24 logical CPUs, rustc 1.101.0 MSVC,
+LLVM 23.1.8. `rustc --edition 2024 -O -D warnings benchmarks/tools/allocation_runs.rs -o target/allocation_runs.exe`;
+no dependencies, Cargo features or compiler job override. Five fresh serial
+processes reusing that binary; one worker, no core pinning or cache flush.
+Each pattern drains the first 64 slots of 4,096 logical 4 KiB pages at 48 B
+stride (16 MiB buffer, not page-aligned by contract). Reverse the mask on odd
+pages. Prefill the entire reused buffer with a sentinel before every timed pass;
+verify final charge and all bytes against independent linear enumeration after.
+Exclude compilation, startup, storage allocation, prefill and checks. Two warmups,
+twelve passes per kernel with alternating order. Median of process medians in µs;
+ratios are median and range of **paired** process ratios, above 1 favors Runs.
+Compare **within** each pattern; the number and locality of stores can differ.
+
+| Free slots per word | Claims | Bits µs | Runs µs | Bits / Runs |
+| --- | ---: | ---: | ---: | ---: |
+| 64 contiguous | 262,144 | 470.00 | 506.45 | 1.000 (0.928–1.078) |
+| 32 contiguous | 131,072 | 256.40 | 275.75 | 0.969 (0.930–0.996) |
+| 4 runs of 8 | 131,072 | 295.50 | 299.85 | 0.997 (0.875–1.018) |
+| 32 isolated | 131,072 | 361.60 | 451.65 | 0.803 (0.656–0.881) |
+
+No consistent dense win; isolated holes favor Bits in all five pairs. **Do
+not replace the bitmap with this cursor.** A larger fresh-only extent, a
+cheaper owner transition or fewer allocations is a different experiment.
+No real object initialization, allocator call, root publication, GC, partial
+word interruption, page switching policy or fragmented long-run trace here.
+
+[Storage](../../benchmarks/suites/awfy/micro/storage.kgr) geometry only: 1,365
+four-child arrays and 4,096 leaf lengths from [the benchmark seed](../../benchmarks/suites/awfy/som/random.kgr),
+one x64 reference per slot, 8 B header, all arrays retained together. Raw
+266,728 B. Current classes charge 346,416 B on at least 90 pages; adding 80
+and 96 charges 294,032 B on at least 77 (15.1% less charge). Conversely,
+**one actor** retaining one 72 B and one 88 B object charges 256 → 176 B but
+needs one → two pages. At 1,024 such actors this is 4 → 8 MiB minimum page
+storage. No wrappers, spares, side metadata, RSS or actual survival inferred.
+
 ## Offline models
 
 An earlier offline C++ prototype modeled register ABI, broad inlining and

@@ -296,6 +296,9 @@ inaccessible re-exports, trait-member rename, Zed startup/indexing, Run lens).
 
 ## Review follow-up order
 
+The [architecture review](plans/proposals/architecture-overview.md) maps package
+responsibilities and open design choices; it does not reorder the numbered work.
+
 [Review](review.md) and its [subsystem checks](review.md#checks-by-subsystem)
 own individual findings and reproducers (not automatically scheduled phases):
 

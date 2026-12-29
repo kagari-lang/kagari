@@ -21,7 +21,10 @@ shipped behavior; [architecture](../architecture.md) and the
 
 ## Deferred and unstarted proposals (`proposals/`)
 
-These require separate selection before implementation:
+These require separate selection before implementation. Start with the
+[architecture review and package map](proposals/architecture-overview.md) for
+14 subsystem decisions, counterexamples to earlier proposals and cross-system
+checks. The review recommends discussion order, not a migration schedule.
 
 - **Tooling & frontend:** [Frontend, Sema and LSP](proposals/frontend-sema-lsp.md),
   [10M-LOC build scale](proposals/ten-million-loc-build-scale.md),

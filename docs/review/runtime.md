@@ -53,6 +53,17 @@ redundant checks on an immutable program. See [call ownership](../architecture/r
 
 ## Tasks and retained owners
 
+### Wait handoff and cleanup (source questions)
+
+- [Script cancellation](../../crates/kagari-runtime/src/vm/driver/script.rs) can set the running
+  task's token while its ticket is absent from the [task map](../../crates/kagari-runtime/src/vm/driver.rs).
+  With automatic polls off, self-cancel then await an independent pending Task.
+  Require retirement without producer progress, released roots/credit and one outcome.
+- [Wake delivery](../../crates/kagari-runtime/src/task/ready.rs) catches a hint panic but drops the
+  payload. With two registered waiters, check a second unwind during payload cleanup
+  cannot skip a peer. Require [drive teardown](../../crates/kagari-runtime/src/api/runtime/driving.rs) to request
+  owned cancellation even if releasing a displaced hint fails. Test unwind builds.
+
 ### Scheduler costs (C25)
 
 [`MAX_ACTIVE_TASKS`](../../crates/kagari-runtime/src/vm/driver.rs) is 256.
