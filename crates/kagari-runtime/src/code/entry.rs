@@ -12,17 +12,7 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::vm::dto::schema::DtoSchemas;
 
-use super::{ActiveSlot, LinkError, NamedEntry, PreparedFunc, Published, Revision, SlotPlan, poll};
-
-impl NamedEntry {
-    fn bind(lineage_id: u64, active: &ActiveSlot, slot: FunctionRef) -> Option<Self> {
-        Some(Self {
-            lineage_id,
-            slot,
-            introduced_in: active.introduced_in,
-        })
-    }
-}
+use super::{LinkError, NamedEntry, PreparedFunc, Published, Revision, SlotPlan, poll};
 
 impl Revision {
     /// Only compatible signatures can inherit a slot. The introduction proof
@@ -41,11 +31,12 @@ impl Published {
 
     pub(crate) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
         let slot = self.function_ref(identity)?;
-        NamedEntry::bind(
-            self.revision.code.lineage_id(),
-            self.revision.code.active_funcs.get(slot.index())?,
+        let active = self.revision.code.active_funcs.get(slot.index())?;
+        Some(NamedEntry {
+            lineage_id: self.revision.code.lineage_id(),
             slot,
-        )
+            introduced_in: active.introduced_in,
+        })
     }
 
     /// Resolve a verified public path, then require a closed named body.

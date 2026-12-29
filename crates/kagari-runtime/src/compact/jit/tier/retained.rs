@@ -23,7 +23,7 @@ fn independent(body: &JitBody) -> bool {
         })
 }
 
-fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
+fn ordinary_targets(body: &JitBody) -> Option<()> {
     if !body.has_loop() {
         return None;
     }
@@ -37,6 +37,9 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
             match op {
                 JitInstruction::Direct(site) => {
                     slots.insert(site.slot?.index() as u32);
+                    if slots.len() == BODY_LIMIT {
+                        return None;
+                    }
                 }
                 JitInstruction::Call(site) if matches!(site.target, CallTarget::Current(_)) => {
                     return None;
@@ -51,7 +54,7 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
             }
         }
     }
-    (!slots.is_empty() && slots.len() < BODY_LIMIT).then_some(slots)
+    (!slots.is_empty()).then_some(())
 }
 
 pub(super) fn loop_counter(body: &JitBody) -> Option<Box<Sampling>> {
@@ -75,6 +78,7 @@ impl Selection {
             bodies: vec![Some(caller), None],
             slots: snapshot.slots,
             kind: Kind::Exact,
+            omitted: Vec::new(),
         })
     }
 
@@ -132,6 +136,7 @@ impl Selection {
             bodies,
             slots: snapshot.slots,
             kind: Kind::Exact,
+            omitted: Vec::new(),
         })
     }
 }

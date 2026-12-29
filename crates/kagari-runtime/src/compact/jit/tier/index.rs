@@ -26,6 +26,15 @@ struct Rebound {
     facts: Box<[Dependency]>,
 }
 
+/// A superseded eager entry or a projection cut. Neither is evidence
+/// for executing optimized code. Only exceptional rows need this storage.
+#[derive(Clone)]
+struct Recovery {
+    foreground: Option<MachineCode>,
+    // Some(empty) means one of the omitted inputs has changed.
+    omitted: Option<Box<[Dependency]>>,
+}
+
 /// General entry plus the optimized alternatives admitted by this view.
 /// A rebound implementation carries its own zero-credit proof.
 #[derive(Clone)]
@@ -33,11 +42,23 @@ pub(super) struct CachedEntry {
     pub(super) code: MachineCode,
     pub(super) current: Option<Box<[Dependency]>>,
     address: u32,
+    recovery: Option<Box<Recovery>>,
     rebound: Option<Box<Rebound>>,
 }
 
 impl CachedEntry {
+    fn omitted(&self) -> Option<&[Dependency]> {
+        self.recovery.as_ref()?.omitted.as_deref()
+    }
+
+    fn foreground(&self) -> Option<&MachineCode> {
+        self.recovery.as_ref()?.foreground.as_ref()
+    }
+
     pub(super) fn satisfies(&self, exact: bool) -> bool {
+        if !exact && self.omitted() == Some(&[]) {
+            return false;
+        }
         (exact && self.rebound.is_some())
             || (self.current.is_some() && (!exact || self.code.entry().allows_retained_current()))
     }
@@ -61,6 +82,11 @@ impl CachedEntry {
             bytes = size_of::<(BodyId, CachedEntry)>()
                 .saturating_add(evidence(self.current.as_deref().map_or(0, <[_]>::len)));
         }
+        if self.recovery.is_some() {
+            bytes = bytes
+                .saturating_add(size_of::<Recovery>())
+                .saturating_add(evidence(self.omitted().map_or(0, <[_]>::len)));
+        }
         if let Some(rebound) = &self.rebound {
             bytes = bytes
                 .saturating_add(size_of::<Rebound>())
@@ -74,6 +100,7 @@ impl CachedEntry {
             .iter()
             .flatten()
             .chain(self.rebound.iter().flat_map(|r| &r.facts))
+            .chain(self.omitted().unwrap_or_default())
             .copied()
     }
 }
@@ -139,6 +166,12 @@ impl Entries {
                 size_of::<Dependency>() + (users.size() - previous) * size_of::<BodyId>();
         }
         self.acquire(&row.code.batch);
+        if row.recovery.is_some() {
+            self.proofs += size_of::<Recovery>();
+        }
+        if let Some(code) = row.foreground() {
+            self.acquire(&code.batch);
+        }
         if let Some(rebound) = &row.rebound {
             self.acquire(&rebound.code.batch);
             self.proofs += size_of::<Rebound>();
@@ -166,9 +199,16 @@ impl Entries {
         }
         self.count -= usize::from(row.current.is_some() || row.rebound.is_some());
         let batch = row.code.batch.clone();
+        if row.recovery.is_some() {
+            self.proofs -= size_of::<Recovery>();
+        }
+        let foreground = row.foreground().map(|c| c.batch.clone());
         let rebound = row.rebound().map(|r| r.batch.clone());
         self.rows.remove_mut(&id);
         self.release(&batch);
+        if let Some(foreground) = foreground {
+            self.release(&foreground);
+        }
         if let Some(rebound) = rebound {
             self.release(&rebound);
             self.proofs -= size_of::<Rebound>();
@@ -181,9 +221,22 @@ impl Entries {
         body: &Body,
         code: MachineCode,
         current: Option<Box<[Dependency]>>,
+        omitted: &[Dependency],
     ) {
-        let rebound = self.get(body.id).and_then(|old| {
-            assert!(old.current.is_none());
+        let old = self.get(body.id);
+        let foreground = old
+            .and_then(|row| {
+                row.foreground()
+                    .or_else(|| (row.code.batch.generation == 0).then_some(&row.code))
+            })
+            .cloned();
+        let recovery = (foreground.is_some() || !omitted.is_empty()).then(|| {
+            Box::new(Recovery {
+                foreground,
+                omitted: (!omitted.is_empty()).then(|| omitted.into()),
+            })
+        });
+        let rebound = old.and_then(|old| {
             old.rebound
                 .as_ref()
                 .filter(|_| current.is_none() || !code.entry().allows_retained_current())
@@ -196,6 +249,7 @@ impl Entries {
                 code,
                 current,
                 address: body.address,
+                recovery,
                 rebound,
             },
         );
@@ -433,7 +487,13 @@ impl JitSnapshot {
         changes: &ChangedFacts,
         cancel: &CancellationToken,
     ) -> Result<Reset, &'static str> {
-        self.prune(changes.retired.len().saturating_add(64), cancel)?;
+        // In addition to covering new arrivals, advance by at least
+        // another batch through the backlog. Alternating lagging readers
+        // can otherwise keep a sweep chasing the growing live tail.
+        self.prune(
+            changes.retired.len().saturating_mul(2).saturating_add(64),
+            cancel,
+        )?;
         let mut affected = HashSet::new();
         for fact in &changes.facts {
             cancel.check().map_err(|_| "cancelled")?;
@@ -480,15 +540,29 @@ impl JitSnapshot {
                     Arc::make_mut(self.exports.as_mut().unwrap()).bind(body, &row.code, None);
                 }
                 reset.active.push(body.clone());
+            } else if row.omitted().is_some_and(changed) {
+                // Wake this caller without revoking its valid current
+                // entry or leaf. No ordinary call site is a proof here.
+                reset.active.push(body.clone());
             } else if row.rebound.is_some() && rebound.is_none() {
                 reset.retained.push(body.clone());
             }
-            let row = CachedEntry {
+            let mut row = CachedEntry {
+                recovery: row.recovery.clone(),
                 code: row.code.clone(),
                 address: row.address,
                 current: current.cloned(),
                 rebound: rebound.cloned(),
             };
+            if row.current.is_none() {
+                if let Some(original) = row.recovery.take().and_then(|r| r.foreground) {
+                    row.code = original;
+                }
+            } else if let Some(recovery) = &mut row.recovery
+                && recovery.omitted.as_deref().is_some_and(changed)
+            {
+                recovery.omitted = Some(Box::default());
+            }
             self.index.remove(id);
             self.index.insert(id, row);
         }
@@ -515,8 +589,10 @@ impl JitSnapshot {
     pub(super) fn install(
         &mut self,
         batch: &Arc<CompileResult>,
+        omitted: &[Dependency],
         cancel: &CancellationToken,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
+        let mut wrote = false;
         self.exports.get_or_insert_with(Arc::default);
         for (local, &address) in batch.origins[..batch.published].iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
@@ -536,6 +612,14 @@ impl JitSnapshot {
                 // independent attempt if a later context shortens the proof.
                 body.sample.count.store(LOOP, Ordering::Relaxed);
             }
+            if let Some(old) = self.index.get(body.id) {
+                if facts.is_none() {
+                    continue;
+                }
+                if old.current.is_some() && old.code.entry().leaf().is_some() {
+                    Arc::make_mut(self.exports.as_mut().unwrap()).bind(body, &old.code, None);
+                }
+            }
             if facts.is_some() && entry.leaf().is_some() {
                 Arc::make_mut(self.exports.as_mut().unwrap()).bind(
                     body,
@@ -543,9 +627,10 @@ impl JitSnapshot {
                     Some(self.slots),
                 );
             }
-            self.index.put(body, installed, facts);
+            self.index.put(body, installed, facts, omitted);
+            wrote = true;
         }
-        Ok(())
+        Ok(wrote)
     }
 }
 

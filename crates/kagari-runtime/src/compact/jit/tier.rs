@@ -470,7 +470,7 @@ impl Changes {
             })
             .collect();
         let mut added = Vec::new();
-        let published = if units.is_empty() {
+        let published = if cfg!(test) && units.is_empty() {
             bodies.len()
         } else {
             units.len().min(bodies.len())
@@ -483,7 +483,16 @@ impl Changes {
                 None if input.has_loop() => LOOP,
                 None => COLD,
             };
-            selection::relocate(input, i, |target| origins.get(target).copied());
+            selection::map_edges(input, i, |target, interface| {
+                if interface {
+                    // An exact receiver proof names a local method, never
+                    // an arbitrary imported position in the expanded graph.
+                    let slot = bindings.get(..published)?.get(target)?.as_ref()?;
+                    u32::try_from(slot.index()).ok()
+                } else {
+                    origins.get(target).copied()
+                }
+            });
             let owner = if cfg!(test) && units.is_empty() {
                 Weak::new()
             } else {
@@ -536,7 +545,7 @@ impl Changes {
             next.inputs.set_mut(index, Some(body.clone()));
         }
         if let Some(batch) = &self.compiled {
-            next.install(batch, cancel)?;
+            next.install(batch, &[], cancel)?;
         }
         Ok((next, reset))
     }
@@ -714,10 +723,10 @@ impl JitCache {
         if current.as_ptr() != Arc::as_ptr(&self.state) {
             return;
         }
-        if installed.is_some()
-            && let Some(view) = view
-            && sampling.declined(&self.state, view.cutoff())
-        {
+        if sampling.declined(
+            &self.state,
+            view.map_or_else(|| self.epoch(), NativeView::cutoff),
+        ) {
             let _ = slot.compare_exchange(n, LOOP, Ordering::Relaxed, Ordering::Relaxed);
             return;
         }
@@ -921,6 +930,13 @@ impl CompileRequest {
             return;
         };
         cursor.active.lock().expect("worker cancellation").take();
+        let transient = cancel.check().is_err()
+            || matches!(
+                &result,
+                Ok(Err(
+                    JitPreparationError::Cancelled | JitPreparationError::Compile(_)
+                ))
+            );
         let result = match result {
             _ if cancel.check().is_err() => Err("tiered compilation cancelled".to_owned()),
             Err(_) => Err("tiered compiler panicked".to_owned()),
@@ -978,7 +994,7 @@ impl CompileRequest {
                 self.decline(&state, previous.cutoff);
             } else {
                 for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                    if previous.general(&body).is_some() {
+                    if previous.general(&body).is_some() || (transient && !selection.grouped()) {
                         // The exact general entry already implements a
                         // standalone retry. Preserve its projection for a
                         // later activation with different dependencies.
@@ -1012,15 +1028,36 @@ impl CompileRequest {
         // Preserve the full projection under temporary pressure.
         let text = batch.text;
         let tables = batch.table_bytes();
-        let postpone = |reason: &str, growth: usize| {
+        let postpone = |reason: &str, growth: usize, guard: MutexGuard<'_, Weak<State>>| {
             let Some(root) = self.root.upgrade() else {
                 return;
             };
             let tables = tables.saturating_add(growth);
-            if (selection.kind == Kind::Cold && selection.grouped())
-                || text > state.text_limit
-                || tables > state.table_limit
+            // Discount allocations held only by earlier readers when
+            // deciding whether the group must be split. Actual admission
+            // still charges every live allocation until its last reader.
+            if text > state.text_limit || tables > state.table_limit {
+                return fail(reason);
+            }
+            let blocked = !state.eager
+                && (previous.index.text.saturating_add(text) > state.text_limit
+                    || previous.table_bytes().saturating_add(tables) > state.table_limit);
+            if blocked
+                && ((selection.kind == Kind::Cold && selection.grouped())
+                    || (selection.kind == Kind::Recovery
+                        && previous.current(root.address).is_some()))
             {
+                // Try a bounded sweep before splitting a cold group or
+                // deferring an upgrade of a still-valid current entry.
+                if previous.index.detached != 0 {
+                    drop(guard);
+                    cursor.reclaim(&state, &previous, &root, clock);
+                    if state.retired.load(Ordering::Relaxed)
+                        || state.read().cutoff != previous.cutoff
+                    {
+                        return retry();
+                    }
+                }
                 return fail(reason);
             }
             for sibling in selection.selected.iter().skip(1).filter_map(Weak::upgrade) {
@@ -1040,7 +1077,7 @@ impl CompileRequest {
             .expect("unpublished batch")
             .charge(&cursor.live, &state)
         {
-            return postpone(reason, 0);
+            return postpone(reason, 0, current);
         }
         let mut next = (*previous).clone();
         let exact = if selection.kind == Kind::Exact {
@@ -1059,13 +1096,18 @@ impl CompileRequest {
                         local: 0,
                     },
                     None,
+                    &[],
                 );
                 next.index.detached += 1;
             }
             Some(root)
         } else {
-            if let Err(reason) = next.install(batch, &cancel) {
-                return fail(reason);
+            match next.install(batch, &selection.omitted, &cancel) {
+                Ok(true) => {}
+                // Two declined roots must never wake one another with
+                // empty publications.
+                Ok(false) => return fail("no publishable optimized entry"),
+                Err(reason) => return fail(reason),
             }
             None
         };
@@ -1079,7 +1121,7 @@ impl CompileRequest {
             let growth = next
                 .directory_bytes(&state)
                 .saturating_sub(previous.directory_bytes(&state));
-            return postpone("tiered table budget reached", growth);
+            return postpone("tiered table budget reached", growth, current);
         }
         next.cutoff = generation;
         if let Some(body) = exact {
@@ -1090,7 +1132,11 @@ impl CompileRequest {
             }
         } else {
             for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                if next.current(body.address).is_none() {
+                if next
+                    .index
+                    .get(body.id)
+                    .is_none_or(|row| !row.satisfies(false))
+                {
                     // A proof refusal can change with the next context. A
                     // missing sibling can instead request its own entry.
                     let retry = if next.general(&body).is_some() {

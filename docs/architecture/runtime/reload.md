@@ -270,8 +270,12 @@ worker updates until its revision retires. Its snapshot then stays fixed.
 
 A declined group does not identify a failed callee. Keep its projections
 and retry members independently on fresh demand. This also covers an
-omitted secondary entry in an accepted group. An isolated failure ends
-that attempt for the definition. If a valid image cannot fit alongside
+omitted secondary entry in an accepted group. An isolated backend error
+or cancellation can retry after a new destination or native publication.
+A deterministic rejection can stop sampling. Split a cold group if even
+the resident snapshot leaves insufficient space. When only superseded
+readers prevent admission, preserve the full context until refund.
+If a valid image cannot fit alongside
 other live allocations, remember its measured cost weakly against the
 destination, visible generation and selection kind. Wait for room or reconsider
 on a different destination. The interpreter remains available throughout.
@@ -294,6 +298,8 @@ conservatively as if keys and batch records were unshared. Count
 actual leaf directory growth above the admitted foreground storage.
 Blocked jobs can still request maintenance. Rotate through detached
 projections outside the writer lock, including past live prefixes.
+An edit scans up to twice the retirement count plus a fixed allowance
+so a moving tail cannot consume the entire sweep budget.
 Commit a removal only if both revision and snapshot still match. A
 reader may delay the actual refund. If the requested Tiered root's
 invalidated optimization keeps its own replacement over budget, remove
@@ -302,7 +308,10 @@ prefix only if that can release the batch from the new snapshot. Keep
 their projections eligible for grouped recovery even if
 old readers still hold the allocation over several attempts. Frozen
 readers and siblings still own their allocations. Never apply this rule
-to Eager or required code. Later demand checks capacity again
+to Eager or required code. When a worker supersedes an admitted Eager
+entry, the row keeps the original general implementation. Invalidation
+restores it and releases the worker allocation after the last reader.
+Later demand checks capacity again
 without needing an edit or a notification from the collector.
 
 ### Final optimization consumers
@@ -329,6 +338,17 @@ repeated private expansion. A private ring cannot produce a quadratic
 index or spend the allowance of an independent root. Exhaustion leaves
 the general entry available regardless of artifact order.
 
+A worker missing a projected callee or exhausting its input budget
+can still publish the root with ordinary checked calls. Only the root
+records the omitted inputs. Siblings remain private inputs and can
+independently request their full budget.
+The same reverse index wakes the root on retirement of an omitted
+definition. This scheduling hint is separate from executable proofs.
+It never revokes a valid entry or its leaf. An attempt that writes no
+rows cannot advance the worker clock and wake other declined jobs.
+Shortening a previously oversized callee lets the caller recompile
+while existing readers keep the checked call.
+
 For example, if `tick` calls a private `apply` which folds `damage`,
 changing `damage` invalidates both consumers. A different body that
 calls `apply` through an ordinary slot with conservative effects stays
@@ -346,7 +366,9 @@ all reverse edges when removed.
 A reachable ordinary fallback can sample again. An old loop can still
 bind an unchanged compatible leaf, so initial eager export selection
 includes actual direct and interface destinations. Later batches can
-have callers outside their input. Recheck the adopted target's transport,
+have callers outside their input. Store an exact interface supplier's
+method slot in the linked projection and resolve it against the adopted
+layout before dense relocation. Recheck the adopted target's transport,
 stack and GC conditions before using it. Never repeat an admitted effect.
 
 Private staging can still be cancelled. The final semantic check precedes

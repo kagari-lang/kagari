@@ -553,17 +553,19 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     jit.clear_optional_entries();
     assert!(current.upgrade().is_some(), "actor A still owns its view");
     let mut fresh = program.runtime(RuntimeLimits::default());
-    fresh.start_backend_observation();
-    assert_eq!(fresh.run_entry(&cancel).unwrap().scalar::<i32>(), Some(89));
-    assert_eq!(
-        fresh.take_backend_observation(),
-        Some(BackendCounts {
-            interpreted: 2,
-            jit: 0,
-            aot: 0
-        })
-    );
-    drop(actor_a);
+    for actor in [&mut fresh, &mut actor_a] {
+        actor.start_backend_observation();
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(89));
+        assert_eq!(
+            actor.take_backend_observation(),
+            Some(BackendCounts {
+                interpreted: 2,
+                jit: 0,
+                aot: 0
+            })
+        );
+    }
+    assert_eq!(actor_a.jit_entries(), 4);
     assert!(
         current.upgrade().is_none(),
         "verified code cannot pin JIT text"

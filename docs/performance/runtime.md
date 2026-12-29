@@ -412,24 +412,24 @@ The separate allocation control holds a handler capturing 22 and no
 parked work. Four rounds, fresh processes, reverse path order on
 alternating rounds. Medians below use the final call to `high` returning
 24, including its leaf. Cold decode, verify and link for direct v3 took
-403 ms VM and 485 ms Tiered. Its first call took 28.5 and 31.7 µs
-respectively. Direct Tiered took 1.75 ms from the first call through
+391 ms VM and 479 ms Tiered. Its first call took 34.6 and 33.4 µs
+respectively. Direct Tiered took 1.62 ms from the first call through
 handler setup and both call chains reaching native code.
 
 | Route | Warm before ns | First after last edit µs | Through recovery µs | Warm after ns | Final heap bytes | Peak working set bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| VM direct | 121.5 | — | — | 124.5 | 127455989 | 241373184 |
-| VM once | 125 | 8.90 | — | 124 | 127458765 | 241942528 |
-| VM twice | 122.5 | 1.95 | — | 120 | 127459853 | 241633280 |
-| VM 10k | 122 | 1.20 | — | 121 | 127459773 | 242022400 |
-| Tiered direct | 161 | — | — | 160.5 | 192310542 | 302833664 |
-| Tiered once | 163.5 | 25.90 | 810 | 163.5 | 192327891 | 303896576 |
-| Tiered twice | 163.5 | 6.60 | 728 | 162 | 192314095 | 303421440 |
-| Tiered 10k | 166.5 | 2.95 | 792 | 163 | 192326449 | 303575040 |
+| VM direct | 122.5 | — | — | 121 | 127453437 | 242313216 |
+| VM once | 121.5 | 7.80 | — | 124 | 127459517 | 242249728 |
+| VM twice | 121 | 2.05 | — | 122 | 127466709 | 241483776 |
+| VM 10k | 123.5 | 1.20 | — | 125.5 | 127459821 | 241491968 |
+| Tiered direct | 157 | — | — | 157 | 192309886 | 303667200 |
+| Tiered once | 160.5 | 25.05 | 744 | 158.5 | 192326211 | 302673920 |
+| Tiered twice | 157.5 | 5.30 | 743 | 155.5 | 192316423 | 302563328 |
+| Tiered 10k | 157 | 2.50 | 689 | 155.5 | 192318975 | 303818752 |
 
-The 10k/direct and 10k/once paired warm ratios were 0.960
-(0.952–1.017) and 0.980 (0.747–1.008) for VM, 1.022 (0.988–1.062)
-and 1.006 (0.963–1.071) for Tiered. Each Tiered steady interval for
+The 10k/direct and 10k/once paired warm ratios were 1.037
+(0.976–1.084) and 1.021 (0.976–1.049) for VM, 0.990 (0.939–1.026)
+and 0.979 (0.950–1.013) for Tiered. Each Tiered steady interval for
 `high` had 360,448 machine entries in 360,448 calls. VM had zero.
 The unchanged low caller stayed at one native entry after every edit.
 The first post-edit call entered machine code once, which alone cannot
@@ -445,38 +445,39 @@ All three return 46. The ready interval includes the first invocation.
 
 | Route | Old first µs | Old through ready µs | Old ns | Fresh ns | Same actor replacement ns |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| VM direct | 7.80 | — | 353 | 352.5 | 356 |
-| VM once | 8.60 | — | 398.5 | 360 | 365 |
-| VM twice | 8.70 | — | 410.5 | 374 | 372.5 |
-| VM 10k | 7.70 | — | 396 | 352 | 354.5 |
-| Tiered direct | 1.55 | 1.85 | 163 | 163.5 | 165.5 |
-| Tiered once | 10.15 | 1307 | 167 | 163.5 | 443 |
-| Tiered twice | 9.60 | 1233 | 174 | 172.5 | 439.5 |
-| Tiered 10k | 9.15 | 1232 | 163 | 167 | 443.5 |
+| VM direct | 7.25 | — | 356.5 | 360 | 352 |
+| VM once | 7.35 | — | 395 | 352 | 354.5 |
+| VM twice | 7.10 | — | 393.5 | 359 | 355.5 |
+| VM 10k | 7.85 | — | 395 | 357 | 356 |
+| Tiered direct | 1.30 | 1.65 | 162 | 162.5 | 164 |
+| Tiered once | 9.30 | 1288 | 159 | 160 | 444.5 |
+| Tiered twice | 9.20 | 1260 | 159 | 163 | 437 |
+| Tiered 10k | 9.45 | 1206 | 160.5 | 161 | 439.5 |
 
-Tiered old/fresh at 10k was 0.983 (0.724–1.049). Both consumed two
+VM retained handlers cost 1.107× direct at 10k but 1.001× once.
+Tiered old/fresh at 10k was 1.003 (0.994–1.006). Both consumed two
 physical entries and one Runtime-to-JIT transfer. A competing selection
 of the same tag took **two public transfers** without interpreting.
-This negative control was 2.678× direct (2.608–3.339) and 1.023× once
-(0.958–1.182). The extra cost is present after just one edit. An
+This negative control was 2.677× direct (2.649–2.797) and 0.988× once
+(0.967–1.014). The extra cost is present after just one edit. An
 untagged instance retains its own metadata even after collection of the
 previous binding. A [full collection control](../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs)
 checks that subsequent instances can use the short tag again. Never
 substitute a different generation's capture environment to avoid this cost.
 
 Standalone projection of 100,016 bodies requested 47,710,777 bytes.
-The direct linked heap delta, 192,274,942 minus 127,451,025, estimates
-64,823,917 bytes of incremental Tiered projections and supporting state
+The direct linked heap delta, 192,274,246 minus 127,448,473, estimates
+64,825,773 bytes of incremental Tiered projections and supporting state
 before compilation. This includes directory and sampling costs and
 process variation. After 10k, requested heap growth within each Tiered
-process was 7,441–7,521 bytes from the first warm sample. Fifteen more
+process was 7,449–7,529 bytes from the first warm sample. Fifteen more
 actors added 23,040 bytes without changing published statistics.
-Six entries shared a median five batches (5–6), 10,588 text bytes
-(10,588–11,019) and 19,748 logical table bytes (19,748–20,132),
+Six entries shared five batches, 10,588 text bytes
+and 19,796 logical table bytes in all four runs,
 including 536 bytes of dependency records. Two edits used five batches
 and the same median sizes. Direct v3 used three batches, 7,540 and
-18,100 bytes. After one edit a detached entry still occupied a row
-(12,277 text and 20,552 table bytes in total).
+18,140 bytes. After one edit a detached entry still occupied a row
+(12,277 text and 20,608 table bytes in total).
 Maintenance can wait for demand or a later edit. Logical accounting
 excludes executable page rounding. Heap samples exclude executable
 mappings and allocator overhead. These observations cover one repeatedly

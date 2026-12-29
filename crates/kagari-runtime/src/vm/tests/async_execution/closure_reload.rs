@@ -295,6 +295,14 @@ fn a_published_guard_loses_its_prediction_when_only_the_factory_changes() {
     assert_eq!(tag(&vm, &new), original);
     invoke(&mut vm, &shared, &new, 31, &cancel);
     assert_eq!(PREDICTED.take(), Some(false));
+    shared
+        .snapshot()
+        .compiled
+        .backend()
+        .unwrap()
+        .clear_optional_entries();
+    invoke(&mut vm, &shared, &new, 31, &cancel);
+    assert_eq!(PREDICTED.take(), None);
 }
 
 #[test]
@@ -310,6 +318,16 @@ fn competing_selections_release_the_short_tag_after_a_full_collection() {
     assert_eq!(tag(&vm, &mixed), 0);
     invoke(&mut vm, &shared, &old, 18, &cancel);
     invoke(&mut vm, &shared, &mixed, 21, &cancel);
+    let entries = vm.jit_entries();
+    shared
+        .snapshot()
+        .compiled
+        .backend()
+        .unwrap()
+        .clear_optional_entries();
+    invoke(&mut vm, &shared, &old, 18, &cancel);
+    invoke(&mut vm, &shared, &mixed, 21, &cancel);
+    assert_eq!(vm.jit_entries(), entries);
     drop(old);
     // SAFETY: the actor is idle and the surviving closure has an external root.
     unsafe { vm.heap.collect(&[]) }.unwrap();
@@ -373,6 +391,12 @@ fn tag_reuse_after_collection_rejects_late_guarded_input() {
 
 #[test]
 fn parked_callback_and_new_layout_share_an_ordinal_but_not_a_jit_exclusion() {
+    for clear in [false, true] {
+        resume_parked_callback(clear);
+    }
+}
+
+fn resume_parked_callback(clear: bool) {
     let cancel = CancellationToken::default();
     let (shared, mut vm) = setup(None, &cancel);
     let older = SOURCE
@@ -431,6 +455,14 @@ fn parked_callback_and_new_layout_share_an_ordinal_but_not_a_jit_exclusion() {
     .unwrap();
     invoke(&mut vm, &shared, &new, 29, &cancel);
     assert_eq!(vm.jit_entries(), 2);
+    if clear {
+        shared
+            .snapshot()
+            .compiled
+            .backend()
+            .unwrap()
+            .clear_optional_entries();
+    }
     assert!(complete.complete(Value::Scalar(3)).unwrap());
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert_scalar_outcome(&task, 17);

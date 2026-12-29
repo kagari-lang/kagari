@@ -217,6 +217,11 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     ));
     assert_eq!(tier.stats().entries, 2);
     assert_eq!(backend.0.load(Ordering::Relaxed), 3);
+    request(0);
+    run();
+    assert!(tier.image(0, tier.epoch()).is_some());
+    assert!(tier.image(0, now).is_none());
+    tier.refresh(&mut actor);
     let owners = backend.1.lock().unwrap();
     assert!(owners[0].upgrade().is_none());
     assert!(owners[1..].iter().all(|weak| weak.upgrade().is_some()));
@@ -594,14 +599,6 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
 }
 
 impl JitCache {
-    /// Simulate an empty optional cache without changing the program.
-    pub(crate) fn clear_optional_entries(&self) {
-        let mut latest = self.state.latest.lock().unwrap();
-        let snapshot = Arc::make_mut(&mut latest);
-        snapshot.index = Entries::default();
-        snapshot.exports = None;
-    }
-
     fn limit(&mut self, change: impl FnOnce(&mut State)) {
         let mut head = self.cursor.current.lock().unwrap();
         *head = Weak::new();
@@ -968,7 +965,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
     };
     let mut batch = CompileResult::new(image, selection.origins, 1);
     batch.published = selection.selected.len();
-    snapshot.install(&Arc::new(batch), &cancel).unwrap();
+    snapshot.install(&Arc::new(batch), &[], &cancel).unwrap();
     assert_eq!(snapshot.current(1).unwrap().batch.generation, 0);
     let mut branch = snapshot.clone();
     branch.invalidate(&replaced(1, [0]), &cancel).unwrap();

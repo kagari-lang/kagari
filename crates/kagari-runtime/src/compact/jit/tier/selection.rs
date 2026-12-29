@@ -4,7 +4,7 @@ use super::{
     BODY_LIMIT, Body, JitCache, JitPreparationError, JitSnapshot, LOOP, RECOVERY_WORK, Retry, SKIP,
     WORK_LIMIT, charge,
 };
-use crate::code::{BodyIndex, ProgramImage};
+use crate::code::{BodyIndex, ProgramImage, patch::Dependency};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
@@ -20,7 +20,16 @@ pub(super) fn relocate(
     local: usize,
     mut resolve: impl FnMut(usize) -> Option<u32>,
 ) {
-    let mut edge = |i| resolve(i).unwrap_or(u32::MAX);
+    map_edges(body, local, |i, _| resolve(i));
+}
+
+/// Stored interface proofs name stable ordinary slots. The verified
+/// receiver and method ordinal still own the dynamic fallback.
+pub(super) fn map_edges(
+    body: &mut JitBody,
+    local: usize,
+    mut resolve: impl FnMut(usize, bool) -> Option<u32>,
+) {
     for block in &mut body.blocks {
         if let ScalarTerminator::Select(table) = &mut block.terminator {
             table.site.0 = local;
@@ -29,6 +38,7 @@ pub(super) fn relocate(
             // After a factory expands, the optimizer can recover a call
             // target from either form of constructor. The allocation's
             // opaque Runtime request still names its defining wire.
+            let mut edge = |i| resolve(i, false).unwrap_or(u32::MAX);
             let mut constructor = |site: &mut Constructor| {
                 if let ConstructorKind::Closure(target) = &mut site.kind {
                     *target = FunctionRef::new(edge(target.index()) as usize);
@@ -47,7 +57,7 @@ pub(super) fn relocate(
                     CallTarget::Current(i) | CallTarget::Helper(i) => *i = edge(*i as usize),
                     CallTarget::Interface { implementation, .. } => {
                         *implementation = implementation.and_then(|target| {
-                            let i = edge(target.index());
+                            let i = resolve(target.index(), true)?;
                             (i != u32::MAX).then(|| FunctionRef::new(i as usize))
                         });
                     }
@@ -73,6 +83,7 @@ pub(super) struct Selection {
     pub(super) origins: Box<[u32]>,
     pub(super) slots: usize,
     pub(super) kind: Kind,
+    pub(super) omitted: Vec<Dependency>,
 }
 
 /// Only lexical edges keep the original projected address. Ordinary calls
@@ -88,7 +99,10 @@ fn project(
     let Some(program) = program else {
         return result;
     };
-    relocate(&mut result, source.id.local as usize, |wire| {
+    map_edges(&mut result, source.id.local as usize, |wire, interface| {
+        if interface {
+            return Some(program.inline_target(FunctionRef::new(wire))?.index());
+        }
         let address = u32::try_from(wire).ok()?;
         let old = snapshot.body(address)?.id;
         let new = program.native_target(BodyIndex::new(address))?.body.id();
@@ -344,7 +358,12 @@ impl Selection {
         root: &Arc<Body>,
         program: Option<&ProgramImage>,
     ) -> Result<Option<Self>, &'static str> {
-        if !snapshot.matches(root) || snapshot.current(root.address).is_some() {
+        if !snapshot.matches(root)
+            || snapshot
+                .index
+                .get(root.id)
+                .is_some_and(|row| row.satisfies(false))
+        {
             return Ok(None);
         }
         let retry = root.sample.retry.lock().expect("retry");
@@ -358,11 +377,17 @@ impl Selection {
         let mut private = Vec::new();
         let mut budget = RECOVERY_WORK;
         let mut publish = WORK_LIMIT;
+        let mut omitted = Vec::new();
         while let Some((i, demand)) = pending.pop_front() {
             if (i == u32::MAX && i != root.address) || !visited.insert(i) {
                 continue;
             }
             let Some(body) = snapshot.body(i) else {
+                if demand
+                    && let Some(target) = program.and_then(|p| p.native_target(BodyIndex::new(i)))
+                {
+                    omitted.push(Dependency::Definition(target.body.id()));
+                }
                 continue;
             };
             // A predicted loop from a lexical value may run as a saved
@@ -373,6 +398,9 @@ impl Selection {
             // Discover the graph from the current checked inputs. Neither
             // a previous artifact nor a recycled address is evidence here.
             let Some(left) = charge(&body.input, budget) else {
+                if demand {
+                    omitted.push(Dependency::Definition(body.id));
+                }
                 continue;
             };
             budget = left;
@@ -387,7 +415,7 @@ impl Selection {
             if demand
                 && public.len() < BODY_LIMIT
                 && body.id.image == root.id.image
-                && snapshot.current(i).is_none()
+                && (i == root.address || snapshot.current(i).is_none())
                 && (i == root.address
                     || match *body.sample.retry.lock().expect("retry") {
                         Retry::Ready(Kind::Alone) | Retry::Waiting(_) => false,
@@ -408,6 +436,11 @@ impl Selection {
         if public.is_empty() {
             root.sample.count.store(SKIP, Ordering::Relaxed);
             return Err("tiered root exceeds the work budget");
+        }
+        // Only this root exhausted its context. Keep all available
+        // private inputs, but let siblings request their own full budget.
+        if !omitted.is_empty() {
+            private.extend(public.drain(1..));
         }
         let mut selected = Vec::with_capacity(public.len());
         let prefix = public.len();
@@ -430,6 +463,7 @@ impl Selection {
             selected,
             origins: origins.into_boxed_slice(),
             slots: snapshot.slots,
+            omitted,
             kind: if isolated {
                 Kind::Alone
             } else if recover {

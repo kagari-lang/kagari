@@ -1,5 +1,31 @@
 use super::*;
 
+impl JitCache {
+    /// Simulate an empty optional cache without changing the program.
+    pub(crate) fn clear_optional_entries(&self) {
+        let clock = &self.queue.as_ref().unwrap().published;
+        let current = self.cursor.current.lock().unwrap();
+        assert_eq!(current.as_ptr(), Arc::as_ptr(&self.state));
+        let prior = self.state.read();
+        let mut snapshot = (*prior).clone();
+        snapshot.index = Entries::default();
+        snapshot.exports = None;
+        for body in snapshot
+            .inputs
+            .iter()
+            .flatten()
+            .chain(snapshot.detached.values())
+        {
+            body.sample.retry(Retry::Ready(Kind::Cold));
+        }
+        let generation = clock.load(Ordering::Relaxed).checked_add(1).unwrap();
+        snapshot.cutoff = generation;
+        *self.state.latest.lock().unwrap() = Arc::new(snapshot);
+        clock.store(generation, Ordering::Release);
+        drop(current);
+    }
+}
+
 #[test]
 fn busy_and_retired_cursors_do_not_consume_queue_capacity() {
     let (queue, receiver) = Queue::channel(1);
@@ -149,7 +175,7 @@ fn one_shared_allocation_is_charged_until_both_siblings_and_views_release_it() {
     let batch = Arc::new(batch);
     let tables = batch.table_bytes();
     let mut snapshot = (*tier.state.read()).clone();
-    snapshot.install(&batch, &cancel).unwrap();
+    snapshot.install(&batch, &[], &cancel).unwrap();
     drop(batch);
     let old = snapshot.clone();
     snapshot.invalidate(&replaced(0, [0]), &cancel).unwrap();
@@ -347,7 +373,7 @@ fn pressure_releases_only_whole_invalid_groups_and_restores_public_siblings() {
         batch.published = 2;
         batch.charge(&tier.cursor.live, &tier.state).unwrap();
         let mut next = (*tier.state.read()).clone();
-        next.install(&Arc::new(batch), &cancel).unwrap();
+        next.install(&Arc::new(batch), &[], &cancel).unwrap();
         let mut changes = ChangedFacts::default();
         changes
             .facts
@@ -393,7 +419,7 @@ fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     tier.limit(|state| state.text_limit = original.code_bytes() + 2);
     let batch = Arc::new(CompileResult::new(original, Box::new([0, 1]), 0));
     let mut snapshot = (*tier.state.read()).clone();
-    snapshot.install(&batch, &cancel).unwrap();
+    snapshot.install(&batch, &[], &cancel).unwrap();
     let mut changes = ChangedFacts::default();
     changes
         .facts
@@ -447,4 +473,228 @@ fn a_cold_group_can_fit_its_root_without_waiting_for_a_live_sibling() {
     assert_eq!(tier.epoch(), 2);
     assert!(tier.image(2, 2).is_some() && tier.image(0, 2).is_some());
     assert_eq!(tier.stats().code_bytes, 8);
+}
+
+#[test]
+fn cold_context_survives_temporary_pressure_from_a_previous_view() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut tier = JitCache::new(queue, vec![Some(pair()), Some(empty())]);
+    tier.limit(|state| state.text_limit = 8);
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    let image = UnitCompiler(AtomicUsize::new(1), Mutex::default())
+        .prepare(&[Some(empty())], &CancellationToken::default())
+        .unwrap();
+    let mut held = CompileResult::new(image, Box::new([0]), 1);
+    held.charge(&tier.cursor.live, &tier.state).unwrap();
+    let request = || {
+        for _ in 0..COLD {
+            tier.sample(0);
+        }
+        receiver.try_recv().unwrap().run(&compiler, &clock);
+    };
+    request();
+    request();
+    assert_eq!(tier.epoch(), 0);
+    drop(held);
+    request();
+    assert_eq!(tier.stats().code_bytes, 8);
+    assert_eq!(compiler.1.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn cold_retirements_cannot_outrun_cleanup_with_two_alternating_readers() {
+    const WIDTH: usize = 512;
+    let cancel = CancellationToken::default();
+    let mut snapshot = JitSnapshot::default();
+    let mut readers = [None, None];
+    for image in 0..23 {
+        let linked =
+            Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+        let unit = linked.revision.code.select(BodyIndex::new(0)).clone();
+        let changes = if image == 0 {
+            ChangedFacts::default()
+        } else {
+            replaced(image - 1, 0..WIDTH as u32)
+        };
+        let edit = Changes::prepare(
+            WIDTH,
+            changes,
+            vec![Some(empty()); WIDTH],
+            (image, &vec![unit.clone(); WIDTH], &bindings(WIDTH)),
+            None,
+            &cancel,
+        )
+        .unwrap();
+        snapshot = edit.apply(snapshot, &cancel).unwrap().0;
+        readers[image as usize % 2] = Some(unit);
+        assert!(
+            snapshot.detached.size() <= 4 * WIDTH,
+            "image {image}, {} projections",
+            snapshot.detached.size()
+        );
+        assert_eq!(snapshot.index.batches(), 0);
+    }
+}
+
+#[test]
+fn a_second_eager_recovery_can_reuse_the_first_workers_budget() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut tier = JitCache::new(queue, vec![Some(pair()), Some(empty())]);
+    tier.limit(|state| {
+        state.text_limit = 8;
+        state.eager = true;
+    });
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    let cancel = CancellationToken::default();
+    let image = compiler
+        .prepare(&[Some(pair()), Some(empty())], &cancel)
+        .unwrap();
+    let original = Arc::new(CompileResult::new(image, Box::new([0, 1]), 0));
+    let mut snapshot = (*tier.state.read()).clone();
+    snapshot.install(&original, &[], &cancel).unwrap();
+    *tier.state.latest.lock().unwrap() = Arc::new(snapshot);
+    let mut changes = ChangedFacts::default();
+    changes
+        .facts
+        .insert(Dependency::Binding(FunctionRef::new(1)));
+    for pass in 1..=2 {
+        let mut next = (*tier.state.read()).clone();
+        let reset = next.invalidate(&changes, &cancel).unwrap();
+        let root = next.body(0).unwrap();
+        assert_eq!(reset.active.len(), 1);
+        assert!(Arc::ptr_eq(&next.general(root).unwrap().batch, &original));
+        root.sample.count.store(LOOP, Ordering::Relaxed);
+        *tier.state.latest.lock().unwrap() = Arc::new(next);
+        for _ in 0..LOOP {
+            tier.sample(0);
+        }
+        receiver.try_recv().unwrap().run(&compiler, &clock);
+        assert_eq!(tier.epoch(), pass);
+        assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 8);
+    }
+}
+
+#[test]
+fn a_temporary_projection_cut_reopens_without_revoking_the_checked_caller() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut child = empty();
+    child.slots.resize(RECOVERY_WORK, ValueType::I32);
+    let tier = JitCache::new(queue, vec![Some(pair()), Some(child.clone())]);
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    let demand = |tier: &JitCache| {
+        let view = tier.capture(tier.epoch());
+        for _ in 0..COLD {
+            tier.sample_body(view.snapshot.body(0).unwrap(), Some(&view), false);
+        }
+        receiver.try_recv().ok()
+    };
+    demand(&tier).unwrap().run(&compiler, &clock);
+    assert!(demand(&tier).is_none());
+    let first = tier.image(0, tier.epoch()).unwrap();
+    assert_eq!(first.text, 4);
+    let (limited_queue, limited_rx) = Queue::channel(1);
+    let mut limited = JitCache::new(limited_queue, vec![Some(pair()), Some(child)]);
+    limited.limit(|state| state.table_limit = tier.stats().table_bytes - 1);
+    for _ in 0..COLD {
+        limited.sample(0);
+    }
+    limited_rx.try_recv().unwrap().run(
+        &Pair(Arc::downgrade(&limited.cursor), AtomicUsize::default()),
+        &limited.queue.as_ref().unwrap().published,
+    );
+    assert_eq!(limited.epoch(), 0);
+    assert!(
+        limited
+            .stats()
+            .first_error
+            .unwrap()
+            .contains("table budget")
+    );
+    let cancel = CancellationToken::default();
+    let changes = Changes::prepare(
+        2,
+        replaced(0, [1]),
+        vec![None, Some(empty())],
+        (1, &[], &bindings(2)),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let mut tight = tier.successor(tier.queue.clone());
+    let mut commit = tight.stage(&tier, &changes, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    tight.limit(|state| state.text_limit = 8);
+    demand(&tight).unwrap().run(&compiler, &clock);
+    assert!(
+        demand(&tight).is_none(),
+        "no worker spin while valid code occupies the budget"
+    );
+    assert!(Arc::ptr_eq(&tight.image(0, tight.epoch()).unwrap(), &first));
+    let next = tight.successor(tight.queue.clone());
+    let other = Changes::prepare(
+        2,
+        ChangedFacts::default(),
+        vec![],
+        (2, &[], &[]),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let mut commit = next.stage(&tight, &other, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    assert!(Arc::ptr_eq(&next.image(0, next.epoch()).unwrap(), &first));
+    demand(&next)
+        .expect("retry after restoring a small target")
+        .run(&compiler, &clock);
+    assert_eq!(next.image(0, next.epoch()).unwrap().text, 8);
+    assert!(demand(&next).is_none());
+    assert!(Arc::ptr_eq(&tier.image(0, tier.epoch()).unwrap(), &first));
+}
+
+#[test]
+fn a_cold_group_sweeps_retired_code_before_splitting() {
+    let cancel = CancellationToken::default();
+    let linked = Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+    let unit = linked.revision.code.select(BodyIndex::new(0)).clone();
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let initial = Changes::prepare(
+        3,
+        ChangedFacts::default(),
+        vec![Some(pair()), Some(empty()), Some(empty())],
+        (0, &[unit.clone(), unit.clone(), unit], &bindings(3)),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let tier = JitCache::initial(Some(queue), initial, &cancel).unwrap();
+    let run = |tier: &JitCache, i, backend: &dyn JitPreparation| {
+        for _ in 0..COLD {
+            tier.sample(i);
+        }
+        receiver.try_recv().unwrap().run(backend, &clock);
+    };
+    run(
+        &tier,
+        2,
+        &UnitCompiler(AtomicUsize::new(1), Mutex::default()),
+    );
+    let edit = Changes::prepare(3, replaced(0, [2]), vec![], (1, &[], &[]), None, &cancel).unwrap();
+    let mut next = tier.successor(tier.queue.clone());
+    let mut commit = next.stage(&tier, &edit, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    next.limit(|s| s.text_limit = 8);
+    drop((tier, linked));
+    assert_eq!(next.stats().detached_entries, 1);
+    let compiler = Pair(Arc::downgrade(&next.cursor), AtomicUsize::default());
+    run(&next, 0, &compiler);
+    assert_eq!(next.stats().code_bytes, 0);
+    run(&next, 0, &compiler);
+    assert_eq!(next.stats().code_bytes, 8);
 }

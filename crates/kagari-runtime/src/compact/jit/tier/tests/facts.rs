@@ -74,7 +74,7 @@ fn a_receiver_set_proof_invalidates_only_the_unguarded_consumer() {
         Box::new([guarded, unguarded, address]),
         0,
     ));
-    snapshot.install(&batch, &cancel).unwrap();
+    snapshot.install(&batch, &[], &cancel).unwrap();
     let before = snapshot.clone();
     let mut changes = ChangedFacts::default();
     changes.facts.insert(Dependency::Receivers(view));
@@ -99,22 +99,24 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
     let chain = 11;
     for offset in [0, chain] {
         let independent = if offset == 0 { n } else { 0 };
-        let entries = (0..n + chain)
-            .map(|i| {
-                // SAFETY: identical Unit returns. One private ring and a
-                // separate short chain in both artifact orders.
-                Some(unsafe {
-                    let row = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false);
-                    if i == independent + chain - 1 {
-                        return Some(row);
-                    }
-                    let target = if i == offset + n - 1 { offset } else { i + 1 };
-                    row.with_assumptions(Box::new([Assumption::Private(target as u32)]))
+        let entries = || {
+            (0..n + chain)
+                .map(|i| {
+                    // SAFETY: identical Unit returns. One private ring and a
+                    // separate short chain in both artifact orders.
+                    Some(unsafe {
+                        let row = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false);
+                        if i == independent + chain - 1 {
+                            return Some(row);
+                        }
+                        let target = if i == offset + n - 1 { offset } else { i + 1 };
+                        row.with_assumptions(Box::new([Assumption::Private(target as u32)]))
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         // SAFETY: static code and exact wire order.
-        let image = unsafe { JitImage::new(entries, Arc::new(Code)) };
+        let image = unsafe { JitImage::new(entries(), Arc::new(Code)) };
         let changes = Changes::prepare(
             n + chain,
             ChangedFacts::default(),
@@ -129,6 +131,15 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
         let snapshot = tier.state.read();
         assert!(snapshot.current(independent as u32).is_some());
         assert_eq!(snapshot.index.count, chain);
+        if offset == 0 {
+            // SAFETY: the same ordered Unit entries as the initial batch.
+            let image = unsafe { JitImage::new(entries(), Arc::new(Code)) };
+            let mut batch = CompileResult::new(image, (0..(n + chain) as u32).collect(), 1);
+            batch.published = 1;
+            let mut retry = (*snapshot).clone();
+            assert!(!retry.install(&Arc::new(batch), &[], &cancel).unwrap());
+            assert_eq!(retry.table_bytes(), snapshot.table_bytes());
+        }
         assert!(
             (0..n + chain).all(|i| snapshot.general(snapshot.body(i as u32).unwrap()).is_some())
         );
@@ -181,7 +192,7 @@ fn both_alternatives_share_one_reverse_member_and_charge_their_own_proofs() {
     let (mut base, _) = change.apply(JitSnapshot::default(), &cancel).unwrap();
     let root = base.body(0).unwrap().clone();
     let original = make_batch(1);
-    base.install(&original, &cancel).unwrap();
+    base.install(&original, &[], &cancel).unwrap();
     let mut shared = base.clone();
     let mut separate = base.clone();
     shared
@@ -206,4 +217,66 @@ fn both_alternatives_share_one_reverse_member_and_charge_their_own_proofs() {
     assert!(separate.index.get(root.id).unwrap().rebound().is_some());
     separate.invalidate(&replaced(1, [2]), &cancel).unwrap();
     assert_eq!(shared.table_bytes(), separate.table_bytes());
+}
+
+#[test]
+fn an_exact_interface_call_imports_the_replaced_method() {
+    const URI: &str = "interfaces.kgr";
+    let cancel = CancellationToken::default();
+    let before = include_str!("../../../../../tests/fixtures/compact-kernel-interfaces.kgr")
+        .replace(
+            "pub fn make(value: i32) -> Read",
+            "pub fn make(value: i32) -> i32",
+        )
+        .replacen("    view\n}", "    view.read(value, counter(2))\n}", 1);
+    let after = before.replace("self.value * 10", "self.value * 11");
+    let base = link_projected(verify(authored(URI, &before, &cancel)), &cancel).unwrap();
+    let caller = base.bind_export("make").unwrap();
+    let slot = base.revision.resolve_named(&caller).unwrap();
+    let shared = SharedProgram::new(base.clone());
+    let target = |revision: &Revision| {
+        let snapshot = revision.compiled.backend().unwrap().state.read();
+        let root = snapshot
+            .body(revision.code.inline_target(slot).unwrap().index())
+            .unwrap();
+        let job = selection::Selection::new(&snapshot, root, Some(&revision.code))
+            .unwrap()
+            .unwrap();
+        let method = job.bodies[0]
+            .as_ref()
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .find_map(|op| match op {
+                JitInstruction::Call(CallSite {
+                    target: CallTarget::Interface { implementation, .. },
+                    ..
+                }) => *implementation,
+                _ => None,
+            })
+            .expect("exact implementation");
+        assert!(job.bodies[method.index()].is_some());
+        let address = job.origins[method.index()];
+        let method = snapshot.body(address).unwrap();
+        let mut missing = (*snapshot).clone();
+        missing.inputs.set_mut(address as usize, None);
+        let partial = selection::Selection::new(&missing, root, Some(&revision.code))
+            .unwrap()
+            .unwrap();
+        assert_eq!(partial.omitted, [Dependency::Definition(method.id)]);
+        (root.id, method.id, method.slot.unwrap())
+    };
+    let (a, b, method_slot) = target(&base.revision);
+    shared
+        .publish(patch::edit(&base, URI, &before, &after, &cancel))
+        .unwrap();
+    let (caller, method, new_slot) = target(&shared.snapshot());
+    assert_eq!(a, caller);
+    assert_ne!(b, method);
+    assert_eq!(method_slot, new_slot);
+    assert_eq!(
+        shared.snapshot().code.ordinary(method_slot).unwrap().id(),
+        method
+    );
 }
