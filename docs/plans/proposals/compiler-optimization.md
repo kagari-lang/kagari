@@ -51,7 +51,7 @@ Source -> kagari-mir (Domain A1: fixed static inline + local SSA + int Range loo
        -> kagari-bytecode (0-opt linear verifier + 3-section Exec/Reload/Debug .kbc)
             |--> VM engine (flat call table, single-word Direct/Immediate, no body.values)
             +--> kagari-codegen (Domain B: Lift -> Inliner -> SSA Loop -> Emit/Memory)
-                   +--> Cranelift (Area AliasRegion + UserStackMap + Speed) / LLVM (!tbaa)
+                   +--> Cranelift (Area AliasRegion + Speed) / LLVM (!tbaa)
 ```
 
 | Crate | Authoritative responsibility | Removed / moved out |
@@ -62,7 +62,7 @@ Source -> kagari-mir (Domain A1: fixed static inline + local SSA + int Range loo
 | `kagari-exec` | Minimal shared ABI, layouts, identities and contracts | Move `src/jit.rs` (1.8k LOC JIT IR) into `kagari-codegen` |
 | `kagari-runtime` | VM execution, GC, Host/Native boundaries, `ProgramImage`, `JitSnapshot` | Retire `body.values` dual frame, `tier/retained.rs` (136 LOC), `arm64/segment.s` |
 | `kagari-codegen` | Sole JIT/AOT middle-end: lift, inline, SSA passes, guards, shared `Emit`/`Memory` | Keep machine regalloc/isel in backends |
-| `cranelift` / `llvm` | Target codegen, alias propagation, stack maps, backend optimization | No per-backend semantic lowering; no optional JIT `general` dual compile |
+| `cranelift` / `llvm` | Target codegen, alias propagation, shadow slot emission, backend optimization | No per-backend semantic lowering; no optional JIT `general` dual compile |
 
 ### 2. Domain A: interpreter and static optimization (reload-immune)
 
@@ -163,11 +163,11 @@ after its own transformations.
 1. **Lift & intrinsics:** lift Compact into `OptFunc` using the linked closure catalog
    and `ProgramImage` intrinsics (`Math`, `String`, `Buffer`, checked integers), tagging
    immutable `val` fields (`FieldMutability::Val`).
-2. **Universal inliner:** where the backend satisfies [Block 1's recovery requirements](native-call-abi.md)
+2. **Bounded inliner:** where the backend satisfies [Block 1's recovery requirements](native-call-abi.md)
    for the expanded body and all residual transfers, lift the
    [`inline.rs`](../../../crates/kagari-codegen/src/compact/graph/inline.rs) bans on
-   residual `NativeEffect::Runtime` ops and banked recursive self-inlining (bounded to
-   2 levels), extend `select()` through `Op::Field { shape: Prefix }`, record every
+   residual `NativeEffect::Runtime` ops and banked recursive self-inlining (measure depth against
+   code growth, compilation work and stack pressure), extend `select()` through `Op::Field { shape: Prefix }`, record every
    consumed `Binding(slot)` / `Receivers(view)` in `func.deps`, carry per-scope
    `struct_epoch` in `ScopeTree` (restoring fast allocation hooks for retained v1
    closures inlining v2 callees), and delete `inline/prefix.rs` + `escape/sink.rs`.
@@ -210,7 +210,7 @@ after its own transformations.
    and jump inlined traps to one shared cold `trap_stub` per body.
 
 **GC decoupling.** Share allocation, barrier and root handoff semantics.
-Keep `UserStackMap` in Cranelift. A [moving collector](gc-heap-and-collections.md)
+Use [precise shadow slots](native-call-abi.md#3-runtime-transitions-and-root-ownership). A [moving collector](gc-heap-and-collections.md)
 also requires valid reference updates and reconstruction of derived addresses
 on every resuming path.
 
@@ -220,7 +220,7 @@ on every resuming path.
 | --- | --- | --- | --- |
 | **P1 · Cleanup & boundary alignment** | Drop optional JIT `general` compile, simplify `CachedEntry`; VM flat call table, `interpret_fast::<WRAPPING>`, frame `lease_literals`, delete `SetStructFieldScalar` double check; restore Cranelift `Area` aliasing, debug-gate `origins::verify`, page-backed `NativeCtx::build_string`, `Option<String>` direct, division-free `slot_bit`; move `bytecode/native` + `exec/jit.rs` into `kagari-codegen` (keeping linked closure catalog) and hoist `managed/` onto `Emit`/`Memory`. | Delete optional `general`, `tier/retained.rs` (136 LOC), double field check, `slot_bit` division; move 7.6k LOC. | AWFY + VM-vs-Lua controls improve; warm closure-dispatch handler stays flat (`16f48867e` control); JIT compile time drops; Cranelift/LLVM parity; Clippy + structure checks pass. |
 | **P2 · Mutable SSA & post-inline loop** | Replace `Graph::edit` cloning with `OptFunc` + `OptPass`; add `SimplifyCFG/ConstFold`, `GVN/LoadForwarding` (incl. `ReadRoot` + Phi), loop-body `LICM`; implement static `may_contain_host(ty)` for closure escape + extend `GroupLayout` (`Bool`, `Ref\|Ref`). | Delete `Analysis::live_roots` duplicate, `Guards::branches` workaround, unconditional `MakeClosure.requires_host_check`. | Bounce / Queens / CD / NBody measured gains; zero regressions on 4 perturbation cliff controls (cold branch, cross-module move, unrelated reload, target reload). |
-| **P3 · `UserStackMap` & universal inlining** | Enable Cranelift `UserStackMap`, register ref args and FP-chain walk; unlock residual-call and 2-level recursive inlining with per-scope `struct_epoch`; full `Escape + SROA`; `ArrayRepeatScalar` fast path + shared cold `trap_stub`. | Delete `inline/prefix.rs` (479 LOC), `escape/sink.rs` (360 LOC), `vm/jit/direct.rs` pending chain (~430 LOC). | JSON / Storage / Havlak / DeltaBlue frame publications drop to zero; GC stress, nested Host reentry, retained closures and trap stacks match VM 100%. |
+| **P3 · Recovery and bounded inlining** | Apply [Block 1](native-call-abi.md) to residual calls and inlined exits with per-scope `struct_epoch`. Measure recursive expansion, `Escape + SROA`, `ArrayRepeatScalar` fast path and cold traps independently. | Retire superseded inline and escape paths only after parity. Block 1 owns pending publication removal. | Hold inlining fixed for publication comparisons. Check GC stress, nested Host reentry, retained closures, explicit physical captures and logical trap origins. |
 | **P4 · MIR static inline & verifier slimming** | Add MIR fixed-target static inliner + front-loaded integer `Range` loops; add `FrameMap` bitsets + 3-section `.kbc` + build-time platform image validation; block-only MIR liveness + dense `Vec<SlotType>` + drop `CheckedModule` after MIR emit; retire `verify/{groups,frame,iteration}` and `arm64/segment.s`. | Net removal of ~4k+ LOC of verifier-embedded optimization and dual frame ABIs; eliminate 3x cold verify and 6-generation RAM overlap. | Cold startup/load latency and 10M peak RSS drop; pure VM/WASM small-call benchmarks improve; 1,000+ mutated `.kbc` fuzz cases pass with 0 crashes and 100% VM/JIT parity. |
 
 **Mandatory cliff-regression controls (every JIT phase):** verify hot-loop native

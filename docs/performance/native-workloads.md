@@ -68,6 +68,42 @@ meaningful. A map entry describes a live location and cannot establish how
 many extra stores or reloads GC caused. Inlining trades fewer dynamic calls
 against potentially larger surviving frames. Measure both on the same graph.
 
+### Private call root storage
+
+Standalone Storage-shaped tree on Windows 10 x64 (19045, i7-10700F),
+rustc 1.100.1 MSVC, release fat LTO, Cranelift 0.139.1 native speed JIT
+and LLVM 22.1.8 Win64 AOT (O2 IR, statepoint rewrite for maps, O3 codegen).
+Default build parallelism and dependency features. No Kagari runtime.
+One thread, five fresh processes per backend mix, shuffled variants,
+two warmup and eleven measured batches of 350 trees. Warm code and reused
+arena with seed and cursor reset. Generation and loading excluded.
+
+Median of process medians in microseconds per depth-seven tree. Same
+5,461 allocations, 266,728 bytes, stack comparison and no leaf expansion.
+Scan includes 65 Runtime exits and root reads. No timed relocation.
+
+| Representation | Cranelift, no exit | LLVM, no exit | Cranelift, scan | LLVM, scan |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed depth-indexed array, bounded control | 18.09 | 17.01 | 19.71 | 18.38 |
+| Link a three-word record per collecting edge | 26.97 | 25.18 | 28.07 | 26.52 |
+| Dense bank, checked index passed to children | 19.18 | 18.26 | 20.22 | 19.20 |
+| Backend maps and fixed-frame walker | 17.46 | 15.30 | 20.40 | 18.31 |
+
+The [design](../plans/proposals/native-call-abi.md) uses the dense bank
+to avoid per-edge links and target-specific walking. With ample space,
+maps still beat the dense bank, particularly on LLVM. The median paired
+dense overhead over maps was 9.8% on Cranelift (7.9–25.0%) and 20.0%
+on LLVM (19.0–22.1%). Revisit with real exit rates and root widths.
+Expanding only the 4,096 leaf calls reduced dense times to 12.51 and
+13.48 microseconds respectively.
+
+Separate checks moved objects, changed the dense bank base, poisoned
+old storage and resumed across nested callbacks. The oracle checked live
+parents, all child links, lengths and final seed. Each frame had at most
+one live root. The bank used a fixed test capacity with a refusal path.
+This does not measure growth, physical trace capture, real GC, Kagari
+publication or the Java gap. Require integrated controls before migration.
+
 ## Publication table counterexample
 
 Pre-W6 Windows probes (`eb632e59c` / `7b13bf7ef`, checked) tested flattening

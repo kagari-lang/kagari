@@ -6,7 +6,7 @@
   against `main @ 16f48867e`).
 - **Related architecture and plans:** [Architecture](../../architecture.md),
   [Runtime specification](../../spec/runtime.md),
-  [Native call ABI and stack maps](native-call-abi.md),
+  [Native call ABI and precise shadow roots](native-call-abi.md),
   [JIT and nursery research](jit-and-nursery.md),
   [Native workloads](../native-workloads.md),
   [Value layout](../value-layout.md).

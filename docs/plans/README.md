@@ -33,7 +33,7 @@ These require separate selection before implementation:
   [Interface downcast](proposals/interface-downcast.md),
   [Reload and JIT follow-ups](proposals/reload-followups.md),
   [Transient scripts](proposals/transient-scripts.md), [Bytecode protection](proposals/bytecode-protection.md).
-- **Codegen & GC research:** [Native call ABI and stack maps](proposals/native-call-abi.md),
+- **Codegen & GC research:** [Native call ABI and precise shadow roots](proposals/native-call-abi.md),
   [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Compiler optimization](proposals/compiler-optimization.md),
   [Shared codegen](proposals/shared-codegen.md),

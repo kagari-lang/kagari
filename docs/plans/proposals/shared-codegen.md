@@ -26,9 +26,9 @@ evaluated independently of the proposed common builder.
 | Owner | Proposed responsibility |
 | --- | --- |
 | `kagari-codegen` | Derive call effects, ordered arguments, result shape, logical scopes, failure edges and live managed values on the optimized Kagari graph. Specify who protects each input, continuation and output at a collecting transfer. |
-| Machine backend | Choose the private convention, registers, spills and frame layout. Preserve the obligations through target rewrites. Bind each surviving stop to its final machine location, root representation and scope chain. |
+| Machine backend | Choose the private convention, registers, spills and frame layout. Preserve each surviving site, its scope and its addressable shadow slots through final emission. |
 | `kagari-exec` | Define shared entry and helper contracts and the metadata needed to identify a suspended operation in its owning image. Keep compiler IR and target register numbers out of Compact. |
-| `kagari-runtime` | Admit the selected image and stack bound. Use the target decoder to visit protected locations, apply any required writeback and preserve leases through cleanup. An AOT host needs no compiler. |
+| `kagari-runtime` | Admit the selected image and stack bound. Visit the published root prefix through the shared scanner and preserve leases through cleanup. An AOT host needs no compiler. |
 
 For `update(player)` followed by `player.attack()`, a collecting call
 requires the caller to protect its continuing use of `player` even after
@@ -37,23 +37,25 @@ last-use argument through handoff. A target that inlines `update` must
 recompute the affected stops and live values on its transformed control
 flow. One source word may have several machine locations or none.
 
-- **Cranelift.** The proposed [segment walk](native-call-abi.md#4-suspended-segments-and-exact-maps)
-  consumes final `UserStackMap` slots. Keep slot selection and reload
-  placement in the producer. Include inserted loads and stores in cost comparisons.
-- **LLVM.** The [existing producer](../../../crates/kagari-codegen-llvm/src/function/banks.rs)
-  uses Runtime banks for stateful transfers. Follow the [LLVM root plan](../llvm-aot.md#roots-and-managed-objects)
-  before selecting [statepoints](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/Statepoints.rst#L229-L261).
-  A nonmoving collector still needs live locations. For movement, preserve
-  base and derived pointer relationships and use relocated values on every
-  continuation. LLVM 22.1.8's [SelectionDAG lowering](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/CodeGen/SelectionDAG/StatepointLowering.cpp#L59-L68)
-  defaults `max-registers-for-gc-values` to zero. Measure emitted code before
-  assuming register roots save spills.
+Both producers implement the [explicit transfer protocol](native-call-abi.md#3-runtime-transitions-and-root-ownership).
+The shared contract names live carriers and the required publication lifetime.
+Each target chooses instructions and private spills. Pass initialized ends
+as indices. Publish them at actual exits. A transfer can change both bank
+addresses and root contents. Reload from the owning invocation and rebuild
+derived addresses. Preserve these effects through final optimization and
+linking, including inlining and tail decisions.
 
-For either producer, reconcile stop locations and stack bounds against the
-final linked image. Reject unsupported location encodings before entry.
-Test a sole surviving caller reference, a last-use input, a relocated alias
-and an empty stop on each applicable route. Compare observable results and
-root ownership across backends. Register assignments and slot offsets may differ.
+- **Cranelift.** Keep private spills separate from the shared shadow area.
+  Use the admitted cursor layout. Neither frame chains nor user maps are required.
+- **LLVM.** Keep [banked operations](../../../crates/kagari-codegen-llvm/src/function/banks.rs)
+  under the [existing root plan](../llvm-aot.md#roots-and-managed-objects)
+  until their consumers migrate. Make the banks visible through the invocation. Reject unsound memory attributes and verify the optimized path.
+
+Test a sole surviving caller reference, last-use input, relocated alias
+and rootless inspection on each applicable route. Validate private layouts,
+bounds, expected sites and cleanup before admission. Follow the
+[optional map decision](native-call-abi.md#remaining-steps-and-acceptance)
+for any future backend-specific decoder or statepoint experiment.
 
 ## Proposed migration and acceptance conditions
 
@@ -132,4 +134,4 @@ partial results, bank growth, traps and actor reuse on stripped VM, actual
 JIT and applicable AOT routes. Compare final IR, work counts, code size,
 preparation and unobserved execution, including unsupported fallback.
 [Delayed initialization](../native-execution.md#delayed-initialization-abi-gate)
-and general non-leaf recovery require separate ABI decisions.
+has its own gate. [Non-leaf recovery](native-call-abi.md) requires its own consumer cutover.

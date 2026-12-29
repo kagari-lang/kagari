@@ -204,8 +204,8 @@ hole reuse).
    allocations, promotions, card scans, sweep debt and shadow-traversal root
    validation; identify whether each miss is compute, crossing, allocation,
    young-GC or old-GC limited.
-3. **One change at a time:** isolate in order: (a) walkable native recovery on
-   W6 ([candidate gates](proposals/jit-and-nursery.md#migration-and-rejection-gates)),
+3. **One change at a time:** isolate (a) [precise native recovery](proposals/native-call-abi.md)
+   on W6 against bank publication,
    (b) optimizer/closure/escape passes on W6, (c) Immix-style nonmoving line
    reuse, (d) experimental K=2 promotion (only after proving young→old edge
    exposure across barriers, weak refs, marking and sweep).

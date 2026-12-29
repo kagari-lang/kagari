@@ -96,12 +96,10 @@ end-to-end gain (including spills, reloads, map bytes and walking cost).
   ownership on admission failure.
 - **On return or failure:** protect results before retiring callee roots,
   reacquire bank addresses after callbacks, and never restart after effects.
-- **Physical map limits:** Cranelift 0.137.1 computes live-across sets before
-  ordinary argument uses and records SP-relative return-PC offsets (`from_sp_offsets`
-  uses `I32`; use typed 64-bit entries). Require per-backend/target decoders
-  bound to exact code leases across nested Rust reentry, validated on real
-  native/Rust/VM stacks (see [handoff fixture](../../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
-  and [pending tests](../../crates/kagari/tests/compact_jit/pending.rs)).
+- **Selected design:** use [precise shadow slots](proposals/native-call-abi.md#3-runtime-transitions-and-root-ownership)
+  on migrated transfers. Physical stack maps and native walks remain optional.
+  Require the [handoff fixture](../../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+  and [pending tests](../../crates/kagari/tests/compact_jit/pending.rs).
 
 ### Delayed initialization ABI gate
 
@@ -124,7 +122,8 @@ to callee. If adopted:
 ### Design required before general non-leaf expansion
 
 Leave residual calls on physical frames under NI03. Revisit only for measured
-residual cost after JI1 and W5, with a separate recovery decision specifying:
+residual cost after JI1 and W5. Require the [recovery design](proposals/native-call-abi.md)
+and evidence for each expanded path covering:
 
 1. Physical location or legal reconstruction of every live reference, scalar,
    argument window and result at each surviving call after register allocation.

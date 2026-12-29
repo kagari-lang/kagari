@@ -58,6 +58,10 @@ that rely on reducing checks or omitting charging, cold code or old work.
 
 ## Recoverable native segment
 
+The walk below is a research alternative to the [contiguous shadow slots](native-call-abi.md#3-runtime-transitions-and-root-ownership).
+Its machine-map gates apply only to that alternative. Compare both on W6
+before considering a change to the selected design.
+
 This candidate must first meet the independent [non-leaf recovery gate](../native-execution.md#design-required-before-general-non-leaf-expansion).
 Changing local initialization alone has a different [ABI gate](../native-execution.md#delayed-initialization-abi-gate).
 Current publication remains mandatory until the execution and JIT contracts
@@ -167,9 +171,9 @@ values. A map cannot reconstruct a lost value or a dead borrow.
    spill, scan, forwarding, fixup, peak reserve and old work. Retain
    the native contract independently of that outcome.
 
-**Additional constraints on motion.** LLVM needs its own
-[relocation lowering](https://llvm.org/docs/Statepoints.html#base-derived-pointers)
-for references used after a moving safepoint.
+**Additional constraints on motion.** Reload updated shadow homes and
+rebuild derived addresses. An LLVM statepoint alternative requires its own
+[relocation lowering](https://llvm.org/docs/Statepoints.html#base-derived-pointers).
 
 - Separate bump allocation from object relocation. Compare reservation
   and fill on the same flat stream and full tree. Test collection frequency,
