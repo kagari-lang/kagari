@@ -284,6 +284,8 @@ struct Sampling {
 #[derive(Debug)]
 enum Retry {
     Ready(Kind),
+    // Splitting a failed group says nothing about a later destination.
+    Alone(Weak<State>),
     Waiting(Box<Pressure>),
     // Pruning expired code can replace the snapshot without changing
     // either the installation or the visible native generation.
@@ -569,6 +571,25 @@ impl Sampling {
                 if *generation >= cutoff && owner.as_ptr() == Arc::as_ptr(state))
     }
 
+    // Worker only. A sibling can enter the graph before its own request
+    // checks the budget. Apply the same destination rule to both.
+    fn selection_kind(&self) -> Kind {
+        let retry = self.retry.lock().expect("retry");
+        let owner = match &*retry {
+            Retry::Ready(kind) => return *kind,
+            Retry::Declined(..) => return Kind::Cold,
+            Retry::Alone(owner) => owner,
+            Retry::Waiting(cost) => &cost.state,
+        };
+        let owner = owner.upgrade();
+        drop(retry);
+        if owner.is_some_and(|s| !s.retired.load(Ordering::Relaxed)) {
+            Kind::Alone
+        } else {
+            Kind::Cold
+        }
+    }
+
     fn waiting(&self, state: &Arc<State>, cutoff: u64, text: usize, tables: usize) -> bool {
         let mut retry = self.retry.lock().expect("projection cost");
         let Retry::Waiting(cost) = &*retry else {
@@ -582,7 +603,10 @@ impl Sampling {
         }
         // The last graph can be a singleton merely because the previous
         // callee exceeded the projection budget. Preserve the policy.
-        *retry = Retry::Ready(cost.resume);
+        *retry = match cost.resume {
+            Kind::Alone => Retry::Alone(cost.state.clone()),
+            kind => Retry::Ready(kind),
+        };
         false
     }
 
@@ -993,15 +1017,17 @@ impl CompileRequest {
             if self.retained {
                 self.decline(&state, previous.cutoff);
             } else {
+                let grouped = selection.grouped();
+                let incomplete = selection.kind == Kind::Alone || !selection.omitted.is_empty();
                 for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                    if previous.general(&body).is_some() || (transient && !selection.grouped()) {
-                        // The exact general entry already implements a
-                        // standalone retry. Preserve its projection for a
-                        // later activation with different dependencies.
+                    let installed = previous.general(&body).is_some();
+                    if !installed && grouped {
+                        body.sample.retry(Retry::Alone(Arc::downgrade(&state)));
+                    } else if installed || transient || incomplete {
+                        // A refusal with missing inputs only applies to this
+                        // context. Keep the projection for a later publication.
                         body.sample
                             .retry(Retry::Declined(Arc::downgrade(&state), previous.cutoff));
-                    } else if selection.grouped() {
-                        body.sample.retry(Retry::Ready(Kind::Alone));
                     } else {
                         body.sample.count.store(SKIP, Ordering::Relaxed);
                     }
@@ -1043,12 +1069,12 @@ impl CompileRequest {
                 && (previous.index.text.saturating_add(text) > state.text_limit
                     || previous.table_bytes().saturating_add(tables) > state.table_limit);
             if blocked
-                && ((selection.kind == Kind::Cold && selection.grouped())
+                && ((selection.grouped() && previous.general(&root).is_none())
                     || (selection.kind == Kind::Recovery
                         && previous.current(root.address).is_some()))
             {
-                // Try a bounded sweep before splitting a cold group or
-                // deferring an upgrade of a still-valid current entry.
+                // A reclaimed root has no fallback left. Like a cold root,
+                // it can split if the group still cannot fit after cleanup.
                 if previous.index.detached != 0 {
                     drop(guard);
                     cursor.reclaim(&state, &previous, &root, clock);
@@ -1103,7 +1129,12 @@ impl CompileRequest {
             Some(root)
         } else {
             match next.install(batch, &selection.omitted, &cancel) {
-                Ok(true) => {}
+                Ok(true) => {
+                    if selection.kind == Kind::Alone {
+                        let id = next.body(batch.origins[0]).expect("selected root").id;
+                        next.index.isolated.insert_mut(id);
+                    }
+                }
                 // Two declined roots must never wake one another with
                 // empty publications.
                 Ok(false) => return fail("no publishable optimized entry"),
@@ -1142,7 +1173,7 @@ impl CompileRequest {
                     let retry = if next.general(&body).is_some() {
                         Retry::Declined(Arc::downgrade(&state), generation)
                     } else {
-                        Retry::Ready(Kind::Alone)
+                        Retry::Alone(Arc::downgrade(&state))
                     };
                     body.sample.retry(retry);
                 }

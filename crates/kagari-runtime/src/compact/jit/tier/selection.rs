@@ -1,7 +1,7 @@
 //! A worker request visits only the bounded set of direct inputs. The
 //! caller's linked instructions continue to own the ordinary fallback.
 use super::{
-    BODY_LIMIT, Body, JitCache, JitPreparationError, JitSnapshot, LOOP, RECOVERY_WORK, Retry, SKIP,
+    BODY_LIMIT, Body, JitCache, JitPreparationError, JitSnapshot, LOOP, RECOVERY_WORK, SKIP,
     WORK_LIMIT, charge,
 };
 use crate::code::{BodyIndex, ProgramImage, patch::Dependency};
@@ -366,11 +366,9 @@ impl Selection {
         {
             return Ok(None);
         }
-        let retry = root.sample.retry.lock().expect("retry");
-        let recover =
-            snapshot.general(root).is_some() || matches!(*retry, Retry::Ready(Kind::Recovery));
-        let isolated = matches!(*retry, Retry::Ready(Kind::Alone) | Retry::Waiting(_));
-        drop(retry);
+        let kind = root.sample.selection_kind();
+        let recover = snapshot.general(root).is_some() || kind == Kind::Recovery;
+        let mut isolated = kind == Kind::Alone;
         let mut pending = VecDeque::from([(root.address, true)]);
         let mut visited = HashSet::new();
         let mut public = Vec::new();
@@ -405,7 +403,12 @@ impl Selection {
             };
             budget = left;
             let projected = project(snapshot, body, &body.input, root.id.image, program);
-            if !isolated {
+            if isolated {
+                // A leaf already has its entire context, even after a split.
+                isolated = direct_inputs(&projected)
+                    .chain(lexical_inputs(&projected))
+                    .any(|target| target != i && target != u32::MAX);
+            } else {
                 pending.extend(direct_inputs(&projected).map(|i| (i, demand)));
                 // Constructing a closure does not sample its body.
                 pending.extend(lexical_inputs(&projected).map(|i| (i, false)));
@@ -417,9 +420,9 @@ impl Selection {
                 && body.id.image == root.id.image
                 && (i == root.address || snapshot.current(i).is_none())
                 && (i == root.address
-                    || match *body.sample.retry.lock().expect("retry") {
-                        Retry::Ready(Kind::Alone) | Retry::Waiting(_) => false,
-                        Retry::Ready(Kind::Recovery) => true,
+                    || match body.sample.selection_kind() {
+                        Kind::Alone => false,
+                        Kind::Recovery => true,
                         _ => !recover || snapshot.general(body).is_some(),
                     })
                 && let Some(left) = charge(&body.input, publish)

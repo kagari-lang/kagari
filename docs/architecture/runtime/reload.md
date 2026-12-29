@@ -268,14 +268,22 @@ leaves a detectable change at the next outer boundary. On a match the
 actor reuses its view without a lock or clone. A fixed actor can observe
 worker updates until its revision retires. Its snapshot then stays fixed.
 
-A declined group does not identify a failed callee. Keep its projections
-and retry members independently on fresh demand. This also covers an
-omitted secondary entry in an accepted group. An isolated backend error
-or cancellation can retry after a new destination or native publication.
-A deterministic rejection can stop sampling. Split a cold group if even
-the resident snapshot leaves insufficient space. When only superseded
-readers prevent admission, preserve the full context until refund.
-If a valid image cannot fit alongside
+A declined group does not identify a failed callee. Retry members
+independently on fresh demand, including omitted secondary entries.
+The split belongs to one revision. A queued retry for A can include B
+again after a patch, even if the previous attempt was waiting for space.
+A refusal with missing inputs can retry after publication. A deterministic
+rejection with complete inputs can stop sampling.
+
+Record only successful split roots that actually omitted callees in
+`Entries.isolated`. Hits use the installed code without polling for upgrades.
+At the next semantic publication, return those roots to their general
+entries and reopen grouped recovery. Even an unrelated edit can free
+space. Complete leaves keep their entries. Old views retain their code.
+
+Split a cold or reclaimed group if the resident snapshot leaves
+insufficient space. When only superseded readers prevent admission, preserve the
+full context until refund. If a valid image cannot fit alongside
 other live allocations, remember its measured cost weakly against the
 destination, visible generation and selection kind. Wait for room or reconsider
 on a different destination. The interpreter remains available throughout.

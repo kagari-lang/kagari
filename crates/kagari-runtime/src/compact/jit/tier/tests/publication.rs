@@ -698,3 +698,194 @@ fn a_cold_group_sweeps_retired_code_before_splitting() {
     run(&next, 0, &compiler);
     assert_eq!(next.stats().code_bytes, 8);
 }
+
+struct CancelGroup;
+
+// SAFETY: the cancelled attempt never supplies executable code.
+unsafe impl JitPreparation for CancelGroup {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        _: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        assert_eq!(bodies, [Some(pair()), Some(empty())]);
+        Err(JitPreparationError::Cancelled)
+    }
+}
+
+fn demand(
+    tier: &JitCache,
+    receiver: &Receiver<CompileRequest>,
+    index: u32,
+) -> Option<CompileRequest> {
+    let view = tier.capture(tier.epoch());
+    for _ in 0..COLD {
+        tier.sample_body(view.snapshot.body(index).unwrap(), Some(&view), false);
+    }
+    receiver.try_recv().ok()
+}
+
+fn replace_leaf(tier: &JitCache, index: u32) -> JitCache {
+    let cancel = CancellationToken::default();
+    let n = index as usize + 1;
+    let mut inputs = vec![None; n];
+    inputs[n - 1] = Some(empty());
+    let edit = Changes::prepare(
+        n,
+        replaced(0, [index]),
+        inputs,
+        (1, &[], &bindings(n)),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let next = tier.successor(tier.queue.clone());
+    let mut commit = next.stage(tier, &edit, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    next
+}
+
+#[test]
+fn a_cancelled_group_does_not_trim_the_next_revision() {
+    #[derive(Clone, Copy)]
+    enum Attempt {
+        Queued,
+        Declined,
+        Installed,
+    }
+
+    for attempt in [Attempt::Queued, Attempt::Declined, Attempt::Installed] {
+        let (queue, receiver) = Queue::channel(1);
+        let clock = queue.published.clone();
+        let tier = JitCache::new(queue, vec![Some(pair()), Some(empty())]);
+        let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+        demand(&tier, &receiver, 0)
+            .unwrap()
+            .run(&CancelGroup, &clock);
+        assert_eq!(tier.epoch(), 0);
+        let job = demand(&tier, &receiver, 0).unwrap();
+        let queued = match attempt {
+            Attempt::Queued => Some(job),
+            Attempt::Installed => {
+                job.run(&compiler, &clock);
+                assert_eq!(tier.image(0, tier.epoch()).unwrap().text, 4);
+                let snapshot = tier.state.read();
+                let root = snapshot.body(0).unwrap();
+                assert_eq!(root.sample.count.load(Ordering::Relaxed), SKIP);
+                None
+            }
+            Attempt::Declined => {
+                job.run(&ProjectionOnly::default(), &clock);
+                assert_eq!(tier.epoch(), 0);
+                None
+            }
+        };
+        assert!(demand(&tier, &receiver, 0).is_none());
+        let next = replace_leaf(&tier, 1);
+        queued
+            .or_else(|| demand(&next, &receiver, 0))
+            .unwrap()
+            .run(&compiler, &clock);
+        assert_eq!(next.image(0, next.epoch()).unwrap().text, 8);
+        assert!(demand(&next, &receiver, 0).is_none());
+        if matches!(attempt, Attempt::Installed) {
+            assert_eq!(tier.image(0, tier.epoch()).unwrap().text, 4);
+        }
+    }
+}
+
+#[test]
+fn a_cold_split_expires_when_a_patch_releases_the_budget() {
+    for (budget, retry) in [(8, false), (8, true), (6, true)] {
+        let (queue, receiver) = Queue::channel(1);
+        let clock = queue.published.clone();
+        let mut tier = JitCache::new(queue, vec![Some(pair()), Some(empty()), Some(empty())]);
+        tier.limit(|state| state.text_limit = budget);
+        let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+        demand(&tier, &receiver, 2)
+            .unwrap()
+            .run(&UnitCompiler(AtomicUsize::new(1), Mutex::default()), &clock);
+        demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
+        assert!(tier.image(0, tier.epoch()).is_none());
+        assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 4);
+        if retry {
+            demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
+            if budget == 8 {
+                assert_eq!(tier.image(0, tier.epoch()).unwrap().text, 4);
+            } else {
+                let snapshot = tier.state.read();
+                let root = snapshot.body(0).unwrap();
+                assert!(matches!(
+                    *root.sample.retry.lock().unwrap(),
+                    Retry::Waiting(_)
+                ));
+            }
+        }
+        let mut next = replace_leaf(&tier, 2);
+        let reader = tier.capture(tier.epoch());
+        drop(tier);
+        next.limit(|state| state.text_limit = 8);
+        assert_eq!(
+            next.state.read().body(1).unwrap().sample.selection_kind(),
+            Kind::Cold
+        );
+        demand(&next, &receiver, 0).unwrap().run(&compiler, &clock);
+        assert!(next.image(0, next.epoch()).is_none());
+        drop(reader);
+        for _ in 0..5 {
+            if let Some(job) = demand(&next, &receiver, 0) {
+                job.run(&compiler, &clock);
+            }
+        }
+        assert_eq!(next.image(0, next.epoch()).unwrap().text, 8);
+        assert!(demand(&next, &receiver, 0).is_none());
+    }
+}
+
+#[test]
+fn an_unrelated_patch_can_still_fit_the_standalone_caller() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut tier = JitCache::new(
+        queue,
+        vec![Some(pair()), Some(empty()), Some(empty()), Some(empty())],
+    );
+    tier.limit(|s| s.text_limit = 8);
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    demand(&tier, &receiver, 2)
+        .unwrap()
+        .run(&UnitCompiler(AtomicUsize::new(1), Mutex::default()), &clock);
+    for _ in 0..2 {
+        demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
+    }
+    assert_eq!(tier.image(0, tier.epoch()).unwrap().text, 4);
+    let mut next = replace_leaf(&tier, 3);
+    drop(tier);
+    next.limit(|s| s.text_limit = 8);
+    for _ in 0..5 {
+        if let Some(job) = demand(&next, &receiver, 0) {
+            job.run(&compiler, &clock);
+        }
+    }
+    assert_eq!(next.image(0, next.epoch()).unwrap().text, 4);
+    assert!(next.image(2, next.epoch()).is_some());
+    assert!(demand(&next, &receiver, 0).is_none());
+}
+
+#[test]
+fn a_declined_projection_cut_can_retry_with_a_smaller_callee() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut child = empty();
+    child.slots.resize(RECOVERY_WORK, ValueType::I32);
+    let tier = JitCache::new(queue, vec![Some(pair()), Some(child)]);
+    demand(&tier, &receiver, 0)
+        .unwrap()
+        .run(&ProjectionOnly::default(), &clock);
+    assert!(demand(&tier, &receiver, 0).is_none());
+    let next = replace_leaf(&tier, 1);
+    let compiler = Pair(Arc::downgrade(&next.cursor), AtomicUsize::default());
+    demand(&next, &receiver, 0).unwrap().run(&compiler, &clock);
+    assert_eq!(next.image(0, next.epoch()).unwrap().text, 8);
+}

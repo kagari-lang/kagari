@@ -13,6 +13,7 @@ use rpds::{HashTrieMapSync, HashTrieSetSync};
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashSet,
+    mem,
     ops::Bound::{Excluded, Unbounded},
     sync::{
         Arc,
@@ -110,6 +111,8 @@ pub(super) struct Entries {
     rows: HashTrieMapSync<BodyId, CachedEntry, FxBuildHasher>,
     consumers: HashTrieMapSync<Dependency, HashTrieSetSync<BodyId>>,
     allocations: HashTrieMapSync<usize, usize>,
+    // Successful Tiered singletons that omitted callees during a split.
+    pub(super) isolated: HashTrieSetSync<BodyId>,
     proofs: usize,
     pub(super) worker_bytes: usize,
     bytes: usize,
@@ -149,6 +152,7 @@ impl Entries {
                     .size()
                     .saturating_mul(size_of::<(usize, usize)>()),
             )
+            .saturating_add(self.isolated.size().saturating_mul(size_of::<BodyId>()))
             .saturating_add(self.dependency_bytes())
     }
 
@@ -494,7 +498,14 @@ impl JitSnapshot {
             changes.retired.len().saturating_mul(2).saturating_add(64),
             cancel,
         )?;
+        // Only partial singletons need a fresh attempt at the next edit.
+        // Keep their general route and reuse the normal recovery protocol.
+        let isolated = mem::take(&mut self.index.isolated);
         let mut affected = HashSet::new();
+        for &id in &isolated {
+            cancel.check().map_err(|_| "cancelled")?;
+            affected.insert(id);
+        }
         for fact in &changes.facts {
             cancel.check().map_err(|_| "cancelled")?;
             if let Some(users) = self.index.consumers.get(fact) {
@@ -530,7 +541,7 @@ impl JitSnapshot {
             let current = row
                 .current
                 .as_ref()
-                .filter(|facts| !retired && !changed(facts));
+                .filter(|facts| !retired && !isolated.contains(&id) && !changed(facts));
             let rebound = row
                 .rebound
                 .as_ref()

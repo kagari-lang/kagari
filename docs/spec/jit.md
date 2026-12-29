@@ -142,7 +142,9 @@ can return to the interpreter on the next adoption to make room for a
 replacement. This cannot withdraw code from an active call.
 An Eager recovery keeps its admitted general entry available if the
 replacement loses its proof. A cancelled or failed isolated compilation
-can retry on demand after a subsequent publication. Temporary pressure
+can retry on demand after a subsequent publication. A temporary split
+cannot restrict the next revision's compilation inputs, even if a
+standalone entry was installed before the edit. Temporary pressure
 from older readers does not by itself force a smaller projection.
 At the Compact layer, `Program::tiered_stats` describes its exact image
 and `SharedProgram::tiered_stats` describes the current publication. Each
