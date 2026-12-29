@@ -47,20 +47,20 @@ Read across a row before approving a change. Numbers identify subjects, not impl
 
 | Order | Design | Recommendation and discriminating control | Standalone model |
 | --- | --- | --- | --- |
-| 1 | [09 · Heap and GC](architecture/managed-memory.md) · [Pacing](architecture/collection-pacing.md) | Keep W6, bitmap slots and current age. Fewer polls may hide debt; a smaller class can pin an extra page per actor. | `allocation_runs.rs` · `gc_pacing.rs` |
-| 1 | [07 · Engine and VM](architecture/execution-engine.md) · [Data model](architecture/execution-data-model.md) | Use independent frames. A machine → VM call returns to an explicit destination. A capacity miss must not reselect or replay. | `activation_handoff.py` · `execution_storage.rs` |
-| 1 | [12 · ABI and backends](architecture/native-backends.md) | Share obligations, not emitters. Equal stack bounds can hide exchanged targets. Prove the [private ABI](native-call-abi.md) on final routes. | `backend_admission.rs` |
-| 1 | [11 · Native optimizer](architecture/native-optimizer.md) | Commit rewritten body, facts, assumptions and recovery together. Retain all remaining join arguments even after a use disappears. | `optimizer_commit.rs` |
-| 2 | [01 · Identity and types](architecture/identity-and-types.md) | Trial structural `Ty` for Runtime aggregate lookup. Equal stride proves neither application membership nor live authority. | `type_identity.rs` |
-| 2 | [08 · Object and value model](architecture/object-and-value-model.md) · [Storage](architecture/value-storage.md) | Separate storage from transport. Compare scalar array ordering first; a whole-child copy can overwrite a field in its padding. | `value_layout.rs` |
-| 2 | [04 · Compact and verification](architecture/bytecode-and-verification.md) | Consume the immutable seal into preparation. Never reuse a post-transfer root map to cover the transfer's inputs. | `verified_facts.rs` |
-| 2 | [06 · Linking and code management](architecture/linking-and-code-management.md) | Share initial numbering through 04's directory view. Distinguish defining code, saved descriptors and current ordinary calls. | `code_retirement.rs` |
-| 3 | [10 · Async and scheduling](architecture/async-and-scheduling.md) | Consider an explicit dispatch-counted turn, not an implicit yield. Splitting a drain changes adoption and can change 11 to 42. | `scheduler_turn.rs` |
-| 3 | [13 · Host and SDK](architecture/host-and-sdk.md) | Derive rights from the installed adapter and recheck loans. A callback can complete while its returned alias must still be refused. | `host_adapter.rs` |
-| 3 | [14 · Core, Alloc and Std](architecture/standard-library.md) | Move bundled map naming to Std; keep algorithms in Script. Preserve dense iteration across reserve; compare reset before replacing rows. | `collection_storage.rs` |
-| 4 | [02 · Frontend and tools](architecture/frontend-and-semantics.md) | Let Sema classify, Analyzer present. A new blanket implementation can invalidate a previously negative lookup. | `semantic_reads.rs` |
-| 4 | [03 · Compiler and MIR](architecture/compiler-and-mir.md) | Process sorted per-batch supplier deltas; parallelize only independent expansion families. Preserve first origins and order. | `mir_demand.rs` |
-| 4 | [05 · Build and incremental](architecture/build-and-incremental.md) | Defer old graph admission until projected edit eligibility. One changed body still need not imply one visited directory row. | `build_reuse.rs` |
+| 1 | [09 · Heap and GC](architecture/managed-memory.md) · [Pacing](architecture/collection-pacing.md) | Keep W6, bitmap slots and current age. Fewer polls may hide debt; a smaller class can pin an extra page per actor. | [`allocation_runs.rs`](../../../benchmarks/tools/allocation_runs.rs) · [`gc_pacing.rs`](../../../benchmarks/tools/gc_pacing.rs) |
+| 1 | [07 · Engine and VM](architecture/execution-engine.md) · [Data model](architecture/execution-data-model.md) | Use independent frames. A machine → VM call returns to an explicit destination. A capacity miss must not reselect or replay. | [`activation_handoff.py`](../../../benchmarks/tools/activation_handoff.py) · [`execution_storage.rs`](../../../benchmarks/tools/execution_storage.rs) |
+| 1 | [12 · ABI and backends](architecture/native-backends.md) | Share obligations, not emitters. Equal stack bounds can hide exchanged targets. Prove the [private ABI](native-call-abi.md) on final routes. | [`backend_admission.rs`](../../../benchmarks/tools/backend_admission.rs) |
+| 1 | [11 · Native optimizer](architecture/native-optimizer.md) | Commit rewritten body, facts, assumptions and recovery together. Retain all remaining join arguments even after a use disappears. | [`optimizer_commit.rs`](../../../benchmarks/tools/optimizer_commit.rs) |
+| 2 | [01 · Identity and types](architecture/identity-and-types.md) | Trial structural `Ty` for Runtime aggregate lookup. Equal stride proves neither application membership nor live authority. | [`type_identity.rs`](../../../benchmarks/tools/type_identity.rs) |
+| 2 | [08 · Object and value model](architecture/object-and-value-model.md) · [Storage](architecture/value-storage.md) | Separate storage from transport. Compare scalar array ordering first; a whole-child copy can overwrite a field in its padding. | [`value_layout.rs`](../../../benchmarks/tools/value_layout.rs) |
+| 2 | [04 · Compact and verification](architecture/bytecode-and-verification.md) | Consume the immutable seal into preparation. Never reuse a post-transfer root map to cover the transfer's inputs. | [`verified_facts.rs`](../../../benchmarks/tools/verified_facts.rs) |
+| 2 | [06 · Linking and code management](architecture/linking-and-code-management.md) | Share initial numbering through 04's directory view. Distinguish defining code, saved descriptors and current ordinary calls. | [`code_retirement.rs`](../../../benchmarks/tools/code_retirement.rs) |
+| 3 | [10 · Async and scheduling](architecture/async-and-scheduling.md) | Consider an explicit dispatch-counted turn, not an implicit yield. Splitting a drain changes adoption and can change 11 to 42. | [`scheduler_turn.rs`](../../../benchmarks/tools/scheduler_turn.rs) |
+| 3 | [13 · Host and SDK](architecture/host-and-sdk.md) | Derive rights from the installed adapter and recheck loans. A callback can complete while its returned alias must still be refused. | [`host_adapter.rs`](../../../benchmarks/tools/host_adapter.rs) |
+| 3 | [14 · Core, Alloc and Std](architecture/standard-library.md) | Move bundled map naming to Std; keep algorithms in Script. Preserve dense iteration across reserve; compare reset before replacing rows. | [`collection_storage.rs`](../../../benchmarks/tools/collection_storage.rs) |
+| 4 | [02 · Frontend and tools](architecture/frontend-and-semantics.md) | Let Sema classify, Analyzer present. A new blanket implementation can invalidate a previously negative lookup. | [`semantic_reads.rs`](../../../benchmarks/tools/semantic_reads.rs) |
+| 4 | [03 · Compiler and MIR](architecture/compiler-and-mir.md) | Process sorted per-batch supplier deltas; parallelize only independent expansion families. Preserve first origins and order. | [`mir_demand.rs`](../../../benchmarks/tools/mir_demand.rs) |
+| 4 | [05 · Build and incremental](architecture/build-and-incremental.md) | Defer old graph admission until projected edit eligibility. One changed body still need not imply one visited directory row. | [`build_reuse.rs`](../../../benchmarks/tools/build_reuse.rs) |
 
 Correctness questions take precedence regardless of order. In particular, resolve
 [GC H1–H2](../../review/gc.md#high-priority) before using stress coverage as proof,
@@ -68,9 +68,7 @@ check [wait handoff and cleanup](../../review/runtime.md#wait-handoff-and-cleanu
 and reproduce the [Host method arity discrepancy](../../review.md#embedding-and-tooling-gaps).
 None requires accepting a subsystem rewrite.
 
-The last column identifies local companion experiments under `benchmarks/tools/`,
-not prerequisites for the repository benchmarks. Model commands in the individual
-proposals assume those separate files are present. With the local runner, use
+Run [the model suite](../../../benchmarks/tools/architecture_models.py) from the root:
 `uv run python benchmarks/tools/architecture_models.py 09 12` for selected topics
 or omit IDs for all. This runs correctness controls, **not** timings, integrated
 Kagari tests or a CI matrix. See separate [layout](../../performance/values.md#independent-scalar-layout-controls)
@@ -251,6 +249,8 @@ witness or implementation to extend; a row does not assert integrated coverage.
 | [Large single edit](architecture/build-and-incremental.md) | Reuse follows actual answers, including negative dependencies. Program demand survives optimization. | Compare leaf hit, late miss and changed impl; count old admission, rechecks, emission, reopen and peak simultaneous ownership. |
 
 ### First long validation run: production W6, no design changes
+
+Use the [machine assignments](../../../benchmarks/architecture.md) for independent runs.
 
 Use only checked-in drivers. Freeze one revision, host, toolchains, features,
 parallelism and cache conditions. Smoke-test each route before scaling. Run timed

@@ -18,6 +18,7 @@ for paired acceptance and separate precision runs. `run awfy` still
 provides reduced VM experiments and `run awfy --full --engines vm,lua`
 compares live official-size inputs. See the [AWFY guide](suites/awfy/README.md)
 for reference refresh, result freezes and scoring.
+For independent runs on multiple machines, use the [architecture validation assignments](architecture.md).
 The suites below answer narrower questions. Compare their rows individually;
 do not combine them into a language score.
 
