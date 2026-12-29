@@ -10,15 +10,17 @@ use crate::{
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK},
     jit::{
-        CallTarget, JitBanks, JitBody, JitEntry, JitEntryFn, JitImage,
+        Assumption, CallTarget, JitBanks, JitBody, JitEntry, JitEntryFn, JitImage,
         JitInstruction::{Copy, CopyRoot, Dispatch},
         JitSlot, JitVmCtx, ScalarTerminator,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
+    cell::Cell,
+    ptr,
     sync::{Arc, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const URI: &str = "compact-kernel-async-closure-reload.kgr";
@@ -92,6 +94,8 @@ unsafe impl JitPreparation for Compiler {
                 };
                 assert_eq!((pc, result, body.ref_count, body.param_count), (5, 4, 1, 1));
                 assert_eq!(dispatch.call.pc, 3);
+                let args = dispatch.call.args.scalars;
+                assert_eq!((args.base, args.count), (3, 1));
                 assert_eq!(dispatch.call.target, CallTarget::Closure(2));
                 let [arm] = dispatch.arms.as_ref() else {
                     panic!("expected one guarded target")
@@ -107,7 +111,11 @@ unsafe impl JitPreparation for Compiler {
                     .unwrap();
                 gate.recv_timeout(WAIT).unwrap();
                 // SAFETY: the caller shape above requires the ordinary closure callback at word three.
-                entries[index] = Some(unsafe { JitEntry::new(replay, 16384, 0) });
+                entries[index] = Some(unsafe {
+                    JitEntry::new(replay::<false>, 16384, 0)
+                        .with_current(replay::<true>, 16384, 0, false)
+                        .with_assumptions(Box::new([Assumption::Private(arm.target as u32)]))
+                });
                 break;
             }
             if body.param_count != 2 || body.group_result.is_some() {
@@ -136,15 +144,27 @@ unsafe impl JitPreparation for Compiler {
     }
 }
 
-unsafe extern "C" fn replay(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+thread_local! {
+    static PREDICTED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+unsafe extern "C" fn replay<const CURRENT: bool>(
+    ctx: *mut JitVmCtx,
+    args: *const u64,
+    out: *mut u64,
+) -> i32 {
+    PREDICTED.set(Some(CURRENT));
     // SAFETY: copy the verified receiver from root zero into local one,
-    // snapshot the one scalar argument before handing control to Runtime.
+    // stage the verified scalar at word three before handing control to Runtime.
     unsafe {
         let ctx = &mut *ctx;
         let roots = (*ctx.runtime.cast::<JitBanks>()).roots;
         roots.add(1).write(roots.read());
-        let delta = args.read();
-        let status = (ctx.call)(ctx.runtime, 3, &delta, out);
+        (*ctx.runtime.cast::<JitBanks>())
+            .scalars
+            .add(3)
+            .write(args.read());
+        let status = (ctx.call)(ctx.runtime, 3, ptr::null(), out);
         if status == JIT_STATUS_OK {
             ctx.return_pc = 5;
         }
@@ -206,6 +226,77 @@ fn invoke(
     assert!(matches!(vm.run_named(&call,&args,cancel),Ok(Value::Scalar(n)) if n==expected));
 }
 
+fn compile_consumer(shared: &SharedProgram, batches: &mpsc::Receiver<Batch>) -> Batch {
+    {
+        // Sample only the consumer.
+        let (call, image) = shared.bind_export("invoke").unwrap();
+        let body = image.function(image.resolve_named(&call).unwrap()).unwrap();
+        let backend = image.compiled.backend().unwrap();
+        let mut view = None;
+        backend.refresh(&mut view);
+        let input = view
+            .as_ref()
+            .unwrap()
+            .lookup(body.native_index.unwrap().index(), None)
+            .unwrap();
+        for _ in 0..128 {
+            backend.sample_body(input, None, false);
+        }
+    }
+    batches.recv_timeout(WAIT).unwrap()
+}
+
+#[test]
+fn a_published_guard_loses_its_prediction_when_only_the_factory_changes() {
+    let cancel = CancellationToken::default();
+    let (events, batches) = mpsc::channel();
+    let (shared, mut vm) = setup(Some(events), &cancel);
+    let _pressure = shared.committed().exhaust_closure_tags();
+    let old = make(&mut vm, &shared, 17, &cancel);
+    let original = tag(&vm, &old);
+    let queued = compile_consumer(&shared, &batches);
+    assert_eq!(queued.tag, original);
+    queued.resume.send(()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while shared.snapshot().compiled.stats().unwrap().entries == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let identity = || {
+        let (call, image) = shared.bind_export("invoke").unwrap();
+        image
+            .code
+            .ordinary(image.resolve_named(&call).unwrap())
+            .unwrap()
+            .id()
+    };
+    invoke(&mut vm, &shared, &old, 17, &cancel);
+    assert_eq!(PREDICTED.take(), Some(true));
+    let before = identity();
+    let second = SOURCE.replace("|delta: i32| seed", "|delta: i32| seed + 1");
+    publish(&shared, SOURCE, &second, &cancel);
+    assert_eq!(identity(), before);
+    assert_eq!(shared.snapshot().compiled.stats().unwrap().entries, 0);
+    invoke(&mut vm, &shared, &old, 17, &cancel);
+    assert_eq!(PREDICTED.take(), Some(false));
+    drop(old);
+    // SAFETY: the actor is idle with no unregistered roots.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    // Supply another predictor in the new input so the new factory is
+    // assigned a tag without having to replace the original consumer.
+    let mut third = SOURCE.replace("|delta: i32| seed", "|delta: i32| seed + 2");
+    third.push_str(
+        &SOURCE[SOURCE.find("pub fn invoke").unwrap()..SOURCE.find("pub async").unwrap()]
+            .replace("invoke", "other"),
+    );
+    publish(&shared, &second, &third, &cancel);
+    assert_eq!(identity(), before);
+    let new = make(&mut vm, &shared, 29, &cancel);
+    assert_eq!(tag(&vm, &new), original);
+    invoke(&mut vm, &shared, &new, 31, &cancel);
+    assert_eq!(PREDICTED.take(), Some(false));
+}
+
 #[test]
 fn tag_reuse_after_collection_rejects_late_guarded_input() {
     let cancel = CancellationToken::default();
@@ -223,24 +314,7 @@ fn tag_reuse_after_collection_rejects_late_guarded_input() {
     }
     .unwrap();
     let retired = Arc::downgrade(&lease.body.unit);
-    {
-        // Sample only the consumer. Its suspended projection still carries
-        // the target's short tag when the worker completes three edits later.
-        let (call, image) = shared.bind_export("invoke").unwrap();
-        let body = image.function(image.resolve_named(&call).unwrap()).unwrap();
-        let backend = image.compiled.backend().unwrap();
-        let mut view = None;
-        backend.refresh(&mut view);
-        let input = view
-            .as_ref()
-            .unwrap()
-            .lookup(body.native_index.unwrap().index(), None)
-            .unwrap();
-        for _ in 0..128 {
-            backend.sample_body(input, None, false);
-        }
-    }
-    let waiting = batches.recv_timeout(WAIT).unwrap();
+    let waiting = compile_consumer(&shared, &batches);
     assert_eq!(waiting.tag, original);
 
     let replacement = |n| {

@@ -202,7 +202,7 @@ for a new site using an existing import.
 
 A revision owns a `ProgramImage` and, when enabled, a `JitCache`.
 A drive borrows its frozen `JitSnapshot`. Once the interpreter selects a
-body, its `BodyId` indexes a page of optional `CachedEntry` rows. A
+body, its `BodyId` selects a single optional `CachedEntry` row. A
 `MachineCode` borrows its entry from a shared `CompileResult` containing
 the validated image, storage owner and origin map. Reading a hit needs
 no lock, weak upgrade or ownership transfer. Missing optional entries
@@ -260,21 +260,54 @@ omitted secondary entry in an accepted group. An isolated failure ends
 that attempt for the definition. If a valid image cannot fit alongside
 other live allocations, remember its measured cost weakly against the
 destination, visible generation and selection kind. Wait for room or reconsider
-on a different destination. A neighbor may have populated the missing
-page. The interpreter remains available throughout.
+on a different destination. The interpreter remains available throughout.
 
 The installation cursor serializes final worker integration with the
 affected part of a semantic commit. If a worker finishes first, the edit
-starts from that directory, including unrelated new entries in a shared
-page. If the edit wins, the worker must still have the right destination
+starts from that directory, including unrelated new entries. If the edit wins, the worker must still have the right destination
 and matching definitions. A worker's clock can also advance for an
 unrelated installation. This can cause an extra refresh at the next
 outer boundary. It cannot invalidate a draft. Publish only after the
 cancellable traversal succeeds. No actor waits on the compiler.
 
-Reverse edges name the assumptions consumed by the final optimization.
-If `tick` inlines `apply` after folding `damage`, changing `damage`
-invalidates the shortcut in `tick` even when `apply` has no native entry.
+### Final optimization consumers
+
+The patch linker builds `ChangedFacts` for a JIT destination, even when
+the predecessor cache is empty. It identifies displaced definitions and
+the addresses to retire, changed `Binding(FunctionRef)` slots, and
+`Receivers(ViewId)` for new applications and their ancestor views.
+Interface aliases keep the installed view identity. The interpreter
+does not allocate or consult this index.
+
+Each compilation reports folded inputs, private transfers and any
+receiver-set proofs. The [index](../../../crates/kagari-runtime/src/compact/jit/tier/index.rs)
+translates these through the checked origins of that artifact. Follow
+private implementations once per root through cycles, even when a child
+also has a public entry. Stop at folded evidence. A predicted closure
+can belong to a different factory and has no ordinary slot. Record its
+`Definition(BodyId)` in the same index so retiring the factory revokes
+the prediction before its short tag can be reused. Private ordinary
+calls inside the closure contribute their own proofs.
+
+Each root pays for its direct evidence and has a bounded allowance for
+repeated private expansion. A private ring cannot produce a quadratic
+index or spend the allowance of an independent root. Exhaustion leaves
+the general entry available regardless of artifact order.
+
+For example, if `tick` calls a private `apply` which folds `damage`,
+changing `damage` invalidates both consumers. A different body that
+calls `apply` through an ordinary slot with conservative effects stays
+valid. An independent optimization of the public `apply` cannot change
+the private copy's proof.
+
+A single persistent reverse index maps a fact to consuming body IDs.
+The general entry, current implementation and optional retained expansion
+share one row. The latter two keep their own evidence. A successor
+collects just the changed keys' consumers and retired bodies, removes
+expired proofs and exports and re-enables sampling after publication.
+No reload traversal follows ordinary calls. An unreachable row loses
+all reverse edges when removed.
+
 A reachable ordinary fallback can sample again. An old loop can still
 bind an unchanged compatible leaf, so initial eager export selection
 includes actual direct and interface destinations. Later batches can
@@ -284,7 +317,7 @@ stack and GC conditions before using it. Never repeat an admitted effect.
 Private staging can still be cancelled. The final semantic check precedes
 both the cursor switch and the epoch store. Apply sampling resets only
 after success. If an internal draft is staged again, rebuild initial
-ownership counts and weak loop registrations against the predecessor.
+ownership counts against the predecessor.
 A public update remains single-use. Dropping the last closure needs no cache callback. A later writer
 checks the weak unit during bounded maintenance. Its last machine allocation
 owner and its last index row can have different lifetimes.

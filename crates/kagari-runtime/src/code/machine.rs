@@ -2,7 +2,8 @@
 //! Ordinary slots do not cover generated children. Reuse holes only in a
 //! new publication.
 use super::{
-    BodyIndex, BodyRef, LinkError, PreparedFunc, StaticBinding, WireSlots, poll, units::Unit,
+    BodyIndex, BodyRef, LinkError, PreparedFunc, StaticBinding, WireSlots, patch::ChangedFacts,
+    poll, units::Unit,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::JitBody;
@@ -50,7 +51,7 @@ impl Addresses {
     pub(super) fn remove(
         &mut self,
         unit: &Unit,
-        retired: &mut Vec<u32>,
+        mut changes: Option<&mut ChangedFacts>,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         let mut pending = vec![head(unit)];
@@ -69,9 +70,11 @@ impl Addresses {
             for (_, body) in owner.members() {
                 poll(cancel)?;
                 let key = address(body);
+                if let Some(changes) = &mut changes {
+                    changes.retire(self.get(key).unwrap().id(), key.index());
+                }
                 self.rows.set_mut(key.0 as usize, None);
                 self.free.push_back_mut(key);
-                retired.push(key.0);
             }
         }
         Ok(())

@@ -288,7 +288,10 @@ fn validate(
         };
         let body = body.as_ref().ok_or_else(invalid)?;
         for &assumption in entry.assumptions() {
-            if bodies.get(assumption as usize).is_none_or(Option::is_none) {
+            if bodies
+                .get(assumption.input() as usize)
+                .is_none_or(Option::is_none)
+            {
                 return Err(invalid());
             }
         }

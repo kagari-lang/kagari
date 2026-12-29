@@ -1746,6 +1746,26 @@ pub struct JitLeafBinding {
     pub signature: u32,
 }
 
+/// Evidence consumed by one final native implementation or its export.
+/// Indices refer to inputs of this compilation, never live runtime slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Assumption {
+    /// Folded, expanded, or used to justify a final physical proof.
+    Binding(u32),
+    /// The linked private implementation contributes its own evidence.
+    Private(u32),
+    /// An unguarded decision used the receiver set of this interface site.
+    Receivers { input: u32, pc: u32 },
+}
+
+impl Assumption {
+    pub fn input(self) -> u32 {
+        match self {
+            Self::Binding(i) | Self::Private(i) | Self::Receivers { input: i, .. } => i,
+        }
+    }
+}
+
 /// One exact body. Only the current binding may assume that ordinary
 /// calls still select the implementations from this compilation.
 #[derive(Debug)]
@@ -1755,7 +1775,7 @@ pub struct JitEntry {
     general: JitCode,
     current: JitCode,
     retained_current: bool,
-    assumptions: Box<[u32]>,
+    assumptions: Box<[Assumption]>,
     local_roots: Option<Arc<roots::LocalRoots>>,
     leaf: Option<(JitLeafFn, usize)>,
     code_bytes: usize,

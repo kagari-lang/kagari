@@ -535,7 +535,15 @@ mod tests {
             site,
             layout,
         })));
-        let changes = Changes::prepare(4, vec![], bodies, (0, &[]), None, &cancel).unwrap();
+        let changes = Changes::prepare(
+            4,
+            Default::default(),
+            bodies,
+            (0, &[], &[None; 4]),
+            None,
+            &cancel,
+        )
+        .unwrap();
         let (snapshot, _) = changes.apply(JitSnapshot::default(), &cancel).unwrap();
         let batch = Selection::new(&snapshot, snapshot.body(2).unwrap(), None)
             .unwrap()

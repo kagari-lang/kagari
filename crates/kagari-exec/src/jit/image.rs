@@ -1,5 +1,5 @@
 //! Storage for one compiled unit. Compaction preserves the original body IDs.
-use super::{JitCode, JitEntry, JitEntryFn, JitImage, JitLeafFn};
+use super::{Assumption, JitCode, JitEntry, JitEntryFn, JitImage, JitLeafFn};
 use crate::{abi::native::NativeCodeOwner, roots};
 use std::{mem::size_of_val, sync::Arc};
 
@@ -75,17 +75,17 @@ impl JitEntry {
     ///
     /// # Safety
     /// The list must cover [Self::assumptions] for this entry and its export.
-    pub unsafe fn with_assumptions(mut self, inputs: Box<[u32]>) -> Self {
+    pub unsafe fn with_assumptions(mut self, inputs: Box<[Assumption]>) -> Self {
         self.assumptions = inputs;
         self
     }
 
-    /// Sorted unique compilation input indices used by the current entry
+    /// Unique compilation inputs and private transfers used by the current entry
     /// or its exported leaf. Includes absorbed implementations even without
     /// a standalone entry. Follow linked dependencies in this same image
     /// through cycles, independent of each target's public eligibility.
     /// The general entry needs none of these bindings.
-    pub fn assumptions(&self) -> &[u32] {
+    pub fn assumptions(&self) -> &[Assumption] {
         &self.assumptions
     }
 

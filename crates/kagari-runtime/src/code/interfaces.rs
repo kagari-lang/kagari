@@ -1,4 +1,8 @@
-use super::{ClosureTarget, ExecPc, LinkError, PreparedFunc, Published, Revision, WireSlots, poll};
+use super::{
+    ClosureTarget, ExecPc, LinkError, PreparedFunc, Published, Revision, WireSlots,
+    patch::{ChangedFacts, Dependency},
+    poll,
+};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     evidence::Dispatch,
@@ -7,6 +11,7 @@ use kagari_bytecode::{
         contract::{Call, Row, Table},
     },
     verify::VerifiedVTableAbi,
+    word::Opcode,
 };
 use kagari_exec::{abi::representation::SlotType, ids::FunctionRef, jit::JitVmCtx};
 use kagari_types::{
@@ -54,7 +59,7 @@ pub(crate) struct ReflectedInterfaceCall {
     pub(crate) call: InterfaceCall,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ViewId(u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +115,43 @@ unsafe extern "C" fn method_slot(
     }
 }
 
+impl PreparedFunc {
+    pub(crate) fn receiver_view(&self, pc: u32) -> Option<ViewId> {
+        let (_, op) = self.checked_instruction(pc as usize)?;
+        if op.opcode() != Opcode::CallInterface {
+            return None;
+        }
+        Some(
+            self.interface_calls
+                .get(op.extension().interface_contract() as usize)?
+                .view,
+        )
+    }
+}
+
 impl InterfaceTables {
+    pub(super) fn changed_receivers(
+        &self,
+        base: &Self,
+        changes: &mut ChangedFacts,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        for i in base.applications.len()..self.applications.len() {
+            poll(cancel)?;
+            let application = &self.applications[i];
+            changes
+                .facts
+                .insert(Dependency::Receivers(application.view));
+            for &ancestor in &application.ancestors {
+                poll(cancel)?;
+                changes.facts.insert(Dependency::Receivers(
+                    self.applications[ancestor as usize].view,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn mark_leaves(
         &self,
         needed: &mut [bool],

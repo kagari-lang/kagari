@@ -29,37 +29,8 @@ and [AOT](../../spec/aot.md) admission intact.
 
 ### Dependencies and invalidation
 
-The draft supplies [`ChangedFacts` and the dependency keys](../reload-and-jit.md#optimization-dependencies). Only `JitSnapshot` owns the reverse index for machine code. Build it from each `CompileResult`, independently of any other output for the same body.
-
-| Fact used by the final code | Dependency |
-| --- | --- |
-| An implementation is inlined, folded, called directly within the artifact or used to prove effects, stack, transport or GC safety | `Binding(slot)` for each mutable binding consumed |
-| An unguarded call relies on a unique receiver target | `Receivers(view)` and the selected binding. Include affected ancestor views when a receiver is added. |
-| Ordinary slot lookup with conservative effects | No dependency on the callee implementation |
-| Lexical child fixed by the root's unit | Its identity is fixed. Propagate any mutable facts used inside its private copy. |
-
-The optimizer reports the facts each final root actually consumed. Translate compilation-local indices through checked origins. Follow [private calls within that artifact](../../../crates/kagari-exec/src/jit/image.rs) and its exports, visiting each implementation once per root even through cycles. A separate public entry for a callee cannot end this walk. Bound proof collection with the optimization that needs it. Keep the original checked call when a proof cannot be represented or exceeds budget. Never traverse unrelated program edges.
-
-Keep direct private addresses inside the same owned artifact. Calls between independent artifacts use ordinary resolution or checked dispatch through the frozen view. A recycled [closure tag](../../../crates/kagari-runtime/src/code/closure_tags.rs) or native address alone never proves identity. Check the live definition before using such a shortcut or keep ordinary dispatch. No root may rely on the lifetime or specialized proof of another cache row.
-
-**Example.** A inlines B. D calls B by slot. B folds C when compiled, and A also uses that folded result.
-
-```text
-entries                       dependents
-A → code for A including B    Binding(B) → {A}
-B → code for B                Binding(C) → {A, B}
-D → code for D
-```
-
-Replacing C removes C's old root if present and the rows for A and B. D stays valid. The same result holds if A directly calls a private B that folds C without inlining B. Evicting public B cannot change A's private copy. A records C even if B has no public entry. If D used B's former no-collection proof, it would also record every mutable binding supporting that proof.
-
-**Update the private successor.**
-
-1. Under the [writer guard](#publication-order), read the latest snapshot. Start with `changes.retired` and add all dependents found for each key in `changes.facts`. Deduplicate before changing the index. This includes a worker's first entry installed after draft preparation. A saved retired root can be compiled again against a new context while it lives.
-2. For each removed or replaced row, unlink its ID from every reverse set named by its dependencies. Remove empty sets and any associated export. Leave unrelated entries shared.
-3. Insert each validated new entry and its deduplicated reverse edges together. A cache eviction alone changes no program binding. Other artifacts remain valid because their correctness is independent of the evicted code.
-
-This follows the [final-consumer rule](../../spec/jit.md#optimization-dependencies-across-patches). For example, changing a helper from a pure read to a write followed by collection must invalidate dependent eliminated loads and omitted roots even when no call instruction survived.
+See [final optimization consumers](../../architecture/runtime/reload.md#final-optimization-consumers)
+and [backend obligations](../../spec/codegen-backend.md).
 
 ### Publication order
 
@@ -99,7 +70,7 @@ If the worker wins, the patch filters its new entries too, preserving unrelated 
 | Optional code or index budget under pressure | On the maintenance path inspect cached optional entries for dead units. Unlink stale rows and their reverse edges. Retry admission only if actual available capacity permits it. |
 | Old actor still holds a snapshot | Keep every reachable allocation charged. Return its charge only when the last owner drops. |
 
-Only maintenance probes `CachedEntry.owner` with `upgrade()`. A failed upgrade is final because an identity cannot be reused. A live unit may outlast one closure and serve several other selections. Machine code and its metadata must not strongly retain the unit, its owning revision or a previous snapshot. Keep required execution data independently owned or borrow it from the admitted selection.
+Only the worker or a cache writer probes the projection's weak unit. A failed upgrade is final because an identity cannot be reused. A live unit may outlast one closure and serve several other selections. Machine code and its metadata must not strongly retain the unit, its owning revision or a previous snapshot. Keep required execution data independently owned or borrow it from the admitted selection.
 
 **Budget pressure.** Let fresh demand reach cleanup before the [zero-capacity or waiting early return](../../../crates/kagari-runtime/src/compact/jit/tier.rs). A dead definition changes neither charged bytes nor the publication clock. Suppressing repeated compilation must still allow cleanup to progress.
 
@@ -112,7 +83,6 @@ Prefer independently releasable root artifacts. Charge shared executable storage
 ## Remaining steps and acceptance
 
 - **Selection.** Run the [two-runtime example](../reload-and-jit.md#example-with-two-live-runtimes) with and without JIT. Check a saved factory after ordinal reuse and the [epoch overflow case](../../../crates/kagari-codegen-cranelift/src/jit/compact/tests/allocation.rs). Assert v1 lexical and v2 ordinary allocations in one drive. Verify faults, stack bounds, GC, cancellation and synchronous reentry. Compare actual native transfers and results independently.
-- **Dependencies.** Exercise A, B, C and D above with and without a standalone B. Repeat with A → B inlining disabled and confirm an actual private call. Replace C and check that A loses its native entry, A's verified body survives and D stays compiled. Cover a private cycle, a new interface receiver and a collecting replacement. Check the same results with JIT off and with the optional cache cleared.
 - **Publication.** Extend the [worker controls](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs) and [closure tests](../../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs). Race both writer orders, stale results and tag reuse. Verify one shared allocation across actors. Interleave cleanup and compilation across installations, including clock exhaustion. A fixed actor on a retired revision must not generate requests for its successor.
 - **Hot path.** Verify repeated hits from a frozen view borrow the entry without a reference-count update or owner check. Include concurrent runtimes sharing one entry. Separate first entry, warm execution and cache maintenance.
 - **Reclamation.** Fill the budget, block Y, then drop the last owner of X beyond the first cleanup chunk. With no further edit or successful compilation, new demand for Y must let the worker prune X and its edges. Hold an old view through cleanup, check final refund after release and retry Y. Repeat with a live sibling sharing an allocation. Apply the [recovery and scale gates](../reload-and-jit.md#remaining-steps-and-acceptance).

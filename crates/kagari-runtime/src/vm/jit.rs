@@ -202,7 +202,7 @@ impl<'drive> Execution<'drive> {
             || self.image.code.resolved(index).body.id(),
             |s| s.body.id(),
         );
-        let (code, current) = view.machine(id)?;
+        let (code, current, rebound) = view.machine(id)?;
         let adopted = retained.is_none();
         let current = current && (adopted || code.entry().allows_retained_current());
         if !state.actor.exclusions.is_empty() && state.actor.exclusions.binary_search(&id).is_ok() {
@@ -213,11 +213,7 @@ impl<'drive> Execution<'drive> {
         let private = state.actor.exclusions.is_empty() && self.scratch.reentry_failure.is_none();
         #[cfg(feature = "jit-call-controls")]
         let private = private && !state.actor.public_entries;
-        let rebound = if private && !current {
-            view.rebound(id)
-        } else {
-            None
-        };
+        let rebound = if private && !current { rebound } else { None };
         Some((
             NativeEntry {
                 tier: NativeTier::Jit,

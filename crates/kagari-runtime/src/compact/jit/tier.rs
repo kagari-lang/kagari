@@ -2,7 +2,6 @@
 //! batches alive. Jobs keep neither their publication nor lexical units alive.
 use std::{
     cmp::Reverse,
-    collections::HashSet,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -13,12 +12,13 @@ use std::{
     thread::Builder,
 };
 
-use crate::code::{BodyId, Revision, units::Unit};
+use crate::code::{BodyId, Revision, patch::ChangedFacts, units::Unit};
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::ids::FunctionRef;
 use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarTerminator};
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
-use self::{index::Entries, retained::Retained, selection::Selection};
+use self::{index::Entries, selection::Selection};
 use super::{CompileInput, Exports, JitPreparation, JitPreparationError, TieredStats};
 
 mod index;
@@ -190,7 +190,6 @@ struct JitSnapshot {
     detached: RedBlackTreeMapSync<BodyId, Arc<Body>>,
     inspected: Option<BodyId>,
     index: Entries,
-    retained: Retained,
     exports: Option<Arc<Exports>>,
     cutoff: u64,
 }
@@ -202,7 +201,7 @@ impl JitSnapshot {
 
     fn current(&self, address: u32) -> Option<&MachineCode> {
         let entry = self.index.get(self.body(address)?.id)?;
-        entry.current.then_some(&entry.code)
+        entry.current.is_some().then_some(&entry.code)
     }
 
     fn body(&self, address: u32) -> Option<&Arc<Body>> {
@@ -260,6 +259,7 @@ pub(crate) struct Body {
     address: u32,
     id: BodyId,
     owner: Weak<Unit>,
+    slot: Option<FunctionRef>,
     sample: AtomicU8,
     hot: Option<AtomicU8>,
     input: JitBody,
@@ -273,11 +273,11 @@ enum Retry {
     Waiting(Box<Pressure>),
     // Pruning expired code can replace the snapshot without changing
     // either the installation or the visible native generation.
-    Declined(Weak<State>, u64),
+    Declined(Weak<State>, u64, bool),
 }
 
-// A missing page may be filled by another compilation. Its cost is
-// meaningful only for the same destination and selection kind.
+// The measured cost is meaningful only for the same destination,
+// snapshot and selection kind.
 #[derive(Debug)]
 struct Pressure {
     state: Weak<State>,
@@ -288,11 +288,19 @@ struct Pressure {
 }
 
 impl Body {
-    fn new(address: u32, id: BodyId, owner: Weak<Unit>, input: JitBody, sample: u8) -> Arc<Self> {
+    fn new(
+        address: u32,
+        id: BodyId,
+        owner: Weak<Unit>,
+        slot: Option<FunctionRef>,
+        input: JitBody,
+        sample: u8,
+    ) -> Arc<Self> {
         Arc::new(Self {
             address,
             id,
             owner,
+            slot,
             sample: AtomicU8::new(sample),
             hot: retained::loop_counter(&input),
             input,
@@ -380,35 +388,6 @@ impl MachineCode {
     pub(crate) fn entry(&self) -> &JitEntry {
         self.batch.image.entry(self.local).expect("published entry")
     }
-
-    fn dependencies(&self) -> impl Iterator<Item = u32> + '_ {
-        let direct = self.entry().assumptions();
-        let mut extra = Vec::new();
-        if direct.iter().any(|&i| i as usize >= self.batch.published) {
-            // The installed sibling can have different assumptions. Follow
-            // only this image's private copies. A published row already
-            // owns its reverse edges, including edges back into a cycle.
-            let mut seen = HashSet::<u32>::from_iter(direct.iter().copied());
-            let mut pending = direct.to_vec();
-            while let Some(i) = pending.pop() {
-                if i as usize >= self.batch.published
-                    && let Some(child) = self.batch.image.entry(i as usize)
-                {
-                    for &j in child.assumptions() {
-                        if seen.insert(j) {
-                            extra.push(j);
-                            pending.push(j);
-                        }
-                    }
-                }
-            }
-        }
-        direct
-            .iter()
-            .copied()
-            .chain(extra)
-            .map(|index| self.batch.origins[index as usize])
-    }
 }
 
 pub(crate) struct NativeView {
@@ -432,10 +411,10 @@ impl NativeView {
     }
 
     #[inline]
-    pub(crate) fn machine(&self, id: BodyId) -> Option<(&MachineCode, bool)> {
+    pub(crate) fn machine(&self, id: BodyId) -> Option<(&MachineCode, bool, Option<&MachineCode>)> {
         let entry = self.snapshot.index.get(id)?;
         debug_assert!(entry.code.batch.generation <= self.cutoff);
-        Some((&entry.code, entry.current))
+        Some((&entry.code, entry.current.is_some(), entry.rebound()))
     }
 }
 
@@ -450,7 +429,7 @@ impl fmt::Debug for JitCache {
 #[derive(Debug)]
 pub(crate) struct Changes {
     slots: usize,
-    retired: Vec<u32>,
+    changes: ChangedFacts,
     added: Vec<Arc<Body>>,
     compiled: Option<Arc<CompileResult>>,
 }
@@ -458,9 +437,9 @@ pub(crate) struct Changes {
 impl Changes {
     pub(crate) fn prepare(
         slots: usize,
-        retired: Vec<u32>,
+        changes: ChangedFacts,
         mut bodies: Vec<Option<JitBody>>,
-        (group, units): (u64, &[Arc<Unit>]),
+        (group, units, bindings): (u64, &[Arc<Unit>], &[Option<FunctionRef>]),
         image: Option<JitImage>,
         cancel: &CancellationToken,
     ) -> Result<Self, JitPreparationError> {
@@ -501,6 +480,7 @@ impl Changes {
                     local: i as u32,
                 },
                 owner,
+                bindings[i],
                 body.take().unwrap(),
                 sample,
             ));
@@ -512,7 +492,7 @@ impl Changes {
         });
         Ok(Self {
             slots,
-            retired,
+            changes,
             added,
             compiled,
         })
@@ -523,11 +503,14 @@ impl Changes {
         mut next: JitSnapshot,
         cancel: &CancellationToken,
     ) -> Result<(JitSnapshot, Reset), &'static str> {
-        let reset = next.invalidate(&self.retired, cancel)?;
-        next.slots = self.slots;
-        if let Some(exports) = &mut next.exports {
+        let reset = next.invalidate(&self.changes, cancel)?;
+        if self.slots > next.slots
+            && let Some(exports) = &mut next.exports
+            && !exports.leaves.is_empty()
+        {
             Arc::make_mut(exports).leaves.extend(self.slots + 1);
         }
+        next.slots = self.slots;
         for body in &self.added {
             cancel.check().map_err(|_| "cancelled")?;
             let index = body.address as usize;
@@ -547,12 +530,12 @@ impl Body {
     // Only a newer publication can change a refusal. An older activation
     // still submits work to the latest installation. Never
     // wait for the worker's projection lock on the execution thread.
-    fn declined(&self, state: &Arc<State>, cutoff: u64) -> bool {
+    fn declined(&self, state: &Arc<State>, cutoff: u64, retained: bool) -> bool {
         let Ok(retry) = self.retry.try_lock() else {
             return true;
         };
-        matches!(&*retry, Retry::Declined(owner, generation)
-                if *generation >= cutoff && owner.as_ptr() == Arc::as_ptr(state))
+        matches!(&*retry, Retry::Declined(owner, generation, exact)
+                if *exact == retained && *generation >= cutoff && owner.as_ptr() == Arc::as_ptr(state))
     }
 
     fn waiting(
@@ -662,13 +645,11 @@ impl JitCache {
         let snapshot = self.state.read();
         TieredStats {
             first_error: self.state.error.get().cloned(),
-            batches: snapshot.index.batches() + snapshot.retained.len(),
-            entries: snapshot.index.count + snapshot.retained.len(),
+            batches: snapshot.index.batches(),
+            entries: snapshot.index.count,
             detached_entries: snapshot.index.detached,
-            code_bytes: snapshot.index.text.saturating_add(snapshot.retained.text),
-            table_bytes: snapshot
-                .table_bytes()
-                .saturating_add(snapshot.retained.tables),
+            code_bytes: snapshot.index.text,
+            table_bytes: snapshot.table_bytes(),
         }
     }
 
@@ -684,6 +665,14 @@ impl JitCache {
         }
         let installed = view.and_then(|v| v.snapshot.index.get(body.id));
         let retained = exact && installed.is_some();
+        if retained
+            && installed.is_some_and(|entry| {
+                entry.rebound().is_some()
+                    || (entry.current.is_some() && entry.code.entry().allows_retained_current())
+            })
+        {
+            return;
+        }
         let slot = if retained {
             let Some(hot) = body.hot.as_ref() else { return };
             hot
@@ -700,11 +689,7 @@ impl JitCache {
         if n == 1
             && installed.is_some()
             && let Some(view) = view
-            && ((retained
-                && installed.is_some_and(|entry| {
-                    entry.current && entry.code.entry().allows_retained_current()
-                }))
-                || body.declined(&self.state, view.cutoff))
+            && body.declined(&self.state, view.cutoff, retained)
         {
             let _ = slot.compare_exchange(n, LOOP, Ordering::Relaxed, Ordering::Relaxed);
             return;
@@ -811,7 +796,7 @@ impl CompileRequest {
     fn decline(&self, state: &Arc<State>, cutoff: u64) {
         if let Some(root) = self.root.upgrade() {
             root.retry(
-                Retry::Declined(Arc::downgrade(state), cutoff),
+                Retry::Declined(Arc::downgrade(state), cutoff, self.retained),
                 self.counter(&root),
             );
         }
@@ -941,7 +926,7 @@ impl CompileRequest {
                         // standalone retry. Preserve its projection for a
                         // later activation with different dependencies.
                         body.retry(
-                            Retry::Declined(Arc::downgrade(&state), previous.cutoff),
+                            Retry::Declined(Arc::downgrade(&state), previous.cutoff, false),
                             &body.sample,
                         );
                     } else if selection.grouped() {
@@ -1008,7 +993,9 @@ impl CompileRequest {
                 return;
             };
             if self.retained {
-                next.retained.install(&root, &batch);
+                if let Err(reason) = next.install_rebound(&root, &batch, &cancel) {
+                    return fail(reason);
+                }
             } else {
                 next.index.put(
                     &root,
@@ -1016,7 +1003,7 @@ impl CompileRequest {
                         batch: batch.clone(),
                         local: 0,
                     },
-                    false,
+                    None,
                 );
                 next.index.detached += 1;
             }
@@ -1049,9 +1036,14 @@ impl CompileRequest {
         } else {
             for body in selection.selected.iter().filter_map(Weak::upgrade) {
                 if next.current(body.address).is_none() {
-                    // An optional sibling may have been omitted even though
-                    // the selected root received a valid entry.
-                    body.retry(Retry::Alone, &body.sample);
+                    // A proof refusal can change with the next context. A
+                    // missing sibling can instead request its own entry.
+                    let retry = if next.general(&body).is_some() {
+                        Retry::Declined(Arc::downgrade(&state), generation, false)
+                    } else {
+                        Retry::Alone
+                    };
+                    body.retry(retry, &body.sample);
                 }
             }
         }
@@ -1080,8 +1072,16 @@ impl MachineCode {
 impl JitCache {
     fn new(queue: Queue, bodies: Vec<Option<JitBody>>) -> Self {
         let cancel = CancellationToken::default();
-        let changes =
-            Changes::prepare(bodies.len(), vec![], bodies, (0, &[]), None, &cancel).unwrap();
+        let slots = tests::bindings(bodies.len());
+        let changes = Changes::prepare(
+            bodies.len(),
+            ChangedFacts::default(),
+            bodies,
+            (0, &[], &slots),
+            None,
+            &cancel,
+        )
+        .unwrap();
         Self::initial(Some(queue), changes, &cancel).unwrap()
     }
 

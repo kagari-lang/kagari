@@ -46,6 +46,7 @@ use super::{
     fixed::FixedSelection,
     interfaces::InterfaceTables,
     native::{NativeDispatch, NativeProviders},
+    patch::ChangedFacts,
     poll,
 };
 
@@ -114,7 +115,7 @@ pub(super) struct NativeLink<'a> {
     pub(super) slots: &'a WireSlots,
     pub(super) entry: Option<FunctionRef>,
     pub(super) image: &'a ProgramImage,
-    pub(super) retired: Vec<u32>,
+    pub(super) changes: Option<ChangedFacts>,
     pub(super) base: Option<&'a JitCache>,
 }
 
@@ -271,9 +272,9 @@ impl CodePreparation<'_> {
         };
         let changes = Changes::prepare(
             link.image.active_funcs.len(),
-            link.retired,
+            link.changes.unwrap_or_default(),
             bodies,
-            (link.id, link.units),
+            (link.id, link.units, link.slots),
             image,
             cancel,
         )?;

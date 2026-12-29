@@ -16,12 +16,35 @@ use kagari_bytecode::{
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    AdmittedNatives, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Draft, InterfaceLink,
-    Labels, LineageReloadState, LinkError, NativeTargets, ProgramImage, Published, Revision,
-    StaticSlots,
+    AdmittedNatives, BodyId, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Draft,
+    InterfaceLink, Labels, LineageReloadState, LinkError, NativeTargets, ProgramImage, Published,
+    Revision, StaticSlots,
     compiled::{CodePreparation, NativeLink},
-    control, link_modules, poll, preparation, statics, units,
+    control,
+    interfaces::ViewId,
+    link_modules, poll, preparation, statics, units,
 };
+
+/// Mutable facts have stable identities across wire and address reuse.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Dependency {
+    Binding(FunctionRef),
+    Definition(BodyId),
+    Receivers(ViewId),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ChangedFacts {
+    pub(crate) retired: Vec<(BodyId, u32)>,
+    pub(crate) facts: HashSet<Dependency>,
+}
+
+impl ChangedFacts {
+    pub(crate) fn retire(&mut self, id: BodyId, address: u32) {
+        self.retired.push((id, address));
+        self.facts.insert(Dependency::Definition(id));
+    }
+}
 
 pub(crate) struct Binary<'a> {
     pub(crate) base: &'a Published,
@@ -129,7 +152,7 @@ impl Published {
         let jit = &self.reload.jit;
         let mut named = HashSet::new();
         let mut addresses = dispatch.addresses.clone();
-        let mut retired = Vec::new();
+        let mut changes = self.revision.compiled.is_jit().then(ChangedFacts::default);
         let mut entry = None;
         for (i, slot) in slots
             .iter()
@@ -138,6 +161,9 @@ impl Published {
         {
             poll(cancel)?;
             let Some(slot) = *slot else { continue };
+            if let Some(changes) = &mut changes {
+                changes.facts.insert(Dependency::Binding(slot));
+            }
             let wire = FunctionRef::new(i);
             if self.revision.code.entry == Some(slot) {
                 entry = Some(wire)
@@ -147,7 +173,7 @@ impl Published {
                     named.insert(wire);
                 }
                 if let Some(index) = &mut addresses {
-                    index.remove(&old.target.unit, &mut retired, cancel)?;
+                    index.remove(&old.target.unit, changes.as_mut(), cancel)?;
                 }
             }
         }
@@ -215,6 +241,9 @@ impl Published {
             cancel,
         )?;
         let tables = interfaces.resolve(&natives.imports, cancel)?;
+        if let Some(changes) = &mut changes {
+            tables.changed_receivers(&dispatch.interfaces, changes, cancel)?;
+        }
 
         let mut prepared = preparation::Batch {
             slots: &slots,
@@ -321,7 +350,7 @@ impl Published {
                 slots: &slots,
                 entry,
                 image: &image,
-                retired,
+                changes,
                 base: self.revision.compiled.backend(),
             },
             cancel,

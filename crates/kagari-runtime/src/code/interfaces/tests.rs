@@ -1,4 +1,4 @@
-use super::{InterfaceLink, Published};
+use super::{ChangedFacts, Dependency, InterfaceLink, Published};
 use crate::code::tests::empty_product;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -69,6 +69,26 @@ fn patch_alias_and_new_child_reuse_the_installed_parent_without_copying_other_ro
     let ids = [0, 1, 2].map(|row| link.table(0, row));
     assert_eq!(ids, [1, 2, 1]);
     let resolved = link.resolve(&[], &cancel).unwrap();
+    let mut changes = ChangedFacts::default();
+    resolved
+        .changed_receivers(&base.revision.code.interfaces, &mut changes, &cancel)
+        .unwrap();
+    assert_eq!(changes.facts.len(), 2);
+    assert!(
+        changes
+            .facts
+            .contains(&Dependency::Receivers(installed.views[&child]))
+    );
+    assert!(
+        changes
+            .facts
+            .contains(&Dependency::Receivers(installed.views[&parent]))
+    );
+    assert!(
+        !changes
+            .facts
+            .contains(&Dependency::Receivers(installed.views[&cold]))
+    );
     assert_eq!(resolved.applications.len(), 3);
     assert_eq!(base.revision.code.interfaces.applications.len(), 2);
     for index in 0..2 {

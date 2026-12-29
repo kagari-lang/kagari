@@ -3,35 +3,18 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Weak,
+        Arc,
         atomic::{AtomicU8, Ordering},
     },
 };
 
 use crate::code::ProgramImage;
-use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{CallTarget, ConstructorKind, JitBody, JitInstruction, ScalarTerminator};
-use rpds::{HashTrieMapSync, HashTrieSetSync};
 
 use super::{
-    BODY_LIMIT, Body, BodyId, CompileResult, JitSnapshot, LOOP, MachineCode, NativeView, SKIP,
-    WORK_LIMIT, charge,
+    BODY_LIMIT, Body, JitSnapshot, LOOP, SKIP, WORK_LIMIT, charge,
     selection::{Selection, relocate},
 };
-
-struct Version {
-    source: Weak<Body>,
-    code: MachineCode,
-    targets: Box<[u32]>,
-}
-
-#[derive(Default, Clone)]
-pub(super) struct Retained {
-    entries: HashTrieMapSync<BodyId, Arc<Version>>,
-    users: HashTrieMapSync<u32, HashTrieSetSync<BodyId>>,
-    pub(super) text: usize,
-    pub(super) tables: usize,
-}
 
 fn independent(body: &JitBody) -> bool {
     charge(body, WORK_LIMIT).is_some()
@@ -76,79 +59,6 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
 
 pub(super) fn loop_counter(body: &JitBody) -> Option<AtomicU8> {
     ordinary_targets(body).map(|_| AtomicU8::new(LOOP))
-}
-
-impl Retained {
-    pub(super) fn len(&self) -> usize {
-        self.entries.size()
-    }
-
-    pub(super) fn remove(&mut self, key: &BodyId) -> Option<Weak<Body>> {
-        let entry = self.entries.get(key)?.clone();
-        for target in &entry.targets {
-            let consumers = self.users.get_mut(target).unwrap();
-            consumers.remove_mut(key);
-            if consumers.is_empty() {
-                self.users.remove_mut(target);
-            }
-        }
-        self.entries.remove_mut(key);
-        self.text -= entry.code.batch.text;
-        self.tables -= entry.code.batch.table_bytes();
-        Some(entry.source.clone())
-    }
-
-    pub(super) fn invalidate(
-        &mut self,
-        address: u32,
-        reset: &mut Vec<Weak<Body>>,
-        cancel: &CancellationToken,
-    ) -> Result<(), &'static str> {
-        if let Some(users) = self.users.get(&address).cloned() {
-            for key in &users {
-                cancel.check().map_err(|_| "cancelled")?;
-                if let Some(body) = self.remove(key) {
-                    reset.push(body);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn install(&mut self, source: &Arc<Body>, code: &Arc<CompileResult>) {
-        let key = source.id;
-        let targets = code.origins[1..].to_vec().into_boxed_slice();
-        for target in &targets {
-            if !self.users.contains_key(target) {
-                self.users.insert_mut(*target, Default::default());
-            }
-            self.users.get_mut(target).unwrap().insert_mut(key);
-        }
-        let version = Arc::new(Version {
-            source: Arc::downgrade(source),
-            code: MachineCode {
-                batch: code.clone(),
-                local: 0,
-            },
-            targets,
-        });
-        self.text = self.text.saturating_add(code.text);
-        self.tables = self.tables.saturating_add(code.table_bytes());
-        self.entries.insert_mut(key, version);
-    }
-}
-
-impl JitSnapshot {
-    pub(super) fn has_rebound(&self, body: &Body) -> bool {
-        self.retained.entries.contains_key(&body.id)
-    }
-}
-
-impl NativeView {
-    pub(crate) fn rebound(&self, id: BodyId) -> Option<&MachineCode> {
-        let version = self.snapshot.retained.entries.get(&id)?;
-        Some(&version.code)
-    }
 }
 
 impl Selection {

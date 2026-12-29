@@ -16,7 +16,9 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{BlockParams, DirectCall, JitBody, JitInstruction, ScalarTerminator};
+use kagari_exec::jit::{
+    Assumption, BlockParams, DirectCall, JitBody, JitInstruction, ScalarTerminator,
+};
 #[cfg(feature = "jit-dump")]
 use kagari_exec::jit::{diagnostics::DirectDecision, working::WorkingSet};
 #[cfg(feature = "jit-dump")]
@@ -159,14 +161,21 @@ impl Plan {
         &self,
         absorbed: impl Iterator<Item = usize>,
         cancel: &CancellationToken,
-    ) -> Result<Box<[u32]>, BackendCompileError> {
+    ) -> Result<Box<[Assumption]>, BackendCompileError> {
         let mut inputs = BTreeSet::new();
-        for target in absorbed.chain(self.calls.iter().map(|&((_, child), _)| child)) {
+        let checked = |target| {
+            u32::try_from(target)
+                .map_err(|_| internal_error("JIT dependency exceeds body index range"))
+        };
+        for target in absorbed {
             check_cancel(cancel)?;
-            inputs.insert(
-                u32::try_from(target)
-                    .map_err(|_| internal_error("JIT dependency exceeds body index range"))?,
-            );
+            inputs.insert(Assumption::Binding(checked(target)?));
+        }
+        for &((_, child), _) in &self.calls {
+            check_cancel(cancel)?;
+            let child = checked(child)?;
+            inputs.remove(&Assumption::Binding(child));
+            inputs.insert(Assumption::Private(child));
         }
         Ok(inputs.into_iter().collect())
     }

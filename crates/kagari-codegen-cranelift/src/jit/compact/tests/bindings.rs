@@ -6,7 +6,7 @@ use kagari_codegen::compact::graph::{Binding, Graph};
 use kagari_exec::{
     heap::{self, ArrayKind},
     jit::{
-        DirectCall, EnumOp, EnumPayload, InstalledOp,
+        Assumption, DirectCall, EnumOp, EnumPayload, InstalledOp,
         JitInstruction::{Direct, Enum, Literal, Primitive},
         JitTrapOrigin, TagStorage,
         text::LiteralSource,
@@ -446,7 +446,10 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     );
     let image = image.into_sparse();
     assert_eq!((image.body_count(), image.entry_count()), (5, 3));
-    assert_eq!(image.entry(3).unwrap().assumptions(), &[0]);
+    assert_eq!(
+        image.entry(3).unwrap().assumptions(),
+        &[Assumption::Private(0)]
+    );
     assert!(image.entry(2).is_none() && image.entry(4).is_none() && image.entry(5).is_none());
     assert!(image.table_bytes() < tables);
     assert_eq!((image.code_bytes(), image.largest_frame()), (text, stack));

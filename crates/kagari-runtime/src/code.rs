@@ -660,7 +660,7 @@ impl Published {
                 slots: &slots.wire_to_stable,
                 entry: wire_entry,
                 image: &image,
-                retired: Vec::new(),
+                changes: None,
                 base: None,
             },
             cancel,

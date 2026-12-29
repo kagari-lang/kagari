@@ -4,7 +4,8 @@ use kagari_exec::{
     heap,
     ids::FunctionRef,
     jit::{
-        CallSite, ClosureDispatch, ClosureInputs, DirectCall, GroupResult, JitClosureRow,
+        Assumption, CallSite, ClosureDispatch, ClosureInputs, DirectCall, GroupResult,
+        JitClosureRow,
         JitInstruction::{Call, Direct, Dispatch, Equal},
         JitTrapOrigin, LeafExport,
         origins::{Part, Transition},
@@ -207,9 +208,23 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         .unwrap();
     // The exported middle core calls a real machine child. Body 2
     // absorbed all four descendants, including both intervening callers.
-    assert_eq!(image.entry(1).unwrap().assumptions(), &[2]);
-    assert_eq!(image.entry(2).unwrap().assumptions(), &[3, 4, 5, 6]);
-    assert_eq!(image.entry(8).unwrap().assumptions(), &[7]);
+    assert_eq!(
+        image.entry(1).unwrap().assumptions(),
+        &[Assumption::Private(2)]
+    );
+    assert_eq!(
+        image.entry(2).unwrap().assumptions(),
+        &[
+            Assumption::Binding(3),
+            Assumption::Binding(4),
+            Assumption::Binding(5),
+            Assumption::Binding(6)
+        ]
+    );
+    assert_eq!(
+        image.entry(8).unwrap().assumptions(),
+        &[Assumption::Private(7)]
+    );
     assert!(image.entry(6).unwrap().assumptions().is_empty());
     {
         let owner = image
@@ -1168,7 +1183,11 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
         .unwrap();
     let (function, _) = image.entry(0).unwrap().leaf().unwrap();
     let caller = image.entry(1).unwrap();
-    assert_eq!(caller.assumptions(), &[2], "framed prediction must survive");
+    assert_eq!(
+        caller.assumptions(),
+        &[Assumption::Private(2)],
+        "framed prediction must survive"
+    );
     let entry = caller.select(true);
     let empty = [JitLeafBinding::default(); 64];
     let captured = ptr::without_provenance_mut(5);

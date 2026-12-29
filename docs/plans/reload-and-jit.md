@@ -22,18 +22,8 @@ See [preparation and publication](../architecture/runtime/reload.md#preparing-a-
 
 #### Optimization dependencies
 
-The linker reports what changed. Each optimized output records which mutable facts it used. The linker never walks a call graph to find optimized callers.
-
-| Draft field | From verified edits |
-| --- | --- |
-| `retired` | Displaced definitions, e.g. `(41, 9)`. Saved selections remain valid. |
-| `facts` | Emit `Binding(slot)` for each changed target or slot property such as transport, e.g. `Binding(70)`. Emit `Receivers(view)` for changed receiver sets including affected ancestor views. Use stable [ViewId](../../crates/kagari-runtime/src/code/interfaces.rs) keys with `Hash` across wire reordering. |
-
-Collect `ChangedFacts` only for a consumer that needs invalidation. Here that is the [JIT cache](reload-and-jit/native-cache.md#dependencies-and-invalidation), even when empty during preparation. The plain interpreter allocates no change set. All modes still perform [incremental verification](../spec/bytecode/patches.md#incremental-verification).
-
-**What can be shared?** A fold such as `2 + 3` depends only on the checked body. Verified Compact can carry it permanently. If A calls replaceable B by slot with conservative effects, replacing B leaves A's bytecode valid. If native A inlines B or relies on B never collecting, only that output needs invalidation. A future interpreter optimization consuming the same fact would have its own lifetime and dependencies.
-
-Never bake a mutable assumption into portable bytecode or a shared `PreparedFunc`. Keep the ordinary call unless the optimization is confined to a valid view or can check its assumption before the first dependent operation and take the checked fallback on failure. Preserve polls, traps and completed effects. Never restart an admitted frame.
+See [final consumers](../architecture/runtime/reload.md#final-optimization-consumers)
+and the [JIT contract](../spec/jit.md#optimization-dependencies-across-patches).
 
 ### 3. Publish and adopt
 
@@ -72,6 +62,5 @@ See [separate review items](proposals/reload-followups.md).
 
 ## Remaining steps and acceptance
 
-4. **RJ04 · Invalidation.** Check final private consumers, cycles, receiver changes and unaffected slots.
 5. **RJ05 · Sharing and reclamation.** Repeat the interpreter cases with JIT enabled, separate actor heaps and both publication orders. Check actual native entries for eligible synchronous calls. Async resumes stay interpreted. Pass the [cache acceptance cases](reload-and-jit/native-cache.md#remaining-steps-and-acceptance).
 6. **RJ06 · Verify recovery.** Compare direct v3, v1 → v2 → v3 and 10,000 updates ending at v3 for equivalent work. Include fresh and retained handlers. Separate first call, recovery time, warm throughput, transitions, peak and retained bytes. Break out projections, indexes and native allocations on the [100k control](../performance/runtime.md#ten-thousand-corrections). Preserve unaffected hot entries and apply the [reload ratios](native-execution.md#hot-reload-acceptance) and [scale controls](native-execution.md#large-project-acceptance). Update history alone must not permanently degrade optimization.

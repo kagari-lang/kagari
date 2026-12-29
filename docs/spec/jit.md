@@ -144,9 +144,10 @@ text bytes, installed table
 bytes and the first bounded diagnostic. Only saved selections can reach
 a detached general entry. Count its allocation once while the current
 snapshot owns it, separately from the count of published entry indices.
-Tables cover the wire index,
-sparse units, machine origins and current leaf directory. They exclude
-allocator overhead, shared roots and superseded pages held by active readers.
+Tables cover installed body rows, retained alternatives, dependency edges,
+machine origins and current leaf directory. They exclude
+allocator overhead, uncompiled input projections, shared roots and
+superseded pages held by active readers.
 Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
 `require_jit_entry` forces eager preparation regardless of builder order.
 Offline AOT loading never starts a JIT worker.
@@ -179,6 +180,18 @@ derived effects through recursive groups until stable. A call through a
 stable slot with conservative effects needs no dependency on its target's
 implementation. A direct address requires the allocation that supplies it.
 
+Resolve each consumed ordinary implementation by stable slot. A private
+transfer also imports the evidence of the specific private implementation
+in that artifact, irrespective of any public entry for the same body.
+A folded input contributes the facts actually used by the fold. It does
+not import unrelated optimizations of its public entry. For unguarded
+receiver-set proofs, use the declaring view, including inherited views
+affected by a newly installed application. A verified constructor with an
+exact receiver requires no closed-world assumption. A prediction of a
+generated target without an ordinary slot depends on the target's exact
+definition. Retiring that target revokes the prediction, including in
+other factories' consumers, before reusing a short dispatch tag.
+
 * If `tick` inlines `apply`, which folds `damage`, changing `damage`
   invalidates the folded result in `tick` even without an entry for `apply`.
 * A new receiver can break a unique-target proof. A guarded call with a
@@ -190,12 +203,12 @@ implementation. A direct address requires the allocation that supplies it.
 
 Order batch installation and patch commit at the destination installation.
 If the batch wins, account for new consumers of changed facts and preserve
-unrelated bindings, including neighbors on a shared page. If the patch wins,
+unrelated bindings, including neighbors in a shared allocation. If the patch wins,
 check the job's exact destination and assumptions before installing anything.
 A stale result cannot fill a reused ordinal. An unrelated worker advance
-cannot force a patch retry. Serialize the affected page merge with worker
+cannot force a patch retry. Serialize the affected row merge with worker
 installation while keeping the semantic publication lock free. Check the
-live predecessor again at commit. A stale page cannot overwrite
+live predecessor again at commit. A stale snapshot cannot overwrite
 a newer binding. Publish eligible code, bindings, dependencies
 and cutoff together. A rejected batch exposes none of them.
 

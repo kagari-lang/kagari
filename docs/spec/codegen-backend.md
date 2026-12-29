@@ -207,6 +207,16 @@ An unframed leaf alone cannot certify its caller. If an inlined allocator
 would use the caller's epoch for an adopted child, keep the general path
 for that retained invocation.
 
+Report final evidence with [JIT assumptions](../../crates/kagari-exec/src/jit.rs).
+`Binding` names a compilation input consumed by the emitted operations or
+their proofs. `Private` additionally follows the implementation within
+this artifact. For a private body without an entry record, include its
+evidence directly at the consumer. `Receivers` names the verified interface
+input and word PC supporting a receiver-set proof. Report the selected
+binding as well. Include evidence from exported leaves, eliminated loads,
+inlining, frame admission and omitted root or effect checks. General
+execution remains independent of mutable assumptions.
+
 For a switch with an I32 carrier, projection can record a
 [selection](../../crates/kagari-exec/src/jit.rs) over a consecutive
 range of keys. Each hit writes a constant to the same slot or pair

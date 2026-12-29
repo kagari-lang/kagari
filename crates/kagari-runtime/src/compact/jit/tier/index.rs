@@ -1,12 +1,17 @@
-//! Immutable entry pages and reverse edges for the optimizations that
-//! actually survived lowering. Address reuse always removes the old row first.
-use super::{Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, MachineCode, Reset, State};
+//! One reverse index for final consumers. Only publication touches it.
+use super::{
+    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, RECOVERY_WORK,
+    Reset, State,
+};
+use crate::code::{
+    BodyIndex,
+    patch::{ChangedFacts, Dependency},
+};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{JitLeafBinding, LeafExport};
+use kagari_exec::jit::{Assumption, JitLeafBinding, LeafExport};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use rustc_hash::FxBuildHasher;
 use std::{
-    array,
     collections::HashSet,
     ops::Bound::{Excluded, Unbounded},
     sync::{
@@ -15,28 +20,42 @@ use std::{
     },
 };
 
-const WIDTH: usize = 64;
-type Page = [Option<CachedEntry>; WIDTH];
+#[derive(Clone)]
+struct Rebound {
+    code: MachineCode,
+    facts: Box<[Dependency]>,
+}
 
-/// A general entry implements the same checked root in every view. Only
-/// the current path may rely on mutable facts of this snapshot.
+/// General entry plus the optimized alternatives admitted by this view.
+/// A rebound implementation carries its own zero-credit proof.
 #[derive(Clone)]
 pub(super) struct CachedEntry {
     pub(super) code: MachineCode,
-    pub(super) current: bool,
+    pub(super) current: Option<Box<[Dependency]>>,
+    address: u32,
+    rebound: Option<Box<Rebound>>,
 }
 
-fn page(id: BodyId) -> (u64, u32) {
-    (id.image, id.local / WIDTH as u32)
+impl CachedEntry {
+    pub(super) fn rebound(&self) -> Option<&MachineCode> {
+        self.rebound.as_ref().map(|entry| &entry.code)
+    }
+
+    fn dependencies(&self) -> impl Iterator<Item = Dependency> + '_ {
+        self.current
+            .iter()
+            .flatten()
+            .chain(self.rebound.iter().flat_map(|r| &r.facts))
+            .copied()
+    }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Entries {
-    // Page numbers are assigned by the runtime, independent of script keys.
-    pages: HashTrieMapSync<(u64, u32), Box<Page>, FxBuildHasher>,
-    consumers: HashTrieMapSync<u32, HashTrieSetSync<u32>>,
+    rows: HashTrieMapSync<BodyId, CachedEntry, FxBuildHasher>,
+    consumers: HashTrieMapSync<Dependency, HashTrieSetSync<BodyId>>,
     allocations: HashTrieMapSync<usize, usize>,
-    edges: usize,
+    proofs: usize,
     bytes: usize,
     pub(super) text: usize,
     pub(super) count: usize,
@@ -46,7 +65,7 @@ pub(super) struct Entries {
 impl Entries {
     #[inline]
     pub(super) fn get(&self, id: BodyId) -> Option<&CachedEntry> {
-        self.pages.get(&page(id))?[id.local as usize % WIDTH].as_ref()
+        self.rows.get(&id)
     }
 
     pub(super) fn batches(&self) -> usize {
@@ -58,41 +77,94 @@ impl Entries {
     }
 
     pub(super) fn directory_bytes(&self) -> usize {
-        (self.pages.size() * size_of::<Page>()).saturating_add(self.edges * size_of::<u32>())
-    }
-
-    fn insert(&mut self, body: &Body, installed: MachineCode) {
-        let address = body.address;
-
-        for dependency in installed.dependencies() {
-            if !self.consumers.contains_key(&dependency) {
+        self.rows
+            .size()
+            .saturating_mul(size_of::<(BodyId, CachedEntry)>())
+            .saturating_add(
                 self.consumers
-                    .insert_mut(dependency, HashTrieSetSync::default());
-            }
-            self.consumers
-                .get_mut(&dependency)
-                .unwrap()
-                .insert_mut(address);
-            self.edges += 1;
-        }
-        self.count += 1;
-        self.put(body, installed, true);
+                    .size()
+                    .saturating_mul(size_of::<(Dependency, HashTrieSetSync<BodyId>)>()),
+            )
+            .saturating_add(
+                self.allocations
+                    .size()
+                    .saturating_mul(size_of::<(usize, usize)>()),
+            )
+            .saturating_add(self.proofs)
     }
 
-    pub(super) fn put(&mut self, body: &Body, code: MachineCode, current: bool) {
-        let id = body.id;
-        let key = page(id);
-        if !self.pages.contains_key(&key) {
-            self.pages
-                .insert_mut(key, Box::new(array::from_fn(|_| None)));
+    fn insert(&mut self, id: BodyId, row: CachedEntry) {
+        debug_assert!(!self.rows.contains_key(&id));
+        for fact in row.dependencies() {
+            if !self.consumers.contains_key(&fact) {
+                self.consumers.insert_mut(fact, HashTrieSetSync::default());
+            }
+            let users = self.consumers.get_mut(&fact).unwrap();
+            let previous = users.size();
+            users.insert_mut(id);
+            self.proofs +=
+                size_of::<Dependency>() + (users.size() - previous) * size_of::<BodyId>();
         }
-        self.acquire(&code.batch);
-        let prior = self.pages.get_mut(&key).unwrap()[id.local as usize % WIDTH]
-            .replace(CachedEntry { code, current });
-        if let Some(old) = prior {
-            assert!(!old.current);
-            self.release(&old.code.batch);
+        self.acquire(&row.code.batch);
+        if let Some(rebound) = &row.rebound {
+            self.acquire(&rebound.code.batch);
+            self.proofs += size_of::<Rebound>();
         }
+        self.count += usize::from(row.current.is_some() || row.rebound.is_some());
+        self.rows.insert_mut(id, row);
+    }
+
+    fn remove(&mut self, id: BodyId) -> bool {
+        let Some(row) = self.rows.get(&id) else {
+            return false;
+        };
+        for fact in row.dependencies() {
+            // Both alternatives may consume the same binding.
+            if let Some(users) = self.consumers.get_mut(&fact) {
+                if users.remove_mut(&id) {
+                    self.proofs -= size_of::<BodyId>();
+                }
+                if users.is_empty() {
+                    self.consumers.remove_mut(&fact);
+                }
+            }
+            self.proofs -= size_of::<Dependency>();
+        }
+        self.count -= usize::from(row.current.is_some() || row.rebound.is_some());
+        let batch = row.code.batch.clone();
+        let rebound = row.rebound().map(|r| r.batch.clone());
+        self.rows.remove_mut(&id);
+        self.release(&batch);
+        if let Some(rebound) = rebound {
+            self.release(&rebound);
+            self.proofs -= size_of::<Rebound>();
+        }
+        true
+    }
+
+    pub(super) fn put(
+        &mut self,
+        body: &Body,
+        code: MachineCode,
+        current: Option<Box<[Dependency]>>,
+    ) {
+        let rebound = self.get(body.id).and_then(|old| {
+            assert!(old.current.is_none());
+            old.rebound
+                .as_ref()
+                .filter(|_| current.is_none() || !code.entry().allows_retained_current())
+                .cloned()
+        });
+        self.remove(body.id);
+        self.insert(
+            body.id,
+            CachedEntry {
+                code,
+                current,
+                address: body.address,
+                rebound,
+            },
+        );
     }
 
     fn acquire(&mut self, batch: &Arc<CompileResult>) {
@@ -104,44 +176,6 @@ impl Entries {
             self.bytes = self.bytes.saturating_add(batch.table_bytes());
             self.text = self.text.saturating_add(batch.text);
         }
-    }
-
-    fn evict(&mut self, id: BodyId) -> bool {
-        let key = page(id);
-        let Some(rows) = self.pages.get_mut(&key) else {
-            return false;
-        };
-        let Some(row) = rows[id.local as usize % WIDTH].take() else {
-            return false;
-        };
-        assert!(!row.current);
-        if rows.iter().all(Option::is_none) {
-            self.pages.remove_mut(&key);
-        }
-        self.release(&row.code.batch);
-        true
-    }
-
-    fn invalidate(&mut self, body: &Body) -> Option<&MachineCode> {
-        let address = body.address;
-        let row = self.pages.get_mut(&page(body.id))?[body.id.local as usize % WIDTH].as_mut()?;
-        if !row.current {
-            return None;
-        }
-        row.current = false;
-        for dependency in row.code.dependencies() {
-            let users = self
-                .consumers
-                .get_mut(&dependency)
-                .expect("recorded assumption");
-            users.remove_mut(&address);
-            if users.is_empty() {
-                self.consumers.remove_mut(&dependency);
-            }
-            self.edges -= 1;
-        }
-        self.count -= 1;
-        Some(&row.code)
     }
 
     fn release(&mut self, batch: &Arc<CompileResult>) {
@@ -209,8 +243,7 @@ impl JitSnapshot {
             cancel.check().map_err(|_| "cancelled")?;
             self.inspected = Some(id);
             if body.owner.strong_count() == 0 {
-                self.retained.remove(&id);
-                if self.index.evict(id) {
+                if self.index.remove(id) {
                     self.index.detached -= 1;
                 }
                 self.detached.remove_mut(&id);
@@ -219,49 +252,183 @@ impl JitSnapshot {
         Ok(())
     }
 
-    /// Resolve the transitive closure before detaching any edges, including
-    /// those of mutually recursive entries. A surviving body can still use
-    /// the general entry owned by its exact definition.
-    pub(super) fn invalidate(
-        &mut self,
-        retired: &[u32],
+    /// Traverse only private implementations in this artifact. A folded
+    /// input already reports the exact proofs used by its consumer. Its
+    /// own public optimization choices must not extend that proof.
+    fn dependencies(
+        &self,
+        root: &Body,
+        code: &MachineCode,
         cancel: &CancellationToken,
-    ) -> Result<Reset, &'static str> {
-        self.prune(retired.len().saturating_add(64), cancel)?;
-        let mut pending = retired.to_vec();
-        let mut visited = HashSet::new();
-        let mut reset = Reset::default();
-        while let Some(address) = pending.pop() {
-            cancel.check().map_err(|_| "cancelled")?;
-            if !visited.insert(address) {
+    ) -> Result<Option<Box<[Dependency]>>, &'static str> {
+        if code.entry().assumptions().is_empty() {
+            return Ok(Some(Box::default()));
+        }
+        let mut pending = vec![code.local];
+        let mut seen = HashSet::new();
+        let mut facts = HashSet::new();
+        // Bound expansion relative to this root's own emitted evidence.
+        // Unrelated components cannot affect admission. A private ring
+        // cannot amplify the evidence quadratically.
+        const PROOF_FANOUT: usize = 32;
+        let mut remaining = code
+            .entry()
+            .assumptions()
+            .len()
+            .saturating_mul(PROOF_FANOUT)
+            .min(RECOVERY_WORK);
+        while let Some(local) = pending.pop() {
+            if !seen.insert(local) {
                 continue;
             }
-            if let Some(users) = self.index.consumers.get(&address) {
-                for &user in users {
-                    cancel.check().map_err(|_| "cancelled")?;
-                    pending.push(user);
+            let Some(entry) = code.batch.image.entry(local) else {
+                continue;
+            };
+            for &use_site in entry.assumptions() {
+                cancel.check().map_err(|_| "cancelled")?;
+                let Some(left) = remaining.checked_sub(1) else {
+                    return Ok(None);
+                };
+                remaining = left;
+                let input = use_site.input() as usize;
+                let source = if input == code.local {
+                    root
+                } else {
+                    let Some(source) = self.body(code.batch.origins[input]) else {
+                        return Ok(None);
+                    };
+                    source
+                };
+                if let Assumption::Receivers { pc, .. } = use_site {
+                    let Some(view) = source.owner.upgrade().and_then(|unit| {
+                        unit.body(BodyIndex::new(source.id.local))?
+                            .receiver_view(pc)
+                    }) else {
+                        return Ok(None);
+                    };
+                    facts.insert(Dependency::Receivers(view));
+                } else {
+                    if let Some(slot) = source.slot {
+                        facts.insert(Dependency::Binding(slot));
+                    } else if source.id != root.id {
+                        // A predicted arm can belong to a different factory.
+                        // Its short dispatch tag can be recycled on retirement.
+                        facts.insert(Dependency::Definition(source.id));
+                    }
+                    if matches!(use_site, Assumption::Private(_)) {
+                        pending.push(input);
+                    }
                 }
             }
-            self.retained
-                .invalidate(address, &mut reset.retained, cancel)?;
-            if let Some(Some(body)) = self.inputs.get(address as usize)
-                && let Some(entry) = self.index.invalidate(body)
-            {
-                let exports = Arc::make_mut(self.exports.as_mut().unwrap());
-                exports.bind(body, entry, None);
-                reset.active.push(body.clone());
+        }
+        Ok(Some(facts.into_iter().collect()))
+    }
+
+    pub(super) fn has_rebound(&self, body: &Body) -> bool {
+        self.index
+            .get(body.id)
+            .is_some_and(|row| row.rebound.is_some())
+    }
+
+    pub(super) fn install_rebound(
+        &mut self,
+        root: &Body,
+        batch: &Arc<CompileResult>,
+        cancel: &CancellationToken,
+    ) -> Result<(), &'static str> {
+        let code = MachineCode {
+            batch: batch.clone(),
+            local: 0,
+        };
+        let facts = self
+            .dependencies(root, &code, cancel)?
+            .ok_or("retained proof exceeds the work budget")?;
+        let mut row = self
+            .index
+            .get(root.id)
+            .ok_or("missing general entry")?
+            .clone();
+        self.index.remove(root.id);
+        row.rebound = Some(Box::new(Rebound { code, facts }));
+        self.index.insert(root.id, row);
+        Ok(())
+    }
+
+    pub(super) fn invalidate(
+        &mut self,
+        changes: &ChangedFacts,
+        cancel: &CancellationToken,
+    ) -> Result<Reset, &'static str> {
+        self.prune(changes.retired.len().saturating_add(64), cancel)?;
+        let mut affected = HashSet::new();
+        for fact in &changes.facts {
+            cancel.check().map_err(|_| "cancelled")?;
+            if let Some(users) = self.index.consumers.get(fact) {
+                for &user in users {
+                    cancel.check().map_err(|_| "cancelled")?;
+                    affected.insert(user);
+                }
             }
         }
-        for &address in retired {
+        for &(id, _) in &changes.retired {
+            cancel.check().map_err(|_| "cancelled")?;
+            affected.remove(&id);
+        }
+        let mut reset = Reset::default();
+        for (id, retired) in changes
+            .retired
+            .iter()
+            .map(|&(id, _)| (id, true))
+            .chain(affected.into_iter().map(|id| (id, false)))
+        {
+            cancel.check().map_err(|_| "cancelled")?;
+            let Some(row) = self.index.get(id) else {
+                continue;
+            };
+            let body = self
+                .inputs
+                .get(row.address as usize)
+                .and_then(Option::as_ref)
+                .filter(|body| body.id == id)
+                .or_else(|| self.detached.get(&id))
+                .expect("cached projection");
+            let changed = |facts: &[Dependency]| facts.iter().any(|f| changes.facts.contains(f));
+            let current = row
+                .current
+                .as_ref()
+                .filter(|facts| !retired && !changed(facts));
+            let rebound = row
+                .rebound
+                .as_ref()
+                .filter(|v| !retired && !changed(&v.facts));
+            if row.current.is_some() && current.is_none() {
+                if row.code.entry().leaf().is_some() {
+                    Arc::make_mut(self.exports.as_mut().unwrap()).bind(body, &row.code, None);
+                }
+                reset.active.push(body.clone());
+            } else if row.rebound.is_some() && rebound.is_none() {
+                reset.retained.push(Arc::downgrade(body));
+            }
+            let row = CachedEntry {
+                code: row.code.clone(),
+                address: row.address,
+                current: current.cloned(),
+                rebound: rebound.cloned(),
+            };
+            self.index.remove(id);
+            self.index.insert(id, row);
+        }
+        for &(id, address) in &changes.retired {
             cancel.check().map_err(|_| "cancelled")?;
             if let Some(Some(body)) = self.inputs.get(address as usize) {
+                assert_eq!(body.id, id);
                 if body.owner.strong_count() != 0 {
-                    if self.index.get(body.id).is_some() {
+                    if self.index.get(id).is_some() {
                         self.index.detached += 1;
                     }
-                    self.detached.insert_mut(body.id, body.clone());
+                    self.detached.insert_mut(id, body.clone());
                 } else {
-                    self.index.evict(body.id);
+                    self.index.remove(id);
                 }
             }
             if (address as usize) < self.inputs.len() {
@@ -276,7 +443,7 @@ impl JitSnapshot {
         batch: &Arc<CompileResult>,
         cancel: &CancellationToken,
     ) -> Result<(), &'static str> {
-        let exports = Arc::make_mut(self.exports.get_or_insert_with(Arc::default));
+        self.exports.get_or_insert_with(Arc::default);
         for (local, &address) in batch.origins[..batch.published].iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
             let Some(entry) = batch.image.entry(local) else {
@@ -289,10 +456,20 @@ impl JitSnapshot {
             let body = self.inputs[address as usize]
                 .as_ref()
                 .expect("projected destination");
-            if entry.leaf().is_some() {
-                exports.bind(body, &installed, Some(self.slots));
+            let facts = self.dependencies(body, &installed, cancel)?;
+            if facts.is_none() && batch.generation == 0 {
+                // Eager inputs are still private to the draft. Permit an
+                // independent attempt if a later context shortens the proof.
+                body.sample.store(LOOP, Ordering::Relaxed);
             }
-            self.index.insert(body, installed);
+            if facts.is_some() && entry.leaf().is_some() {
+                Arc::make_mut(self.exports.as_mut().unwrap()).bind(
+                    body,
+                    &installed,
+                    Some(self.slots),
+                );
+            }
+            self.index.put(body, installed, facts);
         }
         Ok(())
     }
