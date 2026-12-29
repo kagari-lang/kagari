@@ -10,7 +10,6 @@ shipped behavior; [architecture](../architecture.md) and the
 | Plan | Scope |
 | --- | --- |
 | [Incremental compilation](incremental-compilation.md) | Target reuse, invalidation and bounded parallel execution for Steps 20–23. |
-| [Reload and JIT](reload-and-jit.md) | RJ01–06 selection, publication, compilation, invalidation and recovery. |
 | [Native execution](native-execution.md) | NA05–09 design, large-project acceptance and compiled async resumption. |
 | [Native workloads](native-workloads.md) | JIT/GC workload priorities (W1–W6) and measurement protocol. |
 | [Value layout](value-layout.md) | Remaining temporary-allocation, storage and transport decisions (Steps 24–26). |

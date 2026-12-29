@@ -283,6 +283,104 @@ unsafe impl JitPreparation for Pair {
 }
 
 #[test]
+fn pressure_unblocks_replacement_of_a_charged_invalidated_root() {
+    for headroom in [0, 2] {
+        let (queue, receiver) = Queue::channel(1);
+        let clock = queue.published.clone();
+        let mut tier = JitCache::new(queue, vec![Some(pair()), Some(empty())]);
+        tier.limit(|state| state.text_limit = 8 + headroom);
+        let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+        let request = || {
+            let view = tier.capture(tier.epoch());
+            for _ in 0..COLD {
+                tier.sample_body(view.snapshot.body(0).unwrap(), Some(&view), false);
+            }
+            receiver.try_recv().unwrap().run(&compiler, &clock);
+        };
+        request();
+        let reader = tier.capture(tier.epoch());
+        let mut next = (*reader.snapshot).clone();
+        let mut changes = ChangedFacts::default();
+        changes
+            .facts
+            .insert(Dependency::Binding(FunctionRef::new(1)));
+        next.invalidate(&changes, &CancellationToken::default())
+            .unwrap();
+        next.body(0)
+            .unwrap()
+            .sample
+            .count
+            .store(LOOP, Ordering::Relaxed);
+        *tier.state.latest.lock().unwrap() = Arc::new(next);
+        for _ in 0..5 {
+            request();
+        }
+        assert!(reader.snapshot.current(0).is_some());
+        assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 8);
+        drop(reader);
+        assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 0);
+        request();
+        assert!(tier.image(0, tier.epoch()).is_some());
+        assert_eq!(tier.stats().code_bytes, 8);
+    }
+}
+
+#[test]
+fn pressure_releases_only_whole_invalid_groups_and_restores_public_siblings() {
+    for shared_proof in [false, true] {
+        let (queue, _receiver) = Queue::channel(1);
+        let tier = JitCache::new(queue, vec![Some(pair()), Some(empty()), Some(empty())]);
+        let cancel = CancellationToken::default();
+        // SAFETY: A calls B and B returns Unit. Both can conservatively
+        // assume C, or B can be independent of C.
+        let image = unsafe {
+            let a = JitEntry::new(call_unit, 16384, 4)
+                .with_current(call_unit, 16384, 4, false)
+                .with_assumptions(Box::new([Assumption::Binding(2)]));
+            let mut b = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false);
+            if shared_proof {
+                b = b.with_assumptions(Box::new([Assumption::Binding(2)]));
+            }
+            JitImage::new(vec![Some(a), Some(b), None], Arc::new(Code))
+        };
+        let mut batch = CompileResult::new(image, Box::new([0, 1, 2]), 1);
+        batch.published = 2;
+        batch.charge(&tier.cursor.live, &tier.state).unwrap();
+        let mut next = (*tier.state.read()).clone();
+        next.install(&Arc::new(batch), &cancel).unwrap();
+        let mut changes = ChangedFacts::default();
+        changes
+            .facts
+            .insert(Dependency::Binding(FunctionRef::new(2)));
+        next.invalidate(&changes, &cancel).unwrap();
+        let prior = Arc::new(next);
+        *tier.state.latest.lock().unwrap() = prior.clone();
+        let root = prior.body(0).unwrap().clone();
+        tier.cursor.reclaim(
+            &tier.state,
+            &prior,
+            &root,
+            &tier.queue.as_ref().unwrap().published,
+        );
+        assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 16);
+        drop(prior);
+        let snapshot = tier.state.read();
+        if shared_proof {
+            assert_eq!(tier.stats().code_bytes, 0);
+            assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 0);
+            let job = selection::Selection::new(&snapshot, &root, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(job.selected.len(), 2);
+        } else {
+            assert!(snapshot.general(&root).is_some());
+            assert!(snapshot.current(1).is_some());
+            assert_eq!(tier.stats().code_bytes, 16);
+        }
+    }
+}
+
+#[test]
 fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();

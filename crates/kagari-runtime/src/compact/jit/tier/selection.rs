@@ -59,12 +59,20 @@ pub(super) fn relocate(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Cold,
+    Alone,
+    Recovery,
+    Exact,
+}
+
 pub(super) struct Selection {
     pub(super) bodies: Vec<Option<JitBody>>,
     pub(super) selected: Vec<Weak<Body>>,
     pub(super) origins: Box<[u32]>,
     pub(super) slots: usize,
-    pub(super) retained: bool,
+    pub(super) kind: Kind,
 }
 
 /// Only lexical edges keep the original projected address. Ordinary calls
@@ -339,17 +347,17 @@ impl Selection {
         if !snapshot.matches(root) || snapshot.current(root.address).is_some() {
             return Ok(None);
         }
-        let recover = snapshot.general(root).is_some();
+        let retry = root.sample.retry.lock().expect("retry");
+        let recover =
+            snapshot.general(root).is_some() || matches!(*retry, Retry::Ready(Kind::Recovery));
+        let isolated = matches!(*retry, Retry::Ready(Kind::Alone) | Retry::Waiting(_));
+        drop(retry);
         let mut pending = VecDeque::from([(root.address, true)]);
         let mut visited = HashSet::new();
         let mut public = Vec::new();
         let mut private = Vec::new();
         let mut budget = RECOVERY_WORK;
         let mut publish = WORK_LIMIT;
-        let isolated = matches!(
-            *root.sample.retry.lock().expect("retry"),
-            Retry::Alone | Retry::Waiting(_)
-        );
         while let Some((i, demand)) = pending.pop_front() {
             if (i == u32::MAX && i != root.address) || !visited.insert(i) {
                 continue;
@@ -380,12 +388,12 @@ impl Selection {
                 && public.len() < BODY_LIMIT
                 && body.id.image == root.id.image
                 && snapshot.current(i).is_none()
-                && (!recover || snapshot.general(body).is_some())
                 && (i == root.address
-                    || !matches!(
-                        *body.sample.retry.lock().expect("retry"),
-                        Retry::Alone | Retry::Waiting(_)
-                    ))
+                    || match *body.sample.retry.lock().expect("retry") {
+                        Retry::Ready(Kind::Alone) | Retry::Waiting(_) => false,
+                        Retry::Ready(Kind::Recovery) => true,
+                        _ => !recover || snapshot.general(body).is_some(),
+                    })
                 && let Some(left) = charge(&body.input, publish)
             {
                 publish = left;
@@ -422,7 +430,13 @@ impl Selection {
             selected,
             origins: origins.into_boxed_slice(),
             slots: snapshot.slots,
-            retained: false,
+            kind: if isolated {
+                Kind::Alone
+            } else if recover {
+                Kind::Recovery
+            } else {
+                Kind::Cold
+            },
         }))
     }
 

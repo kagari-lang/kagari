@@ -8,7 +8,15 @@ Defer version-dependent interpreter inlining to [shared optimization](../native-
 
 Design hotspot detection, thresholds and recompilation timing together in the JIT optimization pipeline. This review does not block the reload refactor. Keep the outer host call as the boundary for adopting newly published code, including across synchronous reentry.
 
-Investigate the reported Tiered slowdown separately from warmup. For A calling B in a loop, compare Eager with Tiered warming A first or B first, then repeat after replacing B. Verify actual native execution across successive host calls before timing steady state. Check whether [batch selection](../../../crates/kagari-runtime/src/compact/jit/tier/selection.rs) leaves an already compiled B out of A's optimization context and changes inlining.
+Investigate the reported Tiered slowdown separately from warmup. For A calling B in a loop, compare Eager with Tiered warming A first or B first, then repeat after replacing B. Verify actual native execution across successive host calls before timing steady state. Keep Eager and Tiered performance policy and new optimizations separate. Keep [selection independence](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs) as a correctness control.
+
+## Competing closure selections
+
+When a new handler competes for an occupied short tag, the instance
+keeps per-object metadata. Its [extra public transfer](../../performance/runtime.md#same-endpoint-after-10000-edits)
+persists for its lifetime. Evaluate dispatch improvements separately,
+preserving exact descriptors, GC roots and generation checks. Check
+the mixed and clean actor controls after both one and 10,000 edits.
 
 ## Function dispatch
 

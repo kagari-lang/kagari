@@ -298,6 +298,28 @@ fn a_published_guard_loses_its_prediction_when_only_the_factory_changes() {
 }
 
 #[test]
+fn competing_selections_release_the_short_tag_after_a_full_collection() {
+    let cancel = CancellationToken::default();
+    let (shared, mut vm) = setup(None, &cancel);
+    let old = make(&mut vm, &shared, 17, &cancel);
+    let original = tag(&vm, &old);
+    assert_ne!(original, 0);
+    let next = SOURCE.replace("callback(delta)", "callback(delta) + 1");
+    publish(&shared, SOURCE, &next, &cancel);
+    let mixed = make(&mut vm, &shared, 20, &cancel);
+    assert_eq!(tag(&vm, &mixed), 0);
+    invoke(&mut vm, &shared, &old, 18, &cancel);
+    invoke(&mut vm, &shared, &mixed, 21, &cancel);
+    drop(old);
+    // SAFETY: the actor is idle and the surviving closure has an external root.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    let fresh = make(&mut vm, &shared, 30, &cancel);
+    assert_eq!(tag(&vm, &fresh), original);
+    invoke(&mut vm, &shared, &mixed, 21, &cancel);
+    invoke(&mut vm, &shared, &fresh, 31, &cancel);
+}
+
+#[test]
 fn tag_reuse_after_collection_rejects_late_guarded_input() {
     let cancel = CancellationToken::default();
     let (events, batches) = mpsc::channel();

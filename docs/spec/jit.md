@@ -137,6 +137,9 @@ before entry. Required admission and general entry obligations still apply.
 Workers own immutable projected input. They cannot borrow an actor,
 enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
+Under pressure, a Tiered root with only a general entry after invalidation
+can return to the interpreter on the next adoption to make room for a
+replacement. This cannot withdraw code from an active call.
 At the Compact layer, `Program::tiered_stats` describes its exact image
 and `SharedProgram::tiered_stats` describes the current publication. Each
 reports completed batches, published entries, detached general entries,
@@ -145,7 +148,10 @@ bytes and the first bounded diagnostic. Only saved selections can reach
 a detached general entry. Count its allocation once while the current
 snapshot owns it, separately from the count of published entry indices.
 Tables cover installed body rows, retained alternatives, dependency edges,
-machine origins and current leaf directory. They exclude
+machine origins and current leaf directory. The dependency subtotal
+covers the runtime index, including retained alternatives, forward evidence,
+reverse keys and their distinct members. Original backend assumptions
+count separately in image tables. Tables exclude
 allocator overhead, uncompiled input projections, shared roots and
 superseded pages held by active readers.
 Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
@@ -709,12 +715,11 @@ share the immutable image while owning their independent mutable state. Eager
 preparation compiles changed bodies off the publication lock. Compile
 failure or observed cancellation produces no update. A stale update
 cannot replace the active image. Ordinary typed handles and `CallDirect` select
-the actor's current adopted publication; `CallHelper` selects from the exact
-caller lease. Generated closures retain their creation lease and captures;
-named callable values select the current body. String literal reads use the
-exact executing lease. A
-certified scalar self-tail site reuses its frame only if the resolved
-call satisfies Runtime's tail-reuse rules, including exact lease and body
+the actor's adopted publication. `CallHelper` follows the caller's exact
+selection. Generated closures retain their creation selection and captures.
+Named callable values select the current body. String literal reads use the
+executing body's table. A certified scalar self-tail site reuses its frame only if the resolved
+call satisfies Runtime's tail-reuse rules, including exact environment and body
 identity. Success records tail elision and proves that every certified
 self-tail site of this scalar-only frame can reuse its native entry
 until the frame exits. Each restart takes a parallel snapshot and checks
@@ -732,8 +737,8 @@ a sticky reentry failure prevent binding. Cancellation preserves the
 same slot selection and checks the call before entering the target. When the implementation cannot be bound, including for
 insufficient headroom or a stateful replacement, use the ordinary
 call at its original PC. Never replay a started call. On a terminal
-native trap the caller's lease owns the call word and the adopted
-lease owns the failing body and word, including nested private and
+native trap the caller's selection owns the call word and the adopted
+selection owns the failing body and word, including nested private and
 expanded children.
 
 Eager JIT installations can also compile a hot retained closure loop
@@ -744,11 +749,12 @@ substitution, installed operation or unproved dependency keeps the
 general route. Both cancellation modes admit independent unframed
 exports. No retained specialization can publish a pending adopted frame.
 
-The adopted image owns the optional batches. The worker uses weak
+The frozen JIT snapshot owns the optional batches. The worker uses weak
 references to defining inputs and receives no actor or capture values.
 Freeze visibility at activation, recheck stack space before entry and
-continue using the general entry if compilation fails, runs late or
-cannot start. A new adoption cannot select an older batch. Exclusions and sticky reentry failure still suppress private execution.
+use the general entry when retained expansion is unavailable. If an
+optional Tiered row was evicted, interpret the selection. A new adoption
+cannot restore an invalidated optimization. Exclusions and sticky reentry failure still suppress private execution.
 
 An interface call can select an adopted leaf in its own view or
 a verified ancestor. Keep the receiver's applied ancestry position
@@ -795,7 +801,7 @@ allocator. Reference arrays and boxed variants never require this record.
 
 A generated closure requires a live binding in the actor's weak callable
 table or room to install one before exposing the initialized object.
-Instances of the same tagged body in the same lease may share a binding.
+Instances of the same tagged body in the same selection may share a binding.
 Generated code may reserve from the existing bitmap only when the
 nonzero tag is in the actor table and its binding selects the executing
 image. A miss leaves the bit and charge untouched for Runtime to resolve.

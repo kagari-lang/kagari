@@ -18,7 +18,10 @@ use kagari_exec::ids::FunctionRef;
 use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarTerminator};
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
-use self::{index::Entries, selection::Selection};
+use self::{
+    index::Entries,
+    selection::{Kind, Selection},
+};
 use super::{CompileInput, Exports, JitPreparation, JitPreparationError, TieredStats};
 
 mod index;
@@ -75,7 +78,7 @@ impl Queue {
         let (queue, recv) = Self::channel(QUEUE);
         let clock = queue.published.clone();
         // Dropping the last sender disconnects the worker. Never wait for a
-        // compiler while dropping a lease or holding a publication lock.
+        // compiler while dropping a selection or holding a publication lock.
         Builder::new()
             .name("kagari-jit".into())
             .spawn(move || {
@@ -280,8 +283,7 @@ struct Sampling {
 
 #[derive(Debug)]
 enum Retry {
-    Group,
-    Alone,
+    Ready(Kind),
     Waiting(Box<Pressure>),
     // Pruning expired code can replace the snapshot without changing
     // either the installation or the visible native generation.
@@ -294,7 +296,7 @@ enum Retry {
 struct Pressure {
     state: Weak<State>,
     cutoff: u64,
-    alone: bool,
+    resume: Kind,
     text: usize,
     tables: usize,
 }
@@ -544,7 +546,7 @@ impl Sampling {
     fn new(count: u8) -> Self {
         Self {
             count: AtomicU8::new(count),
-            retry: Mutex::new(Retry::Group),
+            retry: Mutex::new(Retry::Ready(Kind::Cold)),
         }
     }
 
@@ -569,11 +571,9 @@ impl Sampling {
         {
             return true;
         }
-        *retry = if cost.alone {
-            Retry::Alone
-        } else {
-            Retry::Group
-        };
+        // The last graph can be a singleton merely because the previous
+        // callee exceeded the projection budget. Preserve the policy.
+        *retry = Retry::Ready(cost.resume);
         false
     }
 
@@ -662,6 +662,7 @@ impl JitCache {
             detached_entries: snapshot.index.detached,
             code_bytes: snapshot.index.text,
             table_bytes: snapshot.table_bytes(),
+            dependency_bytes: snapshot.index.dependency_bytes(),
         }
     }
 
@@ -864,7 +865,7 @@ impl CompileRequest {
                     .sampling(&root)
                     .waiting(&state, snapshot.cutoff, text, tables)
             {
-                cursor.reclaim(&state, &snapshot, clock);
+                cursor.reclaim(&state, &snapshot, &root, clock);
                 self.sampling(&root).count.store(LOOP, Ordering::Relaxed);
                 return state.fail("tiered image budget reached");
             }
@@ -960,7 +961,7 @@ impl CompileRequest {
         }
         // Do not keep interpreter code alive during compilation. Pin only
         // the admitted exact destination through publication.
-        let _owner = if selection.retained {
+        let _owner = if selection.kind == Kind::Exact {
             let Some(root) = self.root.upgrade() else {
                 return;
             };
@@ -984,7 +985,7 @@ impl CompileRequest {
                         body.sample
                             .retry(Retry::Declined(Arc::downgrade(&state), previous.cutoff));
                     } else if selection.grouped() {
-                        body.sample.retry(Retry::Alone);
+                        body.sample.retry(Retry::Ready(Kind::Alone));
                     } else {
                         body.sample.count.store(SKIP, Ordering::Relaxed);
                     }
@@ -1016,7 +1017,7 @@ impl CompileRequest {
                 return;
             };
             let tables = tables.saturating_add(growth);
-            if (!selection.retained && selection.grouped() && previous.general(&root).is_none())
+            if (selection.kind == Kind::Cold && selection.grouped())
                 || text > state.text_limit
                 || tables > state.table_limit
             {
@@ -1028,7 +1029,7 @@ impl CompileRequest {
             let cost = Pressure {
                 state: Arc::downgrade(&state),
                 cutoff: previous.cutoff,
-                alone: !selection.grouped(),
+                resume: selection.kind,
                 text,
                 tables,
             };
@@ -1042,7 +1043,7 @@ impl CompileRequest {
             return postpone(reason, 0);
         }
         let mut next = (*previous).clone();
-        let exact = if selection.retained {
+        let exact = if selection.kind == Kind::Exact {
             let Some(root) = self.root.upgrade() else {
                 return;
             };
@@ -1095,7 +1096,7 @@ impl CompileRequest {
                     let retry = if next.general(&body).is_some() {
                         Retry::Declined(Arc::downgrade(&state), generation)
                     } else {
-                        Retry::Alone
+                        Retry::Ready(Kind::Alone)
                     };
                     body.sample.retry(retry);
                 }

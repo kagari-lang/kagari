@@ -322,6 +322,9 @@ pub struct TieredStats {
     pub code_bytes: usize,
     /// Installed entry, origin and current binding tables, excluding allocator overhead.
     pub table_bytes: usize,
+    /// Portion of installed tables used for retained alternatives and
+    /// their proof storage, forward evidence and reverse membership.
+    pub dependency_bytes: usize,
     /// First optional compilation failure, truncated to 256 characters.
     pub first_error: Option<String>,
 }

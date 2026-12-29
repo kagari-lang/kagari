@@ -615,6 +615,30 @@ waits for 5002 physical entries to fall to two. Repeat with
 Its `old,first_expanded` interval includes sampling and diagnostic
 overhead. Use the ordinary build for timings.
 
+For the stripped 100k control, run from the repository root:
+
+```sh
+uv run python scripts/hot_reload.py --cases history recovery --sizes 100000 --history 10000 --rounds 4
+```
+
+The history worker checks each replacement and resumes retained work.
+The separate recovery worker uses a counting allocator and fresh processes.
+Alternate path order by round. Compare direct v3 with one, two and 10,000
+edits ending at 24. Separate decoding and linking, cold call, first
+post-edit call, time from that call through four verified native entries,
+and steady calls (median of eleven batches of 32,768). Check the unaffected
+caller on every edit. Probe both call chains and their leaves for exactly
+one public and one physical entry each. Compare handlers capturing 22
+before and after the edits. Each handler tuple records first call,
+elapsed through recovery and steady time in ns, then physical entries
+and Runtime-to-JIT entries per call. Use a second actor for the fresh
+handler. Separately time a new handler created while the old tag is
+still occupied on the first actor (`mixed`). Warm the retained handler
+before sampling the final heap.
+Measure standalone projection separately using the final stripped artifact. Compare linked and final live requested bytes after subtracting
+engine and input buffers. Keep process peak, logical tables and native text
+separate. See [runtime evidence](../docs/performance/runtime.md#reload-recovery).
+
 ## Fast interpreter micro runs
 
 ```sh

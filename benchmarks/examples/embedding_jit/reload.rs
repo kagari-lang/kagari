@@ -215,10 +215,15 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     drop(fixed);
 
     let expected = N * (N - 1) / 2 + 2 * N + 10;
+    #[cfg(feature = "jit-dump")]
+    let initial_entries = live.jit_entries();
     let first = setup("old", "first_retained", || live.call(retained, (N,)))?;
     assert_eq!(first, expected);
     #[cfg(feature = "jit-dump")]
     {
+        let initial = live.jit_entries() - initial_entries;
+        assert_eq!(initial, N as u64 + 2);
+        eprintln!("old,first_entries,{initial}");
         // The diagnostic build counts actual machine
         // entries until only the caller and its retained closure survive.
         let start = Instant::now();

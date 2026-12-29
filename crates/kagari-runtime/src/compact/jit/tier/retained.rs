@@ -10,7 +10,7 @@ use kagari_exec::jit::{CallTarget, ConstructorKind, JitBody, JitInstruction, Sca
 
 use super::{
     BODY_LIMIT, Body, JitSnapshot, LOOP, SKIP, Sampling, WORK_LIMIT, charge,
-    selection::{Selection, relocate},
+    selection::{Kind, Selection, relocate},
 };
 
 fn independent(body: &JitBody) -> bool {
@@ -74,7 +74,7 @@ impl Selection {
             origins: Box::new([root.address, u32::MAX]),
             bodies: vec![Some(caller), None],
             slots: snapshot.slots,
-            retained: true,
+            kind: Kind::Exact,
         })
     }
 
@@ -131,7 +131,7 @@ impl Selection {
             origins: origins.into_boxed_slice(),
             bodies,
             slots: snapshot.slots,
-            retained: true,
+            kind: Kind::Exact,
         })
     }
 }

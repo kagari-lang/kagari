@@ -131,7 +131,7 @@ sizing, argument placement, native selection and initial dispatch.
 Keep resource, handle and cancellation checks at entry. The drive uses
 [actor-owned or pooled scratch](calls.md). Reentry cannot borrow the
 outer drive's live banks. A synchronous return releases any loan. An
-escaped computation needs its own exact lease.
+escaped computation needs its own exact selection.
 
 For example, if B adds a lazy cell and C changes its ordinary helper, an
 actor skipping B allocates one cell at C. First access enters B's recipe,
@@ -295,7 +295,14 @@ actual leaf directory growth above the admitted foreground storage.
 Blocked jobs can still request maintenance. Rotate through detached
 projections outside the writer lock, including past live prefixes.
 Commit a removal only if both revision and snapshot still match. A
-reader may delay the actual refund. Later demand checks capacity again
+reader may delay the actual refund. If the requested Tiered root's
+invalidated optimization keeps its own replacement over budget, remove
+optional general-only rows in that worker batch's bounded public
+prefix only if that can release the batch from the new snapshot. Keep
+their projections eligible for grouped recovery even if
+old readers still hold the allocation over several attempts. Frozen
+readers and siblings still own their allocations. Never apply this rule
+to Eager or required code. Later demand checks capacity again
 without needing an edit or a notification from the collector.
 
 ### Final optimization consumers

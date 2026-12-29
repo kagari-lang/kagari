@@ -137,6 +137,10 @@ name = "hot_reload"
 required-features = ["source", "jit-entry-counts"]
 
 [[example]]
+name = "reload_recovery"
+required-features = ["jit-entry-counts"]
+
+[[example]]
 name = "foundation_baseline"
 required-features = ["source", "stdlib"]
 

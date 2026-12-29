@@ -338,6 +338,159 @@ This isolates retirement from allocator residency and executable page
 mapping. Logical worker limits exclude mandatory eager code, obsolete
 directory pages still pinned by actors and allocator overhead.
 
+## Reload recovery
+
+Windows x64, i9-12900K (24 logical CPUs), Rust 1.101.0 MSVC
+(4fe83d837, LLVM 23.1.8). Workspace Release, default Cargo parallelism
+and caches, fresh processes, warm filesystem, checked arithmetic,
+default GC. Compare the design baseline `93ff9fa31` with the new cache.
+Use the [reload drivers](../../benchmarks/README.md#jit-isolation-controls)
+with default benchmark features and cancellation off. Four alternating
+pairs, reverse JIT order on even runs. Take each process median before
+pairing. Timers exclude load and compilation.
+
+| Warm measurement | Base ns | New ns | Paired new/base (range) |
+| --- | ---: | ---: | --- |
+| VM current, fresh | 60.76 | 58.92 | 0.968 (0.962–0.983) |
+| VM current, old live | 61.12 | 59.54 | 0.958 (0.926–1.047) |
+| VM retained after edit | 75.62 | 73.71 | 0.965 (0.919–1.012) |
+| JIT fixed loop | 1439 | 1411 | 0.991 (0.974–1.008) |
+| JIT live loop | 1435 | 1416 | 0.990 (0.904–1.001) |
+| JIT repeated edits | 2073 | 2064 | 1.001 (0.987–1.046) |
+| JIT retained handler | 2368 | 2348 | 0.992 (0.956–1.046) |
+| JIT fresh handler | 2355 | 2304 | 0.973 (0.968–0.982) |
+
+VM rows divide the 5,000-operation batch by 5,000. JIT rows time the
+whole 5,000-iteration loop. Warm Runtime-to-JIT transfers per call were one
+for current code and two for the handler. The first current call after
+one update took 4.9 µs at baseline and 3.1 µs here (2.8–3.6 µs).
+
+| [Within-build comparison](../plans/native-execution.md#hot-reload-acceptance) | Paired loop ratio (range) |
+| --- | --- |
+| Live / fixed | 1.003 (0.934–1.021) |
+| Unrelated / repeated | 1.007 (0.977–1.011) |
+| Repeated / once | 0.997 (0.965–1.044) |
+| Current with old work / fresh | 0.996 (0.980–1.013) |
+| Old / fresh handler | 1.016 (1.000–1.047) |
+
+The one-iteration public entry exposes adoption overhead. Live / fixed
+was 1.078 (1.068–1.088), 140 vs 131 ns, against 1.086 at baseline.
+Do not generalize the loop results to tiny host calls.
+
+Diagnostic builds counted 5,002 physical entries on the first old
+handler invocation and two after expansion. From the subsequent sampling
+loop this took 1.059 ms without cancellation and 1.205 ms with it, one
+observation per build. These counts include private machine calls.
+
+For the [business tick](../../benchmarks/tools/game_tick.py) compare
+only `fixed` and `jit` against the Rust results and independent 64-tick
+probe. Seed 271, 128 players per actor, 16,384 warmups and 8,192 measured
+ticks per process after the first. Each probe had 64 JIT and zero VM
+frames per actor. Alternate order on even runs. Eight actors had a
+paired live/fixed p50 ratio of 1.007 (1.000–1.014) over four pairs.
+One actor measured 1.063 (1.000–1.125) over four, above 1.05.
+The p50 occupied adjacent 100 ns timer bins (800 and 900 ns).
+Extend this case to 16 pairs including the first four. The combined
+p50 ratio was 1.000 (0.889–1.125). Ratios for total measured work
+were 1.004 over the first four and 0.995 (0.912–1.078) over all 16.
+These local medians meet the tick gate with appreciable run variation.
+
+### Same endpoint after 10,000 edits
+
+Use `kagari` with `jit-entry-counts`, default features and independent
+142-byte patches. The history run keeps a closure and suspended Future,
+checks the closure at every step and resumes with 7 at the end. Median
+verify/link, publish and first call in µs with both owners were
+8.6/0.2/1.2 for VM and 11.7/1.3/2.4 for Tiered. Baseline was
+8.5/0.2/1.4 and 11.6/1.4/2.7. Respective peak bytes were
+235,651,072 and 297,832,448 vs 236,220,416 and 301,961,216.
+One history process per configuration. VM without either owner took
+7.7 vs 7.4 µs for preparation. These single runs do not establish
+an update latency improvement.
+
+The separate allocation control holds a handler capturing 22 and no
+parked work. Four rounds, fresh processes, reverse path order on
+alternating rounds. Medians below use the final call to `high` returning
+24, including its leaf. Cold decode, verify and link for direct v3 took
+403 ms VM and 485 ms Tiered. Its first call took 28.5 and 31.7 µs
+respectively. Direct Tiered took 1.75 ms from the first call through
+handler setup and both call chains reaching native code.
+
+| Route | Warm before ns | First after last edit µs | Through recovery µs | Warm after ns | Final heap bytes | Peak working set bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VM direct | 121.5 | — | — | 124.5 | 127455989 | 241373184 |
+| VM once | 125 | 8.90 | — | 124 | 127458765 | 241942528 |
+| VM twice | 122.5 | 1.95 | — | 120 | 127459853 | 241633280 |
+| VM 10k | 122 | 1.20 | — | 121 | 127459773 | 242022400 |
+| Tiered direct | 161 | — | — | 160.5 | 192310542 | 302833664 |
+| Tiered once | 163.5 | 25.90 | 810 | 163.5 | 192327891 | 303896576 |
+| Tiered twice | 163.5 | 6.60 | 728 | 162 | 192314095 | 303421440 |
+| Tiered 10k | 166.5 | 2.95 | 792 | 163 | 192326449 | 303575040 |
+
+The 10k/direct and 10k/once paired warm ratios were 0.960
+(0.952–1.017) and 0.980 (0.747–1.008) for VM, 1.022 (0.988–1.062)
+and 1.006 (0.963–1.071) for Tiered. Each Tiered steady interval for
+`high` had 360,448 machine entries in 360,448 calls. VM had zero.
+The unchanged low caller stayed at one native entry after every edit.
+The first post-edit call entered machine code once, which alone cannot
+establish leaf recovery. Recovery includes that call, further sampling,
+compilation, adoption and observing both callers and both leaves with
+one physical entry each and no interpreted frames. Tiered took longer
+than VM for this tiny host call even when warm.
+
+Time the retained handler separately after ordinary recovery. Then
+create an equivalent handler on a clean actor using the same cache,
+and one on the original actor while the previous short tag is occupied.
+All three return 46. The ready interval includes the first invocation.
+
+| Route | Old first µs | Old through ready µs | Old ns | Fresh ns | Same actor replacement ns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| VM direct | 7.80 | — | 353 | 352.5 | 356 |
+| VM once | 8.60 | — | 398.5 | 360 | 365 |
+| VM twice | 8.70 | — | 410.5 | 374 | 372.5 |
+| VM 10k | 7.70 | — | 396 | 352 | 354.5 |
+| Tiered direct | 1.55 | 1.85 | 163 | 163.5 | 165.5 |
+| Tiered once | 10.15 | 1307 | 167 | 163.5 | 443 |
+| Tiered twice | 9.60 | 1233 | 174 | 172.5 | 439.5 |
+| Tiered 10k | 9.15 | 1232 | 163 | 167 | 443.5 |
+
+Tiered old/fresh at 10k was 0.983 (0.724–1.049). Both consumed two
+physical entries and one Runtime-to-JIT transfer. A competing selection
+of the same tag took **two public transfers** without interpreting.
+This negative control was 2.678× direct (2.608–3.339) and 1.023× once
+(0.958–1.182). The extra cost is present after just one edit. An
+untagged instance retains its own metadata even after collection of the
+previous binding. A [full collection control](../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs)
+checks that subsequent instances can use the short tag again. Never
+substitute a different generation's capture environment to avoid this cost.
+
+Standalone projection of 100,016 bodies requested 47,710,777 bytes.
+The direct linked heap delta, 192,274,942 minus 127,451,025, estimates
+64,823,917 bytes of incremental Tiered projections and supporting state
+before compilation. This includes directory and sampling costs and
+process variation. After 10k, requested heap growth within each Tiered
+process was 7,441–7,521 bytes from the first warm sample. Fifteen more
+actors added 23,040 bytes without changing published statistics.
+Six entries shared a median five batches (5–6), 10,588 text bytes
+(10,588–11,019) and 19,748 logical table bytes (19,748–20,132),
+including 536 bytes of dependency records. Two edits used five batches
+and the same median sizes. Direct v3 used three batches, 7,540 and
+18,100 bytes. After one edit a detached entry still occupied a row
+(12,277 text and 20,552 table bytes in total).
+Maintenance can wait for demand or a later edit. Logical accounting
+excludes executable page rounding. Heap samples exclude executable
+mappings and allocator overhead. These observations cover one repeatedly
+edited leaf and leave the broader [scale matrix](../plans/native-execution.md#large-project-acceptance)
+open.
+
+A separate dev sizing run counted successful executable chunk requests
+at the [Cranelift provider](../../crates/kagari-codegen-cranelift/src/jit/text.rs).
+For direct, two and 10k edits the **cumulative** requests were 20,480,
+45,056 and 1,011,712 bytes. Respectively 3, 7 and 243 image releases
+were observed through shutdown, including clients that became stale.
+The allocator grows from 4 KiB. Request volume depends on worker
+scheduling and does not measure final resident executable pages.
+
 ## Earlier lifecycle controls
 
 14 November 2026 RR00 `343c29a21` vs `4c18a99a7` plus final RR05 root

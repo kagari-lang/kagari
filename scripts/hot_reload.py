@@ -16,9 +16,9 @@ def write(path, text):
     path.write_text(text, encoding="utf8", newline="\n")
 
 
-def run(directory, *args):
+def run(directory, *args, exe=EXE):
     print(directory.name, *args, flush=True)
-    with subprocess.Popen([EXE.resolve(), *map(str, args)], cwd=directory) as child:
+    with subprocess.Popen([exe.resolve(), *map(str, args)], cwd=directory) as child:
         peak = finish(child)
         if child.returncode:
             raise subprocess.CalledProcessError(child.returncode, child.args)
@@ -34,14 +34,14 @@ def generic(last):
     return text + "pub fn high() -> i32 { f99() }\n"
 
 
-def history(count, last):
+def history(count, last, fixed_capture=False):
     # Force the one static to Ready before publication, even without retention.
-    # Otherwise a cold initializer pins the initial lease in the H0 control.
+    # Otherwise a cold initializer pins the initial selection in the H0 control.
     graph = function_graph(count, last)
+    save = "save(old: i32) {" if fixed_capture else "save() {\n    val old = high();"
     return "use core::future::Future;\nuse core::option::Option;\n" + graph + """
 static var SAVED: Option<fn() -> i32> = Option::None;
-pub fn save() {
-    val old = high();
+pub fn """ + save + """
     SAVED = Option::Some(|| old + high());
 }
 pub fn saved() -> i32 {
@@ -94,15 +94,18 @@ pub fn tick() -> i32 { leaf::impulse() + contact0(0) }
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cases = ["scale", "generic", "physics", "history"]
-    parser.add_argument("--cases", nargs="+", choices=[*cases, "append", "demos"], default=cases)
+    parser.add_argument("--cases", nargs="+", choices=[*cases, "append", "demos", "recovery"], default=cases)
     parser.add_argument("--sizes", nargs="+", type=int, default=[1000, 10000, 50000, 100000])
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--history", type=int, default=3, help="use 10000 at H7")
     parser.add_argument("--reuse-build", action="store_true")
     args = parser.parse_args()
     if not args.reuse_build:
-        subprocess.run(["cargo", "build", "--release", "-p", "kagari", "--features",
-                        "jit-entry-counts", "--example", "hot_reload"], check=True)
+        build = ["cargo", "build", "--release", "-p", "kagari", "--features",
+                 "jit-entry-counts", "--example", "hot_reload"]
+        if "recovery" in args.cases:
+            build.extend(["--example", "reload_recovery"])
+        subprocess.run(build, check=True)
     for case in args.cases:
         if case == "demos":
             demos(ROOT / "demos", args.rounds, write, run)
@@ -122,7 +125,8 @@ def main():
                         physics(directory, lines)
                         run(directory, case, mode, route, args.rounds)
             continue
-        sizes = {"scale": args.sizes, "generic": [100], "history": [max(args.sizes)]}
+        sizes = {"scale": args.sizes, "generic": [100], "history": [max(args.sizes)],
+                 "recovery": [max(args.sizes)]}
         for count in sizes[case]:
             directory = ROOT / f"{case}-{count}"
             directory.mkdir(parents=True, exist_ok=True)
@@ -132,19 +136,28 @@ def main():
                 elif case == "generic":
                     text = generic(last)
                 else:
-                    text = history(count, last)
+                    text = history(count, last, case == "recovery")
                 write(directory / f"{name}.kgr", text)
-            if case != "history":
-                run(directory, "source", case, args.rounds)
+            if case in ("history", "recovery"):
+                write(directory / "final.kgr", history(count, 24, case == "recovery"))
+                run(directory, "strip", "history")
             else:
-                write(directory / "final.kgr", history(count, 24))
-            run(directory, "strip", case)
-            if case == "history":
+                run(directory, "source", case, args.rounds)
+                run(directory, "strip", case)
+                run(directory, "binary", "vm", case, args.rounds)
+                continue
+            if case == "recovery":
+                exe = EXE.with_name("reload_recovery" + EXE.suffix)
+                run(directory, "project", exe=exe)
+                for i in range(args.rounds):
+                    paths = list(dict.fromkeys([0, 1, 2, args.history]))
+                    for edits in reversed(paths) if i % 2 else paths:
+                        for mode in ["vm", "tiered"]:
+                            run(directory, mode, count, edits, exe=exe)
+            else:
                 for retain in ["none", "closure", "future", "both"]:
                     run(directory, "binary", "vm", retain, args.history)
                 run(directory, "binary", "tiered", "both", args.history)
-            else:
-                run(directory, "binary", "vm", case, args.rounds)
 
 
 if __name__ == "__main__":

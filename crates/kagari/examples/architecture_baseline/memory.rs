@@ -9,7 +9,7 @@ pub struct CountingAllocator;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: all pointer/layout operations are forwarded unchanged to System; only
-// successful allocations change the accounting. This example runs on one thread.
+// successful allocations change the accounting. Concurrent samples are instantaneous estimates.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = unsafe { System.alloc(layout) };

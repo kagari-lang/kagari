@@ -84,8 +84,8 @@ fn strip(history: bool) -> Result<()> {
     {
         let text = fs::read_to_string(format!("{name}.kgr"))?;
         let bytes = compiler.export_bytes(&text)?;
-        if name == "before" {
-            fs::write("before.kbc", &bytes)?;
+        if matches!(name, "before" | "final") {
+            fs::write(format!("{name}.kbc"), &bytes)?;
         }
         let verified = decode(&bytes, &cancel)?;
         let product = verified.program();
@@ -101,8 +101,9 @@ fn strip(history: bool) -> Result<()> {
             local
                 .clone()
                 .filter_map(|body| body.identity.declaration.name())
-                .filter(|name| name.len() == 7 && name.starts_with('f'))
+                .filter_map(|name| Some((name.strip_prefix('f')?.parse::<usize>().ok()?, name)))
                 .max()
+                .map(|(_, name)| name)
                 .unwrap()
         };
         let mut part = Part::new(owner.identity.clone());

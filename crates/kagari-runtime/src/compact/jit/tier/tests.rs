@@ -802,6 +802,8 @@ fn public_and_private_consumers_use_only_their_own_final_proofs() {
         let (mut snapshot, _) = change.apply(JitSnapshot::default(), &cancel).unwrap();
         let a = snapshot.body(0).unwrap().clone();
         let d = snapshot.current(3).unwrap().batch.clone();
+        let full = snapshot.index.dependency_bytes();
+        assert!(full > 0 && full < snapshot.table_bytes());
         let mut branch = snapshot.clone();
         branch.invalidate(&replaced(4, [1]), &cancel).unwrap();
         assert!(branch.current(0).is_none());
@@ -815,6 +817,10 @@ fn public_and_private_consumers_use_only_their_own_final_proofs() {
         assert!(Arc::ptr_eq(&snapshot.current(3).unwrap().batch, &d));
         assert!(snapshot.current(4).is_some());
         assert_eq!(snapshot.index.count, 2);
+        let remaining = snapshot.index.dependency_bytes();
+        assert!(remaining > 0 && remaining < full);
+        branch.invalidate(&replaced(4, [2]), &cancel).unwrap();
+        assert_eq!(branch.index.dependency_bytes(), 0);
         assert!(
             selection::Selection::new(&snapshot, &a, None)
                 .unwrap()
@@ -1190,7 +1196,12 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     assert!(owner.upgrade().is_some());
     drop(escaped);
     drop(owner_unit);
-    next.cursor.reclaim(&next.state, &current.snapshot, &clock);
+    next.cursor.reclaim(
+        &next.state,
+        &current.snapshot,
+        current.snapshot.body(0).unwrap(),
+        &clock,
+    );
     assert!(owner.upgrade().is_some());
     drop(current);
     drop(cold);

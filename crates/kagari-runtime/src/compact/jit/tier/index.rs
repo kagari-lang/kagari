@@ -1,7 +1,7 @@
 //! One reverse index for final consumers. Only publication touches it.
 use super::{
-    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, RECOVERY_WORK,
-    Reset, State,
+    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, Kind, LOOP, MachineCode,
+    RECOVERY_WORK, Reset, Retry, State,
 };
 use crate::code::{
     BodyIndex,
@@ -105,21 +105,24 @@ impl Entries {
         self.bytes.saturating_add(self.directory_bytes())
     }
 
+    pub(super) fn dependency_bytes(&self) -> usize {
+        self.proofs.saturating_add(
+            self.consumers
+                .size()
+                .saturating_mul(size_of::<(Dependency, HashTrieSetSync<BodyId>)>()),
+        )
+    }
+
     pub(super) fn directory_bytes(&self) -> usize {
         self.rows
             .size()
             .saturating_mul(size_of::<(BodyId, CachedEntry)>())
             .saturating_add(
-                self.consumers
-                    .size()
-                    .saturating_mul(size_of::<(Dependency, HashTrieSetSync<BodyId>)>()),
-            )
-            .saturating_add(
                 self.allocations
                     .size()
                     .saturating_mul(size_of::<(usize, usize)>()),
             )
-            .saturating_add(self.proofs)
+            .saturating_add(self.dependency_bytes())
     }
 
     fn insert(&mut self, id: BodyId, row: CachedEntry) {
@@ -224,23 +227,69 @@ impl Entries {
 impl Cursor {
     /// A full cache must still admit cleanup without another edit. The
     /// single worker scans outside the writer lock, then checks its base.
-    pub(super) fn reclaim(&self, state: &Arc<State>, prior: &Arc<JitSnapshot>, clock: &AtomicU64) {
-        if prior.detached.is_empty() {
+    pub(super) fn reclaim(
+        &self,
+        state: &Arc<State>,
+        prior: &Arc<JitSnapshot>,
+        root: &Arc<Body>,
+        clock: &AtomicU64,
+    ) {
+        // The invalidated root can itself own the last reference to the
+        // batch blocking its replacement. Only a Tiered worker row with
+        // no remaining optimization can give way to the interpreter.
+        let general_only = |row: &CachedEntry| row.current.is_none() && row.rebound.is_none();
+        let evict = prior
+            .index
+            .get(root.id)
+            .filter(|row| !state.eager && prior.matches(root) && general_only(row))
+            .map(|row| &row.code.batch)
+            .filter(|batch| batch.live.is_some());
+        if evict.is_none() && prior.detached.is_empty() {
             return;
         }
         let mut next = (**prior).clone();
         next.prune(64, &CancellationToken::default())
             .expect("private token");
+        // Do not trade away working general entries when any valid or
+        // detached sibling would still pin the batch. Inspect at most one
+        // bounded public prefix, outside the writer guard.
+        let victims = evict
+            .map(|batch| {
+                let rows = batch.origins[..batch.published]
+                    .iter()
+                    .filter_map(|&address| prior.body(address))
+                    .filter(move |body| {
+                        prior.index.get(body.id).is_some_and(|row| {
+                            Arc::ptr_eq(&row.code.batch, batch) && general_only(row)
+                        })
+                    });
+                (batch, rows)
+            })
+            .and_then(|(batch, rows)| {
+                let key = Arc::as_ptr(batch) as usize;
+                (rows.clone().count() == *next.index.allocations.get(&key)?).then_some(rows)
+            });
+        if let Some(rows) = victims.clone() {
+            for body in rows {
+                next.index.remove(body.id);
+            }
+        }
+        let removed = victims.is_some() || next.detached.size() != prior.detached.size();
+        if !removed && prior.detached.is_empty() {
+            return;
+        }
         let current = self.current.lock().expect("publication");
         if current.as_ptr() != Arc::as_ptr(state) || !Arc::ptr_eq(&state.read(), prior) {
             return;
         }
-        let removed = next.detached.size() != prior.detached.size();
         if removed {
             let Some(generation) = clock.load(Ordering::Relaxed).checked_add(1) else {
                 return state.fail("tiered publication counter exhausted");
             };
             next.cutoff = generation;
+            for body in victims.into_iter().flatten() {
+                body.sample.retry(Retry::Ready(Kind::Recovery));
+            }
         }
         let cutoff = next.cutoff;
         *state.latest.lock().expect("worker reclamation") = Arc::new(next);
