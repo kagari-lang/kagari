@@ -247,12 +247,26 @@ until the destination, visible generation or available capacity changes.
 AOT general entries stay with their definitions. Installed machine code
 and code on the stack retain their allocation owners until their last use.
 
+Each JIT revision owns one cache state and the state has a weak link to
+the revision for projection. The installation cursor targets that state
+weakly. A hot entry borrows code from the frozen snapshot. Only a real
+submission tries the cursor without waiting. A busy or retired destination
+leaves demand eligible. Jobs hold weak references to the cursor and root.
+
 The [worker](../../../crates/kagari-runtime/src/compact/jit/tier.rs)
-compiles outside the publication lock. Integration checks selected
-definitions against the current installation and merges valid entries.
-The actor caches its adopted machine view. A stable entry compares the
-worker generation and reuses that view. A semantic publication also
-refreshes it. Neither path changes an active turn. See [JIT](../../spec/jit.md#code-lifetime-and-reload).
+selects the latest destination when dequeuing. It keeps only its weak
+identity and owned projections during compilation. After compilation
+the writer checks that exact destination, including for a change which
+only adds an interface implementation. The same state still has the same
+ordinary and lexical inputs. A detached root must also have a live unit.
+
+One worker per engine serializes all cache publications, including
+pressure cleanup across installations. It rejects clock overflow before
+swapping the snapshot, then advances the clock with Release. Actors
+read it with Acquire before capturing a snapshot. A race therefore
+leaves a detectable change at the next outer boundary. On a match the
+actor reuses its view without a lock or clone. A fixed actor can observe
+worker updates until its revision retires. Its snapshot then stays fixed.
 
 A declined group does not identify a failed callee. Keep its projections
 and retry members independently on fresh demand. This also covers an
@@ -262,13 +276,27 @@ other live allocations, remember its measured cost weakly against the
 destination, visible generation and selection kind. Wait for room or reconsider
 on a different destination. The interpreter remains available throughout.
 
-The installation cursor serializes final worker integration with the
-affected part of a semantic commit. If a worker finishes first, the edit
-starts from that directory, including unrelated new entries. If the edit wins, the worker must still have the right destination
-and matching definitions. A worker's clock can also advance for an
-unrelated installation. This can cause an extra refresh at the next
-outer boundary. It cannot invalidate a draft. Publish only after the
-cancellable traversal succeeds. No actor waits on the compiler.
+The cursor serializes the worker and the semantic commit. Reload
+applies its prepared changes once to the latest snapshot under the
+writer guard, including any intervening worker publications. Keep
+the guard across the semantic commit and cursor switch. Hold the inner
+snapshot lock only for an Arc read or swap, releasing it before taking
+the publication mutex. Readers release the publication mutex before
+acquiring a snapshot. An unrelated engine clock change cannot reject a
+draft. Never replace a frame in a running turn.
+
+Worker text and metadata stay charged once through their last reader,
+including siblings sharing an allocation. Tiered directory accounting
+includes resident rows, reverse keys, membership, proof storage, batch
+records and leaf pages. Eager foreground storage is admitted at link.
+For its background additions, reserve worker rows and proof storage
+conservatively as if keys and batch records were unshared. Count
+actual leaf directory growth above the admitted foreground storage.
+Blocked jobs can still request maintenance. Rotate through detached
+projections outside the writer lock, including past live prefixes.
+Commit a removal only if both revision and snapshot still match. A
+reader may delay the actual refund. Later demand checks capacity again
+without needing an edit or a notification from the collector.
 
 ### Final optimization consumers
 

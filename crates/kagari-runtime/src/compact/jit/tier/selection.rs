@@ -62,7 +62,6 @@ pub(super) fn relocate(
 pub(super) struct Selection {
     pub(super) bodies: Vec<Option<JitBody>>,
     pub(super) selected: Vec<Weak<Body>>,
-    pub(super) borrowed: Vec<Weak<Body>>,
     pub(super) origins: Box<[u32]>,
     pub(super) slots: usize,
     pub(super) retained: bool,
@@ -348,7 +347,7 @@ impl Selection {
         let mut budget = RECOVERY_WORK;
         let mut publish = WORK_LIMIT;
         let isolated = matches!(
-            *root.retry.lock().expect("retry"),
+            *root.sample.retry.lock().expect("retry"),
             Retry::Alone | Retry::Waiting(_)
         );
         while let Some((i, demand)) = pending.pop_front() {
@@ -384,7 +383,7 @@ impl Selection {
                 && (!recover || snapshot.general(body).is_some())
                 && (i == root.address
                     || !matches!(
-                        *body.retry.lock().expect("retry"),
+                        *body.sample.retry.lock().expect("retry"),
                         Retry::Alone | Retry::Waiting(_)
                     ))
                 && let Some(left) = charge(&body.input, publish)
@@ -392,41 +391,35 @@ impl Selection {
                 publish = left;
                 public.push((body, projected));
             } else if i == root.address {
-                root.sample.store(SKIP, Ordering::Relaxed);
+                root.sample.count.store(SKIP, Ordering::Relaxed);
                 return Err("tiered root exceeds the work budget");
             } else {
                 private.push((body, projected));
             }
         }
         if public.is_empty() {
-            root.sample.store(SKIP, Ordering::Relaxed);
+            root.sample.count.store(SKIP, Ordering::Relaxed);
             return Err("tiered root exceeds the work budget");
         }
         let mut selected = Vec::with_capacity(public.len());
-        let mut borrowed = Vec::with_capacity(private.len());
+        let prefix = public.len();
         let mut origins = Vec::new();
         let mut bodies = Vec::new();
         let mut locals = HashMap::new();
-        for (members, destination, publish) in [
-            (public, &mut selected, true),
-            (private, &mut borrowed, false),
-        ] {
-            for (body, projected) in members {
-                locals.insert(body.address, bodies.len() as u32);
-                destination.push(Arc::downgrade(body));
-                origins.push(body.address);
-                bodies.push(Some(projected));
-                if publish {
-                    body.sample.store(SKIP, Ordering::Relaxed);
-                }
+        for (body, projected) in public.into_iter().chain(private) {
+            if bodies.len() < prefix {
+                selected.push(Arc::downgrade(body));
+                body.sample.count.store(SKIP, Ordering::Relaxed);
             }
+            locals.insert(body.address, bodies.len() as u32);
+            origins.push(body.address);
+            bodies.push(Some(projected));
         }
         densify(&mut bodies, &locals);
         origins.resize(bodies.len(), u32::MAX);
         Ok(Some(Self {
             bodies,
             selected,
-            borrowed,
             origins: origins.into_boxed_slice(),
             slots: snapshot.slots,
             retained: false,
@@ -434,36 +427,12 @@ impl Selection {
     }
 
     pub(super) fn grouped(&self) -> bool {
-        self.selected.len() > 1 || !self.borrowed.is_empty()
-    }
-
-    pub(super) fn stale(&self, snapshot: &JitSnapshot) -> bool {
-        self.borrowed
-            .iter()
-            .any(|b| b.upgrade().is_none_or(|b| !snapshot.matches(&b)))
-            || self.selected.iter().enumerate().any(|(i, target)| {
-                target.upgrade().is_none_or(|body| {
-                    if self.retained && i == 0 {
-                        return !snapshot.admits(&body);
-                    }
-                    !snapshot.matches(&body)
-                        || (!self.retained && snapshot.current(body.address).is_some())
-                })
-            })
+        self.bodies.iter().skip(1).any(Option::is_some)
     }
 
     pub(super) fn retry(&self) {
-        if self.retained {
-            if let Some(root) = self.selected[0].upgrade() {
-                root.hot
-                    .as_ref()
-                    .unwrap_or(&root.sample)
-                    .store(LOOP, Ordering::Relaxed);
-            }
-            return;
-        }
         for body in self.selected.iter().filter_map(Weak::upgrade) {
-            body.sample.store(LOOP, Ordering::Relaxed);
+            body.sample.count.store(LOOP, Ordering::Relaxed);
         }
     }
 }

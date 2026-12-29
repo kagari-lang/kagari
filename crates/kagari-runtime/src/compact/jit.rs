@@ -250,6 +250,7 @@ pub(crate) struct Exports {
     pub(crate) leaves: bindings::Bindings,
     pub(crate) closures: HashTrieMapSync<u64, bindings::Bindings>,
     closure_bytes: usize,
+    worker_growth: usize,
     stacks: RedBlackTreeMapSync<usize, usize>,
     pub(crate) peak: usize,
 }

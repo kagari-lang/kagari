@@ -2,7 +2,7 @@
 
 ## Status and links
 
-Active implementation plan. [Activation](../spec/module-activation.md), [JIT](../spec/jit.md), [AOT](../spec/aot.md) and [runtime publication](../architecture/runtime/reload.md) describe shipped behavior. [JIT cache and compilation](reload-and-jit/native-cache.md) defines the native data structures. [Native execution](native-execution.md) owns performance gates.
+Active implementation plan. [Activation](../spec/module-activation.md), [JIT](../spec/jit.md), [AOT](../spec/aot.md) and [runtime publication](../architecture/runtime/reload.md) describe shipped behavior. [Cache ownership](../architecture/runtime/reload.md#native-entry-lifetime) describes the native data structures. [Native execution](native-execution.md) owns performance gates.
 
 ## Goal and non-goals
 
@@ -32,29 +32,7 @@ and [call selection](../spec/module-activation.md#live-installations-and-call-se
 
 ### 4. Shared JIT execution
 
-```text
-SharedProgram → Published → Revision ──→ ProgramImage
-                                └─────→ JitCache.latest
-                                              ↓
-Runtime 1 → ExecutionView ────────────→ JitSnapshot ←── ExecutionView ← Runtime 2
-```
-
-Resolve the body first. Borrow its optional [cached entry](reload-and-jit/native-cache.md#ownership-and-lookup) by `BodyId` from the frozen snapshot. If absent or ineligible, interpret before effects where permitted. The worker compiles from checked definitions, publishes once, and shares the result across actors. A patch removes affected entries from the successor. A [maintenance pass](reload-and-jit/native-cache.md#deferred-reclamation) may later remove unreachable entries. Neither operation changes a running call.
-
-#### Example with two live runtimes
-
-Let `A(x) = damage(x) * 2` be a saved closure. Its first optimized version inlines `damage`. Both runtimes start with revision 1 and empty snapshot S0.
-
-| Event | Runtime 1 | Runtime 2 |
-| --- | --- | --- |
-| Worker publishes S1 with A during a call | Finishes on S0, including reentry. | Next drive can use S1 with its own heap. |
-| Both have adopted S1 | A(5) returns 30. | Shares the same code allocation. |
-| Slot 70 changes from +10 to +20 during Runtime 1's call | Finishes that call with 30. | Next drive adopts revision 2 and filtered S2. The saved A returns 50 through the VM. |
-| Worker recompiles A against revision 2 and publishes S3 | Next drive can adopt revision 2 and S3 directly. | Next drive can use the same rebuilt A. Both return 50. |
-
-A fixed v1 actor still gets 30. On v2 the saved named value for `damage` returns 25. If v3 changes the factory to multiply by 3, a fresh closure returns 75 and the saved one still returns 50. These results must agree with JIT disabled.
-
-**Precedents.** [Lua's closure traversal](https://www.lua.org/source/5.4/lgc.c.html#traverseLclosure) retains the prototype. [Erlang](https://www.erlang.org/doc/system/code_loading.html) separates local and external calls. Kagari uses lexical edges and ordinary slots even inside one module and permits multiple live generations.
+See [the worker and publication protocol](../architecture/runtime/reload.md#native-entry-lifetime).
 
 ### Deferred review
 
@@ -62,5 +40,4 @@ See [separate review items](proposals/reload-followups.md).
 
 ## Remaining steps and acceptance
 
-5. **RJ05 · Sharing and reclamation.** Repeat the interpreter cases with JIT enabled, separate actor heaps and both publication orders. Check actual native entries for eligible synchronous calls. Async resumes stay interpreted. Pass the [cache acceptance cases](reload-and-jit/native-cache.md#remaining-steps-and-acceptance).
-6. **RJ06 · Verify recovery.** Compare direct v3, v1 → v2 → v3 and 10,000 updates ending at v3 for equivalent work. Include fresh and retained handlers. Separate first call, recovery time, warm throughput, transitions, peak and retained bytes. Break out projections, indexes and native allocations on the [100k control](../performance/runtime.md#ten-thousand-corrections). Preserve unaffected hot entries and apply the [reload ratios](native-execution.md#hot-reload-acceptance) and [scale controls](native-execution.md#large-project-acceptance). Update history alone must not permanently degrade optimization.
+- **RJ06 · Verify recovery.** Compare direct v3, v1 → v2 → v3 and 10,000 updates ending at v3 for equivalent work. Include fresh and retained handlers. Separate first call, recovery time, warm throughput, transitions, peak and retained bytes. Break out projections, indexes and native allocations on the [100k control](../performance/runtime.md#ten-thousand-corrections). Preserve unaffected hot entries and apply the [reload ratios](native-execution.md#hot-reload-acceptance) and [scale controls](native-execution.md#large-project-acceptance). Update history alone must not permanently degrade optimization.

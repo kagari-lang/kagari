@@ -202,8 +202,8 @@ fn both_alternatives_share_one_reverse_member_and_charge_their_own_proofs() {
         snapshot.invalidate(&replaced(1, [1]), &cancel).unwrap();
         assert!(snapshot.current(0).is_none());
     }
-    assert!(!shared.has_rebound(&root));
-    assert!(separate.has_rebound(&root));
+    assert!(!shared.index.get(root.id).unwrap().rebound().is_some());
+    assert!(separate.index.get(root.id).unwrap().rebound().is_some());
     separate.invalidate(&replaced(1, [2]), &cancel).unwrap();
     assert_eq!(shared.table_bytes(), separate.table_bytes());
 }

@@ -1,0 +1,16 @@
+static var HELD: core::option::Option<fn(i32, Counter) -> i32> = None;
+
+pub fn remember() {
+    HELD = Some(bind(make(3)));
+}
+
+pub fn read_saved() -> i32 {
+    match HELD {
+        Some(f) => invoke_bound(f, 2, counter(7)),
+        None => -1,
+    }
+}
+
+pub async fn await_old(value: Future<i32>) -> i32 {
+    value.await
+}

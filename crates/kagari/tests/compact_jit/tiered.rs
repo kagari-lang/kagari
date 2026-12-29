@@ -8,7 +8,10 @@ use super::{effect_calls::unused_host_engine, release_lowering};
 use crate::patch::replacement;
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::{prepare, standard};
-use kagari::engine::{core_engine, with_tiered_jit};
+use kagari::{
+    Engine,
+    engine::{core_engine, with_tiered_jit},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::scalar::Rejection,
@@ -21,7 +24,7 @@ use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::jit::{JitBody, JitImage};
 use kagari_runtime::{
     compact::{
-        ArrayRoot, LinkError, Program, Runtime,
+        ArrayRoot, DriveStatus, FutureRoot, LinkError, Program, Runtime,
         jit::{EntryRejection, JitPreparation, JitPreparationError},
         patch::Error as PatchError,
     },
@@ -160,6 +163,20 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     let stats = program.tiered_stats().unwrap();
     assert_eq!((stats.batches, stats.entries), (1, 1));
     assert!(stats.code_bytes > 0 && stats.first_error.is_none());
+
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let mut actor = program.runtime(Default::default());
+                for _ in 0..128 {
+                    assert_eq!(actor.call(step, (7, 2)).unwrap(), 5);
+                }
+                assert_eq!(actor.jit_entries(), 128);
+            });
+        }
+    });
+    assert_eq!(program.tiered_stats().unwrap(), stats);
+    assert!(receive.try_recv().is_err());
 
     // A failed optional job leaves the previous batch usable. No retry
     // storm, and no replacement of an active entry by failed code.
@@ -925,7 +942,8 @@ fn unrelated_batches_survive_a_patch_on_the_same_page_or_a_shared_worker() {
             .unwrap();
         let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
         // Half the jobs finish after preparation. The next one has selected
-        // its input before commit and must still install after it.
+        // its input before commit. Only the other installation can still
+        // accept that result. Jobs behind it select after the commit.
         for _ in 0..NEIGHBORS / 2 {
             release.send(true).unwrap();
             receive.recv_timeout(WAIT).unwrap();
@@ -939,6 +957,26 @@ fn unrelated_batches_survive_a_patch_on_the_same_page_or_a_shared_worker() {
         }
         for _ in NEIGHBORS / 2 + 1..NEIGHBORS {
             receive.recv_timeout(WAIT).unwrap();
+        }
+        if same {
+            until(|| busy.tiered_stats().unwrap().entries == NEIGHBORS - 1);
+            // Priority ties need not select a particular fifth root.
+            let mut missing = None;
+            for (i, &neighbor) in neighbors.iter().enumerate() {
+                let before = worker_actor.jit_entries();
+                assert_eq!(worker_actor.call(neighbor, ()).unwrap(), i as i32 + 1);
+                if worker_actor.jit_entries() == before {
+                    assert!(missing.replace(i).is_none());
+                }
+            }
+            let i = missing.expect("only the in-flight result is discarded");
+            let before = worker_actor.jit_entries();
+            until(|| {
+                assert_eq!(worker_actor.call(neighbors[i], ()).unwrap(), i as i32 + 1);
+                assert_eq!(worker_actor.jit_entries(), before);
+                receive.try_recv().is_ok()
+            });
+            release.send(true).unwrap();
         }
         until(|| busy.tiered_stats().unwrap().entries == NEIGHBORS);
         assert!(busy.tiered_stats().unwrap().first_error.is_none());
@@ -1029,5 +1067,92 @@ fn patch_and_compilation_publish_in_either_order_without_losing_a_neighbor() {
         assert_eq!(actor.call(tick, ()).unwrap(), 42);
         assert!(actor.jit_entries() > before);
         assert!(program.tiered_stats().unwrap().first_error.is_none());
+    }
+}
+
+#[test]
+fn fixed_and_live_actors_keep_interface_closures_and_parked_or_cold_futures() {
+    const SOURCE: &str = concat!(
+        include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-async-reload.kgr"),
+        "\n",
+        include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-interfaces.kgr"),
+        "\n",
+        include_str!("../fixtures/embedding/jit/live-views.kgr"),
+    );
+    let cancel = CancellationToken::default();
+    for jit in [false, true] {
+        let builder = Engine::builder();
+        let engine = if jit { builder.with_jit() } else { builder }
+            .build()
+            .unwrap();
+        let program = engine.compile(SOURCE).unwrap();
+        let remember = program.bind::<(), ()>("remember").unwrap();
+        let saved = program.bind::<(), i32>("read_saved").unwrap();
+        let delayed = program
+            .bind_async::<(FutureRoot<i32>, bool), i32>("delayed")
+            .unwrap();
+        let consume = program
+            .bind_async::<(FutureRoot<i32>,), i32>("await_old")
+            .unwrap();
+        let mut pinned = program.fixed_actor();
+        let mut first = program.actor();
+        let mut second = program.actor();
+        let check = |actor: &mut Runtime, value| {
+            actor.start_backend_observation();
+            let count = actor.jit_entries();
+            assert_eq!(actor.call(saved, ()).unwrap(), value);
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!(actor.jit_entries() > count, jit);
+            // Backend observation counts public transfers. The SDK can
+            // additionally count private machine calls.
+            assert_eq!(counts.jit > 0, jit);
+            assert!(counts.jit <= actor.jit_entries() - count);
+            assert_eq!(counts.interpreted == 0, jit, "{counts:?}");
+        };
+        for actor in [&mut pinned, &mut first, &mut second] {
+            actor.call(remember, ()).unwrap();
+            check(actor, 52);
+        }
+        let (wait, done) = first.pending::<i32>().unwrap();
+        let task = first.submit(delayed, (&wait, false)).unwrap();
+        assert_eq!(first.drive_ready().unwrap(), DriveStatus::Waiting);
+        let (later, reply) = second.pending::<i32>().unwrap();
+        let cold = second
+            .create_future(delayed, (&later, true), &cancel)
+            .unwrap();
+        for delta in [20, 25, 30] {
+            let next = SOURCE
+                .replace("self.value * 10", "self.value * 100")
+                .replace("self.value * 2", "self.value * 3")
+                .replace("value + 10", &format!("value + {delta}"))
+                .replace("helper(value) + 100", "helper(value) + 300")
+                .replace(
+                    "|add: i32, other: Counter| view.read",
+                    "|add: i32, other: Counter| 1 + view.read",
+                );
+            program.reload_source(&next).unwrap();
+        }
+        check(&mut pinned, 52);
+        check(&mut first, 325);
+        check(&mut second, 325);
+        done.complete(5).unwrap();
+        assert_eq!(first.drive_ready().unwrap(), DriveStatus::Idle);
+        assert_eq!(task.outcome().unwrap().result().unwrap(), 135);
+        let late = second.submit(consume, (&cold,)).unwrap();
+        reply.complete(5).unwrap();
+        assert_eq!(second.drive_ready().unwrap(), DriveStatus::Idle);
+        let outcome = late.outcome().unwrap();
+        let error = outcome.result().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.location().unwrap().epoch(), 0);
+        assert!(error.to_string().contains("integer overflow"), "{error}");
+        let span = error.location().unwrap().source().unwrap().span();
+        assert_eq!(
+            &SOURCE[span.start as usize..span.end as usize],
+            "selected + 2147483513"
+        );
+        first.call(remember, ()).unwrap();
+        check(&mut first, 326);
+        check(&mut second, 325);
     }
 }

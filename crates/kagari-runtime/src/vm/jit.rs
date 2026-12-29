@@ -90,7 +90,7 @@ impl ActorNative {
         let publication = match &view.revision.compiled {
             CompiledCode::Bytecode => return None,
             CompiledCode::Jit(cache) if !cache.eager() => {
-                view.native.as_ref().map_or(0, |view| view.cutoff)
+                view.native.as_ref().map_or(0, NativeView::cutoff)
             }
             _ => u64::MAX,
         };

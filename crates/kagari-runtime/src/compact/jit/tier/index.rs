@@ -37,8 +37,36 @@ pub(super) struct CachedEntry {
 }
 
 impl CachedEntry {
+    pub(super) fn satisfies(&self, exact: bool) -> bool {
+        (exact && self.rebound.is_some())
+            || (self.current.is_some() && (!exact || self.code.entry().allows_retained_current()))
+    }
+
     pub(super) fn rebound(&self) -> Option<&MachineCode> {
         self.rebound.as_ref().map(|entry| &entry.code)
+    }
+
+    // In an eager installation the foreground directory is already
+    // admitted. Bound the extra worker rows without scanning it. Charge
+    // each worker use as if it owned its own reverse key and allocation row.
+    fn worker_bytes(&self) -> usize {
+        let evidence = |count: usize| {
+            size_of::<(usize, usize)>().saturating_add(count.saturating_mul(
+                size_of::<(Dependency, BodyId)>()
+                    + size_of::<(Dependency, HashTrieSetSync<BodyId>)>(),
+            ))
+        };
+        let mut bytes: usize = 0;
+        if self.code.batch.live.is_some() {
+            bytes = size_of::<(BodyId, CachedEntry)>()
+                .saturating_add(evidence(self.current.as_deref().map_or(0, <[_]>::len)));
+        }
+        if let Some(rebound) = &self.rebound {
+            bytes = bytes
+                .saturating_add(size_of::<Rebound>())
+                .saturating_add(evidence(rebound.facts.len()));
+        }
+        bytes
     }
 
     fn dependencies(&self) -> impl Iterator<Item = Dependency> + '_ {
@@ -56,6 +84,7 @@ pub(super) struct Entries {
     consumers: HashTrieMapSync<Dependency, HashTrieSetSync<BodyId>>,
     allocations: HashTrieMapSync<usize, usize>,
     proofs: usize,
+    pub(super) worker_bytes: usize,
     bytes: usize,
     pub(super) text: usize,
     pub(super) count: usize,
@@ -95,6 +124,7 @@ impl Entries {
 
     fn insert(&mut self, id: BodyId, row: CachedEntry) {
         debug_assert!(!self.rows.contains_key(&id));
+        self.worker_bytes = self.worker_bytes.saturating_add(row.worker_bytes());
         for fact in row.dependencies() {
             if !self.consumers.contains_key(&fact) {
                 self.consumers.insert_mut(fact, HashTrieSetSync::default());
@@ -118,6 +148,7 @@ impl Entries {
         let Some(row) = self.rows.get(&id) else {
             return false;
         };
+        self.worker_bytes -= row.worker_bytes();
         for fact in row.dependencies() {
             // Both alternatives may consume the same binding.
             if let Some(users) = self.consumers.get_mut(&fact) {
@@ -324,12 +355,6 @@ impl JitSnapshot {
         Ok(Some(facts.into_iter().collect()))
     }
 
-    pub(super) fn has_rebound(&self, body: &Body) -> bool {
-        self.index
-            .get(body.id)
-            .is_some_and(|row| row.rebound.is_some())
-    }
-
     pub(super) fn install_rebound(
         &mut self,
         root: &Body,
@@ -407,7 +432,7 @@ impl JitSnapshot {
                 }
                 reset.active.push(body.clone());
             } else if row.rebound.is_some() && rebound.is_none() {
-                reset.retained.push(Arc::downgrade(body));
+                reset.retained.push(body.clone());
             }
             let row = CachedEntry {
                 code: row.code.clone(),
@@ -460,7 +485,7 @@ impl JitSnapshot {
             if facts.is_none() && batch.generation == 0 {
                 // Eager inputs are still private to the draft. Permit an
                 // independent attempt if a later context shortens the proof.
-                body.sample.store(LOOP, Ordering::Relaxed);
+                body.sample.count.store(LOOP, Ordering::Relaxed);
             }
             if facts.is_some() && entry.leaf().is_some() {
                 Arc::make_mut(self.exports.as_mut().unwrap()).bind(
@@ -497,6 +522,7 @@ impl Exports {
                 self.peak = self.stacks.last().map_or(0, |(&peak, _)| peak);
             }
         }
+        let previous = self.table_bytes();
         let id = body.id.image;
         let (target, slot, count, signature) = match body.input.export_leaf.expect("validated leaf")
         {
@@ -533,6 +559,15 @@ impl Exports {
             if target.is_empty() {
                 self.closures.remove_mut(&id);
             }
+        }
+
+        // Account for shared pages once. Released capacity offsets
+        // background growth above the admitted foreground directory.
+        let bytes = self.table_bytes();
+        if bytes < previous {
+            self.worker_growth = self.worker_growth.saturating_sub(previous - bytes);
+        } else if installed.batch.live.is_some() {
+            self.worker_growth += bytes - previous;
         }
     }
 }

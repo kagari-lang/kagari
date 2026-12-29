@@ -2,17 +2,14 @@
 //! Keep its general entry usable while that work runs.
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 
 use crate::code::ProgramImage;
 use kagari_exec::jit::{CallTarget, ConstructorKind, JitBody, JitInstruction, ScalarTerminator};
 
 use super::{
-    BODY_LIMIT, Body, JitSnapshot, LOOP, SKIP, WORK_LIMIT, charge,
+    BODY_LIMIT, Body, JitSnapshot, LOOP, SKIP, Sampling, WORK_LIMIT, charge,
     selection::{Selection, relocate},
 };
 
@@ -57,8 +54,8 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
     (!slots.is_empty() && slots.len() < BODY_LIMIT).then_some(slots)
 }
 
-pub(super) fn loop_counter(body: &JitBody) -> Option<AtomicU8> {
-    ordinary_targets(body).map(|_| AtomicU8::new(LOOP))
+pub(super) fn loop_counter(body: &JitBody) -> Option<Box<Sampling>> {
+    ordinary_targets(body).map(|_| Box::new(Sampling::new(LOOP)))
 }
 
 impl Selection {
@@ -66,7 +63,7 @@ impl Selection {
     /// address was reused. Compile only the general entry, with no
     /// assumptions about the current occupants of any address.
     pub(super) fn detached(snapshot: &JitSnapshot, root: &Arc<Body>) -> Option<Self> {
-        root.sample.store(SKIP, Ordering::Relaxed);
+        root.sample.count.store(SKIP, Ordering::Relaxed);
         let body = &root.input;
         charge(body, WORK_LIMIT)?;
         let mut caller = body.clone();
@@ -77,7 +74,6 @@ impl Selection {
             origins: Box::new([root.address, u32::MAX]),
             bodies: vec![Some(caller), None],
             slots: snapshot.slots,
-            borrowed: vec![],
             retained: true,
         })
     }
@@ -88,14 +84,14 @@ impl Selection {
         program: Option<&ProgramImage>,
     ) -> Option<Self> {
         let hot = root.hot.as_ref()?;
-        hot.store(SKIP, Ordering::Relaxed);
+        hot.count.store(SKIP, Ordering::Relaxed);
         let (mut caller, mut remaining) = {
             let body = &root.input;
             let remaining = charge(body, WORK_LIMIT)?;
             (body.clone(), remaining)
         };
 
-        let mut selected = vec![Arc::downgrade(root)];
+        let selected = vec![Arc::downgrade(root)];
         let mut origins = vec![root.address];
         let mut bodies = vec![None];
         let mut targets = HashMap::new();
@@ -126,7 +122,6 @@ impl Selection {
                     relocate(&mut callee, site.target, |_| None);
                     bodies.push(Some(callee));
                     origins.push(address);
-                    selected.push(Arc::downgrade(body));
                 }
             }
         }
@@ -136,7 +131,6 @@ impl Selection {
             origins: origins.into_boxed_slice(),
             bodies,
             slots: snapshot.slots,
-            borrowed: vec![],
             retained: true,
         })
     }

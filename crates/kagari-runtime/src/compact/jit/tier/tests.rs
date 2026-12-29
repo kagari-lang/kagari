@@ -1,4 +1,5 @@
 mod facts;
+mod publication;
 
 use super::*;
 use crate::code::{patch::Dependency, tests::patch};
@@ -185,7 +186,7 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     let mut actor = None;
     tier.refresh(&mut actor);
     let first = actor.as_ref().unwrap();
-    let epoch = first.cutoff;
+    let epoch = first.cutoff();
     let old = Arc::downgrade(&first.snapshot);
     let exports = Arc::downgrade(first.snapshot.exports.as_ref().unwrap());
     assert!(tier.image(1, epoch).is_some());
@@ -202,12 +203,12 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     let mut racing = Some(tier.capture(sampled));
     let capture = racing.as_ref().unwrap();
     assert_eq!(capture.observed, sampled);
-    assert!(tier.image(2, capture.cutoff).is_some());
+    assert!(tier.image(2, capture.cutoff()).is_some());
     tier.refresh(&mut racing);
     assert_eq!(racing.as_ref().unwrap().observed, tier.epoch());
     tier.refresh(&mut actor);
     assert!(old.upgrade().is_none());
-    let now = actor.as_ref().unwrap().cutoff;
+    let now = actor.as_ref().unwrap().cutoff();
     assert!(tier.image(2, now).is_some());
     assert!(tier.image(1, now).unwrap().image.entry(2).is_none());
     assert!(Arc::ptr_eq(
@@ -287,7 +288,13 @@ fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
             .unwrap()
             .unwrap();
             assert_eq!(selection.selected.len(), 1);
-            assert_eq!(selection.borrowed.len(), 1);
+            assert_eq!(
+                selection.bodies[selection.selected.len()..]
+                    .iter()
+                    .flatten()
+                    .count(),
+                1
+            );
             CompileInput {
                 bodies: &selection.bodies,
                 slots: selection.slots,
@@ -350,7 +357,10 @@ fn private_projection_is_independent_of_a_warm_callee() {
     receiver.try_recv().unwrap().run(&compiler, &clock);
     let warm = select();
     assert_eq!(warm.selected.len(), 1);
-    assert_eq!(warm.borrowed.len(), 1);
+    assert_eq!(
+        warm.bodies[warm.selected.len()..].iter().flatten().count(),
+        1
+    );
     assert_eq!(warm.origins, cold.origins);
     assert_eq!(warm.bodies, cold.bodies);
 }
@@ -368,7 +378,13 @@ fn private_inputs_survive_public_limits_and_fall_back_at_the_graph_limit() {
             .unwrap()
             .unwrap();
         assert_eq!(request.selected.len(), 1);
-        assert_eq!(request.borrowed.len(), usize::from(size < RECOVERY_WORK));
+        assert_eq!(
+            request.bodies[request.selected.len()..]
+                .iter()
+                .flatten()
+                .count(),
+            usize::from(size < RECOVERY_WORK)
+        );
         let JitInstruction::Direct(call) =
             &request.bodies[0].as_ref().unwrap().blocks[0].instructions[0]
         else {
@@ -449,7 +465,7 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     assert_eq!(cold.capture_count(), 1);
     let prior = warm.as_ref().unwrap().snapshot.clone();
     publish(0);
-    assert!(tier.image(0, actor.as_ref().unwrap().cutoff).is_none());
+    assert!(tier.image(0, actor.as_ref().unwrap().cutoff()).is_none());
     assert_eq!(cold.epoch(), u64::MAX);
     let mut idle = None;
     cold.refresh(&mut idle);
@@ -461,14 +477,14 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     cold.refresh(&mut warm);
     assert_eq!(cold.capture_count(), 3);
     let warm = warm.unwrap();
-    assert_eq!(warm.cutoff, 0);
+    assert_eq!(warm.cutoff(), 0);
     assert!(Arc::ptr_eq(&prior, &warm.snapshot));
     let idle = idle.unwrap();
     assert_eq!(idle.observed, u64::MAX);
-    assert_eq!(idle.cutoff, 0);
+    assert_eq!(idle.cutoff(), 0);
     assert!(idle.snapshot.exports.is_none());
     tier.refresh(&mut actor);
-    let cutoff = actor.as_ref().unwrap().cutoff;
+    let cutoff = actor.as_ref().unwrap().cutoff();
     let exports = Arc::downgrade(actor.as_ref().unwrap().snapshot.exports.as_ref().unwrap());
     assert_eq!(cutoff, u64::MAX);
     assert!(tier.image(0, cutoff).is_some());
@@ -476,7 +492,7 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     publish(1);
     tier.refresh(&mut actor);
     let retained = actor.unwrap();
-    let after = retained.cutoff;
+    let after = retained.cutoff();
     assert_eq!(after, cutoff);
     assert!(Arc::ptr_eq(
         &exports.upgrade().unwrap(),
@@ -629,7 +645,7 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     // One entry per publication, not a full wire table per publication.
     assert!(stats.table_bytes < BATCHES * BATCHES * size_of::<Option<JitEntry>>());
     assert!(stats.first_error.unwrap().contains("budget"));
-    let cutoff = tier.capture(tier.epoch()).cutoff;
+    let cutoff = tier.capture(tier.epoch()).cutoff();
     assert!(tier.image(0, cutoff).is_some());
     assert!(tier.image(BATCHES - 1, cutoff).is_some());
     assert!(tier.image(BATCHES, cutoff).is_none());
@@ -865,8 +881,14 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
     assert_eq!(&*selection.origins, &[0, 1, 2]);
     let mut raced = graph.clone();
     raced.invalidate(&replaced(1, [2]), &cancel).unwrap();
-    assert!(selection.stale(&raced));
-    assert!(!selection.stale(&graph));
+    // The old projection still models C. A new selection cannot import
+    // it from a later revision, even though both share this caller.
+    assert!(raced.body(2).is_none());
+    let fresh = super::selection::Selection::new(&raced, raced.body(0).unwrap(), None)
+        .unwrap()
+        .unwrap();
+    assert!(!fresh.origins.contains(&2));
+    assert!(selection.bodies[2].is_some());
 
     // An over-budget child retains a checked call. Recovery must still
     // see the other input and cannot modify the published directory.
@@ -896,7 +918,10 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         })
     ));
     bounded.retry();
-    assert_eq!(graph.body(0).unwrap().sample.load(Ordering::Relaxed), LOOP);
+    assert_eq!(
+        graph.body(0).unwrap().sample.count.load(Ordering::Relaxed),
+        LOOP
+    );
     assert!(graph.current(0).is_none());
     assert_eq!(graph.index.count, 2);
 
@@ -913,7 +938,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         }
         receiver.try_recv().ok()
     };
-    root.sample.store(LOOP, Ordering::Relaxed);
+    root.sample.count.store(LOOP, Ordering::Relaxed);
     sample()
         .unwrap()
         .run(&ProjectionOnly::default(), &queue.published);
@@ -970,15 +995,21 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         &cancel,
     )
     .unwrap();
-    Arc::get_mut(&mut changes.added[0]).unwrap().hot = Some(AtomicU8::new(LOOP));
+    Arc::get_mut(&mut changes.added[0]).unwrap().hot = Some(Box::new(Sampling::new(LOOP)));
     let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
     let mut view = tier.capture(tier.epoch());
     let saved = view.snapshot.body(0).unwrap().clone();
-    // A previous retained installation leaves the sample counter on the
-    // body even after its own version has gone away.
+    // A newer version can restart this same counter for recovery.
+    // Neither type of frozen hit may consume its samples.
+    saved.sample.count.store(LOOP, Ordering::Relaxed);
+    tier.sample_body(&saved, Some(&view), false);
+    assert_eq!(saved.sample.count.load(Ordering::Relaxed), LOOP);
     for _ in 0..2 * LOOP {
         tier.sample_body(&saved, Some(&view), true);
-        assert_eq!(saved.hot.as_ref().unwrap().load(Ordering::Relaxed), LOOP);
+        assert_eq!(
+            saved.hot.as_ref().unwrap().count.load(Ordering::Relaxed),
+            LOOP
+        );
     }
     assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
 
@@ -1015,15 +1046,14 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
 
     // The same definition can run as an ordinary call under a fresh
     // environment. A failed zero-credit request must not block this path.
-    saved.sample.store(LOOP, Ordering::Relaxed);
+    saved.sample.count.store(LOOP, Ordering::Relaxed);
     for _ in 0..LOOP {
         tier.sample_body(&saved, Some(&view), false);
     }
     assert!(!receiver.try_recv().unwrap().retained);
 
     // A newly installed target in the same tier can enable the expansion.
-    view.cutoff += 1;
-    Arc::make_mut(&mut view.snapshot).cutoff = view.cutoff;
+    Arc::make_mut(&mut view.snapshot).cutoff += 1;
     for _ in 0..LOOP {
         tier.sample_body(&saved, Some(&view), true);
     }
@@ -1091,10 +1121,10 @@ fn reclaim_with_headroom(free: usize) {
     );
     assert_eq!(next.stats().code_bytes, 4);
     assert_eq!(next.stats().batches, 1);
-    assert_eq!(held.cutoff, next.epoch());
+    assert_eq!(held.cutoff(), next.epoch());
     drop(owner);
     run(&next, 1);
-    assert!(next.epoch() > held.cutoff);
+    assert!(next.epoch() > held.cutoff());
     assert_eq!(next.stats().code_bytes, 0);
     assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 4);
     assert_eq!(backend.0.load(Ordering::Relaxed), attempts);
@@ -1155,7 +1185,7 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
         (next.stats().entries, next.stats().detached_entries),
         (0, 1)
     );
-    assert!(next.image(0, current.cutoff).is_none());
+    assert!(next.image(0, current.cutoff()).is_none());
     let owner = compiler.1.lock().unwrap()[0].clone();
     assert!(owner.upgrade().is_some());
     drop(escaped);

@@ -204,7 +204,11 @@ other factories' consumers, before reusing a short dispatch tag.
 Order batch installation and patch commit at the destination installation.
 If the batch wins, account for new consumers of changed facts and preserve
 unrelated bindings, including neighbors in a shared allocation. If the patch wins,
-check the job's exact destination and assumptions before installing anything.
+discard results compiled against the predecessor, even if every input
+body survives. The set of interface implementations may have changed.
+Queued work which has yet to select its inputs can use the new context.
+A fixed actor retains its revision's last snapshot after the destination
+moves. Its demand cannot enqueue work for the new revision.
 A stale result cannot fill a reused ordinal. An unrelated worker advance
 cannot force a patch retry. Serialize the affected row merge with worker
 installation while keeping the semantic publication lock free. Check the
