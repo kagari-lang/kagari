@@ -30,6 +30,13 @@ impl Tables {
         select: &Selection,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        // The graph checks each expansion against the original switch.
+        // Repeated inline copies share a table. A duplicate defining site
+        // still indicates an inconsistent input.
+        let site = (select.site.0, WorkingSet::word(select.site.1));
+        if site != select.site && self.0.contains_key(&site) {
+            return Ok(());
+        }
         let values = &select.values;
         let form = match Encoding::choose(values, cancel)? {
             Encoding::Packed(word) => Form::Packed(word),
@@ -55,7 +62,7 @@ impl Tables {
                 Form::Data { id, byte }
             }
         };
-        if self.0.insert(select.site, form).is_some() {
+        if self.0.insert(site, form).is_some() {
             return Err(internal_error("duplicate Compact JIT column site"));
         }
         Ok(())
@@ -78,7 +85,6 @@ impl Tables {
                 .iadd_imm_s(key, i64::from(select.low.wrapping_neg()))
         };
         let values = &select.values;
-        // The graph checks each expansion against the original switch.
         // Strip the caller's scope only for the immutable column lookup.
         let (owner, pc) = select.site;
         let Some(form) = self

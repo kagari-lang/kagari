@@ -52,6 +52,7 @@ unsafe impl JitPreparation for UnitCompiler {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -239,10 +240,11 @@ unsafe impl JitPreparation for Inputs {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         *self.0.lock().unwrap() = bodies.to_vec();
-        ProjectionOnly::default().prepare(bodies, cancel)
+        ProjectionOnly::default().prepare(bodies, _target_end, cancel)
     }
 }
 
@@ -302,6 +304,7 @@ fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
             );
             CompileInput {
                 bodies: &selection.bodies,
+                target_end: selection.selected.len(),
                 slots: selection.slots,
                 required: None,
             }
@@ -694,14 +697,14 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
             Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
         let saved = linked.revision.code.resolved(BodyIndex::new(0)).capture();
         let bodies = vec![Some(empty()); COUNT];
-        let image = compiler.prepare(&bodies, &cancel).unwrap();
+        let image = compiler.prepare(&bodies, bodies.len(), &cancel).unwrap();
         let retired = retire.map_or_else(ChangedFacts::default, |id| replaced(id, 0..COUNT as u32));
         let mut changes = Changes::prepare(
             COUNT,
             retired,
             bodies,
             (linked.revision.image_id(), &[], &bindings(COUNT)),
-            Some(image),
+            Some((image, COUNT)),
             &cancel,
         )
         .unwrap();
@@ -792,7 +795,7 @@ fn public_and_private_consumers_use_only_their_own_final_proofs() {
             ChangedFacts::default(),
             vec![Some(empty()); 5],
             (4, &[], &bindings(5)),
-            Some(image),
+            Some((image, 5)),
             &cancel,
         )
         .unwrap();
@@ -854,7 +857,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         ChangedFacts::default(),
         vec![Some(empty()); 4],
         (1, &[], &bindings(4)),
-        Some(original),
+        Some((original, 4)),
         &cancel,
     )
     .unwrap();
@@ -994,7 +997,7 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         ChangedFacts::default(),
         vec![Some(empty()); 2],
         (0, &[], &bindings(2)),
-        Some(image),
+        Some((image, 2)),
         &cancel,
     )
     .unwrap();

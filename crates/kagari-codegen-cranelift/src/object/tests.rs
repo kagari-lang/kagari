@@ -139,7 +139,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     // Compile with the same baseline ISA but anonymous JIT entries. The whole
     // image sums body text, not page allocation or COFF headers and section padding.
-    let jit = backend.compile_jit(&bodies, &cancel).unwrap();
+    let jit = backend.compile_jit(&bodies, bodies.len(), &cancel).unwrap();
     assert_eq!(jit.body_count(), 3);
     assert_eq!(jit.entry_count(), 2);
     assert!(jit.entry(1).is_none());

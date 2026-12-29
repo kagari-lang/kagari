@@ -30,80 +30,6 @@ separate. No OSR, new cancellation protocol or generic optimization cache.
 
 ## Design and invariants
 
-### 1. Compile only what the target needs
-
-A and D call B, B calls C. Today a hot A can claim cold B and C in the
-[worker](../../crates/kagari-runtime/src/compact/jit/tier/selection.rs).
-Even private inputs reach the [Cranelift definition loop](../../crates/kagari-codegen-cranelift/src/jit/compact.rs).
-Publishing only A saves little if the backend still generates every definition.
-
-| Decision in A | Machine code needed for B in this request | What can invalidate A |
-| --- | --- | --- |
-| Fully inline B | B's operations inside A | B's binding and any further facts absorbed into A |
-| Keep a linked private call to B | A reachable private copy with its stack and dependency evidence | B's binding and assumptions used by that copy, including C if specialized |
-| Use an ordinary checked call | None | No dependency on B's implementation if no B-specific fact was used |
-
-An independent compilation of B leaves A alone. Replacing B invalidates the
-first two forms of A. D stays valid with an ordinary call and no changed
-assumptions. Replacing C must reach A through specialized private B even
-without a public B. See [HotSpot's method task](https://github.com/openjdk/jdk/blob/master/src/hotspot/share/compiler/compileTask.hpp)
-and [RyuJIT's fallback to the original call](https://github.com/dotnet/runtime/blob/main/src/coreclr/jit/fginline.cpp).
-
-| Request | Targets | Additional context |
-| --- | --- | --- |
-| Offline AOT build | Eligible artifact definitions | Verified artifact, subject to the producer's binding and ABI rules |
-| Eager initial link | Eligible definitions in the linked input | Same checked input |
-| Eager patch | New and replaced definitions in the patch | Compatible unchanged definitions imported by the linker |
-| Tiered demand or background recovery, including Eager | One requested body | Bounded reachable inputs, whether cold or installed |
-
-Keep [Graph::optimized](../../crates/kagari-codegen/src/compact/graph.rs).
-Cranelift JIT can invalidate `Binding::Current` assumptions. Both offline
-producers currently use `Rebindable`. Preserve compiler-free deployment,
-Static patch rejection and Reloadable fallback. Only `target_end` is new
-in [CompileInput](../../crates/kagari-runtime/src/compact/jit.rs).
-
-```rust
-struct CompileInput<'a> {
-    bodies: &'a [Option<JitBody>],
-    target_end: usize,
-    slots: usize,
-    required: Option<FunctionRef>,
-}
-```
-
-* Only `0..target_end` can publish. Count holes without filling them.
-  Check the range, preserve origin maps and validate required entry mapping
-  within it. All populated inputs remain visible for analysis.
-* [Eager](../../crates/kagari-runtime/src/code/compiled.rs) uses the original
-  range before appending imports. A worker puts the root first and passes
-  `1`. Pass the same boundary through `JitPreparation::prepare`, the
-  [SDK adapter](../../crates/kagari/src/engine/jit.rs), [compile_jit](../../crates/kagari-codegen/src/compact.rs),
-  validation and `CompileResult.published`. No second ID list.
-* With equal facts, binding, settings and budgets, expect equivalent Eager
-  and Tiered decisions for A. If they differ, locate the first difference
-  in inputs, graph rewrites, call plans or entry selection.
-
-1. Optimize with the existing graph budgets. An unavailable context edge
-   keeps its checked call. Never infer a closed receiver set from a partial
-   graph. A failed optional inline leaves the original call intact.
-2. In [Cranelift planning](../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs),
-   compute reachability after `Schedule::derive` and before `declare_core`.
-   Start at eligible targets and follow scheduled private calls transitively,
-   visiting each local body once. Without private calls only the targets
-   remain. Apply the same selection to declarations, definitions and stack
-   reservations, preserving the schedule's order. Include required adapters
-   and general paths. A context body used only for analysis or fully absorbed
-   by its callers needs no separate definition. Keep original indices,
-   origins and [constant tables](../../crates/kagari-codegen-cranelift/src/jit/compact/column.rs)
-   for absorbed operations such as a large Select from B inside A.
-3. Keep image rows and ABI evidence for reachable private callees. Only
-   targets install or export entries. Preserve closure capture layout even
-   on a private handoff. In the existing validation loop require a real
-   image entry for `Private(B)`. Binding, receiver and inline-origin references
-   need valid inputs but may name a body with no entry. Keep transitive
-   stack, root, generation and [dependency checks](../../crates/kagari-runtime/src/compact/jit/tier/index.rs).
-   No second reachability walk at installation.
-
 ### 2. Look up one row and release actual allocations
 
 Keep `FunctionRef → BodyRef` in the VM, `BodyId → CachedEntry` and
@@ -280,7 +206,6 @@ earlier change if a later experiment fails.
 
 | Step | Change and deletion | Evidence required |
 | --- | --- | --- |
-| 1 | Expose the target range with today's target policy. | Fully inlined B keeps its large Select table and origin without a definition. Private B → C still invalidates A. Reject a missing private destination. |
 | 2 | One worker target. Remove sibling coordination and duplicate loop counting. | [Cold and warm B](../../crates/kagari-runtime/src/compact/jit/tier/tests.rs) give A identical inputs and one target. Race patch and worker both ways. Assert actual native neighbors and results independently of batch size. |
 | 3 | Test dropping invalidated optional rows at patch time. | Dormant A releases space for C after the last reader. A declined with B succeeds alone without a patch. Check stale work, cancellation, second Eager recovery and retained loop entries and traps. |
 | 4 | Trial Tiered projection on a scalar caller and a managed closure. | Patch only A importing B, revoke B's leaf after scratch release, report an uncalled rejection. Require source-free equivalence, smaller retained heap and no repeatable startup, warm or recovery regression. |

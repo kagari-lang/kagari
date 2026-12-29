@@ -58,11 +58,12 @@ unsafe impl JitPreparation for Gate {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let image = self
             .backend
-            .compile_jit(bodies, cancel)
+            .compile_jit(bodies, target_end, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))?;
         self.started.send(cancel.clone()).unwrap();
         match self.release.lock().unwrap().recv_timeout(WAIT) {

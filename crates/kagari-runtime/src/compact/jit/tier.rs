@@ -458,7 +458,7 @@ impl Changes {
         changes: ChangedFacts,
         mut bodies: Vec<Option<JitBody>>,
         (group, units, bindings): (u64, &[Arc<Unit>], &[Option<FunctionRef>]),
-        image: Option<JitImage>,
+        image: Option<(JitImage, usize)>,
         cancel: &CancellationToken,
     ) -> Result<Self, JitPreparationError> {
         let origins: Box<[_]> = bodies
@@ -472,11 +472,7 @@ impl Changes {
             })
             .collect();
         let mut added = Vec::new();
-        let published = if cfg!(test) && units.is_empty() {
-            bodies.len()
-        } else {
-            units.len().min(bodies.len())
-        };
+        let published = image.as_ref().map_or(bodies.len(), |(_, end)| *end);
         for (i, body) in bodies.iter_mut().take(published).enumerate() {
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             let Some(input) = body else { continue };
@@ -512,7 +508,7 @@ impl Changes {
                 sample,
             ));
         }
-        let compiled = image.map(|image| {
+        let compiled = image.map(|(image, _)| {
             let mut result = CompileResult::new(image, origins, 0);
             result.published = published;
             Arc::new(result)
@@ -945,6 +941,7 @@ impl CompileRequest {
         let result = catch_unwind(AssertUnwindSafe(|| {
             CompileInput {
                 bodies: &selection.bodies,
+                target_end: selection.selected.len(),
                 slots: selection.slots,
                 required: None,
             }

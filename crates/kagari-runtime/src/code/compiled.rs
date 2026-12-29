@@ -252,6 +252,7 @@ impl CodePreparation<'_> {
         if config.require_entry && link.entry.is_none() && link.base.is_none() {
             return Err(JitPreparationError::UnsupportedEntry(EntryRejection::Missing).into());
         }
+        let target_end = bodies.len();
         if let Some(base) = link.base {
             base.link_references(&mut bodies, link.slots, link.image, cancel)?;
             if !config.tiered() {
@@ -261,14 +262,16 @@ impl CodePreparation<'_> {
         let image = if config.tiered() {
             None
         } else {
-            Some(
+            Some((
                 CompileInput {
+                    target_end,
                     bodies: &bodies,
                     slots: link.image.active_funcs.len(),
                     required: link.entry.filter(|_| config.require_entry),
                 }
                 .compile(config.backend(), cancel)?,
-            )
+                target_end,
+            ))
         };
         let changes = Changes::prepare(
             link.image.active_funcs.len(),

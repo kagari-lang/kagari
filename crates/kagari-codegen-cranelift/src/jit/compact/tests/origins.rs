@@ -204,8 +204,32 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     }
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, &CancellationToken::default())
+        .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
         .unwrap();
+    // Reach the second private core through the first. Fully absorbed
+    // descendants still own fault positions but need no machine entries.
+    let root = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&bodies, 1, &CancellationToken::default())
+        .unwrap();
+    assert_eq!((root.body_count(), root.entry_count()), (9, 3));
+    assert_eq!(
+        root.entry(0).unwrap().assumptions(),
+        &[Assumption::Private(1)]
+    );
+    assert!(root.entry(1).unwrap().leaf().is_none());
+    for i in 0..3 {
+        assert_eq!(
+            root.entry(i).unwrap().assumptions(),
+            image.entry(i).unwrap().assumptions()
+        );
+    }
+    assert!(root.functions().iter().all(|f| f.body < 3));
+    assert!(
+        root.functions()
+            .iter()
+            .any(|f| f.body == 2 && f.positions.iter().any(|p| p.body == 6 && p.word == 31))
+    );
     // The exported middle core calls a real machine child. Body 2
     // absorbed all four descendants, including both intervening callers.
     assert_eq!(
@@ -668,7 +692,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     ];
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, &CancellationToken::default())
+        .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
         .unwrap();
     let held = ptr::without_provenance_mut(5);
     let other = ptr::without_provenance_mut(9);
@@ -907,6 +931,7 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
         .unwrap()
         .compile_jit(
             &[Some(body), Some(mixed), Some(closure)],
+            3,
             &CancellationToken::default(),
         )
         .unwrap();
@@ -1033,6 +1058,7 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
         .unwrap()
         .compile_jit(
             &[Some(leaf), Some(caller), Some(managed), Some(grouped)],
+            4,
             &CancellationToken::default(),
         )
         .unwrap();
@@ -1178,6 +1204,7 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
         .unwrap()
         .compile_jit(
             &[Some(leaf), Some(caller), Some(framed)],
+            3,
             &CancellationToken::default(),
         )
         .unwrap();

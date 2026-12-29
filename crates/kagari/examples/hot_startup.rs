@@ -54,6 +54,7 @@ unsafe impl JitPreparation for Backend {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         if let Some((ready, release)) = self.gate.lock().unwrap().take() {
@@ -63,7 +64,7 @@ unsafe impl JitPreparation for Backend {
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = self
             .compiler
-            .compile_jit(bodies, cancel)
+            .compile_jit(bodies, target_end, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))?;
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         self.entries.store(image.entry_count(), Ordering::Relaxed);

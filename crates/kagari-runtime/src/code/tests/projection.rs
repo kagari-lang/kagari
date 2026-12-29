@@ -34,6 +34,7 @@ unsafe impl JitPreparation for ProjectionOnly {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let entries = bodies.iter().map(|_| None).collect();

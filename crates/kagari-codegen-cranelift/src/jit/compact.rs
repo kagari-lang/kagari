@@ -43,9 +43,13 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
     fn compile_jit(
         &self,
         bodies: &[Option<JitBody>],
+        target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, BackendCompileError> {
         check_cancel(cancel)?;
+        if target_end > bodies.len() {
+            return Err(internal_error("JIT target range exceeds input"));
+        }
         #[cfg(feature = "jit-call-controls")]
         let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
         let config = OptConfig::default();
@@ -76,7 +80,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut entries = vec![None; bodies.len()];
         #[cfg(feature = "jit-call-controls")]
         let planning = started.map(|_| Instant::now());
-        let compilation = plan::prepare(module, &graph, self.optimize_jit, cancel)?;
+        let compilation = plan::prepare(module, &graph, target_end, self.optimize_jit, cancel)?;
         #[cfg(feature = "jit-call-controls")]
         let planned = planning.map(|clock| clock.elapsed());
         // Definitions are serial. Reset between bodies and adapters, then
@@ -84,7 +88,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut context = module.make_context();
         for (i, (body, plan)) in bodies.iter().zip(&compilation.plans).enumerate() {
             check_cancel(cancel)?;
-            if let Some(body) = body {
+            if plan.emit
+                && let Some(body) = body
+            {
                 #[cfg(feature = "jit-dump")]
                 let core = plan.core.map(|t| t.id);
                 #[cfg(feature = "jit-dump")]
@@ -172,7 +178,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 let body = body.as_ref().expect("compiled body");
                 let export = plan
                     .core
-                    .filter(|c| body.export_leaf.is_some() && !c.framed());
+                    .filter(|c| index < target_end && body.export_leaf.is_some() && !c.framed());
                 let local_roots = body.ssa.local_roots.as_ref().map(|facts| facts.map.clone());
                 let resolve = |code: Definition| {
                     let bounds = code.bounds;

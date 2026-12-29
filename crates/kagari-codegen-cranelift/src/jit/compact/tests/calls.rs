@@ -211,7 +211,11 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         })));
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(leaf), Some(caller)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(leaf), Some(caller)],
+            2,
+            &CancellationToken::default(),
+        )
         .unwrap();
 
     let nan = 0x7ff8_0000_0000_1234;
@@ -708,7 +712,11 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(child), Some(caller)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(child), Some(caller)],
+            2,
+            &CancellationToken::default(),
+        )
         .unwrap();
     // The private call, its publication exit and the original miss have
     // the same script word but three distinct native continuations.
@@ -1010,6 +1018,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         .unwrap()
         .compile_jit(
             &[Some(native), Some(missing), None],
+            3,
             &CancellationToken::default(),
         )
         .unwrap();

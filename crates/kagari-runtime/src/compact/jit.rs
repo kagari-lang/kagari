@@ -16,7 +16,7 @@ use kagari_bytecode::native::{jit::ProjectionRequest, scalar::Rejection};
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{JitBody, JitImage, LeafExport},
+    jit::{Assumption, JitBody, JitImage, LeafExport},
 };
 use rpds::{HashTrieMapSync, RedBlackTreeMapSync};
 use thiserror::Error;
@@ -89,7 +89,8 @@ pub fn measure_invocation<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWo
 /// Compile one immutable projection independently of actors and publication locks.
 /// Direct targets and optimizer evidence use indices local to this batch.
 /// Runtime origins and ordinary leaf slots are supplied separately.
-/// Empty slots have no entry in this batch.
+/// Only indices below `target_end` may publish entries or export leaves.
+/// Context can supply private implementations. Empty slots have no entry.
 /// Eager installations may request these batches on a background worker.
 ///
 /// # Safety
@@ -102,6 +103,7 @@ pub unsafe trait JitPreparation: Send + Sync {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError>;
 }
@@ -220,6 +222,7 @@ impl JitPreparationConfig {
 /// Dense checked projection for an eager batch or bounded worker graph.
 pub(crate) struct CompileInput<'a> {
     pub(crate) bodies: &'a [Option<JitBody>],
+    pub(crate) target_end: usize,
     pub(crate) slots: usize,
     pub(crate) required: Option<FunctionRef>,
 }
@@ -230,10 +233,19 @@ impl CompileInput<'_> {
         backend: &dyn JitPreparation,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let result = backend.prepare(self.bodies, cancel);
+        if self.target_end > self.bodies.len()
+            || self
+                .required
+                .is_some_and(|id| id.index() >= self.target_end)
+        {
+            return Err(JitPreparationError::Compile(
+                "invalid native target range".into(),
+            ));
+        }
+        let result = backend.prepare(self.bodies, self.target_end, cancel);
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = result?;
-        validate(&image, self.bodies, self.slots, cancel)?;
+        validate(&image, self.bodies, self.target_end, self.slots, cancel)?;
         if let Some(id) = self.required
             && image.entry(id.index()).is_none()
         {
@@ -264,6 +276,7 @@ impl Exports {
 fn validate(
     image: &JitImage,
     bodies: &[Option<JitBody>],
+    target_end: usize,
     slots: usize,
     cancel: &CancellationToken,
 ) -> Result<(), JitPreparationError> {
@@ -289,14 +302,17 @@ fn validate(
         };
         let body = body.as_ref().ok_or_else(invalid)?;
         for &assumption in entry.assumptions() {
-            if bodies
-                .get(assumption.input() as usize)
-                .is_none_or(Option::is_none)
+            let input = assumption.input() as usize;
+            if bodies.get(input).is_none_or(Option::is_none)
+                || matches!(assumption, Assumption::Private(_)) && image.entry(input).is_none()
             {
                 return Err(invalid());
             }
         }
         if entry.leaf().is_some() {
+            if wire >= target_end {
+                return Err(invalid());
+            }
             match body.export_leaf {
                 Some(LeafExport::Slot(slot)) if (slot as usize) < slots => {}
                 Some(LeafExport::Closure { tag, signature, .. })

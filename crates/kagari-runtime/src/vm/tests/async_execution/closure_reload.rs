@@ -67,6 +67,7 @@ unsafe impl JitPreparation for Compiler {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let (notice, retired) = mpsc::channel();

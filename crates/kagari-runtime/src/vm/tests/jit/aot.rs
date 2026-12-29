@@ -221,7 +221,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         .map(|i| Some(project(&verified, FunctionRef::new(i), &cancel).unwrap()))
         .collect();
     let native = ScalarShim::new(leaf, SHIM_STACK_BYTES)
-        .prepare(&bodies, &cancel)
+        .prepare(&bodies, bodies.len(), &cancel)
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
     let program =

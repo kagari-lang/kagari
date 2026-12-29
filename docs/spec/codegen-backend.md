@@ -271,7 +271,14 @@ frame admission and helper ABI as JIT.
 `engine::with_jit` adds eager JIT preparation to normal SDK linking and both
 update preparation APIs. CLI JIT uses the same path. The optional
 [tiered mode](jit.md#optional-background-compilation) submits immutable
-subsets of the linked projection on a worker. Missing targets keep
+subsets of the linked projection on a worker. The JIT request preserves
+local indices, including holes. Only bodies below `target_end` can be
+required, published or exported. Eager patches append unchanged imports
+after this prefix. All inputs can inform optimization. Emit private callees
+reachable from targets through the final call schedule, preserving their
+stack and ABI evidence. A private assumption requires a destination entry
+in the same image. Binding and receiver proofs and source positions can
+name populated inputs without entries. Missing targets keep
 their original call edges. An entered body never
 restarts through another backend. AOT deployment pairs the exact artifact,
 manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).

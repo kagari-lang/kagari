@@ -741,7 +741,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     // loop's non-faulting instructions into extra trap origins.
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(callee.clone())], &CancellationToken::default())
+        .compile_jit(&[Some(callee.clone())], 1, &CancellationToken::default())
         .unwrap();
     let mut faults = image
         .functions()

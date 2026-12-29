@@ -1,5 +1,9 @@
 use super::*;
-use kagari_exec::jit::{ScalarTerminator::Select, Selection};
+use crate::jit::compact::plan;
+use kagari_codegen::compact::graph::{Binding, Graph, OptConfig};
+use kagari_exec::jit::{
+    Assumption, DirectCall, JitInstruction::Direct, ScalarTerminator::Select, Selection,
+};
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 use std::num::NonZeroUsize;
 
@@ -69,6 +73,8 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
         })
     };
 
+    check_absorbed_column(bodies());
+
     // The machine object may contain local control flow, never an
     // unresolved external reference to a JIT data allocation.
     #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
@@ -101,6 +107,92 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                 invoke(entry, &[k as u64], None),
                 (JIT_STATUS_OK, expected as u64, vec![])
             );
+        }
+    }
+}
+
+fn check_absorbed_column([mut caller, mut callee]: [JitBody; 2]) {
+    let Select(column) = &mut callee.blocks[0].terminator else {
+        unreachable!()
+    };
+    let mut values = vec![0; 128];
+    values[..2].copy_from_slice(&column.values[..2]);
+    values[127] = i32::MAX;
+    column.values = values.into_boxed_slice();
+    caller.outgoing_scalars = 1;
+    caller.ssa = NativeSsa {
+        operands: Box::new([0]),
+        ..scalars(&[0, 1])
+    };
+    caller.blocks = vec![JitBlock {
+        parameters: Default::default(),
+        staged_entry: 0,
+        instructions: vec![Direct(Box::new(DirectCall {
+            scalar_receiver: false,
+            slot: None,
+            captures: None,
+            pc: 3,
+            target: 1,
+            result: JitSlot::Scalar(1),
+            args: CallArgs {
+                deferred: false,
+                ref_base: 0,
+                roots: 0,
+                scalars: ScalarSnapshot {
+                    base: 2,
+                    first: 0,
+                    count: 1,
+                },
+            },
+        }))],
+        terminator: Return {
+            pc: 5,
+            value: JitSlot::Scalar(1),
+        },
+    }];
+    let backend = CraneliftBackend::for_host().unwrap();
+    let cancel = CancellationToken::default();
+    let graph = [Some(caller), Some(callee)];
+    assert!(backend.compile_jit(&graph, 3, &cancel).is_err());
+    // Check the module data separately. A switch fallback would also
+    // produce the correct values without using the intended table.
+    {
+        let mut owner = host_module();
+        let module = owner.0.get_mut().unwrap().as_mut().unwrap();
+        let optimized =
+            Graph::optimized(&graph, OptConfig::default(), Binding::Current, &cancel).unwrap();
+        plan::prepare(module, &optimized, 1, true, &cancel).unwrap();
+        assert_eq!(module.declarations().get_data_objects().count(), 1);
+    }
+    let image = backend.compile_jit(&graph, 1, &cancel).unwrap();
+    let entry = image.entry(0).unwrap();
+    assert_eq!(entry.assumptions(), &[Assumption::Binding(1)]);
+    assert!(image.entry(1).is_none());
+    assert!(image.functions().iter().all(|f| f.body == 0));
+    assert!(
+        image
+            .functions()
+            .iter()
+            .any(|f| f.positions.iter().any(|p| p.body == 1 && p.word == 14))
+    );
+    for (key, expected) in [
+        (i32::MIN, -140_000i32),
+        (i32::MIN + 1, 160_000),
+        (11, 11),
+        (i32::MIN + 127, 0),
+    ] {
+        let mut ctx = isolated_context(ptr::null_mut());
+        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        let mut out = UNWRITTEN;
+        // SAFETY: The single scalar input and output outlive the synchronous call.
+        let status = unsafe { entry.select(true).invoke(&mut ctx, &(key as u64), &mut out) };
+        if key == i32::MIN + 127 {
+            assert_eq!(
+                (status, out),
+                (JitTrap::Overflow.status(14).unwrap(), UNWRITTEN)
+            );
+        } else {
+            assert_eq!((status, out), (JIT_STATUS_OK, expected as u64));
         }
     }
 }
@@ -181,7 +273,7 @@ fn switch_chain_keeps_each_predecessors_arguments_and_first_match() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let trap = JitTrap::Trap.status(5).unwrap();

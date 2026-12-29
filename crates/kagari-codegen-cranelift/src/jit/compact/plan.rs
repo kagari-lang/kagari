@@ -31,6 +31,7 @@ use std::{
 pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
 pub(super) struct Plan {
+    pub(super) emit: bool,
     pub(super) has_polls: bool,
     /// At least one outgoing edge can spend pending frame capacity.
     pub(super) checks_capacity: bool,
@@ -59,6 +60,7 @@ impl Plan {
 
     pub(super) fn new(direct_heap: bool, has_polls: bool, guards: Arc<Guards>) -> Self {
         Self {
+            emit: true,
             has_polls,
             checks_capacity: false,
             renews: false,
@@ -193,6 +195,7 @@ pub(super) struct Compilation<'a> {
 pub(super) fn prepare<'a>(
     module: &mut impl Module,
     graph: &'a Graph<'_>,
+    target_end: usize,
     optimize: bool,
     cancel: &CancellationToken,
 ) -> Result<Compilation<'a>, BackendCompileError> {
@@ -208,41 +211,63 @@ pub(super) fn prepare<'a>(
             .map(|f| Arc::clone(&f.guards))
             .unwrap_or_default();
         plans.push(Plan {
+            emit: i < target_end && body.is_some(),
             may_reserve: direct_heap,
             skip_egraph: !optimize,
             ..Plan::new(direct_heap, facts.is_some_and(|f| f.has_polls), guards)
         });
-        let Some(body) = body else { continue };
-        let facts = facts.expect("analyzed native body");
-        let folded = &mut plans[i].folded_switches;
+    }
+    let schedule = direct_heap
+        .then(|| Schedule::derive(graph, cancel))
+        .transpose()?;
+    if target_end < bodies.len()
+        && let Some(schedule) = &schedule
+    {
+        mark_private(&mut plans, schedule, target_end, cancel)?;
+    }
+    for (i, body) in bodies.iter().enumerate() {
+        check_cancel(cancel)?;
+        if !plans[i].emit {
+            continue;
+        }
+        let body = body.as_ref().expect("emitted body");
+        let facts = graph.analysis(i).expect("analyzed native body");
         for (id, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
+            let folded = &mut plans[i].folded_switches;
             if optimize
                 && matches!(block.terminator, ScalarTerminator::Switch { .. })
                 && !folded.contains(&id)
             {
                 switch_chain(body, &facts.dominance.predecessors, id, folded, cancel)?;
             }
-            // Only the defining switch owns data. Inline scopes are local
-            // to each caller and can repeat across the image.
+            // If the defining body was absorbed, let the first emitted
+            // copy supply the original column under its unscoped site.
             if let ScalarTerminator::Select(select) = &block.terminator
-                && body.ssa.working.scope(select.site.1).is_none()
+                && body
+                    .ssa
+                    .working
+                    .scope(select.site.1)
+                    .is_none_or(|scope| !plans[scope.target].emit)
             {
                 tables.define(module, select, cancel)?;
             }
         }
     }
-    if !direct_heap {
+    let Some(mut schedule) = schedule else {
         return Ok(Compilation {
             bodies,
             plans,
             tables,
             stack_order: Vec::new(),
         });
-    }
-    let schedule = Schedule::derive(graph, cancel)?;
+    };
+    schedule.order.retain(|&i| plans[i].emit);
     for (i, f) in schedule.functions.iter().enumerate() {
         check_cancel(cancel)?;
+        if !plans[i].emit {
+            continue;
+        }
         plans[i].checks_capacity = f.checks_capacity;
         if let Some(handoff) = f.handoff {
             let body = bodies[i].as_ref().expect("declared body");
@@ -251,6 +276,9 @@ pub(super) fn prepare<'a>(
     }
     for (i, f) in schedule.functions.into_iter().enumerate() {
         check_cancel(cancel)?;
+        if !plans[i].emit {
+            continue;
+        }
         plans[i].installed = f.installed;
         for edge in f.calls {
             check_cancel(cancel)?;
@@ -272,6 +300,29 @@ pub(super) fn prepare<'a>(
         tables,
         stack_order: schedule.order,
     })
+}
+
+// The schedule includes checked edges and recursive cycles. Mark on
+// discovery so shared descendants enter the work list only once.
+fn mark_private(
+    plans: &mut [Plan],
+    schedule: &Schedule,
+    target_end: usize,
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    let mut pending = Vec::new();
+    let mut targets = 0..target_end;
+    while let Some(i) = targets.next().or_else(|| pending.pop()) {
+        check_cancel(cancel)?;
+        for edge in &schedule.functions[i].calls {
+            check_cancel(cancel)?;
+            if !plans[edge.target].emit {
+                plans[edge.target].emit = true;
+                pending.push(edge.target);
+            }
+        }
+    }
+    Ok(())
 }
 
 // Only fold forward default chains. The original SSA edges still own

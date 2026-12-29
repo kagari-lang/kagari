@@ -134,6 +134,7 @@ unsafe impl JitPreparation for ScalarShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
@@ -762,6 +763,7 @@ unsafe impl JitPreparation for ForLoopFaultShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
@@ -1059,6 +1061,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let projected = bodies[self.0.index()].as_ref();

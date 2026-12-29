@@ -63,7 +63,7 @@ fn reused_struct_constructor_reads_selection_before_reserving() {
     );
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     for epoch in [0, u16::MAX - 1, u16::MAX] {
@@ -124,7 +124,7 @@ fn closure_bitmap_requires_a_live_selection_and_charge_before_commit() {
     );
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body), None], &CancellationToken::default())
+        .compile_jit(&[Some(body), None], 2, &CancellationToken::default())
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let mut rows = [JitClosureRow::default(); 2];

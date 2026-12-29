@@ -122,7 +122,7 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
             ChangedFacts::default(),
             vec![Some(empty()); n + chain],
             (1, &[], &bindings(n + chain)),
-            Some(image),
+            Some((image, n + chain)),
             &cancel,
         )
         .unwrap();
@@ -279,4 +279,35 @@ fn an_exact_interface_call_imports_the_replaced_method() {
         shared.snapshot().code.ordinary(method_slot).unwrap().id(),
         method
     );
+}
+
+#[test]
+fn only_private_edges_require_an_emitted_destination() {
+    let bodies = [Some(empty()), None, Some(empty())];
+    let cancel = CancellationToken::default();
+    let check = |fact| {
+        // SAFETY: static Unit return. The test only validates metadata.
+        let image = unsafe {
+            let entry = JitEntry::new(unit, 16384, 4).with_assumptions(Box::new([fact]));
+            JitImage::new(vec![Some(entry), None, None], Arc::new(Code))
+        };
+        crate::compact::jit::validate(&image, &bodies, 2, 3, &cancel)
+    };
+    assert_eq!(check(Assumption::Binding(2)), Ok(()));
+    for fact in [Assumption::Private(2), Assumption::Binding(1)] {
+        assert!(matches!(check(fact), Err(JitPreparationError::Compile(_))));
+    }
+    let compiler = ProjectionOnly::default();
+    for (target_end, required) in [(4, None), (2, Some(FunctionRef::new(2)))] {
+        let input = CompileInput {
+            bodies: &bodies,
+            target_end,
+            slots: 3,
+            required,
+        };
+        assert!(matches!(
+            input.compile(&compiler, &cancel),
+            Err(JitPreparationError::Compile(_))
+        ));
+    }
 }

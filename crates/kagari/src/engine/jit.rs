@@ -13,10 +13,11 @@ unsafe impl JitPreparation for CraneliftPreparation {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         check_cancel(cancel)?;
-        let image = self.0.compile_jit(bodies, cancel);
+        let image = self.0.compile_jit(bodies, target_end, cancel);
         check_cancel(cancel)?;
         image.map_err(|error| JitPreparationError::Compile(format!("{error:?}")))
     }

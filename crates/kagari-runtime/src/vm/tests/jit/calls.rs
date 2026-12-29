@@ -108,6 +108,7 @@ unsafe impl JitPreparation for RetainedCallShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        _target_end: usize,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let invalid = || JitPreparationError::Compile("unexpected retained-call fixture".into());

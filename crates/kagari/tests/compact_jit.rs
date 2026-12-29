@@ -134,13 +134,14 @@ unsafe impl JitPreparation for Omit {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
+        target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let mut sparse = bodies.to_vec();
         assert!(sparse[self.0.index()].take().is_some());
         CraneliftBackend::for_host()
             .unwrap()
-            .compile_jit(&sparse, cancel)
+            .compile_jit(&sparse, target_end, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))
     }
 }
