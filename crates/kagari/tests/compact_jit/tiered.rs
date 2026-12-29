@@ -66,7 +66,10 @@ unsafe impl JitPreparation for Gate {
             .backend
             .compile_jit(bodies, target_end, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))?;
-        self.started.send(cancel.clone()).unwrap();
+        // Independently sampled children may finish after the controller exits.
+        if self.started.send(cancel.clone()).is_err() {
+            return Ok(image);
+        }
         match self.release.lock().unwrap().recv_timeout(WAIT) {
             // Closing the controller opens the gate for all remaining jobs.
             Ok(true) | Err(mpsc::RecvTimeoutError::Disconnected) => Ok(image),

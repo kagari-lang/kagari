@@ -282,12 +282,14 @@ pub(crate) struct Body {
 #[derive(Debug)]
 struct Sampling {
     count: AtomicU8,
+    // A discarded worker row must still use recovery selection after a refusal.
+    compiled: AtomicBool,
     retry: Mutex<Retry>,
 }
 
 #[derive(Debug)]
 enum Retry {
-    Ready(Kind),
+    Ready,
     // Splitting a failed group says nothing about a later destination.
     Alone(Weak<State>),
     Waiting(Box<Pressure>),
@@ -302,7 +304,7 @@ enum Retry {
 struct Pressure {
     state: Weak<State>,
     cutoff: u64,
-    resume: Kind,
+    alone: bool,
     text: usize,
     tables: usize,
 }
@@ -530,7 +532,7 @@ impl Changes {
         mut next: JitSnapshot,
         cancel: &CancellationToken,
     ) -> Result<(JitSnapshot, Reset), &'static str> {
-        let reset = next.invalidate(&self.changes, cancel)?;
+        let reset = next.invalidate(&self.changes, self.compiled.is_none(), cancel)?;
         if self.slots > next.slots
             && let Some(exports) = &mut next.exports
             && !exports.leaves.is_empty()
@@ -557,7 +559,8 @@ impl Sampling {
     fn new(count: u8) -> Self {
         Self {
             count: AtomicU8::new(count),
-            retry: Mutex::new(Retry::Ready(Kind::Cold)),
+            compiled: AtomicBool::new(false),
+            retry: Mutex::new(Retry::Ready),
         }
     }
 
@@ -575,8 +578,7 @@ impl Sampling {
     fn selection_kind(&self) -> Kind {
         let retry = self.retry.lock().expect("retry");
         let owner = match &*retry {
-            Retry::Ready(kind) => return *kind,
-            Retry::Declined(..) => return Kind::Cold,
+            Retry::Ready | Retry::Declined(..) => return Kind::Full,
             Retry::Alone(owner) => owner,
             Retry::Waiting(cost) => &cost.state,
         };
@@ -585,7 +587,7 @@ impl Sampling {
         if owner.is_some_and(|s| !s.retired.load(Ordering::Relaxed)) {
             Kind::Alone
         } else {
-            Kind::Cold
+            Kind::Full
         }
     }
 
@@ -602,9 +604,10 @@ impl Sampling {
         }
         // The last graph can be a singleton merely because the previous
         // callee exceeded the projection budget. Preserve the policy.
-        *retry = match cost.resume {
-            Kind::Alone => Retry::Alone(cost.state.clone()),
-            kind => Retry::Ready(kind),
+        *retry = if cost.alone {
+            Retry::Alone(cost.state.clone())
+        } else {
+            Retry::Ready
         };
         false
     }
@@ -908,7 +911,7 @@ impl CompileRequest {
                     .sampling(&root)
                     .waiting(&state, snapshot.cutoff, text, tables)
             {
-                cursor.reclaim(&state, &snapshot, &root, clock);
+                cursor.reclaim(&state, &snapshot, clock);
                 self.sampling(&root).count.store(LOOP, Ordering::Relaxed);
                 return state.fail("tiered image budget reached");
             }
@@ -1075,13 +1078,13 @@ impl CompileRequest {
                     || previous.table_bytes().saturating_add(tables) > state.table_limit);
             if blocked
                 && ((context && previous.general(&root).is_none())
-                    || (kind == Kind::Recovery && previous.current(root.address).is_some()))
+                    || (kind == Kind::Full && previous.current(root.address).is_some()))
             {
                 // A reclaimed root has no fallback left. Like a cold root,
                 // it can split if the group still cannot fit after cleanup.
                 if previous.index.detached != 0 {
                     drop(guard);
-                    cursor.reclaim(&state, &previous, &root, clock);
+                    cursor.reclaim(&state, &previous, clock);
                     if state.retired.load(Ordering::Relaxed)
                         || state.read().cutoff != previous.cutoff
                     {
@@ -1093,7 +1096,7 @@ impl CompileRequest {
             let cost = Pressure {
                 state: Arc::downgrade(&state),
                 cutoff: previous.cutoff,
-                resume: kind,
+                alone: kind == Kind::Alone,
                 text,
                 tables,
             };
@@ -1162,10 +1165,8 @@ impl CompileRequest {
             {
                 hot.count.store(LOOP, Ordering::Relaxed);
             }
-        } else if let Some(root) = self.root.upgrade()
-            && next.current(root.address).is_none()
-        {
-            self.decline(&state, generation);
+        } else if let Some(root) = self.root.upgrade() {
+            root.sample.compiled.store(true, Ordering::Relaxed);
         }
         *state.latest.lock().expect("worker publication") = Arc::new(next);
         clock.store(generation, Ordering::Release);

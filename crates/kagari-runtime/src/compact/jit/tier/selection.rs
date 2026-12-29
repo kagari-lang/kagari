@@ -70,9 +70,8 @@ pub(super) fn map_edges(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
-    Cold,
+    Full,
     Alone,
-    Recovery,
     Exact,
 }
 
@@ -365,7 +364,8 @@ impl Selection {
             return Ok(None);
         }
         let kind = root.sample.selection_kind();
-        let recover = snapshot.general(root).is_some() || kind == Kind::Recovery;
+        let recover =
+            snapshot.general(root).is_some() || root.sample.compiled.load(Ordering::Relaxed);
         let mut isolated = kind == Kind::Alone;
         let mut pending = VecDeque::from([(root.address, true)]);
         let mut visited = HashSet::new();
@@ -427,13 +427,7 @@ impl Selection {
             origins: origins.into_boxed_slice(),
             slots: snapshot.slots,
             omitted,
-            kind: if isolated {
-                Kind::Alone
-            } else if recover {
-                Kind::Recovery
-            } else {
-                Kind::Cold
-            },
+            kind: if isolated { Kind::Alone } else { Kind::Full },
         }))
     }
 }

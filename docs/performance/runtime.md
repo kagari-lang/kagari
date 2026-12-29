@@ -492,6 +492,49 @@ were observed through shutdown, including clients that became stale.
 The allocator grows from 4 KiB. Request volume depends on worker
 scheduling and does not measure final resident executable pages.
 
+### Native compilation targets
+
+Windows x64, i9-12900K (24 logical CPUs), rustc 1.101.0 MSVC, Cargo
+release with default parallelism, SDK defaults plus `jit-entry-counts`.
+Use the [recovery driver](../../benchmarks/README.md#jit-isolation-controls)
+with the same cached stripped 100,000-function artifacts, one worker,
+one actor plus 15 peers. Four fresh processes per cell, rotate binary
+order each round and reverse edit order on alternating rounds. The table
+shows process medians. The first round overlapped the end of local checks.
+Load includes decode, verification and link. Ready includes the first call,
+handler setup and warming both call chains. Recovery starts just after
+the final publication and includes the first call. Warm times measure
+`high` including the leaf. Edits alternate independent 142-byte patches.
+
+| Tiered configuration | Direct load ms | Cold call µs | Ready ms | First µs, 1 / 10k edits | Recovery µs, 1 / 10k | Warm ns, 1 / 10k | Text / logical tables B, 10k |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline bac9973c6 | 487 | 35.5 | 1.74 | 22.7 / 3.00 | 750 / 627 | 156 / 158 | 10588 / 19796 |
+| Target prefix 64c73d719 | 477 | 33.4 | 1.69 | 27.3 / 2.55 | 680 / 542 | 159.5 / 162 | 6779 / 18800 |
+| Single root 79ab379f9 | 496 | 33.1 | 1.83 | 25.6 / 2.55 | 706 / 567 | 158.5 / 157 | 6779 / 19028 |
+| Single root with patch reclamation | 489 | 33.7 | 1.85 | 45.5 / 2.35 | 698 / 506 | 159 / 159.5 | 5851 / 18176 |
+
+Keep patch reclamation for the [dormant caller](../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs)
+case. When A fills the cache and B changes, C can make progress without
+another call to A. There is a measurable first-use cost. Ten additional
+alternating pairs after one edit gave 23.45 µs (22.8–35.0) with the old
+general entry and 46.95 µs (41.7–75.2) with reclamation. The latter
+first call interpreted and could release the previous view. Recovery
+was 671 / 729 µs and warm execution 157.5 / 158 ns respectively.
+Requesting each root separately also increased initial time to warm all
+four functions. No improvement in cold startup or overall heap is claimed.
+
+With reclamation the paired warm 10k / once ratio was 0.997 (0.994–1.006).
+After 10k, retained / fresh was 0.994 (0.977–1.018), both two physical
+entries and one Runtime transfer. Same-actor tag contention took 449 ns
+and two transfers. Requested heap with the retained handler, before
+adding peers, was 192,315,447 B and peak
+working set 303,728,640 B, compared with 192,322,143 and 303,441,920 B
+at baseline. Direct Tiered link requested 192,279,918 B against 127,445,761 B
+for one VM control. The difference includes directories and sampling.
+The recovery workload exercises low/high indices and sharing. The remaining
+[scale dimensions](../plans/native-execution.md#large-project-acceptance)
+remain separate gates.
+
 ## Earlier lifecycle controls
 
 14 November 2026 RR00 `343c29a21` vs `4c18a99a7` plus final RR05 root

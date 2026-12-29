@@ -78,7 +78,7 @@ fn a_receiver_set_proof_invalidates_only_the_unguarded_consumer() {
     let before = snapshot.clone();
     let mut changes = ChangedFacts::default();
     changes.facts.insert(Dependency::Receivers(view));
-    snapshot.invalidate(&changes, &cancel).unwrap();
+    snapshot.invalidate(&changes, false, &cancel).unwrap();
     assert!(before.current(unguarded).is_some());
     assert!(snapshot.current(unguarded).is_none());
     assert!(Arc::ptr_eq(
@@ -137,8 +137,13 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
             let mut batch = CompileResult::new(image, (0..(n + chain) as u32).collect(), 1);
             batch.published = 1;
             let mut retry = (*snapshot).clone();
-            assert!(!retry.install(&Arc::new(batch), &[], &cancel).unwrap());
+            let batch = Arc::new(batch);
+            assert!(!retry.install(&batch, &[], &cancel).unwrap());
             assert_eq!(retry.table_bytes(), snapshot.table_bytes());
+            retry.index = Entries::default();
+            assert!(!retry.install(&batch, &[], &cancel).unwrap());
+            assert_eq!(retry.index.batches(), 0);
+            assert!(retry.general(retry.body(0).unwrap()).is_none());
         }
         assert!(
             (0..n + chain).all(|i| snapshot.general(snapshot.body(i as u32).unwrap()).is_some())
@@ -170,6 +175,8 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
 #[test]
 fn both_alternatives_share_one_reverse_member_and_charge_their_own_proofs() {
     let cancel = CancellationToken::default();
+    let live = Arc::new(Live::default());
+    let state = State::new(JitSnapshot::default(), false);
     let make_batch = |input| {
         // SAFETY: static Unit rows, only the conservative precondition varies.
         let image = unsafe {
@@ -178,7 +185,10 @@ fn both_alternatives_share_one_reverse_member_and_charge_their_own_proofs() {
                 .with_assumptions(Box::new([Assumption::Binding(input)]));
             JitImage::new(vec![Some(row), None, None], Arc::new(Code))
         };
-        Arc::new(CompileResult::new(image, Box::new([0, 1, 2]), 0))
+        let mut batch = CompileResult::new(image, Box::new([0, 1, 2]), 1);
+        batch.published = 1;
+        batch.charge(&live, &state).unwrap();
+        Arc::new(batch)
     };
     let change = Changes::prepare(
         3,
@@ -209,13 +219,34 @@ fn both_alternatives_share_one_reverse_member_and_charge_their_own_proofs() {
         shared.table_bytes() - base.table_bytes(),
         original.table_bytes() + shared.index.directory_bytes() - base.index.directory_bytes()
     );
+    let mut same = shared.clone();
+    let mut distinct = separate.clone();
+    for snapshot in [&mut same, &mut distinct] {
+        snapshot
+            .invalidate(&replaced(1, [1]), true, &cancel)
+            .unwrap();
+        assert!(snapshot.current(0).is_none());
+    }
+    assert!(same.index.get(root.id).is_none());
+    assert!(distinct.index.get(root.id).unwrap().rebound().is_some());
+    let reset = distinct
+        .invalidate(&replaced(1, [2]), true, &cancel)
+        .unwrap();
+    assert!(reset.retained.is_empty());
+    assert_eq!(reset.active.len(), 1);
+    assert!(distinct.index.get(root.id).is_none());
+    assert_eq!(same.table_bytes(), distinct.table_bytes());
     for snapshot in [&mut shared, &mut separate] {
-        snapshot.invalidate(&replaced(1, [1]), &cancel).unwrap();
+        snapshot
+            .invalidate(&replaced(1, [1]), false, &cancel)
+            .unwrap();
         assert!(snapshot.current(0).is_none());
     }
     assert!(!shared.index.get(root.id).unwrap().rebound().is_some());
     assert!(separate.index.get(root.id).unwrap().rebound().is_some());
-    separate.invalidate(&replaced(1, [2]), &cancel).unwrap();
+    separate
+        .invalidate(&replaced(1, [2]), false, &cancel)
+        .unwrap();
     assert_eq!(shared.table_bytes(), separate.table_bytes());
 }
 
@@ -312,5 +343,80 @@ fn only_private_edges_require_an_emitted_destination() {
             input.compile(&compiler, &cancel),
             Err(JitPreparationError::Compile(_))
         ));
+    }
+}
+
+#[test]
+fn public_and_private_consumers_use_only_their_own_final_proofs() {
+    let cancel = CancellationToken::default();
+    // A directly calls private B. B folded C. D uses conservative slot
+    // dispatch. E absorbed B without consuming the separate B → C proof.
+    for publish_b in [false, true] {
+        let row = |proofs: Vec<Assumption>| {
+            // SAFETY: static Unit return for identical synthetic bodies.
+            Some(unsafe {
+                JitEntry::new(unit, 16384, 4)
+                    .with_current(unit, 16384, 4, false)
+                    .with_assumptions(proofs.into())
+            })
+        };
+        let entries = vec![
+            row(if publish_b {
+                vec![Assumption::Private(1)]
+            } else {
+                vec![Assumption::Binding(1), Assumption::Binding(2)]
+            }),
+            publish_b
+                .then(|| row(vec![Assumption::Binding(2)]))
+                .flatten(),
+            row(vec![]),
+            row(vec![]),
+            row(vec![Assumption::Binding(1)]),
+        ];
+        // SAFETY: an omitted public row has no address. The private caller
+        // reports the consumed evidence directly in that case.
+        let image = unsafe { JitImage::new(entries, Arc::new(Code)) };
+        let change = Changes::prepare(
+            5,
+            ChangedFacts::default(),
+            vec![Some(empty()); 5],
+            (4, &[], &bindings(5)),
+            Some((image, 5)),
+            &cancel,
+        )
+        .unwrap();
+        let (mut snapshot, _) = change.apply(JitSnapshot::default(), &cancel).unwrap();
+        let a = snapshot.body(0).unwrap().clone();
+        let d = snapshot.current(3).unwrap().batch.clone();
+        let full = snapshot.index.dependency_bytes();
+        assert!(full > 0 && full < snapshot.table_bytes());
+        let mut branch = snapshot.clone();
+        branch
+            .invalidate(&replaced(4, [1]), false, &cancel)
+            .unwrap();
+        assert!(branch.current(0).is_none());
+        assert!(branch.current(4).is_none());
+        assert!(branch.current(2).is_some());
+        assert!(branch.current(3).is_some());
+        let reset = snapshot
+            .invalidate(&replaced(4, [2]), false, &cancel)
+            .unwrap();
+        assert!(snapshot.current(0).is_none() && snapshot.current(1).is_none());
+        assert!(snapshot.general(&a).is_some());
+        assert!(reset.active.iter().any(|body| Arc::ptr_eq(body, &a)));
+        assert!(Arc::ptr_eq(&snapshot.current(3).unwrap().batch, &d));
+        assert!(snapshot.current(4).is_some());
+        assert_eq!(snapshot.index.count, 2);
+        let remaining = snapshot.index.dependency_bytes();
+        assert!(remaining > 0 && remaining < full);
+        branch
+            .invalidate(&replaced(4, [2]), false, &cancel)
+            .unwrap();
+        assert_eq!(branch.index.dependency_bytes(), 0);
+        assert!(
+            selection::Selection::new(&snapshot, &a, None)
+                .unwrap()
+                .is_some()
+        );
     }
 }

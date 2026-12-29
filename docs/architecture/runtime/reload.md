@@ -280,8 +280,8 @@ restores eligibility. Invalid evidence cannot trigger a smaller graph.
 
 Record only successful split roots that actually omitted callees in
 `Entries.isolated`. Hits use the installed code without polling for upgrades.
-At the next semantic publication, return those roots to their general
-entries and reopen grouped recovery. Even an unrelated edit can free
+At the next semantic publication, revoke their current proofs and
+reopen recovery. Even an unrelated edit can free
 space. Complete leaves keep their entries. Old views retain their code.
 
 Split a cold or reclaimed request if the resident snapshot leaves
@@ -312,11 +312,15 @@ projections outside the writer lock, including past live prefixes.
 An edit scans up to twice the retirement count plus a fixed allowance
 so a moving tail cannot consume the entire sweep budget.
 Commit a removal only if both revision and snapshot still match. A
-reader may delay the actual refund. If the requested Tiered root's
-invalidated optimization keeps its own replacement over budget, remove
-that worker row only if it has no remaining optimization. Keep its
-projection eligible for recovery. Never apply this rule
-to Eager or required code. When a worker supersedes an admitted Eager
+reader may delay the actual refund. At patch commit discard an active optional
+Tiered worker row if neither current nor retained optimization survives.
+Remove exports and reverse edges and reopen demand. For example, if B
+changes while its caller A is dormant, C can use A's former budget after
+the last reader exits. The sampling record remembers prior compilation
+so recovery still excludes independently admitted lexical loops across
+refusals. A worker cannot publish an ordinary row without an admissible
+proof. Detached exact entries and Eager admission keep their general
+routes. When a worker supersedes an admitted Eager
 entry, the row keeps the original general implementation. Invalidation
 restores it and releases the worker allocation after the last reader.
 Later demand checks capacity again

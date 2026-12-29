@@ -16,7 +16,7 @@ impl JitCache {
             .flatten()
             .chain(snapshot.detached.values())
         {
-            body.sample.retry(Retry::Ready(Kind::Cold));
+            body.sample.retry(Retry::Ready);
         }
         let generation = clock.load(Ordering::Relaxed).checked_add(1).unwrap();
         snapshot.cutoff = generation;
@@ -178,12 +178,16 @@ fn one_shared_allocation_is_charged_until_both_siblings_and_views_release_it() {
     snapshot.install(&batch, &[], &cancel).unwrap();
     drop(batch);
     let old = snapshot.clone();
-    snapshot.invalidate(&replaced(0, [0]), &cancel).unwrap();
+    snapshot
+        .invalidate(&replaced(0, [0]), false, &cancel)
+        .unwrap();
     assert_eq!(snapshot.index.batches(), 1);
     assert!(snapshot.current(1).is_some());
     assert_eq!(live.text.load(Ordering::Relaxed), 8);
     let sibling = snapshot.clone();
-    snapshot.invalidate(&replaced(0, [1]), &cancel).unwrap();
+    snapshot
+        .invalidate(&replaced(0, [1]), false, &cancel)
+        .unwrap();
     assert_eq!(snapshot.index.batches(), 0);
     drop(old);
     assert_eq!(live.tables.load(Ordering::Relaxed), tables);
@@ -331,7 +335,7 @@ fn pressure_unblocks_replacement_of_a_charged_invalidated_root() {
         changes
             .facts
             .insert(Dependency::Binding(FunctionRef::new(1)));
-        next.invalidate(&changes, &CancellationToken::default())
+        next.invalidate(&changes, true, &CancellationToken::default())
             .unwrap();
         next.body(0)
             .unwrap()
@@ -370,7 +374,7 @@ fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     changes
         .facts
         .insert(Dependency::Binding(FunctionRef::new(1)));
-    snapshot.invalidate(&changes, &cancel).unwrap();
+    snapshot.invalidate(&changes, false, &cancel).unwrap();
     let root = snapshot.body(0).unwrap();
     assert!(snapshot.general(root).is_some());
     assert!(snapshot.current(0).is_none());
@@ -507,7 +511,7 @@ fn a_second_eager_recovery_can_reuse_the_first_workers_budget() {
         .insert(Dependency::Binding(FunctionRef::new(1)));
     for pass in 1..=2 {
         let mut next = (*tier.state.read()).clone();
-        let reset = next.invalidate(&changes, &cancel).unwrap();
+        let reset = next.invalidate(&changes, false, &cancel).unwrap();
         let root = next.body(0).unwrap();
         assert_eq!(reset.active.len(), 1);
         assert!(Arc::ptr_eq(&next.general(root).unwrap().batch, &original));
@@ -775,7 +779,7 @@ fn a_cold_split_expires_when_a_patch_releases_the_budget() {
         next.limit(|state| state.text_limit = 8);
         assert_eq!(
             next.state.read().body(1).unwrap().sample.selection_kind(),
-            Kind::Cold
+            Kind::Full
         );
         demand(&next, &receiver, 0).unwrap().run(&compiler, &clock);
         assert!(next.image(0, next.epoch()).is_none());
@@ -850,4 +854,55 @@ fn cancellation_preserves_full_context_without_a_publication() {
     demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
     assert_eq!(tier.image(0, tier.epoch()).unwrap().text, 8);
     assert_eq!(tier.stats().entries, 1);
+}
+
+#[test]
+fn a_dormant_caller_releases_the_budget_for_an_unrelated_root() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let mut tier = JitCache::new(queue, vec![Some(pair()), Some(empty()), Some(empty())]);
+    tier.limit(|s| s.text_limit = 8);
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
+    let reader = tier.capture(tier.epoch());
+    let mut next = replace_leaf(&tier, 1);
+    drop(tier);
+    next.limit(|s| s.text_limit = 8);
+    let other = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    demand(&next, &receiver, 2).unwrap().run(&other, &clock);
+    assert_eq!(other.0.load(Ordering::Relaxed), 1);
+    assert_eq!(reader.snapshot.current(0).unwrap().batch.text, 8);
+    assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 8);
+    drop(reader);
+    assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 0);
+    assert_eq!(next.stats().dependency_bytes, 0);
+    demand(&next, &receiver, 2).unwrap().run(&other, &clock);
+    assert_eq!(next.image(2, next.epoch()).unwrap().text, 4);
+    assert_eq!(compiler.1.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_context_refusal_retries_only_the_caller_before_any_publication() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = JitCache::new(queue, vec![Some(pair()), Some(empty())]);
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    demand(&tier, &receiver, 0)
+        .unwrap()
+        .run(&ProjectionOnly::default(), &clock);
+    assert_eq!(tier.epoch(), 0);
+    assert_eq!(
+        tier.state
+            .read()
+            .body(1)
+            .unwrap()
+            .sample
+            .count
+            .load(Ordering::Relaxed),
+        COLD
+    );
+    demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
+    assert_eq!(tier.epoch(), 1);
+    assert_eq!(tier.image(0, 1).unwrap().text, 4);
+    assert!(tier.image(1, 1).is_none());
 }

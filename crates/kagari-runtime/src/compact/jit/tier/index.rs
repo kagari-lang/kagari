@@ -1,7 +1,7 @@
 //! One reverse index for final consumers. Only publication touches it.
 use super::{
-    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, Kind, LOOP, MachineCode,
-    RECOVERY_WORK, Reset, Retry, State,
+    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, RECOVERY_WORK,
+    Reset, State,
 };
 use crate::code::{
     BodyIndex,
@@ -285,33 +285,14 @@ impl Entries {
 impl Cursor {
     /// A full cache must still admit cleanup without another edit. The
     /// single worker scans outside the writer lock, then checks its base.
-    pub(super) fn reclaim(
-        &self,
-        state: &Arc<State>,
-        prior: &Arc<JitSnapshot>,
-        root: &Arc<Body>,
-        clock: &AtomicU64,
-    ) {
-        // The invalidated root can itself own the last reference to the
-        // batch blocking its replacement. Only a Tiered worker row with
-        // no remaining optimization can give way to the interpreter.
-        let general_only = |row: &CachedEntry| row.current.is_none() && row.rebound.is_none();
-        let evict = prior
-            .index
-            .get(root.id)
-            .filter(|row| !state.eager && prior.matches(root) && general_only(row))
-            .map(|row| &row.code.batch)
-            .filter(|batch| batch.live.is_some());
-        if evict.is_none() && prior.detached.is_empty() {
+    pub(super) fn reclaim(&self, state: &Arc<State>, prior: &Arc<JitSnapshot>, clock: &AtomicU64) {
+        if prior.detached.is_empty() {
             return;
         }
         let mut next = (**prior).clone();
         next.prune(64, &CancellationToken::default())
             .expect("private token");
-        if evict.is_some() {
-            next.index.remove(root.id);
-        }
-        let removed = evict.is_some() || next.detached.size() != prior.detached.size();
+        let removed = next.detached.size() != prior.detached.size();
         let current = self.current.lock().expect("publication");
         if current.as_ptr() != Arc::as_ptr(state) || !Arc::ptr_eq(&state.read(), prior) {
             return;
@@ -321,9 +302,6 @@ impl Cursor {
                 return state.fail("tiered publication counter exhausted");
             };
             next.cutoff = generation;
-            if evict.is_some() {
-                root.sample.retry(Retry::Ready(Kind::Recovery));
-            }
         }
         let cutoff = next.cutoff;
         *state.latest.lock().expect("worker reclamation") = Arc::new(next);
@@ -465,6 +443,7 @@ impl JitSnapshot {
     pub(super) fn invalidate(
         &mut self,
         changes: &ChangedFacts,
+        tiered: bool,
         cancel: &CancellationToken,
     ) -> Result<Reset, &'static str> {
         // In addition to covering new arrivals, advance by at least
@@ -475,7 +454,7 @@ impl JitSnapshot {
             cancel,
         )?;
         // Only partial singletons need a fresh attempt at the next edit.
-        // Keep their general route and reuse the normal recovery protocol.
+        // Reopen their full context even after an unrelated edit.
         let isolated = mem::take(&mut self.index.isolated);
         let mut affected = HashSet::new();
         for &id in &isolated {
@@ -522,8 +501,14 @@ impl JitSnapshot {
                 .rebound
                 .as_ref()
                 .filter(|v| !retired && !changed(&v.facts));
-            if row.current.is_some() && current.is_none() {
-                if row.code.entry().leaf().is_some() {
+            let discard = tiered
+                && !retired
+                && current.is_none()
+                && rebound.is_none()
+                && row.code.batch.live.is_some()
+                && self.matches(body);
+            if discard || row.current.is_some() && current.is_none() {
+                if row.current.is_some() && row.code.entry().leaf().is_some() {
                     Arc::make_mut(self.exports.as_mut().unwrap()).bind(body, &row.code, None);
                 }
                 reset.active.push(body.clone());
@@ -533,6 +518,12 @@ impl JitSnapshot {
                 reset.active.push(body.clone());
             } else if row.rebound.is_some() && rebound.is_none() {
                 reset.retained.push(body.clone());
+            }
+            // A dormant caller cannot reclaim its own allocation on demand.
+            // Remove only active worker rows with no surviving optimization.
+            if discard {
+                self.index.remove(id);
+                continue;
             }
             let mut row = CachedEntry {
                 recovery: row.recovery.clone(),
@@ -594,18 +585,21 @@ impl JitSnapshot {
                 .as_ref()
                 .expect("projected destination");
             let facts = self.dependencies(body, &installed, cancel)?;
-            if facts.is_none() && batch.generation == 0 {
+            if facts.is_none() {
+                // A worker with no admissible proof would only pin text
+                // without reverse edges through which to release it.
+                if batch.generation != 0 {
+                    continue;
+                }
                 // Eager inputs are still private to the draft. Permit an
                 // independent attempt if a later context shortens the proof.
                 body.sample.count.store(LOOP, Ordering::Relaxed);
             }
-            if let Some(old) = self.index.get(body.id) {
-                if facts.is_none() {
-                    continue;
-                }
-                if old.current.is_some() && old.code.entry().leaf().is_some() {
-                    Arc::make_mut(self.exports.as_mut().unwrap()).bind(body, &old.code, None);
-                }
+            if let Some(old) = self.index.get(body.id)
+                && old.current.is_some()
+                && old.code.entry().leaf().is_some()
+            {
+                Arc::make_mut(self.exports.as_mut().unwrap()).bind(body, &old.code, None);
             }
             if facts.is_some() && entry.leaf().is_some() {
                 Arc::make_mut(self.exports.as_mut().unwrap()).bind(

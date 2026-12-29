@@ -743,7 +743,7 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
         drop(selection);
         let mut snapshot = tier.state.latest.lock().unwrap();
         Arc::make_mut(&mut snapshot)
-            .invalidate(&ChangedFacts::default(), &cancel)
+            .invalidate(&ChangedFacts::default(), false, &cancel)
             .unwrap();
         assert!(snapshot.index.get(id).is_none());
         assert!(owners[i].upgrade().is_none());
@@ -752,75 +752,6 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
     assert!(owners.last().unwrap().upgrade().is_some());
     drop(tier);
     assert!(owners.last().unwrap().upgrade().is_none());
-}
-
-#[test]
-fn public_and_private_consumers_use_only_their_own_final_proofs() {
-    let cancel = CancellationToken::default();
-    // A directly calls private B. B folded C. D uses conservative slot
-    // dispatch. E absorbed B without consuming the separate B → C proof.
-    for publish_b in [false, true] {
-        let row = |proofs: Vec<Assumption>| {
-            // SAFETY: static Unit return for identical synthetic bodies.
-            Some(unsafe {
-                JitEntry::new(unit, 16384, 4)
-                    .with_current(unit, 16384, 4, false)
-                    .with_assumptions(proofs.into())
-            })
-        };
-        let entries = vec![
-            row(if publish_b {
-                vec![Assumption::Private(1)]
-            } else {
-                vec![Assumption::Binding(1), Assumption::Binding(2)]
-            }),
-            publish_b
-                .then(|| row(vec![Assumption::Binding(2)]))
-                .flatten(),
-            row(vec![]),
-            row(vec![]),
-            row(vec![Assumption::Binding(1)]),
-        ];
-        // SAFETY: an omitted public row has no address. The private caller
-        // reports the consumed evidence directly in that case.
-        let image = unsafe { JitImage::new(entries, Arc::new(Code)) };
-        let change = Changes::prepare(
-            5,
-            ChangedFacts::default(),
-            vec![Some(empty()); 5],
-            (4, &[], &bindings(5)),
-            Some((image, 5)),
-            &cancel,
-        )
-        .unwrap();
-        let (mut snapshot, _) = change.apply(JitSnapshot::default(), &cancel).unwrap();
-        let a = snapshot.body(0).unwrap().clone();
-        let d = snapshot.current(3).unwrap().batch.clone();
-        let full = snapshot.index.dependency_bytes();
-        assert!(full > 0 && full < snapshot.table_bytes());
-        let mut branch = snapshot.clone();
-        branch.invalidate(&replaced(4, [1]), &cancel).unwrap();
-        assert!(branch.current(0).is_none());
-        assert!(branch.current(4).is_none());
-        assert!(branch.current(2).is_some());
-        assert!(branch.current(3).is_some());
-        let reset = snapshot.invalidate(&replaced(4, [2]), &cancel).unwrap();
-        assert!(snapshot.current(0).is_none() && snapshot.current(1).is_none());
-        assert!(snapshot.general(&a).is_some());
-        assert!(reset.active.iter().any(|body| Arc::ptr_eq(body, &a)));
-        assert!(Arc::ptr_eq(&snapshot.current(3).unwrap().batch, &d));
-        assert!(snapshot.current(4).is_some());
-        assert_eq!(snapshot.index.count, 2);
-        let remaining = snapshot.index.dependency_bytes();
-        assert!(remaining > 0 && remaining < full);
-        branch.invalidate(&replaced(4, [2]), &cancel).unwrap();
-        assert_eq!(branch.index.dependency_bytes(), 0);
-        assert!(
-            selection::Selection::new(&snapshot, &a, None)
-                .unwrap()
-                .is_some()
-        );
-    }
 }
 
 #[test]
@@ -856,7 +787,9 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
     )
     .unwrap();
     let (mut snapshot, _) = changes.apply(JitSnapshot::default(), &cancel).unwrap();
-    snapshot.invalidate(&replaced(1, [3]), &cancel).unwrap();
+    snapshot
+        .invalidate(&replaced(1, [3]), false, &cancel)
+        .unwrap();
     let mut graph = snapshot.clone();
     let root = graph.body(0).unwrap();
     let mut caller = empty();
@@ -880,7 +813,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         .unwrap();
     assert_eq!(&*selection.origins, &[0, 1, 2]);
     let mut raced = graph.clone();
-    raced.invalidate(&replaced(1, [2]), &cancel).unwrap();
+    raced.invalidate(&replaced(1, [2]), false, &cancel).unwrap();
     // The old projection still models C. A new selection cannot import
     // it from a later revision, even though both share this caller.
     assert!(raced.body(2).is_none());
@@ -965,9 +898,13 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
     snapshot.install(&Arc::new(batch), &[], &cancel).unwrap();
     assert_eq!(snapshot.current(1).unwrap().batch.generation, 0);
     let mut branch = snapshot.clone();
-    branch.invalidate(&replaced(1, [0]), &cancel).unwrap();
+    branch
+        .invalidate(&replaced(1, [0]), false, &cancel)
+        .unwrap();
     assert!(branch.current(1).is_some());
-    snapshot.invalidate(&replaced(1, [2]), &cancel).unwrap();
+    snapshot
+        .invalidate(&replaced(1, [2]), false, &cancel)
+        .unwrap();
     assert!(snapshot.current(0).is_none());
     assert!(snapshot.current(1).is_some());
     assert_eq!(snapshot.index.count, 1);
@@ -1014,7 +951,7 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
     assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
 
     Arc::make_mut(&mut view.snapshot)
-        .invalidate(&replaced(0, [1]), &cancel)
+        .invalidate(&replaced(0, [1]), false, &cancel)
         .unwrap();
     for _ in 0..LOOP {
         tier.sample_body(&saved, Some(&view), true);
@@ -1209,12 +1146,7 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     assert!(owner.upgrade().is_some());
     drop(escaped);
     drop(owner_unit);
-    next.cursor.reclaim(
-        &next.state,
-        &current.snapshot,
-        current.snapshot.body(0).unwrap(),
-        &clock,
-    );
+    next.cursor.reclaim(&next.state, &current.snapshot, &clock);
     assert!(owner.upgrade().is_some());
     drop(current);
     drop(cold);

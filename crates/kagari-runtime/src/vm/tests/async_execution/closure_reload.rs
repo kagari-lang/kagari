@@ -67,12 +67,12 @@ unsafe impl JitPreparation for Compiler {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        target_end: usize,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let (notice, retired) = mpsc::channel();
         let mut entries = (0..bodies.len()).map(|_| None).collect::<Vec<_>>();
-        for (index, body) in bodies.iter().enumerate() {
+        for (index, body) in bodies.iter().take(target_end).enumerate() {
             let Some(body) = body else { continue };
             let [block] = body.blocks.as_slice() else {
                 continue;
@@ -111,11 +111,12 @@ unsafe impl JitPreparation for Compiler {
                     })
                     .unwrap();
                 gate.recv_timeout(WAIT).unwrap();
-                // SAFETY: the caller shape above requires the ordinary closure callback at word three.
+                // SAFETY: both paths replay the ordinary callback. The prediction
+                // consumes a binding without calling a private definition.
                 entries[index] = Some(unsafe {
                     JitEntry::new(replay::<false>, 16384, 0)
                         .with_current(replay::<true>, 16384, 0, false)
-                        .with_assumptions(Box::new([Assumption::Private(arm.target as u32)]))
+                        .with_assumptions(Box::new([Assumption::Binding(arm.target as u32)]))
                 });
                 break;
             }
@@ -278,8 +279,11 @@ fn a_published_guard_loses_its_prediction_when_only_the_factory_changes() {
     publish(&shared, SOURCE, &second, &cancel);
     assert_eq!(identity(), before);
     assert_eq!(shared.snapshot().compiled.stats().unwrap().entries, 0);
+    let entries = vm.jit_entries();
     invoke(&mut vm, &shared, &old, 17, &cancel);
-    assert_eq!(PREDICTED.take(), Some(false));
+    assert_eq!(PREDICTED.take(), None);
+    assert_eq!(vm.jit_entries(), entries);
+    queued.retired.recv_timeout(WAIT).unwrap();
     drop(old);
     // SAFETY: the actor is idle with no unregistered roots.
     unsafe { vm.heap.collect(&[]) }.unwrap();
@@ -295,7 +299,8 @@ fn a_published_guard_loses_its_prediction_when_only_the_factory_changes() {
     let new = make(&mut vm, &shared, 29, &cancel);
     assert_eq!(tag(&vm, &new), original);
     invoke(&mut vm, &shared, &new, 31, &cancel);
-    assert_eq!(PREDICTED.take(), Some(false));
+    assert_eq!(PREDICTED.take(), None);
+    assert_eq!(vm.jit_entries(), entries);
     shared
         .snapshot()
         .compiled

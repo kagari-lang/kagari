@@ -30,15 +30,6 @@ separate. No OSR, new cancellation protocol or generic optimization cache.
 
 ## Design and invariants
 
-**Pressure counterexample.** A fills the budget, B changes and invalidates
-A, then only C runs. Reclaiming just the requesting root C cannot free A.
-Test dropping A from the successor during invalidation if it is an active,
-optional Tiered worker row left with general code alone. Remove its exports
-and reverse memberships and reopen sampling at commit. Preserve old views,
-valid rebound, detached exact entries, Eager and required code. Measure the
-first call and retained closures. If successful, delete worker self-eviction
-but keep bounded detached cleanup. No LRU or per-call sweep.
-
 ### 4. Build compiler data only when needed
 
 [Measurements](../performance/runtime.md#reload-recovery) separate
@@ -93,7 +84,6 @@ earlier change if a later experiment fails.
 
 | Step | Change and deletion | Evidence required |
 | --- | --- | --- |
-| 3 | Test dropping invalidated optional rows at patch time. | Dormant A releases space for C after the last reader. A declined with B succeeds alone without a patch. Check stale work, cancellation, second Eager recovery and retained loop entries and traps. |
 | 4 | Trial Tiered projection on a scalar caller and a managed closure. | Patch only A importing B, revoke B's leaf after scratch release, report an uncalled rejection. Require source-free equivalence, smaller retained heap and no repeatable startup, warm or recovery regression. |
 
 Run A-first and B-first, a large non-inlined B, recursion, interface additions

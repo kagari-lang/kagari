@@ -138,9 +138,9 @@ before entry. Required admission and general entry obligations still apply.
 Workers own immutable projected input. They cannot borrow an actor,
 enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
-Under pressure, a Tiered root with only a general entry after invalidation
-can return to the interpreter on the next adoption to make room for a
-replacement. This cannot withdraw code from an active call.
+When an edit revokes the last optimization of an active optional
+Tiered worker entry, the successor releases that row. A new call may
+interpret before recovery. Old views keep their code until release.
 An Eager recovery keeps its admitted general entry available if the
 replacement loses its proof. Cancellation permits another attempt with the same context on fresh
 demand. A context refusal can retry an uninstalled root alone. Invalid
