@@ -41,13 +41,17 @@ impl Execution<'_> {
         base: &mut *const u8,
     ) -> Result<(), Fault> {
         let frame = *self.scratch.frames.last().expect("native effect frame");
-        let lease = self.frame_lease(frame).clone();
-        let body = lease.body(frame.body).expect("admitted native effect body");
+        let retained = (frame.image != 0).then(|| self.resolved(frame).capture());
+        let lease = retained.as_ref().map_or_else(
+            || self.image.code.resolved(frame.body),
+            |selection| selection.resolved(),
+        );
+        let body = lease.function();
         let frame = self.publish_site(body.exec_pc(pc), RootSite::Inputs);
         let (instruction, transfer) = body.native_site(frame.pc);
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(
-            lease.image_id(),
+            lease.descriptors.image_id(),
             frame.body.index(),
             pc,
             instruction.opcode(),
@@ -128,7 +132,7 @@ impl Execution<'_> {
                         let object = self.construct_tail(
                             frame,
                             bases,
-                            TailAllocation::Struct(lease.epoch()),
+                            TailAllocation::Struct(lease.descriptors.epoch()),
                             storage.counts,
                         )?;
                         self.publish_tail(frame, instruction.c(), object);

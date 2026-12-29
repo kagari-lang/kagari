@@ -4,7 +4,7 @@ use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
-    code::{BodyIndex, CodeLease, ExecPc, PreparedFunc, ProgramImage},
+    code::{BodyIndex, Dispatch, ExecPc, PreparedFunc, ProgramImage, Selection},
     heap::{GcSlot, InterfaceReceiver},
 };
 
@@ -60,7 +60,7 @@ impl CallPrefix<'_> {
 pub(super) struct ScriptCall<'body, 'prefix> {
     pub(super) index: BodyIndex,
     pub(super) body: &'body PreparedFunc,
-    pub(super) retained: Option<Arc<CodeLease>>,
+    pub(super) retained: Option<Selection>,
     pub(super) prefix: CallPrefix<'prefix>,
 }
 
@@ -87,14 +87,14 @@ impl<'image> Execution<'image> {
         result: ResultSlot,
     ) -> Result<(), Fault> {
         let handoff = self.call_handoff(caller, bases);
-        let lease = self.frame_lease(caller).child(caller.body, index);
-        let body = lease.body(index).expect("verified exact helper target");
+        let lease = self.resolved(caller).child(index);
+        let body = lease.body.function();
         self.admit_script_call(
             handoff,
             ScriptCall {
                 index,
                 body,
-                retained: (!Arc::ptr_eq(&lease, &self.image.code)).then(|| Arc::clone(&lease)),
+                retained: Some(lease.clone()),
                 prefix: CallPrefix::None,
             },
             result,
@@ -124,7 +124,7 @@ impl<'image> Execution<'image> {
         body: &PreparedFunc,
         from_native: bool,
     ) -> Result<(), Fault> {
-        let lease = reserved.retained.as_deref().unwrap_or(&self.image.code);
+        let lease = reserved.retained.as_ref();
         let frame = reserved.frame;
         let bound = self
             .select_native_entry(lease, frame.body, body)
@@ -205,12 +205,8 @@ impl<'image> Execution<'image> {
         // A retained caller reacquires its lease in the outer frame loop.
         let active =
             (caller.image == 0).then(|| self.image.code.body(caller.body).expect("linked caller"));
-        let target = active.unwrap_or_else(|| {
-            caller
-                .lease(&self.image.code, &stack.images)
-                .body(caller.body)
-                .expect("retained caller")
-        });
+        let target =
+            active.unwrap_or_else(|| caller.resolve(&self.image.code, &stack.images).function());
         let src = record.a() as usize;
         match (record.opcode(), dst) {
             (Opcode::ReturnUnit, ResultSlot::Unit) => {}
@@ -410,7 +406,7 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
-        active: &Arc<CodeLease>,
+        active: &Dispatch,
     ) -> Option<CallFrame> {
         let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, false)?;
         let call = ReservedCall {
@@ -432,7 +428,7 @@ impl CallHandoff {
         scratch: &mut Scratch,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
-        active: &Arc<CodeLease>,
+        active: &Dispatch,
     ) -> Option<()> {
         if target.retained.is_some() && scratch.images.len() == scratch.images.capacity() {
             return None;
@@ -579,12 +575,12 @@ impl CallHandoff {
 
     // A native adapter still owns the outgoing window. Script admission
     // already consumed it, so restoring a child never clears it twice.
-    pub(super) fn restore(&self, scratch: &mut Scratch, active: &Arc<CodeLease>) {
+    pub(super) fn restore(&self, scratch: &mut Scratch, active: &Dispatch) {
         self.restore_child(scratch);
         if self.mapped {
             let frame = *scratch.frames.last().expect("active adapter caller");
-            let parent = frame.lease(active, &scratch.images);
-            let body = parent.body(frame.body).expect("adapter caller");
+            let parent = frame.resolve(active, &scratch.images);
+            let body = parent.function();
             clear_arguments(&mut scratch.refs[frame.ref_base as usize..], body);
         }
     }
@@ -612,7 +608,7 @@ pub(super) struct ReservedCall<'a> {
     ref_outgoing: usize,
     users: [usize; 2],
     prefix: CallPrefix<'a>,
-    retained: Option<Arc<CodeLease>>,
+    retained: Option<Selection>,
 }
 
 impl ReservedCall<'_> {
@@ -620,17 +616,19 @@ impl ReservedCall<'_> {
     /// above the complete caller while we copy the ordinary window and
     /// each declared component span. No allocation or safepoint intervenes.
     #[inline(always)]
-    fn copy_arguments(&self, scratch: &mut Scratch, active: &Arc<CodeLease>, source: [usize; 2]) {
+    fn copy_arguments(&self, scratch: &mut Scratch, active: &Dispatch, source: [usize; 2]) {
         let refs = self.frame.ref_base as usize;
         let scalars = self.frame.scalar_base as usize;
         scratch.reset_ref_tail(refs, self.ends[0]);
         scratch.scalars.expose(self.ends[1]);
         let caller = *scratch.frames.last().expect("argument owner");
-        let parent = caller.lease(active, &scratch.images);
-        let from = parent.body(caller.body).expect("caller");
+        let parent = caller.resolve(active, &scratch.images);
+        let from = parent.function();
         let storage = from.values.as_deref().expect("component window");
-        let child = self.retained.as_ref().unwrap_or(active);
-        let to = child.body(self.frame.body).expect("admitted target");
+        let to = self.retained.as_ref().map_or_else(
+            || active.resolved(self.frame.body).function(),
+            |s| s.body.function(),
+        );
         let prefix = self.prefix.banks().0.len();
         let r = caller.ref_base as usize;
         // A vacant Compact cell can denote an unboxed value. A nonempty
@@ -663,7 +661,7 @@ impl ReservedCall<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn enter(self, scratch: &mut Scratch, active: &Arc<CodeLease>) -> CallFrame {
+    pub(super) fn enter(self, scratch: &mut Scratch, active: &Dispatch) -> CallFrame {
         let [refs, scalars] = self.ends;
         let ref_base = self.frame.ref_base as usize;
         let scalar_base = self.frame.scalar_base as usize;

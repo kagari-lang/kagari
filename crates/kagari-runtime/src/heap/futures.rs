@@ -5,7 +5,7 @@ use std::sync::Arc;
 use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
-    code::{BodyIndex, CodeLease},
+    code::Selection,
     task::{PendingFuture, pair::PairPlan, scope::ScopeCapability, script::ScriptTask},
     vm::driver::TaskOrigin,
 };
@@ -22,8 +22,7 @@ pub(super) enum ScriptAdmission {
 
 pub(super) enum Awaitable {
     Script {
-        lease: Arc<CodeLease>,
-        body: BodyIndex,
+        lease: Selection,
         admission: ScriptAdmission,
     },
     Pending(PendingFuture),
@@ -45,13 +44,8 @@ impl FutureTable {
         self.check_keys(occupied);
         for (&slot, entry) in &self.entries {
             let id = match entry {
-                Awaitable::Script {
-                    lease,
-                    body,
-                    admission,
-                } => Owner::Script {
-                    lease: Arc::as_ptr(lease).addr(),
-                    body: body.index(),
+                Awaitable::Script { lease, admission } => Owner::Script {
+                    selection: lease.into(),
                     queued: *admission == ScriptAdmission::Queued,
                 },
                 // The result descriptor lives inside the shared pending state.
@@ -68,17 +62,9 @@ impl FutureTable {
 }
 
 impl FutureTable {
-    fn script(
-        &self,
-        slot: GcSlot,
-        expected: ScriptAdmission,
-    ) -> Option<(Arc<CodeLease>, BodyIndex)> {
+    fn script(&self, slot: GcSlot, expected: ScriptAdmission) -> Option<Selection> {
         match self.entries.get(&slot)? {
-            Awaitable::Script {
-                lease,
-                body,
-                admission,
-            } if *admission == expected => Some((lease.clone(), *body)),
+            Awaitable::Script { lease, admission } if *admission == expected => Some(lease.clone()),
             _ => None,
         }
     }
@@ -179,8 +165,7 @@ impl GcHeap {
     /// literal leases.
     pub(crate) unsafe fn alloc_script_future(
         &mut self,
-        lease: Arc<CodeLease>,
-        body: BodyIndex,
+        lease: Selection,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
@@ -193,7 +178,6 @@ impl GcHeap {
             slot,
             Awaitable::Script {
                 lease,
-                body,
                 admission: ScriptAdmission::Unqueued,
             },
         );
@@ -256,7 +240,7 @@ impl GcHeap {
     /// # Safety
     /// An object slot must refer to its original live object. A live object of
     /// another heap has no entry in this heap's table.
-    pub(crate) unsafe fn script_future(&self, slot: GcSlot) -> Option<(Arc<CodeLease>, BodyIndex)> {
+    pub(crate) unsafe fn script_future(&self, slot: GcSlot) -> Option<Selection> {
         self.futures.script(slot, ScriptAdmission::Unqueued)
     }
 
@@ -285,10 +269,7 @@ impl GcHeap {
     /// # Safety
     /// An object slot must refer to its original live object. A live object of
     /// another heap has no entry in this heap's table.
-    pub(crate) unsafe fn queued_script_future(
-        &self,
-        slot: GcSlot,
-    ) -> Option<(Arc<CodeLease>, BodyIndex)> {
+    pub(crate) unsafe fn queued_script_future(&self, slot: GcSlot) -> Option<Selection> {
         self.futures.script(slot, ScriptAdmission::Queued)
     }
 

@@ -2,8 +2,7 @@
 //! Ordinary slots do not cover generated children. Reuse holes only in a
 //! new publication.
 use super::{
-    BodyIndex, CodeLease, LinkError, PreparedFunc, StaticBinding, Storage, WireSlots, poll,
-    units::Unit,
+    BodyIndex, BodyRef, LinkError, PreparedFunc, StaticBinding, WireSlots, poll, units::Unit,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::JitBody;
@@ -12,8 +11,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 struct Address {
-    unit: Arc<CodeLease>,
-    local: BodyIndex,
+    target: BodyRef,
     // Only the first member holds the incoming edge count of an SCC.
     users: usize,
 }
@@ -24,25 +22,18 @@ pub(super) struct Addresses {
     free: VectorSync<BodyIndex>,
 }
 
-fn exact(unit: &CodeLease) -> &Unit {
-    let Storage::Unit(unit) = &unit.storage else {
-        unreachable!("only linked definitions enter the address directory")
-    };
-    unit
-}
-
 fn address(body: &PreparedFunc) -> BodyIndex {
     body.native_index.expect("native body address")
 }
 
-fn head(unit: &CodeLease) -> BodyIndex {
-    address(&exact(unit).members()[0].1)
+fn head(unit: &Unit) -> BodyIndex {
+    address(&unit.members()[0].1)
 }
 
 impl Addresses {
-    pub(super) fn get(&self, index: BodyIndex) -> Option<(&Arc<CodeLease>, BodyIndex)> {
+    pub(super) fn get(&self, index: BodyIndex) -> Option<&BodyRef> {
         let row = self.rows.get(index.0 as usize)?.as_ref()?;
-        Some((&row.unit, row.local))
+        Some(&row.target)
     }
 
     fn users(&mut self, index: BodyIndex) -> &mut usize {
@@ -58,7 +49,7 @@ impl Addresses {
     /// Count only routes from this root. An escaping value owns its unit directly.
     pub(super) fn remove(
         &mut self,
-        unit: &CodeLease,
+        unit: &Unit,
         retired: &mut Vec<u32>,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
@@ -70,13 +61,12 @@ impl Addresses {
             if *users != 0 {
                 continue;
             }
-            let (owner, _) = self.get(index).unwrap();
-            let owner = Arc::clone(owner);
-            for child in exact(&owner).children() {
+            let owner = self.get(index).unwrap().unit.clone();
+            for child in owner.children() {
                 poll(cancel)?;
                 pending.push(head(child));
             }
-            for (_, body) in exact(&owner).members() {
+            for (_, body) in owner.members() {
                 poll(cancel)?;
                 let key = address(body);
                 self.rows.set_mut(key.0 as usize, None);
@@ -114,7 +104,7 @@ impl Addresses {
 
     pub(super) fn retain(
         &mut self,
-        unit: &Arc<CodeLease>,
+        unit: &Arc<Unit>,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         let mut pending = Vec::new();
@@ -125,19 +115,21 @@ impl Addresses {
             if self.get(root).is_some() {
                 *self.users(root) += 1;
             } else {
-                for &(local, ref body) in exact(unit).members() {
+                for &(local, ref body) in unit.members() {
                     poll(cancel)?;
                     let key = address(body);
                     self.rows.set_mut(
                         key.0 as usize,
                         Some(Address {
-                            local,
-                            unit: Arc::clone(unit),
+                            target: BodyRef {
+                                local,
+                                unit: Arc::clone(unit),
+                            },
                             users: usize::from(key == root),
                         }),
                     );
                 }
-                for child in exact(unit).children() {
+                for child in unit.children() {
                     poll(cancel)?;
                     pending
                         .try_reserve(1)
@@ -152,7 +144,7 @@ impl Addresses {
 
     pub(super) fn insert(
         &mut self,
-        units: &[Arc<CodeLease>],
+        units: &[Arc<Unit>],
         slots: &WireSlots,
         statics: &[StaticBinding],
         projected: &mut [Option<JitBody>],

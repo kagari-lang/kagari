@@ -39,7 +39,7 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
         JitPreparationConfig::eager(Arc::new(ProjectionOnly(Arc::clone(&released))), false);
     let first =
         StagedProgram::link_initial(product, Bindings::default(), &config, &cancel).unwrap();
-    let root = Arc::downgrade(&first.image.code);
+    let root = Arc::downgrade(&first.image);
     let [make, call] = ids.map(|id| first.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(first));
     let mut one = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -58,8 +58,8 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     );
     let receiver = one.heap.root_slot(older.root()).unwrap();
     // SAFETY: older roots this generated callable in the first actor.
-    let (_, owner) = unsafe { one.heap.generated_target(receiver, one.active.image_id()) }.unwrap();
-    let retired = Arc::downgrade(owner);
+    let owner = unsafe { one.heap.generated_target(receiver, one.active.image_id()) }.unwrap();
+    let retired = Arc::downgrade(&owner.body.unit);
 
     let source = SOURCE
         .replacen("value + 10", "value + 20", 1)

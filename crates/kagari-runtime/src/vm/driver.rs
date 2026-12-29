@@ -45,7 +45,7 @@ use super::{
 #[cfg(test)]
 use super::{InstructionObserver, scratch::Scratch};
 use crate::{
-    code::{BodyIndex, CodeLease, PreparedFunc},
+    code::{PreparedFunc, Selection},
     heap::{GcHeap, GcSlot, roots::Root},
     task::{
         FutureWait, Registration, lock,
@@ -150,28 +150,21 @@ struct ColdFuture {
     _root: Root,
 }
 
-/// A queued zero-argument entry retains the selected body, not an export slot
-/// or a Future. Ordinary calls in the body still use the actor's current image.
-struct QueuedEntry {
-    lease: Arc<CodeLease>,
-    body: BodyIndex,
-}
-
 // Cancellation can win after Return but before terminal publication.
 // Keep the exact location available without materializing a successful trace.
 struct ReturnSite {
-    lease: Arc<CodeLease>,
+    lease: Selection,
     frame: CallFrame,
 }
 
 impl ReturnSite {
     fn location(&self) -> Location {
-        Location::frame(&self.lease, self.frame)
+        Location::frame(self.lease.resolved(), self.frame)
     }
 }
 
 enum Phase {
-    Entry(QueuedEntry),
+    Entry(Selection),
     Cold(ColdFuture),
     Endpoint(Endpoint),
     Pair(PairPhase),
@@ -488,9 +481,8 @@ impl Vm {
         }
         let function = self.select_entry(cancel)?;
         let index = self.active.body_index(function).expect("linked entry slot");
-        let (lease, body) = self.active.code.capture(index);
-        let entry = QueuedEntry { lease, body };
-        let body = entry.lease.body(entry.body).expect("linked entry body");
+        let entry = self.active.code.resolved(index).capture();
+        let body = entry.body.function();
         let ty = body.signature.result.clone();
         let origin = TaskOrigin::from_body(body);
         let body_index = index;
@@ -499,7 +491,10 @@ impl Vm {
             .get_or_insert_with(Box::default)
             .admit(Phase::Entry(entry), origin, None)
             .map_err(|fault| {
-                ExecutionError::at(fault, Some(Location::entry(&self.active.code, body_index)))
+                ExecutionError::at(
+                    fault,
+                    Some(Location::entry(self.active.code.resolved(body_index))),
+                )
             })?;
         Ok((handle, ty))
     }
@@ -753,7 +748,7 @@ impl Task {
         if let Err(error) = dispatch.heap.check_quarantine() {
             return SliceOutcome::Terminal(Err(ExecutionError::at(error.into(), phase.location())));
         }
-        let (banks, frames, images) = match phase.requirements(dispatch.heap, &vm.active.code) {
+        let (banks, frames, images) = match phase.requirements(dispatch.heap) {
             Ok(requirements) => requirements,
             Err(fault) => return SliceOutcome::Terminal(Err(fault.into())),
         };
@@ -801,7 +796,7 @@ impl Task {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");
                     let site = ReturnSite {
-                        lease: execution.frame_lease(frame).clone(),
+                        lease: execution.resolved(frame).capture(),
                         frame,
                     };
                     drop(execution);
@@ -835,9 +830,7 @@ impl Task {
     fn resume(&self, execution: &mut Execution<'_>, phase: &Phase) -> Result<(), Fault> {
         match phase {
             Phase::Entry(entry) => {
-                let retained = (!Arc::ptr_eq(&execution.image.code, &entry.lease))
-                    .then(|| entry.lease.clone());
-                execution.enter_body(entry.body, None, retained, None, &[])
+                execution.enter_body(entry.body.local, None, Some(entry.clone()), None, &[])
             }
             Phase::Cold(future) => execution.enter_future(future.slot),
             Phase::Endpoint(_) | Phase::Pair(_) => {
@@ -972,8 +965,8 @@ impl ColdFuture {
         let output = future_output(future.ty()).ok_or(Fault::InvalidEntry)?;
         let slot = heap.root_slot(future.root())?;
         // SAFETY: the supplied root has just been resolved in this heap.
-        let (lease, body) = unsafe { heap.script_future(slot) }.ok_or(Fault::InvalidEntry)?;
-        let body = lease.body(body).ok_or(Fault::InvalidEntry)?;
+        let lease = unsafe { heap.script_future(slot) }.ok_or(Fault::InvalidEntry)?;
+        let body = lease.body.function();
         if &body.signature.result != output {
             return Err(Fault::InvalidEntry);
         }
@@ -996,41 +989,24 @@ impl ColdFuture {
         );
     }
 
-    fn requirements(
-        &self,
-        heap: &GcHeap,
-        current: &Arc<CodeLease>,
-    ) -> Result<([usize; 2], usize, usize), Fault> {
+    fn requirements(&self, heap: &GcHeap) -> Result<([usize; 2], usize, usize), Fault> {
         // SAFETY: the queued Future remains rooted in this heap.
-        let (lease, body) =
-            unsafe { heap.queued_script_future(self.slot) }.ok_or(Fault::FutureClaimed)?;
-        let body = lease.body(body).expect("validated cold body");
-        Ok((
-            body.frame_extent(false),
-            1,
-            usize::from(!Arc::ptr_eq(current, &lease)),
-        ))
+        let lease = unsafe { heap.queued_script_future(self.slot) }.ok_or(Fault::FutureClaimed)?;
+        let body = lease.body.function();
+        Ok((body.frame_extent(false), 1, 1))
     }
 }
 
 impl Phase {
-    fn requirements(
-        &self,
-        heap: &GcHeap,
-        current: &Arc<CodeLease>,
-    ) -> Result<([usize; 2], usize, usize), Fault> {
+    fn requirements(&self, heap: &GcHeap) -> Result<([usize; 2], usize, usize), Fault> {
         match self {
             Self::Entry(entry) => {
-                let body = entry.lease.body(entry.body).expect("linked entry body");
-                Ok((
-                    body.frame_extent(false),
-                    1,
-                    usize::from(!Arc::ptr_eq(current, &entry.lease)),
-                ))
+                let body = entry.body.function();
+                Ok((body.frame_extent(false), 1, 1))
             }
-            Self::Cold(future) => future.requirements(heap, current),
+            Self::Cold(future) => future.requirements(heap),
             Self::Endpoint(_) | Self::Pair(_) => unreachable!("no frame reservation"),
-            Self::Waiting { chain, .. } => Ok(chain.requirements(current)),
+            Self::Waiting { chain, .. } => Ok(chain.requirements()),
         }
     }
 
@@ -1060,7 +1036,7 @@ impl Phase {
 
     fn location(&self) -> Option<Location> {
         match self {
-            Self::Entry(entry) => Some(Location::entry(&entry.lease, entry.body)),
+            Self::Entry(entry) => Some(Location::entry(entry.resolved())),
             Self::Cold(_) | Self::Endpoint(_) | Self::Pair(_) => None,
             Self::Waiting { chain, .. } => chain.location(0),
         }

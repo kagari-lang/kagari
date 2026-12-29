@@ -9,11 +9,10 @@ use std::{
     mem::offset_of,
     ptr::{self, NonNull},
     slice,
-    sync::Arc,
 };
 
 use crate::{
-    code::{BodyIndex, CodeLease},
+    code::{BodyIndex, Resolved},
     heap::page::{PAGE_BYTES, PageHeader, SLOT_SIZES},
     host::HostHandle,
 };
@@ -278,12 +277,12 @@ impl GcHeap {
     /// the same active publication. Fill the verified header and both tails
     /// and root the object before any transfer or collection.
     #[inline]
-    pub(crate) unsafe fn reserve_native(
+    pub(crate) unsafe fn reserve_native<'a>(
         &mut self,
         request: usize,
         ceiling: usize,
         image: u64,
-        resolve: impl FnOnce(BodyIndex) -> Option<(Arc<CodeLease>, BodyIndex)>,
+        resolve: impl FnOnce(BodyIndex) -> Option<Resolved<'a>>,
     ) -> Option<*mut u8> {
         let slot = if request < SLOT_SIZES.len() {
             self.reserve_existing(request, ceiling)
@@ -295,16 +294,16 @@ impl GcHeap {
 
     // Keep weak registration and its lease out of ordinary allocations.
     #[inline(never)]
-    fn reserve_closure(
+    fn reserve_closure<'a>(
         &mut self,
         request: usize,
         ceiling: usize,
         image: u64,
-        resolve: impl FnOnce(BodyIndex) -> Option<(Arc<CodeLease>, BodyIndex)>,
+        resolve: impl FnOnce(BodyIndex) -> Option<Resolved<'a>>,
     ) -> Option<GcPtr> {
         let (class, address) = Reservation::decode_closure(request)?;
-        let (owner, body) = resolve(address)?;
-        let tag = owner.body(body)?.closure_tag();
+        let owner = resolve(address)?;
+        let tag = owner.body.function().closure_tag();
         if let Some(selected) = self.callables.selection(tag) {
             return if selected == image {
                 self.reserve_existing(class, ceiling)
@@ -312,9 +311,7 @@ impl GcHeap {
                 None
             };
         }
-        // A fresh selection wrapper requires allocation. The original
-        // constructor can create it and establish a shared binding.
-        if owner.image_id() != image || !self.callables.has_space(tag) {
+        if owner.descriptors.image_id() != image || !self.callables.has_space(tag) {
             return None;
         }
         let ptr = self.reserve_existing(class, ceiling)?;
@@ -329,7 +326,7 @@ impl GcHeap {
         // SAFETY: the reserved slot is exclusive and fits a header.
         unsafe { ptr.0.as_ptr().write(empty) };
         self.callables
-            .insert_new(GcSlot::from_ptr(ptr), tag, owner, body);
+            .insert_new(GcSlot::from_ptr(ptr), tag, owner.capture());
         Some(ptr)
     }
 

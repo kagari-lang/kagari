@@ -12,7 +12,7 @@ use kagari_bytecode::{
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    ActiveSlot, BodyIndex, Catalog, ClosureTarget, CodeLease, Labels, LinkError, SlotPlan,
+    ActiveSlot, BodyIndex, BodyRef, Catalog, ClosureTarget, Labels, LinkError, SlotPlan, Unit,
     WireSlots, poll,
 };
 
@@ -74,7 +74,7 @@ impl SlotPlan {
 
     pub(super) fn bind(
         &self,
-        owners: &[Arc<CodeLease>],
+        owners: &[Arc<Unit>],
         image_id: u64,
         named: &HashSet<FunctionRef>,
         mut labels: Vec<Option<Arc<Labels>>>,
@@ -86,8 +86,10 @@ impl SlotPlan {
             let wire = body.index() as usize;
             bindings.push(ActiveSlot {
                 labels: labels.get_mut(wire).and_then(Option::take),
-                unit: Arc::clone(&owners[wire]),
-                body,
+                target: BodyRef {
+                    unit: Arc::clone(&owners[wire]),
+                    local: body,
+                },
                 uniform_transport: true,
                 named_callable: named.contains(&FunctionRef::new(wire)),
                 introduced_in: image_id,

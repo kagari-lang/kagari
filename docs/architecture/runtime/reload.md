@@ -124,13 +124,21 @@ The immutable prefix replaces delivery queues and actor registration.
 
 ## Exact old bodies, current ordinary calls
 
-A [code lease](../../../crates/kagari-runtime/src/code/lease.rs) selects
-a strongly connected unit of lexical bodies, its outgoing exact children
-and the descriptor view of execution. Closures, Futures and parked frames
-keep this selection. A resumed frame can still create a child using the
-old capture layout. Its ordinary `helper()` resolves through the adopted
-root even if the caller and helper were prepared together. Named handles
-and public aliases keep their original declaration. See [activation](../../spec/module-activation.md#live-installations-and-call-selection).
+The [ordinary route](../../../crates/kagari-runtime/src/code/selection.rs)
+borrows a stable slot's `BodyRef` and the adopted descriptors. The
+[lexical linker](../../../crates/kagari-runtime/src/code/units.rs) collapses
+cycles and preserves sorted sparse body ordinals. The defining image and
+ordinal form a `BodyId`. Sibling drafts with the same epoch get distinct
+image IDs. Ordinary edges own no definitions. Iterative destruction
+detaches each last owner's outgoing edges before dropping it.
+
+An escaping `Selection` owns the exact body and execution descriptors.
+Closures, Futures, static recipes, queued entries and parked frames keep
+these two owners without a dispatch root. Running frames index the turn
+or an owned selection in Scratch. The same selection determines maps,
+argument layout, provider, traps and execution generation. A v1 factory
+reused in v2 creates a child with v1 code and v2 descriptors. If invoked
+under v3, that child still calls the v3 ordinary helper. See [activation](../../spec/module-activation.md#live-installations-and-call-selection).
 
 An executing table leases its referenced string literals. Before exposing
 a raw leaf the actor [attaches the table](../../../crates/kagari-runtime/src/heap/strings.rs).
@@ -179,8 +187,15 @@ for a new site using an existing import.
 [Native addresses](../../../crates/kagari-runtime/src/code/machine.rs)
 belong to one root. A reused number cannot identify a definition outside
 that root. Each optimized entry records its final assumptions. Removing a
-target invalidates its consumers. An old general entry can still use
-ordinary selection. Installed machine code and code on the stack retain
+target invalidates its consumers. The frozen JIT view owns optional code. When an
+address leaves ordinary routing, exact calls can still select its general
+entry by definition identity. The cache holds only a weak reference to
+the lexical unit. Edits and budget-blocked worker requests scan detached
+entries in bounded chunks. The worker publishes removal even when a reader
+still pins the allocation. Waiting requests remember the measured cost
+until the destination, visible generation or available capacity changes.
+AOT general entries stay with their definitions. Installed machine code
+and code on the stack retain
 their allocation owners until their last use.
 
 The [worker](../../../crates/kagari-runtime/src/compact/jit/tier.rs)

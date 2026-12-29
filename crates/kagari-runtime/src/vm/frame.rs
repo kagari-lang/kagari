@@ -330,7 +330,7 @@ impl Execution<'_> {
                 let slot = self.construct_tail(
                     current,
                     [record.a(), base],
-                    TailAllocation::Struct(self.frame_lease(current).epoch()),
+                    TailAllocation::Struct(self.resolved(current).descriptors.epoch()),
                     storage.counts,
                 )?;
                 self.scratch.registers(current).refs[record.c() as usize] = slot;

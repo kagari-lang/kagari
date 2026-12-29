@@ -63,7 +63,8 @@ use self::{
 use super::{
     api::runtime::{diagnostics::ConversionStage, dynamic::ValType},
     code::{
-        BodyIndex, CodeLease, ExecPc, NamedEntry, PreparedFunc, ProgramImage, symbols::ErrorSource,
+        BodyIndex, ExecPc, NamedEntry, PreparedFunc, ProgramImage, Resolved, Selection,
+        symbols::ErrorSource,
     },
     compact::jit::BackendCounts,
     heap::{GcError, GcHeap, GcSlot, roots::Root},
@@ -280,27 +281,24 @@ pub struct Location {
 }
 
 impl Location {
-    fn entry(lease: &CodeLease, index: BodyIndex) -> Self {
-        let body = lease.body(index).expect("selected entry body");
+    fn entry(lease: Resolved<'_>) -> Self {
+        let body = lease.function();
         let pc = body.word_pc(body.entry_pc);
-        Self::at(lease, index, pc, pc, false)
+        Self::at(lease, pc, pc, false)
     }
 
-    fn frame(lease: &CodeLease, frame: CallFrame) -> Self {
-        let pc = lease
-            .body(frame.body)
-            .expect("selected frame body")
-            .word_pc(frame.pc);
-        Self::at(lease, frame.body, pc, pc, frame.tail_calls_elided())
+    fn frame(lease: Resolved<'_>, frame: CallFrame) -> Self {
+        let pc = lease.function().word_pc(frame.pc);
+        Self::at(lease, pc, pc, frame.tail_calls_elided())
     }
 
-    fn at(lease: &CodeLease, index: BodyIndex, pc: usize, origin_pc: usize, tail: bool) -> Self {
-        let body = lease.body(index).expect("selected compact body");
+    fn at(lease: Resolved<'_>, pc: usize, origin_pc: usize, tail: bool) -> Self {
+        let body = lease.function();
         Self {
             image_id: body.symbols.image.image_id,
             epoch: body.symbols.image.epoch,
             function: body.symbols.function.clone(),
-            body: lease.local_index(index),
+            body: lease.body.local,
             pc,
             tail_calls_elided: tail,
             #[cfg(test)]
@@ -534,7 +532,7 @@ impl Vm {
             .map(|value| (ty, value))
             .map_err(|mut error| {
                 if error.location.is_none() {
-                    error.location = Some(Location::entry(&self.active.code, index));
+                    error.location = Some(Location::entry(self.active.code.resolved(index)));
                 }
                 error
             })
@@ -885,16 +883,22 @@ impl<'a> Execution<'a> {
         &mut self,
         index: BodyIndex,
         prepared: Option<&PreparedFunc>,
-        retained: Option<Arc<CodeLease>>,
+        retained: Option<Selection>,
         closure: Option<GcSlot>,
         arguments: &[Argument<'_>],
     ) -> Result<(), Fault> {
         self.heap.check_quarantine()?;
         let image = self.image;
-        let lease = retained.as_ref().unwrap_or(&image.code);
-        let body = prepared
-            .or_else(|| lease.body(index))
-            .ok_or(Fault::InvalidEntry)?;
+
+        let (index, body) = match &retained {
+            Some(selection) => (selection.body.local, selection.body.function()),
+            None => (
+                index,
+                prepared
+                    .or_else(|| image.code.body(index))
+                    .ok_or(Fault::InvalidEntry)?,
+            ),
+        };
         let (frame, [refs, scalars]) = self.scratch.reserve_entry(
             self.limits,
             index,
@@ -990,14 +994,12 @@ impl<'a> Execution<'a> {
             .any(|frame| matches!(frame.destination(), ReturnTo::Static(_)))
     }
 
-    fn frame_lease(&self, frame: CallFrame) -> &Arc<CodeLease> {
-        frame.lease(&self.image.code, &self.scratch.images)
+    fn resolved(&self, frame: CallFrame) -> Resolved<'_> {
+        frame.resolve(&self.image.code, &self.scratch.images)
     }
 
     fn body(&self, frame: CallFrame) -> &PreparedFunc {
-        self.frame_lease(frame)
-            .body(frame.body)
-            .expect("linked body slot")
+        self.resolved(frame).function()
     }
 
     /// Projected native callbacks supply word starts from the selected body.
@@ -1045,7 +1047,7 @@ impl<'a> Execution<'a> {
 
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {
         let frame = *self.scratch.frames.last()?;
-        let image = self.frame_lease(frame);
+        let image = self.resolved(frame);
         Some(match fault_origin {
             FaultOrigin::Instruction => Location::frame(image, frame),
             FaultOrigin::ForLoopBackEdge => {
@@ -1053,11 +1055,10 @@ impl<'a> Execution<'a> {
                 let pc = body.word_pc(frame.pc);
                 // The offset word carries the original JumpBack poll's origin.
                 let origin_pc = body.record(frame.pc).next_pc(pc) - 1;
-                Location::at(image, frame.body, pc, origin_pc, frame.tail_calls_elided())
+                Location::at(image, pc, origin_pc, frame.tail_calls_elided())
             }
             FaultOrigin::PrivateScalar { body, word, offset } => Location::at(
-                &self.image.code,
-                body,
+                self.image.code.resolved(body),
                 word as usize,
                 (word + offset) as usize,
                 false,

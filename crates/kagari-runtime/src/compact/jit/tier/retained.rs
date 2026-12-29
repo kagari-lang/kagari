@@ -16,17 +16,16 @@ use kagari_exec::jit::{
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 
 use super::{
-    BODY_LIMIT, Batch, Body, Installed, LOOP, SKIP, Snapshot, View, WORK_LIMIT, charge,
+    BODY_LIMIT, Batch, Body, BodyId, Installed, LOOP, SKIP, Snapshot, View, WORK_LIMIT, charge,
     selection::{Selection, relocate},
 };
 
-type Key = (u64, u32);
-type Expired = Mutex<HashSet<Key>>;
+type Expired = Mutex<HashSet<BodyId>>;
 
 #[derive(Debug)]
 struct Pin {
     _batch: Arc<Batch>,
-    key: Key,
+    key: BodyId,
     expired: Weak<Expired>,
 }
 
@@ -96,10 +95,10 @@ struct Template {
 
 #[derive(Default, Clone)]
 pub(super) struct Retained {
-    entries: HashTrieMapSync<Key, Arc<Version>>,
+    entries: HashTrieMapSync<BodyId, Arc<Version>>,
     expired: Arc<Expired>,
     templates: HashTrieMapSync<u32, Template>,
-    users: HashTrieMapSync<u32, HashTrieSetSync<Key>>,
+    users: HashTrieMapSync<u32, HashTrieSetSync<BodyId>>,
     pub(super) text: usize,
     pub(super) tables: usize,
 }
@@ -202,7 +201,7 @@ impl Retained {
         self.entries.size()
     }
 
-    fn remove(&mut self, key: &Key) -> Option<Weak<Body>> {
+    pub(super) fn remove(&mut self, key: &BodyId) -> Option<Weak<Body>> {
         let entry = self.entries.get(key)?.clone();
         for target in &entry.targets {
             let consumers = self.users.get_mut(target).unwrap();
@@ -244,14 +243,10 @@ impl Retained {
         Ok(())
     }
 
-    pub(super) fn install(&mut self, source: &Arc<Body>, code: &Arc<Batch>, rebound: bool) {
+    pub(super) fn install(&mut self, source: &Arc<Body>, code: &Arc<Batch>) {
         let hot = source.hot.get_or_init(|| Hot::new(Box::default()));
-        let key = source.key();
-        let targets = if rebound {
-            code.origins[1..].to_vec().into_boxed_slice()
-        } else {
-            Box::default()
-        };
+        let key = source.id;
+        let targets = code.origins[1..].to_vec().into_boxed_slice();
         for target in &targets {
             if !self.users.contains_key(target) {
                 self.users.insert_mut(*target, Default::default());
@@ -298,25 +293,18 @@ impl Body {
             })
         })
     }
-
-    fn key(&self) -> Key {
-        (self.group, self.address)
-    }
 }
 
 impl Snapshot {
     pub(super) fn has_rebound(&self, body: &Body) -> bool {
-        self.retained.entries.contains_key(&body.key())
+        self.retained.entries.contains_key(&body.id)
     }
 }
 
 impl View {
     pub(crate) fn rebound(&self, body: &Body) -> Option<Installed> {
         body.hot.get()?;
-        let version = self.snapshot.retained.entries.get(&body.key())?;
-        if version.targets.is_empty() {
-            return None;
-        }
+        let version = self.snapshot.retained.entries.get(&body.id)?;
         Some(Installed {
             batch: version.code.upgrade()?,
             local: 0,

@@ -474,7 +474,7 @@ impl Execution<'_> {
             // receiver stays rooted. A poll cannot run Script or move a slot.
             unsafe { self.heap.array_occupied(array, index) }.map_err(fault)?;
             self.poll_tail([0, plan.words()])?;
-            let epoch = self.native_lease().epoch();
+            let epoch = self.native_descriptors().epoch();
             // SAFETY: decode the complete, occupied element directly into
             // the fresh scalar tail. No borrowed slice crosses the poll.
             return Ok(unsafe { self.heap.alloc_array_product(epoch, array, index, plan) }?);

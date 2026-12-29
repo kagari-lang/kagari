@@ -63,7 +63,7 @@ fn propagated_results_survive_reload_and_gc_without_retaining_retired_code() {
     let cancel = CancellationToken::default();
     let image = fixture(RESULT, &cancel);
     let named = image.bind_export("propagate").unwrap();
-    let retired = Arc::downgrade(&image.image.code);
+    let retired = Arc::downgrade(&image.image);
     let shared = Arc::new(SharedProgram::new(image));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old = rooted(
@@ -183,7 +183,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     let location = error.location.unwrap();
     assert_eq!(location.function.declaration.name(), Some("branch"));
     let index = observed.unwrap();
-    assert_eq!(location.body, image.image.code.local_index(index));
+    assert_eq!(location.body, image.image.code.resolved(index).body.local);
     let body = image.image.code.body(index).unwrap();
     assert_eq!(
         body.instruction(location.pc).opcode(),
@@ -214,7 +214,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     ));
     let location = error.location.unwrap();
     let index = image.image.body_index(origin).unwrap();
-    assert_eq!(location.body, image.image.code.local_index(index));
+    assert_eq!(location.body, image.image.code.resolved(index).body.local);
     let body = image.image.code.body(index).unwrap();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::ReturnRef);
     assert_idle(vm.dedicated.as_deref().unwrap());

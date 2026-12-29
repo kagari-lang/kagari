@@ -69,7 +69,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         .image
         .body_index(before.function_ref(&make_id).unwrap())
         .unwrap();
-    let old = Arc::downgrade(&before.image.code.child(factory, target));
+    let old = Arc::downgrade(&before.image.code.resolved(factory).child(target).body.unit);
     let named_target = before
         .image
         .body_index(before.function_ref(&named_identity).unwrap())
@@ -108,7 +108,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     let current = patch::edit(&before, URI, SOURCE, &replacement, &cancel);
     assert_eq!(current.function_ref(&retained), None);
     assert_eq!(current.image.named_slot_count(), named_slots);
-    let dispatch = Arc::downgrade(&before.image.code);
+    let descriptors = Arc::downgrade(&before.image.code.descriptors);
     let view = Arc::downgrade(&before.image);
     let reload = before.reload_watch();
     shared.publish(current).unwrap();
@@ -122,7 +122,10 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         old_named.upgrade().is_none(),
         "a named value retains only its slot"
     );
-    assert!(dispatch.upgrade().is_none());
+    assert!(
+        descriptors.upgrade().is_some(),
+        "the exact selection keeps its execution layouts"
+    );
     assert!(view.upgrade().is_none());
     assert!(reload.upgrade().is_none());
     // Reintroducing and removing the same creation site must not leave
@@ -131,7 +134,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     let mut retired = Vec::new();
     let mut previous = replacement.as_str();
     for source in [SOURCE, &replacement, SOURCE, &final_source] {
-        retired.push(Arc::downgrade(&shared.snapshot().code));
+        retired.push(Arc::downgrade(&shared.snapshot()));
         let next = patch::edit(&shared.committed(), URI, previous, source, &cancel);
         previous = source;
         assert_eq!(next.image.named_slot_count(), named_slots);

@@ -301,6 +301,8 @@ pub struct TieredStats {
     pub batches: usize,
     /// Distinct published body indices, excluding private copies of adopted helpers.
     pub entries: usize,
+    /// General entries reachable only through displaced definitions.
+    pub detached_entries: usize,
     /// Machine text, excluding page rounding and compiler bookkeeping.
     pub code_bytes: usize,
     /// Installed entry, origin and current binding tables, excluding allocator overhead.

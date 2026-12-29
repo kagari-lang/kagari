@@ -92,12 +92,13 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
         let b = patch::edit(&shared.committed(), RELOAD_URI, initial, RELOAD, &cancel);
         let read = b.bind_named(&read_identity).unwrap();
         let b_id = b.image.image_id();
-        let (recipe, initializer) = b.image.static_recipe(0).target();
-        let old = Arc::downgrade(recipe);
+        let recipe = b.image.static_recipe(0);
+        let initializer = recipe.body.local;
+        let old = Arc::downgrade(&recipe.body.unit);
         let seed = b.function_ref(&seed_identity).unwrap();
         let seed_body = b.image.body_index(seed).unwrap();
         let old_seed = Arc::downgrade(b.image.code.select(seed_body));
-        let dispatch = Arc::downgrade(&b.image.code);
+        let descriptors = Arc::downgrade(&b.image.code.descriptors);
         let old_view = Arc::downgrade(&b.image);
         let old_reload = b.reload_watch();
         let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -114,14 +115,24 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
             .body_index(current.resolve_named(&read).unwrap())
             .unwrap();
         let seed_slot = current.body_index(seed).unwrap();
-        assert!(old.ptr_eq(&Arc::downgrade(current.static_recipe(0).target().0)));
+        assert!(old.ptr_eq(&Arc::downgrade(&current.static_recipe(0).body.unit)));
         assert!(old_view.upgrade().is_none());
-        assert!(dispatch.upgrade().is_none());
+        assert!(
+            descriptors.upgrade().is_some(),
+            "the exact selection keeps its execution layouts"
+        );
         assert!(
             old_seed.upgrade().is_some(),
             "the dormant actor still owns A"
         );
         assert!(old_reload.upgrade().is_none());
+        let before = Arc::downgrade(&vm.active);
+        vm.statics.fail_root_reserve = true;
+        assert!(matches!(vm.adopt(), Err(Fault::AllocationFailure)));
+        vm.statics.fail_root_reserve = false;
+        assert!(before.ptr_eq(&Arc::downgrade(&vm.active)));
+        assert_eq!(vm.statics.len(), 0);
+        vm.heap.reserve_static_roots(0).unwrap();
         let owners = old.strong_count();
         let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
         for actor in [&mut vm, &mut late] {
@@ -290,14 +301,15 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     // from reaching this observer at all.
     let cancel = CancellationToken::default();
     let mut cancelled_inside = false;
-    let (recipe, initializer) = image.image.static_recipe(0).target();
+    let recipe = image.image.static_recipe(0);
+    let initializer = recipe.body.local;
     let inside = observed(&mut vm, &read, &cancel, |_, scratch, frame, op| {
         if matches!(frame.destination(), ReturnTo::Static(_)) && op == Opcode::CallDirect {
             assert_eq!(frame.body, initializer);
             assert_ne!(frame.image, 0);
             assert!(Arc::ptr_eq(
-                &scratch.images[frame.image as usize - 1],
-                recipe
+                &scratch.images[frame.image as usize - 1].body.unit,
+                &recipe.body.unit
             ));
             cancelled_inside = true;
             cancel.cancel();

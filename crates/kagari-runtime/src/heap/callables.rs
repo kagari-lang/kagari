@@ -1,4 +1,4 @@
-use std::{cell::Cell, mem, sync::Arc};
+use std::{cell::Cell, mem};
 
 use kagari_exec::{
     ids::FunctionRef,
@@ -6,10 +6,10 @@ use kagari_exec::{
 };
 use rustc_hash::FxBuildHasher;
 
-use crate::code::{BodyIndex, CodeLease};
+use crate::code::{BodyIndex, Selection};
 
 #[cfg(any(test, feature = "gc-stress"))]
-use super::verify::{Occupied, Owner, Owners};
+use super::verify::{Occupied, Owner, Owners, Selected};
 use super::{
     GcError, GcHeap, GcSlot,
     collection::Collection,
@@ -22,7 +22,7 @@ use super::{
 /// requires ownership if the target is not in the current image.
 pub(crate) enum Callable<L> {
     Named(FunctionRef),
-    Generated { lease: L, body: BodyIndex },
+    Generated(L),
 }
 
 // This discriminator is local to callable objects, not a general type tag.
@@ -56,16 +56,14 @@ pub(crate) struct CallerSlot {
 }
 
 struct Generated {
-    lease: Arc<CodeLease>,
-    body: BodyIndex,
+    lease: Selection,
     checked: Cell<Option<CallerSlot>>,
 }
 
 impl Generated {
-    fn new(lease: Arc<CodeLease>, body: BodyIndex) -> Self {
+    fn new(lease: Selection) -> Self {
         Self {
             lease,
-            body,
             checked: Cell::new(None),
         }
     }
@@ -102,10 +100,10 @@ impl GcHeap {
         &self,
         receiver: GcSlot,
         image: u64,
-    ) -> Option<(BodyIndex, &Arc<CodeLease>)> {
+    ) -> Option<&Selection> {
         // SAFETY: the caller keeps the receiver rooted until publication.
         let entry = unsafe { self.callables.lookup(receiver) }?;
-        (entry.lease.image_id() == image).then_some((entry.body, &entry.lease))
+        (entry.lease.image_id() == image).then_some(&entry.lease)
     }
 
     /// Reuse a successful signature check only within the closure's exact
@@ -121,8 +119,8 @@ impl GcHeap {
         receiver: GcSlot,
         image: u64,
         site: CallerSlot,
-        verify: impl FnOnce(Callable<&Arc<CodeLease>>) -> Option<BodyIndex>,
-    ) -> Option<(BodyIndex, Option<&Arc<CodeLease>>)> {
+        verify: impl FnOnce(Callable<&Selection>) -> Option<BodyIndex>,
+    ) -> Option<(BodyIndex, Option<&Selection>)> {
         // SAFETY: the caller keeps the exact typed receiver live.
         if let Some(slot) = unsafe { read_named(receiver) } {
             return Some((verify(Callable::Named(slot))?, None));
@@ -133,13 +131,10 @@ impl GcHeap {
             return None;
         }
         if entry.checked.get() != Some(site) {
-            verify(Callable::Generated {
-                lease: &entry.lease,
-                body: entry.body,
-            })?;
+            verify(Callable::Generated(&entry.lease))?;
             entry.checked.set(Some(site));
         }
-        Some((entry.body, Some(&entry.lease)))
+        Some((entry.lease.body.local, Some(&entry.lease)))
     }
 }
 
@@ -148,7 +143,7 @@ impl CallableTable {
     pub(super) fn check_owners(&self, owners: &mut Owners, occupied: &Occupied, marking: bool) {
         self.untagged.check_keys(occupied);
         for (&slot, target) in &self.untagged.entries {
-            let id = Owner::Closure(Arc::as_ptr(&target.lease).addr(), target.body.index());
+            let id = Owner::Closure((&target.lease).into());
             assert!(owners.insert(slot, id).is_none());
         }
         for (row, entry) in self
@@ -171,15 +166,12 @@ impl CallableTable {
         self.shared.len()
     }
 
-    pub(super) fn check_shared(&self, tag: u16) -> Option<(usize, u32)> {
+    pub(super) fn check_shared(&self, tag: u16) -> Option<Selected> {
         if tag == 0 {
             return None;
         }
         let binding = &self.shared[self.row(tag).expect("lost shared closure binding")];
-        Some((
-            Arc::as_ptr(&binding.target.lease).addr(),
-            binding.target.body.index(),
-        ))
+        Some((&binding.target.lease).into())
     }
 }
 
@@ -233,17 +225,11 @@ impl CallableTable {
             .map_err(|_| GcError::AllocationFailure)
     }
 
-    pub(super) fn insert_new(
-        &mut self,
-        slot: GcSlot,
-        tag: u16,
-        lease: Arc<CodeLease>,
-        body: BodyIndex,
-    ) {
+    pub(super) fn insert_new(&mut self, slot: GcSlot, tag: u16, lease: Selection) {
         debug_assert_ne!(tag, NAMED_CALLABLE_TAG);
         debug_assert!(self.row(tag).is_none() && self.has_space(tag));
         let image = lease.image_id();
-        let target = Generated::new(lease, body);
+        let target = Generated::new(lease);
         if tag == 0 {
             self.untagged.insert_new(slot, target);
         } else {
@@ -272,10 +258,10 @@ impl CallableTable {
 
     /// # Safety
     /// The slot must be a live callable in this actor.
-    pub(super) unsafe fn get(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
+    pub(super) unsafe fn get(&self, slot: GcSlot) -> Option<Callable<&Selection>> {
         // SAFETY: the caller keeps this verified callable live.
-        let Generated { lease, body, .. } = unsafe { self.lookup(slot) }?;
-        Some(Callable::Generated { lease, body: *body })
+        let Generated { lease, .. } = unsafe { self.lookup(slot) }?;
+        Some(Callable::Generated(lease))
     }
 
     pub(super) fn retire_bound(&self, collection: Collection) -> Result<usize, GcError> {

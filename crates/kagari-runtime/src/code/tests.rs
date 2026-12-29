@@ -111,19 +111,14 @@ pub(crate) fn emit(body: &mut CompactFunction, opcode: Opcode, operands: Operand
 // Only heap tests use this opaque lease. The mock bodies are never executed.
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
 pub(crate) fn describe_closure(
-    lease: &mut Arc<super::CodeLease>,
+    root: &mut super::Dispatch,
     body: super::BodyIndex,
     tag: u16,
     counts: [usize; 2],
 ) {
-    let super::Storage::Root(root) = &mut Arc::get_mut(lease).unwrap().storage else {
-        panic!("expected dispatch root");
-    };
     let active = root.active_funcs.get_mut(body.index() as usize).unwrap();
-    let super::Storage::Unit(unit) = &mut Arc::get_mut(&mut active.unit).unwrap().storage else {
-        panic!("expected VM unit");
-    };
-    let target = unit.body_mut(active.body).unwrap();
+    let unit = Arc::get_mut(&mut active.target.unit).unwrap();
+    let target = unit.body_mut(active.target.local).unwrap();
     target.closure_tag = Some(super::Tag::fixture(tag));
     target.closure_captures = Some(counts);
 }
@@ -264,7 +259,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     }
     assert_eq!(new_body.symbols.origin(4), None);
 
-    let retired = Arc::downgrade(&first.image.code);
+    let retired = Arc::downgrade(&first.image);
     drop(first);
     assert!(retired.upgrade().is_none());
     assert_eq!(

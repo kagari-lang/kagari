@@ -184,7 +184,7 @@ impl Execution<'_> {
                     AggregateSite::Mapped(storage) => self.construct_mapped(
                         frame,
                         [instruction.a(), instruction.b()],
-                        self.frame_lease(frame).epoch(),
+                        self.resolved(frame).descriptors.epoch(),
                         &storage,
                     )?,
                     AggregateSite::DirectRef => {
@@ -214,7 +214,7 @@ impl Execution<'_> {
                         let bases = [instruction.a(), instruction.b()];
                         let allocation = match op {
                             Opcode::MakeStruct => {
-                                TailAllocation::Struct(self.frame_lease(frame).epoch())
+                                TailAllocation::Struct(self.resolved(frame).descriptors.epoch())
                             }
                             Opcode::MakeTuple => TailAllocation::Tuple,
                             _ => TailAllocation::Ordinary(tag),

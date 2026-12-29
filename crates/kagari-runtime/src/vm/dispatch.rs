@@ -4,8 +4,6 @@
 mod arm64;
 mod effects;
 
-use std::sync::Arc;
-
 use kagari_bytecode::word::{
     Opcode::{
         self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
@@ -157,17 +155,11 @@ impl Execution<'_> {
             // live frame for the current PC and return or guard metadata.
             let mut frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;
-            let retained;
-            let lease = if frame.image == 0 {
-                &image.code
-            } else {
-                retained = Arc::clone(self.frame_lease(frame));
-                &retained
-            };
-            // Only the first frame can use the definition borrowed at admission.
-            let mut body = entry
-                .take()
-                .unwrap_or_else(|| lease.body(frame.body).expect("linked body slot"));
+            let retained = (frame.image != 0).then(|| self.resolved(frame).body.clone());
+            let mut body = entry.take().unwrap_or_else(|| match &retained {
+                Some(body) => body.function(),
+                None => image.code.resolved(frame.body).function(),
+            });
             let mut suffix = body.suffix(frame.pc);
             let mut registers = self.scratch.registers(frame);
 
@@ -506,7 +498,7 @@ impl Execution<'_> {
                             && !transfer
                             && !(native_enabled
                                 && self
-                                    .select_native_entry(&image.code, target.index, callee)
+                                    .select_native_entry(None, target.index, callee)
                                     .is_some())
                             && let Some(entered) = handoff.try_enter_direct(
                                 self.scratch,

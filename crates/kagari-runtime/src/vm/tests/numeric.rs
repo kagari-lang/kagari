@@ -1,9 +1,10 @@
 use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, GcHeap,
     MirLoweringOptions, Opcode, Origin, RuntimeLimits, Scratch, SemanticDb, SourceFile,
-    SourceSnapshot, StagedProgram, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle,
-    compact_emit, function, lower_program, wire,
+    SourceSnapshot, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle, compact_emit,
+    function, link_core_fixture, lower_program, wire,
 };
+use crate::api::compact_fixture::foundation;
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
@@ -19,13 +20,7 @@ fn compile(level: OptLevel, cancel: &CancellationToken) -> VerifiedCompactProgra
         .project_modules(
             |file| {
                 let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("cmp" | "option" | "default" | "ops" | "iter")
-                        ))
-                .then(|| module.clone())
+                (file.id() == root || foundation(module, &[])).then(|| module.clone())
             },
             sources.packages().clone(),
             cancel,
@@ -69,7 +64,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             .iter()
             .map(|op| (op.start_pc, op.opcode))
             .collect();
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        let image = link_core_fixture(product, &cancel);
         let entry = |name| image.function_ref(&identities[name]).unwrap();
         let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         let mask = image.image.function(entry("mask")).unwrap();

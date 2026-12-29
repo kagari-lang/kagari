@@ -337,7 +337,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
                 .unwrap(),
         )
         .unwrap();
-    let owner = image.image.code.child(factory, entry);
+    let owner = image.image.code.resolved(factory).child(entry);
     let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let mut original = Scratch::default();
@@ -378,7 +378,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     assert!(caller_end > top_end);
 
     let saved = ParkedChain::capture(&mut execution, pending.slot).unwrap();
-    assert_eq!(saved.requirements(&vm.active.code).0[1], caller_end);
+    assert_eq!(saved.requirements().0[1], caller_end);
     drop(gate);
     execution.scratch.clear();
     // SAFETY: capture roots the awaited operand and all live saved values.
@@ -752,11 +752,19 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
         .image
         .body_index(initial.image.resolve_named(&delayed).unwrap())
         .unwrap();
-    let old_lease = Arc::downgrade(&initial.image.code.child(factory, resume_body));
+    let old_lease = Arc::downgrade(
+        &initial
+            .image
+            .code
+            .resolved(factory)
+            .child(resume_body)
+            .body
+            .unit,
+    );
     let helper_slot = initial.image.resolve_named(&helper).unwrap();
     let helper_body = initial.image.body_index(helper_slot).unwrap();
     let old_helper = Arc::downgrade(initial.image.code.select(helper_body));
-    let dispatch = Arc::downgrade(&initial.image.code);
+    let descriptors = Arc::downgrade(&initial.image.code.descriptors);
     let old_view = Arc::downgrade(&initial.image);
     let old_id = initial.image.image_id();
     let first_epoch = initial.image.epoch();
@@ -829,7 +837,10 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
         Value::Scalar(35)
     ));
     assert!(old_view.upgrade().is_none());
-    assert!(dispatch.upgrade().is_none());
+    assert!(
+        descriptors.upgrade().is_some(),
+        "the exact selection keeps its execution layouts"
+    );
     assert!(old_helper.upgrade().is_none());
     assert!(old_lease.upgrade().is_some());
 

@@ -9,7 +9,9 @@ use kagari_exec::statics::StaticDescriptor;
 use rpds::{HashTrieMapSync, VectorSync};
 use std::sync::Arc;
 
-use super::{BodyIndex, CodeLease, LinkError, Recipe, StagedProgram, StaticBinding, poll};
+use super::{
+    BodyIndex, BodyRef, Descriptors, LinkError, Selection, StagedProgram, StaticBinding, Unit, poll,
+};
 
 #[derive(Debug)]
 pub(super) struct StaticSlots(HashTrieMapSync<Cell, u16>);
@@ -51,12 +53,13 @@ impl StaticSlots {
 }
 
 /// A committed slot always names the first supplier, even in an actor born later.
-pub(super) fn install<'a>(
+pub(super) fn install(
     previous: Option<&StagedProgram>,
     additions: impl IntoIterator<Item = StaticBinding>,
-    owner: impl Fn(BodyIndex) -> &'a Arc<CodeLease>,
+    units: &[Arc<Unit>],
+    descriptors: &Arc<Descriptors>,
     cancel: &CancellationToken,
-) -> Result<VectorSync<StaticDescriptor<Recipe>>, LinkError> {
+) -> Result<VectorSync<StaticDescriptor<Selection>>, LinkError> {
     let mut slots = previous
         .map(|base| base.image.statics.clone())
         .unwrap_or_default();
@@ -64,7 +67,13 @@ pub(super) fn install<'a>(
         poll(cancel)?;
         slots.push_back_mut(StaticDescriptor {
             contract: binding.contract,
-            initializer: Recipe::new(owner(binding.initializer), binding.initializer),
+            initializer: Selection {
+                body: BodyRef {
+                    unit: units[binding.initializer.0 as usize].clone(),
+                    local: binding.initializer,
+                },
+                descriptors: descriptors.clone(),
+            },
         });
     }
     Ok(slots)

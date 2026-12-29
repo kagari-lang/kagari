@@ -20,7 +20,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::code::tests::describe_closure;
 use crate::{
     code::{
-        BodyIndex, CodeLease, StagedProgram,
+        BodyIndex, Dispatch, Selection, StagedProgram,
         tests::{calling_product, i32_constant, verify},
     },
     heap::page::{DATA_OFFSET, PAGE_BYTES, PageHeader, SLOT_SIZES},
@@ -413,24 +413,29 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
 }
 
 // The body is an opaque identity here; bytecode execution is tested by the VM.
-fn leased_body() -> (Arc<CodeLease>, BodyIndex) {
+fn mock_dispatch() -> (Dispatch, BodyIndex) {
     let image = StagedProgram::link(
         verify(calling_product(i32_constant(9), false)),
         &CancellationToken::default(),
     )
     .unwrap()
     .image;
-    (
-        image.code.clone(),
-        image.body_index(image.entry().unwrap()).unwrap(),
-    )
+    let entry = image.body_index(image.entry().unwrap()).unwrap();
+    (Arc::try_unwrap(image).unwrap().code, entry)
+}
+
+fn leased_body() -> (Selection, BodyIndex) {
+    let (dispatch, entry) = mock_dispatch();
+    let selection = dispatch.resolved(entry).capture();
+    let local = selection.body.local;
+    (selection, local)
 }
 
 #[test]
 fn native_closure_reservation_requires_space_for_both_owners() {
     // The synthetic body is a lease witness. No code is called in this test.
     let (lease, body) = leased_body();
-    let code = Arc::downgrade(&lease);
+    let code = Arc::downgrade(&lease.body.unit);
     let tail = NativeTail::Closure(body, 0);
     let layout = GcHeap::native_layout(tail, [0, 0]).unwrap();
     assert!(layout.bitmap.is_none());
@@ -444,7 +449,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
                 layout.request as usize,
                 heap.reservation_ceiling(),
                 lease.image_id(),
-                |target| Some((lease.clone(), target)),
+                |target| (target == body).then(|| lease.resolved()),
             )?;
             ptr.cast::<u64>().write(layout.header);
         }
@@ -458,7 +463,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     assert_eq!(reserve(&mut heap), None);
     assert_eq!(heap.alloc_leaf(0, &[]), Err(GcError::AllocationFailure));
     assert_eq!(heap.live_bytes(), stride);
-    assert_eq!(Arc::strong_count(&lease), 1);
+    assert_eq!(Arc::strong_count(&lease.body.unit), 1);
     // Fill the weak table while the first page still has space.
     let mut count = 0;
     while heap.callables.has_space(0) {
@@ -468,7 +473,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     assert!(count > 0);
     assert_eq!(reserve(&mut heap), None);
     assert_eq!(heap.live_bytes(), (count + 1) * stride);
-    assert_eq!(Arc::strong_count(&lease), count + 1);
+    assert_eq!(Arc::strong_count(&lease.body.unit), count + 1);
     // Ordinary allocation can grow the weak table after the miss.
     heap.callables.reserve(0).unwrap();
     assert_eq!(reserve(&mut heap), Some(()));
@@ -489,15 +494,20 @@ fn reused_closure_tag_does_not_merge_live_selections() {
     let change = patch::bodies(&base, calling_product(i32_constant(10), false));
     let next = patch::prepare(&base, &change, &cancel).unwrap();
     let entry = base.image.body_index(base.image.entry().unwrap()).unwrap();
-    let mut root = base.image.code.clone();
-    drop(base);
+    let mut root = Arc::try_unwrap(base.image).unwrap().code;
     describe_closure(&mut root, entry, 1, [0, 0]);
-    let (unit, body) = root.capture(entry);
-    let selected = next.image.code.with_selection(&unit);
+    let unit = root.resolved(entry).capture();
+    let body = unit.body.local;
+    let selected = Selection {
+        body: unit.body.clone(),
+        descriptors: next.image.code.descriptors.clone(),
+    };
+    assert_eq!(selected.body.id(), unit.body.id());
+    assert_ne!(selected.image_id(), unit.image_id());
     let mut heap = GcHeap::new();
-    let allocate = |heap: &mut GcHeap, lease: &Arc<CodeLease>| {
+    let allocate = |heap: &mut GcHeap, lease: &Selection| {
         // SAFETY: both selections share the same mock empty capture layout.
-        unsafe { heap.alloc_callable(Callable::Generated { lease, body }, &[], &[]) }.unwrap()
+        unsafe { heap.alloc_callable(Callable::Generated(lease), &[], &[]) }.unwrap()
     };
     let old = allocate(&mut heap, &unit);
     let layout = GcHeap::native_layout(NativeTail::Closure(body, 1), [0, 0]).unwrap();
@@ -510,7 +520,7 @@ fn reused_closure_tag_does_not_merge_live_selections() {
                 layout.request as usize,
                 heap.reservation_ceiling(),
                 selected.image_id(),
-                |_| Some((unit.clone(), body))
+                |_| Some(unit.resolved())
             )
             .is_none()
         );
@@ -527,8 +537,8 @@ fn reused_closure_tag_does_not_merge_live_selections() {
         let again = allocate(&mut heap, &selected);
         assert_eq!(heap.layout_tag(again), Ok(1));
         for slot in [new, again] {
-            let (_, owner) = heap.generated_target(slot, selected.image_id()).unwrap();
-            assert!(Arc::ptr_eq(owner, &selected));
+            let owner = heap.generated_target(slot, selected.image_id()).unwrap();
+            assert!(Arc::ptr_eq(&owner.descriptors, &selected.descriptors));
         }
     }
 }
@@ -537,21 +547,18 @@ fn reused_closure_tag_does_not_merge_live_selections() {
 #[test]
 fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     const HIGH: u16 = u16::MAX - 1;
-    let (mut lease, first) = leased_body();
+    let (mut lease, first) = mock_dispatch();
     let second = BodyIndex::new(first.index() ^ 1);
     describe_closure(&mut lease, first, 1, [0, 0]);
     describe_closure(&mut lease, second, HIGH, [0, 64]);
-    let code = Arc::downgrade(&lease);
+    let code = Arc::downgrade(&lease.descriptors);
     let mut heap = GcHeap::new();
     let collider = heap.alloc_leaf(HIGH, &[]).unwrap();
     let allocate = |heap: &mut GcHeap, body, scalars: &[u64]| {
         // SAFETY: these opaque targets have the exact supplied scalar tails.
         unsafe {
             heap.alloc_callable(
-                Callable::Generated {
-                    lease: &lease,
-                    body,
-                },
+                Callable::Generated(&lease.resolved(body).capture()),
                 &[],
                 scalars,
             )
@@ -571,7 +578,7 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
                 lease.image_id(),
                 |target| {
                     assert_eq!(target, address);
-                    Some((lease.clone(), first))
+                    Some(lease.resolved(first))
                 },
             )?;
             raw.cast::<u64>().write(layout.header);
@@ -594,7 +601,8 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     assert_eq!(
         unsafe { heap.generated_target(small, lease.image_id()) }
             .unwrap()
-            .0,
+            .body
+            .local,
         first
     );
     allocate(&mut heap, first, &[]).unwrap();
@@ -627,9 +635,9 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
     unsafe {
         heap.collect(&[wrapper, collider]).unwrap();
         assert_eq!(code.strong_count(), 2);
-        let (body, owner) = heap.generated_target(large, lease.image_id()).unwrap();
-        assert_eq!(body, second);
-        assert!(Arc::ptr_eq(owner, &lease));
+        let owner = heap.generated_target(large, lease.image_id()).unwrap();
+        assert_eq!(owner.body.local, second);
+        assert!(Arc::ptr_eq(&owner.descriptors, &lease.descriptors));
         assert_eq!(heap.scalars(large).unwrap(), &[42; 64]);
         heap.collect(&[collider]).unwrap();
     }
@@ -651,11 +659,11 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
         heap.advance_mark(&[again], 0, 1).unwrap();
         assert!(!heap.phase.marking());
         assert_eq!(code.strong_count(), 2);
-        let (id, owner) = heap
+        let owner = heap
             .generated_target(again, code.upgrade().unwrap().image_id())
             .unwrap();
-        assert_eq!(id, first);
-        assert!(Arc::ptr_eq(owner, &code.upgrade().unwrap()));
+        assert_eq!(owner.body.local, first);
+        assert!(Arc::ptr_eq(&owner.descriptors, &code.upgrade().unwrap()));
         heap.collect(&[]).unwrap();
         assert_eq!(code.strong_count(), 1);
         other.collect(&[independent]).unwrap();
@@ -669,7 +677,7 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
 fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     let mut heap = GcHeap::new();
     let (lease, body) = leased_body();
-    let old_code = Arc::downgrade(&lease);
+    let old_code = Arc::downgrade(&lease.body.unit);
     let slot = heap.alloc_leaf(0, &[]).unwrap();
     heap.callables.reserve(0).unwrap();
     let image = lease.image_id();
@@ -677,7 +685,7 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
         caller: body,
         source: 0,
     };
-    heap.callables.insert_new(slot, 0, lease, body);
+    heap.callables.insert_new(slot, 0, lease);
     // SAFETY: model successful admission of this live receiver at one
     // verified slot. Failed validation at a second slot must not publish.
     unsafe {
@@ -685,7 +693,7 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
             heap.active_callable(slot, image, site, |_| Some(body))
                 .map(|(id, owner)| (
                     id,
-                    Arc::ptr_eq(owner.unwrap(), &old_code.upgrade().unwrap())
+                    Arc::ptr_eq(&owner.unwrap().body.unit, &old_code.upgrade().unwrap())
                 )),
             Some((body, true))
         );
@@ -719,15 +727,11 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     );
     // SAFETY: the successful lookup above cannot collect.
     let target = unsafe { heap.callable(slot) };
-    let Some(Callable::Generated {
-        lease,
-        body: selected,
-    }) = target
-    else {
+    let Some(Callable::Generated(lease)) = target else {
         panic!("rooted callable must keep its code");
     };
-    assert_eq!(selected, body);
-    assert!(Arc::ptr_eq(lease, &old_code.upgrade().unwrap()));
+    assert_eq!(lease.body.local, body);
+    assert!(Arc::ptr_eq(&lease.body.unit, &old_code.upgrade().unwrap()));
     // SAFETY: the borrowed lookup has ended; the slot is never read after sweep.
     unsafe { heap.collect(&[]) }.unwrap();
     assert!(old_code.upgrade().is_none());
@@ -740,10 +744,10 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
     let future_bytes = budget.upcoming_future_bytes(2, 1).unwrap();
     let mut heap = GcHeap::with_limit(child_bytes + future_bytes);
     let (lease, body) = leased_body();
-    let old_code = Arc::downgrade(&lease);
+    let old_code = Arc::downgrade(&lease.body.unit);
     let child = heap.alloc_leaf(0, &[23]).unwrap();
     // SAFETY: allocation does not collect and the child is from this heap.
-    let future = unsafe { heap.alloc_script_future(lease, body, &[child, child], &[71]) }.unwrap();
+    let future = unsafe { heap.alloc_script_future(lease, &[child, child], &[71]) }.unwrap();
     assert_eq!(heap.live_bytes(), child_bytes + future_bytes);
     let alias = future;
     // SAFETY: the Future and child remain live through the first collection.
@@ -754,9 +758,12 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
         heap.start_mark(&[future], 1).unwrap();
         assert!(heap.phase.marking());
         assert!(heap.is_future(alias));
-        let (selected, selected_body) = heap.script_future(future).unwrap();
-        assert_eq!(selected_body, body);
-        assert!(Arc::ptr_eq(&selected, &old_code.upgrade().unwrap()));
+        let selected = heap.script_future(future).unwrap();
+        assert_eq!(selected.body.local, body);
+        assert!(Arc::ptr_eq(
+            &selected.body.unit,
+            &old_code.upgrade().unwrap()
+        ));
         assert_eq!(heap.scalars(future), Ok(&[71][..]));
         let capture = heap.refs(future).unwrap()[0];
         assert_eq!(capture, child);
@@ -789,10 +796,10 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
 fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
     let mut heap = GcHeap::new();
     let (lease, body) = leased_body();
-    let old_code = Arc::downgrade(&lease);
+    let old_code = Arc::downgrade(&lease.body.unit);
     let child = heap.alloc_leaf(0, &[17]).unwrap();
     // SAFETY: child is live in this heap; allocating the Future cannot collect.
-    let future = unsafe { heap.alloc_script_future(lease, body, &[child], &[37]) }.unwrap();
+    let future = unsafe { heap.alloc_script_future(lease, &[child], &[37]) }.unwrap();
     let alias = future;
     // SAFETY: the queued Future remains rooted through both collections. Its
     // captured child is inspected only before cancellation and the final sweep.
@@ -803,9 +810,12 @@ fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
         assert!(heap.script_future(alias).is_none());
 
         heap.collect(&[future]).unwrap();
-        let (selected, selected_body) = heap.queued_script_future(future).unwrap();
-        assert_eq!(selected_body, body);
-        assert!(Arc::ptr_eq(&selected, &old_code.upgrade().unwrap()));
+        let selected = heap.queued_script_future(future).unwrap();
+        assert_eq!(selected.body.local, body);
+        assert!(Arc::ptr_eq(
+            &selected.body.unit,
+            &old_code.upgrade().unwrap()
+        ));
         assert_eq!(heap.refs(future), Ok(&[child][..]));
         assert_eq!(heap.scalars(child), Ok(&[17][..]));
         assert_eq!(heap.scalars(future), Ok(&[37][..]));
@@ -827,8 +837,8 @@ fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
 #[test]
 fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
     let mut heap = GcHeap::with_limit(4096);
-    let (lease, body) = leased_body();
-    let old_code = Arc::downgrade(&lease);
+    let (lease, _) = leased_body();
+    let old_code = Arc::downgrade(&lease.body.unit);
     let result = Ty::builtin(BuiltinType::I32);
     let (pending, completion) = PendingFuture::new(result.clone()).unwrap();
     let pending_bytes = heap.upcoming_future_bytes(0, 0).unwrap();
@@ -839,7 +849,7 @@ fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
     let orphan_address = address(orphan);
     let ordinary = heap.alloc_leaf(0, &[]).unwrap();
     // SAFETY: both ref banks contain only objects allocated by this heap.
-    let cold = unsafe { heap.alloc_script_future(lease, body, &[ordinary], &[1; 64]) }.unwrap();
+    let cold = unsafe { heap.alloc_script_future(lease, &[ordinary], &[1; 64]) }.unwrap();
     let root = unsafe { heap.alloc_parked_refs(&[pending]) }.unwrap();
     heap.fail_mark_growth = true;
     // SAFETY: the failed collection performs no sweep, so the original keys

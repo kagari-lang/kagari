@@ -1,6 +1,6 @@
+use crate::code::Selection;
 use crate::code::tests::patch;
 use crate::{compact::jit::BackendCounts, vm::FaultOrigin};
-use std::sync::Arc;
 
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
@@ -141,7 +141,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     let slot = old.function_ref(&rotate).unwrap();
     let mut vm = Vm::dedicated(current.image.clone(), RuntimeLimits::default());
     let args = [3, 30, 7].map(Argument::Scalar);
-    let retained = entry_bytes(&old.image, slot) + size_of_val(&old.image.code);
+    let retained = entry_bytes(&old.image, slot) + size_of::<Selection>();
     let old_body = old.image.function(slot).unwrap();
     let new_body = current.image.function(slot).unwrap();
     let extra_words = (old_body.local_scalars + new_body.bank_extents[1])
@@ -171,7 +171,12 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
             .enter_body(
                 old.image.body_index(slot).unwrap(),
                 None,
-                Some(Arc::clone(&old.image.code)),
+                Some(
+                    old.image
+                        .code
+                        .resolved(old.image.body_index(slot).unwrap())
+                        .capture(),
+                ),
                 None,
                 &args,
             )

@@ -135,7 +135,7 @@ impl Execution<'_> {
                     .upcoming_tail_bytes(0, 1)?
                     .checked_add(self.heap.upcoming_tail_bytes(1, 0)?)
                     .ok_or(Fault::InvalidAggregateLayout)?;
-                let epoch = self.native_lease().epoch();
+                let epoch = self.native_descriptors().epoch();
                 // SAFETY: the supplying frame is published. The child has no
                 // edges and no collection can occur before the wrapper owns it.
                 unsafe {
@@ -162,7 +162,7 @@ impl Execution<'_> {
             }
             (GroupLayout::Product(_), _, None) => {
                 self.poll_tail([0, words.words.width()])?;
-                let epoch = self.native_lease().epoch();
+                let epoch = self.native_descriptors().epoch();
                 // SAFETY: the selected supplier owns the nominal layout and
                 // this carrier contains only checked scalar fields.
                 Ok(unsafe { self.heap.alloc_struct(epoch, &[], words.words.as_slice()) }?)

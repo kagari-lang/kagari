@@ -14,107 +14,7 @@ One outer host call or scheduler drive freezes the program and machine code it c
 
 ### 1. Interpreter ownership
 
-```text
-ordinary call     FunctionRef → adopted ProgramImage.active_funcs → BodyRef
-saved computation Selection  → original BodyRef + original Descriptors
-lexical child     BodyRef    → defining Unit or one of its lexical children
-
-Every ordinary call inside a saved computation also uses the first path.
-```
-
-| Identity | Meaning | Across a patch |
-| --- | --- | --- |
-| `FunctionRef` | Stable ordinary slot in one installation | A replacement keeps the slot. A lexical child needs none. |
-| `BodyId` | Defining image ID and original body ordinal within that image | Only supplied definitions get new identities. Unchanged definitions keep theirs. |
-| `Selection` | Exact body plus the descriptors under which it was selected | Survives suspension and escape independently of the active routing table. |
-
-The Rust sketches omit imports, visibility and unchanged helpers. Store the defining image ID once per unit. Preserve original sparse body ordinals across unit partitioning. The link assigns a fresh image ID even to competing drafts with the same proposed epoch.
-
-```rust
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct BodyId {
-    image: u64,
-    local: u32,
-}
-
-struct Unit {
-    defining_image: u64,
-    local: Box<[(BodyIndex, PreparedFunc)]>,
-    children: Option<Box<Children>>,
-}
-
-struct Children {
-    rows: Vec<(BodyIndex, Arc<Unit>)>,
-    next: Option<Box<Children>>,
-}
-
-#[derive(Clone)]
-struct BodyRef {
-    unit: Arc<Unit>,
-    local: BodyIndex,
-}
-
-#[derive(Clone)]
-struct Selection {
-    body: BodyRef,
-    descriptors: Arc<Descriptors>,
-}
-
-struct NamedEntry {
-    lineage_id: u64,
-    slot: FunctionRef,
-    introduced_in: u64,
-}
-
-#[derive(Clone)]
-struct ActiveSlot {
-    target: BodyRef,
-    introduced_in: u64,
-    labels: Option<Arc<Labels>>,
-    named_callable: bool,
-    uniform_transport: bool,
-}
-
-#[derive(Clone)]
-struct BindingPages(VectorSync<Vec<ActiveSlot>>);
-
-struct ProgramImage {
-    descriptors: Arc<Descriptors>,
-    active_funcs: BindingPages,
-    interfaces: InterfaceTables,
-    statics: VectorSync<StaticDescriptor<Selection>>,
-    literals: StringLiteralPool,
-    host: HostInstallation,
-    natives: NativeDispatch,
-    overflow: OverflowPolicy,
-    entry: Option<FunctionRef>,
-}
-```
-
-- Keep [lexical units](../../crates/kagari-runtime/src/code/units.rs) and sorted sparse ordinals. Collapse cycles. `Children.next` is empty until iterative destruction. An ordinary edge owns no callee. A module-sized owner would [pin unrelated helpers](../../crates/kagari-runtime/src/vm/tests/closures.rs).
-- `PreparedFunc` supplies checked concrete code, capture layout, literals, maps and origins. Keep the verified inputs for later projection with the definition. Remove the [machine backpointer](../../crates/kagari-runtime/src/code.rs) for optional JIT code. `Descriptors` supplies execution lineage, generation and layouts. Preserve applied types and provider bindings in the checked body and existing invocation payloads. Actor values, captures and live Host authority stay outside the image. Never store the dispatch root in a closure.
-- Each turn borrows the actor's adopted image. Direct, recursive, named-value, interface and Native callback calls use its checked slots. Validate external handles against lineage, slot existence and introduction before lookup. Interface boxes use the selected application, ancestor adjustment and method ordinal even when wire rows move.
-
-```rust
-impl ProgramImage {
-    fn ordinary(&self, slot: FunctionRef) -> Option<&BodyRef> {
-        Some(&self.active_funcs.get(slot.index())?.target)
-    }
-}
-
-impl BodyRef {
-    fn id(&self) -> BodyId {
-        BodyId {
-            image: self.unit.defining_image,
-            local: self.local.index(),
-        }
-    }
-}
-```
-
-For a verified lexical operand, resolve the child ordinal in the caller's unit or its child table. Pair that `BodyRef` with the caller's descriptors and inherit checked substitutions. An ordinary call uses the turn's descriptors. Escaping closures, cold Futures, admitted queued work and parked frames own the resulting `Selection`. Keep synchronous frames [compact](../../crates/kagari-runtime/src/vm.rs) by borrowing the turn or indexing retained owners. Acquire ownership before suspension, escape or a safepoint that can drop the last owner.
-
-A v1 factory reused in v2 can create a v2 selection. Its lexical child created under v3 retains v2 descriptors while its ordinary calls select v3.
+See [exact selections](../architecture/runtime/reload.md#exact-old-bodies-current-ordinary-calls).
 
 ### 2. Prepare and replace
 
@@ -276,8 +176,6 @@ See [separate review items](proposals/reload-followups.md).
 
 ## Remaining steps and acceptance
 
-1. **RJ01 · Definition ownership.** Replace [multi-mode leases](../../crates/kagari-runtime/src/code/lease.rs) with turn-based resolution and exact selections. With JIT off check the numeric example, skipped adoption, failed static reservation, reentry, cold and parked Futures, exact helpers and [queued calls](../spec/module-activation.md#selected-code-and-adoption). On stripped input cover cycles, shared children and deep iterative release. Verify weak expiry, escaped strings and the [skipped static recipe](../../crates/kagari-runtime/src/vm/tests/statics.rs).
-   In the [Future test](../../crates/kagari-runtime/src/vm/tests/async_execution.rs), the parked task returns `135` (v4 helper adds 30 to 5, v1 continuation adds 100). A stale helper gives `115`. Replacing the continuation too gives `335`. The cold task must report `Overflow` at the v1 source location. Keep this unoptimized oracle and repeat it when testing future interpreter specialization.
 2. **RJ02 · Interpreter publication.** Reject a [sibling draft](../../crates/kagari-runtime/src/vm/tests/patch.rs). Verify that an old box and a saved closure both return 325 after [interface reordering](../../crates/kagari-runtime/src/vm/tests/interfaces.rs). Verify failed adoption, source replay and independent patches.
 3. **RJ03 · Native ownership.** Unify eager and demand projection from verified definitions. Preserve general and required entry contracts.
 4. **RJ04 · Invalidation.** Check final private consumers, cycles, receiver changes and unaffected slots.

@@ -1,6 +1,5 @@
-//! A queue serializes background compilation. The lease owns ordinary
-//! batches and the adopted image owns retained batches. Neither a queued
-//! nor a compiling job keeps its publication alive.
+//! The worker serializes compilation. An adopted snapshot keeps callable
+//! batches alive. Jobs keep neither their publication nor lexical units alive.
 use std::{
     cmp::Reverse,
     collections::HashSet,
@@ -14,9 +13,10 @@ use std::{
     thread::Builder,
 };
 
+use crate::code::{BodyId, units::Unit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, LeafExport, ScalarTerminator};
-use rpds::VectorSync;
+use rpds::{RedBlackTreeMapSync, VectorSync};
 
 use self::{
     index::Entries,
@@ -185,6 +185,10 @@ struct State {
 struct Snapshot {
     slots: usize,
     inputs: VectorSync<Option<Arc<Body>>>,
+    // Exact general entries outlive removal from active routing. Only
+    // interpreter selections can keep their defining units alive.
+    detached: RedBlackTreeMapSync<BodyId, Arc<Body>>,
+    inspected: Option<BodyId>,
     index: Entries,
     retained: Retained,
     exports: Option<Arc<Exports>>,
@@ -258,7 +262,8 @@ impl State {
 #[derive(Debug)]
 pub(crate) struct Body {
     address: u32,
-    pub(crate) group: u64,
+    id: BodyId,
+    owner: Weak<Unit>,
     export: Option<LeafExport>,
     sample: AtomicU8,
     hot: OnceLock<Box<Hot>>,
@@ -289,17 +294,25 @@ enum Retry {
 // meaningful only for the same destination and selection kind.
 #[derive(Debug)]
 struct Pressure {
-    snapshot: Weak<Snapshot>,
+    state: Weak<State>,
+    cutoff: u64,
     retained: bool,
     text: usize,
     tables: usize,
 }
 
 impl Body {
-    fn new(address: u32, group: u64, input: Option<JitBody>, sample: u8) -> Arc<Self> {
+    fn new(
+        address: u32,
+        id: BodyId,
+        owner: Weak<Unit>,
+        input: Option<JitBody>,
+        sample: u8,
+    ) -> Arc<Self> {
         Arc::new(Self {
             address,
-            group,
+            id,
+            owner,
             export: input.as_ref().and_then(|b| b.export_leaf),
             sample: AtomicU8::new(sample),
             hot: OnceLock::new(),
@@ -431,6 +444,15 @@ pub(crate) struct View {
 }
 
 impl View {
+    #[inline]
+    pub(crate) fn lookup(&self, address: u32, exact: Option<BodyId>) -> Option<&Arc<Body>> {
+        let active = self.snapshot.body(address);
+        let Some(id) = exact else { return active };
+        active
+            .filter(|body| body.id == id)
+            .or_else(|| self.snapshot.detached.get(&id))
+    }
+
     pub(crate) fn exports(&self) -> Option<&Exports> {
         self.snapshot.exports.as_deref()
     }
@@ -466,7 +488,7 @@ impl Changes {
         slots: usize,
         retired: Vec<u32>,
         mut bodies: Vec<Option<JitBody>>,
-        group: u64,
+        (group, units): (u64, &[Arc<Unit>]),
         image: Option<JitImage>,
         cancel: &CancellationToken,
     ) -> Result<Self, JitPreparationError> {
@@ -493,7 +515,21 @@ impl Changes {
                 None => COLD,
             };
             selection::relocate(input, i, |target| origins.get(target).copied());
-            added.push(Body::new(origins[i], group, body.take(), sample));
+            let owner = if cfg!(test) && units.is_empty() {
+                Weak::new()
+            } else {
+                Arc::downgrade(&units[i])
+            };
+            added.push(Body::new(
+                origins[i],
+                BodyId {
+                    image: group,
+                    local: i as u32,
+                },
+                owner,
+                body.take(),
+                sample,
+            ));
         }
         let compiled = image.map(|image| Arc::new(Batch::new(image, origins, 0)));
         Ok(Self {
@@ -502,10 +538,6 @@ impl Changes {
             added,
             compiled,
         })
-    }
-
-    pub(crate) fn definitions(&self) -> impl Iterator<Item = (u32, &Arc<Body>)> {
-        self.added.iter().map(|body| (body.address, body))
     }
 
     fn apply(
@@ -567,7 +599,8 @@ impl Body {
 
     fn waiting(
         &self,
-        snapshot: &Arc<Snapshot>,
+        state: &Arc<State>,
+        cutoff: u64,
         retained: bool,
         text: usize,
         tables: usize,
@@ -580,7 +613,8 @@ impl Body {
             return false;
         };
         if cost.retained == retained
-            && cost.snapshot.as_ptr() == Arc::as_ptr(snapshot)
+            && cost.state.as_ptr() == Arc::as_ptr(state)
+            && cost.cutoff == cutoff
             && (text < cost.text || tables < cost.tables)
         {
             return true;
@@ -692,6 +726,7 @@ impl Tiered {
             first_error: self.state.error.get().cloned(),
             batches: snapshot.index.batches() + snapshot.retained.len(),
             entries: snapshot.index.count + snapshot.retained.len(),
+            detached_entries: snapshot.index.detached,
             code_bytes: snapshot.index.text.saturating_add(snapshot.retained.text),
             table_bytes: snapshot
                 .table_bytes()
@@ -863,6 +898,9 @@ impl Job {
                 return;
             };
             let snapshot = state.read();
+            if !snapshot.admits(&root) {
+                return;
+            }
             let text = state
                 .text_limit
                 .saturating_sub(cursor.live.text.load(Ordering::Relaxed));
@@ -870,7 +908,11 @@ impl Job {
                 .table_limit
                 .saturating_sub(cursor.live.tables.load(Ordering::Relaxed))
                 .saturating_sub(snapshot.directory_bytes(&state));
-            if text == 0 || tables == 0 || root.waiting(&snapshot, self.retained, text, tables) {
+            if text == 0
+                || tables == 0
+                || root.waiting(&state, snapshot.cutoff, self.retained, text, tables)
+            {
+                cursor.reclaim(&state, &snapshot, clock);
                 self.counter(&root).store(LOOP, Ordering::Relaxed);
                 return state.fail("tiered image budget reached");
             }
@@ -931,6 +973,20 @@ impl Job {
             selection.retry();
             return;
         }
+        // Do not keep interpreter code alive during compilation. Pin only
+        // the admitted exact destination through publication.
+        let _owner = if selection.retained {
+            let Some(root) = self.root.upgrade() else {
+                return;
+            };
+            let unit = root.owner.upgrade();
+            if unit.is_none() && !previous.matches(&root) {
+                return;
+            }
+            unit
+        } else {
+            None
+        };
         let fail = |reason: &str| {
             if self.retained {
                 self.decline(&state, previous.cutoff);
@@ -995,7 +1051,8 @@ impl Job {
             }
             if let Some(root) = self.root.upgrade() {
                 let cost = Pressure {
-                    snapshot: Arc::downgrade(&previous),
+                    state: Arc::downgrade(&state),
+                    cutoff: previous.cutoff,
                     retained: self.retained,
                     text,
                     tables: tables.saturating_add(growth),
@@ -1013,7 +1070,12 @@ impl Job {
             let Some(root) = self.root.upgrade() else {
                 return;
             };
-            next.retained.install(&root, &batch, self.retained);
+            if self.retained {
+                next.retained.install(&root, &batch);
+            } else {
+                next.index.acquire(&batch);
+                next.index.detached += 1;
+            }
             Some(root)
         } else {
             if let Err(reason) = next.install(&batch, &cancel) {
@@ -1036,11 +1098,9 @@ impl Job {
         next.cutoff = generation;
         if let Some(body) = exact {
             if !self.retained {
-                body.hot
-                    .get()
-                    .unwrap()
-                    .sample
-                    .store(SKIP, Ordering::Relaxed);
+                if let Some(hot) = body.hot.get() {
+                    hot.sample.store(SKIP, Ordering::Relaxed);
+                }
                 body.initial.set(Installed { batch, local: 0 }).unwrap();
                 body.input.lock().expect("detached projection").take();
             }
@@ -1067,18 +1127,16 @@ impl Batch {
     }
 }
 
-impl Body {
-    pub(crate) fn mounted(batch: &Arc<Batch>, local: usize) -> Arc<Self> {
-        let body = Self::new(local as u32, 0, None, SKIP);
-        body.initial
-            .set(Installed {
-                batch: batch.clone(),
-                local,
-            })
-            .unwrap();
-        body
+impl Installed {
+    pub(crate) fn mounted(batch: &Arc<Batch>, local: usize) -> Self {
+        Self {
+            batch: batch.clone(),
+            local,
+        }
     }
+}
 
+impl Body {
     pub(crate) fn general(&self, cutoff: u64) -> Option<&Installed> {
         self.initial
             .get()
@@ -1090,7 +1148,8 @@ impl Body {
 impl Tiered {
     fn new(queue: Queue, bodies: Vec<Option<JitBody>>) -> Self {
         let cancel = CancellationToken::default();
-        let changes = Changes::prepare(bodies.len(), vec![], bodies, 0, None, &cancel).unwrap();
+        let changes =
+            Changes::prepare(bodies.len(), vec![], bodies, (0, &[]), None, &cancel).unwrap();
         Self::build(Some(queue), None, changes, &cancel).unwrap()
     }
 

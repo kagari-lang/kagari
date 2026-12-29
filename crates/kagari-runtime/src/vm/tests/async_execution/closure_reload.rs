@@ -217,16 +217,23 @@ fn tag_reuse_after_collection_rejects_late_guarded_input() {
     assert!((1..u16::MAX).contains(&original));
     let receiver = vm.heap.root_slot(old.root()).unwrap();
     // SAFETY: old keeps this callable resident until the first full collection.
-    let (_, lease) = unsafe { vm.heap.generated_target(receiver, vm.active.image_id()) }.unwrap();
-    let retired = Arc::downgrade(lease);
+    let lease = unsafe { vm.heap.generated_target(receiver, vm.active.image_id()) }.unwrap();
+    let retired = Arc::downgrade(&lease.body.unit);
     {
         // Sample only the consumer. Its suspended projection still carries
         // the target's short tag when the worker completes three edits later.
         let (call, image) = shared.bind_export("invoke").unwrap();
         let body = image.function(image.resolve_named(&call).unwrap()).unwrap();
         let backend = image.code.compiled().backend().unwrap();
+        let mut view = None;
+        backend.refresh(&mut view);
+        let input = view
+            .as_ref()
+            .unwrap()
+            .lookup(body.native_index.unwrap().index(), None)
+            .unwrap();
         for _ in 0..128 {
-            backend.sample_body(body.machine.get().unwrap(), None, false);
+            backend.sample_body(input, None, false);
         }
     }
     let waiting = batches.recv_timeout(WAIT).unwrap();
@@ -281,14 +288,14 @@ fn parked_callback_and_new_layout_share_an_ordinal_but_not_a_jit_exclusion() {
         let receiver = vm.heap.root_slot(closure.root()).unwrap();
         // SAFETY: closure is externally rooted in this actor.
         unsafe {
-            let (local, unit) = vm
+            let unit = vm
                 .heap
                 .generated_target(receiver, vm.active.image_id())
                 .unwrap();
             (
-                Location::entry(unit, local),
+                Location::entry(unit.resolved()),
                 vm.heap.refs(receiver).unwrap().to_vec(),
-                Arc::downgrade(unit),
+                Arc::downgrade(&unit.body.unit),
             )
         }
     };

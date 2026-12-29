@@ -6,7 +6,10 @@ use kagari_exec::heap::{BARRIER, REMEMBERED};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::Arc,
 };
+
+use crate::code::Selection;
 
 use super::{
     GcError, GcHeap, GcSlot,
@@ -15,13 +18,26 @@ use super::{
 };
 
 #[derive(Debug, PartialEq, Eq)]
+pub(super) struct Selected {
+    unit: usize,
+    local: u32,
+    descriptors: usize,
+}
+
+impl From<&Selection> for Selected {
+    fn from(selection: &Selection) -> Self {
+        Self {
+            unit: Arc::as_ptr(&selection.body.unit).addr(),
+            local: selection.body.local.index(),
+            descriptors: Arc::as_ptr(&selection.descriptors).addr(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Owner {
-    Closure(usize, u32),
-    Script {
-        lease: usize,
-        body: u32,
-        queued: bool,
-    },
+    Closure(Selected),
+    Script { selection: Selected, queued: bool },
     Pending(usize),
     Pair(usize),
     Task(usize),
@@ -60,7 +76,7 @@ struct Object {
     ptr: GcPtr,
     tag: u16,
     edges: Vec<GcSlot>,
-    shared: Option<(usize, u32)>,
+    shared: Option<Selected>,
 }
 
 pub(super) struct Graph {

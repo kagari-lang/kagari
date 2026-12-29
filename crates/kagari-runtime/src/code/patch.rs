@@ -16,9 +16,9 @@ use kagari_bytecode::{
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    ActiveSlot, AdmittedNatives, BodyIndex, Catalog, ClosureTags, CodeLease, Descriptors, Dispatch,
+    ActiveSlot, AdmittedNatives, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Dispatch,
     InterfaceLink, Labels, LineageReloadState, LinkError, NativeTargets, ProgramImage,
-    StagedProgram, StaticSlots, Storage,
+    StagedProgram, StaticSlots,
     compiled::{CodePreparation, NativeLink},
     control, link_modules, poll, preparation, statics, units,
 };
@@ -121,7 +121,7 @@ impl StagedProgram {
             .epoch()
             .checked_add(1)
             .ok_or(LinkError::IdentityExhausted)?;
-        let dispatch = self.image.code.dispatch();
+        let dispatch = &self.image.code;
         let jit = &self.reload.jit;
         let mut named = HashSet::new();
         let mut addresses = dispatch.addresses.clone();
@@ -143,7 +143,7 @@ impl StagedProgram {
                     named.insert(wire);
                 }
                 if let Some(index) = &mut addresses {
-                    index.remove(&old.unit, &mut retired, cancel)?;
+                    index.remove(&old.target.unit, &mut retired, cancel)?;
                 }
             }
         }
@@ -272,7 +272,7 @@ impl StagedProgram {
         let units = units::link(
             prepared.bodies,
             prepared.edges,
-            Arc::clone(&descriptors),
+            descriptors.image_id,
             cancel,
         )?;
         #[cfg(test)]
@@ -285,13 +285,8 @@ impl StagedProgram {
         if let Some(index) = &mut addresses {
             index.insert(&units, &slots, &additions, &mut prepared.projected, cancel)?;
         }
-        let statics = statics::install(
-            Some(self),
-            additions,
-            |index| &units[index.index() as usize],
-            cancel,
-        )?;
-        let mut active_funcs = self.image.code.dispatch().active_funcs.clone();
+        let statics = statics::install(Some(self), additions, &units, &descriptors, cancel)?;
+        let mut active_funcs = self.image.code.active_funcs.clone();
         for (ordinal, unit) in units.iter().enumerate() {
             poll(cancel)?;
             let Some(slot) = slots[ordinal] else {
@@ -301,8 +296,10 @@ impl StagedProgram {
             let active = active_funcs.get_mut(slot.index());
             let next = ActiveSlot {
                 labels: labels.get_mut(ordinal).and_then(Option::take),
-                body,
-                unit: Arc::clone(unit),
+                target: BodyRef {
+                    unit: Arc::clone(unit),
+                    local: body,
+                },
                 introduced_in: active
                     .as_ref()
                     .map_or(descriptors.image_id, |old| old.introduced_in),
@@ -335,7 +332,6 @@ impl StagedProgram {
             NativeLink {
                 id: descriptors.image_id,
                 units: &units,
-                addresses: addresses.as_ref(),
                 entry,
                 slots: active_funcs.len(),
                 retired,
@@ -343,20 +339,17 @@ impl StagedProgram {
             },
             cancel,
         )?;
-        let code = Arc::new(CodeLease {
-            descriptors,
-            storage: Storage::Root(Box::new(Dispatch {
-                addresses,
-                active_funcs,
-                compiled,
-                closure_tags,
-            })),
-        });
         Ok(Self {
             base_image_id: Some(self.image.image_id()),
             image: Arc::new(ProgramImage {
                 overflow: self.image.overflow,
-                code,
+                code: Dispatch {
+                    descriptors,
+                    addresses,
+                    active_funcs,
+                    compiled,
+                    closure_tags,
+                },
                 literals,
                 interfaces: tables,
                 statics,

@@ -223,7 +223,7 @@ for a failed adoption retry.
 
 ### Release versus reclamation
 
-[Escaped selections](../../../crates/kagari-runtime/src/code/lease.rs)
+[Escaped selections](../../../crates/kagari-runtime/src/code/selection.rs)
 hold the required unit and descriptor context. [Units](../../../crates/kagari-runtime/src/code/units.rs)
 hold lexical children. An old closure may still create an old child,
 while an ordinary helper call selects the implementation visible to the

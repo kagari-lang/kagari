@@ -162,7 +162,7 @@ fn dump_snapshot(execution: &Execution<'_>, stack: &[CallFrame], frames: &[Captu
             frame.reentered(),
             version.image_id,
             version.epoch,
-            execution.frame_lease(frame).local_index(frame.body).index(),
+            execution.resolved(frame).body.local.index(),
             captured.pc,
             captured.tail_calls_elided
         );

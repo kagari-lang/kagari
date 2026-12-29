@@ -131,8 +131,12 @@ enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
 At the Compact layer, `Program::tiered_stats` describes its exact image
 and `SharedProgram::tiered_stats` describes the current publication. Each
-reports completed batches, published entries, text bytes, installed table
-bytes and the first bounded diagnostic. Tables cover the wire index,
+reports completed batches, published entries, detached general entries,
+text bytes, installed table
+bytes and the first bounded diagnostic. Only saved selections can reach
+a detached general entry. Count its allocation once while the current
+snapshot owns it, separately from the count of published entry indices.
+Tables cover the wire index,
 sparse units, machine origins and current leaf directory. They exclude
 allocator overhead, shared roots and superseded pages held by active readers.
 Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
@@ -673,7 +677,9 @@ selection above are unchanged.
 
 ## Code lifetime and reload
 
-An admitted native computation retains its exact code lease. Linked actors can
+A native invocation pins its selected machine code through return or trap.
+A saved computation owns its exact interpreter selection independently of
+optional machine code. A reusable address alone cannot identify a body. Linked actors can
 share the immutable image while owning their independent mutable state. Eager
 preparation compiles changed bodies off the publication lock. Compile
 failure or observed cancellation produces no update. A stale update

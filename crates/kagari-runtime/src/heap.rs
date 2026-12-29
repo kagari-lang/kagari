@@ -10,9 +10,9 @@ use crate::compact::gc_stress::Stress;
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use core::{error::Error, fmt};
-use std::{alloc::Layout, slice, sync::Arc};
+use std::{alloc::Layout, slice};
 
-use crate::{code::CodeLease, host::HostHandle};
+use crate::{code::Selection, host::HostHandle};
 
 #[cfg(test)]
 use std::mem;
@@ -329,7 +329,7 @@ impl GcHeap {
     /// lineage. The caller roots the result before the next safepoint.
     pub(super) unsafe fn alloc_callable(
         &mut self,
-        target: Callable<&Arc<CodeLease>>,
+        target: Callable<&Selection>,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
@@ -338,8 +338,8 @@ impl GcHeap {
                 debug_assert!(refs.is_empty() && scalars.is_empty());
                 self.alloc_leaf(NAMED_CALLABLE_TAG, &[function.index() as u64])
             }
-            Callable::Generated { lease, body } => {
-                let tag = lease.body(body).ok_or(GcError::InvalidSlot)?.closure_tag();
+            Callable::Generated(lease) => {
+                let tag = lease.body.function().closure_tag();
                 let (tag, bind) = match self.callables.selection(tag) {
                     Some(image) if image == lease.image_id() => (tag, false),
                     Some(_) => (0, true),
@@ -352,8 +352,7 @@ impl GcHeap {
                 // SAFETY: the caller verifies the exact live capture tails.
                 let slot = unsafe { self.allocate_tails(layout, tag, refs, scalars) }?;
                 if bind {
-                    self.callables
-                        .insert_new(slot, tag, Arc::clone(lease), body);
+                    self.callables.insert_new(slot, tag, lease.clone());
                 }
                 Ok(slot)
             }
@@ -362,7 +361,7 @@ impl GcHeap {
 
     /// # Safety
     /// Object slots must name live, correctly typed callables in this heap.
-    pub(super) unsafe fn callable(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
+    pub(super) unsafe fn callable(&self, slot: GcSlot) -> Option<Callable<&Selection>> {
         // SAFETY: the caller keeps the object live and readable.
         unsafe { read_named(slot) }
             .map(Callable::Named)

@@ -13,7 +13,7 @@ use super::{
     statics::{abandoned_initializer, initializer_failure},
 };
 use crate::{
-    code::{BodyIndex, CodeLease, NamedEntry},
+    code::{BodyIndex, NamedEntry, Selection},
     heap::{GcError, GcSlot},
     native::binding::NativeFault,
 };
@@ -113,7 +113,7 @@ impl Execution<'_> {
     pub(super) fn reenter_admitted(
         &mut self,
         index: BodyIndex,
-        retained: Option<Arc<CodeLease>>,
+        retained: Option<Selection>,
         receiver: Option<GcSlot>,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {

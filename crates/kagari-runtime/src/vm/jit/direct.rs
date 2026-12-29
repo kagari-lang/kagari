@@ -87,12 +87,10 @@ pub(super) unsafe fn publish(
                 let slot = unsafe { scratch.refs.as_ptr().add(index).read() };
                 (
                     // SAFETY: the parked caller still roots its live receiver.
-                    unsafe { e.heap.generated_target(slot, e.image.image_id()) }.and_then(
-                        |(local, unit)| {
-                            let body = unit.body(local)?;
-                            Some((body.native_index?, body))
-                        },
-                    ),
+                    unsafe { e.heap.generated_target(slot, e.image.image_id()) }.and_then(|unit| {
+                        let body = unit.body.function();
+                        Some((body.native_index?, body))
+                    }),
                     [op.b(), op.c()],
                     op.extension().closure_result(),
                 )

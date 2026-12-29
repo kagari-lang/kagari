@@ -27,7 +27,7 @@ work proportional to a patch from work proportional to its consumers.
 
 **Target lookup.** The [artifact entry](../../crates/kagari-runtime/src/vm.rs)
 queries `body_index` for the result, then `run_current` selects via
-[`direct_target`](../../crates/kagari-runtime/src/code/lease.rs). Count actual
+[`direct_target`](../../crates/kagari-runtime/src/code/selection.rs). Count actual
 slot and body lookups before carrying a resolved target between them.
 Compare result type, invalid entry, cancellation and fault location. The
 borrow must end within this adoption; do not reuse across callback or reentry.

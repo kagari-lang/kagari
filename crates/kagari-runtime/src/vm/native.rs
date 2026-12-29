@@ -23,7 +23,7 @@ use kagari_types::ty::Ty;
 
 #[cfg(test)]
 use crate::{
-    code::{ClosureTarget, interfaces::InterfaceTarget},
+    code::{BodyRef, ClosureTarget, Selection, interfaces::InterfaceTarget},
     native::binding::Script,
 };
 
@@ -32,7 +32,7 @@ use crate::{
         runtime::completion::{Completion, PendingValue},
         value::NativeRoot,
     },
-    code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
+    code::{Descriptors, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
         GcError, GcHeap, GcSlot, InterfaceReceiver,
         roots::Root,
@@ -160,7 +160,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             .find_map(|frame| {
                 let function = &execution.body(frame).symbols.function;
                 (function.declaration.module().package().as_str() != "kagari-core")
-                    .then(|| Location::frame(execution.frame_lease(frame), frame))
+                    .then(|| Location::frame(execution.resolved(frame), frame))
             });
         NativeFault::Execution(Arc::new(ExecutionError { fault, location }))
     }
@@ -255,7 +255,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         start: impl FnOnce(Completion<T>, CancellationToken) -> Result<(), NativeFault> + Send + 'static,
     ) -> Result<PendingNative<T::Carrier>, NativeFault> {
         let types = Types::Linked(
-            &self.execution.native_lease().descriptors.dto_schemas,
+            &self.execution.native_descriptors().dto_schemas,
             self.execution.image.native_storage(),
         );
         let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
@@ -270,7 +270,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 other => HostError::new(other.to_string()),
             })
         };
-        let lease = T::NEEDS_LEASE.then(|| self.execution.native_lease().descriptors.clone());
+        let lease = T::NEEDS_LEASE.then(|| self.execution.native_descriptors().clone());
         let pending = PendingFuture::cold(owner, result, lease, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
@@ -509,9 +509,13 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             }
             InterfaceTarget::Script(ClosureTarget::Exact(body)) => {
                 self.execution.check_cancel()?;
-                let retained = unit
-                    .as_ref()
-                    .map(|owner| self.execution.image.code.with_selection(owner));
+                let retained = unit.as_ref().map(|owner| Selection {
+                    body: BodyRef {
+                        unit: owner.clone(),
+                        local: body,
+                    },
+                    descriptors: self.execution.image.code.descriptors.clone(),
+                });
                 self.execution
                     .reenter_admitted(body, retained, None, arguments)
             }
@@ -556,11 +560,13 @@ impl Execution<'_> {
     }
 
     /// An admitted caller may still use a retained layout. A host entry has no caller.
-    pub(super) fn native_lease(&self) -> &Arc<CodeLease> {
+    pub(super) fn native_descriptors(&self) -> &Arc<Descriptors> {
         self.scratch
             .frames
             .last()
-            .map_or(&self.image.code, |frame| self.frame_lease(*frame))
+            .map_or(&self.image.code.descriptors, |frame| {
+                self.resolved(*frame).descriptors
+            })
     }
 
     pub(super) fn call_native(

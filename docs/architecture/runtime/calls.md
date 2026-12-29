@@ -125,11 +125,10 @@ queue. Tiering and hot retained loops submit work to that same worker.
 An eager engine starts the worker on demand when linking an eligible
 retained program. Each publication still owns its own exports and
 lifetime. Tiering extends an immutable snapshot of earlier exports
-before publishing the next batch. Every batch stays pinned by the same
-code lease. The [activation](../../../crates/kagari-runtime/src/vm/jit.rs)
+before publishing the next batch. The snapshot owns its executable batches. The [activation](../../../crates/kagari-runtime/src/vm/jit.rs)
 freezes the worker clock and the latest visible adopted batch together.
-A retained caller can execute code from its defining lease and read
-bindings from this adopted snapshot through synchronous reentry.
+A retained caller can enter the general implementation for its exact
+definition and read adopted bindings through synchronous reentry.
 Each present entry names the unframed core and adopted trap body.
 No historical image pair is cached. A null table or entry leaves
 the original call intact. See

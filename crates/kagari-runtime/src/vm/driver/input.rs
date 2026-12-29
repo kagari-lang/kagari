@@ -37,14 +37,8 @@ impl FutureInput {
                 .ok_or(Fault::InvalidEntry);
         }
         // SAFETY: the caller holds this live Future operand in this actor.
-        let (lease, body) = unsafe { heap.script_future(slot) }.ok_or(Fault::FutureClaimed)?;
-        if &lease
-            .body(body)
-            .ok_or(Fault::InvalidEntry)?
-            .signature
-            .result
-            != output
-        {
+        let lease = unsafe { heap.script_future(slot) }.ok_or(Fault::FutureClaimed)?;
+        if &lease.body.function().signature.result != output {
             return Err(Fault::InvalidEntry);
         }
         Ok(Self::Script(slot))
@@ -61,8 +55,8 @@ impl FutureInput {
         match *self {
             Self::Script(slot) => {
                 // SAFETY: the caller still holds the validated cold operand.
-                let (lease, body) = unsafe { heap.script_future(slot) }?;
-                Some(TaskOrigin::from_body(lease.body(body)?))
+                let lease = unsafe { heap.script_future(slot) }?;
+                Some(TaskOrigin::from_body(lease.body.function()))
             }
             Self::Pair(slot, _) => heap.pair_future(slot).map(|(_, origin)| origin.clone()),
             Self::Endpoint(_) => None,

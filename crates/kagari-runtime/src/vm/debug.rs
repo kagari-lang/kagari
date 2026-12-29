@@ -98,13 +98,13 @@ impl DebugPoint<'_, '_> {
     /// Depth zero is the innermost frame. This lookup does not allocate.
     pub fn site(&self, depth: usize) -> Option<DebugSite<'_>> {
         let frame = self.frame(depth)?;
-        let lease = self.execution.frame_lease(frame);
-        let body = self.execution.body(frame);
+        let lease = self.execution.resolved(frame);
+        let body = lease.function();
         let pc = body.word_pc(frame.pc);
         Some(DebugSite {
             image_id: body.symbols.image.image_id,
             epoch: body.symbols.image.epoch,
-            body: lease.local_index(frame.body),
+            body: lease.body.local,
             function: &body.symbols.function,
             pc,
             origin: body.symbols.origin(pc),
@@ -114,7 +114,7 @@ impl DebugPoint<'_, '_> {
     /// Request an owned location to keep after the drive.
     pub fn location(&self, depth: usize) -> Option<Location> {
         let frame = self.frame(depth)?;
-        Some(Location::frame(self.execution.frame_lease(frame), frame))
+        Some(Location::frame(self.execution.resolved(frame), frame))
     }
 
     /// Capture a verified local of this frame, without borrowing its storage.
@@ -156,7 +156,7 @@ impl DebugPoint<'_, '_> {
                     load().pack(
                         self.execution.heap,
                         &layout,
-                        self.execution.frame_lease(frame).epoch(),
+                        self.execution.resolved(frame).descriptors.epoch(),
                     )?
                 } else {
                     self.execution.scratch.refs[frame.ref_base as usize + slot]

@@ -78,7 +78,7 @@ fn reservation_future(vm: &mut Vm) -> TypedRoot {
     let root = unsafe {
         let slot = vm
             .heap
-            .alloc_script_future(vm.active.code.clone(), body, &[], &[])
+            .alloc_script_future(vm.active.code.resolved(body).capture(), &[], &[])
             .unwrap();
         vm.heap.root(slot).unwrap()
     };
@@ -242,15 +242,15 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
     let future = reservation_future(&mut vm);
     let slot = vm.heap.root_slot(future.root()).unwrap();
     // SAFETY: the Future is live through the typed root.
-    let (lease, body) = unsafe { vm.heap.script_future(slot) }.unwrap();
-    let owners = Arc::strong_count(&lease);
+    let lease = unsafe { vm.heap.script_future(slot) }.unwrap();
+    let owners = Arc::strong_count(&lease.body.unit);
     let task = vm.start_task(&future).unwrap();
-    assert_eq!(Arc::strong_count(&lease), owners);
+    assert_eq!(Arc::strong_count(&lease.body.unit), owners);
     assert_eq!(task.admission_origin().image_id, lease.image_id());
-    assert_eq!(task.admission_origin().epoch, lease.epoch());
+    assert_eq!(task.admission_origin().epoch, lease.descriptors.epoch());
     assert_eq!(
         task.admission_origin().callable,
-        lease.body(body).unwrap().symbols.function
+        lease.body.function().symbols.function
     );
     assert!(matches!(vm.start_task(&future), Err(Fault::InvalidEntry)));
     task.cancel();
@@ -265,9 +265,9 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
     }
     assert_eq!(
         task.admission_origin().callable,
-        lease.body(body).unwrap().symbols.function
+        lease.body.function().symbols.function
     );
-    assert_eq!(Arc::strong_count(&lease), owners - 1);
+    assert_eq!(Arc::strong_count(&lease.body.unit), owners - 1);
 }
 
 #[rstest]
@@ -311,8 +311,8 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
         .active
         .body_index(vm.active.resolve_named(&watched).unwrap())
         .unwrap();
-    let lease = vm.active.code.child(factory, location.body);
-    let body = lease.body(location.body).unwrap();
+    let lease = vm.active.code.resolved(factory).child(location.body);
+    let body = lease.body.function();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::Await);
     let key = vm.heap.root_slot(text.root()).unwrap();
     drop(text);
@@ -640,7 +640,7 @@ mod native_return {
         ids::FunctionRef,
         jit::{
             Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
-            LeafExport, NativeSsa, ScalarTerminator,
+            NativeSsa, ScalarTerminator,
         },
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -673,7 +673,8 @@ mod native_return {
             let expected = JitBody {
                 scalar_receiver: false,
                 group_result: None,
-                export_leaf: Some(LeafExport::Slot(0)),
+                // No projected direct or interface consumer requires a leaf export.
+                export_leaf: None,
                 ssa: NativeSsa {
                     origin: Some(0),
                     homes: Box::new([Scalar(0)]),

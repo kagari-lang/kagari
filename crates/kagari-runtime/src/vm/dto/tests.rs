@@ -3,7 +3,7 @@ use super::{
     types::{Conversion, Decode, Encode},
 };
 use crate::{
-    api::compact_fixture::{compile_fixture_with_foundation, stripped_product},
+    api::compact_fixture::{compile_fixture_with_foundation, foundation, stripped_product},
     code::{
         StagedProgram,
         tests::{empty_product, verify},
@@ -11,14 +11,13 @@ use crate::{
     heap::{GcError, storage::StringBuilder},
     vm::{
         Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm,
-        tests::{function, miri_fixture},
+        tests::{function, link_core_fixture, miri_fixture},
     },
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_core_source::CORE_PACKAGE_ID;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -220,29 +219,17 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let draft = miri_fixture(
         "dto.kbc",
         option_env!("KAGARI_MIRI_DTO"),
-        || {
-            compile_fixture_with_foundation(
-                file,
-                None,
-                |module| {
-                    module.package().as_str() == CORE_PACKAGE_ID
-                        && matches!(
-                            module.segment(0),
-                            Some("option" | "default" | "ops" | "cmp" | "iter")
-                        )
-                },
-                &cancel,
-            )
-        },
+        || compile_fixture_with_foundation(file, None, |module| foundation(module, &[]), &cancel),
         &cancel,
     );
     let product = stripped_product(draft, &cancel);
     let (make, _) = function(&product, "graph");
-    let ty = product.function(make).unwrap().signature.result.clone();
-    // The product carries its Script Option implementation, so this graph
-    // links with default bindings.
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
-    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
+    let graph = product.function(make).unwrap();
+    let ty = graph.signature.result.clone();
+    let identity = graph.identity.clone();
+    let linked = link_core_fixture(product, &cancel);
+    let make = linked.function_ref(&identity).unwrap();
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     let option = binding::option(ty.clone());
     let packed = &vm.active.code.descriptors.storage_layouts;
     let node = DtoLayout::new(

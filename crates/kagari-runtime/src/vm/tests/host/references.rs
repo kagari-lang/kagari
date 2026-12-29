@@ -22,7 +22,7 @@ use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
-    code::{Bindings, CodeLease, NamedEntry, StagedProgram},
+    code::{Bindings, NamedEntry, StagedProgram, units::Unit},
     host::{HostBindings, HostFault, HostFieldBinding, HostHandle, HostSchema, HostStore},
     vm::{
         Argument, ExecutionError, Fault, RuntimeLimits, Value, Vm,
@@ -347,7 +347,7 @@ fn host_field_handle_transfers_preserve_authority_and_reject_invalid_inputs() {
     assert_idle(vm.dedicated.as_deref().unwrap());
 }
 
-fn field_fault(code: &CodeLease, result: Result<Value, ExecutionError>, opcode: Opcode) -> Fault {
+fn field_fault(code: &Unit, result: Result<Value, ExecutionError>, opcode: Opcode) -> Fault {
     let Err(error) = result else {
         panic!("expected {opcode:?} to trap");
     };

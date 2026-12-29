@@ -20,7 +20,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
-        Bindings, BodyIndex, CodeLease, StagedProgram,
+        Bindings, BodyIndex, Selection, StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -292,18 +292,18 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
         let limits = execution.limits;
         execution.limits.max_stack_bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
         assert!(matches!(
-            execution.reenter_admitted(exact,Some(execution.image.code.child(BodyIndex::new(CALLER as u32),exact)),None,args),
+            execution.reenter_admitted(exact,Some(execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact)),None,args),
             Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
         ));
         execution.limits = limits;
         execution.scratch.reentry_depth = u8::MAX;
         assert!(matches!(
-            execution.reenter_admitted(exact,Some(execution.image.code.child(BodyIndex::new(CALLER as u32),exact)),None,args),
+            execution.reenter_admitted(exact,Some(execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact)),None,args),
             Err(error) if matches!(error.fault, Fault::NativeStackOverflow) && error.location.is_none()
         ));
         execution.scratch.reentry_depth = 0;
         assert!(matches!(
-            execution.reenter_admitted(exact,Some(execution.image.code.child(BodyIndex::new(CALLER as u32),exact)),None,args),
+            execution.reenter_admitted(exact,Some(execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact)),None,args),
             Ok(Value::Scalar(0))
         ));
         assert_eq!(execution.scratch.reentry_depth, 0);
@@ -326,7 +326,8 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
                     execution
                         .image
                         .code
-                        .child(BodyIndex::new(CALLER as u32), exact)
+                        .resolved(BodyIndex::new(CALLER as u32))
+                        .child(exact)
                 ),
                 None,
                 args
@@ -341,9 +342,9 @@ fn retained_vm_call_keeps_only_the_exact_helper_and_reselects_self() {
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(checked_fixture(true), &cancel).unwrap();
     let body = BodyIndex::new(CALLER as u32);
-    let caller = Arc::clone(staged.image.code.select(body));
-    let helper = Arc::downgrade(caller.select(BodyIndex::new(EXACT_HELPER as u32)));
-    let root = Arc::downgrade(&staged.image.code);
+    let caller = staged.image.code.resolved(body).capture();
+    let helper = Arc::downgrade(caller.body.unit.select(BodyIndex::new(EXACT_HELPER as u32)));
+    let root = Arc::downgrade(&staged.image);
     let shared = SharedProgram::new(staged);
     let current = {
         let base = shared.committed();
@@ -383,7 +384,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
     let tight = 2 * size_of::<CallFrame>()
         + 6 * size_of::<u64>()
         + size_of::<GcSlot>()
-        + 2 * size_of::<Arc<CodeLease>>();
+        + 2 * size_of::<Selection>();
     let too_large = isize::MAX as usize;
     for (bytes, current_stack_bytes, general_stack_bytes, fault_pc) in [
         (tight, SHIM_STACK_BYTES, too_large, None),
@@ -426,8 +427,9 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         .unwrap();
         let slot = staged.function_ref(&identity).unwrap();
         let old_body = staged.image.body_index(slot).unwrap();
-        let (old_lease, old_body) = staged.image.code.capture(old_body);
-        let retired = Arc::downgrade(&old_lease);
+        let old_lease = staged.image.code.resolved(old_body).capture();
+        let old_body = old_lease.body.local;
+        let retired = Arc::downgrade(&old_lease.body.unit);
         let old_id = staged.image.image_id();
         let shared = SharedProgram::new(staged);
         let current = {

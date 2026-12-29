@@ -3,7 +3,7 @@
 //! always checks a complete incoming value before replacing the old one.
 use super::{clear_arguments, value::Value};
 use crate::{
-    code::{CodeLease, PreparedFunc},
+    code::{Dispatch, PreparedFunc},
     heap::{GcHeap, GcSlot},
     vm::{CallFrame, Execution, Fault, Returned, Scratch, scratch::Registers},
 };
@@ -12,7 +12,7 @@ use kagari_bytecode::{
     word::ResultSlot,
 };
 use kagari_exec::layout::frame::Layout;
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 impl Registers<'_> {
     fn receive(
@@ -105,12 +105,10 @@ impl Scratch {
     /// past any stack growth, callback or frame retirement.
     pub(in crate::vm) fn frame_registers<'a>(
         &'a mut self,
-        active: &'a Arc<CodeLease>,
+        active: &'a Dispatch,
         frame: CallFrame,
     ) -> Result<(&'a PreparedFunc, Registers<'a>), Fault> {
-        let Some(body) = frame.lease(active, &self.images).body(frame.body) else {
-            return Err(Fault::InvalidEntry);
-        };
+        let body = frame.resolve(active, &self.images).function();
         let registers = Registers {
             refs: &mut self.refs[frame.ref_base as usize..],
             scalars: &mut self.scalars[frame.scalar_base as usize..],
@@ -132,7 +130,7 @@ impl Execution<'_> {
         // SAFETY: before calling, the VM has published the operand or
         // the intact whole frame. Allocation after this poll cannot collect.
         unsafe { self.poll_heap(charge)? };
-        value.pack(self.heap, layout, self.frame_lease(frame).epoch())
+        value.pack(self.heap, layout, self.resolved(frame).descriptors.epoch())
     }
 
     /// A retained closure may take an application that was absent in
@@ -148,8 +146,8 @@ impl Execution<'_> {
         if caller.native_window() || self.body(caller).values.is_none() {
             return Ok(());
         }
-        let lease = Arc::clone(self.frame_lease(caller));
-        let from = lease.body(caller.body).expect("selected caller");
+        let lease = self.resolved(caller).body.clone();
+        let from = lease.function();
         let storage = from.values.as_deref().expect("mapped caller");
         let Some(access) = from.access(caller.pc) else {
             return Ok(());

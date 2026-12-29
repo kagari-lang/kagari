@@ -5,10 +5,7 @@ use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use thiserror::Error;
 
-use crate::{
-    code::{BodyIndex, CodeLease, PreparedFunc},
-    heap::GcHeap,
-};
+use crate::{code::PreparedFunc, heap::GcHeap};
 
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, Location, ReturnTo, Returned,
@@ -21,27 +18,6 @@ pub(super) struct StaticCells {
     cells: Vec<Cell>,
     #[cfg(test)]
     pub(super) fail_root_reserve: bool,
-}
-
-/// One immutable selection per installed slot, shared by every actor.
-#[derive(Debug, Clone)]
-pub(crate) struct Recipe {
-    lease: Arc<CodeLease>,
-    body: BodyIndex,
-}
-
-impl Recipe {
-    pub(crate) fn new(code: &Arc<CodeLease>, initializer: BodyIndex) -> Self {
-        Self {
-            lease: Arc::clone(code),
-            body: initializer,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn target(&self) -> (&Arc<CodeLease>, BodyIndex) {
-        (&self.lease, self.body)
-    }
 }
 
 enum Cell {
@@ -170,15 +146,15 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         self.check_cancel()?;
         let recipe = self.image.static_recipe(slot as usize);
-        let body = recipe.lease.body(recipe.body).expect("linked initializer");
+        let body = recipe.body.function();
         // The active native directory includes every initializer. An earlier
         // recipe still needs its own descriptor view for generated children.
-        let (index, retained) = if recipe.lease.image_id() == self.image.image_id()
+        let (index, retained) = if recipe.image_id() == self.image.image_id()
             && let Some(address) = body.native_index
         {
             (address, None)
         } else {
-            (recipe.body, Some(Arc::clone(&recipe.lease)))
+            (recipe.body.local, Some(recipe.clone()))
         };
         // A static has no staged arguments; the handoff preserves all caller
         // locals, including an already evaluated StoreStatic value.

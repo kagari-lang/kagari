@@ -645,7 +645,7 @@ mod tests {
                     // SAFETY: these admitted scalar products have no edges.
                     exec.scratch.refs[2] = unsafe {
                         exec.heap
-                            .alloc_struct(exec.native_lease().epoch(), &[], words)
+                            .alloc_struct(exec.native_descriptors().epoch(), &[], words)
                     }
                     .unwrap();
                     call(exec, buffer, Write, &[index as u64]).unwrap();

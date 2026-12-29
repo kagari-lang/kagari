@@ -44,7 +44,7 @@ use std::{
 use thiserror::Error;
 
 #[cfg(test)]
-use crate::code::{CodeLease, interfaces::InterfaceTarget};
+use crate::code::{interfaces::InterfaceTarget, units::Unit};
 use crate::{
     code::aggregate::{NativeOptionLayout, NativeOrderingLayout},
     heap::{GcError, roots::Root, storage::NativeString},
@@ -502,7 +502,7 @@ pub(crate) struct PreparedNativeCall {
     pub(crate) invoker: NativeInvoker,
     // Only the internal contract witnesses invoke a callback by ordinal.
     #[cfg(test)]
-    pub(crate) selected: Box<[(InterfaceTarget, Option<Arc<CodeLease>>)]>,
+    pub(crate) selected: Box<[(InterfaceTarget, Option<Arc<Unit>>)]>,
     pub(crate) signature: Signature,
     pub(crate) argument_counts: [usize; 2],
     /// Exact managed payloads by source parameter, empty for calls without them.

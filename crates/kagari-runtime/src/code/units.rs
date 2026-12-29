@@ -8,10 +8,11 @@ use std::{fmt, mem, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 
-use super::{BodyIndex, CodeLease, Descriptors, LinkError, PreparedFunc, Storage, poll};
+use super::{BodyIndex, LinkError, PreparedFunc, poll};
 
 #[derive(Debug)]
-pub(super) struct Unit {
+pub(crate) struct Unit {
+    pub(super) defining_image: u64,
     local: Box<[(BodyIndex, PreparedFunc)]>,
     children: Option<Box<Children>>,
     #[cfg(test)]
@@ -19,13 +20,10 @@ pub(super) struct Unit {
 }
 
 #[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
-impl CodeLease {
+impl Unit {
     /// Exercise a failing finalizer without installing a fake executable entry.
     pub(crate) fn on_unit_release(&self, hook: fn()) {
-        let Storage::Unit(unit) = &self.storage else {
-            panic!("expected an exact definition");
-        };
-        unit.on_release.set(hook).unwrap();
+        self.on_release.set(hook).unwrap();
     }
 }
 
@@ -35,7 +33,7 @@ impl Unit {
         &self.local
     }
 
-    pub(super) fn children(&self) -> impl Iterator<Item = &Arc<CodeLease>> {
+    pub(super) fn children(&self) -> impl Iterator<Item = &Arc<Unit>> {
         self.children
             .iter()
             .flat_map(|children| children.rows.iter().map(|(_, child)| child))
@@ -49,7 +47,7 @@ impl Unit {
     }
 
     #[inline]
-    pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
+    pub(crate) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         Some(&self.local[self.position(index)?].1)
     }
 
@@ -59,7 +57,7 @@ impl Unit {
         Some(&mut self.local[position].1)
     }
 
-    pub(super) fn child(&self, index: BodyIndex) -> Option<&Arc<CodeLease>> {
+    pub(super) fn child(&self, index: BodyIndex) -> Option<&Arc<Unit>> {
         let rows = &self.children.as_ref()?.rows;
         let position = rows.binary_search_by_key(&index, |row| row.0).ok()?;
         Some(&rows[position].1)
@@ -67,7 +65,7 @@ impl Unit {
 }
 
 struct Children {
-    rows: Vec<(BodyIndex, Arc<CodeLease>)>,
+    rows: Vec<(BodyIndex, Arc<Unit>)>,
     // Empty while live. Reuse the detached rows as the destruction stack.
     next: Option<Box<Children>>,
 }
@@ -88,8 +86,7 @@ impl Drop for Unit {
         let mut pending = self.children.take();
         while let Some(mut current) = pending {
             while let Some((_, child)) = current.rows.pop() {
-                if let Some(mut lease) = Arc::into_inner(child)
-                    && let Storage::Unit(unit) = &mut lease.storage
+                if let Some(mut unit) = Arc::into_inner(child)
                     && let Some(mut outgoing) = unit.children.take()
                 {
                     outgoing.next = Some(current);
@@ -116,23 +113,21 @@ fn reserve<T>(count: usize) -> Result<Vec<T>, LinkError> {
 pub(super) fn link(
     bodies: Vec<PreparedFunc>,
     edges: Vec<Vec<BodyIndex>>,
-    descriptors: Arc<Descriptors>,
+    defining_image: u64,
     cancel: &CancellationToken,
-) -> Result<Box<[Arc<CodeLease>]>, LinkError> {
+) -> Result<Box<[Arc<Unit>]>, LinkError> {
     let mut owners = reserve(bodies.len())?;
     let mut have_edges = false;
     for (wire, body) in bodies.into_iter().enumerate() {
         poll(cancel)?;
         have_edges |= !edges[wire].is_empty();
         let index = BodyIndex(u32::try_from(wire).map_err(|_| LinkError::FunctionSlotLimit)?);
-        owners.push(Arc::new(CodeLease {
-            descriptors: Arc::clone(&descriptors),
-            storage: Storage::Unit(Unit {
-                local: Box::new([(index, body)]),
-                children: None,
-                #[cfg(test)]
-                on_release: OnceLock::new(),
-            }),
+        owners.push(Arc::new(Unit {
+            defining_image,
+            local: Box::new([(index, body)]),
+            children: None,
+            #[cfg(test)]
+            on_release: OnceLock::new(),
         }));
     }
     if have_edges {
@@ -204,7 +199,7 @@ impl<'a> Walk<'a> {
     fn visit(
         &mut self,
         start: BodyIndex,
-        owners: &mut [Arc<CodeLease>],
+        owners: &mut [Arc<Unit>],
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         self.push(start)?;
@@ -234,7 +229,7 @@ impl<'a> Walk<'a> {
     fn close(
         &mut self,
         start: usize,
-        owners: &mut [Arc<CodeLease>],
+        owners: &mut [Arc<Unit>],
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         let members = &mut self.open[start..];
@@ -286,13 +281,9 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn unpublished(owner: &mut Arc<CodeLease>) -> &mut Unit {
+fn unpublished(owner: &mut Arc<Unit>) -> &mut Unit {
     // No strong edge can point to an open component until close finishes.
-    let lease = Arc::get_mut(owner).expect("exclusive unfinished code unit");
-    let Storage::Unit(unit) = &mut lease.storage else {
-        unreachable!("only VM units participate in lexical linking");
-    };
-    unit
+    Arc::get_mut(owner).expect("exclusive unfinished code unit")
 }
 
 #[cfg(test)]

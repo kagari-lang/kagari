@@ -105,7 +105,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         execution: &'scope mut Execution<'vm>,
         limits: ConversionLimits,
     ) -> Self {
-        let descriptors = Arc::clone(&execution.native_lease().descriptors);
+        let descriptors = Arc::clone(execution.native_descriptors());
         Self::with_descriptors(execution, limits, descriptors)
     }
 

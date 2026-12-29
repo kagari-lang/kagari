@@ -7,7 +7,6 @@ use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    sync::Arc,
     thread,
 };
 
@@ -19,7 +18,7 @@ use std::collections::HashSet;
 use std::mem;
 
 use super::{GcError, GcHeap, GcSlot, collection::Collection, futures::Awaitable};
-use crate::{code::CodeLease, task::discard_panic};
+use crate::{code::Selection, task::discard_panic};
 
 pub(super) struct WeakTable<T, S = RandomState> {
     pub(super) entries: HashMap<GcSlot, T, S>,
@@ -108,7 +107,7 @@ impl<T, S: BuildHasher> WeakTable<T, S> {
 /// or reclaimed slots until every table and allocator has committed.
 #[derive(Default)]
 pub(super) struct Retirement {
-    pub(super) leases: Vec<Arc<CodeLease>>,
+    pub(super) leases: Vec<Selection>,
     pub(super) futures: Vec<Awaitable>,
 }
 

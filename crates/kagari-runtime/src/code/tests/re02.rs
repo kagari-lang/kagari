@@ -94,8 +94,9 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
     let owner = staged
         .image
         .code
-        .child(staged.image.body_index(slot).unwrap(), target);
-    let resume = owner.body(target).unwrap();
+        .resolved(staged.image.body_index(slot).unwrap())
+        .child(target);
+    let resume = owner.body.function();
     assert!(resume.is_async);
     assert_ne!(*resume.symbols.function, factory);
     assert!(staged.bind_named(&resume.symbols.function).is_none());

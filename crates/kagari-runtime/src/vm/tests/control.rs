@@ -119,7 +119,9 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
             image
                 .image
                 .code
-                .local_index(image.image.body_index(entry).unwrap()),
+                .resolved(image.image.body_index(entry).unwrap())
+                .body
+                .local,
             back_edge_pc
         )
     );
@@ -212,7 +214,10 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 };
                 assert!(matches!(error.fault, Fault::Cancelled));
                 let location = error.location.unwrap();
-                assert_eq!(location.body, image.image.code.local_index(entry_body));
+                assert_eq!(
+                    location.body,
+                    image.image.code.resolved(entry_body).body.local
+                );
                 assert_eq!(*location.function, identities[index]);
                 let body = image.image.code.body(entry_body).unwrap();
                 assert_eq!(body.instruction(location.pc).opcode(), boundary);

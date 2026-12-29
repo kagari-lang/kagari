@@ -39,7 +39,7 @@ use kagari_exec::{
     jit::{
         Home::Scalar,
         JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap, JitTrapOrigin,
-        JitVmCtx, LeafExport, NativeSsa, PollSite, ScalarTerminator,
+        JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
         working::{InlineScope, WorkingSet},
     },
     native_import::binding_id,
@@ -499,19 +499,25 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     assert_eq!(actor_a.jit_entries(), 2, "clearing restores JIT entry");
     actor_a.set_jit_exclusions(&[old]).unwrap();
 
-    let (replacement, _) = jit_exclusion_fixture(73);
-    let base = program.patch_base();
-    let change = patch::bodies(&base.0, replacement);
-    let owners = change
-        .modules
-        .iter()
-        .map(|part| part.module.identity.clone())
-        .collect();
-    let bytes = change
-        .encode(base.directory().unwrap().predecessor(), &cancel)
-        .unwrap();
-    let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
-    program.publish(update).unwrap();
+    let replace = |value| {
+        let (replacement, _) = jit_exclusion_fixture(value);
+        let base = program.patch_base();
+        let slot = base.0.function_ref(&target_identity).unwrap();
+        let unit = Arc::downgrade(&base.0.image.code.ordinary(slot).unwrap().unit);
+        let change = patch::bodies(&base.0, replacement);
+        let owners = change
+            .modules
+            .iter()
+            .map(|part| part.module.identity.clone())
+            .collect();
+        let bytes = change
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
+        program.publish(update).unwrap();
+        unit
+    };
+    let old_unit = replace(73);
     assert_eq!(
         actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(73)
@@ -521,7 +527,21 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
         3,
         "v2 has the same body index but a different image"
     );
+    assert!(old_unit.upgrade().is_some());
     drop(actor_b);
+    assert!(
+        old_unit.upgrade().is_none(),
+        "the exclusion must not pin the v1 definition"
+    );
+    // Only the cache can still own the general entry. Keep the exclusion
+    // installed across cleanup and check the actual allocation separately.
+    assert!(old_owner.upgrade().is_some());
+    replace(89);
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(89)
+    );
+    assert_eq!(actor_a.jit_entries(), 4);
     assert!(
         old_owner.upgrade().is_none(),
         "the exclusion must not pin v1 code"
@@ -551,14 +571,17 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     );
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
+    let mut view = None;
+    staged
+        .image
+        .code
+        .compiled()
+        .backend()
+        .unwrap()
+        .refresh(&mut view);
     assert!(
-        staged
-            .image
-            .code
-            .body(body)
-            .unwrap()
-            .machine
-            .get()
+        view.unwrap()
+            .lookup(body.index(), None)
             .unwrap()
             .general(u64::MAX)
             .is_some()
@@ -610,8 +633,8 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
     vm.with_execution([0, 257], &cancel, |execution| {
         execution.enter(FunctionRef::new(index), &[]).unwrap();
         let admitted = *execution.scratch.frames.last().unwrap();
-        let lease = execution.frame_lease(admitted).clone();
-        let body = lease.body(admitted.body).unwrap();
+        let lease = execution.resolved(admitted).body.clone();
+        let body = lease.function();
         for pc in [usize::MAX, end, load_pc, 1, return_pc + 1] {
             assert!(matches!(
                 execution.return_from_jit(body, pc, [37, 0, 0, 0]),
@@ -642,8 +665,8 @@ fn native_return_pc_cannot_wrap_to_a_single_word_body() {
     vm.with_execution([0, 1], &cancel, |execution| {
         execution.enter(target, &[Argument::Scalar(37)]).unwrap();
         let admitted = *execution.scratch.frames.last().unwrap();
-        let lease = execution.frame_lease(admitted).clone();
-        let body = lease.body(admitted.body).unwrap();
+        let lease = execution.resolved(admitted).body.clone();
+        let body = lease.function();
         // Single-word bodies omit the start bitmap. Neither an out-of-bounds
         // record nor a high word narrowing to the real return can be accepted.
         for pc in [1, usize::try_from(1_u64 << 32).unwrap_or(usize::MAX)] {
@@ -1023,7 +1046,8 @@ unsafe impl JitPreparation for BranchIdentityShim {
             Some(&JitBody {
                 scalar_receiver: true,
                 group_result: None,
-                export_leaf: Some(LeafExport::Slot(self.0.index() as u32)),
+                // No projected direct or interface consumer requires a leaf export.
+                export_leaf: None,
                 ssa: NativeSsa {
                     origin: Some(self.0.index() as u32),
                     homes: Box::new([Scalar(0), Scalar(1)]),

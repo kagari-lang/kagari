@@ -212,10 +212,9 @@ impl Execution<'_> {
         let slot = self.scratch.refs[ref_base + receiver as usize];
         // SAFETY: the exact, initialized receiver is rooted in its frame.
         let handle = unsafe { self.heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
-        let lease = self.frame_lease(frame).clone();
-        let field = lease
-            .body(frame.body)
-            .expect("linked Host body")
+        let field = frame
+            .resolve(&self.image.code, &self.scratch.images)
+            .function()
             .host_field(field);
         let access = self.host.as_mut().ok_or(HostFault::MissingSchema)?;
         match op {

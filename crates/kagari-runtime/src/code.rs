@@ -62,13 +62,14 @@ use self::{
     slots::BindingPages,
     statics::StaticSlots,
     symbols::{ImageSymbols, MethodSymbols},
+    units::Unit,
 };
 use super::{
-    compact::jit::{JitPreparationConfig, JitPreparationError, tier::Body},
+    compact::jit::{JitPreparationConfig, JitPreparationError, tier::Installed},
     heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{dispatch, dto::schema::DtoSchemas, statics::Recipe},
+    vm::{dispatch, dto::schema::DtoSchemas},
 };
 
 pub(super) mod aggregate;
@@ -84,7 +85,6 @@ mod frame;
 pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
-mod lease;
 mod machine;
 mod native;
 pub(super) mod numeric;
@@ -92,10 +92,11 @@ pub(super) mod patch;
 mod preparation;
 pub(crate) mod reflection;
 mod reload;
+mod selection;
 mod slots;
 mod statics;
 pub(super) mod symbols;
-mod units;
+pub(crate) mod units;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -270,25 +271,35 @@ pub(super) struct Descriptors {
     pub(super) collections: Arc<CollectionBindings>,
 }
 
-/// A running frame borrows a dispatch root. Escaping VM selections own
-/// only the exact unit reachable from that frame's lexical edge.
-#[derive(Debug)]
-pub(super) struct CodeLease {
-    pub(super) descriptors: Arc<Descriptors>,
-    storage: Storage,
+/// A definition has the same identity through every adoption of its unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct BodyId {
+    pub(crate) image: u64,
+    pub(crate) local: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BodyRef {
+    pub(crate) unit: Arc<Unit>,
+    pub(crate) local: BodyIndex,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Selection {
+    pub(crate) body: BodyRef,
+    pub(crate) descriptors: Arc<Descriptors>,
+}
+
+/// An admitted frame borrows either the turn's binding or a saved selection.
+#[derive(Clone, Copy)]
+pub(crate) struct Resolved<'a> {
+    pub(crate) body: &'a BodyRef,
+    pub(crate) descriptors: &'a Arc<Descriptors>,
 }
 
 #[derive(Debug)]
-enum Storage {
-    Root(Box<Dispatch>),
-    Unit(units::Unit),
-    // A reused implementation escaped under a newer selection. The owner
-    // is always the underlying unit, never an earlier selection or root.
-    Selected(Arc<CodeLease>),
-}
-
-#[derive(Debug)]
-struct Dispatch {
+pub(crate) struct Dispatch {
+    pub(crate) descriptors: Arc<Descriptors>,
     addresses: Option<Addresses>,
     active_funcs: BindingPages,
     compiled: CompiledCode,
@@ -298,8 +309,7 @@ struct Dispatch {
 #[derive(Debug, Clone)]
 struct ActiveSlot {
     labels: Option<Arc<Labels>>,
-    unit: Arc<CodeLease>,
-    body: BodyIndex,
+    target: BodyRef,
     // The native leaf directory carries only a slot. Every live caller
     // from this lineage must agree on its physical calling convention.
     uniform_transport: bool,
@@ -324,10 +334,10 @@ type StaticBinding = StaticDescriptor<BodyIndex>;
 #[derive(Debug)]
 pub(super) struct ProgramImage {
     pub(super) overflow: OverflowPolicy,
-    pub(super) code: Arc<CodeLease>,
+    pub(super) code: Dispatch,
     pub(super) literals: StringLiteralPool,
     interfaces: InterfaceTables,
-    statics: VectorSync<StaticDescriptor<Recipe>>,
+    statics: VectorSync<StaticDescriptor<Selection>>,
     host: HostInstallation,
     natives: NativeDispatch,
     entry: Option<FunctionRef>,
@@ -376,7 +386,7 @@ impl ProgramImage {
         &self.statics[slot].contract
     }
 
-    pub(super) fn static_recipe(&self, slot: usize) -> &Recipe {
+    pub(super) fn static_recipe(&self, slot: usize) -> &Selection {
         &self.statics[slot].initializer
     }
 
@@ -392,7 +402,7 @@ impl ProgramImage {
 
     #[cfg(test)]
     pub(super) fn named_slot_count(&self) -> usize {
-        self.code.dispatch().active_funcs.len()
+        self.code.active_funcs.len()
     }
 
     pub(super) fn entry(&self) -> Option<FunctionRef> {
@@ -591,7 +601,7 @@ impl StagedProgram {
             dto_schemas: Arc::new(dto_schemas),
             collections: Arc::new(collections),
         });
-        let owners = units::link(bodies, edges, Arc::clone(&descriptors), cancel)?;
+        let owners = units::link(bodies, edges, descriptors.image_id, cancel)?;
         #[cfg(test)]
         natives
             .dispatch
@@ -611,7 +621,6 @@ impl StagedProgram {
             NativeLink {
                 id: image_id,
                 units: &owners,
-                addresses: addresses.as_ref(),
                 entry: wire_entry,
                 slots: active_funcs.len(),
                 retired: Vec::new(),
@@ -619,26 +628,18 @@ impl StagedProgram {
             },
             cancel,
         )?;
-        let code = Arc::new(CodeLease {
-            descriptors,
-            storage: Storage::Root(Box::new(Dispatch {
-                addresses,
-                active_funcs,
-                compiled,
-                closure_tags,
-            })),
-        });
-        let statics = statics::install(
-            None,
-            statics,
-            |index| &owners[index.index() as usize],
-            cancel,
-        )?;
+        let statics = statics::install(None, statics, &owners, &descriptors, cancel)?;
         Ok(Self {
             base_image_id: None,
             image: Arc::new(ProgramImage {
                 overflow,
-                code,
+                code: Dispatch {
+                    descriptors,
+                    addresses,
+                    active_funcs,
+                    compiled,
+                    closure_tags,
+                },
                 literals,
                 interfaces,
                 statics,
@@ -740,7 +741,7 @@ pub(super) struct ClosureSite {
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
     pub(crate) native_index: Option<BodyIndex>,
-    pub(crate) machine: OnceLock<Arc<Body>>,
+    pub(crate) aot: OnceLock<Box<Installed>>,
     pub(super) values: Option<Box<Frame>>,
     pub(super) local_refs: usize,
     pub(super) local_roots: Option<Arc<LocalRoots>>,
@@ -1005,7 +1006,7 @@ impl PreparedFunc {
             boundary,
             closure_tag: None,
             native_index: None,
-            machine: OnceLock::new(),
+            aot: OnceLock::new(),
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
                 [refs, scalars]

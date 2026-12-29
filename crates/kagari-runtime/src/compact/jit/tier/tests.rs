@@ -2,7 +2,7 @@ use super::*;
 use crate::code::tests::patch;
 use crate::{
     code::{
-        Bindings, ProgramImage, StagedProgram,
+        Bindings, BodyIndex, ProgramImage, StagedProgram,
         compiled::CompiledCode,
         tests::{calling_product, i32_constant, projection::ProjectionOnly, verify, wire_draft},
     },
@@ -217,7 +217,7 @@ fn a_declined_batch_does_not_disqualify_an_independent_callee() {
         2,
         vec![],
         vec![Some(caller), Some(empty())],
-        1,
+        (1, &[]),
         None,
         &cancel,
     )
@@ -463,7 +463,7 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     assert!(tier.image(BATCHES, cutoff).is_none());
 
     let cancel = CancellationToken::default();
-    let changes = Changes::prepare(BATCHES + 2, vec![0], vec![], 0, None, &cancel).unwrap();
+    let changes = Changes::prepare(BATCHES + 2, vec![0], vec![], (0, &[]), None, &cancel).unwrap();
     let mut next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
     let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
     commit.switch();
@@ -504,7 +504,7 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
         } else {
             Vec::new()
         };
-        Changes::prepare(COUNT, retired, bodies, group, Some(image), &cancel).unwrap()
+        Changes::prepare(COUNT, retired, bodies, (group, &[]), Some(image), &cancel).unwrap()
     };
     let mut tier = Tiered::build(None, None, prepare(0, false), &cancel).unwrap();
     let mut saved = Vec::new();
@@ -557,7 +557,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         4,
         vec![],
         vec![Some(empty()); 4],
-        1,
+        (1, &[]),
         Some(original),
         &cancel,
     )
@@ -652,14 +652,21 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
             .with_assumptions(Box::new([1]));
         JitImage::new(vec![Some(caller), Some(unit_entry)], Arc::new(Code))
     };
-    let changes =
-        Changes::prepare(2, vec![], vec![Some(empty()); 2], 0, Some(image), &cancel).unwrap();
+    let changes = Changes::prepare(
+        2,
+        vec![],
+        vec![Some(empty()); 2],
+        (0, &[]),
+        Some(image),
+        &cancel,
+    )
+    .unwrap();
     let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
     let mut view = tier.capture(tier.epoch());
     let saved = view.snapshot.body(0).unwrap().clone();
     // A previous retained installation leaves the sample counter on the
     // body even after its own version has gone away.
-    Retained::default().install(&saved, &saved.initial.get().unwrap().batch, false);
+    Retained::default().install(&saved, &saved.initial.get().unwrap().batch);
     for _ in 0..2 * LOOP {
         tier.sample_body(&saved, Some(&view), true);
     }
@@ -706,13 +713,95 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
 }
 
 #[test]
+fn pressure_reclaims_dead_units_without_a_second_patch() {
+    for free in [0, 2] {
+        reclaim_with_headroom(free);
+    }
+}
+
+fn reclaim_with_headroom(free: usize) {
+    let cancel = CancellationToken::default();
+    let linked =
+        StagedProgram::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+    let owner = linked.image.code.select(BodyIndex::new(0)).clone();
+    let survivor = linked.image.code.select(BodyIndex::new(1)).clone();
+    let id = linked.image.image_id();
+    drop(linked);
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    let changes = Changes::prepare(
+        2,
+        vec![],
+        vec![Some(empty()); 2],
+        (id, &[owner.clone(), survivor.clone()]),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
+    let run = |tier: &Tiered, index| {
+        for _ in 0..COLD {
+            tier.sample(index);
+        }
+        receiver.try_recv().unwrap().run(&backend, &clock);
+    };
+    run(&tier, 0);
+    let changes = Changes::prepare(2, vec![0], vec![], (id + 1, &[]), None, &cancel).unwrap();
+    let mut next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
+    let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    next.limit(|state| state.text_limit = 4 + free);
+    drop(tier);
+    let held = next.capture(next.epoch());
+    let attempts = if free == 0 { 2 } else { 3 };
+    for _ in 0..4 {
+        run(&next, 1);
+        assert_eq!(backend.0.load(Ordering::Relaxed), attempts);
+    }
+    assert_eq!(
+        (next.stats().entries, next.stats().detached_entries),
+        (0, 1)
+    );
+    assert_eq!(next.stats().code_bytes, 4);
+    assert_eq!(next.stats().batches, 1);
+    assert_eq!(held.cutoff, next.epoch());
+    drop(owner);
+    run(&next, 1);
+    assert!(next.epoch() > held.cutoff);
+    assert_eq!(next.stats().code_bytes, 0);
+    assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 4);
+    assert_eq!(backend.0.load(Ordering::Relaxed), attempts);
+    drop(held);
+    assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 0);
+    run(&next, 1);
+    assert!(next.image(1, next.epoch()).is_some());
+    assert_eq!(backend.0.load(Ordering::Relaxed), attempts + 1);
+}
+
+#[test]
 fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();
-    let tier = Tiered::new(queue, vec![Some(empty())]);
-    let escaped = tier.state.read().body(0).unwrap().clone();
     let cancel = CancellationToken::default();
-    let changes = Changes::prepare(1, vec![0], vec![Some(empty())], 1, None, &cancel).unwrap();
+    let linked =
+        StagedProgram::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+    let owner_unit = linked.image.code.select(BodyIndex::new(0)).clone();
+    let changes = Changes::prepare(
+        1,
+        vec![],
+        vec![Some(empty())],
+        (linked.image.image_id(), std::slice::from_ref(&owner_unit)),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    drop(linked);
+    let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
+    let escaped = tier.state.read().body(0).unwrap().clone();
+    let changes =
+        Changes::prepare(1, vec![0], vec![Some(empty())], (1, &[]), None, &cancel).unwrap();
     let next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
     let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
     commit.switch();
@@ -727,10 +816,19 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     assert!(escaped.general(cold.cutoff).is_none());
     let current = next.capture(next.epoch());
     assert!(escaped.general(current.cutoff).is_some());
+    assert_eq!(
+        (next.stats().entries, next.stats().detached_entries),
+        (0, 1)
+    );
     assert!(next.image(0, current.cutoff).is_none());
     let owner = compiler.1.lock().unwrap()[0].clone();
     assert!(owner.upgrade().is_some());
     drop(escaped);
+    drop(owner_unit);
+    next.cursor.reclaim(&next.state, &current.snapshot, &clock);
+    assert!(owner.upgrade().is_some());
+    drop(current);
+    drop(cold);
     assert!(owner.upgrade().is_none());
     assert_eq!(next.cursor.live.text.load(Ordering::Relaxed), 0);
     for _ in 0..COLD {

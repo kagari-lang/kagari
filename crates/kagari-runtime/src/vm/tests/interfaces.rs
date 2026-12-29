@@ -443,19 +443,21 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     assert_ne!(draft.modules[0].vtables[0], original_wire_zero);
     let current = patch::prepare(&before, &with_operands(&before, draft), &cancel).unwrap();
     shared.publish(current).unwrap();
-    let dispatch = Arc::downgrade(&before.image.code);
+    let dispatch = Arc::downgrade(&before.image);
     let method = before.function_ref(&snapshot).unwrap();
     let method_body = before.image.body_index(method).unwrap();
     let old_method = Arc::downgrade(before.image.code.select(method_body));
     let callable = vm.heap.root_slot(closure.root()).unwrap();
     // SAFETY: the typed root keeps the generated callable from bind alive.
-    let (target, _) =
-        unsafe { vm.heap.generated_target(callable, before.image.image_id()) }.unwrap();
+    let target = unsafe { vm.heap.generated_target(callable, before.image.image_id()) }
+        .unwrap()
+        .body
+        .local;
     let factory = before
         .image
         .body_index(before.image.resolve_named(&bind).unwrap())
         .unwrap();
-    let old = Arc::downgrade(&before.image.code.child(factory, target));
+    let old = Arc::downgrade(&before.image.code.resolved(factory).child(target).body.unit);
     drop(before);
     // SAFETY: the rooted box is live, so its receiver is allocated before marking.
     let receiver = unsafe {

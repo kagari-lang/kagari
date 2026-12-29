@@ -356,7 +356,7 @@ fn idle_publication_and_nested_actor_scratch_do_not_change_old_code() {
     let program = calling_product(i32_constant(7), false);
     let helper = program.functions[1].identity.clone();
     let first = StagedProgram::link(verify(program), &cancel).unwrap();
-    let held = Arc::downgrade(&first.image.code);
+    let held = Arc::downgrade(&first.image);
     let helper = first.bind_named(&helper).unwrap();
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut old = Vm::dedicated(first.image.clone(), RuntimeLimits::default());

@@ -494,7 +494,7 @@ mod tests {
     fn owned_reply_is_consumed_once_and_its_producer_never_pins_actor_code() {
         let cancel = CancellationToken::default();
         let staged = StagedProgram::link(verify(empty_product("owned-reply")), &cancel).unwrap();
-        let code = Arc::downgrade(&staged.image.code);
+        let code = Arc::downgrade(&staged.image);
         let descriptors = Arc::downgrade(&staged.image.code.descriptors);
         let result = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
         let (pending, completion) = PendingFuture::owned(result.clone(), &staged.image).unwrap();

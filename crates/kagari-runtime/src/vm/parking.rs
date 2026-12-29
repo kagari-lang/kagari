@@ -15,7 +15,7 @@ use kagari_exec::{
 use kagari_types::ty::Ty;
 
 use crate::{
-    code::CodeLease,
+    code::Selection,
     heap::{GcHeap, GcSlot, roots::Root},
 };
 
@@ -38,7 +38,7 @@ pub(super) struct ParkedChain {
 
 struct ParkedFrame {
     frame: CallFrame,
-    lease: Arc<CodeLease>,
+    lease: Selection,
 }
 
 struct ParkedRef {
@@ -96,8 +96,8 @@ impl ParkedChain {
             );
             let bases = [frame.ref_base as usize, frame.scalar_base as usize];
             assert_eq!(bases, locals, "noncontiguous Future frames");
-            let lease = execution.frame_lease(frame);
-            let body = lease.body(frame.body).expect("linked Future body");
+            let lease = execution.resolved(frame);
+            let body = lease.function();
             let mask = body.park(frame.pc).expect("verified Await site");
             top_ends = frame.bank_ends(body)?;
             max_ends[0] = max_ends[0].max(top_ends[0]);
@@ -114,11 +114,11 @@ impl ParkedChain {
                 mask,
                 body.values.as_deref(),
             )?;
-            let (lease, body) = lease.capture(frame.body);
+            let lease = lease.capture();
             frames.push(ParkedFrame {
                 frame: CallFrame {
                     image: 0,
-                    body,
+                    body: lease.body.local,
                     ..frame
                 },
                 lease,
@@ -139,20 +139,14 @@ impl ParkedChain {
         })
     }
 
-    pub(super) fn requirements(&self, current: &Arc<CodeLease>) -> ([usize; 2], usize, usize) {
-        let images = self
-            .frames
-            .iter()
-            .filter(|frame| !Arc::ptr_eq(current, &frame.lease))
-            .count();
-        (self.max_ends, self.frames.len(), images)
+    pub(super) fn requirements(&self) -> ([usize; 2], usize, usize) {
+        (self.max_ends, self.frames.len(), self.frames.len())
     }
 
     /// On success the running banks become the owners of the spilled edges.
     /// On failure this continuation still owns them and Scratch is empty.
     pub(super) fn restore(&self, execution: &mut Execution<'_>) -> Result<(), Fault> {
-        let current = &execution.image.code;
-        let (ends, frames, images) = self.requirements(current);
+        let (ends, frames, images) = self.requirements();
         let scratch = &mut *execution.scratch;
         debug_assert!(scratch.frames.is_empty() && scratch.images.is_empty());
         debug_assert!(scratch.refs.is_empty() && scratch.scalars.is_empty());
@@ -165,12 +159,8 @@ impl ParkedChain {
         scratch.scalars[..self.scalars.len()].copy_from_slice(&self.scalars);
         for saved in &self.frames {
             let mut frame = saved.frame;
-            frame.image = if Arc::ptr_eq(current, &saved.lease) {
-                0
-            } else {
-                scratch.images.push(saved.lease.clone());
-                scratch.images.len() as u32
-            };
+            scratch.images.push(saved.lease.clone());
+            frame.image = scratch.images.len() as u32;
             scratch.frames.push(frame);
         }
         Ok(())
@@ -187,7 +177,7 @@ impl ParkedChain {
             return Ok(unavailable);
         };
         let frame = saved.frame;
-        let body = saved.lease.body(frame.body).expect("retained parked body");
+        let body = saved.lease.body.function();
         let Some((local, binding)) = binding(body, frame, name) else {
             return Ok(unavailable);
         };
@@ -214,7 +204,7 @@ impl ParkedChain {
                 bytes,
                 start,
                 layout: Arc::clone(&home.layout),
-                epoch: saved.lease.epoch(),
+                epoch: saved.lease.descriptors.epoch(),
                 ty,
             }));
         }
@@ -247,7 +237,7 @@ impl ParkedChain {
 
     pub(super) fn location(&self, depth: usize) -> Option<Location> {
         let saved = self.frames.iter().rev().nth(depth)?;
-        Some(Location::frame(&saved.lease, saved.frame))
+        Some(Location::frame(saved.lease.resolved(), saved.frame))
     }
 }
 

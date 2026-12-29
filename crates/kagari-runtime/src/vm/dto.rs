@@ -211,7 +211,7 @@ impl Vm {
             execution.dto_snapshot(
                 layout,
                 receiver,
-                layout.storage(&execution.native_lease().descriptors)?,
+                layout.storage(execution.native_descriptors())?,
             )
         })
     }
@@ -335,7 +335,7 @@ impl Execution<'_> {
         layout: &DtoLayout,
         values: &[DtoValue],
     ) -> Result<TypedRoot, Fault> {
-        let descriptors = Arc::clone(&self.native_lease().descriptors);
+        let descriptors = Arc::clone(self.native_descriptors());
         self.dto_construct_in(&descriptors, layout, values)
     }
 

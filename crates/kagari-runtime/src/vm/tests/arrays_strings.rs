@@ -213,7 +213,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let functions = ["make_words", "read_word", "set_word"].map(|name| identity(&product, name));
     let first = StagedProgram::link(product, &cancel).unwrap();
     let [make, read, set] = functions.map(|identity| first.bind_named(&identity).unwrap());
-    let old_image = Arc::downgrade(&first.image.code);
+    let old_image = Arc::downgrade(&first.image);
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let mut peer = Vm::actor(shared.clone(), RuntimeLimits::default());

@@ -622,7 +622,7 @@ captured at creation. Publication need not wait for every actor to be idle.
   calls from Rust callbacks, select the current implementation of the checked
   declaration and application in the adopted view.
 - Created closures and Futures, admitted frames and queued invocations retain
-  their exact body, provider and type environment. A [code lease](../crates/kagari-runtime/src/code/lease.rs)
+  their exact body, provider and type environment. A [selection](../crates/kagari-runtime/src/code/selection.rs)
   keeps required lexical children available. A v1 Future resumed under v2 still
   runs its v1 body, but its ordinary `price()` calls v2. Type and layout evidence
   can have a different lifetime from the call itself.

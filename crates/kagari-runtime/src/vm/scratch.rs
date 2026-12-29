@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{CallFrame, ExecutionError, Fault, RuntimeLimits, native::guard::GuardScope};
-use crate::{code::CodeLease, heap::GcSlot};
+use crate::{code::Selection, heap::GcSlot};
 
 #[derive(Default)]
 pub(super) struct Scratch {
@@ -16,7 +16,7 @@ pub(super) struct Scratch {
     pub(super) frames: Vec<CallFrame>,
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
-    pub(super) images: Vec<Arc<CodeLease>>,
+    pub(super) images: Vec<Selection>,
     pub(super) guards: Vec<GuardScope>,
     /// A selected Native callback has no Script frame of its own. It must
     /// not acquire or release guards in the suspended caller's name.
@@ -118,7 +118,7 @@ impl Scratch {
             self.refs.capacity() * size_of::<GcSlot>(),
             self.scalars.capacity() * size_of::<u64>(),
             self.frames.capacity() * size_of::<CallFrame>(),
-            self.images.capacity() * size_of::<Arc<CodeLease>>(),
+            self.images.capacity() * size_of::<Selection>(),
             self.guards.capacity() * size_of::<GuardScope>(),
         )
     }
@@ -331,7 +331,7 @@ fn stack_bytes(
     let refs = footprint(refs, size_of::<GcSlot>())?;
     let scalars = footprint(scalars, size_of::<u64>())?;
     let frames = footprint(frames, size_of::<CallFrame>())?;
-    let images = footprint(images, size_of::<Arc<CodeLease>>())?;
+    let images = footprint(images, size_of::<Selection>())?;
     let guards = footprint(guards, size_of::<GuardScope>())?;
     total_bytes(refs, scalars, frames, images, guards).ok_or(Fault::StackOverflow)
 }

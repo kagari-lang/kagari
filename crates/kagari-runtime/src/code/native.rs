@@ -7,7 +7,7 @@ mod patch_tests;
 
 use self::storage::BufferElements;
 #[cfg(test)]
-use super::{CodeLease, machine::Addresses};
+use super::{Unit, machine::Addresses};
 use std::{collections::HashSet, iter, sync::Arc};
 
 use kagari_base::{
@@ -84,7 +84,7 @@ impl NativeDispatch {
     pub(super) fn bind_helpers(
         &mut self,
         base: Option<&Self>,
-        units: &[Arc<CodeLease>],
+        units: &[Arc<Unit>],
         mut addresses: Option<&mut Addresses>,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {

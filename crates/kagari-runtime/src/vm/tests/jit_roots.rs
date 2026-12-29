@@ -310,8 +310,8 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             before_return,
             "native cancellation helper must not collect"
         );
-        let lease = execution.frame_lease(callee).clone();
-        let body = lease.body(callee.body).unwrap();
+        let lease = execution.resolved(callee).body.clone();
+        let body = lease.function();
         let Reply::Value(returned) = execution
             .return_from_jit(body, callee_return, [0; 4])
             .unwrap()

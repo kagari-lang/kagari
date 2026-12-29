@@ -1,10 +1,10 @@
-use std::{slice, sync::Arc};
+use std::slice;
 
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_types::{callable::Signature, ty::TyKind};
 
 use crate::{
-    code::{BodyIndex, ClosureTarget, CodeLease, PreparedFunc, ProgramImage},
+    code::{BodyIndex, ClosureTarget, PreparedFunc, ProgramImage, Selection},
     heap::{
         GcError, GcHeap, GcSlot,
         callables::{Callable, CallerSlot},
@@ -33,14 +33,14 @@ impl Execution<'_> {
         let (target, [refs, scalars]) = match target {
             ClosureTarget::Named(slot) => (Callable::Named(slot), [0, 0]),
             ClosureTarget::Exact(index) => {
-                retained = self.frame_lease(frame).child(frame.body, index);
+                retained = self.resolved(frame).child(index);
                 let lease = &retained;
-                let body = lease.body(index).ok_or(Fault::InvalidCallable)?;
+                let body = lease.body.function();
                 let counts = body.closure_captures.expect("linked capture layout");
                 if !frame.native_window() {
                     stored = body.stored_captures();
                 }
-                (Callable::Generated { lease, body: index }, counts)
+                (Callable::Generated(lease), counts)
             }
         };
         // Named callables store the function index instead of capture tails.
@@ -119,7 +119,7 @@ impl Execution<'_> {
         caller: CallFrame,
         instruction: &PreparedInstruction,
         receiver: GcSlot,
-    ) -> Option<(BodyIndex, Option<&'a Arc<CodeLease>>)> {
+    ) -> Option<(BodyIndex, Option<&'a Selection>)> {
         if caller.image != 0 {
             return None;
         }
@@ -144,7 +144,7 @@ impl Execution<'_> {
         // An exact local index can only be translated by the selected
         // unit. The heap checked the selection against this activation.
         if let Some(owner) = owner
-            && let Some(native) = owner.body(index)?.native_index
+            && let Some(native) = owner.body.function().native_index
         {
             return Some((native, None));
         }
@@ -171,9 +171,11 @@ impl Execution<'_> {
         ) else {
             return false;
         };
-        let lease = retained.unwrap_or(&self.image.code);
-        let body = lease.body(index).expect("resolved active callable");
-        if native_enabled && self.select_native_entry(lease, index, body).is_some() {
+        let body = retained.map_or_else(
+            || self.image.code.resolved(index).function(),
+            |s| s.body.function(),
+        );
+        if native_enabled && self.select_native_entry(retained, index, body).is_some() {
             return false;
         }
         if body.stored_captures().is_some() || caller_body.needs_transfer(body) {
@@ -257,11 +259,10 @@ impl Execution<'_> {
             .expect("verified closure result");
         let index = target.index;
         let retained = target.retained.cloned();
-        let body = retained
-            .as_ref()
-            .unwrap_or(&self.image.code)
-            .body(index)
-            .ok_or(Fault::InvalidCallable)?;
+        let body = retained.as_ref().map_or_else(
+            || self.image.code.resolved(index).function(),
+            |s| s.body.function(),
+        );
         if caller_body.needs_transfer(body) {
             let prefix = body.closure_captures.map_or(0, |counts| counts[0]);
             self.prepare_arguments(caller, Some(body), instruction.b(), prefix)?;
@@ -289,8 +290,8 @@ impl Execution<'_> {
         frame: CallFrame,
         receiver: GcSlot,
     ) -> Result<(), Fault> {
-        let lease = frame.lease(&self.image.code, &self.scratch.images);
-        let body = lease.body(frame.body).ok_or(Fault::InvalidCallable)?;
+        let lease = frame.resolve(&self.image.code, &self.scratch.images);
+        let body = lease.function();
         let Some((prefix, at, layouts)) = body.stored_captures() else {
             return Ok(());
         };
@@ -469,7 +470,7 @@ fn capture_prefix<'a>(
 pub(super) struct ResolvedClosure<'a> {
     pub(super) index: BodyIndex,
     pub(super) body: &'a PreparedFunc,
-    pub(super) retained: Option<&'a Arc<CodeLease>>,
+    pub(super) retained: Option<&'a Selection>,
 }
 
 /// # Safety
@@ -487,33 +488,39 @@ pub(super) unsafe fn resolve_closure<'a>(
 
 fn check_callable<'a>(
     image: &'a ProgramImage,
-    target: Callable<&'a Arc<CodeLease>>,
+    target: Callable<&'a Selection>,
     matches_signature: impl FnOnce(&Signature) -> bool,
 ) -> Result<ResolvedClosure<'a>, Fault> {
-    let (owner, index, generated) = match target {
-        Callable::Named(slot) => (
-            &image.code,
-            image.body_index(slot).ok_or(Fault::InvalidCallable)?,
-            false,
-        ),
-        Callable::Generated { lease, body } => (lease, body, true),
+    let (index, body, retained) = match target {
+        Callable::Named(slot) => {
+            let (index, body) = image
+                .code
+                .direct_target(slot)
+                .ok_or(Fault::InvalidCallable)?;
+            if body.closure_captures.is_some() {
+                return Err(Fault::InvalidCallable);
+            }
+            (index, body, None)
+        }
+        Callable::Generated(selection) => {
+            let body = selection.body.function();
+            if selection.descriptors.lineage_id() != image.code.lineage_id()
+                || body.closure_captures.is_none()
+            {
+                return Err(Fault::InvalidCallable);
+            }
+            if selection.image_id() == image.image_id()
+                && let Some(native) = body.native_index
+            {
+                (native, body, None)
+            } else {
+                (selection.body.local, body, Some(selection))
+            }
+        }
     };
-    let body = owner.body(index).ok_or(Fault::InvalidCallable)?;
-    if owner.lineage_id() != image.code.lineage_id()
-        || !matches_signature(&body.signature)
-        || generated != body.closure_captures.is_some()
-    {
+    if !matches_signature(&body.signature) {
         return Err(Fault::InvalidCallable);
     }
-    let (index, retained) = if !generated {
-        (index, None)
-    } else if owner.image_id() == image.image_id()
-        && let Some(native) = body.native_index
-    {
-        (native, None)
-    } else {
-        (index, Some(owner))
-    };
     Ok(ResolvedClosure {
         index,
         body,

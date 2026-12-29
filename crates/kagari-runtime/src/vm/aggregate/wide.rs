@@ -126,7 +126,7 @@ impl Execution<'_> {
         let shape = match layout {
             InlineField::Product(words) => {
                 self.poll_tail([0, words])?;
-                let epoch = self.native_lease().epoch();
+                let epoch = self.native_descriptors().epoch();
                 // SAFETY: the immutable source span stays rooted across the poll.
                 return Ok(unsafe {
                     self.heap.alloc_struct_field(epoch, receiver, offset, words)

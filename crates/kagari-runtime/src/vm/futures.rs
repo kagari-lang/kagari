@@ -10,7 +10,7 @@ use kagari_types::ty::Ty;
 
 use crate::{
     api::{runtime::diagnostics::ConversionStage, value::future_type},
-    code::{BodyIndex, CodeLease, PreparedFunc},
+    code::{BodyIndex, PreparedFunc, Selection},
     heap::GcSlot,
     native::binding::NativeFault,
     task::{
@@ -140,8 +140,8 @@ impl Execution<'_> {
         target: BodyIndex,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
-        let lease = self.frame_lease(frame).child(frame.body, target);
-        let body = lease.body(target).expect("linked Future body");
+        let lease = self.resolved(frame).child(target);
+        let body = lease.body.function();
         let r = frame.ref_base as usize + bases[0] as usize;
         let s = frame.scalar_base as usize + bases[1] as usize;
         let [ref_count, scalar_count] = future_input_counts(body);
@@ -152,7 +152,7 @@ impl Execution<'_> {
         let scalars = &self.scratch.scalars[s..s + scalar_count];
         self.check_parkable(refs, false)?;
         // SAFETY: staging is verified and rooted. Allocation cannot collect.
-        let slot = unsafe { self.heap.alloc_script_future(lease, target, refs, scalars) }?;
+        let slot = unsafe { self.heap.alloc_script_future(lease, refs, scalars) }?;
         self.publish_tail(frame, dst, slot);
         Ok(())
     }
@@ -161,9 +161,8 @@ impl Execution<'_> {
         debug_assert!(self.scratch.frames.is_empty());
         self.check_cancel()?;
         // SAFETY: scheduler admission retained and reserved a same-actor Future.
-        let (lease, target) =
-            unsafe { self.heap.queued_script_future(slot) }.ok_or(Fault::FutureClaimed)?;
-        self.call_future(None, slot, lease, target, ResultSlot::Unit)?;
+        let lease = unsafe { self.heap.queued_script_future(slot) }.ok_or(Fault::FutureClaimed)?;
+        self.call_future(None, slot, lease, ResultSlot::Unit)?;
         self.check_cancel()
     }
 
@@ -192,8 +191,8 @@ impl Execution<'_> {
             }));
         }
         // SAFETY: the initialized operand is still rooted in the active frame.
-        if let Some((lease, target)) = unsafe { self.heap.script_future(slot) } {
-            self.call_future(Some(frame), slot, lease, target, result)?;
+        if let Some(lease) = unsafe { self.heap.script_future(slot) } {
+            self.call_future(Some(frame), slot, lease, result)?;
             return Ok(Await::Entered);
         }
         if self.heap.pair_future(slot).is_some() {
@@ -221,18 +220,18 @@ impl Execution<'_> {
         &mut self,
         caller: Option<CallFrame>,
         slot: GcSlot,
-        lease: Arc<CodeLease>,
-        target: BodyIndex,
+        lease: Selection,
         result: ResultSlot,
     ) -> Result<(), Fault> {
-        let body = lease.body(target).expect("linked Future body");
+        let body = lease.body.function();
         // SAFETY: the verified cold Future is live and the heap is not mutated
         // until both banks have been installed in Scratch.
         let refs = unsafe { self.heap.refs(slot) }?;
         let scalars = unsafe { self.heap.scalars(slot) }?;
         debug_assert_eq!([refs.len(), scalars.len()], future_input_counts(body));
         self.check_parkable(refs, false)?;
-        let retained = (!Arc::ptr_eq(&lease, &self.image.code)).then(|| lease.clone());
+        let target = lease.body.local;
+        let retained = Some(lease.clone());
         let handoff = match caller {
             Some(frame) => self.call_handoff(frame, [0, 0]),
             None => CallHandoff::entry(),

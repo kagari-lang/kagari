@@ -1,11 +1,19 @@
 //! Immutable entry pages and reverse edges for the optimizations that
 //! actually survived lowering. Address reuse always removes the old row first.
-use super::{Batch, Body, Exports, Installed, Reset, Snapshot};
+use super::{Batch, Body, Cursor, Exports, Installed, Reset, Snapshot, State};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitLeafBinding, LeafExport};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use rustc_hash::FxBuildHasher;
-use std::{array, collections::HashSet, sync::Arc};
+use std::{
+    array,
+    collections::HashSet,
+    ops::Bound::{Excluded, Unbounded},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 const WIDTH: usize = 64;
 type Page = [Option<Installed>; WIDTH];
@@ -20,6 +28,7 @@ pub(super) struct Entries {
     bytes: usize,
     pub(super) text: usize,
     pub(super) count: usize,
+    pub(super) detached: usize,
 }
 
 impl Entries {
@@ -66,7 +75,7 @@ impl Entries {
         self.pages.get_mut(&page).unwrap()[address as usize % WIDTH] = Some(installed);
     }
 
-    fn acquire(&mut self, batch: &Arc<Batch>) {
+    pub(super) fn acquire(&mut self, batch: &Arc<Batch>) {
         let key = Arc::as_ptr(batch) as usize;
         if let Some(live) = self.allocations.get_mut(&key) {
             *live += 1;
@@ -112,7 +121,70 @@ impl Entries {
     }
 }
 
+impl Cursor {
+    /// A full cache must still admit cleanup without another edit. The
+    /// single worker scans outside the writer lock, then checks its base.
+    pub(super) fn reclaim(&self, state: &Arc<State>, prior: &Arc<Snapshot>, clock: &AtomicU64) {
+        if prior.detached.is_empty() {
+            return;
+        }
+        let mut next = (**prior).clone();
+        next.prune(64, &CancellationToken::default())
+            .expect("private token");
+        let current = self.current.lock().expect("publication");
+        if current.as_ptr() != Arc::as_ptr(state) || !Arc::ptr_eq(&state.read(), prior) {
+            return;
+        }
+        let removed = next.detached.size() != prior.detached.size();
+        if removed {
+            let Some(generation) = clock.load(Ordering::Relaxed).checked_add(1) else {
+                return state.fail("tiered publication counter exhausted");
+            };
+            next.cutoff = generation;
+        }
+        let cutoff = next.cutoff;
+        *state.latest.lock().expect("worker reclamation") = Arc::new(next);
+        if removed {
+            clock.store(cutoff, Ordering::Release);
+        }
+    }
+}
+
 impl Snapshot {
+    pub(super) fn admits(&self, body: &Arc<Body>) -> bool {
+        self.matches(body)
+            || (body.owner.strong_count() != 0
+                && self
+                    .detached
+                    .get(&body.id)
+                    .is_some_and(|old| Arc::ptr_eq(old, body)))
+    }
+
+    fn prune(&mut self, limit: usize, cancel: &CancellationToken) -> Result<(), &'static str> {
+        if self.detached.is_empty() {
+            return Ok(());
+        }
+        let start = self.inspected.map_or(Unbounded, Excluded);
+        let prior = self.detached.clone();
+        for (&id, body) in prior
+            .range((start, Unbounded))
+            .chain(prior.iter())
+            .take(limit.min(prior.size()))
+        {
+            cancel.check().map_err(|_| "cancelled")?;
+            self.inspected = Some(id);
+            if body.owner.strong_count() == 0 {
+                self.retained.remove(&id);
+                if let Some(entry) = body.initial.get() {
+                    self.index.release(&entry.batch);
+                    self.index.detached -= 1;
+                }
+                self.detached.remove_mut(&id);
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve the transitive closure before detaching any edges, including
     /// those of mutually recursive entries. A surviving body can still use
     /// the general entry owned by its exact definition.
@@ -121,6 +193,7 @@ impl Snapshot {
         retired: &[u32],
         cancel: &CancellationToken,
     ) -> Result<Reset, &'static str> {
+        self.prune(retired.len().saturating_add(64), cancel)?;
         let mut pending = retired.to_vec();
         let mut visited = HashSet::new();
         let mut reset = Reset::default();
@@ -148,10 +221,15 @@ impl Snapshot {
         }
         for &address in retired {
             cancel.check().map_err(|_| "cancelled")?;
-            if let Some(Some(body)) = self.inputs.get(address as usize)
-                && let Some(initial) = body.initial.get()
-            {
-                self.index.release(&initial.batch);
+            if let Some(Some(body)) = self.inputs.get(address as usize) {
+                if body.owner.strong_count() != 0 {
+                    if body.initial.get().is_some() {
+                        self.index.detached += 1;
+                    }
+                    self.detached.insert_mut(body.id, body.clone());
+                } else if let Some(initial) = body.initial.get() {
+                    self.index.release(&initial.batch);
+                }
             }
             if (address as usize) < self.inputs.len() {
                 self.inputs.set_mut(address as usize, None);
@@ -222,7 +300,7 @@ impl Exports {
                 self.peak = self.stacks.last().map_or(0, |(&peak, _)| peak);
             }
         }
-        let id = body.group;
+        let id = body.id.image;
         let (target, slot, count, signature) = match body.export.expect("validated leaf") {
             LeafExport::Slot(slot) => (
                 &mut self.leaves,

@@ -2,11 +2,10 @@
 //! The outgoing window stays rooted independently of the local prefix.
 
 use kagari_exec::roots::Point;
-use std::sync::Arc;
 
 use super::{CallFrame, Execution, Fault, Scratch, poll_with, scratch::ScalarBank};
 use crate::{
-    code::{CodeLease, ExecPc, PreparedFunc},
+    code::{Dispatch, ExecPc, PreparedFunc, Resolved, Selection},
     heap::{GcHeap, GcSlot},
 };
 
@@ -23,15 +22,15 @@ pub(super) enum RootSite {
 const SITE: u32 = RootSite::Inputs as u32 | RootSite::Suspended as u32;
 
 impl CallFrame {
-    pub(super) fn lease<'a>(
+    pub(super) fn resolve<'a>(
         self,
-        active: &'a Arc<CodeLease>,
-        retained: &'a [Arc<CodeLease>],
-    ) -> &'a Arc<CodeLease> {
+        active: &'a Dispatch,
+        retained: &'a [Selection],
+    ) -> Resolved<'a> {
         if self.image == 0 {
-            active
+            active.resolved(self.body)
         } else {
-            &retained[self.image as usize - 1]
+            retained[self.image as usize - 1].resolved()
         }
     }
 
@@ -108,7 +107,7 @@ impl Scratch {
     /// poll. Split it off before lending the collector the reference bank.
     pub(super) fn roots_and_scalars<'a>(
         &'a mut self,
-        active: &'a Arc<CodeLease>,
+        active: &'a Dispatch,
     ) -> (impl FnOnce() -> &'a [GcSlot], &'a ScalarBank) {
         let Self {
             frames,
@@ -125,7 +124,7 @@ impl Scratch {
     pub(super) unsafe fn poll_heap(
         &mut self,
         heap: &mut GcHeap,
-        active: &Arc<CodeLease>,
+        active: &Dispatch,
         bytes: usize,
     ) -> Result<(), Fault> {
         let (roots, _) = self.roots_and_scalars(active);
@@ -139,13 +138,13 @@ impl Scratch {
 fn prepare<'a>(
     frames: &mut [CallFrame],
     refs: &'a mut [GcSlot],
-    active: &Arc<CodeLease>,
-    retained: &[Arc<CodeLease>],
+    active: &Dispatch,
+    retained: &[Selection],
 ) -> &'a [GcSlot] {
     for frame in frames {
         if frame.destination & SITE != 0 {
-            let lease = frame.lease(active, retained);
-            let body = lease.body(frame.body).expect("admitted frame");
+            let lease = frame.resolve(active, retained);
+            let body = lease.function();
             frame.retire(body, refs);
         }
     }

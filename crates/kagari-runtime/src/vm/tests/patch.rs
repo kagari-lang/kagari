@@ -72,9 +72,21 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
     let first = prepare(&staged, &patch);
     let sibling = prepare(&staged, &patch);
     let stale = sibling.bind_export("extra").unwrap();
+    let added_id = |draft: &StagedProgram| {
+        let entry = draft.bind_export("extra").unwrap();
+        let slot = draft.image.resolve_named(&entry).unwrap();
+        draft.image.code.ordinary(slot).unwrap().id()
+    };
+    assert_eq!(first.image.epoch(), sibling.image.epoch());
+    assert_eq!(added_id(&first).local, added_id(&sibling).local);
+    assert_ne!(added_id(&first), added_id(&sibling));
     assert!(shared.bind_export("extra").is_none());
     assert!(Arc::ptr_eq(&shared.snapshot(), &staged.image));
     let original = staged.function_ref(&callee).unwrap();
+    assert_eq!(
+        first.image.code.ordinary(original).unwrap().id(),
+        staged.image.code.ordinary(original).unwrap().id()
+    );
     let old = Arc::downgrade(
         staged
             .image
@@ -108,7 +120,12 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
     };
     let second = prepare(&base, &patch);
     let added = base.image.resolve_named(&entry).unwrap();
-    let location = Location::entry(&second.image.code, second.image.body_index(added).unwrap());
+    let location = Location::entry(
+        second
+            .image
+            .code
+            .resolved(second.image.body_index(added).unwrap()),
+    );
     assert_eq!(
         (location.image_id(), location.epoch(), location.body_index()),
         (base.image.image_id(), 1, 0)
@@ -280,16 +297,29 @@ fn unchanged_factory_selects_the_adopted_epoch_and_keeps_local_children() {
         panic!("expected closure")
     };
     let slot = vm.heap.root_slot(old.root()).unwrap();
-    let first = Arc::downgrade(&vm.active.code);
+    let first = Arc::downgrade(&vm.active);
+    let selected_id = vm.active.image_id();
     // SAFETY: the callback is a live callable rooted by old in this actor.
-    let (child, _) = unsafe { vm.heap.generated_target(slot, vm.active.image_id()) }.unwrap();
+    let child = unsafe { vm.heap.generated_target(slot, vm.active.image_id()) }
+        .unwrap()
+        .body
+        .local;
     assert_eq!(vm.active.epoch(), 1);
     let factory = vm
         .active
         .body_index(vm.active.resolve_named(&make).unwrap())
         .unwrap();
     let unit = vm.active.code.select(factory);
-    assert_eq!(unit.epoch(), 0);
+    assert_eq!(
+        vm.active
+            .code
+            .resolved(factory)
+            .function()
+            .symbols
+            .image
+            .epoch,
+        0
+    );
     let retired = Arc::downgrade(unit.select(child));
     change(
         &SOURCE.replace("    7", "    32").replace("|| 11", "|| 100"),
@@ -299,6 +329,18 @@ fn unchanged_factory_selects_the_adopted_epoch_and_keeps_local_children() {
         panic!("expected new closure")
     };
     assert!(first.upgrade().is_none());
+    // SAFETY: old still roots the closure during and after collection.
+    unsafe {
+        vm.heap.collect(&[slot]).unwrap();
+        assert_eq!(
+            vm.heap
+                .generated_target(slot, selected_id)
+                .unwrap()
+                .descriptors
+                .epoch(),
+            1
+        );
+    }
     for (root, result) in [(&old, 42), (&new, 100)] {
         assert!(
             matches!(vm.run_named(&invoke,&[Argument::Ref(root)],&cancel),Ok(Value::Scalar(n)) if n==result)

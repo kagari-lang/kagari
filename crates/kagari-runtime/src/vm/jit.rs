@@ -13,7 +13,6 @@ use std::{
     mem,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     ptr, slice,
-    sync::Arc,
 };
 #[cfg(feature = "jit-dump")]
 use std::{
@@ -51,7 +50,7 @@ use stacker::remaining_stack as probe_remaining_stack;
 
 use crate::{
     code::{
-        BodyIndex, CodeLease, PreparedFunc, ProgramImage,
+        BodyId, BodyIndex, PreparedFunc, ProgramImage, Selection,
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
     compact::jit::{BackendCounts, tier::View},
@@ -81,7 +80,7 @@ struct NativeState {
     jit_entries: u64,
     aot_entries: u64,
     // Sorted exact addresses, with no ownership of executable images.
-    exclusions: Vec<(u64, u32)>,
+    exclusions: Vec<BodyId>,
 }
 
 pub(super) struct NativeActivation<'a> {
@@ -144,11 +143,10 @@ impl Vm {
         exclusions
             .try_reserve_exact(locations.len())
             .map_err(|_| Fault::AllocationFailure)?;
-        exclusions.extend(
-            locations
-                .iter()
-                .map(|site| (site.image_id, site.body.index())),
-        );
+        exclusions.extend(locations.iter().map(|site| BodyId {
+            image: site.image_id,
+            local: site.body.index(),
+        }));
         exclusions.sort_unstable();
         exclusions.dedup();
         self.native.state.exclusions = exclusions;
@@ -176,7 +174,13 @@ impl<'drive> Execution<'drive> {
             && let Some(tiered) = code.backend()
             && tiered.sampling()
             && let Some(&frame) = self.scratch.frames.last()
-            && let Some(body) = entry.unwrap_or_else(|| self.body(frame)).machine.get()
+            && let Some(address) = entry.unwrap_or_else(|| self.body(frame)).native_index
+            && let Some(body) = state.view.and_then(|view| {
+                view.lookup(
+                    address.index(),
+                    (frame.image != 0).then(|| self.resolved(frame).body.id()),
+                )
+            })
         {
             tiered.sample_body(body, state.view, frame.image != 0);
         }
@@ -186,7 +190,7 @@ impl<'drive> Execution<'drive> {
     #[inline]
     pub(super) fn select_native_entry<'body>(
         &self,
-        lease: &'body CodeLease,
+        retained: Option<&Selection>,
         index: BodyIndex,
         prepared: &'body PreparedFunc,
     ) -> Option<(NativeEntry<'body>, bool)>
@@ -197,31 +201,33 @@ impl<'drive> Execution<'drive> {
         if state.publication == 0 {
             return None;
         }
-        let body = prepared.machine.get()?;
-        let view = state.view;
-        let adopted = ptr::eq(lease, self.image.code.as_ref());
-        let current = view.and_then(|view| view.entry(body, adopted));
-        let tier = if view.is_some() {
-            NativeTier::Jit
-        } else {
-            NativeTier::Aot
+        let Some(view) = state.view else {
+            return Some((
+                NativeEntry {
+                    tier: NativeTier::Aot,
+                    code: prepared.aot.get()?,
+                    current: false,
+                },
+                false,
+            ));
         };
-        let code = current.or_else(|| body.general(view.map_or(0, |view| view.cutoff)))?;
+        let exact = retained.map(|s| s.body.id());
+        let body = view.lookup(prepared.native_index?.index(), exact)?;
+        let adopted = retained.is_none();
+        let current = view.entry(body, adopted);
+        let tier = NativeTier::Jit;
+        let code = current.or_else(|| body.general(view.cutoff))?;
         let entry = NativeEntry {
             tier,
             code,
             // Both reservation and entry must consider the same alternatives.
             current: current.is_some() && (adopted || code.entry().allows_retained_current()),
         };
-        if entry.tier == NativeTier::Jit
-            && !state.actor.exclusions.is_empty()
-            && state
-                .actor
-                .exclusions
-                .binary_search(&(body.group, lease.local_index(index).index()))
-                .is_ok()
-        {
-            return None;
+        if !state.actor.exclusions.is_empty() {
+            let id = exact.unwrap_or_else(|| self.image.code.resolved(index).body.id());
+            if state.actor.exclusions.binary_search(&id).is_ok() {
+                return None;
+            }
         }
         // The adopted image cannot change during synchronous execution.
         // The same binding is eligible at reservation and actual entry.
@@ -253,11 +259,11 @@ impl<'drive> Execution<'drive> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
         // The drive already borrows the adopted root and native view.
         // Only retained owners reside in scratch that callbacks can mutate.
-        let retained = (frame.image != 0).then(|| Arc::clone(self.frame_lease(frame)));
-        let lease = retained.as_ref().unwrap_or(&self.image.code);
-        let body = prepared
-            .or_else(|| lease.body(frame.body))
-            .ok_or(Fault::InvalidEntry)?;
+        let retained = (frame.image != 0).then(|| self.resolved(frame).capture());
+        let lease = retained
+            .as_ref()
+            .map_or_else(|| self.image.code.resolved(frame.body), Selection::resolved);
+        let body = prepared.unwrap_or_else(|| lease.function());
         let Some((
             NativeEntry {
                 tier,
@@ -265,7 +271,7 @@ impl<'drive> Execution<'drive> {
                 current,
             },
             private,
-        )) = self.select_native_entry(lease, frame.body, body)
+        )) = self.select_native_entry(retained.as_ref(), frame.body, body)
         else {
             return Ok(None);
         };
@@ -286,7 +292,9 @@ impl<'drive> Execution<'drive> {
         let rebound = if private && !current {
             self.native_state()
                 .and_then(|state| state.view)
-                .and_then(|view| view.rebound(body.machine.get()?))
+                .and_then(|view| {
+                    view.rebound(view.lookup(body.native_index?.index(), Some(lease.body.id()))?)
+                })
                 .filter(|candidate| {
                     check_stack(candidate.entry().select(true).stack_bytes(), remaining).is_ok()
                 })
@@ -381,8 +389,8 @@ impl<'drive> Execution<'drive> {
         context.constant_owner = constant_owner;
         if active {
             context.no_host_handles = u8::from(no_host_handles);
-            context.struct_epoch = u16::try_from(lease.epoch()).unwrap_or(u16::MAX);
-            context.closure_image = lease.image_id();
+            context.struct_epoch = u16::try_from(lease.descriptors.epoch()).unwrap_or(u16::MAX);
+            context.closure_image = lease.descriptors.image_id();
             context.reserve = Some(reserve);
             context.repeat_ref = Some(repeat_ref);
             context.new_buffer = Some(new_buffer);
@@ -398,11 +406,7 @@ impl<'drive> Execution<'drive> {
             if active {
                 // Closure signatures and tags belong to this image. A
                 // retained caller may only consume ordinary stable slots.
-                let group = body
-                    .machine
-                    .get()
-                    .expect("selected native definition")
-                    .group;
+                let group = lease.body.id().image;
                 if let Some(closures) = code.closures.get(&group) {
                     context.closures = closures.as_ptr();
                     context.closure_count = closures.count();
@@ -424,7 +428,7 @@ impl<'drive> Execution<'drive> {
         } else {
             None
         };
-        // SAFETY: the exact lease owns the code, the admitted scalar prefix
+        // SAFETY: the drive pins the JIT snapshot or the AOT mount. The admitted scalar prefix
         // and roots are exclusively projected from initialized Scratch.
         // No slice survives entry. The prefix is refreshed after callbacks.
         // The argument pointer is consumed before the first helper.
@@ -578,7 +582,7 @@ impl<'drive> Execution<'drive> {
         origin: &mut FaultOrigin,
     ) -> Option<PreparedInstruction> {
         let caller = *self.scratch.frames.last()?;
-        let parent = self.frame_lease(caller).body(caller.body)?;
+        let parent = self.resolved(caller).function();
         let (pc, instruction) = if let Some(site) = JitTrapOrigin::decode(raw) {
             let (pc, call) = parent.checked_instruction(site.caller_pc as usize)?;
             let valid_call = matches!(call.opcode(), Opcode::CallDirect | Opcode::CallInterface)

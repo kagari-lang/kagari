@@ -31,7 +31,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, BodyIndex, CodeLease, LinkError, NamedEntry, StagedProgram},
+    code::{Bindings, BodyIndex, LinkError, NamedEntry, StagedProgram, units::Unit},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
@@ -460,7 +460,7 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
             .image
             .body_index(linked.function_ref(&factory).unwrap())
             .unwrap();
-        let resume = linked.image.code.child(factory, entry);
+        let resume = linked.image.code.resolved(factory).child(entry);
         let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let mut hp = 12_i32;
         vm.host
@@ -474,7 +474,7 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                 let mut scratch = Scratch::default();
                 let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
                     if op == Opcode::Await {
-                        let body = resume.body(frame.body).unwrap();
+                        let body = resume.body.function();
                         let local = body
                             .debug_locals()
                             .iter()
@@ -520,7 +520,7 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     .enter_body(
                         entry,
                         None,
-                        Some(Arc::clone(&resume)),
+                        Some(resume.clone()),
                         None,
                         &[
                             Argument::Ref(&durable),
@@ -752,7 +752,9 @@ fn static_initializer_returning_a_host_fails_once_without_undoing_effects() {
     let slot = (0..vm.active.static_count())
         .find(|&slot| vm.active.static_contract(slot).declaration.name() == Some("INITIALIZED"))
         .unwrap();
-    let (code, initializer) = vm.active.static_recipe(slot).target();
+    let recipe = vm.active.static_recipe(slot);
+    let code = &recipe.body.unit;
+    let initializer = recipe.body.local;
     let location = assert_host_storage(code, result, Opcode::ReturnRef);
     assert_eq!(location.body, initializer);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 41);
@@ -934,13 +936,13 @@ fn run_scalar(
     bits
 }
 
-fn entry_code<'a>(vm: &'a Vm, entry: &NamedEntry) -> &'a CodeLease {
+fn entry_code<'a>(vm: &'a Vm, entry: &NamedEntry) -> &'a Unit {
     let slot = vm.active.resolve_named(entry).unwrap();
     vm.active.code.select(vm.active.body_index(slot).unwrap())
 }
 
 fn assert_host_storage(
-    code: &CodeLease,
+    code: &Unit,
     result: Result<Value, ExecutionError>,
     opcode: Opcode,
 ) -> Location {

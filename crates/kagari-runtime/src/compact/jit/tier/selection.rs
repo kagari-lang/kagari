@@ -95,7 +95,7 @@ impl Selection {
             let Some(body) = snapshot.body(i) else {
                 continue;
             };
-            if body.group != root.group
+            if body.id.image != root.id.image
                 || (recover
                     && (body.initial.get().is_none() || (i != root.address && body.exact_loop())))
             {
@@ -163,7 +163,7 @@ impl Selection {
             let Some(body) = snapshot.body(i) else {
                 continue;
             };
-            if i == u32::MAX || body.group != root.group {
+            if i == u32::MAX || body.id.image != root.id.image {
                 continue;
             }
             let input = body.input.lock().expect("private input");
@@ -223,7 +223,7 @@ impl Selection {
         }) || self.selected.iter().enumerate().any(|(i, target)| {
             target.upgrade().is_none_or(|body| {
                 if self.retained && i == 0 {
-                    return false;
+                    return !snapshot.admits(&body);
                 }
                 !snapshot.matches(&body)
                     || snapshot.index.get(body.address).is_some() != self.retained
@@ -236,8 +236,7 @@ impl Selection {
             if let Some(root) = self.selected[0].upgrade() {
                 root.hot
                     .get()
-                    .unwrap()
-                    .sample
+                    .map_or(&root.sample, |hot| &hot.sample)
                     .store(LOOP, Ordering::Relaxed);
             }
             return;
@@ -296,7 +295,7 @@ mod tests {
             site,
             layout,
         })));
-        let changes = Changes::prepare(4, vec![], bodies, 0, None, &cancel).unwrap();
+        let changes = Changes::prepare(4, vec![], bodies, (0, &[]), None, &cancel).unwrap();
         let (snapshot, _) = changes.apply(Snapshot::default(), &cancel).unwrap();
         let batch = Selection::new(&snapshot, snapshot.body(2).unwrap())
             .unwrap()

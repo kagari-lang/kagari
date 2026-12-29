@@ -1,7 +1,7 @@
 //! Synchronous handoff from a suspended native caller.
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
-use std::{slice, sync::Arc};
+use std::slice;
 
 use kagari_bytecode::{
     verify::groups::Action,
@@ -42,19 +42,17 @@ impl Execution<'_> {
         // The active image outlives this invocation.
         let retained;
         let caller_lease = if caller.image == 0 {
-            &self.image.code
+            self.image.code.resolved(caller.body)
         } else {
-            retained = Arc::clone(self.frame_lease(caller));
-            &retained
+            retained = self.resolved(caller).capture();
+            retained.resolved()
         };
-        let caller_body = caller_lease
-            .body(caller.body)
-            .expect("admitted native caller body");
+        let caller_body = caller_lease.function();
         let caller = self.publish_site(caller_body.exec_pc(pc), RootSite::Suspended);
         let (instruction, site) = caller_body.native_site(caller.pc);
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(
-            caller_lease.image_id(),
+            caller_lease.descriptors.image_id(),
             caller.body.index(),
             pc,
             instruction.opcode(),
@@ -148,11 +146,11 @@ impl Execution<'_> {
                 .ok_or(Fault::InvalidEntry)?
         } else {
             let index = BodyIndex::new(target);
-            helper = caller_lease.child(caller.body, index);
+            helper = caller_lease.child(index);
             ScriptCall {
                 index,
-                body: helper.body(index).ok_or(Fault::InvalidEntry)?,
-                retained: Some(Arc::clone(&helper)),
+                body: helper.body.function(),
+                retained: Some(helper.clone()),
                 prefix: CallPrefix::None,
             }
         };
@@ -190,11 +188,7 @@ impl Execution<'_> {
         let body = target.body;
         let native = !inputs.is_empty()
             && self
-                .select_native_entry(
-                    target.retained.as_ref().unwrap_or(&self.image.code),
-                    target.index,
-                    body,
-                )
+                .select_native_entry(target.retained.as_ref(), target.index, body)
                 .is_some();
         let reuse = native
             && body

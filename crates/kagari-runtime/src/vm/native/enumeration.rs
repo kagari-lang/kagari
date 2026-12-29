@@ -215,8 +215,7 @@ impl<'call> NativeCtx<'call, '_> {
         }
         let contract = self
             .execution
-            .native_lease()
-            .descriptors
+            .native_descriptors()
             .aggregates
             .enumeration(ty)
             .map_err(|_| Fault::InvalidAggregateLayout)?;
@@ -240,7 +239,7 @@ impl<'call> NativeCtx<'call, '_> {
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
-            &self.execution.native_lease().descriptors.storage_layouts,
+            &self.execution.native_descriptors().storage_layouts,
             self.execution.cancel,
         )
     }

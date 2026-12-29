@@ -32,7 +32,7 @@ use kagari_exec::{
 use crate::{
     compact::jit::{
         EntryRejection, JitPreparationConfig, JitPreparationError, TieredStats,
-        tier::{Body, Changes, Installed, Tiered},
+        tier::{Changes, Installed, Tiered},
     },
     heap::{GcHeap, GcSlot, storage::NativeTail},
     native::binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult},
@@ -41,11 +41,10 @@ use crate::{
 
 use self::extents::Extents;
 use super::{
-    BodyIndex, CodeLease, LinkError, PreparedFunc, SlotPlan, WireSlots,
+    BodyIndex, LinkError, PreparedFunc, SlotPlan, Unit, WireSlots,
     aot::AotMount,
     fixed::FixedSelection,
     interfaces::InterfaceTables,
-    machine::Addresses,
     native::{NativeDispatch, NativeProviders},
     poll,
 };
@@ -112,8 +111,7 @@ impl CompiledCode {
 
 pub(super) struct NativeLink<'a> {
     pub(super) id: u64,
-    pub(super) units: &'a [Arc<CodeLease>],
-    pub(super) addresses: Option<&'a Addresses>,
+    pub(super) units: &'a [Arc<Unit>],
     pub(super) entry: Option<FunctionRef>,
     pub(super) slots: usize,
     pub(super) retired: Vec<u32>,
@@ -237,7 +235,9 @@ impl CodePreparation<'_> {
                         poll(cancel)?;
                         if code.batch.image.entry(i).is_some() {
                             let body = unit.body(BodyIndex::new(i as u32)).expect("mounted body");
-                            body.machine.set(Body::mounted(&code.batch, i)).unwrap();
+                            body.aot
+                                .set(Box::new(Installed::mounted(&code.batch, i)))
+                                .unwrap();
                         }
                     }
                 }
@@ -256,20 +256,14 @@ impl CodePreparation<'_> {
         } else {
             Some(config.prepare(&bodies, link.entry, cancel)?)
         };
-        let changes = Changes::prepare(link.slots, link.retired, bodies, link.id, image, cancel)?;
-        let addresses = link.addresses.expect("native address space");
-        for (address, machine) in changes.definitions() {
-            poll(cancel)?;
-            let (owner, local) = addresses
-                .get(BodyIndex::new(address))
-                .expect("new projection");
-            owner
-                .body(local)
-                .unwrap()
-                .machine
-                .set(machine.clone())
-                .unwrap();
-        }
+        let changes = Changes::prepare(
+            link.slots,
+            link.retired,
+            bodies,
+            (link.id, link.units),
+            image,
+            cancel,
+        )?;
         let queue = if config.tiered() {
             Some(config.worker()?)
         } else if link.base.is_some() {
