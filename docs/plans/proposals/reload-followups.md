@@ -6,13 +6,10 @@ Defer version-dependent interpreter inlining to [shared optimization](../native-
 
 ## JIT hotspot detection
 
-The [native compilation and JIT lifetime plan](../native-compilation-targets.md)
-covers target selection, entry lifetime, recovery, retained closures and
-on-demand inputs. Keep sampling thresholds fixed when testing those changes.
-
 Design hotspot detection, thresholds and recompilation timing together in the JIT optimization pipeline. This review does not block the reload refactor. Keep the outer host call as the boundary for adopting newly published code, including across synchronous reentry.
 
-Use the [Eager and Tiered controls](../native-compilation-targets.md#experiments-and-deletion-criteria)
+Use the [Eager and Tiered controls](../../../crates/kagari/tests/compact_jit/tiered.rs)
+and [native target measurements](../../performance/runtime.md#native-compilation-targets)
 to separate warm execution from compilation and recovery before changing policy.
 
 ## Competing closure selections

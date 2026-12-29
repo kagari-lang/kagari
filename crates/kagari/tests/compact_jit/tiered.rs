@@ -1176,7 +1176,7 @@ fn a_loop_keeps_its_call_plan_when_the_leaf_warms_first_or_last() {
     for repeats in [0usize, 300] {
         // The large checked chain exceeds inline growth but still fits a
         // private call. The empty loop lets only its caller become hot.
-        let input = |offset| {
+        let input = |offset, start| {
             let source = format!(
                 "use core::cmp::PartialOrd;
                  pub fn leaf(x: i32) -> i32 {{
@@ -1186,7 +1186,7 @@ fn a_loop_keeps_its_call_plan_when_the_leaf_warms_first_or_last() {
                  }}
                  pub fn sum(n: i32) -> i32 {{
                      var i = 0;
-                     var total = 0;
+                     var total = {start};
                      while i < n {{ total += leaf(i); i += 1; }}
                      total
                  }}",
@@ -1194,10 +1194,12 @@ fn a_loop_keeps_its_call_plan_when_the_leaf_warms_first_or_last() {
             );
             stripped(compile(URI, &source, &cancel), &cancel)
         };
-        let old = input(1);
-        let new = input(2);
-        let (patch, owners) =
+        let old = input(1, 0);
+        let new = input(2, 7);
+        let (leaf_patch, owners) =
             replacement(new.program(), function_ref(&new, "leaf").index(), &cancel);
+        let (caller_patch, _) =
+            replacement(new.program(), function_ref(&new, "sum").index(), &cancel);
         let scale = repeats as i32 + 1;
         let physical = counted_entries(1, if repeats == 0 { 1 } else { 5 });
         for (native, tiered, leaf_first) in [
@@ -1250,17 +1252,35 @@ fn a_loop_keeps_its_call_plan_when_the_leaf_warms_first_or_last() {
                 warm_leaf(&mut actor);
                 assert_eq!(probe(&mut actor, sum, 4, 6 * scale + 4), route);
             }
-            let base = program.patch_base();
-            let bytes = patch
-                .encode(base.directory().unwrap().predecessor(), &cancel)
-                .unwrap();
-            program
-                .publish(base.prepare_bytes(&bytes, &owners, &cancel).unwrap())
-                .unwrap();
-            // The first call and every recovery attempt must see the edit.
-            until(|| probe(&mut actor, sum, 4, 6 * scale + 8) == route);
+            let publish = |patch: &Patch| {
+                let base = program.patch_base();
+                let bytes = patch
+                    .encode(base.directory().unwrap().predecessor(), &cancel)
+                    .unwrap();
+                program
+                    .publish(base.prepare_bytes(&bytes, &owners, &cancel).unwrap())
+                    .unwrap();
+            };
+            // Import the old leaf into a new caller without replacing its entry.
+            publish(&caller_patch);
+            if native {
+                assert_eq!(probe(&mut actor, leaf, 3, 3 * scale + 1), (0, 1, 1));
+            }
+            until(|| probe(&mut actor, sum, 4, 6 * scale + 11) == route);
+            // The old leaf must disappear from both direct and private routes.
+            publish(&leaf_patch);
+            let first = probe(&mut actor, leaf, 3, 3 * scale + 2);
+            assert_eq!(
+                first,
+                if native && !tiered {
+                    (0, 1, 1)
+                } else {
+                    (1, 0, 0)
+                }
+            );
+            until(|| probe(&mut actor, sum, 4, 6 * scale + 15) == route);
             let mut other = program.runtime(Default::default());
-            assert_eq!(probe(&mut other, sum, 4, 6 * scale + 8), route);
+            assert_eq!(probe(&mut other, sum, 4, 6 * scale + 15), route);
             if tiered {
                 assert!(program.tiered_stats().unwrap().first_error.is_none());
             }

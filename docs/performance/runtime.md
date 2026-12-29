@@ -535,6 +535,44 @@ The recovery workload exercises low/high indices and sharing. The remaining
 [scale dimensions](../plans/native-execution.md#large-project-acceptance)
 remain separate gates.
 
+#### Projection and emission controls
+
+Same build settings and cached inputs, three fresh processes per control.
+For the managed variant, capture an array holding the old value and read
+element zero in the closure. Compare full-image and individual projections
+of the same verified stripped input before link consumes it. In each variant
+100,015 bodies matched exactly, one uncalled body rejected with `Resume`
+and one caller differed. At PC 6 in function 100013 the single-body path
+lost the sole closure candidate (100015). Replacing just that dispatch
+with its dynamic call restored equality.
+
+Median of 11 alternating batches of 4,096 copies or projections including
+drop, with thread cycles from QueryThreadCycleTime. Peak requested bytes
+include the result. Each pair gives clone / individual projection.
+
+| Body | ns | Thread cycles | Peak B |
+| --- | ---: | ---: | ---: |
+| Scalar high | 205 / 489 | 654 / 1548 | 269 / 737 |
+| Managed closure | 306 / 1241 | 972 / 3881 | 623 / 975 |
+
+Full projections held 47,710,777 / 47,711,258 B for scalar / managed.
+Consuming the scalar seal released 21,306,141 B of private state, then
+dropping decoded instructions released 13,603,544 B. These figures do
+not establish the minimal retained input or net savings of lazy linking.
+As a separate backend control, forcing dynamic calls after one edit
+raised warm retained-handler time from 166 to 420 ns for scalar captures
+and 163 to 429 ns for managed captures. Both still made two physical
+entries, but Runtime transfers rose from one to two. Keep link-time
+projection. The individual projector needs facts consumed at link and
+loses dispatch evidence even with the verified input available.
+
+For backend cost alone, supply the same projected scalar high and leaf
+with the call rebased to index one. Alternate target counts after warmup,
+41 compiles each excluding image destruction. One / two targets took
+122.1 / 137.6 microseconds and 383,078 / 434,707 thread cycles. Text was
+161 / 217 B and logical tables 344 / 416 B. This isolates emission on a
+small graph and excludes queueing, linking and recovery.
+
 ## Earlier lifecycle controls
 
 14 November 2026 RR00 `343c29a21` vs `4c18a99a7` plus final RR05 root
