@@ -23,11 +23,18 @@ shipped behavior; [architecture](../architecture.md) and the
 
 These require separate selection before implementation:
 
-- **Tooling & embedding:** [Debugger](proposals/debugger.md), [REPL](proposals/repl.md),
+- **Tooling & frontend:** [Frontend, Sema and LSP](proposals/frontend-sema-lsp.md),
+  [10M-LOC build scale](proposals/ten-million-loc-build-scale.md),
+  [Debugger](proposals/debugger.md), [REPL](proposals/repl.md),
   [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
-- **Language & runtime:** [Interface downcast](proposals/interface-downcast.md),
+- **Language & runtime:** [Host interop and async](proposals/host-interop-and-async.md),
+  [Compact bytecode slimming](proposals/compact-bytecode-slimming.md),
+  [Interface downcast](proposals/interface-downcast.md),
   [Reload and JIT follow-ups](proposals/reload-followups.md),
   [Transient scripts](proposals/transient-scripts.md), [Bytecode protection](proposals/bytecode-protection.md).
-- **Codegen & GC research:** [Shared codegen](proposals/shared-codegen.md),
+- **Codegen & GC research:** [Native call ABI and stack maps](proposals/native-call-abi.md),
+  [GC, heap and collections](proposals/gc-heap-and-collections.md),
+  [Compiler optimization](proposals/compiler-optimization.md),
+  [Shared codegen](proposals/shared-codegen.md),
   [JIT and nursery research](proposals/jit-and-nursery.md).

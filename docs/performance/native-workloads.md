@@ -37,6 +37,37 @@ all 112 workers passed and all 56 Kagari probes were full-native.
   in `benchmark` cut builder calls 5,461 → 260/tree (−95%) and time −12.5%
   (147.6 → 129.1 ms); fixed depth alone did not eliminate leaf calls.
 
+### HotSpot call sites and roots
+
+Structural control on Windows 10 x64 (19045, i7-10700F), Zulu OpenJDK
+17.0.19+10 Server VM, tiered C2, `-Xbatch -Xss16m`. Each fresh JVM used
+one driver thread alternating 250 verified invocations each of the unmodified
+[Queens](../../benchmarks/upstream/awfy/java/Queens.java) and
+[Storage](../../benchmarks/upstream/awfy/java/Storage.java) benchmarks.
+Two baseline processes agreed. One process per flag isolated recursive
+inlining and frame-pointer use. Only C2 compilation output was inspected.
+These observations provide no timing or scorecard result.
+
+| Residual recursive call | Inlined recursive levels | Roots at the return PC | Distance to caller SP |
+| --- | ---: | ---: | ---: |
+| Queens `placeQueen` | 1 | 1 stack slot | 144 B |
+| Queens with `-XX:MaxRecursiveInlineLevel=0` | 0 | 1 stack slot | 96 B |
+| Storage `buildTreeDepth` | 1 | 4 stack slots | 176 B |
+| Storage with `-XX:MaxRecursiveInlineLevel=0` | 0 | 3 stack slots | 112 B |
+
+C2 passed the receiver in RDX and depth or column in R8, plus Random in
+R9 for Storage. Both baseline methods inlined one recursive level and kept
+the next call. The baseline Storage allocation at bytecode index 24 had
+an empty map in the outer method and three stack roots in its inlined copy.
+At index 29 the outer allocation slow path reported RBP and one stack root.
+With `-XX:+PreserveFramePointer` it reported two stack roots instead.
+The two recursive sites retained their baseline root counts and frame sizes.
+
+Compare final machine sites and inline scopes separately. An empty map is
+meaningful. A map entry describes a live location and cannot establish how
+many extra stores or reloads GC caused. Inlining trades fewer dynamic calls
+against potentially larger surviving frames. Measure both on the same graph.
+
 ## Publication table counterexample
 
 Pre-W6 Windows probes (`eb632e59c` / `7b13bf7ef`, checked) tested flattening

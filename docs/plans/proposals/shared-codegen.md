@@ -16,6 +16,45 @@ This is not a common builder, uniform pass pipeline or shared GC placement.
 The [backend contract](../../spec/codegen-backend.md) and [NA06](../native-execution.md#na06-llvm-integration)
 continue to protect existing consumers, including source-free input.
 
+## Shared calls and safepoints
+
+Apply the [native call proposal](native-call-abi.md) to Cranelift JIT,
+Cranelift AOT and LLVM AOT wherever the producer supports the operation.
+Extend the existing handoff at the point of use. This contract can be
+evaluated independently of the proposed common builder.
+
+| Owner | Proposed responsibility |
+| --- | --- |
+| `kagari-codegen` | Derive call effects, ordered arguments, result shape, logical scopes, failure edges and live managed values on the optimized Kagari graph. Specify who protects each input, continuation and output at a collecting transfer. |
+| Machine backend | Choose the private convention, registers, spills and frame layout. Preserve the obligations through target rewrites. Bind each surviving stop to its final machine location, root representation and scope chain. |
+| `kagari-exec` | Define shared entry and helper contracts and the metadata needed to identify a suspended operation in its owning image. Keep compiler IR and target register numbers out of Compact. |
+| `kagari-runtime` | Admit the selected image and stack bound. Use the target decoder to visit protected locations, apply any required writeback and preserve leases through cleanup. An AOT host needs no compiler. |
+
+For `update(player)` followed by `player.attack()`, a collecting call
+requires the caller to protect its continuing use of `player` even after
+the callee takes the argument. If that later use disappears, protect the
+last-use argument through handoff. A target that inlines `update` must
+recompute the affected stops and live values on its transformed control
+flow. One source word may have several machine locations or none.
+
+- **Cranelift.** The proposed [segment walk](native-call-abi.md#4-suspended-segments-and-exact-maps)
+  consumes final `UserStackMap` slots. Keep slot selection and reload
+  placement in the producer. Include inserted loads and stores in cost comparisons.
+- **LLVM.** The [existing producer](../../../crates/kagari-codegen-llvm/src/function/banks.rs)
+  uses Runtime banks for stateful transfers. Follow the [LLVM root plan](../llvm-aot.md#roots-and-managed-objects)
+  before selecting [statepoints](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/Statepoints.rst#L229-L261).
+  A nonmoving collector still needs live locations. For movement, preserve
+  base and derived pointer relationships and use relocated values on every
+  continuation. LLVM 22.1.8's [SelectionDAG lowering](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/CodeGen/SelectionDAG/StatepointLowering.cpp#L59-L68)
+  defaults `max-registers-for-gc-values` to zero. Measure emitted code before
+  assuming register roots save spills.
+
+For either producer, reconcile stop locations and stack bounds against the
+final linked image. Reject unsupported location encodings before entry.
+Test a sole surviving caller reference, a last-use input, a relocated alias
+and an empty stop on each applicable route. Compare observable results and
+root ownership across backends. Register assignments and slot offsets may differ.
+
 ## Proposed migration and acceptance conditions
 
 The proposal would move physical optimization and lowering into
@@ -27,18 +66,17 @@ its own evidence. The original size estimates are not a new measurement.
 | --- | --- | --- |
 | CG01 | Define `BackendBuilder`, `IrType`, `MemHint` and `RtHelper`; implement `ClifBuilder` and a deterministic `MockBuilder`. | Migrate `lower/emit.rs`, `lower/flow.rs` and `lower/abi.rs` to `ClifBuilder`. All existing Cranelift JIT/AOT tests must pass with bit-identical results and no performance regression. |
 | CG02 | Introduce `EffectDesc`, `GuardFact`, `OptContext` and `PassPipeline`; port guards, escape, inlining and memory passes to a uniform trait. | Pass existing guard, interval and escape tests. Demonstrate bounds-check elimination and `PhysicalLicmPass` with `MockBuilder` on array and loop benchmarks. |
-| CG03 | Move `MinimalRootPlacementPass` and root lowering from Cranelift into shared codegen. | Replace and remove the Cranelift `roots/placement.rs` implementation. Check in the mock that every live managed reference is rooted before every `may_gc` operation. Require zero GC stress failures. |
+| CG03 | Share [call and safepoint obligations](#shared-calls-and-safepoints) in codegen. Keep physical placement in each backend. | Check logical handoffs in the mock and final locations on real targets. Require GC stress coverage of collecting calls and reentry. |
 | CG04 | Move managed arrays, strings, objects and buffers, plus direct calls, closures and page-table fallback, onto the builder. | Reduce the proposed Cranelift translation layer from the original 4,000+ lines to fewer than 1,000. Require VM/JIT equivalence and equal or better throughput on all four `kagari-demos` smoke workloads: `retro-gb`, `retro-nes`, `factory-sim`, `voxel-craft`. |
 | CG05 | Connect `LlvmBuilder` and BX04 `ExchangeBuffer` loop-invariant code motion to the same pipeline. | Demonstrate hoisted direct `ExchangeBuffer<T>` access in both Cranelift JIT and LLVM AOT from a single `EffectDesc` registration. |
 
 ## Recommendations for evaluation
 
 Compare the proposed builder with extending the existing traits on a real
-operation. Check emitted control flow, calls, roots and traps in both targets:
-a textual mock cannot establish machine layout or stack safety. For CG03,
-separate shared liveness and publication obligations from home selection.
-Compare the targets' physical options, transfer points and measured costs
-before moving the heuristic. Deletion requires a working replacement and
+operation. Check emitted control flow, calls, roots and traps in both targets.
+A textual mock cannot establish machine layout or stack safety. For CG03,
+compare the targets' physical options, transfer points and measured costs.
+Deletion requires a working replacement and
 [handoff evidence](../native-execution.md#root-handoff-before-frame-retirement).
 
 For CG05, [BX04 JIT](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers)
