@@ -30,46 +30,6 @@ separate. No OSR, new cancellation protocol or generic optimization cache.
 
 ## Design and invariants
 
-### 2. Look up one row and release actual allocations
-
-Keep `FunctionRef → BodyRef` in the VM, `BodyId → CachedEntry` and
-`Dependency → Set<BodyId>` in the shared JIT snapshot. Runtime instances
-borrow this view. A machine address can be reused and cannot identify a body.
-
-```rust
-struct MachineCode {
-    batch: Arc<CompileResult>,       // owns executable memory and origin maps
-    local: usize,
-}
-
-struct CachedEntry {
-    code: MachineCode,               // general and current may alias
-    current: Option<Box<[Dependency]>>,
-    address: u32,
-    recovery: Option<Box<Recovery>>,
-    rebound: Option<Box<Rebound>>,   // only for a proven saved loop
-}
-```
-
-* **Hit.** [Entry selection](../../crates/kagari-runtime/src/vm/jit.rs)
-  uses the same frozen route at reservation and entry. Recheck the actual
-  stack, exclusions and execution authority before entry.
-  `Some([])` means current code is valid with no mutable assumptions.
-  `None` revokes it. One [JitEntry](../../crates/kagari-exec/src/jit/image.rs)
-  can use one implementation for both routes when their guarantees agree.
-* **Miss.** Interpret before entry if permitted. Submit eligible demand
-  without waiting. A retired fixed view cannot submit to the new revision.
-* **Edit.** Serialize the cursor switch with worker publication. Apply the
-  patch to the latest snapshot, including intervening worker results. Revoke
-  proofs reached from changed bindings, receiver sets and retired definitions,
-  including predicted closures without slots. Keep unaffected proofs. Restore
-  the admitted Eager general entry from recovery when a worker overlay loses
-  its proof. Keep omitted inputs as optimization hints, never execution proof.
-* **Release.** A worker allocation owns one target plus its private code.
-  Delete sibling scans and joint restoration. Eager allocations still share
-  storage. Charge each allocation once and account for directory growth.
-  Refund after the last reader. Drop owners outside publication locks.
-
 **Pressure counterexample.** A fills the budget, B changes and invalidates
 A, then only C runs. Reclaiming just the requesting root C cannot free A.
 Test dropping A from the successor during invalidation if it is an active,
@@ -78,79 +38,6 @@ and reverse memberships and reopen sampling at commit. Preserve old views,
 valid rebound, detached exact entries, Eager and required code. Measure the
 first call and retained closures. If successful, delete worker self-eviction
 but keep bounded detached cleanup. No LRU or per-call sweep.
-
-| Route | Decision and counterexample |
-| --- | --- |
-| Current | Keep optimized code while its facts hold. A containing old B cannot execute after B changes in the newly adopted view. |
-| General | Keep the callable route for rebinding, stack limits and required admission. Alias current when safe. Any distinct general code is emitted before invalidation. |
-| Rebound | Keep a separate proof for a hot saved loop when current lacks retained authority. Share the compiler and queue. |
-
-A saved v1 loop calling a v2 factory must keep v1 captures and trap origins
-while allocations in the factory use v2 descriptors. Retained code cannot
-publish adopted private child frames. A current entry needs the backend's
-retained-use proof even if the body ID matches. Keep exact selection and
-detached general support when a retired address is reused.
-
-The [retained-loop test](../../crates/kagari/tests/compact_jit/tiered.rs)
-counts ten physical entries on the all-native cold path and requires two
-when warm. General leaf calls alone cannot meet that bound. Keep
-[loop specialization](native-execution.md#na05-hot-retained-loop-binding).
-In [retained selection](../../crates/kagari-runtime/src/compact/jit/tier/retained.rs)
-replace the preliminary slot set with a flag for an ordinary call. Keep
-all eligibility checks and charge distinct callees in the existing target
-map. The public sibling limit has no role in private loop selection.
-
-### 3. Schedule one request, derive the rest
-
-```rust
-enum Demand {
-    Ordinary,
-    Exact,       // can still arrive after retirement
-    RebindLoop,  // exact loop with a general entry
-}
-
-struct CompileRequest {
-    target: Weak<Cursor>,
-    root: Weak<Body>,
-    demand: Demand,
-    waiting: Arc<AtomicUsize>, // existing bounded queue accounting
-}
-```
-
-Replace two booleans with the legal requests. Keep the bounded queue and
-its ordering. Delete `Selection.selected: Vec<_>`, secondary sampling,
-publication limits for siblings and their joint retries. Complete only the
-weak root. Retain root and context work limits. Ordinary calls can sample B.
-
-1. On dequeue, check membership or exact liveness in the latest destination.
-   An evicted root has no row. Preserve its recovery marker while recovery
-   excludes independently admitted lexical loops that cold selection accepts.
-   Assemble owned inputs and release the revision before compilation.
-   A fixed old view cannot consume the last sample needed by a live requester.
-2. Validate the result, move origins and release scratch. Under the cursor
-   guard recheck the destination even for interface-only edits. Check detached
-   liveness, proofs and budgets before swapping the snapshot. Never publish
-   an empty result to wake retries.
-
-| Outcome | Next action |
-| --- | --- |
-| Busy queue, stale destination or cancellation | Publish nothing. Restore eligibility for live demand without marking the body unsupported. |
-| Backend declines A with removable context | Allow one smaller A on fresh demand even without a publication. B stays independently eligible. |
-| Temporary refusal after that attempt or missing inputs | Suppress repeats until a relevant publication. Only a proven permanent rejection of a complete input can stop sampling. |
-| Only a frozen reader blocks admission | Keep the full context. Recheck measured space on later demand, including after a refund without a patch. |
-| Full result cannot fit alongside resident code | Reclaim eligible stale rows first. A smaller optional root can still run with checked calls. Remember actual pressure for that destination and generation. |
-| Required link or patch fails | Reject the candidate atomically. Keep the prior installation. |
-
-Use the existing revision-scoped `Retry::Alone` on the next demand for a
-context refusal or resident pressure. Avoid a second compile in the same
-job. Never shrink on invalid evidence, cancellation, stale publication or
-an ordinary inline refusal. An invalid backend result fails validation.
-
-If an unrelated edit frees space, reduced A must be able to regain B.
-Keep `Entries.isolated` for real splits until semantic publication. Reopen
-omitted-input hints when the omitted input changes. Preserve complete
-unrelated rows and the [recovery controls](../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs)
-for queued, refused, waiting and installed cuts.
 
 ### 4. Build compiler data only when needed
 
@@ -206,7 +93,6 @@ earlier change if a later experiment fails.
 
 | Step | Change and deletion | Evidence required |
 | --- | --- | --- |
-| 2 | One worker target. Remove sibling coordination and duplicate loop counting. | [Cold and warm B](../../crates/kagari-runtime/src/compact/jit/tier/tests.rs) give A identical inputs and one target. Race patch and worker both ways. Assert actual native neighbors and results independently of batch size. |
 | 3 | Test dropping invalidated optional rows at patch time. | Dormant A releases space for C after the last reader. A declined with B succeeds alone without a patch. Check stale work, cancellation, second Eager recovery and retained loop entries and traps. |
 | 4 | Trial Tiered projection on a scalar caller and a managed closure. | Patch only A importing B, revoke B's leaf after scratch release, report an uncalled rejection. Require source-free equivalence, smaller retained heap and no repeatable startup, warm or recovery regression. |
 

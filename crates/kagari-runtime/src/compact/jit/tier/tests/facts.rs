@@ -163,7 +163,7 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
         for _ in 0..LOOP {
             next.sample_body(predecessor, Some(&view), false);
         }
-        assert!(!receiver.try_recv().unwrap().retained);
+        assert_ne!(receiver.try_recv().unwrap().demand, Demand::RebindLoop);
     }
 }
 
@@ -295,7 +295,10 @@ fn only_private_edges_require_an_emitted_destination() {
     };
     assert_eq!(check(Assumption::Binding(2)), Ok(()));
     for fact in [Assumption::Private(2), Assumption::Binding(1)] {
-        assert!(matches!(check(fact), Err(JitPreparationError::Compile(_))));
+        assert!(matches!(
+            check(fact),
+            Err(JitPreparationError::InvalidImage)
+        ));
     }
     let compiler = ProjectionOnly::default();
     for (target_end, required) in [(4, None), (2, Some(FunctionRef::new(2)))] {

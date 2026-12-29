@@ -181,7 +181,7 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     run();
     assert!(tier.stats().first_error.unwrap().contains("cancelled"));
     request(0);
-    assert!(receiver.try_recv().is_err());
+    let cancelled_retry = receiver.try_recv().unwrap();
     request(1);
     run();
     let mut actor = None;
@@ -218,8 +218,7 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     ));
     assert_eq!(tier.stats().entries, 2);
     assert_eq!(backend.0.load(Ordering::Relaxed), 3);
-    request(0);
-    run();
+    cancelled_retry.run(&backend, &published);
     assert!(tier.image(0, tier.epoch()).is_some());
     assert!(tier.image(0, now).is_none());
     tier.refresh(&mut actor);
@@ -233,7 +232,7 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
 }
 
 #[derive(Debug, Default)]
-struct Inputs(Mutex<Vec<Option<JitBody>>>);
+struct Inputs(Mutex<Vec<Option<JitBody>>>, AtomicUsize);
 
 // SAFETY: record compiler inputs without supplying executable addresses.
 unsafe impl JitPreparation for Inputs {
@@ -243,6 +242,7 @@ unsafe impl JitPreparation for Inputs {
         _target_end: usize,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
+        self.1.store(_target_end, Ordering::Relaxed);
         *self.0.lock().unwrap() = bodies.to_vec();
         ProjectionOnly::default().prepare(bodies, _target_end, cancel)
     }
@@ -294,23 +294,17 @@ fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(selection.selected.len(), 1);
-            assert_eq!(
-                selection.bodies[selection.selected.len()..]
-                    .iter()
-                    .flatten()
-                    .count(),
-                1
-            );
+            assert_eq!(selection.bodies[1..].iter().flatten().count(), 1);
             CompileInput {
                 bodies: &selection.bodies,
-                target_end: selection.selected.len(),
+                target_end: 1,
                 slots: selection.slots,
                 required: None,
             }
             .compile(&*backend, &cancel)
             .unwrap();
         }
+        assert_eq!(backend.1.load(Ordering::Relaxed), 1);
         let graph = backend.0.lock().unwrap();
         let [Some(caller), Some(child)] = graph.as_slice() else {
             panic!("expected the supplied root and private input")
@@ -356,19 +350,23 @@ fn private_projection_is_independent_of_a_warm_callee() {
             .unwrap()
     };
     let cold = select();
-    assert_eq!(cold.selected.len(), 2);
-    cold.retry();
+    assert_eq!(
+        tier.state
+            .read()
+            .body(1)
+            .unwrap()
+            .sample
+            .count
+            .load(Ordering::Relaxed),
+        COLD
+    );
     for _ in 0..COLD {
         tier.sample(1);
     }
     let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     receiver.try_recv().unwrap().run(&compiler, &clock);
     let warm = select();
-    assert_eq!(warm.selected.len(), 1);
-    assert_eq!(
-        warm.bodies[warm.selected.len()..].iter().flatten().count(),
-        1
-    );
+    assert_eq!(warm.bodies[1..].iter().flatten().count(), 1);
     assert_eq!(warm.origins, cold.origins);
     assert_eq!(warm.bodies, cold.bodies);
 }
@@ -385,12 +383,8 @@ fn private_inputs_survive_public_limits_and_fall_back_at_the_graph_limit() {
         let request = selection::Selection::new(&snapshot, snapshot.body(0).unwrap(), None)
             .unwrap()
             .unwrap();
-        assert_eq!(request.selected.len(), 1);
         assert_eq!(
-            request.bodies[request.selected.len()..]
-                .iter()
-                .flatten()
-                .count(),
+            request.bodies[1..].iter().flatten().count(),
             usize::from(size < RECOVERY_WORK)
         );
         let JitInstruction::Direct(call) =
@@ -437,7 +431,7 @@ fn a_declined_batch_does_not_disqualify_an_independent_callee() {
         tier.stats().first_error.as_deref(),
         Some("no native entry for selected body")
     );
-    // The failed group gets one chance per independently hot root.
+    // Only the caller gets a smaller retry. The callee retains its own samples.
     sample(0)
         .expect("caller should be retried alone")
         .run(&decline, &clock);
@@ -923,10 +917,10 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
             ..
         })
     ));
-    bounded.retry();
+
     assert_eq!(
         graph.body(0).unwrap().sample.count.load(Ordering::Relaxed),
-        LOOP
+        SKIP
     );
     assert!(graph.current(0).is_none());
     assert_eq!(graph.index.count, 2);
@@ -967,7 +961,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         )
     };
     let mut batch = CompileResult::new(image, selection.origins, 1);
-    batch.published = selection.selected.len();
+    batch.published = 1;
     snapshot.install(&Arc::new(batch), &[], &cancel).unwrap();
     assert_eq!(snapshot.current(1).unwrap().batch.generation, 0);
     let mut branch = snapshot.clone();
@@ -1026,7 +1020,7 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         tier.sample_body(&saved, Some(&view), true);
     }
     let job = receiver.try_recv().unwrap();
-    assert!(job.retained);
+    assert_eq!(job.demand, Demand::RebindLoop);
     // UnitCompiler cancels its first request. Complete the job before
     // sampling again so a slow worker cannot mask redundant requests.
     let frozen = view;
@@ -1040,6 +1034,15 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         tier.stats().first_error.as_deref(),
         Some("tiered compilation cancelled")
     );
+    // Cancellation preserves the loop request. The second compilation
+    // returns a general entry without retained-current authority.
+    for _ in 0..LOOP {
+        tier.sample_body(&saved, Some(&frozen), true);
+    }
+    let job = receiver.try_recv().unwrap();
+    assert_eq!(job.demand, Demand::RebindLoop);
+    job.run(&compiler, &tier.queue.as_ref().unwrap().published);
+    assert_eq!(compiler.0.load(Ordering::Relaxed), 2);
     // Pruning can change the allocation without publishing new code.
     let mut view = tier.capture(tier.epoch());
     view.snapshot = Arc::new((*view.snapshot).clone());
@@ -1056,14 +1059,24 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
     for _ in 0..LOOP {
         tier.sample_body(&saved, Some(&view), false);
     }
-    assert!(!receiver.try_recv().unwrap().retained);
+    assert_ne!(receiver.try_recv().unwrap().demand, Demand::RebindLoop);
 
     // A newly installed target in the same tier can enable the expansion.
     Arc::make_mut(&mut view.snapshot).cutoff += 1;
     for _ in 0..LOOP {
         tier.sample_body(&saved, Some(&view), true);
     }
-    assert!(receiver.try_recv().unwrap().retained);
+    let job = receiver.try_recv().unwrap();
+    assert_eq!(job.demand, Demand::RebindLoop);
+    let mut evicted = (*view.snapshot).clone();
+    evicted.index = Entries::default();
+    *tier.state.latest.lock().unwrap() = Arc::new(evicted);
+    job.run(&compiler, &tier.queue.as_ref().unwrap().published);
+    assert_eq!(compiler.0.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        saved.hot.as_ref().unwrap().count.load(Ordering::Relaxed),
+        LOOP
+    );
 }
 
 #[test]

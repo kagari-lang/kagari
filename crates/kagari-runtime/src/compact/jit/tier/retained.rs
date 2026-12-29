@@ -1,7 +1,7 @@
 //! Recompile one exact loop against the adopted ordinary slots.
 //! Keep its general entry usable while that work runs.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -9,18 +9,17 @@ use crate::code::ProgramImage;
 use kagari_exec::jit::{CallTarget, ConstructorKind, JitBody, JitInstruction, ScalarTerminator};
 
 use super::{
-    BODY_LIMIT, Body, JitSnapshot, LOOP, SKIP, Sampling, WORK_LIMIT, charge,
+    Body, JitSnapshot, LOOP, SKIP, Sampling, WORK_LIMIT, charge,
     selection::{Kind, Selection, relocate},
 };
 
 fn independent(body: &JitBody) -> bool {
-    charge(body, WORK_LIMIT).is_some()
-        && body.blocks.iter().flat_map(|b| &b.instructions).all(|op| {
-            !matches!(
-                op,
-                JitInstruction::Direct(_) | JitInstruction::Dispatch(_) | JitInstruction::Call(_)
-            )
-        })
+    body.blocks.iter().flat_map(|b| &b.instructions).all(|op| {
+        !matches!(
+            op,
+            JitInstruction::Direct(_) | JitInstruction::Dispatch(_) | JitInstruction::Call(_)
+        )
+    })
 }
 
 fn ordinary_targets(body: &JitBody) -> Option<()> {
@@ -28,7 +27,7 @@ fn ordinary_targets(body: &JitBody) -> Option<()> {
         return None;
     }
     charge(body, WORK_LIMIT)?;
-    let mut slots = HashSet::new();
+    let mut ordinary = false;
     for block in &body.blocks {
         if matches!(block.terminator, ScalarTerminator::NativeFailure { .. }) {
             return None;
@@ -36,10 +35,8 @@ fn ordinary_targets(body: &JitBody) -> Option<()> {
         for op in &block.instructions {
             match op {
                 JitInstruction::Direct(site) => {
-                    slots.insert(site.slot?.index() as u32);
-                    if slots.len() == BODY_LIMIT {
-                        return None;
-                    }
+                    site.slot?;
+                    ordinary = true;
                 }
                 JitInstruction::Call(site) if matches!(site.target, CallTarget::Current(_)) => {
                     return None;
@@ -54,7 +51,7 @@ fn ordinary_targets(body: &JitBody) -> Option<()> {
             }
         }
     }
-    (!slots.is_empty()).then_some(())
+    ordinary.then_some(())
 }
 
 pub(super) fn loop_counter(body: &JitBody) -> Option<Box<Sampling>> {
@@ -73,7 +70,6 @@ impl Selection {
         caller.export_leaf = None;
         relocate(&mut caller, 0, |_| Some(1));
         Some(Self {
-            selected: vec![Arc::downgrade(root)],
             origins: Box::new([root.address, u32::MAX]),
             bodies: vec![Some(caller), None],
             slots: snapshot.slots,
@@ -95,7 +91,6 @@ impl Selection {
             (body.clone(), remaining)
         };
 
-        let selected = vec![Arc::downgrade(root)];
         let mut origins = vec![root.address];
         let mut bodies = vec![None];
         let mut targets = HashMap::new();
@@ -114,10 +109,10 @@ impl Selection {
                         return None;
                     }
                     let callee = &body.input;
+                    remaining = charge(callee, remaining)?;
                     if !independent(callee) {
                         return None;
                     }
-                    remaining = charge(callee, remaining)?;
                     let mut callee = callee.clone();
                     // The artifact's own leaf proof can justify an omitted
                     // child frame even if no public entry has been installed.
@@ -131,7 +126,6 @@ impl Selection {
         }
         bodies[0] = Some(caller);
         Some(Self {
-            selected,
             origins: origins.into_boxed_slice(),
             bodies,
             slots: snapshot.slots,

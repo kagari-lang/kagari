@@ -353,61 +353,6 @@ fn pressure_unblocks_replacement_of_a_charged_invalidated_root() {
 }
 
 #[test]
-fn pressure_releases_only_whole_invalid_groups_and_restores_public_siblings() {
-    for shared_proof in [false, true] {
-        let (queue, _receiver) = Queue::channel(1);
-        let tier = JitCache::new(queue, vec![Some(pair()), Some(empty()), Some(empty())]);
-        let cancel = CancellationToken::default();
-        // SAFETY: A calls B and B returns Unit. Both can conservatively
-        // assume C, or B can be independent of C.
-        let image = unsafe {
-            let a = JitEntry::new(call_unit, 16384, 4)
-                .with_current(call_unit, 16384, 4, false)
-                .with_assumptions(Box::new([Assumption::Binding(2)]));
-            let mut b = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false);
-            if shared_proof {
-                b = b.with_assumptions(Box::new([Assumption::Binding(2)]));
-            }
-            JitImage::new(vec![Some(a), Some(b), None], Arc::new(Code))
-        };
-        let mut batch = CompileResult::new(image, Box::new([0, 1, 2]), 1);
-        batch.published = 2;
-        batch.charge(&tier.cursor.live, &tier.state).unwrap();
-        let mut next = (*tier.state.read()).clone();
-        next.install(&Arc::new(batch), &[], &cancel).unwrap();
-        let mut changes = ChangedFacts::default();
-        changes
-            .facts
-            .insert(Dependency::Binding(FunctionRef::new(2)));
-        next.invalidate(&changes, &cancel).unwrap();
-        let prior = Arc::new(next);
-        *tier.state.latest.lock().unwrap() = prior.clone();
-        let root = prior.body(0).unwrap().clone();
-        tier.cursor.reclaim(
-            &tier.state,
-            &prior,
-            &root,
-            &tier.queue.as_ref().unwrap().published,
-        );
-        assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 16);
-        drop(prior);
-        let snapshot = tier.state.read();
-        if shared_proof {
-            assert_eq!(tier.stats().code_bytes, 0);
-            assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 0);
-            let job = selection::Selection::new(&snapshot, &root, None)
-                .unwrap()
-                .unwrap();
-            assert_eq!(job.selected.len(), 2);
-        } else {
-            assert!(snapshot.general(&root).is_some());
-            assert!(snapshot.current(1).is_some());
-            assert_eq!(tier.stats().code_bytes, 16);
-        }
-    }
-}
-
-#[test]
 fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();
@@ -749,7 +694,7 @@ fn replace_leaf(tier: &JitCache, index: u32) -> JitCache {
 }
 
 #[test]
-fn a_cancelled_group_does_not_trim_the_next_revision() {
+fn a_declined_context_does_not_trim_the_next_revision() {
     #[derive(Clone, Copy)]
     enum Attempt {
         Queued,
@@ -764,7 +709,7 @@ fn a_cancelled_group_does_not_trim_the_next_revision() {
         let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
         demand(&tier, &receiver, 0)
             .unwrap()
-            .run(&CancelGroup, &clock);
+            .run(&ProjectionOnly::default(), &clock);
         assert_eq!(tier.epoch(), 0);
         let job = demand(&tier, &receiver, 0).unwrap();
         let queued = match attempt {
@@ -890,4 +835,19 @@ fn a_declined_projection_cut_can_retry_with_a_smaller_callee() {
     let compiler = Pair(Arc::downgrade(&next.cursor), AtomicUsize::default());
     demand(&next, &receiver, 0).unwrap().run(&compiler, &clock);
     assert_eq!(next.image(0, next.epoch()).unwrap().text, 8);
+}
+
+#[test]
+fn cancellation_preserves_full_context_without_a_publication() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = JitCache::new(queue, vec![Some(pair()), Some(empty())]);
+    let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
+    demand(&tier, &receiver, 0)
+        .unwrap()
+        .run(&CancelGroup, &clock);
+    assert_eq!(tier.epoch(), 0);
+    demand(&tier, &receiver, 0).unwrap().run(&compiler, &clock);
+    assert_eq!(tier.image(0, tier.epoch()).unwrap().text, 8);
+    assert_eq!(tier.stats().entries, 1);
 }

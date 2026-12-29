@@ -112,6 +112,8 @@ pub unsafe trait JitPreparation: Send + Sync {
 pub enum JitPreparationError {
     #[error("Compact JIT preparation cancelled")]
     Cancelled,
+    #[error("invalid native body table")]
+    InvalidImage,
     #[error("Compact JIT compilation failed: {0}")]
     Compile(String),
     #[error("the requested artifact entry is not supported by the Compact JIT, {0}")]
@@ -280,7 +282,7 @@ fn validate(
     slots: usize,
     cancel: &CancellationToken,
 ) -> Result<(), JitPreparationError> {
-    let invalid = || JitPreparationError::Compile("invalid native body table".into());
+    let invalid = || JitPreparationError::InvalidImage;
     if image.body_count() != bodies.len() {
         return Err(invalid());
     }

@@ -122,7 +122,10 @@ impl Backends {
     }
 }
 
-fn stripped(product: VerifiedCompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
+pub(super) fn stripped(
+    product: VerifiedCompactProgram,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
     let bytes = CompactArtifact::from_verified(product, cancel)
         .unwrap()
         .to_bytes(cancel)

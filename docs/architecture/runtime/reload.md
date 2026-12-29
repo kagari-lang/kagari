@@ -231,8 +231,11 @@ batch does not replace B. Recovery leaves a separately selected closure
 loop independent when its frame needs the original execution generation.
 The backend certifies the whole retained entry including its unframed
 calls. Merely constructing a closure does not request a public entry for
-its body. The graph budget applies independently of the smaller budget
-for publishing additional roots.
+its body. The requested root must fit its own work budget. A larger
+budget bounds the graph, including private callees. Like a
+[HotSpot compile task](https://github.com/openjdk/jdk/blob/master/src/hotspot/share/compiler/compileTask.hpp),
+a worker request names one root. Only that root consumes samples and
+publishes a row. Eager link and patch still admit batches.
 
 ### Native entry lifetime
 
@@ -268,12 +271,12 @@ leaves a detectable change at the next outer boundary. On a match the
 actor reuses its view without a lock or clone. A fixed actor can observe
 worker updates until its revision retires. Its snapshot then stays fixed.
 
-A declined group does not identify a failed callee. Retry members
-independently on fresh demand, including omitted secondary entries.
-The split belongs to one revision. A queued retry for A can include B
-again after a patch, even if the previous attempt was waiting for space.
-A refusal with missing inputs can retry after publication. A deterministic
-rejection with complete inputs can stop sampling.
+A worker requests ordinary code, an exact definition or a retained
+loop alternative. Only the last needs an existing general entry. Check
+that prerequisite again on dequeue. Retry an uninstalled root alone on
+fresh demand after context refusal. The split belongs to one revision.
+A queued retry for A can include B again after a patch. Cancellation
+restores eligibility. Invalid evidence cannot trigger a smaller graph.
 
 Record only successful split roots that actually omitted callees in
 `Entries.isolated`. Hits use the installed code without polling for upgrades.
@@ -281,7 +284,7 @@ At the next semantic publication, return those roots to their general
 entries and reopen grouped recovery. Even an unrelated edit can free
 space. Complete leaves keep their entries. Old views retain their code.
 
-Split a cold or reclaimed group if the resident snapshot leaves
+Split a cold or reclaimed request if the resident snapshot leaves
 insufficient space. When only superseded readers prevent admission, preserve the
 full context until refund. If a valid image cannot fit alongside
 other live allocations, remember its measured cost weakly against the
@@ -298,7 +301,7 @@ acquiring a snapshot. An unrelated engine clock change cannot reject a
 draft. Never replace a frame in a running turn.
 
 Worker text and metadata stay charged once through their last reader,
-including siblings sharing an allocation. Tiered directory accounting
+including private definitions in the same allocation. Tiered directory accounting
 includes resident rows, reverse keys, membership, proof storage, batch
 records and leaf pages. Eager foreground storage is admitted at link.
 For its background additions, reserve worker rows and proof storage
@@ -311,11 +314,8 @@ so a moving tail cannot consume the entire sweep budget.
 Commit a removal only if both revision and snapshot still match. A
 reader may delay the actual refund. If the requested Tiered root's
 invalidated optimization keeps its own replacement over budget, remove
-optional general-only rows in that worker batch's bounded public
-prefix only if that can release the batch from the new snapshot. Keep
-their projections eligible for grouped recovery even if
-old readers still hold the allocation over several attempts. Frozen
-readers and siblings still own their allocations. Never apply this rule
+that worker row only if it has no remaining optimization. Keep its
+projection eligible for recovery. Never apply this rule
 to Eager or required code. When a worker supersedes an admitted Eager
 entry, the row keeps the original general implementation. Invalidation
 restores it and releases the worker allocation after the last reader.

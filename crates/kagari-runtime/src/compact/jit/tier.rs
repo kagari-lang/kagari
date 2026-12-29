@@ -32,10 +32,8 @@ mod selection;
 mod tests;
 
 const QUEUE: usize = 8;
-const BODY_LIMIT: usize = 128;
 const WORK_LIMIT: usize = 8192;
-// A recovery job can merge several formerly independent requests.
-// Include the read-only closure in one bounded worker allocation.
+// Bound the full graph separately from the requested body.
 const RECOVERY_WORK: usize = 4 * WORK_LIMIT;
 const TEXT_LIMIT: usize = 8 << 20;
 const TABLE_LIMIT: usize = 8 << 20;
@@ -55,12 +53,18 @@ pub(crate) struct Queue {
     published: Arc<AtomicU64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Demand {
+    Ordinary,
+    Exact,
+    RebindLoop,
+}
+
 struct CompileRequest {
     waiting: Arc<AtomicUsize>,
     target: Weak<Cursor>,
     root: Weak<Body>,
-    exact: bool,
-    retained: bool,
+    demand: Demand,
 }
 
 impl Queue {
@@ -567,8 +571,7 @@ impl Sampling {
                 if *generation >= cutoff && owner.as_ptr() == Arc::as_ptr(state))
     }
 
-    // Worker only. A sibling can enter the graph before its own request
-    // checks the budget. Apply the same destination rule to both.
+    // A split only applies to the destination that refused the full graph.
     fn selection_kind(&self) -> Kind {
         let retry = self.retry.lock().expect("retry");
         let owner = match &*retry {
@@ -761,8 +764,13 @@ impl JitCache {
         } else {
             let job = CompileRequest {
                 root: Arc::downgrade(body),
-                exact,
-                retained,
+                demand: if retained {
+                    Demand::RebindLoop
+                } else if exact {
+                    Demand::Exact
+                } else {
+                    Demand::Ordinary
+                },
                 target: Arc::downgrade(&self.cursor),
                 waiting: queue.waiting.clone(),
             };
@@ -848,7 +856,7 @@ struct Reset {
 
 impl CompileRequest {
     fn sampling<'a>(&self, root: &'a Body) -> &'a Sampling {
-        if self.retained {
+        if self.demand == Demand::RebindLoop {
             root.hot.as_deref().unwrap()
         } else {
             &root.sample
@@ -877,8 +885,14 @@ impl CompileRequest {
                 || snapshot
                     .index
                     .get(root.id)
-                    .is_some_and(|entry| entry.satisfies(self.exact))
+                    .is_some_and(|entry| entry.satisfies(self.demand != Demand::Ordinary))
             {
+                return;
+            }
+            // An earlier view could request a retained alternative just
+            // before losing its general entry. Exact demand can start over.
+            if self.demand == Demand::RebindLoop && snapshot.general(&root).is_none() {
+                self.sampling(&root).count.store(LOOP, Ordering::Relaxed);
                 return;
             }
             let text = state
@@ -909,7 +923,7 @@ impl CompileRequest {
                 None => None,
             };
             let program = revision.as_ref().map(|revision| &revision.code);
-            let selected = if self.retained {
+            let selected = if self.demand == Demand::RebindLoop {
                 let selection = Selection::retained(&snapshot, &root, program);
                 if selection.is_none() {
                     self.decline(&state, snapshot.cutoff);
@@ -917,7 +931,7 @@ impl CompileRequest {
                 Ok(selection)
             } else if snapshot.matches(&root) {
                 Selection::new(&snapshot, &root, program)
-            } else if self.exact && snapshot.general(&root).is_none() {
+            } else if self.demand != Demand::Ordinary && snapshot.general(&root).is_none() {
                 Ok(Selection::detached(&snapshot, &root))
             } else {
                 // A request queued before retirement has no live ordinary
@@ -941,7 +955,7 @@ impl CompileRequest {
         let result = catch_unwind(AssertUnwindSafe(|| {
             CompileInput {
                 bodies: &selection.bodies,
-                target_end: selection.selected.len(),
+                target_end: 1,
                 slots: selection.slots,
                 required: None,
             }
@@ -951,28 +965,30 @@ impl CompileRequest {
             return;
         };
         cursor.active.lock().expect("worker cancellation").take();
-        let transient = cancel.check().is_err()
-            || matches!(
-                &result,
-                Ok(Err(
-                    JitPreparationError::Cancelled | JitPreparationError::Compile(_)
-                ))
-            );
+        let retry = || {
+            if let Some(root) = self.root.upgrade() {
+                self.sampling(&root).count.store(LOOP, Ordering::Relaxed);
+            }
+        };
+        let Selection {
+            bodies,
+            origins,
+            kind,
+            omitted,
+            ..
+        } = selection;
+        let context = kind != Kind::Exact && bodies.iter().skip(1).any(Option::is_some);
+        drop(bodies);
+        let cancelled =
+            cancel.check().is_err() || matches!(result, Ok(Err(JitPreparationError::Cancelled)));
+        let refused = matches!(&result, Ok(Ok(image)) if image.entry(0).is_none())
+            || matches!(result, Ok(Err(JitPreparationError::Compile(_))));
         let result = match result {
-            _ if cancel.check().is_err() => Err("tiered compilation cancelled".to_owned()),
+            _ if cancelled => Err("tiered compilation cancelled".to_owned()),
             Err(_) => Err("tiered compiler panicked".to_owned()),
             Ok(Err(error)) => Err(error.to_string()),
             Ok(Ok(image)) if image.entry(0).is_some() => Ok(image),
             Ok(Ok(_)) => Err("no native entry for selected body".to_owned()),
-        };
-        let retry = || {
-            if self.retained {
-                if let Some(root) = self.root.upgrade() {
-                    self.sampling(&root).count.store(LOOP, Ordering::Relaxed);
-                }
-            } else {
-                selection.retry();
-            }
         };
         let Some(state) = destination.upgrade() else {
             return retry();
@@ -986,8 +1002,8 @@ impl CompileRequest {
                 .load(Ordering::Relaxed)
                 .checked_add(1)
                 .ok_or_else(|| "tiered publication counter exhausted".to_owned())?;
-            let mut batch = CompileResult::new(image, selection.origins.clone(), generation);
-            batch.published = selection.selected.len();
+            let mut batch = CompileResult::new(image, origins, generation);
+            batch.published = 1;
             Ok(Arc::new(batch))
         });
         let current = cursor.current.lock().expect("publication");
@@ -998,7 +1014,7 @@ impl CompileRequest {
         }
         // Do not keep interpreter code alive during compilation. Pin only
         // the admitted exact destination through publication.
-        let _owner = if selection.kind == Kind::Exact {
+        let _owner = if kind == Kind::Exact {
             let Some(root) = self.root.upgrade() else {
                 return;
             };
@@ -1010,35 +1026,27 @@ impl CompileRequest {
         } else {
             None
         };
-        let fail = |reason: &str| {
-            if self.retained {
-                self.decline(&state, previous.cutoff);
+        let fail = |reason: &str, can_split: bool| {
+            if cancelled {
+                retry();
+            } else if can_split
+                && context
+                && let Some(root) = self.root.upgrade()
+                && previous.general(&root).is_none()
+            {
+                root.sample.retry(Retry::Alone(Arc::downgrade(&state)));
             } else {
-                let grouped = selection.grouped();
-                let incomplete = selection.kind == Kind::Alone || !selection.omitted.is_empty();
-                for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                    let installed = previous.general(&body).is_some();
-                    if !installed && grouped {
-                        body.sample.retry(Retry::Alone(Arc::downgrade(&state)));
-                    } else if installed || transient || incomplete {
-                        // A refusal with missing inputs only applies to this
-                        // context. Keep the projection for a later publication.
-                        body.sample
-                            .retry(Retry::Declined(Arc::downgrade(&state), previous.cutoff));
-                    } else {
-                        body.sample.count.store(SKIP, Ordering::Relaxed);
-                    }
-                }
+                self.decline(&state, previous.cutoff);
             }
             state.fail(reason);
         };
         let batch = match &mut result {
             Ok(batch) => batch,
-            Err(reason) => return fail(reason),
+            Err(reason) => return fail(reason, refused),
         };
         let generation = batch.generation;
         // Only the backend can certify the final caller under zero credit.
-        if self.retained
+        if self.demand == Demand::RebindLoop
             && !batch
                 .image
                 .entry(0)
@@ -1060,15 +1068,14 @@ impl CompileRequest {
             // deciding whether the group must be split. Actual admission
             // still charges every live allocation until its last reader.
             if text > state.text_limit || tables > state.table_limit {
-                return fail(reason);
+                return fail(reason, true);
             }
             let blocked = !state.eager
                 && (previous.index.text.saturating_add(text) > state.text_limit
                     || previous.table_bytes().saturating_add(tables) > state.table_limit);
             if blocked
-                && ((selection.grouped() && previous.general(&root).is_none())
-                    || (selection.kind == Kind::Recovery
-                        && previous.current(root.address).is_some()))
+                && ((context && previous.general(&root).is_none())
+                    || (kind == Kind::Recovery && previous.current(root.address).is_some()))
             {
                 // A reclaimed root has no fallback left. Like a cold root,
                 // it can split if the group still cannot fit after cleanup.
@@ -1081,15 +1088,12 @@ impl CompileRequest {
                         return retry();
                     }
                 }
-                return fail(reason);
-            }
-            for sibling in selection.selected.iter().skip(1).filter_map(Weak::upgrade) {
-                sibling.sample.count.store(LOOP, Ordering::Relaxed);
+                return fail(reason, true);
             }
             let cost = Pressure {
                 state: Arc::downgrade(&state),
                 cutoff: previous.cutoff,
-                resume: selection.kind,
+                resume: kind,
                 text,
                 tables,
             };
@@ -1103,13 +1107,13 @@ impl CompileRequest {
             return postpone(reason, 0, current);
         }
         let mut next = (*previous).clone();
-        let exact = if selection.kind == Kind::Exact {
+        let exact = if kind == Kind::Exact {
             let Some(root) = self.root.upgrade() else {
                 return;
             };
-            if self.retained {
+            if self.demand == Demand::RebindLoop {
                 if let Err(reason) = next.install_rebound(&root, batch, &cancel) {
-                    return fail(reason);
+                    return fail(reason, false);
                 }
             } else {
                 next.index.put(
@@ -1125,17 +1129,17 @@ impl CompileRequest {
             }
             Some(root)
         } else {
-            match next.install(batch, &selection.omitted, &cancel) {
+            match next.install(batch, &omitted, &cancel) {
                 Ok(true) => {
-                    if selection.kind == Kind::Alone {
+                    if kind == Kind::Alone {
                         let id = next.body(batch.origins[0]).expect("selected root").id;
                         next.index.isolated.insert_mut(id);
                     }
                 }
                 // Two declined roots must never wake one another with
                 // empty publications.
-                Ok(false) => return fail("no publishable optimized entry"),
-                Err(reason) => return fail(reason),
+                Ok(false) => return fail("no publishable optimized entry", false),
+                Err(reason) => return fail(reason, false),
             }
             None
         };
@@ -1153,28 +1157,15 @@ impl CompileRequest {
         }
         next.cutoff = generation;
         if let Some(body) = exact {
-            if !self.retained
+            if self.demand != Demand::RebindLoop
                 && let Some(hot) = body.hot.as_ref()
             {
                 hot.count.store(LOOP, Ordering::Relaxed);
             }
-        } else {
-            for body in selection.selected.iter().filter_map(Weak::upgrade) {
-                if next
-                    .index
-                    .get(body.id)
-                    .is_none_or(|row| !row.satisfies(false))
-                {
-                    // A proof refusal can change with the next context. A
-                    // missing sibling can instead request its own entry.
-                    let retry = if next.general(&body).is_some() {
-                        Retry::Declined(Arc::downgrade(&state), generation)
-                    } else {
-                        Retry::Alone(Arc::downgrade(&state))
-                    };
-                    body.sample.retry(retry);
-                }
-            }
+        } else if let Some(root) = self.root.upgrade()
+            && next.current(root.address).is_none()
+        {
+            self.decline(&state, generation);
         }
         *state.latest.lock().expect("worker publication") = Arc::new(next);
         clock.store(generation, Ordering::Release);

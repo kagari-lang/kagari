@@ -1,7 +1,8 @@
 //! Keep real Cranelift output suspended across publication. The channels
 //! control ordering independently of compiler speed and machine load.
 use super::{
-    AFTER, BEFORE, URI, compile, counted_entries, function_ref, link_jit, opcode_pc, scratch_for,
+    AFTER, BEFORE, URI, compile, counted_entries, function_ref, link_jit, opcode_pc,
+    scalar_cfg::stripped, scratch_for,
 };
 #[cfg(feature = "stdlib")]
 use super::{effect_calls::unused_host_engine, release_lowering};
@@ -24,7 +25,7 @@ use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::jit::{JitBody, JitImage};
 use kagari_runtime::{
     compact::{
-        ArrayRoot, DriveStatus, FutureRoot, LinkError, Program, Runtime,
+        ArrayRoot, DriveStatus, FutureRoot, LinkError, Program, Runtime, TypedFunc,
         jit::{EntryRejection, JitPreparation, JitPreparationError},
         patch::Error as PatchError,
     },
@@ -1041,32 +1042,40 @@ fn patch_and_compilation_publish_in_either_order_without_losing_a_neighbor() {
             assert_eq!(actor.call(tick, ()).unwrap(), 11);
         }
         receive.recv_timeout(WAIT).unwrap();
+        // Calls can independently sample apply and damage. Drain jobs
+        // until tick itself enters without a single child transfer.
+        let native_tick = |actor: &mut Runtime, expected| {
+            actor.start_backend_observation();
+            let before = actor.jit_entries();
+            assert_eq!(actor.call(tick, ()).unwrap(), expected);
+            let seen = actor.take_backend_observation().unwrap();
+            (seen.interpreted, seen.jit, actor.jit_entries() - before) == (0, 1, 1)
+        };
         if batch_first {
             release.send(true).unwrap();
-            until(|| program.tiered_stats().unwrap().entries == 4);
-            let before = actor.jit_entries();
-            assert_eq!(actor.call(tick, ()).unwrap(), 11);
-            assert!(actor.jit_entries() > before);
+            until(|| {
+                if receive.try_recv().is_ok() {
+                    release.send(true).unwrap();
+                }
+                native_tick(&mut actor, 11)
+            });
         }
         program.publish(update).unwrap();
         if !batch_first {
             release.send(true).unwrap();
         }
-        assert_eq!(program.tiered_stats().unwrap().entries, 1);
         let before = actor.jit_entries();
         assert_eq!(actor.call(heal, ()).unwrap(), 17);
         assert_eq!(actor.jit_entries(), before + 1);
-        // Restore sampling after either losing an installed shortcut or
-        // discarding the in-flight result. All intervening calls see 42.
+        // No in-flight result may reinstall the old shortcut. Every call
+        // during recovery must observe the replacement.
         until(|| {
-            assert_eq!(actor.call(tick, ()).unwrap(), 42);
-            receive.try_recv().is_ok()
+            if receive.try_recv().is_ok() {
+                release.send(true).unwrap();
+            }
+            native_tick(&mut actor, 42)
         });
-        release.send(true).unwrap();
-        until(|| program.tiered_stats().unwrap().entries > 1);
-        let before = actor.jit_entries();
-        assert_eq!(actor.call(tick, ()).unwrap(), 42);
-        assert!(actor.jit_entries() > before);
+        assert!(native_tick(&mut actor, 42));
         assert!(program.tiered_stats().unwrap().first_error.is_none());
     }
 }
@@ -1155,5 +1164,103 @@ fn fixed_and_live_actors_keep_interface_closures_and_parked_or_cold_futures() {
         first.call(remember, ()).unwrap();
         check(&mut first, 326);
         check(&mut second, 325);
+    }
+}
+
+#[test]
+fn a_loop_keeps_its_call_plan_when_the_leaf_warms_first_or_last() {
+    let cancel = CancellationToken::default();
+    for repeats in [0usize, 300] {
+        // The large checked chain exceeds inline growth but still fits a
+        // private call. The empty loop lets only its caller become hot.
+        let input = |offset| {
+            let source = format!(
+                "use core::cmp::PartialOrd;
+                 pub fn leaf(x: i32) -> i32 {{
+                     var y = x;
+                     {}
+                     y + {offset}
+                 }}
+                 pub fn sum(n: i32) -> i32 {{
+                     var i = 0;
+                     var total = 0;
+                     while i < n {{ total += leaf(i); i += 1; }}
+                     total
+                 }}",
+                "y += x;\n".repeat(repeats)
+            );
+            stripped(compile(URI, &source, &cancel), &cancel)
+        };
+        let old = input(1);
+        let new = input(2);
+        let (patch, owners) =
+            replacement(new.program(), function_ref(&new, "leaf").index(), &cancel);
+        let scale = repeats as i32 + 1;
+        let physical = counted_entries(1, if repeats == 0 { 1 } else { 5 });
+        for (native, tiered, leaf_first) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let product = VerifiedCompactProgram::new(old.program().clone(), &cancel).unwrap();
+            let program = if tiered {
+                with_tiered_jit(core_engine(&cancel).unwrap())
+                    .unwrap()
+                    .link(product, &cancel)
+                    .unwrap()
+            } else if native {
+                link_jit(product, &cancel)
+            } else {
+                core_engine(&cancel)
+                    .unwrap()
+                    .link(product, &cancel)
+                    .unwrap()
+            }
+            .into_shared();
+            let sum = program.bind::<(i32,), i32>("sum").unwrap();
+            let leaf = program.bind::<(i32,), i32>("leaf").unwrap();
+            let mut actor = program.runtime(Default::default());
+            let probe =
+                |actor: &mut Runtime, handle: TypedFunc<(i32,), i32>, arg: i32, expected: i32| {
+                    actor.start_backend_observation();
+                    let before = actor.jit_entries();
+                    assert_eq!(actor.call(handle, (arg,)).unwrap(), expected);
+                    let seen = actor.take_backend_observation().unwrap();
+                    assert_eq!(seen.aot, 0);
+                    (seen.interpreted, seen.jit, actor.jit_entries() - before)
+                };
+            let warm_leaf = |actor: &mut Runtime| {
+                until(|| probe(actor, leaf, 3, 3 * scale + 1) == (0, 1, 1));
+            };
+            if tiered {
+                if leaf_first {
+                    warm_leaf(&mut actor);
+                }
+                until(|| probe(&mut actor, sum, 0, 0) == (0, 1, 1));
+            }
+            let route = if native { (0, 1, physical) } else { (5, 0, 0) };
+            assert_eq!(probe(&mut actor, sum, 4, 6 * scale + 4), route);
+            if tiered && !leaf_first {
+                // A private copy in the caller cannot make this entry public.
+                assert_eq!(probe(&mut actor, leaf, 3, 3 * scale + 1), (1, 0, 0));
+                warm_leaf(&mut actor);
+                assert_eq!(probe(&mut actor, sum, 4, 6 * scale + 4), route);
+            }
+            let base = program.patch_base();
+            let bytes = patch
+                .encode(base.directory().unwrap().predecessor(), &cancel)
+                .unwrap();
+            program
+                .publish(base.prepare_bytes(&bytes, &owners, &cancel).unwrap())
+                .unwrap();
+            // The first call and every recovery attempt must see the edit.
+            until(|| probe(&mut actor, sum, 4, 6 * scale + 8) == route);
+            let mut other = program.runtime(Default::default());
+            assert_eq!(probe(&mut other, sum, 4, 6 * scale + 8), route);
+            if tiered {
+                assert!(program.tiered_stats().unwrap().first_error.is_none());
+            }
+        }
     }
 }

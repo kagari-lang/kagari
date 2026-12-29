@@ -944,8 +944,8 @@ shares one [worker](../../crates/kagari-runtime/src/compact/jit/tier.rs)
 across an engine's publications. The installation cursor orders worker
 results with patch commits. Jobs hold weak destinations and selections
 identify exact definitions. Compilation happens outside both the actor
-snapshot lock and the semantic publication lock. A late result can still
-merge if its selected definitions match. A conflicting change invalidates
+snapshot lock and the semantic publication lock. A late result can merge only into
+the same revision. A conflicting change invalidates
 dependent entries through their final assumptions. Surviving eligible
 callers can sample again. Already admitted turns retain their selected
 view. Retained general entries keep their exact ABI and use ordinary

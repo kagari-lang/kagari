@@ -113,8 +113,9 @@ This selection grants no proof of repeatability for extended math.
 ## Optional background compilation
 
 `engine::with_tiered_jit` starts eligible code in the interpreter.
-A fresh drive can request a hot synchronous entry and a bounded set of
-its direct dependencies. An in-progress activation, including its Host
+Each background request publishes at most one hot synchronous entry.
+Its bounded context may include cold and already compiled dependencies.
+Ordinary calls can independently sample those dependencies. An in-progress activation, including its Host
 reentries, uses one snapshot of completed batches for all admissions.
 A cold image may interpret retained bodies. Never switch an admitted
 frame or replay a prefix. Tier choice does not change body selection.
@@ -141,8 +142,10 @@ Under pressure, a Tiered root with only a general entry after invalidation
 can return to the interpreter on the next adoption to make room for a
 replacement. This cannot withdraw code from an active call.
 An Eager recovery keeps its admitted general entry available if the
-replacement loses its proof. A cancelled or failed isolated compilation
-can retry on demand after a subsequent publication. A temporary split
+replacement loses its proof. Cancellation permits another attempt with the same context on fresh
+demand. A context refusal can retry an uninstalled root alone. Invalid
+backend evidence never authorizes a smaller retry. A second refusal
+waits for a subsequent publication. A temporary split
 cannot restrict the next revision's compilation inputs, even if a
 standalone entry was installed before the edit. Temporary pressure
 from older readers does not by itself force a smaller projection.

@@ -1,8 +1,7 @@
 //! A worker request visits only the bounded set of direct inputs. The
 //! caller's linked instructions continue to own the ordinary fallback.
 use super::{
-    BODY_LIMIT, Body, JitCache, JitPreparationError, JitSnapshot, LOOP, RECOVERY_WORK, SKIP,
-    WORK_LIMIT, charge,
+    Body, JitCache, JitPreparationError, JitSnapshot, RECOVERY_WORK, SKIP, WORK_LIMIT, charge,
 };
 use crate::code::{BodyIndex, ProgramImage, patch::Dependency};
 use kagari_base::cancellation::CancellationToken;
@@ -12,7 +11,7 @@ use kagari_exec::{
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
 };
 
 pub(super) fn relocate(
@@ -79,7 +78,6 @@ pub(super) enum Kind {
 
 pub(super) struct Selection {
     pub(super) bodies: Vec<Option<JitBody>>,
-    pub(super) selected: Vec<Weak<Body>>,
     pub(super) origins: Box<[u32]>,
     pub(super) slots: usize,
     pub(super) kind: Kind,
@@ -371,10 +369,11 @@ impl Selection {
         let mut isolated = kind == Kind::Alone;
         let mut pending = VecDeque::from([(root.address, true)]);
         let mut visited = HashSet::new();
-        let mut public = Vec::new();
-        let mut private = Vec::new();
+        root.sample.count.store(SKIP, Ordering::Relaxed);
+        let mut origins = Vec::new();
+        let mut bodies = Vec::new();
+        let mut locals = HashMap::new();
         let mut budget = RECOVERY_WORK;
-        let mut publish = WORK_LIMIT;
         let mut omitted = Vec::new();
         while let Some((i, demand)) = pending.pop_front() {
             if (i == u32::MAX && i != root.address) || !visited.insert(i) {
@@ -395,7 +394,11 @@ impl Selection {
             }
             // Discover the graph from the current checked inputs. Neither
             // a previous artifact nor a recycled address is evidence here.
-            let Some(left) = charge(&body.input, budget) else {
+            let left = charge(&body.input, budget);
+            if i == root.address && left.is_none_or(|n| n < RECOVERY_WORK - WORK_LIMIT) {
+                return Err("tiered root exceeds the work budget");
+            }
+            let Some(left) = left else {
                 if demand {
                     omitted.push(Dependency::Definition(body.id));
                 }
@@ -413,48 +416,6 @@ impl Selection {
                 // Constructing a closure does not sample its body.
                 pending.extend(lexical_inputs(&projected).map(|i| (i, false)));
             }
-            // Publishing a sibling has a separate, smaller budget. A
-            // private copy stays available irrespective of that decision.
-            if demand
-                && public.len() < BODY_LIMIT
-                && body.id.image == root.id.image
-                && (i == root.address || snapshot.current(i).is_none())
-                && (i == root.address
-                    || match body.sample.selection_kind() {
-                        Kind::Alone => false,
-                        Kind::Recovery => true,
-                        _ => !recover || snapshot.general(body).is_some(),
-                    })
-                && let Some(left) = charge(&body.input, publish)
-            {
-                publish = left;
-                public.push((body, projected));
-            } else if i == root.address {
-                root.sample.count.store(SKIP, Ordering::Relaxed);
-                return Err("tiered root exceeds the work budget");
-            } else {
-                private.push((body, projected));
-            }
-        }
-        if public.is_empty() {
-            root.sample.count.store(SKIP, Ordering::Relaxed);
-            return Err("tiered root exceeds the work budget");
-        }
-        // Only this root exhausted its context. Keep all available
-        // private inputs, but let siblings request their own full budget.
-        if !omitted.is_empty() {
-            private.extend(public.drain(1..));
-        }
-        let mut selected = Vec::with_capacity(public.len());
-        let prefix = public.len();
-        let mut origins = Vec::new();
-        let mut bodies = Vec::new();
-        let mut locals = HashMap::new();
-        for (body, projected) in public.into_iter().chain(private) {
-            if bodies.len() < prefix {
-                selected.push(Arc::downgrade(body));
-                body.sample.count.store(SKIP, Ordering::Relaxed);
-            }
             locals.insert(body.address, bodies.len() as u32);
             origins.push(body.address);
             bodies.push(Some(projected));
@@ -463,7 +424,6 @@ impl Selection {
         origins.resize(bodies.len(), u32::MAX);
         Ok(Some(Self {
             bodies,
-            selected,
             origins: origins.into_boxed_slice(),
             slots: snapshot.slots,
             omitted,
@@ -475,16 +435,6 @@ impl Selection {
                 Kind::Cold
             },
         }))
-    }
-
-    pub(super) fn grouped(&self) -> bool {
-        self.bodies.iter().skip(1).any(Option::is_some)
-    }
-
-    pub(super) fn retry(&self) {
-        for body in self.selected.iter().filter_map(Weak::upgrade) {
-            body.sample.count.store(LOOP, Ordering::Relaxed);
-        }
     }
 }
 

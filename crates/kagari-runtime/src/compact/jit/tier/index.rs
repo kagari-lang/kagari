@@ -308,34 +308,10 @@ impl Cursor {
         let mut next = (**prior).clone();
         next.prune(64, &CancellationToken::default())
             .expect("private token");
-        // Do not trade away working general entries when any valid or
-        // detached sibling would still pin the batch. Inspect at most one
-        // bounded public prefix, outside the writer guard.
-        let victims = evict
-            .map(|batch| {
-                let rows = batch.origins[..batch.published]
-                    .iter()
-                    .filter_map(|&address| prior.body(address))
-                    .filter(move |body| {
-                        prior.index.get(body.id).is_some_and(|row| {
-                            Arc::ptr_eq(&row.code.batch, batch) && general_only(row)
-                        })
-                    });
-                (batch, rows)
-            })
-            .and_then(|(batch, rows)| {
-                let key = Arc::as_ptr(batch) as usize;
-                (rows.clone().count() == *next.index.allocations.get(&key)?).then_some(rows)
-            });
-        if let Some(rows) = victims.clone() {
-            for body in rows {
-                next.index.remove(body.id);
-            }
+        if evict.is_some() {
+            next.index.remove(root.id);
         }
-        let removed = victims.is_some() || next.detached.size() != prior.detached.size();
-        if !removed && prior.detached.is_empty() {
-            return;
-        }
+        let removed = evict.is_some() || next.detached.size() != prior.detached.size();
         let current = self.current.lock().expect("publication");
         if current.as_ptr() != Arc::as_ptr(state) || !Arc::ptr_eq(&state.read(), prior) {
             return;
@@ -345,8 +321,8 @@ impl Cursor {
                 return state.fail("tiered publication counter exhausted");
             };
             next.cutoff = generation;
-            for body in victims.into_iter().flatten() {
-                body.sample.retry(Retry::Ready(Kind::Recovery));
+            if evict.is_some() {
+                root.sample.retry(Retry::Ready(Kind::Recovery));
             }
         }
         let cutoff = next.cutoff;
