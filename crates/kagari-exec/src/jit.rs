@@ -1,4 +1,5 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
+mod calls;
 mod context;
 #[cfg(feature = "jit-dump")]
 pub mod diagnostics;

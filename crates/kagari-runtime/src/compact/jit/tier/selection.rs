@@ -1,6 +1,11 @@
 //! A worker request visits only the bounded set of direct inputs. The
 //! caller's linked instructions continue to own the ordinary fallback.
-use super::{BODY_LIMIT, Body, LOOP, RECOVERY_WORK, Retry, SKIP, Snapshot, WORK_LIMIT, charge};
+use super::{
+    BODY_LIMIT, Body, JitCache, JitPreparationError, JitSnapshot, LOOP, RECOVERY_WORK, Retry, SKIP,
+    WORK_LIMIT, charge,
+};
+use crate::code::{BodyIndex, ProgramImage};
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{CallTarget, Constructor, ConstructorKind, JitBody, JitInstruction, ScalarTerminator},
@@ -63,145 +68,361 @@ pub(super) struct Selection {
     pub(super) retained: bool,
 }
 
-impl Selection {
-    pub(super) fn new(snapshot: &Snapshot, root: &Arc<Body>) -> Result<Option<Self>, &'static str> {
-        if !snapshot.matches(root) || snapshot.index.get(root.address).is_some() {
-            return Ok(None);
+/// Only lexical edges keep the original projected address. Ordinary calls
+/// consume the frozen route, even if the old address now holds a sibling.
+fn project(
+    snapshot: &JitSnapshot,
+    source: &Body,
+    input: &JitBody,
+    image: u64,
+    program: Option<&ProgramImage>,
+) -> JitBody {
+    let mut result = input.clone();
+    let Some(program) = program else {
+        return result;
+    };
+    relocate(&mut result, source.id.local as usize, |wire| {
+        let address = u32::try_from(wire).ok()?;
+        let old = snapshot.body(address)?.id;
+        let new = program.native_target(BodyIndex::new(address))?.body.id();
+        (old.image == source.id.image && new == old).then_some(address)
+    });
+    if source.id.image != image {
+        // An indirect miss uses the root's closure directory. Signature
+        // numbers are local to a verification product, unlike live tags.
+        for op in result.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+            if let JitInstruction::Dispatch(group) = op {
+                group.signature = None;
+            }
         }
-        let recover = root.initial.get().is_some();
-        let mut pending = Vec::new();
-        let mut imports = VecDeque::new();
-        let mut visited = HashSet::new();
-        let mut borrowed = Vec::new();
-        let mut selected = Vec::new();
-        let mut origins = Vec::new();
-        let mut bodies = Vec::new();
-        let mut locals = HashMap::new();
-        let mut budget = WORK_LIMIT;
-        pending.push(root.address);
-        while let Some(i) = pending.pop() {
-            if selected.len() == BODY_LIMIT {
-                break;
-            }
-            if !visited.insert(i) {
-                continue;
-            }
-            if snapshot.index.get(i).is_some() {
-                if recover {
-                    imports.push_back(i);
-                }
-                continue;
-            }
-            let Some(body) = snapshot.body(i) else {
-                continue;
-            };
-            if body.id.image != root.id.image
-                || (recover
-                    && (body.initial.get().is_none() || (i != root.address && body.exact_loop())))
+    }
+    rebind(&mut result, program);
+    result
+}
+
+fn rebind(result: &mut JitBody, program: &ProgramImage) {
+    for op in result
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instructions)
+    {
+        if let JitInstruction::Direct(call) = op
+            && let Some(slot) = call.slot
+        {
+            // Relocation already proved a surviving original edge. Its
+            // verified physical window is independent of earlier revisions.
+            if call.target != u32::MAX as usize
+                && program
+                    .direct_target(slot)
+                    .is_some_and(|(index, _)| index.index() as usize == call.target)
             {
                 continue;
             }
-            let mut input = body.input.lock().expect("private projection");
-            let Some(projection) = input.as_deref() else {
-                continue;
-            };
-            let isolated = matches!(projection.retry, Retry::Alone | Retry::Waiting(_));
-            if i != root.address && isolated {
+            call.target = program
+                .inline_target(slot)
+                .map_or(u32::MAX, |index| index.index()) as usize;
+        }
+    }
+}
+
+fn lexical_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
+    let instructions = || body.blocks.iter().flat_map(|block| &block.instructions);
+    let dispatch = instructions()
+        .filter_map(|op| match op {
+            JitInstruction::Dispatch(group) => {
+                Some(group.arms.iter().map(|site| site.target as u32))
+            }
+            _ => None,
+        })
+        .flatten();
+    body.blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::Construct(Constructor {
+                kind: ConstructorKind::Closure(target),
+                ..
+            }) => Some(target.index() as u32),
+            JitInstruction::Allocate(plan) => match plan.site.kind {
+                ConstructorKind::Closure(target) => Some(target.index() as u32),
+                _ => None,
+            },
+            _ => None,
+        })
+        .chain(dispatch)
+}
+
+fn direct_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
+    body.blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::Direct(call) if call.target != u32::MAX as usize => {
+                Some(call.target as u32)
+            }
+            JitInstruction::Call(site) => match site.target {
+                CallTarget::Current(target) | CallTarget::Helper(target) if target != u32::MAX => {
+                    Some(target)
+                }
+                CallTarget::Interface {
+                    implementation: Some(target),
+                    ..
+                } => Some(target.index() as u32),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
+fn densify(bodies: &mut Vec<Option<JitBody>>, locals: &HashMap<u32, u32>) {
+    let missing = bodies
+        .iter()
+        .position(Option::is_none)
+        .unwrap_or(bodies.len());
+    let mut used = false;
+    for (local, input) in bodies.iter_mut().enumerate() {
+        if let Some(input) = input {
+            relocate(input, local, |i| {
+                // The last ABI address is a legal root but also the
+                // projected hole marker. Never resolve a hole through it.
+                Some(
+                    u32::try_from(i)
+                        .ok()
+                        .filter(|&i| i != u32::MAX)
+                        .and_then(|i| locals.get(&i).copied())
+                        .unwrap_or_else(|| {
+                            used = true;
+                            missing as u32
+                        }),
+                )
+            });
+        }
+    }
+    if used && missing == bodies.len() {
+        bodies.push(None);
+    }
+}
+
+impl JitCache {
+    /// A patch reference has a checked signature but no local body. Complete
+    /// its call plan after resolving the installed projection, before wire
+    /// relocation can discard the reference.
+    pub(crate) fn link_references(
+        &self,
+        bodies: &mut [Option<JitBody>],
+        slots: &[Option<FunctionRef>],
+        program: &ProgramImage,
+        cancel: &CancellationToken,
+    ) -> Result<(), JitPreparationError> {
+        let supplied = bodies.len();
+        if slots.len() == supplied {
+            return Ok(());
+        }
+        let snapshot = self.state.read();
+        for body in bodies.iter_mut().flatten() {
+            let locals = [body.refs.len(), body.slots.len()];
+            for op in body
+                .blocks
+                .iter_mut()
+                .flat_map(|block| &mut block.instructions)
+            {
+                cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+                let JitInstruction::Call(site) = op else {
+                    continue;
+                };
+                let CallTarget::Current(wire) = site.target else {
+                    continue;
+                };
+                if (wire as usize) < supplied || site.self_tail {
+                    continue;
+                }
+                let Some(&Some(slot)) = slots.get(wire as usize) else {
+                    continue;
+                };
+                let Some(address) = program.inline_target(slot) else {
+                    continue;
+                };
+                let Some(source) = snapshot.body(address.index()) else {
+                    continue;
+                };
+                if program
+                    .ordinary(slot)
+                    .is_none_or(|target| target.id() != source.id)
+                {
+                    continue;
+                }
+                let callee = &source.input;
+                let group = callee
+                    .group_result
+                    .map(|result| (result.words.width(), result.root));
+                if let Some(mut direct) = site.direct(
+                    locals,
+                    wire,
+                    None,
+                    callee.scalar_receiver,
+                    [callee.ref_count as u32, callee.param_count as u32],
+                    group,
+                ) {
+                    direct.slot = Some(slot);
+                    *op = JitInstruction::Direct(Box::new(direct));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep patch wires as the public prefix. An unchanged input can be
+    /// imported for a private call independently of its machine-code state.
+    pub(crate) fn expand(
+        &self,
+        bodies: &mut Vec<Option<JitBody>>,
+        program: &ProgramImage,
+        cancel: &CancellationToken,
+    ) -> Result<(), JitPreparationError> {
+        let snapshot = self.state.read();
+        let origins: Vec<_> = bodies
+            .iter()
+            .map(|body| body.as_ref().and_then(|b| b.ssa.origin))
+            .collect();
+        let mut locals = HashMap::new();
+        let mut pending = VecDeque::new();
+        for (i, body) in bodies.iter_mut().enumerate() {
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            let Some(body) = body else { continue };
+            locals.insert(origins[i].expect("linked native origin"), i as u32);
+            relocate(body, i, |wire| origins.get(wire).copied().flatten());
+            rebind(body, program);
+            pending.extend(direct_inputs(body).chain(lexical_inputs(body)));
+        }
+        let mut budget = RECOVERY_WORK;
+        let mut visited = HashSet::new();
+        while let Some(address) = pending.pop_front() {
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            if address == u32::MAX || locals.contains_key(&address) || !visited.insert(address) {
                 continue;
             }
-            let projected = &projection.body;
-            let Some(left) = charge(projected, budget) else {
-                if i == root.address {
-                    input.take();
-                    body.sample.store(SKIP, Ordering::Relaxed);
-                    return Err("tiered root exceeds the work budget");
-                }
+            let Some(source) = snapshot.body(address) else {
+                continue;
+            };
+            let Some(target) = program.native_target(BodyIndex::new(address)) else {
+                continue;
+            };
+            if target.body.id() != source.id {
+                continue;
+            }
+            let input = &source.input;
+            let Some(left) = charge(input, budget) else {
                 continue;
             };
             budget = left;
-            if !isolated {
-                if let Some(initial) = body.initial.get() {
-                    if i == root.address {
-                        pending.extend(
-                            snapshot
-                                .affected
-                                .iter()
-                                .copied()
-                                .filter(|&address| snapshot.index.get(address).is_none()),
-                        );
-                    }
-                    pending.extend(initial.dependencies());
-                } else {
-                    for op in projected.blocks.iter().flat_map(|b| &b.instructions) {
-                        if let JitInstruction::Direct(site) = op
-                            && site.target != u32::MAX as usize
-                        {
-                            pending.push(site.target as u32);
-                        }
-                    }
-                }
+            let Ok(local) = u32::try_from(bodies.len()) else {
+                break;
+            };
+            if local == u32::MAX {
+                break;
             }
-            // Even if the last representable address is the root, no
-            // unresolved edge may resolve to it. Keep ordinary replay.
-            if i != u32::MAX {
-                locals.insert(i, selected.len() as u32);
-            }
-            selected.push(Arc::downgrade(body));
-            origins.push(i);
-            bodies.push(Some(projected.clone()));
-            body.sample.store(SKIP, Ordering::Relaxed);
+            let projected = project(&snapshot, source, input, program.image_id(), Some(program));
+            pending.extend(direct_inputs(&projected).chain(lexical_inputs(&projected)));
+            locals.insert(address, local);
+            bodies.push(Some(projected));
         }
-        if selected.is_empty() {
+        densify(bodies, &locals);
+        Ok(())
+    }
+}
+
+impl Selection {
+    pub(super) fn new(
+        snapshot: &JitSnapshot,
+        root: &Arc<Body>,
+        program: Option<&ProgramImage>,
+    ) -> Result<Option<Self>, &'static str> {
+        if !snapshot.matches(root) || snapshot.current(root.address).is_some() {
             return Ok(None);
         }
-        // Several invalidated callers can share a much wider set of
-        // already-installed inputs. Bound their combined work separately
-        // from the number of entries the worker can publish. A truncated
-        // private graph can lose more direct calls than it recovers.
-        budget += RECOVERY_WORK - WORK_LIMIT;
-        while let Some(i) = imports.pop_front() {
+        let recover = snapshot.general(root).is_some();
+        let mut pending = VecDeque::from([(root.address, true)]);
+        let mut visited = HashSet::new();
+        let mut public = Vec::new();
+        let mut private = Vec::new();
+        let mut budget = RECOVERY_WORK;
+        let mut publish = WORK_LIMIT;
+        let isolated = matches!(
+            *root.retry.lock().expect("retry"),
+            Retry::Alone | Retry::Waiting(_)
+        );
+        while let Some((i, demand)) = pending.pop_front() {
+            if (i == u32::MAX && i != root.address) || !visited.insert(i) {
+                continue;
+            }
             let Some(body) = snapshot.body(i) else {
                 continue;
             };
-            if i == u32::MAX || body.id.image != root.id.image {
+            // A predicted loop from a lexical value may run as a saved
+            // closure under another generation. It has its own admission.
+            if recover && !demand && body.hot.is_some() {
                 continue;
             }
-            let input = body.input.lock().expect("private input");
-            let Some(input) = input.as_ref() else {
+            // Discover the graph from the current checked inputs. Neither
+            // a previous artifact nor a recycled address is evidence here.
+            let Some(left) = charge(&body.input, budget) else {
                 continue;
-            };
-            let Some(left) = charge(&input.body, budget) else {
-                // No partial installation. Active definitions still have
-                // their general code. A later edit can request them again.
-                return Err("tiered recovery exceeds the work budget");
             };
             budget = left;
-            if let Some(initial) = body.initial.get() {
-                imports.extend(
-                    initial
-                        .dependencies()
-                        .filter(|&j| visited.insert(j) && snapshot.index.get(j).is_some()),
-                );
+            let projected = project(snapshot, body, &body.input, root.id.image, program);
+            if !isolated {
+                pending.extend(direct_inputs(&projected).map(|i| (i, demand)));
+                // Constructing a closure does not sample its body.
+                pending.extend(lexical_inputs(&projected).map(|i| (i, false)));
             }
-            locals.insert(i, bodies.len() as u32);
-            borrowed.push(Arc::downgrade(body));
-            origins.push(i);
-            bodies.push(Some(input.body.clone()));
+            // Publishing a sibling has a separate, smaller budget. A
+            // private copy stays available irrespective of that decision.
+            if demand
+                && public.len() < BODY_LIMIT
+                && body.id.image == root.id.image
+                && snapshot.current(i).is_none()
+                && (!recover || snapshot.general(body).is_some())
+                && (i == root.address
+                    || !matches!(
+                        *body.retry.lock().expect("retry"),
+                        Retry::Alone | Retry::Waiting(_)
+                    ))
+                && let Some(left) = charge(&body.input, publish)
+            {
+                publish = left;
+                public.push((body, projected));
+            } else if i == root.address {
+                root.sample.store(SKIP, Ordering::Relaxed);
+                return Err("tiered root exceeds the work budget");
+            } else {
+                private.push((body, projected));
+            }
         }
-        let missing = bodies.len() as u32;
-        let mut used = false;
-        for (local, input) in bodies.iter_mut().enumerate() {
-            relocate(input.as_mut().unwrap(), local, |i| {
-                Some(*locals.get(&(i as u32)).unwrap_or_else(|| {
-                    used = true;
-                    &missing
-                }))
-            });
+        if public.is_empty() {
+            root.sample.store(SKIP, Ordering::Relaxed);
+            return Err("tiered root exceeds the work budget");
         }
-        if used {
-            bodies.push(None);
-            origins.push(u32::MAX);
+        let mut selected = Vec::with_capacity(public.len());
+        let mut borrowed = Vec::with_capacity(private.len());
+        let mut origins = Vec::new();
+        let mut bodies = Vec::new();
+        let mut locals = HashMap::new();
+        for (members, destination, publish) in [
+            (public, &mut selected, true),
+            (private, &mut borrowed, false),
+        ] {
+            for (body, projected) in members {
+                locals.insert(body.address, bodies.len() as u32);
+                destination.push(Arc::downgrade(body));
+                origins.push(body.address);
+                bodies.push(Some(projected));
+                if publish {
+                    body.sample.store(SKIP, Ordering::Relaxed);
+                }
+            }
         }
+        densify(&mut bodies, &locals);
+        origins.resize(bodies.len(), u32::MAX);
         Ok(Some(Self {
             bodies,
             selected,
@@ -216,27 +437,27 @@ impl Selection {
         self.selected.len() > 1 || !self.borrowed.is_empty()
     }
 
-    pub(super) fn stale(&self, snapshot: &Snapshot) -> bool {
-        self.borrowed.iter().any(|b| {
-            b.upgrade()
-                .is_none_or(|b| !snapshot.matches(&b) || snapshot.index.get(b.address).is_none())
-        }) || self.selected.iter().enumerate().any(|(i, target)| {
-            target.upgrade().is_none_or(|body| {
-                if self.retained && i == 0 {
-                    return !snapshot.admits(&body);
-                }
-                !snapshot.matches(&body)
-                    || snapshot.index.get(body.address).is_some() != self.retained
+    pub(super) fn stale(&self, snapshot: &JitSnapshot) -> bool {
+        self.borrowed
+            .iter()
+            .any(|b| b.upgrade().is_none_or(|b| !snapshot.matches(&b)))
+            || self.selected.iter().enumerate().any(|(i, target)| {
+                target.upgrade().is_none_or(|body| {
+                    if self.retained && i == 0 {
+                        return !snapshot.admits(&body);
+                    }
+                    !snapshot.matches(&body)
+                        || (!self.retained && snapshot.current(body.address).is_some())
+                })
             })
-        })
     }
 
     pub(super) fn retry(&self) {
         if self.retained {
             if let Some(root) = self.selected[0].upgrade() {
                 root.hot
-                    .get()
-                    .map_or(&root.sample, |hot| &hot.sample)
+                    .as_ref()
+                    .unwrap_or(&root.sample)
                     .store(LOOP, Ordering::Relaxed);
             }
             return;
@@ -257,6 +478,25 @@ mod tests {
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::native::jit::project_image;
     use kagari_exec::jit::{Allocation, AllocationLayout};
+
+    #[test]
+    fn a_missing_edge_cannot_bind_the_last_abi_address() {
+        let cancel = CancellationToken::default();
+        let program = verify(calling_product(i32_constant(7), false));
+        let mut bodies = project_image(&program, &cancel).unwrap();
+        let caller = bodies[0].as_mut().unwrap();
+        let JitInstruction::Direct(call) = &mut caller.blocks[0].instructions[0] else {
+            unreachable!()
+        };
+        call.target = u32::MAX as usize;
+        densify(&mut bodies, &HashMap::from([(u32::MAX, 1)]));
+        let JitInstruction::Direct(call) = &bodies[0].as_ref().unwrap().blocks[0].instructions[0]
+        else {
+            unreachable!()
+        };
+        assert!(bodies[call.target].is_none());
+        assert!(bodies[1].is_some());
+    }
 
     #[test]
     fn dense_selection_keeps_holes_distinct_from_recycled_addresses_and_closure_wires() {
@@ -296,8 +536,8 @@ mod tests {
             layout,
         })));
         let changes = Changes::prepare(4, vec![], bodies, (0, &[]), None, &cancel).unwrap();
-        let (snapshot, _) = changes.apply(Snapshot::default(), &cancel).unwrap();
-        let batch = Selection::new(&snapshot, snapshot.body(2).unwrap())
+        let (snapshot, _) = changes.apply(JitSnapshot::default(), &cancel).unwrap();
+        let batch = Selection::new(&snapshot, snapshot.body(2).unwrap(), None)
             .unwrap()
             .unwrap();
         let mut caller = batch.bodies[0].clone().unwrap();

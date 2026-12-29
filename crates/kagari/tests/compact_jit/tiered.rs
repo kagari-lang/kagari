@@ -524,6 +524,49 @@ fn required_entry_is_already_installed_before_the_first_call() {
 }
 
 #[test]
+fn retained_dispatch_reports_the_actual_child_trap_after_an_unrelated_edit() {
+    const FILE: &str = "memory:///retained-dispatch.kgr";
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/retained-dispatch.kgr");
+    let cancel = CancellationToken::default();
+    for jit in [false, true] {
+        let input = compile(FILE, SOURCE, &cancel);
+        let program = if jit {
+            link_jit(input, &cancel)
+        } else {
+            core_engine(&cancel).unwrap().link(input, &cancel).unwrap()
+        }
+        .into_shared();
+        let save = program.bind::<(i32,), ()>("save").unwrap();
+        let invoke = program.bind::<(), i32>("invoke").unwrap();
+        let mut actor = program.runtime(Default::default());
+        actor.call(save, (0,)).unwrap();
+        let changed = compile(FILE, &SOURCE.replace("41", "42"), &cancel);
+        let (patch, owners) = replacement(
+            changed.program(),
+            function_ref(&changed, "version").index(),
+            &cancel,
+        );
+        let base = program.patch_base();
+        let bytes = patch
+            .encode(base.directory().unwrap().predecessor(), &cancel)
+            .unwrap();
+        program
+            .publish(base.prepare_bytes(&bytes, &owners, &cancel).unwrap())
+            .unwrap();
+        let before = actor.jit_entries();
+        let error = actor.call(invoke, ()).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(actor.jit_entries() > before, jit);
+        let at = error.location().unwrap();
+        assert_eq!(at.epoch(), 0);
+        let source = at.source().unwrap();
+        assert_eq!(source.uri(), FILE);
+        let span = source.span();
+        assert_eq!(&SOURCE[span.start as usize..span.end as usize], "14 / x");
+    }
+}
+
+#[test]
 fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     const FILE: &str = "memory:///retained-loop.kgr";
     const OLD: &str = include_str!("../fixtures/embedding/jit/retained-loop-v1.kgr");

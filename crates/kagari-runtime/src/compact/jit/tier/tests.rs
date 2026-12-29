@@ -4,11 +4,15 @@ use crate::{
     code::{
         Bindings, BodyIndex, Published, Revision,
         compiled::CompiledCode,
-        tests::{calling_product, i32_constant, projection::ProjectionOnly, verify, wire_draft},
+        tests::{
+            calling_product, i32_constant, projection::ProjectionOnly, source_free_product, verify,
+            wire_draft,
+        },
     },
     compact::jit::JitPreparationConfig,
     vm::{RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
+use kagari_bytecode::patch::Function;
 use kagari_exec::{
     abi::{
         native::NativeCodeOwner,
@@ -91,7 +95,7 @@ fn empty() -> JitBody {
 }
 
 fn captures(image: &Revision) -> usize {
-    let CompiledCode::Tiered(tier) = &image.compiled else {
+    let CompiledCode::Jit(tier) = &image.compiled else {
         panic!("expected a tiered image");
     };
     assert_eq!(tier.epoch(), 0);
@@ -134,7 +138,7 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     // installation between two lookups from one activation.
     let (queue, receiver) = Queue::channel(1);
     let published = queue.published.clone();
-    let tier = Tiered::new(queue, vec![Some(empty()), Some(empty()), Some(empty())]);
+    let tier = JitCache::new(queue, vec![Some(empty()), Some(empty()), Some(empty())]);
     let backend = UnitCompiler::default();
     let request = |index| {
         for _ in 0..COLD {
@@ -191,10 +195,91 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(owners.iter().all(|weak| weak.upgrade().is_none()));
 }
 
+#[derive(Debug, Default)]
+struct Inputs(Mutex<Vec<Option<JitBody>>>);
+
+// SAFETY: record compiler inputs without supplying executable addresses.
+unsafe impl JitPreparation for Inputs {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        *self.0.lock().unwrap() = bodies.to_vec();
+        ProjectionOnly::default().prepare(bodies, cancel)
+    }
+}
+
 #[test]
-fn a_declined_batch_does_not_disqualify_an_independent_callee() {
-    let (queue, receiver) = Queue::channel(1);
-    let clock = queue.published.clone();
+fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
+    let cancel = CancellationToken::default();
+    for tiered in [false, true] {
+        let backend = Arc::new(Inputs::default());
+        let mut config = JitPreparationConfig::eager(backend.clone(), false);
+        if tiered {
+            config.enable_tiering().unwrap();
+        }
+        let program = calling_product(i32_constant(42), false);
+        let helper = program.functions[1].identity.clone();
+        let base = Published::link_initial(
+            source_free_product(program, &cancel),
+            Bindings::default(),
+            &config,
+            &cancel,
+        )
+        .unwrap();
+        let slot = base.function_ref(&helper).unwrap();
+        let mut edit = patch::bodies(&base, calling_product(i32_constant(42), false));
+        edit.functions[1] = Function::Reference(helper);
+        backend.0.lock().unwrap().clear();
+        let draft = patch::prepare(&base, &edit, &cancel).unwrap();
+        let shared = SharedProgram::new(base.clone());
+        shared.publish(draft).unwrap();
+        let revision = shared.snapshot();
+        let cache = revision.compiled.backend().unwrap();
+        let snapshot = cache.state.read();
+        let helper_address = revision.code.inline_target(slot).unwrap().index();
+        assert_eq!(
+            snapshot.body(helper_address).unwrap().id,
+            base.revision.code.ordinary(slot).unwrap().id()
+        );
+        if tiered {
+            let root = revision
+                .code
+                .inline_target(revision.entry().unwrap())
+                .unwrap()
+                .index();
+            let selection = selection::Selection::new(
+                &snapshot,
+                snapshot.body(root).unwrap(),
+                Some(&revision.code),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(selection.selected.len(), 1);
+            assert_eq!(selection.borrowed.len(), 1);
+            CompileInput {
+                bodies: &selection.bodies,
+                slots: selection.slots,
+                required: None,
+            }
+            .compile(&*backend, &cancel)
+            .unwrap();
+        }
+        let graph = backend.0.lock().unwrap();
+        let [Some(caller), Some(child)] = graph.as_slice() else {
+            panic!("expected the supplied root and private input")
+        };
+        let JitInstruction::Direct(edge) = &caller.blocks[0].instructions[0] else {
+            panic!("expected an ordinary linked call")
+        };
+        assert_eq!((edge.slot, edge.target), (Some(slot), 1));
+        assert_eq!(child.ssa.origin, Some(helper_address));
+        assert_eq!(child, &snapshot.body(helper_address).unwrap().input);
+    }
+}
+
+fn caller_loop() -> JitBody {
     let mut caller = empty();
     caller.blocks[0].terminator = ScalarTerminator::Jump {
         target: 0,
@@ -211,7 +296,64 @@ fn a_declined_batch_does_not_disqualify_an_independent_callee() {
             result: JitSlot::Empty,
             args: CallArgs::default(),
         })));
-    let prior = Tiered::new(queue, vec![]);
+    caller
+}
+
+#[test]
+fn private_projection_is_independent_of_a_warm_callee() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = JitCache::new(queue, vec![Some(caller_loop()), Some(empty())]);
+    let select = || {
+        let snapshot = tier.state.read();
+        selection::Selection::new(&snapshot, snapshot.body(0).unwrap(), None)
+            .unwrap()
+            .unwrap()
+    };
+    let cold = select();
+    assert_eq!(cold.selected.len(), 2);
+    cold.retry();
+    for _ in 0..COLD {
+        tier.sample(1);
+    }
+    let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    receiver.try_recv().unwrap().run(&compiler, &clock);
+    let warm = select();
+    assert_eq!(warm.selected.len(), 1);
+    assert_eq!(warm.borrowed.len(), 1);
+    assert_eq!(warm.origins, cold.origins);
+    assert_eq!(warm.bodies, cold.bodies);
+}
+
+#[test]
+fn private_inputs_survive_public_limits_and_fall_back_at_the_graph_limit() {
+    for size in [WORK_LIMIT + 1, RECOVERY_WORK] {
+        let mut child = empty();
+        child.slots.resize(size, ValueType::I32);
+        let (queue, _) = Queue::channel(1);
+        let tier = JitCache::new(queue, vec![Some(caller_loop()), Some(child)]);
+        let snapshot = tier.state.read();
+        assert!(selection::Selection::new(&snapshot, snapshot.body(1).unwrap(), None).is_err());
+        let request = selection::Selection::new(&snapshot, snapshot.body(0).unwrap(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.selected.len(), 1);
+        assert_eq!(request.borrowed.len(), usize::from(size < RECOVERY_WORK));
+        let JitInstruction::Direct(call) =
+            &request.bodies[0].as_ref().unwrap().blocks[0].instructions[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(request.bodies[call.target].is_some(), size < RECOVERY_WORK);
+    }
+}
+
+#[test]
+fn a_declined_batch_does_not_disqualify_an_independent_callee() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let caller = caller_loop();
+    let prior = JitCache::new(queue, vec![]);
     let cancel = CancellationToken::default();
     let changes = Changes::prepare(
         2,
@@ -227,7 +369,7 @@ fn a_declined_batch_does_not_disqualify_an_independent_callee() {
     let mut commit = tier.stage(&prior, &changes, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
-    assert!(tier.state.read().retained.needs(Some(LeafExport::Slot(1))));
+    assert!(tier.state.read().body(0).unwrap().hot.is_some());
     let sample = |index| {
         for _ in 0..COLD {
             tier.sample(index);
@@ -261,8 +403,8 @@ fn last_worker_generation_preserves_visibility_across_destinations() {
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();
     clock.store(u64::MAX - 1, Ordering::Relaxed);
-    let cold = Tiered::new(queue.clone(), vec![Some(empty())]);
-    let tier = Tiered::new(queue, vec![Some(empty()), Some(empty())]);
+    let cold = JitCache::new(queue.clone(), vec![Some(empty())]);
+    let tier = JitCache::new(queue, vec![Some(empty()), Some(empty())]);
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     let publish = |index| {
         for _ in 0..COLD {
@@ -405,7 +547,16 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
     assert_eq!(charge(&body, WORK_LIMIT + 14), Some(0));
 }
 
-impl Tiered {
+impl JitCache {
+    /// Simulate an empty optional cache without changing the program.
+    pub(crate) fn clear_optional_entries(&self) {
+        let mut latest = self.state.latest.lock().unwrap();
+        let snapshot = Arc::make_mut(&mut latest);
+        snapshot.index = Entries::default();
+        snapshot.retained = Retained::default();
+        snapshot.exports = None;
+    }
+
     fn limit(&mut self, change: impl FnOnce(&mut State)) {
         let mut head = self.cursor.current.lock().unwrap();
         *head = Weak::new();
@@ -420,7 +571,7 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     let (queue, receiver) = Queue::channel(2);
     let published = queue.published.clone();
     let bodies = (0..BATCHES + 2).map(|_| Some(empty())).collect();
-    let mut tier = Tiered::new(queue, bodies);
+    let mut tier = JitCache::new(queue, bodies);
     tier.limit(|state| state.text_limit = 4 * BATCHES);
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     let request = |index| {
@@ -441,15 +592,7 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     assert_eq!(backend.0.load(Ordering::Relaxed), BATCHES + 1);
     // A full directory stops work without touching every cold input.
     let snapshot = tier.state.read();
-    assert!(
-        snapshot
-            .body(BATCHES as u32)
-            .unwrap()
-            .input
-            .lock()
-            .unwrap()
-            .is_some()
-    );
+    assert_eq!(snapshot.body(BATCHES as u32).unwrap().input, empty());
     drop(snapshot);
     let stats = tier.stats();
     assert_eq!((stats.batches, stats.entries), (BATCHES, BATCHES));
@@ -482,11 +625,11 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
     let before = backend.0.load(Ordering::Relaxed);
     assert!(!attempt());
     assert_eq!(backend.0.load(Ordering::Relaxed), before + 1);
-    let escaped = tier.state.read().body(0).unwrap().clone();
+    let escaped = tier.state.read().current(0).unwrap().clone();
     drop(tier);
     assert!(!attempt());
     assert_eq!(backend.0.load(Ordering::Relaxed), before + 1);
-    assert!(escaped.general(cutoff).is_some());
+    assert!(escaped.batch.generation <= cutoff);
     drop(escaped);
     assert!(attempt());
 }
@@ -496,7 +639,10 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
     const COUNT: usize = 1024;
     let compiler = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     let cancel = CancellationToken::default();
-    let prepare = |group, retire: bool| {
+    let prepare = |retire: bool| {
+        let linked =
+            Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+        let saved = linked.revision.code.resolved(BodyIndex::new(0)).capture();
         let bodies = vec![Some(empty()); COUNT];
         let image = compiler.prepare(&bodies, &cancel).unwrap();
         let retired = if retire {
@@ -504,16 +650,27 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
         } else {
             Vec::new()
         };
-        Changes::prepare(COUNT, retired, bodies, (group, &[]), Some(image), &cancel).unwrap()
+        let mut changes = Changes::prepare(
+            COUNT,
+            retired,
+            bodies,
+            (linked.revision.image_id(), &[]),
+            Some(image),
+            &cancel,
+        )
+        .unwrap();
+        // Attach the real owner to the one escaping synthetic entry.
+        Arc::get_mut(&mut changes.added[0]).unwrap().owner = Arc::downgrade(&saved.body.unit);
+        (changes, saved)
     };
-    let mut tier = Tiered::initial(None, prepare(0, false), &cancel).unwrap();
+    let (changes, mut retained) = prepare(false);
+    let mut tier = JitCache::initial(None, changes, &cancel).unwrap();
     let mut saved = Vec::new();
-    for group in 1..=3 {
+    for round in 1..=3 {
         let before = tier.state.read();
-        let exact = before.body(0).unwrap().clone();
         let sibling = Arc::downgrade(before.body(1).unwrap());
         drop(before);
-        let changes = prepare(group, true);
+        let (changes, current) = prepare(true);
         let next = tier.successor(None);
         // A successful private stage can still be discarded before switch.
         drop(next.stage(&tier, &changes, &cancel).unwrap().unwrap());
@@ -522,16 +679,33 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
         commit.finish();
         tier = next;
         assert!(sibling.upgrade().is_none());
-        assert_eq!((tier.stats().entries, tier.stats().batches), (COUNT, 1));
-        saved.push(exact);
+        assert_eq!(
+            (tier.stats().entries, tier.stats().batches),
+            (COUNT, round + 1)
+        );
+        assert_eq!(tier.stats().detached_entries, round);
+        saved.push(retained);
+        retained = current;
     }
     let owners = compiler.1.lock().unwrap();
-    for (i, exact) in saved.into_iter().enumerate() {
-        assert!(owners[i].upgrade().is_some());
-        assert!(exact.general(0).is_some());
-        drop(exact);
+    for (i, selection) in saved.into_iter().enumerate() {
+        let id = selection.body.id();
+        {
+            let view = tier.capture(tier.epoch());
+            let (exact, current) = view.machine(id).unwrap();
+            assert!(!current);
+            assert_eq!(exact.batch.generation, 0);
+            assert!(owners[i].upgrade().is_some());
+        }
+        drop(selection);
+        let mut snapshot = tier.state.latest.lock().unwrap();
+        Arc::make_mut(&mut snapshot)
+            .invalidate(&[], &cancel)
+            .unwrap();
+        assert!(snapshot.index.get(id).is_none());
         assert!(owners[i].upgrade().is_none());
     }
+    assert_eq!(tier.stats().batches, 1);
     assert!(owners.last().unwrap().upgrade().is_some());
     drop(tier);
     assert!(owners.last().unwrap().upgrade().is_none());
@@ -563,40 +737,70 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         &cancel,
     )
     .unwrap();
-    let (mut snapshot, _) = changes.apply(Snapshot::default(), &cancel).unwrap();
+    let (mut snapshot, _) = changes.apply(JitSnapshot::default(), &cancel).unwrap();
     snapshot.invalidate(&[3], &cancel).unwrap();
-    let selection = super::selection::Selection::new(&snapshot, snapshot.body(0).unwrap())
+    let mut graph = snapshot.clone();
+    let root = graph.body(0).unwrap();
+    let mut caller = empty();
+    for target in [1, 2] {
+        caller.blocks[0]
+            .instructions
+            .push(JitInstruction::Call(CallSite {
+                pc: 0,
+                self_tail: false,
+                target: CallTarget::Current(target),
+                args: CallArgs::default(),
+                result: JitSlot::Empty,
+            }));
+    }
+    graph
+        .inputs
+        .set_mut(0, Some(Body::new(0, root.id, Weak::new(), caller, LOOP)));
+    let selection = super::selection::Selection::new(&graph, graph.body(0).unwrap(), None)
         .unwrap()
         .unwrap();
     assert_eq!(&*selection.origins, &[0, 1, 2]);
-    let mut raced = snapshot.clone();
+    let mut raced = graph.clone();
     raced.invalidate(&[2], &cancel).unwrap();
     assert!(selection.stale(&raced));
-    assert!(!selection.stale(&snapshot));
+    assert!(!selection.stale(&graph));
 
-    // A borrowed projection that cannot fit must not produce a truncated
-    // graph. The original directory and both borrowed entries survive.
+    // An over-budget child retains a checked call. Recovery must still
+    // see the other input and cannot modify the published directory.
+    let mut oversized = empty();
+    oversized.slots = vec![ValueType::I32; RECOVERY_WORK];
+    graph.inputs.set_mut(
+        2,
+        Some(Body::new(
+            2,
+            graph.body(2).unwrap().id,
+            Weak::new(),
+            oversized,
+            SKIP,
+        )),
+    );
+    let bounded = selection::Selection::new(&graph, graph.body(0).unwrap(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&*bounded.origins, &[0, 1, u32::MAX]);
+    assert!(bounded.bodies[1].is_some() && bounded.bodies[2].is_none());
+    assert!(matches!(
+        bounded.bodies[0].as_ref().unwrap().blocks[0].instructions[1],
+        JitInstruction::Call(CallSite {
+            target: CallTarget::Current(2),
+            ..
+        })
+    ));
+    bounded.retry();
+    assert_eq!(graph.body(0).unwrap().sample.load(Ordering::Relaxed), LOOP);
+    assert!(graph.current(0).is_none());
+    assert_eq!(graph.index.count, 2);
+
     let root = snapshot.body(0).unwrap();
-    let sibling = snapshot.body(2).unwrap();
-    sibling.input.lock().unwrap().as_mut().unwrap().body.slots =
-        vec![ValueType::I32; RECOVERY_WORK];
-    assert!(super::selection::Selection::new(&snapshot, root).is_err());
-    assert!(snapshot.index.get(0).is_none());
-    assert_eq!(snapshot.index.count, 2);
-    sibling
-        .input
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .body
-        .slots
-        .clear();
-
     // A rejected group with just one public root already has a safe
     // general entry. Do not discard its inputs or hot-loop every call.
     let (queue, receiver) = Queue::channel(1);
-    let tier = Tiered::new(queue.clone(), vec![]);
+    let tier = JitCache::new(queue.clone(), vec![]);
     *tier.state.latest.lock().unwrap() = Arc::new(snapshot.clone());
     let sample = || {
         let view = tier.capture(tier.epoch());
@@ -605,7 +809,7 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
         }
         receiver.try_recv().ok()
     };
-    selection.retry();
+    root.sample.store(LOOP, Ordering::Relaxed);
     sample()
         .unwrap()
         .run(&ProjectionOnly::default(), &queue.published);
@@ -627,16 +831,16 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
             Arc::new(Code),
         )
     };
-    let mut batch = Batch::new(image, selection.origins, 1);
+    let mut batch = CompileResult::new(image, selection.origins, 1);
     batch.published = selection.selected.len();
     snapshot.install(&Arc::new(batch), &cancel).unwrap();
-    assert_eq!(snapshot.index.get(1).unwrap().batch.generation, 0);
+    assert_eq!(snapshot.current(1).unwrap().batch.generation, 0);
     let mut branch = snapshot.clone();
     branch.invalidate(&[0], &cancel).unwrap();
-    assert!(branch.index.get(1).is_some());
+    assert!(branch.current(1).is_some());
     snapshot.invalidate(&[2], &cancel).unwrap();
-    assert!(snapshot.index.get(0).is_none());
-    assert!(snapshot.index.get(1).is_some());
+    assert!(snapshot.current(0).is_none());
+    assert!(snapshot.current(1).is_some());
     assert_eq!(snapshot.index.count, 1);
 }
 
@@ -653,7 +857,7 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
             .with_assumptions(Box::new([1]));
         JitImage::new(vec![Some(caller), Some(unit_entry)], Arc::new(Code))
     };
-    let changes = Changes::prepare(
+    let mut changes = Changes::prepare(
         2,
         vec![],
         vec![Some(empty()); 2],
@@ -662,12 +866,12 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         &cancel,
     )
     .unwrap();
-    let tier = Tiered::initial(Some(queue), changes, &cancel).unwrap();
+    Arc::get_mut(&mut changes.added[0]).unwrap().hot = Some(AtomicU8::new(LOOP));
+    let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
     let mut view = tier.capture(tier.epoch());
     let saved = view.snapshot.body(0).unwrap().clone();
     // A previous retained installation leaves the sample counter on the
     // body even after its own version has gone away.
-    Retained::default().install(&saved, &saved.initial.get().unwrap().batch);
     for _ in 0..2 * LOOP {
         tier.sample_body(&saved, Some(&view), true);
     }
@@ -739,8 +943,8 @@ fn reclaim_with_headroom(free: usize) {
         &cancel,
     )
     .unwrap();
-    let tier = Tiered::initial(Some(queue), changes, &cancel).unwrap();
-    let run = |tier: &Tiered, index| {
+    let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
+    let run = |tier: &JitCache, index| {
         for _ in 0..COLD {
             tier.sample(index);
         }
@@ -800,7 +1004,7 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     )
     .unwrap();
     drop(linked);
-    let tier = Tiered::initial(Some(queue), changes, &cancel).unwrap();
+    let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
     let escaped = tier.state.read().body(0).unwrap().clone();
     let changes =
         Changes::prepare(1, vec![0], vec![Some(empty())], (1, &[]), None, &cancel).unwrap();
@@ -815,9 +1019,9 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
         next.sample_body(&escaped, Some(&cold), true);
     }
     receiver.try_recv().unwrap().run(&compiler, &clock);
-    assert!(escaped.general(cold.cutoff).is_none());
+    assert!(cold.machine(escaped.id).is_none());
     let current = next.capture(next.epoch());
-    assert!(escaped.general(current.cutoff).is_some());
+    assert!(current.machine(escaped.id).is_some());
     assert_eq!(
         (next.stats().entries, next.stats().detached_entries),
         (0, 1)
@@ -845,9 +1049,9 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
 #[test]
 fn missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job() {
     let (queue, receiver) = Queue::channel(1);
-    let mut tier = Tiered::new(queue, (0..129).map(|_| Some(empty())).collect());
+    let mut tier = JitCache::new(queue, (0..129).map(|_| Some(empty())).collect());
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-    let run = |tier: &Tiered, index| {
+    let run = |tier: &JitCache, index| {
         for _ in 0..COLD {
             tier.sample(index);
         }
@@ -877,7 +1081,7 @@ fn missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job() {
 #[test]
 fn queued_activity_breaks_ties_without_starving_earlier_arrivals() {
     let (queue, receiver) = Queue::channel(QUEUE);
-    let tier = Tiered::new(queue, (0..=QUEUE).map(|_| Some(empty())).collect());
+    let tier = JitCache::new(queue, (0..=QUEUE).map(|_| Some(empty())).collect());
     let sample = |index, count| {
         for _ in 0..count {
             tier.sample(index);

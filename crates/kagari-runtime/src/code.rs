@@ -67,7 +67,7 @@ use self::{
 use super::{
     compact::jit::{
         JitPreparationConfig, JitPreparationError,
-        tier::{Changes, Installed},
+        tier::{Changes, MachineCode},
     },
     heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
@@ -346,6 +346,14 @@ pub(super) struct Revision {
 }
 
 impl Revision {
+    fn shared(self) -> Arc<Self> {
+        let revision = Arc::new(self);
+        if let Some(cache) = revision.compiled.backend() {
+            cache.bind(Arc::downgrade(&revision));
+        }
+        revision
+    }
+
     pub(super) fn image_id(&self) -> u64 {
         self.code.image_id()
     }
@@ -630,36 +638,39 @@ impl Published {
             CodePreparation::Jit(config) => (*config).clone(),
             CodePreparation::Aot(_) => JitPreparationConfig::default(),
         };
+        let statics = statics::install(None, statics, &owners, &descriptors, cancel)?;
+        let image = ProgramImage {
+            descriptors,
+            addresses,
+            active_funcs,
+            closure_tags,
+            overflow,
+            literals,
+            interfaces,
+            statics,
+            host,
+            natives: natives.dispatch,
+            entry,
+        };
         let (compiled, _) = code.prepare(
             projected,
             NativeLink {
                 id: image_id,
                 units: &owners,
+                slots: &slots.wire_to_stable,
                 entry: wire_entry,
-                slots: active_funcs.len(),
+                image: &image,
                 retired: Vec::new(),
                 base: None,
             },
             cancel,
         )?;
-        let statics = statics::install(None, statics, &owners, &descriptors, cancel)?;
         Ok(Self {
-            revision: Arc::new(Revision {
+            revision: Revision {
                 compiled,
-                code: ProgramImage {
-                    descriptors,
-                    addresses,
-                    active_funcs,
-                    closure_tags,
-                    overflow,
-                    literals,
-                    interfaces,
-                    statics,
-                    host,
-                    natives: natives.dispatch,
-                    entry,
-                },
-            }),
+                code: image,
+            }
+            .shared(),
             reload: Arc::new(LineageReloadState {
                 root,
                 iterations,
@@ -750,7 +761,7 @@ pub(super) struct ClosureSite {
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
     pub(crate) native_index: Option<BodyIndex>,
-    pub(crate) aot: OnceLock<Box<Installed>>,
+    pub(crate) aot: OnceLock<Box<MachineCode>>,
     pub(super) values: Option<Box<Frame>>,
     pub(super) local_refs: usize,
     pub(super) local_roots: Option<Arc<LocalRoots>>,

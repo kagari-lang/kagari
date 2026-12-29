@@ -199,7 +199,13 @@ current implementation may rely on the same adopted binding throughout
 the invocation. Pair each implementation with its own pre-entry stack
 bound. Include both in the image text charge. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
-image has the expected body count and stores it with the exact verified code lease.
+image has the expected body count. Its native snapshot owns optional code
+independently of the exact verified definition. Only the backend can
+authorize the final current entry for a retained generation. It must work
+with zero credit, no active binding tables and no pending child frames.
+An unframed leaf alone cannot certify its caller. If an inlined allocator
+would use the caller's epoch for an adopted child, keep the general path
+for that retained invocation.
 
 For a switch with an I32 carrier, projection can record a
 [selection](../../crates/kagari-exec/src/jit.rs) over a consecutive

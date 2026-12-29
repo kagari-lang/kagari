@@ -208,22 +208,33 @@ impl JitPreparationConfig {
         Ok(queue)
     }
 
-    pub(crate) fn prepare(
-        &self,
-        bodies: &[Option<JitBody>],
-        entry: Option<FunctionRef>,
-        cancel: &CancellationToken,
-    ) -> Result<JitImage, JitPreparationError> {
-        let result = self
-            .compiler
+    pub(crate) fn backend(&self) -> &dyn JitPreparation {
+        self.compiler
             .as_ref()
             .expect("enabled JIT")
             .backend
-            .prepare(bodies, cancel);
+            .as_ref()
+    }
+}
+
+/// Dense checked projection for an eager batch or bounded worker graph.
+pub(crate) struct CompileInput<'a> {
+    pub(crate) bodies: &'a [Option<JitBody>],
+    pub(crate) slots: usize,
+    pub(crate) required: Option<FunctionRef>,
+}
+
+impl CompileInput<'_> {
+    pub(crate) fn compile(
+        self,
+        backend: &dyn JitPreparation,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let result = backend.prepare(self.bodies, cancel);
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = result?;
-        if self.require_entry
-            && let Some(id) = entry
+        validate(&image, self.bodies, self.slots, cancel)?;
+        if let Some(id) = self.required
             && image.entry(id.index()).is_none()
         {
             return Err(JitPreparationError::UnsupportedEntry(

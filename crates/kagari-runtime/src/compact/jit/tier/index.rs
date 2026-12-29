@@ -1,6 +1,6 @@
 //! Immutable entry pages and reverse edges for the optimizations that
 //! actually survived lowering. Address reuse always removes the old row first.
-use super::{Batch, Body, Cursor, Exports, Installed, Reset, Snapshot, State};
+use super::{Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, MachineCode, Reset, State};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitLeafBinding, LeafExport};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
@@ -16,12 +16,24 @@ use std::{
 };
 
 const WIDTH: usize = 64;
-type Page = [Option<Installed>; WIDTH];
+type Page = [Option<CachedEntry>; WIDTH];
+
+/// A general entry implements the same checked root in every view. Only
+/// the current path may rely on mutable facts of this snapshot.
+#[derive(Clone)]
+pub(super) struct CachedEntry {
+    pub(super) code: MachineCode,
+    pub(super) current: bool,
+}
+
+fn page(id: BodyId) -> (u64, u32) {
+    (id.image, id.local / WIDTH as u32)
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Entries {
     // Page numbers are assigned by the runtime, independent of script keys.
-    pages: HashTrieMapSync<u32, Box<Page>, FxBuildHasher>,
+    pages: HashTrieMapSync<(u64, u32), Box<Page>, FxBuildHasher>,
     consumers: HashTrieMapSync<u32, HashTrieSetSync<u32>>,
     allocations: HashTrieMapSync<usize, usize>,
     edges: usize,
@@ -33,12 +45,8 @@ pub(super) struct Entries {
 
 impl Entries {
     #[inline]
-    pub(super) fn get(&self, address: u32) -> Option<&Installed> {
-        self.pages.get(&(address / WIDTH as u32))?[address as usize % WIDTH].as_ref()
-    }
-
-    pub(super) fn consumed(&self, address: u32) -> bool {
-        self.consumers.contains_key(&address)
+    pub(super) fn get(&self, id: BodyId) -> Option<&CachedEntry> {
+        self.pages.get(&page(id))?[id.local as usize % WIDTH].as_ref()
     }
 
     pub(super) fn batches(&self) -> usize {
@@ -53,12 +61,9 @@ impl Entries {
         (self.pages.size() * size_of::<Page>()).saturating_add(self.edges * size_of::<u32>())
     }
 
-    fn insert(&mut self, address: u32, installed: Installed) {
-        let page = address / WIDTH as u32;
-        if !self.pages.contains_key(&page) {
-            self.pages
-                .insert_mut(page, Box::new(array::from_fn(|_| None)));
-        }
+    fn insert(&mut self, body: &Body, installed: MachineCode) {
+        let address = body.address;
+
         for dependency in installed.dependencies() {
             if !self.consumers.contains_key(&dependency) {
                 self.consumers
@@ -70,12 +75,27 @@ impl Entries {
                 .insert_mut(address);
             self.edges += 1;
         }
-        self.acquire(&installed.batch);
         self.count += 1;
-        self.pages.get_mut(&page).unwrap()[address as usize % WIDTH] = Some(installed);
+        self.put(body, installed, true);
     }
 
-    pub(super) fn acquire(&mut self, batch: &Arc<Batch>) {
+    pub(super) fn put(&mut self, body: &Body, code: MachineCode, current: bool) {
+        let id = body.id;
+        let key = page(id);
+        if !self.pages.contains_key(&key) {
+            self.pages
+                .insert_mut(key, Box::new(array::from_fn(|_| None)));
+        }
+        self.acquire(&code.batch);
+        let prior = self.pages.get_mut(&key).unwrap()[id.local as usize % WIDTH]
+            .replace(CachedEntry { code, current });
+        if let Some(old) = prior {
+            assert!(!old.current);
+            self.release(&old.code.batch);
+        }
+    }
+
+    fn acquire(&mut self, batch: &Arc<CompileResult>) {
         let key = Arc::as_ptr(batch) as usize;
         if let Some(live) = self.allocations.get_mut(&key) {
             *live += 1;
@@ -86,14 +106,30 @@ impl Entries {
         }
     }
 
-    fn remove(&mut self, address: u32) -> Option<Installed> {
-        let key = address / WIDTH as u32;
-        let page = self.pages.get_mut(&key)?;
-        let row = page[address as usize % WIDTH].take()?;
-        if page.iter().all(Option::is_none) {
+    fn evict(&mut self, id: BodyId) -> bool {
+        let key = page(id);
+        let Some(rows) = self.pages.get_mut(&key) else {
+            return false;
+        };
+        let Some(row) = rows[id.local as usize % WIDTH].take() else {
+            return false;
+        };
+        assert!(!row.current);
+        if rows.iter().all(Option::is_none) {
             self.pages.remove_mut(&key);
         }
-        for dependency in row.dependencies() {
+        self.release(&row.code.batch);
+        true
+    }
+
+    fn invalidate(&mut self, body: &Body) -> Option<&MachineCode> {
+        let address = body.address;
+        let row = self.pages.get_mut(&page(body.id))?[body.id.local as usize % WIDTH].as_mut()?;
+        if !row.current {
+            return None;
+        }
+        row.current = false;
+        for dependency in row.code.dependencies() {
             let users = self
                 .consumers
                 .get_mut(&dependency)
@@ -104,12 +140,11 @@ impl Entries {
             }
             self.edges -= 1;
         }
-        self.release(&row.batch);
         self.count -= 1;
-        Some(row)
+        Some(&row.code)
     }
 
-    fn release(&mut self, batch: &Arc<Batch>) {
+    fn release(&mut self, batch: &Arc<CompileResult>) {
         let key = Arc::as_ptr(batch) as usize;
         let live = self.allocations.get_mut(&key).unwrap();
         *live -= 1;
@@ -124,7 +159,7 @@ impl Entries {
 impl Cursor {
     /// A full cache must still admit cleanup without another edit. The
     /// single worker scans outside the writer lock, then checks its base.
-    pub(super) fn reclaim(&self, state: &Arc<State>, prior: &Arc<Snapshot>, clock: &AtomicU64) {
+    pub(super) fn reclaim(&self, state: &Arc<State>, prior: &Arc<JitSnapshot>, clock: &AtomicU64) {
         if prior.detached.is_empty() {
             return;
         }
@@ -150,7 +185,7 @@ impl Cursor {
     }
 }
 
-impl Snapshot {
+impl JitSnapshot {
     pub(super) fn admits(&self, body: &Arc<Body>) -> bool {
         self.matches(body)
             || (body.owner.strong_count() != 0
@@ -175,8 +210,7 @@ impl Snapshot {
             self.inspected = Some(id);
             if body.owner.strong_count() == 0 {
                 self.retained.remove(&id);
-                if let Some(entry) = body.initial.get() {
-                    self.index.release(&entry.batch);
+                if self.index.evict(id) {
                     self.index.detached -= 1;
                 }
                 self.detached.remove_mut(&id);
@@ -210,12 +244,11 @@ impl Snapshot {
             }
             self.retained
                 .invalidate(address, &mut reset.retained, cancel)?;
-            if let Some(entry) = self.index.remove(address) {
-                let body = self.inputs[address as usize]
-                    .as_ref()
-                    .expect("installed destination");
+            if let Some(Some(body)) = self.inputs.get(address as usize)
+                && let Some(entry) = self.index.invalidate(body)
+            {
                 let exports = Arc::make_mut(self.exports.as_mut().unwrap());
-                exports.bind(body, &entry, None);
+                exports.bind(body, entry, None);
                 reset.active.push(body.clone());
             }
         }
@@ -223,12 +256,12 @@ impl Snapshot {
             cancel.check().map_err(|_| "cancelled")?;
             if let Some(Some(body)) = self.inputs.get(address as usize) {
                 if body.owner.strong_count() != 0 {
-                    if body.initial.get().is_some() {
+                    if self.index.get(body.id).is_some() {
                         self.index.detached += 1;
                     }
                     self.detached.insert_mut(body.id, body.clone());
-                } else if let Some(initial) = body.initial.get() {
-                    self.index.release(&initial.batch);
+                } else {
+                    self.index.evict(body.id);
                 }
             }
             if (address as usize) < self.inputs.len() {
@@ -240,7 +273,7 @@ impl Snapshot {
 
     pub(super) fn install(
         &mut self,
-        batch: &Arc<Batch>,
+        batch: &Arc<CompileResult>,
         cancel: &CancellationToken,
     ) -> Result<(), &'static str> {
         let exports = Arc::make_mut(self.exports.get_or_insert_with(Arc::default));
@@ -249,7 +282,7 @@ impl Snapshot {
             let Some(entry) = batch.image.entry(local) else {
                 continue;
             };
-            let installed = Installed {
+            let installed = MachineCode {
                 batch: batch.clone(),
                 local,
             };
@@ -259,27 +292,14 @@ impl Snapshot {
             if entry.leaf().is_some() {
                 exports.bind(body, &installed, Some(self.slots));
             }
-            // The first general entry remains executable even after the
-            // active shortcut is detached. Count its allocation once while
-            // either the entry page or an installed definition uses it.
-            // Restaging a cancelled eager draft rebuilds the index from
-            // its predecessor. This same initial batch needs its own
-            // reference in each new index, even if the body was prepared.
-            if body
-                .initial
-                .get()
-                .is_none_or(|entry| Arc::ptr_eq(&entry.batch, batch))
-            {
-                self.index.acquire(batch);
-            }
-            self.index.insert(address, installed);
+            self.index.insert(body, installed);
         }
         Ok(())
     }
 }
 
 impl Exports {
-    fn bind(&mut self, body: &Body, installed: &Installed, slots: Option<usize>) {
+    fn bind(&mut self, body: &Body, installed: &MachineCode, slots: Option<usize>) {
         let Some((function, stack)) = installed.entry().leaf() else {
             return;
         };
@@ -301,7 +321,8 @@ impl Exports {
             }
         }
         let id = body.id.image;
-        let (target, slot, count, signature) = match body.export.expect("validated leaf") {
+        let (target, slot, count, signature) = match body.input.export_leaf.expect("validated leaf")
+        {
             LeafExport::Slot(slot) => (
                 &mut self.leaves,
                 slot as usize,

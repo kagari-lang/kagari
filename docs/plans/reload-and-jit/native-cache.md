@@ -14,88 +14,16 @@ The JIT owns its machine code. A closure keeps the interpreter's [selection](../
 
 ### Ownership and lookup
 
-```text
-selected BodyRef ──→ Unit ──→ verified function and lexical children
-       │              ↑
-       │ id()         └── Weak<Unit> used only during cache maintenance
-       ↓
-frozen JitSnapshot.entries[BodyId] ──→ CachedEntry ──→ MachineCode
-```
-
-The Rust sketches omit imports, diagnostics and unchanged platform details. Each root's [JitImage](../../../crates/kagari-exec/src/jit/image.rs) owns executable storage and metadata for stack bounds, roots and faults. A local index names an entry only inside that image. Several images may share a physical allocation.
-
-```rust
-struct MachineCode {
-    image: JitImage,
-    local: usize,
-}
-
-struct CachedEntry {
-    owner: Weak<Unit>,
-    code: MachineCode,
-    dependencies: Box<[Dependency]>,
-}
-
-#[derive(Clone)]
-struct JitSnapshot {
-    entries: HashTrieMapSync<BodyId, CachedEntry>,
-    dependents: HashTrieMapSync<Dependency, HashTrieSetSync<BodyId>>,
-}
-
-impl JitSnapshot {
-    fn lookup(&self, selected: BodyId) -> Option<&MachineCode> {
-        let entry = self.entries.get(&selected)?;
-        Some(&entry.code)
-    }
-}
-```
-
-`HashTrieMapSync` already shares unchanged rows. Replace or remove whole rows so `CachedEntry` needs neither `Clone` nor its own Arc. The returned borrow ends with the snapshot borrow. Keep a single actor view alive throughout the drive. A hit needs no reference count change, weak upgrade, cache lock, publication poll or dependency walk.
-
-1. The VM selects the exact body and descriptors. Derive the ID from the borrowed unit and local ordinal without cloning an Arc. A live selection proves the definition exists. Its non-reused [identity](../reload-and-jit.md#1-interpreter-ownership) identifies the cache row, including after the definition leaves ordinary routing.
-2. Use the same selected implementation for reservation and entry. Preserve authority, observation, exclusion, cancellation, depth, stack, GC, argument transport and reentry checks. On an optional miss or failed optimization precondition, use the VM before effects where permitted. Required failures remain explicit. Never replay a prefix.
-3. Supply actor-specific state through `JitVmCtx` and the actual arguments. A saved computation has its own captures, providers and descriptors. Its ordinary callees use the frozen program. Code cannot assume that a retained frame can publish an adopted child frame. Guard sensitive operations or leave the ordinary VM operation intact.
-4. Preserve the execution generation of **each inlined scope**. A saved v1 closure A can create a v1 lexical child and call ordinary B under v2. Allocations inside B belong to v2 even when B is inlined. If the backend can supply only A's [struct epoch](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs), keep that call intact. Never embed actor pointers or a definition's birth epoch.
-
-**Backend boundary.** One cache row per root is independent of how many functions the compiler processes together. Inlining B into A alone does not request a public entry for B. Charge all emitted private code. Protect required routes from optional eviction and preserve AOT mounts.
-
-The [current compiler contract](../../spec/codegen-backend.md) requires a general entry and [retained JIT execution](../../spec/jit.md#code-lifetime-and-reload) uses it on failure. First decouple cache ownership while respecting those contracts. To omit a separate optional fallback, update the owning specs and [backend](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) together after proving pre-entry VM fallback preserves stack checks, effects, retained calls and performance. Keep required admission errors explicit.
+See [native publication](../../architecture/runtime/reload.md#native-publication)
+and [verified compiler inputs](../../architecture/runtime/reload.md#verified-compiler-inputs).
+Keep [general and required entries](../../spec/jit.md#code-lifetime-and-reload)
+and [AOT](../../spec/aot.md) admission intact.
 
 ### Compilation requests
-
-```rust
-struct CompileRequest {
-    target: Weak<Cursor>,
-    unit: Weak<Unit>,
-    local: BodyIndex,
-}
-
-struct CompileInput<'a> {
-    root: BodyRef,
-    context: &'a ProgramImage,
-}
-
-struct CompileResult {
-    root: BodyId,
-    code: MachineCode,
-    dependencies: Box<[Dependency]>,
-}
-```
-
-```text
-queued request   weak unit + local ordinal + destination cursor
-at dequeue       selected root + current program → checked projection
-compile          projected graph → root code + consumed facts
-at installation  same destination and live root → merge into latest snapshot
-```
 
 **Request.** Eager preparation chooses eligible roots at link time. Tiered and recovery work use the same compiler on demand. Only at actual submission, try the cursor without waiting. Skip if busy or if the actor's revision has retired. A fixed v1 actor cannot benefit from repeatedly queuing work for v2. The bounded engine queue holds only weak owners. A skipped or rejected submission leaves later demand eligible.
 
 **Resolve.** At dequeue upgrade the weak owners and read the current destination. Skip an expired unit, missing local or suitable cache hit. Resolve the root in that unit, even if the active slot now names another body. Keep the request's weak unit and a weak identity for the destination revision with the job. A request queued before an edit can use the new context. A completed result is tied to the exact context used to compile it.
-
-**Project.** Borrow `CompileInput` while building a bounded, owned graph from verified material. Follow lexical operands through the root's defining family. Resolve ordinary operands from the destination's slot and interface tables. Keep original body identities, layouts, authorities and origin maps through relocation. Save enough verified input for future reprojection. Release temporary strong owners before background optimization once the input is self-contained. Never borrow an actor or its heap.
-
-**Compile.** Choose expansion independently at each call site. B may be an input whether or not it has a cached entry. A private copy of B belongs to A's output. Publishing A requires no standalone B. Preserve checked operations at unsupported or over-budget edges. Recompute transformed effects, roots and safepoints using the current inputs, including within recursive groups. Release scratch after the job.
 
 **Install.** Under the [writer protocol](#publication-order), require the same current revision and upgrade the original unit. Match the returned root ID to that unit and local ordinal. Validate the result, assumptions and budget. Build the cache row with a weak reference to that unit. If the program changed during compilation, discard the result. If only the cache changed, merge into its latest snapshot. A surviving root remains eligible for recompilation after invalidation, stale work or temporary failure. Do not scan the queue or cancel running compilation on reload.
 

@@ -66,7 +66,7 @@ use super::{
         BodyIndex, ExecPc, NamedEntry, PreparedFunc, Resolved, Revision, Selection,
         symbols::ErrorSource,
     },
-    compact::jit::{BackendCounts, tier::View},
+    compact::jit::{BackendCounts, tier::NativeView},
     heap::{GcError, GcHeap, GcSlot, roots::Root},
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
@@ -400,7 +400,7 @@ pub(super) enum Value {
 /// A drive borrows this pair through all conversions, tasks and reentry.
 struct ExecutionView {
     revision: Arc<Revision>,
-    native: Option<View>,
+    native: Option<NativeView>,
 }
 
 pub(super) struct Vm {

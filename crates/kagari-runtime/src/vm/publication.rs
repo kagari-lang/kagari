@@ -151,7 +151,7 @@ mod tests {
     const URI: &str = "compact-kernel-static-reload.kgr";
 
     fn captures(image: &Revision) -> usize {
-        let CompiledCode::Tiered(tier) = &image.compiled else {
+        let CompiledCode::Jit(tier) = &image.compiled else {
             panic!("expected a tiered root")
         };
         tier.capture_count()

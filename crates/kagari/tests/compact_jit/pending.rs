@@ -319,11 +319,22 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
 
     // The caller needs only_here and spare after return. Its old array
     // has already supplied its last scalar argument at the handoff.
+    actor.set_public_jit_entries(true);
     let before = actor.jit_entries();
     let held = actor.call(replace, (7, 2048)).unwrap();
-    // Both edges cross the patch boundary. Neither the stale alias nor
-    // a private leaf from another projection may be used.
     assert_eq!(actor.jit_entries() - before, 3);
+    assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
+    drop(held);
+
+    // The unchanged outer body must call the replacement. Its new
+    // projection can expand the unchanged leaf across the patch boundary.
+    actor.set_public_jit_entries(false);
+    actor.start_backend_observation();
+    let before = actor.jit_entries();
+    let held = actor.call(replace, (7, 2048)).unwrap();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 2, 0));
+    assert_eq!(actor.jit_entries() - before, 2);
     assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
 
     let Err(error) = actor.call(replace, (9, 2048)) else {

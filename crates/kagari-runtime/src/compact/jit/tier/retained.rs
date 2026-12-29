@@ -2,102 +2,32 @@
 //! Keep its general entry usable while that work runs.
 use std::{
     collections::{HashMap, HashSet},
-    mem,
     sync::{
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Weak,
         atomic::{AtomicU8, Ordering},
     },
 };
 
+use crate::code::ProgramImage;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{
-    CallTarget, ConstructorKind, JitBody, JitInstruction, LeafExport, ScalarTerminator,
-};
+use kagari_exec::jit::{CallTarget, ConstructorKind, JitBody, JitInstruction, ScalarTerminator};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 
 use super::{
-    BODY_LIMIT, Batch, Body, BodyId, Installed, LOOP, SKIP, Snapshot, View, WORK_LIMIT, charge,
+    BODY_LIMIT, Body, BodyId, CompileResult, JitSnapshot, LOOP, MachineCode, NativeView, SKIP,
+    WORK_LIMIT, charge,
     selection::{Selection, relocate},
 };
 
-type Expired = Mutex<HashSet<BodyId>>;
-
-#[derive(Debug)]
-struct Pin {
-    _batch: Arc<Batch>,
-    key: BodyId,
-    expired: Weak<Expired>,
-}
-
-/// A hot template belongs to the exact definition. A machine instance
-/// lives only while both the definition and a selecting view survive.
-#[derive(Debug)]
-pub(super) struct Hot {
-    pub(super) sample: AtomicU8,
-    nested: OnceLock<bool>,
-    versions: Mutex<HashMap<u64, Pin>>,
-    // Multiple live loops can use one ordinary slot. Keep its template
-    // demand alive without retaining any implementation or publication.
-    uses: Box<[(u32, Arc<()>)]>,
-}
-
-impl Hot {
-    fn new(uses: Box<[(u32, Arc<()>)]>) -> Box<Self> {
-        Box::new(Self {
-            sample: AtomicU8::new(LOOP),
-            nested: OnceLock::new(),
-            versions: Mutex::default(),
-            uses,
-        })
-    }
-}
-
-impl Drop for Hot {
-    fn drop(&mut self) {
-        // No lookup of a publication from GC or a retiring machine frame.
-        // The next writer reclaims just these unreachable index rows.
-        for pin in self.versions.get_mut().unwrap().values() {
-            if let Some(expired) = pin.expired.upgrade() {
-                expired.lock().unwrap().insert(pin.key);
-            }
-        }
-    }
-}
-
 struct Version {
     source: Weak<Body>,
-    code: Weak<Batch>,
-    generation: u64,
+    code: MachineCode,
     targets: Box<[u32]>,
-    text: usize,
-    tables: usize,
-}
-
-impl Drop for Version {
-    fn drop(&mut self) {
-        if let Some(body) = self.source.upgrade() {
-            let hot = body.hot.get().unwrap();
-            let retired = hot
-                .versions
-                .lock()
-                .expect("exact loop")
-                .remove(&self.generation);
-            drop(retired);
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct Template {
-    users: Weak<()>,
-    target: Weak<Body>,
 }
 
 #[derive(Default, Clone)]
 pub(super) struct Retained {
     entries: HashTrieMapSync<BodyId, Arc<Version>>,
-    expired: Arc<Expired>,
-    templates: HashTrieMapSync<u32, Template>,
     users: HashTrieMapSync<u32, HashTrieSetSync<BodyId>>,
     pub(super) text: usize,
     pub(super) tables: usize,
@@ -144,59 +74,11 @@ fn ordinary_targets(body: &JitBody) -> Option<HashSet<u32>> {
     (!slots.is_empty() && slots.len() < BODY_LIMIT).then_some(slots)
 }
 
+pub(super) fn loop_counter(body: &JitBody) -> Option<AtomicU8> {
+    ordinary_targets(body).map(|_| AtomicU8::new(LOOP))
+}
+
 impl Retained {
-    pub(super) fn register(&mut self, body: &Arc<Body>) {
-        // A cancelled draft may be staged again. Its exact loop already
-        // owns these leases, but the new destination starts at the prior root.
-        if let Some(hot) = body.hot.get() {
-            for (slot, lease) in &hot.uses {
-                self.template(*slot).users = Arc::downgrade(lease);
-            }
-            return;
-        }
-        let input = body.input.lock().expect("loop projection");
-        let Some(slots) = input.as_deref().and_then(|p| ordinary_targets(&p.body)) else {
-            return;
-        };
-        let uses = slots
-            .into_iter()
-            .map(|slot| {
-                let template = self.template(slot);
-                let lease = template.users.upgrade().unwrap_or_else(|| {
-                    let lease = Arc::new(());
-                    template.users = Arc::downgrade(&lease);
-                    lease
-                });
-                (slot, lease)
-            })
-            .collect();
-        body.hot.get_or_init(|| Hot::new(uses));
-    }
-
-    fn template(&mut self, slot: u32) -> &mut Template {
-        if !self.templates.contains_key(&slot) {
-            self.templates.insert_mut(slot, Template::default());
-        }
-        self.templates.get_mut(&slot).unwrap()
-    }
-
-    // An ordinary slot with uniform transport can supply an inline input
-    // even when the callee cannot export a standalone unframed entry.
-    pub(super) fn bind(&mut self, body: &Arc<Body>, input: Option<&JitBody>) -> bool {
-        let Some(LeafExport::Slot(slot)) = body.export else {
-            return false;
-        };
-        if !self.needs(body.export) || !input.is_some_and(independent) {
-            return false;
-        }
-        self.templates.get_mut(&slot).unwrap().target = Arc::downgrade(body);
-        true
-    }
-
-    pub(super) fn needs(&self, export: Option<LeafExport>) -> bool {
-        matches!(export, Some(LeafExport::Slot(slot)) if self.templates.get(&slot).is_some_and(|template| template.users.strong_count() != 0))
-    }
-
     pub(super) fn len(&self) -> usize {
         self.entries.size()
     }
@@ -211,19 +93,9 @@ impl Retained {
             }
         }
         self.entries.remove_mut(key);
-        self.text -= entry.text;
-        self.tables -= entry.tables;
+        self.text -= entry.code.batch.text;
+        self.tables -= entry.code.batch.table_bytes();
         Some(entry.source.clone())
-    }
-
-    pub(super) fn prune(snapshot: &mut Arc<Snapshot>) {
-        let expired = mem::take(&mut *snapshot.retained.expired.lock().unwrap());
-        if !expired.is_empty() {
-            let retained = &mut Arc::make_mut(snapshot).retained;
-            for key in expired {
-                retained.remove(&key);
-            }
-        }
     }
 
     pub(super) fn invalidate(
@@ -243,8 +115,7 @@ impl Retained {
         Ok(())
     }
 
-    pub(super) fn install(&mut self, source: &Arc<Body>, code: &Arc<Batch>) {
-        let hot = source.hot.get_or_init(|| Hot::new(Box::default()));
+    pub(super) fn install(&mut self, source: &Arc<Body>, code: &Arc<CompileResult>) {
         let key = source.id;
         let targets = code.origins[1..].to_vec().into_boxed_slice();
         for target in &targets {
@@ -255,60 +126,28 @@ impl Retained {
         }
         let version = Arc::new(Version {
             source: Arc::downgrade(source),
-            code: Arc::downgrade(code),
-            targets,
-            generation: code.generation,
-            text: code.text,
-            tables: code.table_bytes(),
-        });
-        self.text = self.text.saturating_add(version.text);
-        self.tables = self.tables.saturating_add(version.tables);
-        hot.versions.lock().expect("exact loop").insert(
-            code.generation,
-            Pin {
-                _batch: code.clone(),
-                key,
-                expired: Arc::downgrade(&self.expired),
+            code: MachineCode {
+                batch: code.clone(),
+                local: 0,
             },
-        );
+            targets,
+        });
+        self.text = self.text.saturating_add(code.text);
+        self.tables = self.tables.saturating_add(code.table_bytes());
         self.entries.insert_mut(key, version);
     }
 }
 
-impl Body {
-    // Classify the original plan, never a transient replacement. A loop
-    // over independent inputs must remain eligible after an intervening
-    // non-inlineable edit. Never walk the graph on each actor invocation.
-    pub(super) fn exact_loop(&self) -> bool {
-        let (Some(hot), Some(initial)) = (self.hot.get(), self.initial.get()) else {
-            return false;
-        };
-        !*hot.nested.get_or_init(|| {
-            initial.entry().assumptions().iter().any(|&i| {
-                initial
-                    .batch
-                    .image
-                    .entry(i as usize)
-                    .is_some_and(|child| !child.assumptions().is_empty())
-            })
-        })
-    }
-}
-
-impl Snapshot {
+impl JitSnapshot {
     pub(super) fn has_rebound(&self, body: &Body) -> bool {
         self.retained.entries.contains_key(&body.id)
     }
 }
 
-impl View {
-    pub(crate) fn rebound(&self, body: &Body) -> Option<Installed> {
-        body.hot.get()?;
-        let version = self.snapshot.retained.entries.get(&body.id)?;
-        Some(Installed {
-            batch: version.code.upgrade()?,
-            local: 0,
-        })
+impl NativeView {
+    pub(crate) fn rebound(&self, id: BodyId) -> Option<&MachineCode> {
+        let version = self.snapshot.retained.entries.get(&id)?;
+        Some(&version.code)
     }
 }
 
@@ -316,10 +155,9 @@ impl Selection {
     /// A first request from an escaped definition can arrive after its
     /// address was reused. Compile only the general entry, with no
     /// assumptions about the current occupants of any address.
-    pub(super) fn detached(snapshot: &Snapshot, root: &Arc<Body>) -> Option<Self> {
+    pub(super) fn detached(snapshot: &JitSnapshot, root: &Arc<Body>) -> Option<Self> {
         root.sample.store(SKIP, Ordering::Relaxed);
-        let input = root.input.lock().expect("detached projection");
-        let body = &input.as_deref()?.body;
+        let body = &root.input;
         charge(body, WORK_LIMIT)?;
         let mut caller = body.clone();
         caller.export_leaf = None;
@@ -334,12 +172,15 @@ impl Selection {
         })
     }
 
-    pub(super) fn retained(snapshot: &Snapshot, root: &Arc<Body>) -> Option<Self> {
-        let hot = root.hot.get()?;
-        hot.sample.store(SKIP, Ordering::Relaxed);
+    pub(super) fn retained(
+        snapshot: &JitSnapshot,
+        root: &Arc<Body>,
+        program: Option<&ProgramImage>,
+    ) -> Option<Self> {
+        let hot = root.hot.as_ref()?;
+        hot.store(SKIP, Ordering::Relaxed);
         let (mut caller, mut remaining) = {
-            let input = root.input.lock().expect("exact projection");
-            let body = &input.as_deref()?.body;
+            let body = &root.input;
             let remaining = charge(body, WORK_LIMIT)?;
             (body.clone(), remaining)
         };
@@ -353,30 +194,29 @@ impl Selection {
         for block in &mut caller.blocks {
             for op in &mut block.instructions {
                 if let JitInstruction::Direct(site) = op {
-                    let slot = site.slot?.index() as u32;
-                    let body = snapshot.retained.templates.get(&slot)?.target.upgrade()?;
-                    if !snapshot.matches(&body) || snapshot.index.get(body.address).is_none() {
-                        return None;
-                    }
-                    let address = body.address;
+                    let address = program?.inline_target(site.slot?)?.index();
+                    let body = snapshot.body(address)?;
                     if let Some(index) = targets.get(&address) {
                         site.target = *index;
                         continue;
                     }
-                    if Arc::ptr_eq(&body, root) {
+                    if Arc::ptr_eq(body, root) {
                         return None;
                     }
-                    let input = body.input.lock().expect("inline input");
-                    let callee = &input.as_deref()?.body;
+                    let callee = &body.input;
+                    if !independent(callee) {
+                        return None;
+                    }
                     remaining = charge(callee, remaining)?;
                     let mut callee = callee.clone();
-                    callee.export_leaf = None;
+                    // The artifact's own leaf proof can justify an omitted
+                    // child frame even if no public entry has been installed.
                     site.target = bodies.len();
                     targets.insert(address, site.target);
                     relocate(&mut callee, site.target, |_| None);
                     bodies.push(Some(callee));
                     origins.push(address);
-                    selected.push(Arc::downgrade(&body));
+                    selected.push(Arc::downgrade(body));
                 }
             }
         }

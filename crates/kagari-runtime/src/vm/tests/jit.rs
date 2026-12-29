@@ -546,6 +546,28 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
         old_owner.upgrade().is_none(),
         "the exclusion must not pin v1 code"
     );
+
+    let current = backend.last_owner();
+    let base = program.patch_base();
+    let jit = base.0.revision.compiled.backend().unwrap();
+    jit.clear_optional_entries();
+    assert!(current.upgrade().is_some(), "actor A still owns its view");
+    let mut fresh = program.runtime(RuntimeLimits::default());
+    fresh.start_backend_observation();
+    assert_eq!(fresh.run_entry(&cancel).unwrap().scalar::<i32>(), Some(89));
+    assert_eq!(
+        fresh.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 2,
+            jit: 0,
+            aot: 0
+        })
+    );
+    drop(actor_a);
+    assert!(
+        current.upgrade().is_none(),
+        "verified code cannot pin JIT text"
+    );
 }
 
 fn assert_vm_idle(vm: &Vm, scoped_base: usize) {
@@ -580,9 +602,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
         .refresh(&mut view);
     assert!(
         view.unwrap()
-            .lookup(body.index(), None)
-            .unwrap()
-            .general(u64::MAX)
+            .machine(staged.revision.code.resolved(body).body.id())
             .is_some()
     );
     let abi_before = ABI_CALLS.with(Cell::get);

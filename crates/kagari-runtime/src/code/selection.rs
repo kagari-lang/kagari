@@ -124,6 +124,15 @@ impl ProgramImage {
         Some(self.ordinary(slot)?.function())
     }
 
+    /// A private call can use the selected implementation only if every
+    /// live caller agrees on the physical argument and result layout.
+    pub(crate) fn inline_target(&self, slot: FunctionRef) -> Option<BodyIndex> {
+        let row = self.active_funcs.get(slot.index())?;
+        row.uniform_transport
+            .then(|| row.target.function().native_index)
+            .flatten()
+    }
+
     pub(crate) fn direct_target(&self, slot: FunctionRef) -> Option<(BodyIndex, &PreparedFunc)> {
         let body = self.function(slot)?;
         Some((

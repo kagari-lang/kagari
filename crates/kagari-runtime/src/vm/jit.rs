@@ -53,7 +53,7 @@ use crate::{
         BodyId, BodyIndex, PreparedFunc, Selection,
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
-    compact::jit::{BackendCounts, tier::View},
+    compact::jit::{BackendCounts, tier::NativeView},
     heap::{GcSlot, storage::SHORT_TEXT},
     native::binding::{INVALID_OFFSET, NativeFault, NativeInvoker},
 };
@@ -79,7 +79,7 @@ pub(super) struct ActorNative {
 
 pub(super) struct NativeActivation<'a> {
     actor: &'a mut ActorNative,
-    view: Option<&'a View>,
+    view: Option<&'a NativeView>,
     publication: u64,
 }
 
@@ -89,7 +89,9 @@ impl ActorNative {
     pub(super) fn begin<'a>(&'a mut self, view: &'a ExecutionView) -> Option<NativeActivation<'a>> {
         let publication = match &view.revision.compiled {
             CompiledCode::Bytecode => return None,
-            CompiledCode::Tiered(_) => view.native.as_ref().map_or(0, |view| view.cutoff),
+            CompiledCode::Jit(cache) if !cache.eager() => {
+                view.native.as_ref().map_or(0, |view| view.cutoff)
+            }
             _ => u64::MAX,
         };
         Some(NativeActivation {
@@ -191,36 +193,40 @@ impl<'drive> Execution<'drive> {
                     tier: NativeTier::Aot,
                     code: prepared.aot.get()?,
                     current: false,
+                    rebound: None,
                 },
                 false,
             ));
         };
-        let exact = retained.map(|s| s.body.id());
-        let body = view.lookup(prepared.native_index?.index(), exact)?;
+        let id = retained.map_or_else(
+            || self.image.code.resolved(index).body.id(),
+            |s| s.body.id(),
+        );
+        let (code, current) = view.machine(id)?;
         let adopted = retained.is_none();
-        let current = view.entry(body, adopted);
-        let tier = NativeTier::Jit;
-        let code = current.or_else(|| body.general(view.cutoff))?;
-        let entry = NativeEntry {
-            tier,
-            code,
-            // Both reservation and entry must consider the same alternatives.
-            current: current.is_some() && (adopted || code.entry().allows_retained_current()),
-        };
-        if !state.actor.exclusions.is_empty() {
-            let id = exact.unwrap_or_else(|| self.image.code.resolved(index).body.id());
-            if state.actor.exclusions.binary_search(&id).is_ok() {
-                return None;
-            }
+        let current = current && (adopted || code.entry().allows_retained_current());
+        if !state.actor.exclusions.is_empty() && state.actor.exclusions.binary_search(&id).is_ok() {
+            return None;
         }
         // The adopted image cannot change during synchronous execution.
         // The same binding is eligible at reservation and actual entry.
-        let private = entry.tier == NativeTier::Jit
-            && state.actor.exclusions.is_empty()
-            && self.scratch.reentry_failure.is_none();
+        let private = state.actor.exclusions.is_empty() && self.scratch.reentry_failure.is_none();
         #[cfg(feature = "jit-call-controls")]
         let private = private && !state.actor.public_entries;
-        Some((entry, private))
+        let rebound = if private && !current {
+            view.rebound(id)
+        } else {
+            None
+        };
+        Some((
+            NativeEntry {
+                tier: NativeTier::Jit,
+                code,
+                current,
+                rebound,
+            },
+            private,
+        ))
     }
 
     #[inline]
@@ -253,6 +259,7 @@ impl<'drive> Execution<'drive> {
                 tier,
                 code,
                 current,
+                rebound,
             },
             private,
         )) = self.select_native_entry(retained.as_ref(), frame.body, body)
@@ -273,19 +280,10 @@ impl<'drive> Execution<'drive> {
         let optimized =
             private && current && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
         let active = optimized && frame.image == 0;
-        let rebound = if private && !current {
-            self.native_state()
-                .and_then(|state| state.view)
-                .and_then(|view| {
-                    view.rebound(view.lookup(body.native_index?.index(), Some(lease.body.id()))?)
-                })
-                .filter(|candidate| {
-                    check_stack(candidate.entry().select(true).stack_bytes(), remaining).is_ok()
-                })
-        } else {
-            None
-        };
-        let native = rebound.as_ref().map_or_else(
+        let rebound = rebound.filter(|candidate| {
+            check_stack(candidate.entry().select(true).stack_bytes(), remaining).is_ok()
+        });
+        let native = rebound.map_or_else(
             || entry.select(optimized),
             |candidate| candidate.entry().select(true),
         );
@@ -330,7 +328,7 @@ impl<'drive> Execution<'drive> {
                 .native
                 .as_ref()
                 .and_then(|activation| activation.view)
-                .and_then(View::exports)
+                .and_then(NativeView::exports)
                 .filter(|code| {
                     headroom >= code.peak
                         && (!code.leaves.is_empty() || (active && !code.closures.is_empty()))

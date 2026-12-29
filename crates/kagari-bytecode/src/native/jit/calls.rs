@@ -7,7 +7,7 @@ use crate::{
 use kagari_exec::{
     abi::representation::SlotBank,
     ids::FunctionRef,
-    jit::{CallSite, CallTarget, ClosureInputs, DirectCall, JitInstruction, JitSlot},
+    jit::{CallSite, CallTarget, ClosureInputs, DirectCall, JitInstruction},
 };
 
 impl Projection<'_> {
@@ -100,44 +100,15 @@ pub(super) fn direct_call(
     if callee.role == BodyRole::Resume {
         return None;
     }
-    // A semantic signature can also identify a closure with a different
-    // physical ingress. Its captures precede the entire explicit window.
-    let [refs, scalars] = program.flow(id).inputs;
-    if refs != u32::from(call.args.roots) + captures.map_or(0, |c| u32::from(c.refs))
-        || scalars
-            != u32::from(call.args.scalars.count) + captures.map_or(0, |c| u32::from(c.scalars))
-        || program
+    call.direct(
+        [ref_locals, scalar_locals],
+        target,
+        captures,
+        scalar_receiver(callee),
+        program.flow(id).inputs,
+        program
             .groups(id)
             .and_then(|g| g.result())
-            .map(|layout| (layout.width(), layout.has_root()))
-            != match call.result {
-                JitSlot::Group(ids, root) => Some((ids.width(), root.is_some())),
-                _ => None,
-            }
-    {
-        return None;
-    }
-    let mut args = call.args;
-    args.ref_base = placement(args.roots, args.ref_base, ref_locals)?;
-    args.scalars.base = placement(args.scalars.count, args.scalars.base, scalar_locals)?;
-    if captures.is_some() && args.roots != 0 && !args.deferred {
-        return None;
-    }
-    Some(DirectCall {
-        scalar_receiver: scalar_receiver(callee),
-        slot: None,
-        captures,
-        args,
-        pc: call.pc as usize,
-        target: target as usize,
-        result: call.result,
-    })
-}
-
-/// An empty user window starts after all projected locals, even when
-/// the callee has a hidden prefix. Preserve nonempty bases for replay.
-fn placement(users: u16, wire: u16, locals: usize) -> Option<u16> {
-    let locals = u16::try_from(locals).ok()?;
-    let base = if users == 0 { locals } else { wire };
-    (base >= locals).then_some(base)
+            .map(|layout| (layout.width(), layout.has_root())),
+    )
 }

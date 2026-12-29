@@ -72,7 +72,6 @@ See [separate review items](proposals/reload-followups.md).
 
 ## Remaining steps and acceptance
 
-3. **RJ03 · Native ownership.** Unify eager and demand projection from verified definitions. Preserve general and required entry contracts.
 4. **RJ04 · Invalidation.** Check final private consumers, cycles, receiver changes and unaffected slots.
 5. **RJ05 · Sharing and reclamation.** Repeat the interpreter cases with JIT enabled, separate actor heaps and both publication orders. Check actual native entries for eligible synchronous calls. Async resumes stay interpreted. Pass the [cache acceptance cases](reload-and-jit/native-cache.md#remaining-steps-and-acceptance).
 6. **RJ06 · Verify recovery.** Compare direct v3, v1 → v2 → v3 and 10,000 updates ending at v3 for equivalent work. Include fresh and retained handlers. Separate first call, recovery time, warm throughput, transitions, peak and retained bytes. Break out projections, indexes and native allocations on the [100k control](../performance/runtime.md#ten-thousand-corrections). Preserve unaffected hot entries and apply the [reload ratios](native-execution.md#hot-reload-acceptance) and [scale controls](native-execution.md#large-project-acceptance). Update history alone must not permanently degrade optimization.

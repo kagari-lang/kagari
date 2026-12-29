@@ -31,8 +31,8 @@ use kagari_exec::{
 
 use crate::{
     compact::jit::{
-        EntryRejection, JitPreparationConfig, JitPreparationError, TieredStats,
-        tier::{Changes, Installed, Tiered},
+        CompileInput, EntryRejection, JitPreparationConfig, JitPreparationError, TieredStats,
+        tier::{Changes, JitCache, MachineCode},
     },
     heap::{GcHeap, GcSlot, storage::NativeTail},
     native::binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult},
@@ -41,7 +41,7 @@ use crate::{
 
 use self::extents::Extents;
 use super::{
-    BodyIndex, LinkError, PreparedFunc, SlotPlan, Unit, WireSlots,
+    BodyIndex, LinkError, PreparedFunc, ProgramImage, SlotPlan, Unit, WireSlots,
     aot::AotMount,
     fixed::FixedSelection,
     interfaces::InterfaceTables,
@@ -58,15 +58,15 @@ pub(crate) enum NativeTier {
 /// A single publication lookup pins the metadata and code to the same batch.
 pub(crate) struct NativeEntry<'a> {
     pub tier: NativeTier,
-    pub code: &'a Installed,
+    pub code: &'a MachineCode,
     pub current: bool,
+    pub rebound: Option<&'a MachineCode>,
 }
 
 #[derive(Debug)]
 pub(crate) enum CompiledCode {
     Bytecode,
-    Jit(Tiered),
-    Tiered(Tiered),
+    Jit(JitCache),
     // A raw successor has no native code of its own, but exact leases in its
     // lineage can still enter old AOT bodies.
     Aot(Option<AotMount>),
@@ -78,23 +78,22 @@ impl CompiledCode {
     }
 
     pub(crate) fn is_jit(&self) -> bool {
-        matches!(self, Self::Jit(_) | Self::Tiered(_))
+        matches!(self, Self::Jit(_))
     }
 
     pub(crate) fn requires_aot_entry(&self) -> bool {
         matches!(self, Self::Aot(Some(mount)) if mount.require_entry)
     }
 
-    pub(crate) fn backend(&self) -> Option<&Tiered> {
+    pub(crate) fn backend(&self) -> Option<&JitCache> {
         match self {
-            Self::Jit(tier) | Self::Tiered(tier) => Some(tier),
+            Self::Jit(tier) => Some(tier),
             _ => None,
         }
     }
 
     pub(crate) fn code_bytes(&self) -> usize {
         match self {
-            Self::Tiered(tiered) => tiered.code_bytes(),
             Self::Jit(code) => code.code_bytes(),
             Self::Aot(Some(mount)) => mount.batch.image.code_bytes(),
             Self::Bytecode | Self::Aot(None) => 0,
@@ -103,7 +102,7 @@ impl CompiledCode {
 
     pub(crate) fn stats(&self) -> Option<TieredStats> {
         match self {
-            Self::Tiered(tiered) => Some(tiered.stats()),
+            Self::Jit(cache) if !cache.eager() => Some(cache.stats()),
             _ => None,
         }
     }
@@ -112,10 +111,11 @@ impl CompiledCode {
 pub(super) struct NativeLink<'a> {
     pub(super) id: u64,
     pub(super) units: &'a [Arc<Unit>],
+    pub(super) slots: &'a WireSlots,
     pub(super) entry: Option<FunctionRef>,
-    pub(super) slots: usize,
+    pub(super) image: &'a ProgramImage,
     pub(super) retired: Vec<u32>,
-    pub(super) base: Option<&'a Tiered>,
+    pub(super) base: Option<&'a JitCache>,
 }
 
 impl From<JitPreparationError> for LinkError {
@@ -224,7 +224,7 @@ impl CodePreparation<'_> {
 
     pub(super) fn prepare(
         self,
-        bodies: Vec<Option<JitBody>>,
+        mut bodies: Vec<Option<JitBody>>,
         link: NativeLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, Option<Changes>), LinkError> {
@@ -236,7 +236,7 @@ impl CodePreparation<'_> {
                         if code.batch.image.entry(i).is_some() {
                             let body = unit.body(BodyIndex::new(i as u32)).expect("mounted body");
                             body.aot
-                                .set(Box::new(Installed::mounted(&code.batch, i)))
+                                .set(Box::new(MachineCode::mounted(&code.batch, i)))
                                 .unwrap();
                         }
                     }
@@ -251,13 +251,26 @@ impl CodePreparation<'_> {
         if config.require_entry && link.entry.is_none() && link.base.is_none() {
             return Err(JitPreparationError::UnsupportedEntry(EntryRejection::Missing).into());
         }
+        if let Some(base) = link.base {
+            base.link_references(&mut bodies, link.slots, link.image, cancel)?;
+            if !config.tiered() {
+                base.expand(&mut bodies, link.image, cancel)?;
+            }
+        }
         let image = if config.tiered() {
             None
         } else {
-            Some(config.prepare(&bodies, link.entry, cancel)?)
+            Some(
+                CompileInput {
+                    bodies: &bodies,
+                    slots: link.image.active_funcs.len(),
+                    required: link.entry.filter(|_| config.require_entry),
+                }
+                .compile(config.backend(), cancel)?,
+            )
         };
         let changes = Changes::prepare(
-            link.slots,
+            link.image.active_funcs.len(),
             link.retired,
             bodies,
             (link.id, link.units),
@@ -274,14 +287,9 @@ impl CodePreparation<'_> {
         };
         let (tier, pending) = match link.base {
             Some(base) => (base.successor(queue), Some(changes)),
-            None => (Tiered::initial(queue, changes, cancel)?, None),
+            None => (JitCache::initial(queue, changes, cancel)?, None),
         };
-        let backend = if config.tiered() {
-            CompiledCode::Tiered(tier)
-        } else {
-            CompiledCode::Jit(tier)
-        };
-        Ok((backend, pending))
+        Ok((CompiledCode::Jit(tier), pending))
     }
 
     /// The initial eager batch can name all its ordinary callees. Only

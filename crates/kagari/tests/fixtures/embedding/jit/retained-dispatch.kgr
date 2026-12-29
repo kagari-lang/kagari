@@ -1,0 +1,23 @@
+use core::option::Option;
+
+static var SAVED: Option<fn() -> i32> = Option::None;
+
+pub fn save(z: i32) {
+    val f: fn(i32) -> i32 = |x| 14 / x;
+    SAVED = Option::Some(|| f(z));
+}
+
+pub fn invoke() -> i32 {
+    match SAVED {
+        Option::Some(f) => f(),
+        Option::None => -1,
+    }
+}
+
+pub fn version() -> i32 {
+    41
+}
+
+fn main() -> i32 {
+    version()
+}

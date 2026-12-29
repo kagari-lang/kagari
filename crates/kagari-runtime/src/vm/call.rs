@@ -135,6 +135,8 @@ impl<'image> Execution<'image> {
                 let general = entry.select(false).stack_bytes();
                 if private && selected.current {
                     general.min(entry.select(true).stack_bytes())
+                } else if let Some(rebound) = selected.rebound {
+                    general.min(rebound.entry().select(true).stack_bytes())
                 } else {
                     general
                 }

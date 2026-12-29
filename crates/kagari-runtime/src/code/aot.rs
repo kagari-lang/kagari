@@ -7,7 +7,7 @@ use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
 use thiserror::Error;
 
-use crate::compact::jit::tier::Batch;
+use crate::compact::jit::tier::CompileResult;
 
 use super::{
     Bindings, CompiledCode, LinkError, Published, compiled::CodePreparation,
@@ -30,7 +30,7 @@ pub enum AotAdmissionError {
 
 #[derive(Debug)]
 pub(crate) struct AotMount {
-    pub(super) batch: Arc<Batch>,
+    pub(super) batch: Arc<CompileResult>,
     pub(super) updates: UpdateMode,
     pub(super) require_entry: bool,
 }
@@ -70,7 +70,7 @@ impl Published {
             HostInstallation::new(bindings.host),
             bindings.native,
             CodePreparation::Aot(Some(AotMount {
-                batch: Batch::mounted(image),
+                batch: CompileResult::mounted(image),
                 updates,
                 require_entry,
             })),

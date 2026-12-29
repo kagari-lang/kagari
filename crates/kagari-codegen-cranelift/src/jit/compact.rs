@@ -27,7 +27,7 @@ use kagari_codegen::{
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitLeafFn};
+use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn};
 #[cfg(feature = "jit-call-controls")]
 use std::{env, time::Instant};
 use std::{
@@ -204,9 +204,23 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         // A retained frame cannot publish private children or
                         // attribute an inlined receiver trap to the adopted image.
                         let scopes = &body.ssa.working.scopes;
-                        let retained = plan.calls.is_empty()
-                            && !scopes.is_empty()
-                            && scopes.iter().all(|scope| scope.inputs.is_none());
+                        let retained = (!scopes.is_empty() || !plan.calls.is_empty())
+                            && plan.calls.iter().all(|(_, route)| !route.0.framed())
+                            && scopes.iter().all(|scope| scope.inputs.is_none())
+                            // The allocation ABI has only the caller's epoch.
+                            // A retained parent cannot lend it to an adopted child.
+                            && !body.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
+                                let pc = match op {
+                                    // A private closure trap needs an active caller
+                                    // to resolve its dynamic receiver's origin.
+                                    JitInstruction::Dispatch(_) => return true,
+                                    JitInstruction::Direct(call) if call.captures.is_some() => return true,
+                                    JitInstruction::Allocate(plan) => plan.site.pc,
+                                    JitInstruction::Construct(site) => site.pc,
+                                    _ => return false,
+                                };
+                                body.ssa.working.scope(pc as usize).is_some()
+                            });
                         JitEntry::new(base, bound, text)
                             .with_current(function, stack, bytes, retained)
                     } else {

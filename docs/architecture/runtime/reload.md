@@ -200,9 +200,43 @@ for a new site using an existing import.
 
 ## Native publication
 
+A revision owns a `ProgramImage` and, when enabled, a `JitCache`.
+A drive borrows its frozen `JitSnapshot`. Once the interpreter selects a
+body, its `BodyId` indexes a page of optional `CachedEntry` rows. A
+`MachineCode` borrows its entry from a shared `CompileResult` containing
+the validated image, storage owner and origin map. Reading a hit needs
+no lock, weak upgrade or ownership transfer. Missing optional entries
+leave the same selected body executable in the VM.
+
 [Native addresses](../../../crates/kagari-runtime/src/code/machine.rs)
-belong to one root. A reused number cannot identify a definition outside
-that root. Each optimized entry records its final assumptions. Removing a
+are compact operands for ABI transfers, fault locations and projection
+relocation within one root. Reusing a number cannot select another
+definition's machine code. An AOT mount owns required code separately.
+
+### Verified compiler inputs
+
+Eager linking and queued `CompileRequest` work both pass a dense
+`CompileInput` to the same backend and result validator. The input owns
+no actor state. Linked projections retain checked layouts, operations,
+slots and origins independently of generated code. Incremental eager
+batches can import unchanged definitions. A worker borrows the adopted
+program only while assembling its bounded graph, then releases it before
+compilation. Ordinary direct operands follow compatible current slots.
+Lexical operands cannot follow recycled addresses. A missing target
+keeps ordinary checked execution.
+
+For example, compiling A can use the verified body of B both before and
+after B gets an entry. If B is already installed, a private copy in A's
+batch does not replace B. Recovery leaves a separately selected closure
+loop independent when its frame needs the original execution generation.
+The backend certifies the whole retained entry including its unframed
+calls. Merely constructing a closure does not request a public entry for
+its body. The graph budget applies independently of the smaller budget
+for publishing additional roots.
+
+### Native entry lifetime
+
+Each optimized entry records its final assumptions. Removing a
 target invalidates its consumers. The frozen JIT view owns optional code. When an
 address leaves ordinary routing, exact calls can still select its general
 entry by definition identity. The cache holds only a weak reference to
@@ -251,8 +285,8 @@ Private staging can still be cancelled. The final semantic check precedes
 both the cursor switch and the epoch store. Apply sampling resets only
 after success. If an internal draft is staged again, rebuild initial
 ownership counts and weak loop registrations against the predecessor.
-A public update remains single-use. A dropped retained loop queues
-expired metadata for the next writer. Its last machine allocation
+A public update remains single-use. Dropping the last closure needs no cache callback. A later writer
+checks the weak unit during bounded maintenance. Its last machine allocation
 owner and its last index row can have different lifetimes.
 
 A lexical unit pins its compact closure tag. A live tagged receiver

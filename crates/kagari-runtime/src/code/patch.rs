@@ -300,13 +300,27 @@ impl Published {
             &descriptors.storage_layouts,
             cancel,
         )?;
+        let image = ProgramImage {
+            descriptors,
+            addresses,
+            active_funcs,
+            closure_tags,
+            overflow: self.revision.code.overflow,
+            literals,
+            interfaces: tables,
+            statics,
+            host: self.revision.code.host.clone(),
+            natives: natives.dispatch,
+            entry: self.revision.code.entry,
+        };
         let (compiled, changes) = code.prepare(
             prepared.projected,
             NativeLink {
-                id: descriptors.image_id,
+                id: image.image_id(),
                 units: &units,
+                slots: &slots,
                 entry,
-                slots: active_funcs.len(),
+                image: &image,
                 retired,
                 base: self.revision.compiled.backend(),
             },
@@ -316,22 +330,11 @@ impl Published {
             base_image_id: self.revision.image_id(),
             changes,
             next: Published {
-                revision: Arc::new(Revision {
+                revision: Revision {
                     compiled,
-                    code: ProgramImage {
-                        descriptors,
-                        addresses,
-                        active_funcs,
-                        closure_tags,
-                        overflow: self.revision.code.overflow,
-                        literals,
-                        interfaces: tables,
-                        statics,
-                        host: self.revision.code.host.clone(),
-                        natives: natives.dispatch,
-                        entry: self.revision.code.entry,
-                    },
-                }),
+                    code: image,
+                }
+                .shared(),
                 reload: Arc::new(LineageReloadState {
                     root: self.reload.root.clone(),
                     catalog: Catalog::Installed(Box::new(directory)),

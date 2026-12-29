@@ -53,7 +53,7 @@ impl JitEntry {
     /// that this invocation has active capacity, even if every lane is zero.
     /// With `retained_current`, the same definition and bindings may also
     /// execute under the original generation with zero credit, no binding
-    /// tables or active-only callbacks, and no private child transfers.
+    /// tables or active-only callbacks, and no pending child frames.
     /// The bound and text size cover this implementation independently.
     pub unsafe fn with_current(
         mut self,

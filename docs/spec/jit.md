@@ -126,6 +126,14 @@ The engine shares one compilation worker and a bounded queue across its
 images. [Initial linking](../architecture/runtime/reload.md#initial-link)
 can use one temporary thread for the directory and a second for initial
 publication encoding on large directories.
+Eager and background compilation can use the same checked callee
+context independently of the presence of a standalone callee entry.
+An imported private body cannot replace that entry. A retained caller
+keeps its own generation. Preserve each inlined scope's generation or
+leave the checked call intact, including for allocations inside an
+adopted callee. A missing optional cache row permits interpretation
+before entry. Required admission and general entry obligations still apply.
+
 Workers own immutable projected input. They cannot borrow an actor,
 enter script or publish to an unchecked destination. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
