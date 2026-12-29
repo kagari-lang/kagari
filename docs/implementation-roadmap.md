@@ -177,6 +177,7 @@ at every affected checkpoint and protect existing LLVM consumers under NA06.
 | Step | Evidence still needed |
 | --- | --- |
 | **27 · VM & shared execution (NA05/W4)** | With JIT off, separate frame transfers, dispatch, calls, field loops, collections, JSON and cancellation; keep required polls. |
+| [Native compilation targets](plans/native-compilation-targets.md) | Narrow JIT emission and publication, then measure recovery and projection. |
 | **28 · Synchronous JIT (NA07)** | [Reload recovery](performance/runtime.md#reload-recovery), closures, interfaces, tiering, reload latency, W6 host baseline and individual AWFY misses; Windows + cross-ABI controls. |
 | **Alongside 28 · NI09** | Static vs reloadable AOT expansion and retained-body DLL calls while keeping expiring edges rebindable. |
 | **29 · Async JIT (NA08)** | Actual compiled entry and resume across suspension, wake, GC, cancellation, traps and reload on stripped input. |
