@@ -2,13 +2,13 @@
 
 ## Status and links
 
-Proposed Rust design for [hot reload and JIT ownership](../reload-and-jit.md). [JIT execution](../../../spec/jit.md), [backend obligations](../../../spec/codegen-backend.md) and [AOT](../../../spec/aot.md) remain authoritative for shipped behavior. [Native execution](../../native-execution.md) owns performance gates.
+Implementation design for [hot reload and JIT ownership](../reload-and-jit.md). [JIT execution](../../spec/jit.md), [backend obligations](../../spec/codegen-backend.md) and [AOT](../../spec/aot.md) remain authoritative for shipped behavior. [Native execution](../native-execution.md) owns performance gates.
 
 ## Goal and non-goals
 
 Compile one selected function using its verified context. Cache one optional entry per definition in a snapshot. The interpreter remains sufficient if the cache is empty. A cache miss can cost time but cannot change the chosen computation.
 
-The JIT owns its machine code. A closure keeps the interpreter's [selection](../reload-and-jit.md#1-interpreter-ownership). Collection of that closure does no JIT work. [Hotspot detection](../reload-and-jit.md#jit-hotspot-detection), optimization policy and physical code allocation tuning remain separate.
+The JIT owns its machine code. A closure keeps the interpreter's [selection](../reload-and-jit.md#1-interpreter-ownership). Collection of that closure does no JIT work. [Hotspot detection](../proposals/reload-followups.md#jit-hotspot-detection), optimization policy and physical code allocation tuning remain separate.
 
 ## Key decisions and invariants
 
@@ -22,7 +22,7 @@ selected BodyRef ──→ Unit ──→ verified function and lexical children
 frozen JitSnapshot.entries[BodyId] ──→ CachedEntry ──→ MachineCode
 ```
 
-The Rust sketches omit imports, diagnostics and unchanged platform details. Each root's [JitImage](../../../../crates/kagari-exec/src/jit/image.rs) owns executable storage and metadata for stack bounds, roots and faults. A local index names an entry only inside that image. Several images may share a physical allocation.
+The Rust sketches omit imports, diagnostics and unchanged platform details. Each root's [JitImage](../../../crates/kagari-exec/src/jit/image.rs) owns executable storage and metadata for stack bounds, roots and faults. A local index names an entry only inside that image. Several images may share a physical allocation.
 
 ```rust
 struct MachineCode {
@@ -55,11 +55,11 @@ impl JitSnapshot {
 1. The VM selects the exact body and descriptors. Derive the ID from the borrowed unit and local ordinal without cloning an Arc. A live selection proves the definition exists. Its non-reused [identity](../reload-and-jit.md#1-interpreter-ownership) identifies the cache row, including after the definition leaves ordinary routing.
 2. Use the same selected implementation for reservation and entry. Preserve authority, observation, exclusion, cancellation, depth, stack, GC, argument transport and reentry checks. On an optional miss or failed optimization precondition, use the VM before effects where permitted. Required failures remain explicit. Never replay a prefix.
 3. Supply actor-specific state through `JitVmCtx` and the actual arguments. A saved computation has its own captures, providers and descriptors. Its ordinary callees use the frozen program. Code cannot assume that a retained frame can publish an adopted child frame. Guard sensitive operations or leave the ordinary VM operation intact.
-4. Preserve the execution generation of **each inlined scope**. A saved v1 closure A can create a v1 lexical child and call ordinary B under v2. Allocations inside B belong to v2 even when B is inlined. If the backend can supply only A's [struct epoch](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs), keep that call intact. Never embed actor pointers or a definition's birth epoch.
+4. Preserve the execution generation of **each inlined scope**. A saved v1 closure A can create a v1 lexical child and call ordinary B under v2. Allocations inside B belong to v2 even when B is inlined. If the backend can supply only A's [struct epoch](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs), keep that call intact. Never embed actor pointers or a definition's birth epoch.
 
 **Backend boundary.** One cache row per root is independent of how many functions the compiler processes together. Inlining B into A alone does not request a public entry for B. Charge all emitted private code. Protect required routes from optional eviction and preserve AOT mounts.
 
-The [current compiler contract](../../../spec/codegen-backend.md) requires a general entry and [retained JIT execution](../../../spec/jit.md#code-lifetime-and-reload) uses it on failure. First decouple cache ownership while respecting those contracts. To omit a separate optional fallback, update the owning specs and [backend](../../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) together after proving pre-entry VM fallback preserves stack checks, effects, retained calls and performance. Keep required admission errors explicit.
+The [current compiler contract](../../spec/codegen-backend.md) requires a general entry and [retained JIT execution](../../spec/jit.md#code-lifetime-and-reload) uses it on failure. First decouple cache ownership while respecting those contracts. To omit a separate optional fallback, update the owning specs and [backend](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) together after proving pre-entry VM fallback preserves stack checks, effects, retained calls and performance. Keep required admission errors explicit.
 
 ### Compilation requests
 
@@ -110,9 +110,9 @@ The draft supplies [`ChangedFacts` and the dependency keys](../reload-and-jit.md
 | Ordinary slot lookup with conservative effects | No dependency on the callee implementation |
 | Lexical child fixed by the root's unit | Its identity is fixed. Propagate any mutable facts used inside its private copy. |
 
-The optimizer reports the facts each final root actually consumed. Translate compilation-local indices through checked origins. Follow [private calls within that artifact](../../../../crates/kagari-exec/src/jit/image.rs) and its exports, visiting each implementation once per root even through cycles. A separate public entry for a callee cannot end this walk. Bound proof collection with the optimization that needs it. Keep the original checked call when a proof cannot be represented or exceeds budget. Never traverse unrelated program edges.
+The optimizer reports the facts each final root actually consumed. Translate compilation-local indices through checked origins. Follow [private calls within that artifact](../../../crates/kagari-exec/src/jit/image.rs) and its exports, visiting each implementation once per root even through cycles. A separate public entry for a callee cannot end this walk. Bound proof collection with the optimization that needs it. Keep the original checked call when a proof cannot be represented or exceeds budget. Never traverse unrelated program edges.
 
-Keep direct private addresses inside the same owned artifact. Calls between independent artifacts use ordinary resolution or checked dispatch through the frozen view. A recycled [closure tag](../../../../crates/kagari-runtime/src/code/closure_tags.rs) or native address alone never proves identity. Check the live definition before using such a shortcut or keep ordinary dispatch. No root may rely on the lifetime or specialized proof of another cache row.
+Keep direct private addresses inside the same owned artifact. Calls between independent artifacts use ordinary resolution or checked dispatch through the frozen view. A recycled [closure tag](../../../crates/kagari-runtime/src/code/closure_tags.rs) or native address alone never proves identity. Check the live definition before using such a shortcut or keep ordinary dispatch. No root may rely on the lifetime or specialized proof of another cache row.
 
 **Example.** A inlines B. D calls B by slot. B folds C when compiled, and A also uses that folded result.
 
@@ -131,7 +131,7 @@ Replacing C removes C's old root if present and the rows for A and B. D stays va
 2. For each removed or replaced row, unlink its ID from every reverse set named by its dependencies. Remove empty sets and any associated export. Leave unrelated entries shared.
 3. Insert each validated new entry and its deduplicated reverse edges together. A cache eviction alone changes no program binding. Other artifacts remain valid because their correctness is independent of the evicted code.
 
-This follows the [final-consumer rule](../../../spec/jit.md#optimization-dependencies-across-patches). For example, changing a helper from a pure read to a write followed by collection must invalidate dependent eliminated loads and omitted roots even when no call instruction survived.
+This follows the [final-consumer rule](../../spec/jit.md#optimization-dependencies-across-patches). For example, changing a helper from a pure read to a write followed by collection must invalidate dependent eliminated loads and omitted roots even when no call instruction survived.
 
 ### Publication order
 
@@ -173,7 +173,7 @@ If the worker wins, the patch filters its new entries too, preserving unrelated 
 
 Only maintenance probes `CachedEntry.owner` with `upgrade()`. A failed upgrade is final because an identity cannot be reused. A live unit may outlast one closure and serve several other selections. Machine code and its metadata must not strongly retain the unit, its owning revision or a previous snapshot. Keep required execution data independently owned or borrow it from the admitted selection.
 
-**Budget pressure.** Let fresh demand reach cleanup before the [zero-capacity or waiting early return](../../../../crates/kagari-runtime/src/compact/jit/tier.rs). A dead definition changes neither charged bytes nor the publication clock. Suppressing repeated compilation must still allow cleanup to progress.
+**Budget pressure.** Let fresh demand reach cleanup before the [zero-capacity or waiting early return](../../../crates/kagari-runtime/src/compact/jit/tier.rs). A dead definition changes neither charged bytes nor the publication clock. Suppressing repeated compilation must still allow cleanup to progress.
 
 1. The worker walks installed optional rows in bounded chunks outside the writer lock. Advance beyond live prefixes. Avoid a timer, expiry queue or scan of program definitions.
 2. Under the writer guard verify that the sampled revision and snapshot are still current. Discard a stale pass. Unlink dead rows and their reverse edges. Publish even if the pending job still cannot fit.
@@ -183,8 +183,8 @@ Prefer independently releasable root artifacts. Charge shared executable storage
 
 ## Remaining steps and acceptance
 
-- **Selection.** Run the [two-runtime example](../reload-and-jit.md#example-with-two-live-runtimes) with and without JIT. Check a saved factory after ordinal reuse and the [epoch overflow case](../../../../crates/kagari-codegen-cranelift/src/jit/compact/tests/allocation.rs). Assert v1 lexical and v2 ordinary allocations in one drive. Verify faults, stack bounds, GC, cancellation and synchronous reentry. Compare actual native transfers and results independently.
+- **Selection.** Run the [two-runtime example](../reload-and-jit.md#example-with-two-live-runtimes) with and without JIT. Check a saved factory after ordinal reuse and the [epoch overflow case](../../../crates/kagari-codegen-cranelift/src/jit/compact/tests/allocation.rs). Assert v1 lexical and v2 ordinary allocations in one drive. Verify faults, stack bounds, GC, cancellation and synchronous reentry. Compare actual native transfers and results independently.
 - **Dependencies.** Exercise A, B, C and D above with and without a standalone B. Repeat with A → B inlining disabled and confirm an actual private call. Replace C and check that A loses its native entry, A's verified body survives and D stays compiled. Cover a private cycle, a new interface receiver and a collecting replacement. Check the same results with JIT off and with the optional cache cleared.
-- **Publication.** Extend the [worker controls](../../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs) and [closure tests](../../../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs). Race both writer orders, stale results and tag reuse. Verify one shared allocation across actors. Interleave cleanup and compilation across installations, including clock exhaustion. A fixed actor on a retired revision must not generate requests for its successor.
+- **Publication.** Extend the [worker controls](../../../crates/kagari-runtime/src/compact/jit/tier/tests.rs) and [closure tests](../../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs). Race both writer orders, stale results and tag reuse. Verify one shared allocation across actors. Interleave cleanup and compilation across installations, including clock exhaustion. A fixed actor on a retired revision must not generate requests for its successor.
 - **Hot path.** Verify repeated hits from a frozen view borrow the entry without a reference-count update or owner check. Include concurrent runtimes sharing one entry. Separate first entry, warm execution and cache maintenance.
 - **Reclamation.** Fill the budget, block Y, then drop the last owner of X beyond the first cleanup chunk. With no further edit or successful compilation, new demand for Y must let the worker prune X and its edges. Hold an old view through cleanup, check final refund after release and retry Y. Repeat with a live sibling sharing an allocation. Apply the [recovery and scale gates](../reload-and-jit.md#remaining-steps-and-acceptance).

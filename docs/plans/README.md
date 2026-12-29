@@ -10,6 +10,7 @@ shipped behavior; [architecture](../architecture.md) and the
 | Plan | Scope |
 | --- | --- |
 | [Incremental compilation](incremental-compilation.md) | Target reuse, invalidation and bounded parallel execution for Steps 20–23. |
+| [Reload and JIT](reload-and-jit.md) | RJ01–06 selection, publication, compilation, invalidation and recovery. |
 | [Native execution](native-execution.md) | NA05–09 design, large-project acceptance and compiled async resumption. |
 | [Native workloads](native-workloads.md) | JIT/GC workload priorities (W1–W6) and measurement protocol. |
 | [Value layout](value-layout.md) | Remaining temporary-allocation, storage and transport decisions (Steps 24–26). |
@@ -27,7 +28,7 @@ These require separate selection before implementation:
   [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
 - **Language & runtime:** [Interface downcast](proposals/interface-downcast.md),
-  [Hot reload and JIT ownership](proposals/reload-and-jit.md),
+  [Reload and JIT follow-ups](proposals/reload-followups.md),
   [Transient scripts](proposals/transient-scripts.md), [Bytecode protection](proposals/bytecode-protection.md).
 - **Codegen & GC research:** [Shared codegen](proposals/shared-codegen.md),
   [JIT and nursery research](proposals/jit-and-nursery.md).

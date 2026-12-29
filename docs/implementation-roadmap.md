@@ -10,6 +10,7 @@ live-update comparisons.
 
 | Priority | Decision to make |
 | --- | --- |
+| [RJ01–06 · Reload and JIT](plans/reload-and-jit.md) | Separate exact selection from shared native code and verify recovery across 10,000 edits. |
 | [20 · Integration](#large-project-roadmap) | Can both roots build, run and adopt edits within feedback and memory targets? Use [A–E](#compiler-pipeline-audit-and-remediation) to locate the first miss. |
 | [21–23 · Scale and sustained operation](#scale-and-sustained-operation) | Where does each route first fail, and what remains resident after old owners release? |
 | [24–26 · Values and allocation](#value-layout-and-allocation) | Which temporary allocations disappear, what escapes, and what does the remaining heap cost? |
@@ -406,7 +407,6 @@ for full entry criteria:
 | Proposal | Boundary before implementation |
 | --- | --- |
 | [Interface downcast](plans/proposals/interface-downcast.md) · DC01–04 | Settle nominal identity, applied args, invalid handles, Host exclusion and cross-version provenance. |
-| [Hot reload and JIT ownership](plans/proposals/reload-and-jit.md) | Separate interpreter selection and retirement from native eligibility, then unify compilation and verify recovery across update histories. |
 | [Debugger](plans/proposals/debugger.md), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Separate observed driving from interactive DAP/pause, JIT coexistence, CT3/Serde and RF access. |
 | Fixed-size value arrays & async/Host extensions | Specify length-in-type copy cost (keeping shared arrays); keep TaskScope/async closures/generated views separate. |
 | [Bytecode protection](plans/proposals/bytecode-protection.md) · BP01–05 | Host owns sealing/opening while preserving independent verification, cancellation and reload. |
