@@ -80,7 +80,8 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
         let (index, body) = self
-            .active
+            .view
+            .revision
             .code
             .direct_target(function)
             .ok_or(Fault::InvalidEntry)?;
@@ -120,7 +121,7 @@ impl Vm {
                 Execution {
                     actor_data: &mut self.actor_data,
                     conversion_limits: self.conversion_limits,
-                    image: &self.active,
+                    image: &self.view.revision,
                     scratch,
                     heap: &mut self.heap,
                     statics: &mut self.statics,
@@ -128,7 +129,7 @@ impl Vm {
                     cancel,
                     host: Some(access),
                     tasks: self.tasks.as_deref_mut(),
-                    native: Some(self.native.begin(&self.active)),
+                    native: self.native.begin(&self.view),
                     observation: self.observation.as_mut(),
                     #[cfg(test)]
                     before_instruction: None,

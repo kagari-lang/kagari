@@ -40,7 +40,7 @@ use crate::{
 };
 
 use super::{
-    ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, StagedProgram, WireSlots,
+    ClosureTarget, LinkError, NativeMemberEntry, Published, Revision, WireSlots,
     aggregate::AggregateContracts,
     interfaces::{InterfaceLink, InterfaceTarget},
     poll,
@@ -114,7 +114,7 @@ impl NativeDispatch {
     }
 }
 
-impl ProgramImage {
+impl Revision {
     pub(crate) fn check_native_member(
         &self,
         entry: NativeMemberEntry,
@@ -122,7 +122,7 @@ impl ProgramImage {
         if entry.lineage != self.code.lineage_id() {
             return None;
         }
-        self.natives.calls.get(entry.slot as usize)
+        self.code.natives.calls.get(entry.slot as usize)
     }
 }
 
@@ -139,7 +139,7 @@ pub(super) struct NativeProviders<'a> {
     bindings: Option<&'a NativeBindings>,
     storage: Arc<ManagedStorage>,
     /// Only P3 references can reuse a call without checking its provider again.
-    patch: Option<&'a StagedProgram>,
+    patch: Option<&'a Published>,
 }
 
 impl<'a> NativeProviders<'a> {
@@ -170,13 +170,13 @@ impl AdmittedNatives {
     /// Only new calls and newly required member witnesses enter the draft.
     pub(super) fn patch(
         program: &CompactProgram,
-        base: &StagedProgram,
+        base: &Published,
         targets: &NativeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let providers = NativeProviders {
             bindings: base.reload.native_bindings.as_deref(),
-            storage: Arc::clone(&base.image.natives.storage),
+            storage: Arc::clone(&base.revision.code.natives.storage),
             patch: Some(base),
         };
         Self::link(program, providers, targets, cancel)
@@ -203,7 +203,7 @@ impl AdmittedNatives {
         poll(cancel)?;
         let task_storage = providers.patch.map_or_else(
             || targets.task_layouts.is_some_and(valid_task_storage),
-            |base| base.image.natives.task_storage,
+            |base| base.revision.code.natives.task_storage,
         );
         let mut pending = Vec::new();
         let mut elements = BufferElements::default();
@@ -308,7 +308,7 @@ impl AdmittedNatives {
         }
         let mut calls = providers
             .patch
-            .map(|base| base.image.natives.calls.clone())
+            .map(|base| base.revision.code.natives.calls.clone())
             .unwrap_or_default();
         for ((_, import), entry) in imports(program).zip(pending) {
             poll(cancel)?;
@@ -417,7 +417,7 @@ impl<'a> NativeTargets<'a> {
                 };
                 base.function_ref(expected) == Some(slot)
                     && base
-                        .image
+                        .revision
                         .function(slot)
                         .is_some_and(|f| f.signature == *signature)
             },

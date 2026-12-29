@@ -10,7 +10,7 @@ use kagari_bytecode::{
 use super::{compile_as, compile_draft};
 use crate::{
     code::{
-        StagedProgram,
+        Published,
         patch::Binary,
         tests::{calling_product, emit, i32_constant, source_free_product},
     },
@@ -27,7 +27,7 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
     let callee = caller.identity.clone();
     let module = callee.module().clone();
     let helper = caller.clone();
-    let staged = StagedProgram::link(input, &cancel).unwrap();
+    let staged = Published::link(input, &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(staged.clone()));
     let mut early = Vm::actor(shared.clone(), RuntimeLimits::default());
     let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -58,7 +58,7 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
         ..Patch::default()
     };
     let owners = HashSet::from([module.clone()]);
-    let prepare = |base: &StagedProgram, patch: &Patch| {
+    let prepare = |base: &Published, patch: &Patch| {
         let bytes = patch
             .encode(base.directory().unwrap().predecessor(), &cancel)
             .unwrap();
@@ -71,31 +71,33 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
     };
     let first = prepare(&staged, &patch);
     let sibling = prepare(&staged, &patch);
-    let stale = sibling.bind_export("extra").unwrap();
-    let added_id = |draft: &StagedProgram| {
+    assert!(first.changes.is_none() && sibling.changes.is_none());
+    assert!(!first.next.revision.compiled.dispatch_enabled());
+    let stale = sibling.next.bind_export("extra").unwrap();
+    let added_id = |draft: &Published| {
         let entry = draft.bind_export("extra").unwrap();
-        let slot = draft.image.resolve_named(&entry).unwrap();
-        draft.image.code.ordinary(slot).unwrap().id()
+        let slot = draft.revision.resolve_named(&entry).unwrap();
+        draft.revision.code.ordinary(slot).unwrap().id()
     };
-    assert_eq!(first.image.epoch(), sibling.image.epoch());
-    assert_eq!(added_id(&first).local, added_id(&sibling).local);
-    assert_ne!(added_id(&first), added_id(&sibling));
+    assert_eq!(first.next.revision.epoch(), sibling.next.revision.epoch());
+    assert_eq!(added_id(&first.next).local, added_id(&sibling.next).local);
+    assert_ne!(added_id(&first.next), added_id(&sibling.next));
     assert!(shared.bind_export("extra").is_none());
-    assert!(Arc::ptr_eq(&shared.snapshot(), &staged.image));
+    assert!(Arc::ptr_eq(&shared.snapshot(), &staged.revision));
     let original = staged.function_ref(&callee).unwrap();
     assert_eq!(
-        first.image.code.ordinary(original).unwrap().id(),
-        staged.image.code.ordinary(original).unwrap().id()
+        first.next.revision.code.ordinary(original).unwrap().id(),
+        staged.revision.code.ordinary(original).unwrap().id()
     );
     let old = Arc::downgrade(
         staged
-            .image
+            .revision
             .code
-            .select(staged.image.body_index(original).unwrap()),
+            .select(staged.revision.body_index(original).unwrap()),
     );
     assert!(std::ptr::eq(
-        first.image.function(original).unwrap(),
-        staged.image.function(original).unwrap()
+        first.next.revision.function(original).unwrap(),
+        staged.revision.function(original).unwrap()
     ));
     shared.publish_checked(first, &cancel).unwrap();
     assert!(matches!(
@@ -119,30 +121,31 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
         ..Patch::default()
     };
     let second = prepare(&base, &patch);
-    let added = base.image.resolve_named(&entry).unwrap();
+    let added = base.revision.resolve_named(&entry).unwrap();
     let location = Location::entry(
         second
-            .image
+            .next
+            .revision
             .code
-            .resolved(second.image.body_index(added).unwrap()),
+            .resolved(second.next.revision.body_index(added).unwrap()),
     );
     assert_eq!(
         (location.image_id(), location.epoch(), location.body_index()),
-        (base.image.image_id(), 1, 0)
+        (base.revision.image_id(), 1, 0)
     );
     assert_eq!(location.function().declaration.name(), Some("extra"));
     assert!(std::ptr::eq(
-        base.image.function(added).unwrap(),
-        second.image.function(added).unwrap()
+        base.revision.function(added).unwrap(),
+        second.next.revision.function(added).unwrap()
     ));
     shared.publish_checked(second, &cancel).unwrap();
     drop((staged, base));
-    assert_eq!(late.active.epoch(), 0);
+    assert_eq!(late.view.revision.epoch(), 0);
     assert!(matches!(
         late.run_named(&entry, &[], &cancel),
         Ok(Value::Scalar(73))
     ));
-    assert_eq!(late.active.epoch(), 2);
+    assert_eq!(late.view.revision.epoch(), 2);
     assert!(old.upgrade().is_some());
     assert!(matches!(
         early.run_named(&entry, &[], &cancel),
@@ -160,7 +163,7 @@ fn name_layout_and_cold_recipe_become_visible_together() {
     let program = compile_as(uri, initial);
     let module = program.program().modules[0].identity.clone();
     let owners = HashSet::from([module.clone()]);
-    let staged = StagedProgram::link(program, &cancel).unwrap();
+    let staged = Published::link(program, &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(staged.clone()));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
 
@@ -189,22 +192,24 @@ fn name_layout_and_cold_recipe_become_visible_together() {
     let bytes = change
         .encode(staged.directory().unwrap().predecessor(), &cancel)
         .unwrap();
-    let prepared = Binary {
-        base: &staged,
-        owners: &owners,
-    }
-    .prepare(&bytes, &cancel)
-    .unwrap();
+    let prepare = || {
+        Binary {
+            base: &staged,
+            owners: &owners,
+        }
+        .prepare(&bytes, &cancel)
+        .unwrap()
+    };
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     assert!(matches!(
-        shared.publish_checked(prepared.clone(), &cancelled),
+        shared.publish_checked(prepare(), &cancelled),
         Err(Fault::Cancelled)
     ));
     assert_eq!(shared.snapshot().static_count(), 0);
     assert!(shared.bind_export("read_count").is_none());
     assert_eq!(actor.statics.len(), 0);
-    shared.publish_checked(prepared, &cancel).unwrap();
+    shared.publish_checked(prepare(), &cancel).unwrap();
     let (read, first) = shared.bind_export("read_count").unwrap();
     assert_eq!(first.static_count(), 1);
     let mut seed = compile_draft(uri, &initial.replace("    10", "    30"), &cancel);
@@ -228,7 +233,7 @@ fn name_layout_and_cold_recipe_become_visible_together() {
     .unwrap();
     assert!(std::ptr::eq(
         first.static_recipe(0),
-        next.image.static_recipe(0)
+        next.next.revision.static_recipe(0)
     ));
     shared.publish_checked(next, &cancel).unwrap();
     assert_eq!(actor.statics.len(), 0);
@@ -249,7 +254,7 @@ fn unchanged_factory_selects_the_adopted_epoch_and_keeps_local_children() {
     let initial = compile_as(uri, &source);
     let module = initial.program().modules[0].identity.clone();
     let owners = HashSet::from([module.clone()]);
-    let staged = StagedProgram::link(initial, &cancel).unwrap();
+    let staged = Published::link(initial, &cancel).unwrap();
     let make = staged.bind_export("make").unwrap();
     let invoke = staged.bind_export("invoke").unwrap();
     let shared = Arc::new(SharedProgram::new(staged));
@@ -297,21 +302,23 @@ fn unchanged_factory_selects_the_adopted_epoch_and_keeps_local_children() {
         panic!("expected closure")
     };
     let slot = vm.heap.root_slot(old.root()).unwrap();
-    let first = Arc::downgrade(&vm.active);
-    let selected_id = vm.active.image_id();
+    let first = Arc::downgrade(&vm.view.revision);
+    let selected_id = vm.view.revision.image_id();
     // SAFETY: the callback is a live callable rooted by old in this actor.
-    let child = unsafe { vm.heap.generated_target(slot, vm.active.image_id()) }
+    let child = unsafe { vm.heap.generated_target(slot, vm.view.revision.image_id()) }
         .unwrap()
         .body
         .local;
-    assert_eq!(vm.active.epoch(), 1);
+    assert_eq!(vm.view.revision.epoch(), 1);
     let factory = vm
-        .active
-        .body_index(vm.active.resolve_named(&make).unwrap())
+        .view
+        .revision
+        .body_index(vm.view.revision.resolve_named(&make).unwrap())
         .unwrap();
-    let unit = vm.active.code.select(factory);
+    let unit = vm.view.revision.code.select(factory);
     assert_eq!(
-        vm.active
+        vm.view
+            .revision
             .code
             .resolved(factory)
             .function()

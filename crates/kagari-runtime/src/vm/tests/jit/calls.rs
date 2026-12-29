@@ -20,7 +20,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
-        Bindings, BodyIndex, Selection, StagedProgram,
+        Bindings, BodyIndex, Published, Selection,
         tests::{add_body, emit, empty_product, verify},
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -284,8 +284,8 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     let cancel = CancellationToken::default();
     let exact = BodyIndex::new(EXACT_HELPER as u32);
     let args = &[Argument::Scalar(7), Argument::Scalar(8)];
-    let linked = StagedProgram::link(verify(fixture(true)), &cancel).unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let linked = Published::link(verify(fixture(true)), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
 
         // The unused reference slot in the helper still consumes stack budget.
@@ -316,8 +316,8 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     body.debug.origins.clear();
     emit(body, Opcode::EqI32, Operands::Abc { a: 2, b: 0, c: 0 });
     emit(body, Opcode::ReturnScalar, Operands::A { a: 2 });
-    let linked = StagedProgram::link(verify(draft), &cancel).unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let linked = Published::link(verify(draft), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
         assert!(matches!(
             execution.reenter_admitted(
@@ -340,11 +340,11 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
 #[test]
 fn retained_vm_call_keeps_only_the_exact_helper_and_reselects_self() {
     let cancel = CancellationToken::default();
-    let staged = StagedProgram::link(checked_fixture(true), &cancel).unwrap();
+    let staged = Published::link(checked_fixture(true), &cancel).unwrap();
     let body = BodyIndex::new(CALLER as u32);
-    let caller = staged.image.code.resolved(body).capture();
+    let caller = staged.revision.code.resolved(body).capture();
     let helper = Arc::downgrade(caller.body.unit.select(BodyIndex::new(EXACT_HELPER as u32)));
-    let root = Arc::downgrade(&staged.image);
+    let root = Arc::downgrade(&staged.revision);
     let shared = SharedProgram::new(staged);
     let current = {
         let base = shared.committed();
@@ -418,7 +418,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         };
         assert_eq!((tail.call_pc, tail.return_pc), (TAIL_PC, TAIL_RETURN_PC));
         let identity = old.function(caller).unwrap().identity.clone();
-        let staged = StagedProgram::link_initial(
+        let staged = Published::link_initial(
             old,
             Bindings::default(),
             &JitPreparationConfig::eager(Arc::new(backend), false),
@@ -426,19 +426,19 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         )
         .unwrap();
         let slot = staged.function_ref(&identity).unwrap();
-        let old_body = staged.image.body_index(slot).unwrap();
-        let old_lease = staged.image.code.resolved(old_body).capture();
+        let old_body = staged.revision.body_index(slot).unwrap();
+        let old_lease = staged.revision.code.resolved(old_body).capture();
         let old_body = old_lease.body.local;
         let retired = Arc::downgrade(&old_lease.body.unit);
-        let old_id = staged.image.image_id();
+        let old_id = staged.revision.image_id();
         let shared = SharedProgram::new(staged);
         let current = {
             let base = shared.committed();
             let change = patch::bodies(&base, replacement.program().clone());
             patch::prepare(&base, &change, &cancel).unwrap()
         };
-        assert_eq!(current.function_ref(&identity), Some(slot));
-        assert_ne!(current.image.body_index(slot).unwrap(), old_body);
+        assert_eq!(current.next.function_ref(&identity), Some(slot));
+        assert_ne!(current.next.revision.body_index(slot).unwrap(), old_body);
         shared.publish(current).unwrap();
         let mut vm = Vm::dedicated(
             shared.snapshot(),

@@ -27,7 +27,7 @@ use kagari_types::{
 
 use crate::{
     code::{
-        Bindings, StagedProgram,
+        Bindings, Published,
         tests::{patch, with_operands},
     },
     native::binding::{
@@ -172,7 +172,7 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
     bindings
         .bind_operation(authorized, typed::<Read>())
         .unwrap();
-    let staged = StagedProgram::link_with_bindings(
+    let staged = Published::link_with_bindings(
         verified,
         Bindings {
             native: Some(Arc::new(bindings)),
@@ -222,11 +222,13 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
     let omitted = patch::prepare(&base, &with_operands(&base, no_direct), &cancel).unwrap();
     assert!(
         omitted
+            .next
             .directory()
             .unwrap()
             .has_import(&importer, &import.instance)
     );
-    shared.publish(omitted.clone()).unwrap();
+    shared.publish(omitted).unwrap();
+    let omitted = shared.committed();
     assert!(matches!(
         vm.run_named(&direct, &[Argument::Scalar(7)], &cancel),
         Ok(Value::Scalar(7))

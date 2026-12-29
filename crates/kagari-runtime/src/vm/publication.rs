@@ -13,7 +13,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use crate::{
-    code::{NamedEntry, ProgramImage, StagedProgram},
+    code::{Draft, NamedEntry, Published, Revision},
     compact::jit::tier::Commit,
 };
 
@@ -22,35 +22,35 @@ use super::Fault;
 /// Execution captures one committed view and never locks at call sites.
 pub(crate) struct SharedProgram {
     published_epoch: AtomicU64,
-    publication: Mutex<StagedProgram>,
+    publication: Mutex<Published>,
 }
 
 impl SharedProgram {
-    pub(crate) fn new(current: StagedProgram) -> Self {
+    pub(crate) fn new(current: Published) -> Self {
         Self {
-            published_epoch: AtomicU64::new(current.image.epoch()),
+            published_epoch: AtomicU64::new(current.revision.epoch()),
             publication: Mutex::new(current),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, StagedProgram> {
+    fn lock(&self) -> MutexGuard<'_, Published> {
         self.publication
             .lock()
             .expect("compact publication lock poisoned")
     }
 
-    pub(crate) fn snapshot(&self) -> Arc<ProgramImage> {
-        Arc::clone(&self.lock().image)
+    pub(crate) fn snapshot(&self) -> Arc<Revision> {
+        Arc::clone(&self.lock().revision)
     }
 
     /// A matching epoch needs neither a lock nor an extra reference. On a
     /// mismatch the root captured under the lock also fixes the static prefix.
-    pub(super) fn changed(&self, active: &ProgramImage) -> Option<Arc<ProgramImage>> {
+    pub(super) fn changed(&self, active: &Revision) -> Option<Arc<Revision>> {
         (self.published_epoch.load(Ordering::Acquire) != active.epoch()).then(|| self.snapshot())
     }
 
     /// Capture code and its verified publication facts in the same committed epoch.
-    pub(crate) fn committed(&self) -> StagedProgram {
+    pub(crate) fn committed(&self) -> Published {
         self.lock().clone()
     }
 
@@ -60,58 +60,65 @@ impl SharedProgram {
     }
 
     /// Name lookup and the returned image refer to the same committed epoch.
-    pub(crate) fn bind_export(&self, path: &str) -> Option<(NamedEntry, Arc<ProgramImage>)> {
-        let current = self.lock();
-        Some((current.bind_export(path)?, Arc::clone(&current.image)))
+    pub(crate) fn bind_export(&self, path: &str) -> Option<(NamedEntry, Arc<Revision>)> {
+        let current = self.committed();
+        Some((current.bind_export(path)?, current.revision))
     }
 
     #[cfg(test)]
-    pub(crate) fn publish(&self, candidate: StagedProgram) -> Result<(), Fault> {
+    pub(crate) fn publish(&self, candidate: Draft) -> Result<(), Fault> {
         self.publish_checked(candidate, &CancellationToken::default())
     }
 
     pub(crate) fn publish_checked(
         &self,
-        candidate: StagedProgram,
+        candidate: Draft,
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
-        let draft = candidate.image.clone();
-        let backend = if let Some(next) = draft.code.compiled().backend() {
-            let base = self.snapshot();
-            if candidate.base_image_id() != Some(base.image_id()) {
-                return Err(Fault::StaleImage);
-            }
-            match base.code.compiled().backend() {
-                Some(prior) => next.stage(prior, cancel).map_err(|_| Fault::Cancelled)?,
-                None => None,
-            }
-        } else {
-            None
+        let Draft {
+            base_image_id,
+            next,
+            changes,
+        } = candidate;
+        let Some(changes) = changes else {
+            return self.commit(base_image_id, next, None, cancel);
         };
-        self.commit(candidate, backend, cancel)
+        let base = self.snapshot();
+        if base_image_id != base.image_id() {
+            return Err(Fault::StaleImage);
+        }
+        let prior = base.compiled.backend().ok_or(Fault::StaleImage)?;
+        let draft = next.revision.clone();
+        let cache = draft.compiled.backend().ok_or(Fault::StaleImage)?;
+        let backend = cache
+            .stage(prior, &changes, cancel)
+            .map_err(|_| Fault::Cancelled)?
+            .ok_or(Fault::StaleImage)?;
+        self.commit(base_image_id, next, Some(backend), cancel)
     }
 
     // Native pages are still private. Recheck the semantic predecessor
     // and cancellation together before either destination can change.
     fn commit(
         &self,
-        candidate: StagedProgram,
+        base_image_id: u64,
+        next: Published,
         mut backend: Option<Commit<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), Fault> {
         let mut current = self.lock();
-        if candidate.base_image_id() != Some(current.image.image_id()) {
+        if base_image_id != current.revision.image_id() {
             return Err(Fault::StaleImage);
         }
         cancel.check().map_err(|_| Fault::Cancelled)?;
         if let Some(change) = &mut backend {
             change.switch();
         }
-        let previous = mem::replace(&mut *current, candidate);
+        let previous = mem::replace(&mut *current, next);
         // Publish before another writer can advance the epoch. Retire the
         // previous root only after releasing the publication lock.
         self.published_epoch
-            .store(current.image.epoch(), Ordering::Release);
+            .store(current.revision.epoch(), Ordering::Release);
         drop(current);
         if let Some(change) = backend {
             change.finish();
@@ -129,7 +136,7 @@ mod tests {
 
     use crate::{
         code::{
-            ProgramImage, StagedProgram,
+            Published, Revision,
             compiled::CompiledCode,
             tests::{authored, projection::ProjectionOnly, verify},
         },
@@ -143,8 +150,8 @@ mod tests {
     const SOURCE: &str = include_str!("../../tests/fixtures/compact-kernel-static-reload.kgr");
     const URI: &str = "compact-kernel-static-reload.kgr";
 
-    fn captures(image: &ProgramImage) -> usize {
-        let CompiledCode::Tiered(tier) = image.code.compiled() else {
+    fn captures(image: &Revision) -> usize {
+        let CompiledCode::Tiered(tier) = &image.compiled else {
             panic!("expected a tiered root")
         };
         tier.capture_count()
@@ -166,7 +173,7 @@ mod tests {
         let (initial, _) = SOURCE.split_once("// Introduced in B.").unwrap();
         let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
         config.enable_tiering().unwrap();
-        let a = StagedProgram::link_initial(
+        let a = Published::link_initial(
             verify(authored(URI, initial, &cancel)),
             Default::default(),
             &config,
@@ -185,13 +192,22 @@ mod tests {
             .identity
             .clone();
         let b = patch::edit(&shared.committed(), URI, initial, SOURCE, &cancel);
-        let staged = b.image.code.compiled().backend().unwrap();
-        let prior = a.code.compiled().backend().unwrap();
+        assert!(b.changes.is_some());
+        let staged = b.next.revision.compiled.backend().unwrap();
+        let prior = a.compiled.backend().unwrap();
         let interrupted = CancellationToken::default();
-        let prepared = staged.stage(prior, &interrupted).unwrap().unwrap();
+        let prepared = staged
+            .stage(prior, b.changes.as_ref().unwrap(), &interrupted)
+            .unwrap()
+            .unwrap();
         interrupted.cancel();
         assert!(matches!(
-            shared.commit(b.clone(), Some(prepared), &interrupted),
+            shared.commit(
+                b.base_image_id,
+                b.next.clone(),
+                Some(prepared),
+                &interrupted
+            ),
             Err(Fault::Cancelled)
         ));
         assert!(Arc::ptr_eq(&a, &shared.snapshot()));
@@ -202,12 +218,12 @@ mod tests {
         // A second stage must still find the original worker destination.
         drop(
             staged
-                .stage(prior, &cancel)
+                .stage(prior, b.changes.as_ref().unwrap(), &cancel)
                 .unwrap()
                 .expect("still current"),
         );
         let b = {
-            let image = Arc::clone(&b.image);
+            let image = Arc::clone(&b.next.revision);
             shared.publish(b).unwrap();
             image
         };
@@ -219,19 +235,19 @@ mod tests {
         assert!(
             matches!(vm.run_named(&read, &[], &cancelled), Err(error) if matches!(error.fault, Fault::Cancelled))
         );
-        assert!(Arc::ptr_eq(&vm.active, &a));
+        assert!(Arc::ptr_eq(&vm.view.revision, &a));
         cold_prefix(&mut vm, 0);
 
         vm.statics.fail_root_reserve = true;
         assert!(matches!(vm.adopt(), Err(Fault::AllocationFailure)));
         vm.statics.fail_root_reserve = false;
-        assert!(Arc::ptr_eq(&vm.active, &a));
+        assert!(Arc::ptr_eq(&vm.view.revision, &a));
         cold_prefix(&mut vm, 0);
 
         assert_eq!(captures(&b), 0);
         // Force a second publication between capture and suffix reservation.
         // Its extra slot must not leak into the captured view.
-        let captured = shared.changed(&vm.active).unwrap();
+        let captured = shared.changed(&vm.view.revision).unwrap();
         let source = format!(
             "{}\nstatic val LATER: i32 = 7;\npub fn later() -> i32 {{ LATER }}\n",
             SOURCE.replace("    10", "    30")
@@ -244,14 +260,14 @@ mod tests {
         assert_eq!(c.epoch(), b.epoch() + 1);
         assert_eq!(c.static_count(), 2);
         vm.adopt_captured(Some(captured)).unwrap();
-        assert!(Arc::ptr_eq(&vm.active, &b));
+        assert!(Arc::ptr_eq(&vm.view.revision, &b));
         assert_eq!((captures(&b), captures(&c)), (1, 0));
         cold_prefix(&mut vm, 1);
 
         vm.statics.fail_root_reserve = true;
         assert!(matches!(vm.run_named(&read, &[], &cancel),
             Err(error) if matches!(error.fault, Fault::AllocationFailure)));
-        assert!(Arc::ptr_eq(&vm.active, &b));
+        assert!(Arc::ptr_eq(&vm.view.revision, &b));
         assert_eq!((captures(&b), captures(&c)), (1, 0));
         cold_prefix(&mut vm, 1);
         vm.statics.fail_root_reserve = false;
@@ -259,17 +275,17 @@ mod tests {
             vm.run_named(&read, &[], &cancel),
             Ok(Value::Scalar(31))
         ));
-        assert!(Arc::ptr_eq(&vm.active, &c));
+        assert!(Arc::ptr_eq(&vm.view.revision, &c));
         assert_eq!(captures(&c), 1);
         cold_prefix(&mut vm, 2);
         assert!(!vm.heap.static_root(0).is_null());
 
         // A new actor can already own C before its first reservation.
         let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
-        assert!(shared.changed(&late.active).is_none());
+        assert!(shared.changed(&late.view.revision).is_none());
         late.statics.fail_root_reserve = true;
         assert!(matches!(late.adopt(), Err(Fault::AllocationFailure)));
-        assert!(Arc::ptr_eq(&late.active, &c));
+        assert!(Arc::ptr_eq(&late.view.revision, &c));
         assert_eq!(captures(&c), 1);
         cold_prefix(&mut late, 0);
         late.statics.fail_root_reserve = false;
@@ -277,7 +293,7 @@ mod tests {
             late.run_named(&read, &[], &cancel),
             Ok(Value::Scalar(31))
         ));
-        assert!(Arc::ptr_eq(&late.active, &c));
+        assert!(Arc::ptr_eq(&late.view.revision, &c));
         assert_eq!(captures(&c), 2);
         cold_prefix(&mut late, 2);
         assert!(!late.heap.static_root(0).is_null());

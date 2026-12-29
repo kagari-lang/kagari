@@ -336,7 +336,7 @@ mod tests {
 
     use crate::{
         code::{
-            StagedProgram,
+            Published,
             tests::{empty_product, verify},
         },
         heap::{
@@ -351,8 +351,8 @@ mod tests {
     #[test]
     fn string_equality_validates_both_operands() {
         let cancel = CancellationToken::default();
-        let image = StagedProgram::link(verify(empty_product("string-equality")), &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+        let image = Published::link(verify(empty_product("string-equality")), &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
         let literal = StringLiteralPool::default().intern("valid").unwrap();
         vm.with_execution([0, 0], &cancel, |execution| {
             let nul = StringLiteralPool::default().intern("\0").unwrap();
@@ -388,7 +388,7 @@ mod tests {
             )
         }
         .unwrap();
-        let image = StagedProgram::link(verify(empty_product("join_copy")), &cancel).unwrap();
+        let image = Published::link(verify(empty_product("join_copy")), &cancel).unwrap();
         let mut scratch = Scratch::default();
         scratch.refs.push(parts);
         let expected = vec![text.as_str(); count].join("|");
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(heap.live_bytes(), before);
         assert!(matches!(
             // SAFETY: the bank holds the only managed input, parts.
-            unsafe { scratch.poll_heap(&mut heap, &image.image.code, 0) },
+            unsafe { scratch.poll_heap(&mut heap, &image.revision.code, 0) },
             Err(Fault::Heap(GcError::AllocationFailure))
         ));
         assert!(!heap.fail_mark_growth);
@@ -422,8 +422,8 @@ mod tests {
     #[test]
     fn join_polls_with_output_size_before_allocating() {
         let cancel = CancellationToken::default();
-        let image = StagedProgram::link(verify(empty_product("join_poll")), &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+        let image = Published::link(verify(empty_product("join_poll")), &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
         let text = "魏".repeat(2049);
         let literal = StringLiteralPool::default().intern(&text).unwrap();
         vm.heap
@@ -449,7 +449,7 @@ mod tests {
             native: None,
             observation: None,
             tasks: None,
-            image: &image.image,
+            image: &image.revision,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,

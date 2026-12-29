@@ -35,7 +35,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 
 use crate::{
-    code::{BodyIndex, NamedEntry, StagedProgram},
+    code::{BodyIndex, NamedEntry, Published},
     vm::{
         Argument, Execution, Fault, FaultOrigin, RunOutcome, RuntimeLimits, TypedRoot, Value, Vm,
         driver::{
@@ -106,7 +106,7 @@ fn generated_futures_keep_both_capture_banks_and_share_cells_across_parking() {
             ["make_box", "read_box", "generated_future"],
             &cancel,
         );
-        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
         let kept = run_root(&mut vm, &make_box, &[Argument::Scalar(11)], &cancel);
         let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let future = run_root(
@@ -263,7 +263,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         }
 
         let (image, [assemble]) = link(product, ["assemble"], &cancel);
-        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
         #[cfg(feature = "gc-stress")]
         stress_every_poll(&mut vm.heap);
         let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
@@ -329,16 +329,16 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let entry = BodyIndex::new(u32::try_from(resume).unwrap());
     let image = link_core_fixture(product, &cancel);
     let factory = image
-        .image
+        .revision
         .body_index(
             image
-                .image
+                .revision
                 .resolve_named(&image.bind_export("wide_caller").unwrap())
                 .unwrap(),
         )
         .unwrap();
-    let owner = image.image.code.resolved(factory).child(entry);
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let owner = image.revision.code.resolved(factory).child(entry);
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let mut original = Scratch::default();
     let mut fresh = Scratch::default();
@@ -348,7 +348,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
         native: None,
         observation: None,
         tasks: None,
-        image: &vm.active,
+        image: &vm.view.revision,
         scratch: &mut original,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -467,7 +467,7 @@ fn owned_string_completion_wakes_the_host_and_survives_waiter_cancellation() {
         ["make_box", "read_box", "string_after_wait"],
         &cancel,
     );
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let string = Ty::builtin(BuiltinType::String);
     let (first, completion) = vm.pending_future(string.clone()).unwrap();
     let peer = vm.pending_string_waiter(&completion).unwrap();
@@ -749,25 +749,25 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     let (initial, [delayed, helper]) = link(product, ["delayed", "helper"], &cancel);
     let resume_body = BodyIndex::new(u32::try_from(resume.index()).unwrap());
     let factory = initial
-        .image
-        .body_index(initial.image.resolve_named(&delayed).unwrap())
+        .revision
+        .body_index(initial.revision.resolve_named(&delayed).unwrap())
         .unwrap();
     let old_lease = Arc::downgrade(
         &initial
-            .image
+            .revision
             .code
             .resolved(factory)
             .child(resume_body)
             .body
             .unit,
     );
-    let helper_slot = initial.image.resolve_named(&helper).unwrap();
-    let helper_body = initial.image.body_index(helper_slot).unwrap();
-    let old_helper = Arc::downgrade(initial.image.code.select(helper_body));
-    let descriptors = Arc::downgrade(&initial.image.code.descriptors);
-    let old_view = Arc::downgrade(&initial.image);
-    let old_id = initial.image.image_id();
-    let first_epoch = initial.image.epoch();
+    let helper_slot = initial.revision.resolve_named(&helper).unwrap();
+    let helper_body = initial.revision.body_index(helper_slot).unwrap();
+    let old_helper = Arc::downgrade(initial.revision.code.select(helper_body));
+    let descriptors = Arc::downgrade(&initial.revision.code.descriptors);
+    let old_view = Arc::downgrade(&initial.revision);
+    let old_id = initial.revision.image_id();
+    let first_epoch = initial.revision.epoch();
     let shared = Arc::new(SharedProgram::new(initial));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     vm.heap.set_young_budget(usize::MAX);
@@ -999,7 +999,7 @@ fn pending_vm<const N: usize>(
     let product = compile("compact-kernel-async.kgr", ASYNC, OptLevel::None, cancel);
     let (image, entries) = link(product, names, cancel);
     (
-        Vm::dedicated(image.image, RuntimeLimits::default()),
+        Vm::dedicated(image.revision, RuntimeLimits::default()),
         entries,
     )
 }
@@ -1077,7 +1077,7 @@ fn link<const N: usize>(
     product: VerifiedCompactProgram,
     names: [&str; N],
     cancel: &CancellationToken,
-) -> (StagedProgram, [NamedEntry; N]) {
+) -> (Published, [NamedEntry; N]) {
     let ids = names.map(|name| function(&product, name).1);
     let image = link_core_fixture(product, cancel);
     let entries = ids.map(|id| image.bind_named(&id).unwrap());

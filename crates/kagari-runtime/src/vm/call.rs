@@ -4,7 +4,7 @@ use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
-    code::{BodyIndex, Dispatch, ExecPc, PreparedFunc, ProgramImage, Selection},
+    code::{BodyIndex, ExecPc, PreparedFunc, ProgramImage, Revision, Selection},
     heap::{GcSlot, InterfaceReceiver},
 };
 
@@ -67,7 +67,7 @@ pub(super) struct ScriptCall<'body, 'prefix> {
 impl<'body> ScriptCall<'body, '_> {
     /// Ordinary calls always select the current body, including in a retained caller.
     #[inline]
-    pub(super) fn direct(image: &'body ProgramImage, slot: FunctionRef) -> Option<Self> {
+    pub(super) fn direct(image: &'body Revision, slot: FunctionRef) -> Option<Self> {
         let (index, body) = image.code.direct_target(slot)?;
         Some(Self {
             index,
@@ -406,7 +406,7 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
-        active: &Dispatch,
+        active: &ProgramImage,
     ) -> Option<CallFrame> {
         let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, false)?;
         let call = ReservedCall {
@@ -428,7 +428,7 @@ impl CallHandoff {
         scratch: &mut Scratch,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
-        active: &Dispatch,
+        active: &ProgramImage,
     ) -> Option<()> {
         if target.retained.is_some() && scratch.images.len() == scratch.images.capacity() {
             return None;
@@ -575,7 +575,7 @@ impl CallHandoff {
 
     // A native adapter still owns the outgoing window. Script admission
     // already consumed it, so restoring a child never clears it twice.
-    pub(super) fn restore(&self, scratch: &mut Scratch, active: &Dispatch) {
+    pub(super) fn restore(&self, scratch: &mut Scratch, active: &ProgramImage) {
         self.restore_child(scratch);
         if self.mapped {
             let frame = *scratch.frames.last().expect("active adapter caller");
@@ -616,7 +616,7 @@ impl ReservedCall<'_> {
     /// above the complete caller while we copy the ordinary window and
     /// each declared component span. No allocation or safepoint intervenes.
     #[inline(always)]
-    fn copy_arguments(&self, scratch: &mut Scratch, active: &Dispatch, source: [usize; 2]) {
+    fn copy_arguments(&self, scratch: &mut Scratch, active: &ProgramImage, source: [usize; 2]) {
         let refs = self.frame.ref_base as usize;
         let scalars = self.frame.scalar_base as usize;
         scratch.reset_ref_tail(refs, self.ends[0]);
@@ -661,7 +661,7 @@ impl ReservedCall<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn enter(self, scratch: &mut Scratch, active: &Dispatch) -> CallFrame {
+    pub(super) fn enter(self, scratch: &mut Scratch, active: &ProgramImage) -> CallFrame {
         let [refs, scalars] = self.ends;
         let ref_base = self.frame.ref_base as usize;
         let scalar_base = self.frame.scalar_base as usize;

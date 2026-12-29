@@ -37,7 +37,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, BodyIndex, LinkError, StagedProgram},
+    code::{Bindings, BodyIndex, LinkError, Published},
     host::{HostBindings, HostFault, HostFieldBinding, HostStore},
 };
 
@@ -81,10 +81,10 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .unwrap()
         .identity
         .clone();
-    let staged = StagedProgram::link(verified, &cancel).unwrap();
+    let staged = Published::link(verified, &cancel).unwrap();
     let slot = staged.function_ref(&factory).unwrap();
     assert!(staged.bind_named(&factory).is_some());
-    let factory_body = staged.image.function(slot).unwrap();
+    let factory_body = staged.revision.function(slot).unwrap();
     assert!(!factory_body.is_async);
     let make = factory_body
         .packed_instructions()
@@ -92,9 +92,9 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .unwrap();
     let target = BodyIndex::new(make.script_target());
     let owner = staged
-        .image
+        .revision
         .code
-        .resolved(staged.image.body_index(slot).unwrap())
+        .resolved(staged.revision.body_index(slot).unwrap())
         .child(target);
     let resume = owner.body.function();
     assert!(resume.is_async);
@@ -149,7 +149,7 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     )
     .unwrap();
     assert_eq!(
-        StagedProgram::link(load(), &cancel).unwrap_err(),
+        Published::link(load(), &cancel).unwrap_err(),
         LinkError::HostField {
             field: unused.field().clone(),
             source: HostFault::MissingSchema,
@@ -161,7 +161,7 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     mismatch.definition.fields[0].ty = Ty::builtin(BuiltinType::Bool);
     wrong.install_type::<i32>(mismatch).unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(load(), Bindings::host(Arc::new(wrong)), &cancel)
+        Published::link_with_bindings(load(), Bindings::host(Arc::new(wrong)), &cancel)
             .unwrap_err(),
         LinkError::HostField {
             field: unused.field().clone(),
@@ -180,7 +180,7 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
         .unwrap();
     let mut bindings = Arc::new(bindings);
     assert_eq!(
-        StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
+        Published::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
             .unwrap_err(),
         LinkError::HostField {
             field: unused.field().clone(),
@@ -210,7 +210,7 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     applied.modules[1].layouts.push(extra);
     let applied = source_free_product(applied, &cancel);
     assert_eq!(
-        StagedProgram::link_with_bindings(applied, Bindings::host(bindings.clone()), &cancel)
+        Published::link_with_bindings(applied, Bindings::host(bindings.clone()), &cancel)
             .unwrap_err(),
         LinkError::HostSchema {
             declaration: field.owner().clone(),
@@ -218,20 +218,19 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
         }
     );
     let first =
-        StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
-            .unwrap();
-    let mut store = HostStore::new(first.image.host_bindings().unwrap());
+        Published::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel).unwrap();
+    let mut store = HostStore::new(first.revision.host_bindings().unwrap());
     let handle = store.insert_host(&installed, 7_i32).unwrap();
     let mut change = patch::bodies(&first, draft.clone());
     change.modules[0].module.host_fields = draft.modules[0].host_fields.clone();
     let successor = patch::prepare(&first, &change, &cancel).unwrap();
     let identity = &draft.functions[0].identity;
     let slot = first.function_ref(identity).unwrap();
-    assert_eq!(successor.function_ref(identity), Some(slot));
-    let before = first.image.function(slot).unwrap();
-    let after = successor.image.function(slot).unwrap();
+    assert_eq!(successor.next.function_ref(identity), Some(slot));
+    let before = first.revision.function(slot).unwrap();
+    let after = successor.next.revision.function(slot).unwrap();
     assert!(ptr::eq(
-        successor.image.host_bindings().unwrap(),
+        successor.next.revision.host_bindings().unwrap(),
         bindings.as_ref()
     ));
     for body in [before, after] {

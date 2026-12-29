@@ -5,8 +5,8 @@ use kagari_core_source::include_foundation;
 
 use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, FunctionRef,
-    GcError, GcHeap, MirLoweringOptions, Opcode, RuntimeLimits, Scratch, SemanticDb, SharedProgram,
-    SourceFile, SourceSnapshot, StagedProgram, TypedRoot, Value, VerifiedCompactProgram, Vm,
+    GcError, GcHeap, MirLoweringOptions, Opcode, Published, RuntimeLimits, Scratch, SemanticDb,
+    SharedProgram, SourceFile, SourceSnapshot, TypedRoot, Value, VerifiedCompactProgram, Vm,
     assert_idle, compact_emit, link_core_fixture, lower_program, wire,
 };
 
@@ -18,7 +18,7 @@ fn sources(main: Arc<SourceFile>, cancel: &CancellationToken) -> SourceSnapshot 
     include_foundation(SourceSnapshot::single_file(main), cancel).unwrap()
 }
 
-fn fixture(source: &str, cancel: &CancellationToken) -> StagedProgram {
+fn fixture(source: &str, cancel: &CancellationToken) -> Published {
     let main = Arc::new(SourceFile::new("compact-result.kgr", source));
     let root = main.id();
     let sources = sources(main, cancel);
@@ -35,9 +35,9 @@ fn fixture(source: &str, cancel: &CancellationToken) -> StagedProgram {
     )
 }
 
-fn entry(image: &StagedProgram, name: &str) -> FunctionRef {
+fn entry(image: &Published, name: &str) -> FunctionRef {
     image
-        .image
+        .revision
         .resolve_named(&image.bind_export(name).unwrap())
         .unwrap()
 }
@@ -63,7 +63,7 @@ fn propagated_results_survive_reload_and_gc_without_retaining_retired_code() {
     let cancel = CancellationToken::default();
     let image = fixture(RESULT, &cancel);
     let named = image.bind_export("propagate").unwrap();
-    let retired = Arc::downgrade(&image.image);
+    let retired = Arc::downgrade(&image.revision);
     let shared = Arc::new(SharedProgram::new(image));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old = rooted(
@@ -108,7 +108,7 @@ fn propagation_converts_the_error_once_and_reports_overflow_in_from() {
     let image = fixture(CONVERSION, &cancel);
     let [propagated, rebuilt, trap] =
         ["propagated", "rebuilt", "conversion_trap"].map(|name| entry(&image, name));
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     for (entry, payload) in [(propagated, 43), (rebuilt, 42)] {
         let value = rooted(vm.run(entry, &[], &cancel).unwrap());
         assert_payload(&vm.heap, &value, 1, payload);
@@ -129,7 +129,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     let cancel = CancellationToken::default();
     let image = fixture(CONVERSION, &cancel);
     let protocol = entry(&image, "protocol");
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     let [ok, err] = [0, 1].map(|fail| {
         rooted(
             vm.run(protocol, &[Argument::Scalar(fail)], &cancel)
@@ -146,7 +146,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     let mut observe = |_: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         if op == Opcode::GetEnumPayloadScalar {
             observed = Some(frame.body);
-            let body = image.image.code.body(frame.body).unwrap();
+            let body = image.revision.code.body(frame.body).unwrap();
             assert_eq!(body.signature.params.as_slice(), slice::from_ref(ok.ty()));
             let receiver = body.record(frame.pc).a();
             scratch.refs[frame.ref_base as usize + receiver as usize] = ok_slot;
@@ -159,7 +159,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
         native: None,
         observation: None,
         tasks: None,
-        image: &image.image,
+        image: &image.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -183,8 +183,11 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     let location = error.location.unwrap();
     assert_eq!(location.function.declaration.name(), Some("branch"));
     let index = observed.unwrap();
-    assert_eq!(location.body, image.image.code.resolved(index).body.local);
-    let body = image.image.code.body(index).unwrap();
+    assert_eq!(
+        location.body,
+        image.revision.code.resolved(index).body.local
+    );
+    let body = image.revision.code.body(index).unwrap();
     assert_eq!(
         body.instruction(location.pc).opcode(),
         Opcode::GetEnumPayloadScalar
@@ -197,7 +200,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     let image = fixture(RESULT, &cancel);
     // The VM keeps both arms in two words. The host needs a rooted Result.
     let origin = entry(&image, "wide_origin");
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     let kept = rooted(vm.run(origin, &[], &cancel).unwrap());
     let kept_bytes = vm.heap.live_bytes();
     drop(vm.run(origin, &[], &cancel).unwrap());
@@ -213,9 +216,12 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
         Fault::Heap(GcError::AllocationFailure)
     ));
     let location = error.location.unwrap();
-    let index = image.image.body_index(origin).unwrap();
-    assert_eq!(location.body, image.image.code.resolved(index).body.local);
-    let body = image.image.code.body(index).unwrap();
+    let index = image.revision.body_index(origin).unwrap();
+    assert_eq!(
+        location.body,
+        image.revision.code.resolved(index).body.local
+    );
+    let body = image.revision.code.body(index).unwrap();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::ReturnRef);
     assert_idle(vm.dedicated.as_deref().unwrap());
     assert_eq!(vm.heap.live_bytes(), before_failure);

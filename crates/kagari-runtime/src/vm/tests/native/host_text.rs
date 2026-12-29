@@ -24,7 +24,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     api::engine::registration::HostPackage,
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, LinkError, Published},
     host::HostError,
     native::{
         binding::{
@@ -126,8 +126,8 @@ fn host_text_sink_lends_live_text_and_preserves_call_boundaries() {
             }
         })
         .unwrap();
-    let linked = StagedProgram::link_with_bindings(verified, installed(bindings), &cancel).unwrap();
-    let image = Arc::clone(&linked.image);
+    let linked = Published::link_with_bindings(verified, installed(bindings), &cancel).unwrap();
+    let image = Arc::clone(&linked.revision);
     let body = image
         .function(linked.function_ref(&output).unwrap())
         .unwrap();
@@ -189,7 +189,7 @@ fn host_text_policy_is_selected_by_the_installation() {
         source,
     };
     assert_eq!(
-        StagedProgram::link_with_bindings(
+        Published::link_with_bindings(
             verify(&draft, &cancel),
             installed(core_native(&cancel)),
             &cancel,
@@ -202,7 +202,7 @@ fn host_text_policy_is_selected_by_the_installation() {
         .bind_operation(write_template(None), typed::<Plain>())
         .unwrap();
     // Identical ABI, separately authorized as an ordinary callback here.
-    StagedProgram::link_with_bindings(verify(&draft, &cancel), installed(plain), &cancel).unwrap();
+    Published::link_with_bindings(verify(&draft, &cancel), installed(plain), &cancel).unwrap();
 
     let provider = ExecutableModule {
         identity: authorized.declaration.module().clone(),

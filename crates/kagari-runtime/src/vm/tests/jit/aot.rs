@@ -19,7 +19,7 @@ use kagari_exec::{
 
 use crate::compact::patch::Error;
 use crate::{
-    code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError, patch::Binary},
+    code::{Bindings, LinkError, Published, aot::AotAdmissionError, patch::Binary},
     compact::{
         DriveStatus, Engine,
         jit::{BackendCounts, JitPreparation},
@@ -277,7 +277,7 @@ fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
     let owner = Arc::new(StaticCode);
     let retired = Arc::downgrade(&owner);
     let native = image(&product, owner, false);
-    let base = StagedProgram::link_aot(
+    let base = Published::link_aot(
         product,
         native,
         UpdateMode::Reloadable,

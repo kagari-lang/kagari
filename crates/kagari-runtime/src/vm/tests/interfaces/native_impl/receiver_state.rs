@@ -26,7 +26,7 @@ use kagari_types::{
 
 use crate::{
     code::tests::source_free_product,
-    code::{Bindings, StagedProgram},
+    code::{Bindings, Published},
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType,
         typed,
@@ -215,7 +215,7 @@ fn concrete_native_callbacks_do_not_cache_per_receiver_state() {
     native
         .bind_operation(contract, typed::<Snapshot>().with_callbacks(callbacks))
         .unwrap();
-    let image = StagedProgram::link_with_bindings(
+    let image = Published::link_with_bindings(
         product,
         Bindings {
             native: Some(Arc::new(native)),
@@ -226,7 +226,7 @@ fn concrete_native_callbacks_do_not_cache_per_receiver_state() {
     .unwrap();
     let [make, snapshot, read] = entries.map(|id| image.bind_named(&id).unwrap());
     let mut vm = Vm::dedicated(
-        image.image.clone(),
+        image.revision.clone(),
         RuntimeLimits {
             max_heap_bytes: 4096,
             ..Default::default()

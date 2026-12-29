@@ -107,7 +107,7 @@ impl Vm {
     }
 
     pub(crate) fn pending_owned(&mut self, output: Ty) -> Result<(TypedRoot, Completion), Fault> {
-        let (pending, completion) = PendingFuture::owned(output, &self.active)?;
+        let (pending, completion) = PendingFuture::owned(output, &self.view.revision)?;
         Ok((self.bind_pending_future(pending)?, completion))
     }
 

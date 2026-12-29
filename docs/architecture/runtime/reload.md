@@ -10,6 +10,13 @@ linked Compact program. Its `Program::actor()` follows publications while
 
 ## Preparing a change
 
+The publisher holds one [Published](../../../crates/kagari-runtime/src/code.rs)
+pair under a mutex. Its revision combines an immutable interpreter
+`ProgramImage` and execution backend. Only the publisher and preparing
+clients need the matching directory and link inputs. Initial linking
+creates this pair directly. A `Draft` owns one private successor and
+identifies its base by image ID. No revision links to a predecessor.
+
 The [SDK](../../../crates/kagari/src/program/reload.rs) pins the committed
 Runtime base together with its source capture before acquiring edits.
 The compiler checks affected declarations and lowers their installed
@@ -35,12 +42,20 @@ is absent from the byte stream and the committed directory. See
 Both paths resolve local operands against that directory and the private
 additions. [Linking](../../../crates/kagari-runtime/src/code/patch.rs)
 consumes the verified bodies, maps ordinary references to stable slots
-and resolves lexical edges within each supplied family. It shares the
-unchanged pages of the previous publication. The installation keeps
+and resolves lexical edges within each supplied family. The [binding table](../../../crates/kagari-runtime/src/code/slots.rs)
+copies the touched radix paths and 64-row pages. A replacement keeps
+the slot introduction ID, all prior named-callable demands and any
+earlier loss of uniform physical transport. New named uses mark even
+unchanged targets. A new slot takes the successor's image ID.
+For example, sibling drafts can both add slot 70. A handle created
+against the losing draft fails the introduction check on the winner. The installation keeps
 contracts and grants. It does not accumulate previous function bodies.
 
 [Publication](../../../crates/kagari-runtime/src/vm/publication.rs) checks
-the exact live base and cancellation before switching the root. The SDK
+the exact live base and cancellation before switching the root. JIT
+changes belong to the draft even when its base has no native entries.
+A worker can populate that base before staging. Interpreter drafts skip
+native staging and allocate no invalidation data. The SDK
 serializes its replay action with that switch. A successful source edit
 advances replay. An independent patch clears it. A stale or failed draft
 leaves both usable. No script, initializer or host callback runs at commit.
@@ -100,7 +115,8 @@ retains its original lookup facts until moved into a live installation.
 
 ## Actor entry and the published epoch
 
-An actor owns its adopted root. A fixed actor only uses its captured
+The actor's `ExecutionView` pairs one revision with its optional native
+snapshot for a complete outer call or scheduler drive. A fixed actor only uses its captured
 image. For a live actor, outer entry compares the adopted epoch
 with the installation's published epoch. On a mismatch it captures a
 committed root under the publication mutex, then releases the mutex.
@@ -195,8 +211,7 @@ entries in bounded chunks. The worker publishes removal even when a reader
 still pins the allocation. Waiting requests remember the measured cost
 until the destination, visible generation or available capacity changes.
 AOT general entries stay with their definitions. Installed machine code
-and code on the stack retain
-their allocation owners until their last use.
+and code on the stack retain their allocation owners until their last use.
 
 The [worker](../../../crates/kagari-runtime/src/compact/jit/tier.rs)
 compiles outside the publication lock. Integration checks selected
@@ -210,7 +225,7 @@ and retry members independently on fresh demand. This also covers an
 omitted secondary entry in an accepted group. An isolated failure ends
 that attempt for the definition. If a valid image cannot fit alongside
 other live allocations, remember its measured cost weakly against the
-destination snapshot and selection kind. Wait for room or reconsider
+destination, visible generation and selection kind. Wait for room or reconsider
 on a different destination. A neighbor may have populated the missing
 page. The interpreter remains available throughout.
 

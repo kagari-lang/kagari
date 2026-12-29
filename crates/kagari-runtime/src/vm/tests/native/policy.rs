@@ -25,7 +25,7 @@ use crate::{
         Engine,
         registration::{HostPackage, InstallError},
     },
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, LinkError, Published},
     heap::storage::native::{NativeEdge, NativeEdges, NativePayload},
     native::binding::{
         Managed, ManagedOutput, MutableReceiver, NativeBindings, NativeFault, NativeFn,
@@ -352,7 +352,7 @@ fn bindings() -> Bindings {
 
 fn payload<T: ReferenceType + NativePayload>(vm: &mut Vm, value: T) -> TypedRoot {
     let ty = T::ty();
-    let tag = vm.active.native_storage().tag::<T>(&ty).unwrap();
+    let tag = vm.view.revision.native_storage().tag::<T>(&ty).unwrap();
     let slot = vm.heap.alloc_native(tag, value).unwrap();
     // SAFETY: slot is freshly allocated in this heap.
     let root = unsafe { vm.heap.root(slot) }.unwrap();
@@ -452,9 +452,9 @@ fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
     let verified = verify(&program, &cancel);
     let [install, replace] =
         ["install_child", "replace_child"].map(|name| function(&verified, name).1);
-    let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
+    let linked = Published::link_with_bindings(verified, bindings(), &cancel).unwrap();
     let [install, replace] = [install, replace].map(|id| linked.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let holder = payload(&mut vm, Holder(NativeEdge::EMPTY));
     let old = payload(&mut vm, Child(0b001));
     assert!(matches!(

@@ -58,7 +58,7 @@ use kagari_types::{
 use crate::{
     api::engine::Engine,
     code::{
-        Bindings, LinkError, StagedProgram,
+        Bindings, LinkError, Published,
         tests::{add_body, emit, empty_product, verify, wire_draft},
     },
     compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -229,9 +229,9 @@ fn link(
     target: FunctionRef,
     stack_bytes: usize,
     cancel: &CancellationToken,
-) -> StagedProgram {
+) -> Published {
     let jit = JitPreparationConfig::eager(Arc::new(ScalarShim::new(target, stack_bytes)), false);
-    StagedProgram::link_initial(verify(draft), bindings, &jit, cancel).unwrap()
+    Published::link_initial(verify(draft), bindings, &jit, cancel).unwrap()
 }
 
 fn update_fixture(value: i32) -> (CompactProgram, FunctionRef) {
@@ -503,7 +503,7 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
         let (replacement, _) = jit_exclusion_fixture(value);
         let base = program.patch_base();
         let slot = base.0.function_ref(&target_identity).unwrap();
-        let unit = Arc::downgrade(&base.0.image.code.ordinary(slot).unwrap().unit);
+        let unit = Arc::downgrade(&base.0.revision.code.ordinary(slot).unwrap().unit);
         let change = patch::bodies(&base.0, replacement);
         let owners = change
             .modules
@@ -570,12 +570,11 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
         &cancel,
     );
     let entry = staged.function_ref(&identity).unwrap();
-    let body = staged.image.body_index(entry).unwrap();
+    let body = staged.revision.body_index(entry).unwrap();
     let mut view = None;
     staged
-        .image
-        .code
-        .compiled()
+        .revision
+        .compiled
         .backend()
         .unwrap()
         .refresh(&mut view);
@@ -588,9 +587,9 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     );
     let abi_before = ABI_CALLS.with(Cell::get);
     let mut no_frames = Vm::dedicated(
-        staged.image.clone(),
+        staged.revision.clone(),
         RuntimeLimits {
-            max_stack_bytes: super::entry_bytes(&staged.image, entry) - 1,
+            max_stack_bytes: super::entry_bytes(&staged.revision, entry) - 1,
             ..RuntimeLimits::default()
         },
     );
@@ -601,7 +600,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     assert_eq!(no_frames.jit_entries(), 0);
     assert_vm_idle(&no_frames, 0);
 
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let Err(error) = vm.run(entry, &[Argument::Scalar(37)], &cancel) else {
         panic!("stack rejection must not return a scalar or fall back to interpreting");
@@ -628,8 +627,8 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
     emit(body, Opcode::ReturnScalar, Operands::A { a: 256 });
     let end = body.words.len();
     assert_eq!((load_pc, return_pc, end), (0, 2, 4));
-    let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verify(draft), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     vm.with_execution([0, 257], &cancel, |execution| {
         execution.enter(FunctionRef::new(index), &[]).unwrap();
         let admitted = *execution.scratch.frames.last().unwrap();
@@ -660,8 +659,8 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
 fn native_return_pc_cannot_wrap_to_a_single_word_body() {
     let cancel = CancellationToken::default();
     let (draft, target) = scalar_fixture();
-    let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verify(draft), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     vm.with_execution([0, 1], &cancel, |execution| {
         execution.enter(target, &[Argument::Scalar(37)]).unwrap();
         let admitted = *execution.scratch.frames.last().unwrap();
@@ -693,9 +692,9 @@ fn native_scalar_return_records_its_pc_without_checking_cancellation() {
         &cancel,
     );
     let entry = staged.function_ref(&identity).unwrap();
-    let body = staged.image.body_index(entry).unwrap();
-    let image_id = staged.image.image_id();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let body = staged.revision.body_index(entry).unwrap();
+    let image_id = staged.revision.image_id();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let abi_before = ABI_CALLS.with(Cell::get);
 
@@ -704,8 +703,8 @@ fn native_scalar_return_records_its_pc_without_checking_cancellation() {
     assert!(CANCEL_AT_RETURN.with(Cell::take).is_none());
     assert!(cancel.check().is_err());
     assert!(matches!(result.unwrap(), Value::Scalar(37)));
-    assert_eq!(vm.active.image_id(), image_id);
-    assert_eq!(vm.active.body_index(entry), Some(body));
+    assert_eq!(vm.view.revision.image_id(), image_id);
+    assert_eq!(vm.view.revision.body_index(entry), Some(body));
     assert_eq!(vm.jit_entries(), 1);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
     assert_vm_idle(&vm, scoped_base);
@@ -854,7 +853,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         }),
         false,
     );
-    let staged = StagedProgram::link_initial(
+    let staged = Published::link_initial(
         product,
         Bindings {
             native: Some(Arc::new(core_native(&cancel))),
@@ -866,8 +865,8 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
     .unwrap();
     let entry = staged.function_ref(&identity).unwrap();
     let outer = staged.function_ref(&caller).unwrap();
-    let body = staged.image.body_index(entry).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let body = staged.revision.body_index(entry).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let edge = PollSite::ForLoopBackEdge(pc).encode().unwrap();
     let working = WorkingSet {
@@ -1117,7 +1116,7 @@ fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames()
     .unwrap();
     let (identity, _) = function(&verified, "identity");
     let jit = JitPreparationConfig::eager(Arc::new(BranchIdentityShim(identity)), false);
-    let staged = StagedProgram::link_initial(
+    let staged = Published::link_initial(
         verified,
         Bindings {
             native: Some(Arc::new(core_native(&cancel))),
@@ -1128,7 +1127,7 @@ fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames()
     )
     .unwrap();
     let factory = staged.bind_export("branch").unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let branches = [17, 25].map(|seed| {
         let (pending, complete) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
@@ -1198,7 +1197,7 @@ fn native_provider_reentry_inherits_unobserved_jit_capability() {
     let (mut draft, target) = scalar_fixture();
     let bindings = add_reentry_fixture(&mut draft, target);
     let staged = link(draft, bindings, target, SHIM_STACK_BYTES, &cancel);
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let abi_before = ABI_CALLS.with(Cell::get);
 

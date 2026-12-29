@@ -181,7 +181,7 @@ fn try_join_rejects_mismatched_errors_before_claiming_either_future() {
 fn setup<const N: usize>(names: [&str; N], cancel: &CancellationToken) -> (Vm, [NamedEntry; N]) {
     let (image, entries) = link(compile(URI, SOURCE, OptLevel::None, cancel), names, cancel);
     (
-        Vm::dedicated(image.image, RuntimeLimits::default()),
+        Vm::dedicated(image.revision, RuntimeLimits::default()),
         entries,
     )
 }

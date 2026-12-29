@@ -2,7 +2,7 @@ use super::*;
 use crate::code::tests::patch;
 use crate::{
     code::{
-        Bindings, BodyIndex, ProgramImage, StagedProgram,
+        Bindings, BodyIndex, Published, Revision,
         compiled::CompiledCode,
         tests::{calling_product, i32_constant, projection::ProjectionOnly, verify, wire_draft},
     },
@@ -90,8 +90,8 @@ fn empty() -> JitBody {
     }
 }
 
-fn captures(image: &ProgramImage) -> usize {
-    let CompiledCode::Tiered(tier) = image.code.compiled() else {
+fn captures(image: &Revision) -> usize {
+    let CompiledCode::Tiered(tier) = &image.compiled else {
         panic!("expected a tiered image");
     };
     assert_eq!(tier.epoch(), 0);
@@ -103,7 +103,7 @@ fn actor_captures_once_per_root_even_without_a_worker_publication() {
     let cancel = CancellationToken::default();
     let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
     config.enable_tiering().unwrap();
-    let first = StagedProgram::link_initial(
+    let first = Published::link_initial(
         verify(calling_product(i32_constant(-7), false)),
         Bindings::default(),
         &config,
@@ -222,9 +222,9 @@ fn a_declined_batch_does_not_disqualify_an_independent_callee() {
         &cancel,
     )
     .unwrap();
-    let tier = Tiered::build(prior.queue.clone(), Some(&prior), changes, &cancel).unwrap();
-    drop(tier.stage(&prior, &cancel).unwrap().unwrap());
-    let mut commit = tier.stage(&prior, &cancel).unwrap().unwrap();
+    let tier = prior.successor(prior.queue.clone());
+    drop(tier.stage(&prior, &changes, &cancel).unwrap().unwrap());
+    let mut commit = tier.stage(&prior, &changes, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
     assert!(tier.state.read().retained.needs(Some(LeafExport::Slot(1))));
@@ -464,8 +464,8 @@ fn text_exhaustion_blocks_work_until_retirement_frees_the_allocation() {
 
     let cancel = CancellationToken::default();
     let changes = Changes::prepare(BATCHES + 2, vec![0], vec![], (0, &[]), None, &cancel).unwrap();
-    let mut next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
-    let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+    let mut next = tier.successor(tier.queue.clone());
+    let mut commit = next.stage(&tier, &changes, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
     next.limit(|state| state.text_limit = 4 * BATCHES + 2);
@@ -506,17 +506,18 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
         };
         Changes::prepare(COUNT, retired, bodies, (group, &[]), Some(image), &cancel).unwrap()
     };
-    let mut tier = Tiered::build(None, None, prepare(0, false), &cancel).unwrap();
+    let mut tier = Tiered::initial(None, prepare(0, false), &cancel).unwrap();
     let mut saved = Vec::new();
     for group in 1..=3 {
         let before = tier.state.read();
         let exact = before.body(0).unwrap().clone();
         let sibling = Arc::downgrade(before.body(1).unwrap());
         drop(before);
-        let next = Tiered::build(None, Some(&tier), prepare(group, true), &cancel).unwrap();
+        let changes = prepare(group, true);
+        let next = tier.successor(None);
         // A successful private stage can still be discarded before switch.
-        drop(next.stage(&tier, &cancel).unwrap().unwrap());
-        let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+        drop(next.stage(&tier, &changes, &cancel).unwrap().unwrap());
+        let mut commit = next.stage(&tier, &changes, &cancel).unwrap().unwrap();
         commit.switch();
         commit.finish();
         tier = next;
@@ -661,7 +662,7 @@ fn retained_sampling_waits_for_actual_dependency_invalidation() {
         &cancel,
     )
     .unwrap();
-    let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
+    let tier = Tiered::initial(Some(queue), changes, &cancel).unwrap();
     let mut view = tier.capture(tier.epoch());
     let saved = view.snapshot.body(0).unwrap().clone();
     // A previous retained installation leaves the sample counter on the
@@ -721,11 +722,10 @@ fn pressure_reclaims_dead_units_without_a_second_patch() {
 
 fn reclaim_with_headroom(free: usize) {
     let cancel = CancellationToken::default();
-    let linked =
-        StagedProgram::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
-    let owner = linked.image.code.select(BodyIndex::new(0)).clone();
-    let survivor = linked.image.code.select(BodyIndex::new(1)).clone();
-    let id = linked.image.image_id();
+    let linked = Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+    let owner = linked.revision.code.select(BodyIndex::new(0)).clone();
+    let survivor = linked.revision.code.select(BodyIndex::new(1)).clone();
+    let id = linked.revision.image_id();
     drop(linked);
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();
@@ -739,7 +739,7 @@ fn reclaim_with_headroom(free: usize) {
         &cancel,
     )
     .unwrap();
-    let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
+    let tier = Tiered::initial(Some(queue), changes, &cancel).unwrap();
     let run = |tier: &Tiered, index| {
         for _ in 0..COLD {
             tier.sample(index);
@@ -748,8 +748,8 @@ fn reclaim_with_headroom(free: usize) {
     };
     run(&tier, 0);
     let changes = Changes::prepare(2, vec![0], vec![], (id + 1, &[]), None, &cancel).unwrap();
-    let mut next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
-    let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+    let mut next = tier.successor(tier.queue.clone());
+    let mut commit = next.stage(&tier, &changes, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
     next.limit(|state| state.text_limit = 4 + free);
@@ -785,25 +785,27 @@ fn first_request_after_replacement_compiles_only_the_escaped_definition() {
     let (queue, receiver) = Queue::channel(1);
     let clock = queue.published.clone();
     let cancel = CancellationToken::default();
-    let linked =
-        StagedProgram::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
-    let owner_unit = linked.image.code.select(BodyIndex::new(0)).clone();
+    let linked = Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+    let owner_unit = linked.revision.code.select(BodyIndex::new(0)).clone();
     let changes = Changes::prepare(
         1,
         vec![],
         vec![Some(empty())],
-        (linked.image.image_id(), std::slice::from_ref(&owner_unit)),
+        (
+            linked.revision.image_id(),
+            std::slice::from_ref(&owner_unit),
+        ),
         None,
         &cancel,
     )
     .unwrap();
     drop(linked);
-    let tier = Tiered::build(Some(queue), None, changes, &cancel).unwrap();
+    let tier = Tiered::initial(Some(queue), changes, &cancel).unwrap();
     let escaped = tier.state.read().body(0).unwrap().clone();
     let changes =
         Changes::prepare(1, vec![0], vec![Some(empty())], (1, &[]), None, &cancel).unwrap();
-    let next = Tiered::build(tier.queue.clone(), Some(&tier), changes, &cancel).unwrap();
-    let mut commit = next.stage(&tier, &cancel).unwrap().unwrap();
+    let next = tier.successor(tier.queue.clone());
+    let mut commit = next.stage(&tier, &changes, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
     drop(tier);

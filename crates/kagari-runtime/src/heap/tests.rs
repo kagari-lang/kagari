@@ -20,7 +20,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::code::tests::describe_closure;
 use crate::{
     code::{
-        BodyIndex, Dispatch, Selection, StagedProgram,
+        BodyIndex, ProgramImage, Published, Selection,
         tests::{calling_product, i32_constant, verify},
     },
     heap::page::{DATA_OFFSET, PAGE_BYTES, PageHeader, SLOT_SIZES},
@@ -413,13 +413,13 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
 }
 
 // The body is an opaque identity here; bytecode execution is tested by the VM.
-fn mock_dispatch() -> (Dispatch, BodyIndex) {
-    let image = StagedProgram::link(
+fn mock_dispatch() -> (ProgramImage, BodyIndex) {
+    let image = Published::link(
         verify(calling_product(i32_constant(9), false)),
         &CancellationToken::default(),
     )
     .unwrap()
-    .image;
+    .revision;
     let entry = image.body_index(image.entry().unwrap()).unwrap();
     (Arc::try_unwrap(image).unwrap().code, entry)
 }
@@ -489,18 +489,20 @@ fn native_closure_reservation_requires_space_for_both_owners() {
 #[test]
 fn reused_closure_tag_does_not_merge_live_selections() {
     let cancel = CancellationToken::default();
-    let base =
-        StagedProgram::link(verify(calling_product(i32_constant(9), false)), &cancel).unwrap();
+    let base = Published::link(verify(calling_product(i32_constant(9), false)), &cancel).unwrap();
     let change = patch::bodies(&base, calling_product(i32_constant(10), false));
     let next = patch::prepare(&base, &change, &cancel).unwrap();
-    let entry = base.image.body_index(base.image.entry().unwrap()).unwrap();
-    let mut root = Arc::try_unwrap(base.image).unwrap().code;
+    let entry = base
+        .revision
+        .body_index(base.revision.entry().unwrap())
+        .unwrap();
+    let mut root = Arc::try_unwrap(base.revision).unwrap().code;
     describe_closure(&mut root, entry, 1, [0, 0]);
     let unit = root.resolved(entry).capture();
     let body = unit.body.local;
     let selected = Selection {
         body: unit.body.clone(),
-        descriptors: next.image.code.descriptors.clone(),
+        descriptors: next.next.revision.code.descriptors.clone(),
     };
     assert_eq!(selected.body.id(), unit.body.id());
     assert_ne!(selected.image_id(), unit.image_id());

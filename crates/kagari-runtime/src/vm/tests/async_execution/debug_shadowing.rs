@@ -21,7 +21,7 @@ fn shadowed_watch_only_references_across_await_follow_build_policy() {
             &cancel,
         );
         let (program, [delayed]) = link(product, ["delayed"], &cancel);
-        let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
+        let mut vm = Vm::dedicated(program.revision, RuntimeLimits::default());
         let [(first, finish_first), (second, finish_second)] =
             [(); 2].map(|()| vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap());
         let future = run_root(

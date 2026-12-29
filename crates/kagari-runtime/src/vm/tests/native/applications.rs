@@ -24,7 +24,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, LinkError, Published},
     heap::storage::native::{NativeEdges, NativePayload},
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
@@ -292,7 +292,7 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
     let complete = bindings(&authorized, true, &program);
     let verifier = || VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
     assert!(matches!(
-        StagedProgram::link_with_bindings(verifier(), missing, &cancel),
+        Published::link_with_bindings(verifier(), missing, &cancel),
         Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
             if declaration.name() == Some("step")
     ));
@@ -317,16 +317,16 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
     adapter.result_adapter = Some(Row::new(program.root, other));
     let wrong = VerifiedCompactProgram::new(wrong, &cancel).unwrap();
     assert!(matches!(
-        StagedProgram::link_with_bindings(wrong, Bindings { native: complete.native.clone(), ..Bindings::default() }, &cancel),
+        Published::link_with_bindings(wrong, Bindings { native: complete.native.clone(), ..Bindings::default() }, &cancel),
         Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
             if declaration.name() == Some("upcast")
     ));
     let verified = verifier();
     let [run, update, select] =
         ["run", "update", "select_native"].map(|name| function(&verified, name).1);
-    let linked = StagedProgram::link_with_bindings(verified, complete, &cancel).unwrap();
+    let linked = Published::link_with_bindings(verified, complete, &cancel).unwrap();
     let [run, update, select] = [run, update, select].map(|id| linked.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&run, &[Argument::Scalar(20)], &cancel),
         Ok(Value::Scalar(42))
@@ -393,12 +393,12 @@ fn linking_rejects_a_different_verified_callable_requirement_for_apply() {
             ..Bindings::default()
         };
         assert_eq!(
-            StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap_err(),
+            Published::link_with_bindings(verified, bindings, &cancel).unwrap_err(),
             LinkError::NativeImport {
                 declaration: original.instance.declaration.clone(),
                 source: NativeLinkFault::Mismatch,
             },
         );
     }
-    StagedProgram::link_with_bindings(original, installation, &cancel).unwrap();
+    Published::link_with_bindings(original, installation, &cancel).unwrap();
 }

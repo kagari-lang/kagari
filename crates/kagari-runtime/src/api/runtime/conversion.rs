@@ -15,7 +15,7 @@ use crate::{
         ArrayRoot, DtoRoot, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot, TaskScopeRoot,
         ValueType, sealed,
     },
-    code::ProgramImage,
+    code::Revision,
     native::{
         binding::host::HostDeclaration,
         managed::NativeIdentity,
@@ -70,7 +70,7 @@ pub trait CallResult: Output + Sized + 'static {}
 pub(in crate::api) trait Input {
     type Arg<'a>;
 
-    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool;
+    fn accepts_input(ty: &Ty, image: &Revision) -> bool;
 
     fn prepare<'a>(
         input: Self::Arg<'a>,
@@ -81,7 +81,7 @@ pub(in crate::api) trait Input {
 }
 
 pub(in crate::api) trait Output: Sized {
-    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool;
+    fn accepts_result(ty: &Ty, image: &Revision) -> bool;
 
     fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault>;
 }
@@ -89,7 +89,7 @@ pub(in crate::api) trait Output: Sized {
 pub(in crate::api) trait Invoke {
     type Args<'a>;
 
-    fn accepts(types: &[Ty], image: &ProgramImage) -> bool;
+    fn accepts(types: &[Ty], image: &Revision) -> bool;
 
     fn execute(
         inputs: Self::Args<'_>,
@@ -107,7 +107,7 @@ impl CallParameters for () {
 impl Invoke for () {
     type Args<'a> = ();
 
-    fn accepts(types: &[Ty], _: &ProgramImage) -> bool {
+    fn accepts(types: &[Ty], _: &Revision) -> bool {
         types.is_empty()
     }
 
@@ -134,7 +134,7 @@ macro_rules! tuple {
         impl<$($ty: CallArgument),+> Invoke for ($($ty,)+) {
             type Args<'a> = <Self as CallParameters>::Arguments<'a>;
 
-            fn accepts(types: &[Ty], image: &ProgramImage) -> bool {
+            fn accepts(types: &[Ty], image: &Revision) -> bool {
                 matches!(types, [$($arg,)+] if $($ty::accepts_input($arg, image))&&+)
             }
 
@@ -166,7 +166,7 @@ macro_rules! direct_input {
         impl $(<$param: $bound>)? Input for $ty {
             type Arg<'a> = <Self as Parameter>::Input<'a>;
 
-            fn accepts_input(ty: &Ty, _: &ProgramImage) -> bool {
+            fn accepts_input(ty: &Ty, _: &Revision) -> bool {
                 *ty == <Self as Parameter>::ty()
             }
 
@@ -187,7 +187,7 @@ macro_rules! direct {
         impl $(<$param: $bound>)? CallResult for $ty {}
 
         impl $(<$param: $bound>)? Output for $ty {
-            fn accepts_result(ty: &Ty, _: &ProgramImage) -> bool {
+            fn accepts_result(ty: &Ty, _: &Revision) -> bool {
                 *ty == <Self as Parameter>::ty()
             }
 
@@ -215,7 +215,7 @@ impl<R: CallResult> CallArgument for FutureRoot<R> {
 impl<R: CallResult> Input for FutureRoot<R> {
     type Arg<'a> = &'a Self;
 
-    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         Self::accepts_result(ty, image)
     }
 
@@ -233,7 +233,7 @@ impl<R: CallResult> Input for FutureRoot<R> {
 impl<R: CallResult> CallResult for FutureRoot<R> {}
 
 impl<R: CallResult> Output for FutureRoot<R> {
-    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_result(ty: &Ty, image: &Revision) -> bool {
         future_output(ty).is_some_and(|output| R::accepts_result(output, image))
     }
 
@@ -256,7 +256,7 @@ impl<T: NativeIdentity> CallArgument for NativeRoot<T> {
 impl<T: NativeIdentity> Input for NativeRoot<T> {
     type Arg<'a> = &'a Self;
 
-    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         let TyKind::NativeObject(target) = ty.kind() else {
             return false;
         };
@@ -281,7 +281,7 @@ impl<T: NativeIdentity> Input for NativeRoot<T> {
 impl<T: NativeIdentity> CallResult for NativeRoot<T> {}
 
 impl<T: NativeIdentity> Output for NativeRoot<T> {
-    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_result(ty: &Ty, image: &Revision) -> bool {
         Self::accepts_input(ty, image)
     }
 
@@ -334,7 +334,7 @@ impl<T: Owned> CallArgument for T {
 impl<T: Owned> Input for T {
     type Arg<'a> = T;
 
-    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         T::element_type(Types::image(image)).as_ref() == Some(ty)
     }
 
@@ -351,7 +351,7 @@ impl<T: Owned> Input for T {
 impl<T: Owned> CallResult for T {}
 
 impl<T: Owned> Output for T {
-    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_result(ty: &Ty, image: &Revision) -> bool {
         T::accepts_input(ty, image)
     }
 
@@ -409,7 +409,7 @@ impl<T: Owned> CallArgument for Root<T> {
 impl<T: Owned> Input for Root<T> {
     type Arg<'a> = &'a Self;
 
-    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         T::accepts_input(ty, image)
     }
 
@@ -437,7 +437,7 @@ fn check_root<T: Owned>(vm: &Vm, root: &Root<T>) -> Result<(), Fault> {
 impl<T: Owned> CallResult for Root<T> {}
 
 impl<T: Owned> Output for Root<T> {
-    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+    fn accepts_result(ty: &Ty, image: &Revision) -> bool {
         T::accepts_input(ty, image)
     }
 

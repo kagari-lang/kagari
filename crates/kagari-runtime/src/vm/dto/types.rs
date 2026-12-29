@@ -309,7 +309,7 @@ impl Execution<'_> {
 
 impl Vm {
     pub(crate) fn dto_types(&self) -> Types<'_> {
-        Types::image(&self.active)
+        Types::image(&self.view.revision)
     }
 
     pub(crate) fn convert<T>(

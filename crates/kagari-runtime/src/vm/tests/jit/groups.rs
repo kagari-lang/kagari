@@ -18,7 +18,7 @@ use super::{assert_vm_idle, core_native, function};
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
     code::{
-        Bindings, StagedProgram,
+        Bindings, Published,
         tests::{
             add_body, emit, empty_product,
             projection::{ProjectionOnly, link_projected},
@@ -105,7 +105,7 @@ fn check_reply(values: &[i32], valid: [u64; 4], wrong_width: [u64; 4]) {
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
     let staged = link_projected(verify(program), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let entry = FunctionRef::new(caller);
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
@@ -149,7 +149,7 @@ fn one_word_product_checks_its_marker_and_boolean_before_publication() {
         .start_pc;
     let staged = link_projected(product, &cancel).unwrap();
     let [entry, target] = [read, flag].map(|id| staged.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let invalid = [(pc, [1, 0, 0, 0]), (pc, [1, 1, 2, 0]), (pc, [2, 1, 0, 0])];
     check_scalar_publication(&mut vm, entry, target, pc, 1, &invalid, [1, 1, 0, 0]);
 }
@@ -171,11 +171,11 @@ fn product_enum_reply_preserves_the_managed_edge_and_charges_the_whole_tree() {
         .start_pc;
     let staged = link_projected(product, &cancel).unwrap();
     let [entry, target] = [read, lookup].map(|id| staged.function_ref(&id).unwrap());
-    let banks = staged.image.function(target).unwrap().bank_extents;
+    let banks = staged.revision.function(target).unwrap().bank_extents;
     let sizing = GcHeap::with_limit(1024);
     let charge =
         sizing.upcoming_tail_bytes(0, 1).unwrap() + sizing.upcoming_tail_bytes(1, 0).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let invalid = [(pc, [1, 1, 2, 0]), (pc, [2, 0, 2, 0])];
     check_scalar_publication(&mut vm, entry, target, pc, 2, &invalid, [0, u64::MAX, 2, 0]);
     vm.with_execution(banks, &cancel, |execution| {
@@ -268,7 +268,7 @@ fn product_enum_reply_preserves_the_managed_edge_and_charges_the_whole_tree() {
     });
     assert_vm_idle(&vm, 0);
     let mut limited = Vm::dedicated(
-        vm.active.clone(),
+        vm.view.revision.clone(),
         RuntimeLimits {
             max_heap_bytes: charge - 1,
             ..Default::default()
@@ -307,7 +307,7 @@ fn residual_reply_rejects_an_impossible_child_even_with_zero_payload() {
         .start_pc;
     let staged = link_projected(product, &cancel).unwrap();
     let [entry, target] = [read, stop].map(|id| staged.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(u64::MAX)
@@ -329,7 +329,7 @@ fn check_scalar_publication(
     valid: [u64; 4],
 ) {
     let cancel = CancellationToken::default();
-    let banks = vm.active.function(entry).unwrap().bank_extents;
+    let banks = vm.view.revision.function(entry).unwrap().bank_extents;
     vm.with_execution(banks, &cancel, |execution| {
         execution.enter(entry, &[]).unwrap();
         let parent = execution.image.function(entry).unwrap();
@@ -404,8 +404,8 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
     let return_pc = site(callee, Opcode::ReturnRef);
     let staged = link_projected(product, &cancel).unwrap();
     let [entry, target] = [read, choose].map(|id| staged.function_ref(&id).unwrap());
-    let banks = staged.image.function(entry).unwrap().bank_extents;
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let banks = staged.revision.function(entry).unwrap().bank_extents;
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(37)
@@ -554,7 +554,7 @@ fn native_integer_flag_consumers_receive_complete_replies_or_keep_the_old_destin
         (identity, pc)
     });
     let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
-    let staged = StagedProgram::link_initial(
+    let staged = Published::link_initial(
         product,
         Bindings {
             native: Some(Arc::new(core_native(&cancel))),
@@ -565,7 +565,7 @@ fn native_integer_flag_consumers_receive_complete_replies_or_keep_the_old_destin
     )
     .unwrap();
     let sites = sites.map(|(id, pc)| (staged.function_ref(&id).unwrap(), pc));
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let min = i64::MIN as u64;
     for (input, pair, option) in [
         ([0, 0], [0, 0], [1, 0]),
@@ -579,7 +579,7 @@ fn native_integer_flag_consumers_receive_complete_replies_or_keep_the_old_destin
             assert!(
                 matches!(vm.run(entry, &args, &cancel).unwrap(), Value::Scalar(bits) if bits == flag)
             );
-            let banks = vm.active.function(entry).unwrap().bank_extents;
+            let banks = vm.view.revision.function(entry).unwrap().bank_extents;
             for interrupt in [true, false] {
                 let token = CancellationToken::default();
                 vm.with_execution(banks, &token, |execution| {

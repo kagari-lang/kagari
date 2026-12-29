@@ -60,7 +60,7 @@ impl From<Fault> for ReflectionAccessError {
 
 impl Vm {
     pub(crate) fn owns_struct_layout(&self, layout: &ReflectedStruct) -> bool {
-        layout.lineage() == self.active.code.lineage_id()
+        layout.lineage() == self.view.revision.code.lineage_id()
     }
 
     pub(crate) fn check_struct_root(

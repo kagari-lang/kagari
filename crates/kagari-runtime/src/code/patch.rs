@@ -16,15 +16,15 @@ use kagari_bytecode::{
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    ActiveSlot, AdmittedNatives, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Dispatch,
-    InterfaceLink, Labels, LineageReloadState, LinkError, NativeTargets, ProgramImage,
-    StagedProgram, StaticSlots,
+    AdmittedNatives, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Draft, InterfaceLink,
+    Labels, LineageReloadState, LinkError, NativeTargets, ProgramImage, Published, Revision,
+    StaticSlots,
     compiled::{CodePreparation, NativeLink},
     control, link_modules, poll, preparation, statics, units,
 };
 
 pub(crate) struct Binary<'a> {
-    pub(crate) base: &'a StagedProgram,
+    pub(crate) base: &'a Published,
     pub(crate) owners: &'a HashSet<ModuleIdentity>,
 }
 
@@ -50,20 +50,20 @@ impl Authority for Binary<'_> {
 }
 
 impl Binary<'_> {
-    pub(crate) fn prepare(
-        &self,
-        bytes: &[u8],
-        cancel: &CancellationToken,
-    ) -> Result<StagedProgram, Error> {
+    pub(crate) fn prepare(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<Draft, Error> {
         poll(cancel)?;
         let (directory, code) = self.base.change_inputs()?;
-        let verified =
-            directory.verify_bytes(bytes, self, self.base.image.natives.has_buffer(), cancel)?;
+        let verified = directory.verify_bytes(
+            bytes,
+            self,
+            self.base.revision.code.natives.has_buffer(),
+            cancel,
+        )?;
         self.base.link_change(verified, directory, code, cancel)
     }
 }
 
-impl StagedProgram {
+impl Published {
     pub(crate) fn directory(&self) -> Result<&Directory, LinkError> {
         self.change_inputs().map(|(directory, _)| directory)
     }
@@ -81,7 +81,7 @@ impl StagedProgram {
         patch: Patch,
         approval: &impl Authority,
         cancel: &CancellationToken,
-    ) -> Result<Self, Error> {
+    ) -> Result<Draft, Error> {
         poll(cancel)?;
         let (directory, code) = self.change_inputs()?;
         // A checked realization can add a fixed application, but can never
@@ -98,8 +98,12 @@ impl StagedProgram {
                 }
             }
         }
-        let verified =
-            directory.verify(patch, approval, self.image.natives.has_buffer(), cancel)?;
+        let verified = directory.verify(
+            patch,
+            approval,
+            self.revision.code.natives.has_buffer(),
+            cancel,
+        )?;
         self.link_change(verified, directory, code, cancel)
     }
 
@@ -109,7 +113,7 @@ impl StagedProgram {
         directory: &Directory,
         code: CodePreparation<'_>,
         cancel: &CancellationToken,
-    ) -> Result<Self, Error> {
+    ) -> Result<Draft, Error> {
         let VerifiedPatch {
             bodies,
             slots,
@@ -117,11 +121,11 @@ impl StagedProgram {
             ..
         } = verified;
         let epoch = self
-            .image
+            .revision
             .epoch()
             .checked_add(1)
             .ok_or(LinkError::IdentityExhausted)?;
-        let dispatch = &self.image.code;
+        let dispatch = &self.revision.code;
         let jit = &self.reload.jit;
         let mut named = HashSet::new();
         let mut addresses = dispatch.addresses.clone();
@@ -135,7 +139,7 @@ impl StagedProgram {
             poll(cancel)?;
             let Some(slot) = *slot else { continue };
             let wire = FunctionRef::new(i);
-            if self.image.entry == Some(slot) {
+            if self.revision.code.entry == Some(slot) {
                 entry = Some(wire)
             }
             if let Some(old) = dispatch.active_funcs.get(slot.index()) {
@@ -181,20 +185,20 @@ impl StagedProgram {
             &slots,
             cancel,
         )?;
-        let base = &self.image.code.descriptors;
+        let base = &self.revision.code.descriptors;
         let aggregates = base.aggregates.extended(
             &parts.program,
             &parts.layout_definitions,
             &parts.enum_storage,
             cancel,
         )?;
-        let literals = self.image.literals.clone();
+        let literals = self.revision.code.literals.clone();
         let modules = link_modules(
             &parts.program,
             mem::take(&mut parts.layouts),
             &literals,
             false,
-            &self.image.host,
+            &self.revision.code.host,
             cancel,
         )?;
         let mut natives = AdmittedNatives::patch(
@@ -228,32 +232,9 @@ impl StagedProgram {
             &mut prepared.bodies,
             cancel,
         )?;
-        let mut transport = HashSet::new();
-        for (i, target) in prepared.bodies.iter().enumerate() {
-            poll(cancel)?;
-            if let Some(slot) = slots[i]
-                && dispatch
-                    .active_funcs
-                    .get(slot.index())
-                    .is_none_or(|active| {
-                        active.uniform_transport
-                            && self.image.function(slot).unwrap().transport() == target.transport()
-                    })
-            {
-                transport.insert(slot);
-            }
-        }
         if let Some(index) = &mut addresses {
             index.assign(&mut prepared.bodies, &mut prepared.projected, cancel)?;
         }
-        natives.dispatch.specialize(
-            &mut prepared.projected,
-            &prepared.bodies,
-            &slots,
-            |slot| transport.contains(&slot),
-            &parts.storage_layouts,
-            cancel,
-        )?;
         control::select_calls(
             &mut prepared.bodies,
             &parts.known_receivers,
@@ -277,7 +258,7 @@ impl StagedProgram {
         )?;
         #[cfg(test)]
         natives.dispatch.bind_helpers(
-            Some(&self.image.natives),
+            Some(&self.revision.code.natives),
             &units,
             addresses.as_mut(),
             cancel,
@@ -286,48 +267,40 @@ impl StagedProgram {
             index.insert(&units, &slots, &additions, &mut prepared.projected, cancel)?;
         }
         let statics = statics::install(Some(self), additions, &units, &descriptors, cancel)?;
-        let mut active_funcs = self.image.code.active_funcs.clone();
+        let mut active_funcs = self.revision.code.active_funcs.clone();
         for (ordinal, unit) in units.iter().enumerate() {
             poll(cancel)?;
             let Some(slot) = slots[ordinal] else {
                 continue;
             };
             let body = BodyIndex::new(ordinal as u32);
-            let active = active_funcs.get_mut(slot.index());
-            let next = ActiveSlot {
-                labels: labels.get_mut(ordinal).and_then(Option::take),
-                target: BodyRef {
-                    unit: Arc::clone(unit),
+            active_funcs.install(
+                slot,
+                BodyRef {
+                    unit: unit.clone(),
                     local: body,
                 },
-                introduced_in: active
-                    .as_ref()
-                    .map_or(descriptors.image_id, |old| old.introduced_in),
-                named_callable: active.as_ref().is_some_and(|old| old.named_callable),
-                uniform_transport: transport.contains(&slot),
-            };
-            if let Some(active) = active {
-                *active = next;
-            } else {
-                debug_assert_eq!(slot.index(), active_funcs.len());
-                active_funcs.push(next)?;
-            }
+                labels.get_mut(ordinal).and_then(Option::take),
+            )?;
         }
         for wire in named {
             poll(cancel)?;
-            let slot = slots[wire.index()].expect("named callable");
-            if !active_funcs
-                .get(slot.index())
-                .expect("resolved slot")
-                .named_callable
-            {
-                active_funcs
-                    .get_mut(slot.index())
-                    .expect("resolved slot")
-                    .named_callable = true;
-            }
+            active_funcs.mark_named(slots[wire.index()].expect("named callable"));
         }
-        let (compiled, _) = code.prepare(
+        natives.dispatch.specialize(
+            &mut prepared.projected,
+            &units,
+            &slots,
+            |slot| {
+                active_funcs
+                    .get(slot.index())
+                    .expect("resolved slot")
+                    .uniform_transport
+            },
+            &descriptors.storage_layouts,
+            cancel,
+        )?;
+        let (compiled, changes) = code.prepare(
             prepared.projected,
             NativeLink {
                 id: descriptors.image_id,
@@ -335,38 +308,41 @@ impl StagedProgram {
                 entry,
                 slots: active_funcs.len(),
                 retired,
-                base: dispatch.compiled.backend(),
+                base: self.revision.compiled.backend(),
             },
             cancel,
         )?;
-        Ok(Self {
-            base_image_id: Some(self.image.image_id()),
-            image: Arc::new(ProgramImage {
-                overflow: self.image.overflow,
-                code: Dispatch {
-                    descriptors,
-                    addresses,
-                    active_funcs,
+        Ok(Draft {
+            base_image_id: self.revision.image_id(),
+            changes,
+            next: Published {
+                revision: Arc::new(Revision {
                     compiled,
-                    closure_tags,
-                },
-                literals,
-                interfaces: tables,
-                statics,
-                host: self.image.host.clone(),
-                natives: natives.dispatch,
-                entry: self.image.entry,
-            }),
-            reload: Arc::new(LineageReloadState {
-                root: self.reload.root.clone(),
-                catalog: Catalog::Installed(Box::new(directory)),
-                iterations: self.reload.iterations.clone(),
-                static_slots,
-                interface_slots: interfaces.finish(),
-                native_slots: natives.slots,
-                native_bindings: self.reload.native_bindings.clone(),
-                jit: self.reload.jit.clone(),
-            }),
+                    code: ProgramImage {
+                        descriptors,
+                        addresses,
+                        active_funcs,
+                        closure_tags,
+                        overflow: self.revision.code.overflow,
+                        literals,
+                        interfaces: tables,
+                        statics,
+                        host: self.revision.code.host.clone(),
+                        natives: natives.dispatch,
+                        entry: self.revision.code.entry,
+                    },
+                }),
+                reload: Arc::new(LineageReloadState {
+                    root: self.reload.root.clone(),
+                    catalog: Catalog::Installed(Box::new(directory)),
+                    iterations: self.reload.iterations.clone(),
+                    static_slots,
+                    interface_slots: interfaces.finish(),
+                    native_slots: natives.slots,
+                    native_bindings: self.reload.native_bindings.clone(),
+                    jit: self.reload.jit.clone(),
+                }),
+            },
         })
     }
 }

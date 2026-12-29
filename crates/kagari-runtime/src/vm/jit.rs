@@ -50,7 +50,7 @@ use stacker::remaining_stack as probe_remaining_stack;
 
 use crate::{
     code::{
-        BodyId, BodyIndex, PreparedFunc, ProgramImage, Selection,
+        BodyId, BodyIndex, PreparedFunc, Selection,
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
     compact::jit::{BackendCounts, tier::View},
@@ -59,8 +59,8 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, FaultOrigin, Location, Returned, Vm, aggregate::value::Components,
-    call::Reply, valid_scalar,
+    CallFrame, Execution, ExecutionView, Fault, FaultOrigin, Location, Returned, Vm,
+    aggregate::value::Components, call::Reply, valid_scalar,
 };
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
@@ -69,12 +69,6 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct ActorNative {
-    view: Option<View>,
-    state: NativeState,
-}
-
-#[derive(Default)]
-struct NativeState {
     #[cfg(feature = "jit-call-controls")]
     public_entries: bool,
     jit_entries: u64,
@@ -84,50 +78,40 @@ struct NativeState {
 }
 
 pub(super) struct NativeActivation<'a> {
-    actor: &'a mut NativeState,
+    actor: &'a mut ActorNative,
     view: Option<&'a View>,
     publication: u64,
 }
 
 impl ActorNative {
-    /// Freeze the worker view once after static adoption succeeds. A new
-    /// root needs its own directory even at the same worker generation.
-    pub(super) fn refresh(&mut self, image: &ProgramImage, changed: bool) {
-        if changed {
-            self.view = None;
-        }
-        if let Some(tiered) = image.code.compiled().backend() {
-            tiered.refresh(&mut self.view);
-        }
-    }
-
     /// Conversions and multiple tasks in one scheduler drive all borrow
     /// the same view, including during synchronous reentry.
-    pub(super) fn begin(&mut self, image: &ProgramImage) -> NativeActivation<'_> {
-        let publication = match image.code.compiled() {
-            CompiledCode::Tiered(_) => self.view.as_ref().map_or(0, |view| view.cutoff),
+    pub(super) fn begin<'a>(&'a mut self, view: &'a ExecutionView) -> Option<NativeActivation<'a>> {
+        let publication = match &view.revision.compiled {
+            CompiledCode::Bytecode => return None,
+            CompiledCode::Tiered(_) => view.native.as_ref().map_or(0, |view| view.cutoff),
             _ => u64::MAX,
         };
-        NativeActivation {
-            actor: &mut self.state,
-            view: self.view.as_ref(),
+        Some(NativeActivation {
+            actor: self,
+            view: view.native.as_ref(),
             publication,
-        }
+        })
     }
 }
 
 impl Vm {
     pub(crate) fn jit_entries(&self) -> u64 {
-        self.native.state.jit_entries
+        self.native.jit_entries
     }
 
     pub(crate) fn aot_entries(&self) -> u64 {
-        self.native.state.aot_entries
+        self.native.aot_entries
     }
 
     #[cfg(feature = "jit-call-controls")]
     pub(crate) fn set_public_jit_entries(&mut self, enabled: bool) {
-        self.native.state.public_entries = enabled;
+        self.native.public_entries = enabled;
     }
 
     pub(crate) fn start_backend_observation(&mut self) {
@@ -149,7 +133,7 @@ impl Vm {
         }));
         exclusions.sort_unstable();
         exclusions.dedup();
-        self.native.state.exclusions = exclusions;
+        self.native.exclusions = exclusions;
         Ok(())
     }
 }
@@ -168,7 +152,7 @@ impl<'drive> Execution<'drive> {
         let Some(state) = self.native_state() else {
             return false;
         };
-        let code = self.image.code.compiled();
+        let code = &self.image.compiled;
         if fresh
             && state.actor.exclusions.is_empty()
             && let Some(tiered) = code.backend()
@@ -1125,8 +1109,8 @@ mod tests {
         let cancel = CancellationToken::default();
         let linked =
             link_projected(verify(calling_product(i32_constant(7), false)), &cancel).unwrap();
-        let entry = linked.image.entry().unwrap();
-        let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+        let entry = linked.revision.entry().unwrap();
+        let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
         vm.with_execution([0, 1], &cancel, |execution| {
             execution.enter(entry, &[]).unwrap();
             let heap = &mut *execution.heap;

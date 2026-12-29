@@ -1,6 +1,4 @@
-use super::{
-    ClosureTarget, ExecPc, LinkError, PreparedFunc, ProgramImage, StagedProgram, WireSlots, poll,
-};
+use super::{ClosureTarget, ExecPc, LinkError, PreparedFunc, Published, Revision, WireSlots, poll};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     evidence::Dispatch,
@@ -84,10 +82,10 @@ pub(crate) struct InterfaceTables {
     applications: VectorSync<Application>,
 }
 
-impl ProgramImage {
+impl Revision {
     /// Lend the adopted application's immutable rows through native return.
     pub(crate) fn bind_method_rows(&self, context: &mut JitVmCtx) {
-        context.method_rows = ptr::from_ref(&self.interfaces).cast();
+        context.method_rows = ptr::from_ref(&self.code.interfaces).cast();
         context.method_slot = Some(method_slot);
     }
 }
@@ -197,7 +195,7 @@ pub(super) struct InterfaceSlots {
     views: HashTrieMapSync<NominalTy, ViewId>,
 }
 
-impl StagedProgram {
+impl Published {
     pub(crate) fn reflected_interface(&self, ty: &Ty) -> bool {
         let TyKind::Trait(interface) = ty.kind() else {
             return false;
@@ -241,7 +239,7 @@ impl StagedProgram {
             }
             selected = Some((
                 ReflectedInterfaceCall {
-                    lineage: self.image.code.lineage_id(),
+                    lineage: self.revision.code.lineage_id(),
                     receiver: receiver.clone(),
                     source,
                     call: InterfaceCall {
@@ -285,13 +283,13 @@ impl InterfaceLink {
     pub(super) fn patch(
         module_facts: &[CompactModule],
         vtable_abis: &[Vec<VerifiedVTableAbi>],
-        base: &StagedProgram,
+        base: &Published,
         functions: &WireSlots,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let reservations = Reservations {
             slots: base.reload.interface_slots.clone(),
-            prefix: base.image.interfaces.applications.clone(),
+            prefix: base.revision.code.interfaces.applications.clone(),
             ..Default::default()
         };
         Self::prepare(module_facts, vtable_abis, functions, reservations, cancel)

@@ -6,7 +6,7 @@ use crate::{
         engine::Engine,
         value::{FutureRoot, TaskScopeRoot},
     },
-    code::StagedProgram,
+    code::Published,
     vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus},
 };
 
@@ -154,9 +154,9 @@ fn pair_admission_claims_before_scope_spawn_returns_and_rejects_task_wait_cycles
 fn script_try_join_preserves_the_winning_err_payload_and_drains_the_sibling() {
     let cancel = CancellationToken::default();
     let (bindings, product) = authored_product(URI, SOURCE, &cancel);
-    let linked = StagedProgram::link_with_bindings(product, bindings, &cancel).unwrap();
+    let linked = Published::link_with_bindings(product, bindings, &cancel).unwrap();
     let factory = linked.bind_export("short_circuit").unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let [(a, a_done), (b, b_done)] =
         [(); 2].map(|()| vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap());
     let (trigger, fail) = vm.pending_future(Ty::builtin(BuiltinType::Bool)).unwrap();

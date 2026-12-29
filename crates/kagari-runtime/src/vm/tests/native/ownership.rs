@@ -17,7 +17,7 @@ use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, LinkError, Published},
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, typed},
     vm::{RuntimeLimits, Value, Vm, native::NativeCtx},
 };
@@ -108,7 +108,7 @@ fn a_native_installation_cannot_authorize_another_module_with_the_same_signature
         ..Bindings::default()
     };
     assert_eq!(
-        StagedProgram::link_with_bindings(verify(), bindings(native), &cancel).unwrap_err(),
+        Published::link_with_bindings(verify(), bindings(native), &cancel).unwrap_err(),
         LinkError::NativeImport {
             declaration: foreign.declaration.clone(),
             source: NativeLinkFault::Missing,
@@ -121,9 +121,9 @@ fn a_native_installation_cannot_authorize_another_module_with_the_same_signature
     let mut native = NativeBindings::default();
     native.bind_operation(provider, typed::<Read<4>>()).unwrap();
     native.bind_operation(foreign, typed::<Read<2>>()).unwrap();
-    let linked = StagedProgram::link_with_bindings(verified, bindings(native), &cancel).unwrap();
+    let linked = Published::link_with_bindings(verified, bindings(native), &cancel).unwrap();
     let run = linked.bind_named(&run).unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&run, &[], &cancel),
         Ok(Value::Scalar(42))

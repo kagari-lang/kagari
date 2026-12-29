@@ -1,4 +1,4 @@
-use super::{InterfaceLink, StagedProgram};
+use super::{InterfaceLink, Published};
 use crate::code::tests::empty_product;
 use kagari_base::{
     cancellation::CancellationToken,
@@ -48,7 +48,7 @@ fn patch_alias_and_new_child_reuse_the_installed_parent_without_copying_other_ro
         definition(parent.clone(), vec![]),
     ];
     let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
-    let base = StagedProgram::link(verified, &cancel).unwrap();
+    let base = Published::link(verified, &cancel).unwrap();
     let installed = &base.reload.interface_slots;
 
     // An independently checked slice supplies a forward alias, a new
@@ -70,11 +70,11 @@ fn patch_alias_and_new_child_reuse_the_installed_parent_without_copying_other_ro
     assert_eq!(ids, [1, 2, 1]);
     let resolved = link.resolve(&[], &cancel).unwrap();
     assert_eq!(resolved.applications.len(), 3);
-    assert_eq!(base.image.interfaces.applications.len(), 2);
+    assert_eq!(base.revision.code.interfaces.applications.len(), 2);
     for index in 0..2 {
         assert!(ptr::eq(
             &resolved.applications[index],
-            &base.image.interfaces.applications[index]
+            &base.revision.code.interfaces.applications[index]
         ));
     }
     let added = &resolved.applications[2];

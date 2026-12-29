@@ -18,88 +18,7 @@ See [exact selections](../architecture/runtime/reload.md#exact-old-bodies-curren
 
 ### 2. Prepare and replace
 
-```rust
-struct Revision {
-    image: ProgramImage,
-    compiled: CompiledCode,
-}
-
-enum CompiledCode {
-    Bytecode,
-    Jit(JitCache),
-    Aot(Option<AotMount>),
-}
-
-#[derive(Clone)]
-struct Published {
-    revision: Arc<Revision>,
-    reload: Arc<LineageReloadState>,
-}
-
-struct Draft {
-    base_image_id: u64,
-    next: Published,
-    changes: Option<ChangedFacts>,
-}
-
-struct ChangedFacts {
-    retired: Vec<BodyId>,
-    facts: Vec<Dependency>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Dependency {
-    Binding(FunctionRef),
-    Receivers(ViewId),
-}
-
-struct SharedProgram {
-    publication: Mutex<Published>,
-    published_epoch: AtomicU64,
-}
-```
-
-`Revision` pairs an immutable program with its execution backend. With JIT off there is no compilation queue or native directory. Keep AOT mounts and any required adapters alive under the [AOT contract](../spec/aot.md). Native address maps and closure tags used for faults, exports or guarded calls belong to the relevant backend. A reusable address cannot identify a function across revisions.
-
-The publisher alone owns link and replay state. A fixed runtime holds its captured revision. A live runtime also subscribes to publication. An initial link creates `Published` directly. Each update creates a private, single-use `Draft`. No successor needs a predecessor chain.
-
-**Prepare.** Under the [SDK coordinator](../../crates/kagari/src/program/reload.rs), capture replay inputs and the committed pair under the publication mutex. Release both locks before verification. A stripped patch needs only the Runtime base.
-
-Use [patch verification and linking](../../crates/kagari-runtime/src/code/patch.rs) for both inputs. Check predecessor, authority, contracts and retained demands. Allocate the image ID and checked next epoch. Before projection carry every replaced slot's existing `named_callable` demand into [argument layout selection](../../crates/kagari-bytecode/src/verify/groups/analysis.rs). A saved v1 function value can still call B even when v2 never takes B's address. Link supplied bodies into units.
-
-```rust
-impl BindingPages {
-    fn replace(
-        &mut self,
-        slot: FunctionRef,
-        target: BodyRef,
-        labels: Option<Arc<Labels>>,
-        same_transport: bool,
-    ) -> Result<(), LinkError> {
-        let row = self
-            .get_mut(slot.index())
-            .ok_or(LinkError::MissingReplacement(slot))?;
-        row.target = target;
-        row.labels = labels;
-        row.uniform_transport &= same_transport;
-        Ok(())
-    }
-}
-```
-
-Clone the binding pages once per draft. Slot writes take no token. Reuse the existing [admission checks](../spec/bytecode/patches.md#incremental-verification) during long traversals and the final token check before commit.
-
-Use the verifier's slot map. Replace existing rows, preserving `introduced_in` and clearing omitted labels. Compute `same_transport` from checked old and new physical layouts. Append additions in slot order with the new image ID as introduction. Finally set `named_callable` for all checked named uses in one pass, including unchanged targets.
-
-**Trace.** Replace `damage(x) = x + 10` by `x + 20`. The linker calls `pages.replace(FunctionRef::new(70), target, new_labels, same_transport)?` with the new body `(42, 0)`. [BindingPages](../../crates/kagari-runtime/src/code/slots.rs) uses 64 rows per page. First write copies the shared radix path and page 1. Only row 6 changes target. Further edits reuse that private page.
-
-```text
-committed v1 ── page 0 ─────────── shared ───────── page 0 ── draft v2
-             └─ page 1 [6] → (41, 9)    (42, 0) ← [6] page 1 ─┘
-                slot 70, introduction 41 unchanged on both sides
-```
-
-Install the private pages in `next.revision.image.active_funcs`. Build descriptors, interfaces, static recipes, labels and directory from the same verified edits. No shared slot or old body is mutated.
+See [preparation and publication](../architecture/runtime/reload.md#preparing-a-change).
 
 #### Optimization dependencies
 
@@ -118,31 +37,8 @@ Never bake a mutable assumption into portable bytecode or a shared `PreparedFunc
 
 ### 3. Publish and adopt
 
-**Commit.** A worker can finish while the draft is being prepared. The [writer protocol](reload-and-jit/native-cache.md#publication-order) filters the latest matching JIT snapshot just before commit. Keep the existing [stage and switch](../../crates/kagari-runtime/src/vm/publication.rs) ordering. The interpreter skips native staging entirely.
-
-1. Finish required compilation before commit. When the SDK maintains source replay, take its coordinator before entering Runtime and hold it through the replay update. Runtime never requests this lock.
-2. Stage outside the publication mutex. In JIT mode hold the installation writer guard from reading the base snapshot through the switch.
-3. Under the publication mutex match the installation and `draft.base_image_id`, [recheck authority](../spec/module-activation.md#live-installations-and-call-selection) and check cancellation one last time. Rejection leaves the published pair and replay unchanged.
-4. Switch the JIT destination if present, replace `Published` and store the new epoch with Release. These operations cannot fail or call user code. Release Runtime locks before dropping old owners.
-5. On success advance replay for source or clear it for binary, then release the SDK coordinator. Concurrent source preparation can only see a matching pair. Cancellation cannot undo a completed commit.
-
-**Adopt.** At outer entry a live actor reads the epoch with Acquire. On change, briefly lock publication to clone the revision. Reserve any missing static cells and roots before committing the actor's view. Failure leaves lengths and view unchanged. Preserve Ready and Failed cells. An actor skipping v2 still installs its cold recipe at v3 with v2 descriptors and v3 ordinary calls.
-
-```rust
-struct ExecutionView {
-    revision: Arc<Revision>,
-    native: Option<NativeView>,
-}
-
-struct NativeView {
-    observed_clock: u64,
-    snapshot: Arc<JitSnapshot>,
-}
-```
-
-The actor captures the [machine snapshot](reload-and-jit/native-cache.md#publication-order) from that same revision. Reuse the view across unchanged drives. Keep it through all nested calls and synchronous host reentry. The heap, stacks, statics, captures and host state remain actor-local.
-
-**Release.** A saved closure keeps its lexical unit and descriptors. It can outlive the old `damage` implementation because its ordinary call owns only a slot. After the last exact owner, lexical edge and old view disappear, the old unit can drop even if stale machine code remains cached. Attach [literal tables](../../crates/kagari-runtime/src/heap/strings.rs) before exposing raw slots. Escaped strings survive GC independently. Check [type-only retention](../review.md#r13--type-and-layout-provenance-retains-retired-code) separately.
+See [the execution view](../architecture/runtime/reload.md#actor-entry-and-the-published-epoch)
+and [call selection](../spec/module-activation.md#live-installations-and-call-selection).
 
 ### 4. Shared JIT execution
 
@@ -176,7 +72,6 @@ See [separate review items](proposals/reload-followups.md).
 
 ## Remaining steps and acceptance
 
-2. **RJ02 · Interpreter publication.** Reject a [sibling draft](../../crates/kagari-runtime/src/vm/tests/patch.rs). Verify that an old box and a saved closure both return 325 after [interface reordering](../../crates/kagari-runtime/src/vm/tests/interfaces.rs). Verify failed adoption, source replay and independent patches.
 3. **RJ03 · Native ownership.** Unify eager and demand projection from verified definitions. Preserve general and required entry contracts.
 4. **RJ04 · Invalidation.** Check final private consumers, cycles, receiver changes and unaffected slots.
 5. **RJ05 · Sharing and reclamation.** Repeat the interpreter cases with JIT enabled, separate actor heaps and both publication orders. Check actual native entries for eligible synchronous calls. Async resumes stay interpreted. Pass the [cache acceptance cases](reload-and-jit/native-cache.md#remaining-steps-and-acceptance).

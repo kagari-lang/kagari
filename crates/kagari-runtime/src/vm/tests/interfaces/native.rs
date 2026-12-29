@@ -33,7 +33,7 @@ use kagari_types::{
 
 use crate::{
     code::{
-        Bindings, LinkError, StagedProgram,
+        Bindings, LinkError, Published,
         tests::{patch, projection::ProjectionOnly, with_operands},
     },
     compact::jit::JitPreparationConfig,
@@ -391,7 +391,7 @@ fn retargeted_native_vtable_still_requires_every_import_to_be_installed() {
         CompactTarget::Native(Row::new(draft.root, score.into()))
     );
     table.targets[1] = CompactTarget::Native(Row::new(draft.root, alternate.into()));
-    StagedProgram::link_with_bindings(
+    Published::link_with_bindings(
         VerifiedCompactProgram::new(forged, &cancel).unwrap(),
         bindings(true),
         &cancel,
@@ -407,7 +407,7 @@ fn retargeted_native_vtable_still_requires_every_import_to_be_installed() {
         }
     }
     assert_eq!(
-        StagedProgram::link_with_bindings(verified, bindings(false), &cancel).unwrap_err(),
+        Published::link_with_bindings(verified, bindings(false), &cancel).unwrap_err(),
         LinkError::NativeImport {
             declaration: module.native_imports[usize::from(score)]
                 .instance
@@ -454,7 +454,7 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
         .result = Ty::builtin(BuiltinType::Unit);
     let changed = VerifiedCompactProgram::new(forged, &cancel).unwrap();
     assert!(
-        matches!(StagedProgram::link_with_bindings(changed,bindings(true),&cancel),Err(LinkError::NativeImport{declaration,source:NativeLinkFault::Mismatch}) if declaration.name()==Some("stop"))
+        matches!(Published::link_with_bindings(changed,bindings(true),&cancel),Err(LinkError::NativeImport{declaration,source:NativeLinkFault::Mismatch}) if declaration.name()==Some("stop"))
     );
     let sites = [
         ("stop_direct", Opcode::CallNative),
@@ -532,8 +532,8 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
     });
 
     let (_, make) = function(&verified, "make");
-    let staged = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image.clone(), RuntimeLimits::default());
+    let staged = Published::link_with_bindings(verified, bindings(true), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision.clone(), RuntimeLimits::default());
     let make = staged.bind_named(&make).unwrap();
     let boxed = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
@@ -583,7 +583,7 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     let score = import_index(module, "score");
     let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
     let [make, invoke] = ["make", "invoke"].map(|name| function(&verified, name).1);
-    let staged = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
+    let staged = Published::link_with_bindings(verified, bindings(true), &cancel).unwrap();
     let invoke_slot = staged.function_ref(&invoke).unwrap();
     let [make, invoke] = [make, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged.clone()));
@@ -609,7 +609,7 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
             native: None,
             observation: None,
             tasks: None,
-            image: &staged.image,
+            image: &staged.revision,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
@@ -678,11 +678,11 @@ fn native_method_commits_a_complete_tuple_for_vm_and_machine_callers() {
         .unwrap()
         .start_pc;
     let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
-    let staged = StagedProgram::link_initial(product, bindings(true), &config, &cancel).unwrap();
+    let staged = Published::link_initial(product, bindings(true), &config, &cancel).unwrap();
     let caller = staged.function_ref(&caller).unwrap();
     let make = staged.bind_named(&make).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
-    let banks = vm.active.function(caller).unwrap().bank_extents;
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
+    let banks = vm.view.revision.function(caller).unwrap().bank_extents;
     for reading in [3i64, -1] {
         let value = rooted(
             vm.run_named(&make, &[Argument::Scalar(reading as u64)], &cancel)

@@ -4,9 +4,9 @@ use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::evidence::Target;
 use kagari_types::ty::{Ty, TyKind};
 
-use crate::code::{NamedEntry, NativeMemberEntry, StagedProgram};
+use crate::code::{NamedEntry, NativeMemberEntry, Published};
 
-impl StagedProgram {
+impl Published {
     pub(crate) fn bind_inherent(
         &self,
         receiver: &Ty,
@@ -58,7 +58,7 @@ impl StagedProgram {
             .retained_member(importer, identity)?;
         Some((
             NativeMemberEntry {
-                lineage: self.image.code.lineage_id(),
+                lineage: self.revision.code.lineage_id(),
                 slot,
             },
             has_receiver,

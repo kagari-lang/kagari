@@ -22,7 +22,7 @@ use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
-    code::{Bindings, NamedEntry, StagedProgram, units::Unit},
+    code::{Bindings, NamedEntry, Published, units::Unit},
     host::{HostBindings, HostFault, HostFieldBinding, HostHandle, HostSchema, HostStore},
     vm::{
         Argument, ExecutionError, Fault, RuntimeLimits, Value, Vm,
@@ -186,7 +186,7 @@ impl ReferenceFields {
             )
             .unwrap();
         let bindings = Arc::new(bindings);
-        let linked = StagedProgram::link_with_bindings(
+        let linked = Published::link_with_bindings(
             verified,
             Bindings {
                 host: Some(Arc::clone(&bindings)),
@@ -197,7 +197,7 @@ impl ReferenceFields {
         .unwrap();
         let entries = identities.map(|identity| linked.bind_named(&identity).unwrap());
         Self {
-            vm: Vm::dedicated(linked.image, RuntimeLimits::default()),
+            vm: Vm::dedicated(linked.revision, RuntimeLimits::default()),
             bindings,
             holder,
             peer,

@@ -18,7 +18,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
-        NamedEntry, ProgramImage, StagedProgram,
+        Draft, NamedEntry, Published, Revision,
         reflection::{FunctionMetadata, ReflectedStruct, TypeMetadata, TypeMetadataError},
     },
     compact::jit::TieredStats,
@@ -41,7 +41,7 @@ use super::{
 /// Detached linked code. Dedicated runtimes keep its exact image and have no
 /// publication subscription. Conversion to shared mode preserves the lineage.
 pub struct Program {
-    linked: StagedProgram,
+    linked: Published,
 }
 
 /// A shared publication with one canonical current image. Each runtime still
@@ -52,7 +52,7 @@ pub struct SharedProgram {
 }
 
 /// A prepared successor authorized for one exact base, not a new installation.
-pub struct Update(pub(crate) StagedProgram);
+pub struct Update(pub(crate) Draft);
 
 /// The selected public path, signature, or Host schema was not bindable.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -133,28 +133,28 @@ impl Program {
         Some(self.linked.directory().ok()?.predecessor())
     }
 
-    pub(super) fn new(linked: StagedProgram) -> Self {
+    pub(super) fn new(linked: Published) -> Self {
         Self { linked }
     }
 
     /// Return the runtime integer overflow policy recorded in this artifact.
     pub fn overflow_policy(&self) -> OverflowPolicy {
-        self.linked.image.overflow
+        self.linked.revision.code.overflow
     }
 
     /// Create an isolated actor on this exact image with its own heap and limits.
     pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
-        Runtime::new(Vm::dedicated(self.linked.image.clone(), limits))
+        Runtime::new(Vm::dedicated(self.linked.revision.clone(), limits))
     }
 
     /// Size in bytes of compiled body text for this image, excluding allocation overhead.
     pub fn native_code_bytes(&self) -> usize {
-        self.linked.image.code.compiled().code_bytes()
+        self.linked.revision.compiled.code_bytes()
     }
 
     /// Inspect this image's optional background compilation results.
     pub fn tiered_stats(&self) -> Option<TieredStats> {
-        self.linked.image.code.compiled().stats()
+        self.linked.revision.compiled.stats()
     }
 
     /// Open the lineage for publication. Existing dedicated actors stay on their image.
@@ -250,7 +250,7 @@ impl Program {
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
         Ok(ExportBinding {
             entry: self.linked.bind_export(path).ok_or(BindError::Missing)?,
-            image: self.linked.image.clone(),
+            image: self.linked.revision.clone(),
         })
     }
 }
@@ -258,12 +258,12 @@ impl Program {
 impl SharedProgram {
     /// Return the integer overflow policy shared by every epoch of this installation.
     pub fn overflow_policy(&self) -> OverflowPolicy {
-        self.publication.committed().image.overflow
+        self.publication.snapshot().code.overflow
     }
 
     /// Inspect the current publication, independent of actor adoption.
     pub fn tiered_stats(&self) -> Option<TieredStats> {
-        self.publication.committed().image.code.compiled().stats()
+        self.publication.snapshot().compiled.stats()
     }
 
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
@@ -411,17 +411,17 @@ impl SharedProgram {
 }
 
 fn bind_struct_field<T: ValueType>(
-    program: &StagedProgram,
+    program: &Published,
     type_path: &str,
     arguments: &[Ty],
     field: &str,
 ) -> Result<StructField<T>, StructFieldBindError> {
     let layout = program.reflected_struct(type_path, arguments)?;
-    StructField::bind(Arc::new(layout), program.image.epoch(), field)
+    StructField::bind(Arc::new(layout), program.revision.epoch(), field)
 }
 
 fn bind_struct<A: Parameters>(
-    program: &StagedProgram,
+    program: &Published,
     function: &str,
     type_path: &str,
     arguments: &[Ty],
@@ -429,7 +429,7 @@ fn bind_struct<A: Parameters>(
     let layout = program.reflected_struct(type_path, arguments)?;
     let binding = ExportBinding {
         entry: program.bind_export(function).ok_or(BindError::Missing)?,
-        image: program.image.clone(),
+        image: program.revision.clone(),
     };
     binding.check_signature(layout.ty().clone(), A::matches)?;
     Ok(StructFunc {
@@ -439,17 +439,17 @@ fn bind_struct<A: Parameters>(
     })
 }
 
-fn dynamic_function(program: &StagedProgram, path: &str) -> Result<Func, BindError> {
+fn dynamic_function(program: &Published, path: &str) -> Result<Func, BindError> {
     let binding = ExportBinding {
         entry: program.bind_export(path).ok_or(BindError::Missing)?,
-        image: program.image.clone(),
+        image: program.revision.clone(),
     };
     Func::bind(program, binding.entry, binding.signature()?)
 }
 
 struct ExportBinding {
     entry: NamedEntry,
-    image: Arc<ProgramImage>,
+    image: Arc<Revision>,
 }
 
 impl ExportBinding {

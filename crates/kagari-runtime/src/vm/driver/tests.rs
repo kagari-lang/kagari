@@ -17,7 +17,7 @@ use rstest::rstest;
 
 use crate::{
     code::{
-        NamedEntry, StagedProgram,
+        NamedEntry, Published,
         tests::{add_body, calling_product, empty_product, i32_constant, verify},
     },
     heap::{GcHeap, storage::StringBuilder},
@@ -59,15 +59,18 @@ fn test_origin() -> TaskOrigin {
 
 fn reservation_vm() -> Vm {
     let cancel = CancellationToken::default();
-    let staged =
-        StagedProgram::link(verify(calling_product(i32_constant(0), false)), &cancel).unwrap();
-    Vm::dedicated(staged.image, RuntimeLimits::default())
+    let staged = Published::link(verify(calling_product(i32_constant(0), false)), &cancel).unwrap();
+    Vm::dedicated(staged.revision, RuntimeLimits::default())
 }
 
 fn reservation_future(vm: &mut Vm) -> TypedRoot {
     // These witnesses exercise admission and cancellation before dispatch;
     // use a verified Unit body with no captures to supply the heap entry.
-    let body = vm.active.body_index(vm.active.entry().unwrap()).unwrap();
+    let body = vm
+        .view
+        .revision
+        .body_index(vm.view.revision.entry().unwrap())
+        .unwrap();
     let ty = Ty::native_object(NominalTy {
         declaration: future_declaration(),
         arguments: vec![Ty::builtin(BuiltinType::Unit)],
@@ -78,7 +81,7 @@ fn reservation_future(vm: &mut Vm) -> TypedRoot {
     let root = unsafe {
         let slot = vm
             .heap
-            .alloc_script_future(vm.active.code.resolved(body).capture(), &[], &[])
+            .alloc_script_future(vm.view.revision.code.resolved(body).capture(), &[], &[])
             .unwrap();
         vm.heap.root(slot).unwrap()
     };
@@ -88,8 +91,8 @@ fn reservation_future(vm: &mut Vm) -> TypedRoot {
 #[test]
 fn closing_scope_clears_queued_work_but_keeps_siblings_and_cached_aliases() {
     let cancel = CancellationToken::default();
-    let staged = StagedProgram::link(verify(empty_product("scope-close")), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verify(empty_product("scope-close")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let owner = vm.open_task_scope();
     let sibling = vm.open_task_scope();
     let runtime = vm.tasks.as_mut().unwrap();
@@ -277,7 +280,7 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
     let cancel = CancellationToken::default();
     let staged = link_core_fixture(compile_parking(level, &cancel), &cancel);
     let watched = staged.bind_export("watched").unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let owner = vm.open_task_scope();
     let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let mut builder = StringBuilder::new(5).unwrap();
@@ -308,10 +311,11 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
     assert!(task.outcome().is_none());
     let location = vm.parked_location(&task, 0).unwrap();
     let factory = vm
-        .active
-        .body_index(vm.active.resolve_named(&watched).unwrap())
+        .view
+        .revision
+        .body_index(vm.view.revision.resolve_named(&watched).unwrap())
         .unwrap();
-    let lease = vm.active.code.resolved(factory).child(location.body);
+    let lease = vm.view.revision.code.resolved(factory).child(location.body);
     let body = lease.body.function();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::Await);
     let key = vm.heap.root_slot(text.root()).unwrap();
@@ -445,7 +449,7 @@ fn scope_drop_only_cancels_success_not_yet_published() {
     let location = error.location.as_ref().unwrap();
     assert_eq!(location.image_id, unpublished.admission_origin().image_id);
     assert_eq!(location.function, unpublished.admission_origin().callable);
-    let body = vm.active.code.body(location.body).unwrap();
+    let body = vm.view.revision.code.body(location.body).unwrap();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::ReturnUnit);
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
 }
@@ -466,7 +470,7 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
     let (_, counted) = function(&product, "counted");
     let staged = link_core_fixture(product, &cancel);
     let counted = staged
-        .image
+        .revision
         .body_index(staged.function_ref(&counted).unwrap())
         .unwrap();
     let factory = staged.bind_export("read_total").unwrap();
@@ -536,7 +540,7 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
         assert!(handle.check().is_ok());
     }
     let (slot, site) = checkpoint.expect("did not reach the initializer loop back edge");
-    let pc = vm.active.code.body(counted).unwrap().word_pc(site);
+    let pc = vm.view.revision.code.body(counted).unwrap().word_pc(site);
     task.finish(&mut vm.heap, vm.tasks.as_deref_mut().unwrap(), outcome);
     drop(task);
     let outcome = handle.outcome().unwrap();
@@ -647,7 +651,7 @@ mod native_return {
 
     use crate::{
         code::{
-            StagedProgram,
+            Published,
             tests::{add_body, emit, empty_product, verify},
         },
         compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -728,8 +732,8 @@ mod native_return {
         emit(body, Opcode::ReturnUnit, Operands::None);
         let jit = JitPreparationConfig::eager(Arc::new(ReturnShim), true);
         let staged =
-            StagedProgram::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
-        let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+            Published::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
+        let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
         let (handle, _) = vm.start_entry(&cancel).unwrap();
         let mut task = take_next_task(&mut vm);
         let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) = task.run(
@@ -755,7 +759,8 @@ mod native_return {
         assert_eq!(location.function, handle.admission_origin().callable);
         assert_eq!(location.pc, 1);
         assert_eq!(
-            vm.active
+            vm.view
+                .revision
                 .code
                 .body(location.body)
                 .unwrap()

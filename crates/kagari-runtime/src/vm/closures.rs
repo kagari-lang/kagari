@@ -4,7 +4,7 @@ use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_types::{callable::Signature, ty::TyKind};
 
 use crate::{
-    code::{BodyIndex, ClosureTarget, PreparedFunc, ProgramImage, Selection},
+    code::{BodyIndex, ClosureTarget, PreparedFunc, Revision, Selection},
     heap::{
         GcError, GcHeap, GcSlot,
         callables::{Callable, CallerSlot},
@@ -113,7 +113,7 @@ impl Execution<'_> {
     /// signature proof. A retained receiver still needs full resolution.
     #[inline]
     fn active_closure<'a>(
-        image: &ProgramImage,
+        image: &Revision,
         heap: &'a GcHeap,
         caller_body: &PreparedFunc,
         caller: CallFrame,
@@ -476,7 +476,7 @@ pub(super) struct ResolvedClosure<'a> {
 /// # Safety
 /// The receiver must be a live slot from this heap.
 pub(super) unsafe fn resolve_closure<'a>(
-    image: &'a ProgramImage,
+    image: &'a Revision,
     heap: &'a GcHeap,
     receiver: GcSlot,
     matches_signature: impl FnOnce(&Signature) -> bool,
@@ -487,7 +487,7 @@ pub(super) unsafe fn resolve_closure<'a>(
 }
 
 fn check_callable<'a>(
-    image: &'a ProgramImage,
+    image: &'a Revision,
     target: Callable<&'a Selection>,
     matches_signature: impl FnOnce(&Signature) -> bool,
 ) -> Result<ResolvedClosure<'a>, Fault> {
@@ -537,7 +537,7 @@ mod tests {
 
     use crate::{
         code::{
-            StagedProgram,
+            Published,
             tests::{add_body, emit, empty_product, verify},
         },
         vm::{RuntimeLimits, Vm},
@@ -558,7 +558,7 @@ mod tests {
         })));
         emit(body, Opcode::ReturnUnit, Operands::None);
         let identity = body.identity.clone();
-        let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
+        let staged = Published::link(verify(draft), &cancel).unwrap();
         let target = staged.function_ref(&identity).unwrap();
         let make = |vm: &mut Vm| {
             vm.with_execution([1, 0], &cancel, |execution| {
@@ -580,7 +580,7 @@ mod tests {
             heap.live_bytes()
         };
         let mut vm = Vm::dedicated(
-            staged.image,
+            staged.revision,
             RuntimeLimits {
                 max_heap_bytes,
                 ..RuntimeLimits::default()

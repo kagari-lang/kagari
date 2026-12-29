@@ -66,8 +66,8 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             .collect();
         let image = link_core_fixture(product, &cancel);
         let entry = |name| image.function_ref(&identities[name]).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
-        let mask = image.image.function(entry("mask")).unwrap();
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
+        let mask = image.revision.function(entry("mask")).unwrap();
         assert_eq!(
             mask.packed_instructions()
                 .any(|instruction| instruction.opcode() == Opcode::NumericConvert),
@@ -77,7 +77,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         let args = [f64::INFINITY, 0.0, 1.0].map(|value| Argument::Scalar(value.to_bits()));
         // The straight-line trace must expose both original binary sites
         // even when the linked interpreter selects them at primary dispatch.
-        let body = image.image.function(float).unwrap();
+        let body = image.revision.function(float).unwrap();
         let mut observed = Vec::new();
         let mut observe = |_: &mut GcHeap, _: &mut Scratch, frame: CallFrame, opcode| {
             observed.push((body.word_pc(frame.pc), opcode));
@@ -86,7 +86,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         let nan = Execution {
             actor_data: &mut Default::default(),
             conversion_limits: Default::default(),
-            image: &image.image,
+            image: &image.revision,
             heap: &mut GcHeap::new(),
             statics: &mut StaticCells::default(),
             scratch: &mut scratch,
@@ -285,7 +285,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             assert_eq!(actual, expected, "{level:?} {name}");
             let location = error.location.unwrap();
             let instruction = image
-                .image
+                .revision
                 .function(entry)
                 .unwrap()
                 .instruction(location.pc);

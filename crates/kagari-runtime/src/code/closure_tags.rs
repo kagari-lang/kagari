@@ -5,7 +5,7 @@
 //! consumers before a successor can use them, and late batches must still
 //! match the selected definitions. Retained entries cannot use private
 //! closure dispatch. A batch alone therefore need not pin any tags.
-use super::{LinkError, PreparedFunc, StagedProgram, poll};
+use super::{LinkError, PreparedFunc, Published, poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitBody, JitInstruction, LeafExport};
 use std::sync::{Arc, Mutex};
@@ -52,12 +52,12 @@ pub(super) struct ClosureTags {
 
 impl ClosureTags {
     pub(super) fn link(
-        previous: Option<&StagedProgram>,
+        previous: Option<&Published>,
         projected: &[Option<JitBody>],
         bodies: &mut [PreparedFunc],
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, LinkError> {
-        let base = previous.and_then(|base| base.image.code.closure_tags.as_ref());
+        let base = previous.and_then(|base| base.revision.code.closure_tags.as_ref());
         if projected.is_empty() {
             return Ok(base.cloned());
         }
@@ -135,10 +135,10 @@ impl ClosureTags {
 
 #[cfg(test)]
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
-impl StagedProgram {
+impl Published {
     /// Keep all currently unused tags busy without compiling 65k dummy closures.
     pub(crate) fn exhaust_closure_tags(&self) -> impl Sized + use<> {
-        self.image
+        self.revision
             .code
             .closure_tags
             .as_ref()

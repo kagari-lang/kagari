@@ -22,7 +22,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Descriptors, ProgramImage},
+    code::{Descriptors, Revision},
     host::HostError,
     vm::{Fault, Value, dto::element::Types, futures::reply::OwnedReply, valid_scalar},
 };
@@ -167,7 +167,7 @@ impl PendingFuture {
         Ok((pending, completion))
     }
 
-    pub(super) fn owned(result: Ty, image: &ProgramImage) -> Result<(Self, Completion), Fault> {
+    pub(super) fn owned(result: Ty, image: &Revision) -> Result<(Self, Completion), Fault> {
         let supported = matches!(
             result.kind(),
             TyKind::Struct(_) | TyKind::Enum(_) | TyKind::Tuple(_) | TyKind::Array(_)
@@ -456,7 +456,7 @@ mod tests {
 
     use crate::{
         code::{
-            StagedProgram,
+            Published,
             tests::{empty_product, verify},
         },
         host::HostError,
@@ -493,12 +493,12 @@ mod tests {
     #[test]
     fn owned_reply_is_consumed_once_and_its_producer_never_pins_actor_code() {
         let cancel = CancellationToken::default();
-        let staged = StagedProgram::link(verify(empty_product("owned-reply")), &cancel).unwrap();
-        let code = Arc::downgrade(&staged.image);
-        let descriptors = Arc::downgrade(&staged.image.code.descriptors);
+        let staged = Published::link(verify(empty_product("owned-reply")), &cancel).unwrap();
+        let code = Arc::downgrade(&staged.revision);
+        let descriptors = Arc::downgrade(&staged.revision.code.descriptors);
         let result = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
-        let (pending, completion) = PendingFuture::owned(result.clone(), &staged.image).unwrap();
-        let (orphan, detached) = PendingFuture::owned(result, &staged.image).unwrap();
+        let (pending, completion) = PendingFuture::owned(result.clone(), &staged.revision).unwrap();
+        let (orphan, detached) = PendingFuture::owned(result, &staged.revision).unwrap();
         drop(staged);
         assert!(code.upgrade().is_none());
         drop(orphan);

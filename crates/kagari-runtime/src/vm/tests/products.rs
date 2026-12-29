@@ -1,8 +1,8 @@
 //! Root lifetimes and nominal chains after independent bytecode loading.
 
 use super::{
-    Argument, CancellationToken, Fault, Opcode, RuntimeLimits, StagedProgram, Value, Vm,
-    assert_idle, compile, function,
+    Argument, CancellationToken, Fault, Opcode, Published, RuntimeLimits, Value, Vm, assert_idle,
+    compile, function,
 };
 use std::fmt::Write;
 
@@ -11,7 +11,7 @@ fn mixed_products_retain_shared_edges_until_last_replacement() {
     let cancel = CancellationToken::default();
     let program = compile(include_str!("../../../tests/fixtures/value-roots.kgr"));
     let [keep, replace] = ["keep", "replace"].map(|name| function(&program, name).0);
-    let image = StagedProgram::link(program, &cancel).unwrap().image;
+    let image = Published::link(program, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let Value::Ref(items) = vm.run(keep, &[], &cancel).unwrap() else {
         panic!("missing array")
@@ -71,7 +71,7 @@ fn deep_products_round_trip_through_managed_storage_in_either_order() {
     body.push_str("-r0.x }");
     for _ in 0..2 {
         let program = compile(&(rows.join("\n") + &body));
-        let image = StagedProgram::link(program, &cancel).unwrap().image;
+        let image = Published::link(program, &cancel).unwrap().revision;
         let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
         assert!(matches!(
             vm.run(image.entry().unwrap(), &[], &cancel),
@@ -94,7 +94,7 @@ fn failed_product_store_preserves_rhs_effects_and_original_row() {
         .find(|i| i.opcode == Opcode::ArraySetRef)
         .unwrap()
         .start_pc;
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let Value::Ref(items) = vm.run(rows, &[], &cancel).unwrap() else {
         panic!("missing rows")

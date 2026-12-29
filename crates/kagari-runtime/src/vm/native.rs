@@ -77,7 +77,8 @@ impl Vm {
     ) -> Result<Value, ExecutionError> {
         cancel.check().map_err(|_| Fault::Cancelled)?;
         self.adopt()?;
-        self.active
+        self.view
+            .revision
             .check_native_member(entry)
             .ok_or(Fault::InvalidEntry)?;
         Ok(self.with_execution([0, 0], cancel, |execution| {
@@ -86,7 +87,8 @@ impl Vm {
     }
 
     pub(crate) fn native_payload_tag<T: NativePayload>(&self, ty: &Ty) -> Result<u16, Fault> {
-        self.active
+        self.view
+            .revision
             .native_storage()
             .tag::<T>(ty)
             .map_err(|error| Fault::Native(error.into()))
@@ -95,7 +97,8 @@ impl Vm {
     pub(crate) fn native_allocation<T: NativePayload + NativeIdentity>(
         &self,
     ) -> Result<(Ty, u16), Fault> {
-        self.active
+        self.view
+            .revision
             .native_storage()
             .allocation::<T>()
             .map_err(|error| Fault::Native(error.into()))

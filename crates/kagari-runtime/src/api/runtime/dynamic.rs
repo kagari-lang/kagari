@@ -12,7 +12,7 @@ use kagari_types::{
 
 use crate::{
     api::program::BindError,
-    code::{NamedEntry, StagedProgram, reflection::ReflectedStruct},
+    code::{NamedEntry, Published, reflection::ReflectedStruct},
     scalar::Scalar,
     vm::{Argument, ExecutionError, Fault, Value as Returned, Vm, dto::types::ConversionLimits},
 };
@@ -39,7 +39,7 @@ impl fmt::Debug for Func {
 
 impl Func {
     pub(in crate::api) fn bind<'a>(
-        program: &'a StagedProgram,
+        program: &'a Published,
         entry: NamedEntry,
         signature: &'a Signature,
     ) -> Result<Self, BindError> {

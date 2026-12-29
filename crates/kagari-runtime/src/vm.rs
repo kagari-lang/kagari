@@ -63,10 +63,10 @@ use self::{
 use super::{
     api::runtime::{diagnostics::ConversionStage, dynamic::ValType},
     code::{
-        BodyIndex, ExecPc, NamedEntry, PreparedFunc, ProgramImage, Resolved, Selection,
+        BodyIndex, ExecPc, NamedEntry, PreparedFunc, Resolved, Revision, Selection,
         symbols::ErrorSource,
     },
-    compact::jit::BackendCounts,
+    compact::jit::{BackendCounts, tier::View},
     heap::{GcError, GcHeap, GcSlot, roots::Root},
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
@@ -397,10 +397,16 @@ pub(super) enum Value {
     Ref(TypedRoot),
 }
 
+/// A drive borrows this pair through all conversions, tasks and reentry.
+struct ExecutionView {
+    revision: Arc<Revision>,
+    native: Option<View>,
+}
+
 pub(super) struct Vm {
     // The heap can contain immutable literals leased by the active lineage.
     pub(super) heap: GcHeap,
-    active: Arc<ProgramImage>,
+    view: ExecutionView,
     shared: Option<Arc<SharedProgram>>,
     statics: StaticCells,
     dedicated: Option<Box<Scratch>>,
@@ -447,7 +453,10 @@ impl Vm {
         let active = shared.snapshot();
         let host = active.host_bindings().map(HostStore::new);
         Self {
-            active,
+            view: ExecutionView {
+                revision: active,
+                native: None,
+            },
             shared: Some(shared),
             statics: StaticCells::default(),
             dedicated: None,
@@ -462,10 +471,13 @@ impl Vm {
         }
     }
 
-    pub(super) fn dedicated(image: Arc<ProgramImage>, limits: RuntimeLimits) -> Self {
+    pub(super) fn dedicated(image: Arc<Revision>, limits: RuntimeLimits) -> Self {
         let host = image.host_bindings().map(HostStore::new);
         Self {
-            active: image,
+            view: ExecutionView {
+                revision: image,
+                native: None,
+            },
             shared: None,
             statics: StaticCells::default(),
             dedicated: Some(Box::default()),
@@ -497,7 +509,10 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<FunctionRef, Fault> {
         self.admit(cancel)?;
-        self.active.resolve_named(entry).ok_or(Fault::InvalidHandle)
+        self.view
+            .revision
+            .resolve_named(entry)
+            .ok_or(Fault::InvalidHandle)
     }
 
     pub(super) fn admit(&mut self, cancel: &CancellationToken) -> Result<(), Fault> {
@@ -509,7 +524,8 @@ impl Vm {
     fn select_entry(&mut self, cancel: &CancellationToken) -> Result<FunctionRef, ExecutionError> {
         cancel.check().map_err(|_| Fault::Cancelled)?;
         self.adopt()?;
-        self.active
+        self.view
+            .revision
             .entry()
             .ok_or_else(|| Fault::InvalidEntry.into())
     }
@@ -519,9 +535,14 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<(Ty, Value), ExecutionError> {
         let function = self.select_entry(cancel)?;
-        let index = self.active.body_index(function).expect("linked entry slot");
+        let index = self
+            .view
+            .revision
+            .body_index(function)
+            .expect("linked entry slot");
         let ty = self
-            .active
+            .view
+            .revision
             .code
             .body(index)
             .expect("linked entry body")
@@ -532,7 +553,7 @@ impl Vm {
             .map(|value| (ty, value))
             .map_err(|mut error| {
                 if error.location.is_none() {
-                    error.location = Some(Location::entry(self.active.code.resolved(index)));
+                    error.location = Some(Location::entry(self.view.revision.code.resolved(index)));
                 }
                 error
             })
@@ -557,22 +578,27 @@ impl Vm {
         let next = self
             .shared
             .as_ref()
-            .and_then(|shared| shared.changed(&self.active));
+            .and_then(|shared| shared.changed(&self.view.revision));
         self.adopt_captured(next)
     }
 
-    fn adopt_captured(&mut self, next: Option<Arc<ProgramImage>>) -> Result<(), Fault> {
+    fn adopt_captured(&mut self, next: Option<Arc<Revision>>) -> Result<(), Fault> {
         if next.is_some() && self.heap.literal_collection_due() {
             // SAFETY: adoption precedes argument decoding or task dispatch.
             // Parked state, static cells and external handles are registered.
             unsafe { self.heap.collect(&[]) }?;
         }
         // First entry needs the static prefix even when the epoch matches.
-        let image = next.as_ref().unwrap_or(&self.active);
+        let image = next.as_ref().unwrap_or(&self.view.revision);
         self.statics.extend(&mut self.heap, image.static_count())?;
-        self.native.refresh(image, next.is_some());
-        if let Some(image) = next {
-            self.active = image;
+        if let Some(revision) = next {
+            self.view = ExecutionView {
+                revision,
+                native: None,
+            };
+        }
+        if let Some(cache) = self.view.revision.compiled.backend() {
+            cache.refresh(&mut self.view.native);
         }
         Ok(())
     }
@@ -612,10 +638,10 @@ impl Vm {
     fn with_prepared<'image, I, T>(
         &'image mut self,
         cancel: &CancellationToken,
-        prepare: impl FnOnce(&'image ProgramImage) -> ControlFlow<T, ([usize; 2], I)>,
+        prepare: impl FnOnce(&'image Revision) -> ControlFlow<T, ([usize; 2], I)>,
         run: impl FnOnce(&mut Execution<'_>, I) -> T,
     ) -> T {
-        let (banks, input) = match prepare(&self.active) {
+        let (banks, input) = match prepare(&self.view.revision) {
             ControlFlow::Continue(value) => value,
             ControlFlow::Break(result) => return result,
         };
@@ -632,7 +658,7 @@ impl Vm {
         let mut execution = Execution {
             actor_data: &mut self.actor_data,
             conversion_limits: self.conversion_limits,
-            image: &self.active,
+            image: &self.view.revision,
             scratch,
             heap: &mut self.heap,
             statics: &mut self.statics,
@@ -640,7 +666,7 @@ impl Vm {
             cancel,
             host: self.host.as_mut().map(HostStore::access),
             tasks: self.tasks.as_deref_mut(),
-            native: Some(self.native.begin(&self.active)),
+            native: self.native.begin(&self.view),
             observation: self.observation.as_mut(),
             #[cfg(test)]
             before_instruction: None,
@@ -783,7 +809,7 @@ enum RunOutcome<T = Value> {
 
 struct Execution<'a> {
     actor_data: &'a mut ActorData,
-    image: &'a Arc<ProgramImage>,
+    image: &'a Revision,
     scratch: &'a mut Scratch,
     heap: &'a mut GcHeap,
     statics: &'a mut StaticCells,

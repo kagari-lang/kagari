@@ -12,9 +12,7 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::vm::dto::schema::DtoSchemas;
 
-use super::{
-    ActiveSlot, LinkError, NamedEntry, PreparedFunc, ProgramImage, SlotPlan, StagedProgram, poll,
-};
+use super::{ActiveSlot, LinkError, NamedEntry, PreparedFunc, Published, Revision, SlotPlan, poll};
 
 impl NamedEntry {
     fn bind(lineage_id: u64, active: &ActiveSlot, slot: FunctionRef) -> Option<Self> {
@@ -26,7 +24,7 @@ impl NamedEntry {
     }
 }
 
-impl ProgramImage {
+impl Revision {
     /// Only compatible signatures can inherit a slot. The introduction proof
     /// additionally rejects a binding made against a sibling candidate.
     pub(crate) fn resolve_named(&self, entry: &NamedEntry) -> Option<FunctionRef> {
@@ -36,7 +34,7 @@ impl ProgramImage {
     }
 }
 
-impl StagedProgram {
+impl Published {
     pub(crate) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
         self.reload.catalog.slot(identity)
     }
@@ -44,8 +42,8 @@ impl StagedProgram {
     pub(crate) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
         let slot = self.function_ref(identity)?;
         NamedEntry::bind(
-            self.image.code.lineage_id(),
-            self.image.code.active_funcs.get(slot.index())?,
+            self.revision.code.lineage_id(),
+            self.revision.code.active_funcs.get(slot.index())?,
             slot,
         )
     }

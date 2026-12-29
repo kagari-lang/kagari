@@ -1,7 +1,7 @@
 //! Pin executable bindings and the compiler's borrowed contract directory
 //! together until the draft has been prepared.
 use super::{LinkError, Update};
-use crate::code::{StagedProgram, patch::Binary};
+use crate::code::{Published, patch::Binary};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::patch::{self, Authority, Directory, Patch};
 use std::collections::HashSet;
@@ -16,7 +16,7 @@ pub enum Error {
 }
 
 /// The draft can outlive the SDK lock. Commit checks this exact predecessor.
-pub struct PatchBase(pub(crate) StagedProgram);
+pub struct PatchBase(pub(crate) Published);
 
 impl PatchBase {
     pub fn directory(&self) -> Result<&Directory, LinkError> {

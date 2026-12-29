@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
-    code::{Bindings, StagedProgram},
+    code::{Bindings, Published},
     heap::arrays::ArrayInit,
     native::binding::{
         ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType, Script,
@@ -152,7 +152,7 @@ fn independently_installed_provider_retains_array_results_across_callbacks_and_c
     let (_, main) = function(&product, "main");
     let mut native = NativeBindings::default();
     native.bind_operation(provider, typed::<Fill>()).unwrap();
-    let image = StagedProgram::link_with_bindings(
+    let image = Published::link_with_bindings(
         product,
         Bindings {
             native: Some(Arc::new(native)),
@@ -162,7 +162,7 @@ fn independently_installed_provider_retains_array_results_across_callbacks_and_c
     )
     .unwrap();
     let entry = image.bind_named(&main).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     for _ in 0..3 {
         assert!(matches!(
             vm.run_named(&entry, &[], &cancel),

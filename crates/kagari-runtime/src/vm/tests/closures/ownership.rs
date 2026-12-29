@@ -12,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 
 use crate::{
     code::{
-        Bindings, StagedProgram,
+        Bindings, Published,
         tests::projection::{ProjectionOnly, link_projected},
     },
     compact::jit::JitPreparationConfig,
@@ -37,9 +37,8 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     let ids = ["make", "invoke"].map(|name| identity(&product, name));
     let config =
         JitPreparationConfig::eager(Arc::new(ProjectionOnly(Arc::clone(&released))), false);
-    let first =
-        StagedProgram::link_initial(product, Bindings::default(), &config, &cancel).unwrap();
-    let root = Arc::downgrade(&first.image);
+    let first = Published::link_initial(product, Bindings::default(), &config, &cancel).unwrap();
+    let root = Arc::downgrade(&first.revision);
     let [make, call] = ids.map(|id| first.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(first));
     let mut one = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -58,7 +57,11 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     );
     let receiver = one.heap.root_slot(older.root()).unwrap();
     // SAFETY: older roots this generated callable in the first actor.
-    let owner = unsafe { one.heap.generated_target(receiver, one.active.image_id()) }.unwrap();
+    let owner = unsafe {
+        one.heap
+            .generated_target(receiver, one.view.revision.image_id())
+    }
+    .unwrap();
     let retired = Arc::downgrade(&owner.body.unit);
 
     let source = SOURCE
@@ -112,7 +115,7 @@ fn declined_native_entries_share_the_stored_capture_and_cell_with_canonical_fram
     let ids = ["capture_layout", "invoke"].map(|name| identity(&product, name));
     let image = link_projected(product, &cancel).unwrap();
     let [make, call] = ids.map(|id| image.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let closure = rooted(
         vm.run_named(&make, &[Argument::Scalar(7)], &cancel)
             .unwrap(),

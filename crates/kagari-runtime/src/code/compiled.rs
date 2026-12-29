@@ -227,7 +227,7 @@ impl CodePreparation<'_> {
         bodies: Vec<Option<JitBody>>,
         link: NativeLink<'_>,
         cancel: &CancellationToken,
-    ) -> Result<(CompiledCode, JitPreparationConfig), LinkError> {
+    ) -> Result<(CompiledCode, Option<Changes>), LinkError> {
         let config = match self {
             Self::Aot(mount) => {
                 if let Some(code) = &mount {
@@ -241,10 +241,10 @@ impl CodePreparation<'_> {
                         }
                     }
                 }
-                return Ok((CompiledCode::Aot(mount), JitPreparationConfig::default()));
+                return Ok((CompiledCode::Aot(mount), None));
             }
             Self::Jit(config) if !config.enabled() => {
-                return Ok((CompiledCode::Bytecode, config.clone()));
+                return Ok((CompiledCode::Bytecode, None));
             }
             Self::Jit(config) => config,
         };
@@ -272,13 +272,16 @@ impl CodePreparation<'_> {
         } else {
             None
         };
-        let tier = Tiered::build(queue, link.base, changes, cancel)?;
+        let (tier, pending) = match link.base {
+            Some(base) => (base.successor(queue), Some(changes)),
+            None => (Tiered::initial(queue, changes, cancel)?, None),
+        };
         let backend = if config.tiered() {
             CompiledCode::Tiered(tier)
         } else {
             CompiledCode::Jit(tier)
         };
-        Ok((backend, config.clone()))
+        Ok((backend, pending))
     }
 
     /// The initial eager batch can name all its ordinary callees. Only
@@ -326,7 +329,7 @@ impl NativeDispatch {
     pub(super) fn specialize(
         &self,
         projected: &mut [Option<JitBody>],
-        bodies: &[PreparedFunc],
+        units: &[Arc<Unit>],
         slots: &WireSlots,
         uniform: impl Fn(FunctionRef) -> bool,
         layouts: &StorageLayouts,
@@ -335,8 +338,11 @@ impl NativeDispatch {
         if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
             return Ok(());
         }
-        for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
+        for (wire, body) in projected.iter_mut().enumerate() {
             let Some(body) = body else { continue };
+            let prepared = units[wire]
+                .body(BodyIndex::new(wire as u32))
+                .expect("projected body");
             if let Some(LeafExport::Closure {
                 tag, refs, scalars, ..
             }) = &mut body.export_leaf
@@ -401,7 +407,7 @@ impl NativeDispatch {
                             *slot = Some(prepared.instruction(pc).index());
                         }
                         JitInstruction::Construct(site) => {
-                            if let Some(plan) = allocation(bodies, prepared, site) {
+                            if let Some(plan) = allocation(units, prepared, site) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
@@ -413,7 +419,10 @@ impl NativeDispatch {
                         JitInstruction::Dispatch(ref mut group) => {
                             for site in &mut group.arms {
                                 if let Some(inputs) = &mut site.captures {
-                                    inputs.dispatch_tag = bodies[site.target].closure_tag();
+                                    inputs.dispatch_tag = units[site.target]
+                                        .body(BodyIndex::new(site.target as u32))
+                                        .expect("closure arm")
+                                        .closure_tag();
                                 }
                             }
                         }
@@ -616,11 +625,7 @@ impl PreparedNativeCall {
     }
 }
 
-fn allocation(
-    bodies: &[PreparedFunc],
-    body: &PreparedFunc,
-    site: Constructor,
-) -> Option<Allocation> {
+fn allocation(units: &[Arc<Unit>], body: &PreparedFunc, site: Constructor) -> Option<Allocation> {
     let roots = usize::from(site.args.roots);
     let scalars = usize::from(site.args.scalars.count);
     // native_layout requires a real page class for the entire tail.
@@ -653,7 +658,7 @@ fn allocation(
         // and an exact address. Named values need ordinary selection.
         // The allocation guard retains any required Host walk.
         ConstructorKind::Closure(wire) => {
-            let target = bodies.get(wire.index())?;
+            let target = units.get(wire.index())?.body(BodyIndex::from_wire(wire))?;
             let captures = target.closure_captures?;
             debug_assert_eq!(captures, [roots, scalars]);
             NativeTail::Closure(target.native_index?, target.closure_tag())

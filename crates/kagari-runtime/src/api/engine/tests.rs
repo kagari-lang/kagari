@@ -255,7 +255,7 @@ fn installed_host_natives_transfer_durable_handles_but_cannot_return_a_scoped_lo
     let update = linked.bind_export("update").unwrap();
     let check = linked.bind_export("check").unwrap();
     let escape = linked.bind_export("escape").unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     let first = vm.insert_host(&player, 7_i32).unwrap();
     let second = vm.insert_host(&player, 3_i32).unwrap();
     let first_root = vm.host_root(first, player.ty()).unwrap();
@@ -282,7 +282,7 @@ fn installed_host_natives_transfer_durable_handles_but_cannot_return_a_scoped_lo
         vm.run_named(&update, &args(2), &cancel),
         Err(error) if matches!(error.fault, Fault::Host(HostFault::Readonly))
     ));
-    let mut sibling = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut sibling = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     ISSUED.set(Some(sibling.insert_host(&player, 11_i32).unwrap()));
     assert!(matches!(
         vm.run_named(&update, &args(2), &cancel),

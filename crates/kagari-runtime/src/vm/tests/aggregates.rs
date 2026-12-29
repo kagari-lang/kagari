@@ -24,8 +24,8 @@ use crate::{
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
-    FunctionRef, GcError, GcHeap, GcSlot, Opcode, Operands, RuntimeLimits, Scratch, SharedProgram,
-    StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle,
+    FunctionRef, GcError, GcHeap, GcSlot, Opcode, Operands, Published, RuntimeLimits, Scratch,
+    SharedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle,
     compile, compile_as, compile_draft, compile_with_level, emit, parameter, verify,
 };
 use kagari_mir::passes::OptLevel;
@@ -64,14 +64,14 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         .unwrap()
         .identity
         .clone();
-    let image = StagedProgram::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let image = Published::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     let scratch = vm.dedicated.as_deref_mut().unwrap();
     let mut consumed = None;
     let mut collected_with_staging = false;
     let mut checked_empty = false;
     let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
-        let body = image.image.code.body(frame.body).unwrap();
+        let body = image.revision.code.body(frame.body).unwrap();
         let ref_out = frame.ref_base as usize + body.local_refs;
         let scalar_out = frame.scalar_base as usize + body.local_scalars;
         if let Some((function, unused)) = consumed.take() {
@@ -131,7 +131,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         native: None,
         observation: None,
         tasks: None,
-        image: &image.image,
+        image: &image.revision,
         scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -141,7 +141,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         before_instruction: Some(&mut observe),
     };
     assert!(matches!(
-        execution.run(image.image.entry().unwrap(), &[]).unwrap(),
+        execution.run(image.revision.entry().unwrap(), &[]).unwrap(),
         Value::Scalar(14_325)
     ));
     let make = image.function_ref(&make).unwrap();
@@ -180,7 +180,7 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
         "player", "enemy", "exercise", "score", "points", "large", "replace",
     ]
     .map(|name| wire_body(&product, name));
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let [p, e] = [player, enemy].map(|entry| {
         let Value::Ref(edge) = vm.run(entry, &[], &cancel).unwrap() else {
@@ -342,7 +342,7 @@ fn wide_field_update_does_not_alias_the_first_scalar() {
     ));
     let update = wire_body(&product, "update");
     let ty = product.function(update).unwrap().signature.params[0].clone();
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let mut values = [0; 257];
     values[256] = 256;
@@ -350,7 +350,7 @@ fn wide_field_update_does_not_alias_the_first_scalar() {
     let root = unsafe {
         let slot = vm
             .heap
-            .alloc_struct(vm.active.epoch(), &[], &values)
+            .alloc_struct(vm.view.revision.epoch(), &[], &values)
             .unwrap();
         vm.heap.root(slot).unwrap()
     };
@@ -368,7 +368,7 @@ fn staged_products_fit_the_parent_allocation() {
         "../../../tests/fixtures/compact-product-fields.kgr"
     ));
     let segment = wire_body(&program, "segment");
-    let image = StagedProgram::link(program, &cancel).unwrap().image;
+    let image = Published::link(program, &cancel).unwrap().revision;
     let bytes = GcHeap::with_limit(1024).upcoming_tail_bytes(0, 4).unwrap();
     let mut vm = Vm::dedicated(
         image,
@@ -394,7 +394,7 @@ fn mixed_snapshots_trace_both_neighbors_of_an_inline_product() {
         "../../../tests/fixtures/compact-product-fields.kgr"
     ));
     let [make, replace, read] = ["make", "replace", "read"].map(|name| wire_body(&program, name));
-    let image = StagedProgram::link(program, &cancel).unwrap().image;
+    let image = Published::link(program, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let Value::Ref(owner) = vm.run(make, &[], &cancel).unwrap() else {
         panic!()
@@ -510,7 +510,7 @@ fn compact_field_ordinals_span_both_sides_of_the_u16_physical_boundary() {
         emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
     }
     let product = verify(program);
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let mut data = vec![0; 65_537];
     data[0] = 42;
@@ -518,7 +518,10 @@ fn compact_field_ordinals_span_both_sides_of_the_u16_physical_boundary() {
     // SAFETY: every scalar is a valid u32, and the extended header
     // carries the exact tail extent. Root before the next allocation.
     let root = unsafe {
-        let slot = vm.heap.alloc_struct(vm.active.epoch(), &[], &data).unwrap();
+        let slot = vm
+            .heap
+            .alloc_struct(vm.view.revision.epoch(), &[], &data)
+            .unwrap();
         vm.heap.root(slot).unwrap()
     };
     let wide = TypedRoot { ty: owner, root };
@@ -554,10 +557,11 @@ fn tuples_reconstruct_only_the_assigned_value_and_trace_shared_fields() {
                 .clone()
         };
         let (escape, read) = (identity("escape"), identity("read"));
-        let image = StagedProgram::link(product, &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+        let image = Published::link(product, &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
         assert!(matches!(
-            vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
+            vm.run(image.revision.entry().unwrap(), &[], &cancel)
+                .unwrap(),
             Value::Scalar(832_432)
         ));
 
@@ -729,12 +733,12 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     );
     emit(probe, Opcode::ReturnScalar, Operands::A { a: 0 });
 
-    let image = StagedProgram::link(verify(edited), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let image = Published::link(verify(edited), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!("expected Data packet");
     };
-    let body = vm.active.function(read).unwrap();
+    let body = vm.view.revision.function(read).unwrap();
     let banks = body.bank_extents;
     vm.with_execution(banks, &cancel, |execution| {
         execution.enter(read, &[Argument::Ref(&packet)]).unwrap();
@@ -845,7 +849,7 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
     let make = wire_body(&product, "nest");
     let read = wire_body(&product, "peel");
     let (product, ordinal, pc) = unguarded_projection(product, make, read);
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     for (ch, rank) in [(0xd7ff, 0xd800), (0xe000, 0xd801)] {
         let Value::Ref(outer) = vm
@@ -877,7 +881,7 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
         assert_eq!(vm.dedicated.as_ref().unwrap().general_enum_effects, 0);
         // A pending Host check must leave the staged root intact. On
         // success, the first empty child becomes an occupied rank of zero.
-        let body = vm.active.function(make).unwrap();
+        let body = vm.view.revision.function(make).unwrap();
         let op = body
             .packed_instructions()
             .find(|op| {
@@ -915,7 +919,7 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
     else {
         panic!("expected empty outer variant")
     };
-    let banks = vm.active.function(ordinal).unwrap().bank_extents;
+    let banks = vm.view.revision.function(ordinal).unwrap().bank_extents;
     vm.with_execution(banks, &cancel, |exec| {
         exec.enter(ordinal, &[Argument::Ref(&empty)]).unwrap();
         let mut origin = FaultOrigin::Instruction;
@@ -939,7 +943,7 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
     let make = wire_body(&product, "lookup");
     let read = wire_body(&product, "unwrap_lookup");
     let (product, ordinal, pc) = unguarded_projection(product, make, read);
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let Value::Ref(empty) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!()
@@ -1014,7 +1018,7 @@ fn recursive_array_payload_preserves_a_cycle_and_mutation_through_the_returned_a
     let cancel = CancellationToken::default();
     let product = compile_with_level("ring.kgr", AGGREGATES, OptLevel::Release);
     let [ring, cut, linked] = ["ring", "cut", "linked"].map(|name| wire_body(&product, name));
-    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let image = Published::link(product, &cancel).unwrap().revision;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let Value::Ref(head) = vm.run(ring, &[], &cancel).unwrap() else {
         panic!()
@@ -1049,7 +1053,7 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     let read = wire_body(&product, "read");
     let make = product.function(make).unwrap().identity.clone();
     let read = product.function(read).unwrap().identity.clone();
-    let before = StagedProgram::link(product, &cancel).unwrap();
+    let before = Published::link(product, &cancel).unwrap();
     let make = before.bind_named(&make).unwrap();
     let read = before.bind_named(&read).unwrap();
     let shared = Arc::new(SharedProgram::new(before.clone()));
@@ -1088,7 +1092,8 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
         }
     }
     let next = patch::prepare(&before, &with_operands(&before, draft), &cancel).unwrap();
-    shared.publish(next.clone()).unwrap();
+    shared.publish(next).unwrap();
+    let next = shared.committed();
     assert!(matches!(
         actor
             .run_named(&read, &[Argument::Ref(&old_packet)], &cancel)
@@ -1111,7 +1116,7 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
             Rule::Update,
             "installed layout or new service",
         );
-        assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+        assert_eq!(shared.snapshot().image_id(), next.revision.image_id());
     };
 
     for access in [false, true] {
@@ -1156,7 +1161,7 @@ fn removing_the_last_construction_keeps_the_closed_layout_installed() {
     let leaf = program.program().modules[program.program().root.index()].layouts.iter()
         .map(|layout| layout.ty())
         .find(|ty| matches!(ty.kind(), TyKind::Struct(item) if item.declaration.name() == Some("Leaf") && item.arguments == [Ty::builtin(BuiltinType::U64)])).unwrap();
-    let before = StagedProgram::link(program, &cancel).unwrap();
+    let before = Published::link(program, &cancel).unwrap();
     let after = patch::edit(&before, URI, &source, AGGREGATES, &cancel);
-    assert!(after.directory().unwrap().has_layout(&leaf));
+    assert!(after.next.directory().unwrap().has_layout(&leaf));
 }

@@ -5,7 +5,7 @@ use super::{
 use crate::{
     api::compact_fixture::{compile_fixture_with_foundation, foundation, stripped_product},
     code::{
-        StagedProgram,
+        Published,
         tests::{empty_product, verify},
     },
     heap::{GcError, storage::StringBuilder},
@@ -27,7 +27,7 @@ use kagari_types::{
 };
 
 fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
-    let image = StagedProgram::link(verify(empty_product("dto")), cancel).unwrap();
+    let image = Published::link(verify(empty_product("dto")), cancel).unwrap();
     let declaration = DefinitionId::root(ModuleIdentity::single_file("dto"))
         .unwrap()
         .child(DefinitionKind::Struct, "Mixed", 0)
@@ -43,11 +43,14 @@ fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
         [BuiltinType::Char, BuiltinType::String, BuiltinType::U64]
             .map(Ty::builtin)
             .into_iter(),
-        &image.image.code.descriptors.storage_layouts,
+        &image.revision.code.descriptors.storage_layouts,
         cancel,
     )
     .unwrap();
-    (Vm::dedicated(image.image, RuntimeLimits::default()), layout)
+    (
+        Vm::dedicated(image.revision, RuntimeLimits::default()),
+        layout,
+    )
 }
 
 fn string(vm: &mut Vm, text: &str) -> TypedRoot {
@@ -229,9 +232,9 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let identity = graph.identity.clone();
     let linked = link_core_fixture(product, &cancel);
     let make = linked.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let option = binding::option(ty.clone());
-    let packed = &vm.active.code.descriptors.storage_layouts;
+    let packed = &vm.view.revision.code.descriptors.storage_layouts;
     let node = DtoLayout::new(
         ty.clone(),
         FieldTag::Struct,

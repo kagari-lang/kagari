@@ -14,7 +14,7 @@ use kagari_source::source::SourceFile;
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    code::{Bindings, StagedProgram},
+    code::{Bindings, Published},
     native::binding::{
         Managed, ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeRef,
         NativeStruct, ReferenceType, typed,
@@ -349,10 +349,10 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     let verified = verify(&draft, &cancel);
     let [number, text, projected, roundtrip] =
         ["number", "text", "projected", "roundtrip"].map(|name| function(&verified, name).1);
-    let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
+    let linked = Published::link_with_bindings(verified, bindings(), &cancel).unwrap();
     let [number, text, projected, roundtrip] =
         [number, text, projected, roundtrip].map(|identity| linked.bind_named(&identity).unwrap());
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let cancelled = CancellationToken::default();
     let result = vm.run_named(&number, &[Argument::Scalar(2)], &cancelled);
     if EXECUTION_CANCELLATION {

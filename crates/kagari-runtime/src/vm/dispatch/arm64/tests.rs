@@ -10,7 +10,7 @@ use kagari_types::arithmetic::OverflowPolicy;
 use super::advance;
 use crate::{
     code::{
-        ExecPc, StagedProgram,
+        ExecPc, Published,
         tests::{authored, calling_product, emit, i32_constant, verify},
     },
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayInit},
@@ -48,8 +48,8 @@ fn wide_update_stops_at_the_poll_or_first_uncommitted_record() {
         },
     );
 
-    let image = StagedProgram::link(verify(program), &CancellationToken::default()).unwrap();
-    let body = image.image.function(FunctionRef::new(1)).unwrap();
+    let image = Published::link(verify(program), &CancellationToken::default()).unwrap();
+    let body = image.revision.function(FunctionRef::new(1)).unwrap();
     let mut heap = GcHeap::new();
     let mut registers = Registers {
         scalars: &mut [0; 257],
@@ -104,8 +104,8 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
     emit(helper, Opcode::ReturnScalar, Operands::A { a: 0 });
 
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(verify(program.clone()), &cancel).unwrap();
-    let body = image.image.function(FunctionRef::new(1)).unwrap();
+    let image = Published::link(verify(program.clone()), &cancel).unwrap();
+    let body = image.revision.function(FunctionRef::new(1)).unwrap();
     let mut heap = GcHeap::new();
     let mut registers = Registers {
         scalars: &mut [0; 3],
@@ -127,8 +127,8 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
     // The same uncommitted record must be retried exactly once in Rust.
     // The second step wraps to MAX and falls through instead of looping.
     program.overflow = OverflowPolicy::Wrapping;
-    let image = StagedProgram::link(verify(program), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let image = Published::link(verify(program), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run(FunctionRef::new(1), &[], &cancel),
         Ok(Value::Scalar(bits)) if bits == i32::MAX as u64
@@ -171,8 +171,8 @@ fn signed_remainder_and_product_stop_before_an_overlapping_overflow() {
     emit(helper, Opcode::ReturnScalar, Operands::A { a: 0 });
 
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(verify(program), &cancel).unwrap();
-    let body = image.image.function(FunctionRef::new(1)).unwrap();
+    let image = Published::link(verify(program), &cancel).unwrap();
+    let body = image.revision.function(FunctionRef::new(1)).unwrap();
     let mut heap = GcHeap::new();
     let mut registers = Registers {
         scalars: &mut [0; 2],
@@ -194,8 +194,8 @@ fn managed_stores_stop_before_retention_or_new_barrier_work() {
         &cancel,
     ));
     let (entry, _) = function(&product, "publish");
-    let image = StagedProgram::link(product, &cancel).unwrap();
-    let body = image.image.function(entry).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
+    let body = image.revision.function(entry).unwrap();
 
     // The large receiver already has a record for its final card. The
     // write to slot zero must still stop before committing on a clean card.
@@ -220,7 +220,7 @@ fn managed_stores_stop_before_retention_or_new_barrier_work() {
                 })
                 .unwrap();
             let holder = heap
-                .alloc_struct(image.image.epoch(), &[original], &[0])
+                .alloc_struct(image.revision.epoch(), &[original], &[0])
                 .unwrap();
             if old {
                 heap.collect(&[holder, entries]).unwrap();
@@ -285,7 +285,7 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
     let product = enum_program(&cancel);
     let [phase, flag, rune, layers] =
         ["phase", "flag", "rune", "layers"].map(|name| function(&product, name).0);
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
 
     // Independent physical oracles. In Sample, the payload interval falls
     // between two empty variants. The last code is outside the interval.
@@ -316,7 +316,7 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
         (rune, ArrayKind::U32, runes.as_slice()),
         (layers, ArrayKind::U32, nested.as_slice()),
     ] {
-        let body = image.image.function(entry).unwrap();
+        let body = image.revision.function(entry).unwrap();
         let start = body.suffix(body.entry_pc);
         let probe = |i: usize, indices: [u64; 2], host: bool, stop: Opcode| {
             let (old, previous) = states[i];
@@ -386,7 +386,7 @@ fn nested_segment_retires_only_committed_roots_and_projects_dense_ranks() {
     let cancel = CancellationToken::default();
     let product = enum_program(&cancel);
     let [make, peel] = ["nest", "peel"].map(|name| function(&product, name).0);
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let mut heap = GcHeap::new();
     let slot = |tag, payload| GcSlot::inline_enum(tag, payload).unwrap();
     // Sample::Value surrounds the child with two empty variants. The
@@ -398,7 +398,7 @@ fn nested_segment_retires_only_committed_roots_and_projects_dense_ranks() {
         (slot(2, None), 0x10f801),
     ];
     for entry in [make, peel] {
-        let body = image.image.function(entry).unwrap();
+        let body = image.revision.function(entry).unwrap();
         let [refs, scalars] = body.bank_extents;
         let mut regs = Registers {
             refs: &mut vec![GcSlot::NULL; refs],
@@ -450,7 +450,7 @@ fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root()
     let product = enum_program(&cancel);
     let [empty, signed, unsigned, direct] =
         ["empty", "signed", "unsigned", "direct"].map(|name| function(&product, name).0);
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let mut heap = GcHeap::new();
 
     for (entry, tag, payload) in [
@@ -458,7 +458,7 @@ fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root()
         (signed, 1, Some(i32::MIN as u64)),
         (unsigned, 1, Some(u64::from(u32::MAX))),
     ] {
-        let body = image.image.function(entry).unwrap();
+        let body = image.revision.function(entry).unwrap();
         let [refs, scalars] = body.bank_extents;
         let mut registers = Registers {
             refs: &mut vec![GcSlot::NULL; refs],
@@ -478,7 +478,7 @@ fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root()
         );
     }
 
-    let body = image.image.function(direct).unwrap();
+    let body = image.revision.function(direct).unwrap();
     let [refs, scalars] = body.bank_extents;
     let mut registers = Registers {
         refs: &mut vec![GcSlot::NULL; refs],

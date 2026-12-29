@@ -11,7 +11,7 @@ use crate::heap::storage::StringBuilder;
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
-    FunctionRef, GcError, GcHeap, GcSlot, MirLoweringOptions, Opcode, ProgramImage, RuntimeLimits,
+    FunctionRef, GcError, GcHeap, GcSlot, MirLoweringOptions, Opcode, Revision, RuntimeLimits,
     Scratch, SourceFile, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, assert_idle,
     compact_emit, function, link_core_fixture, lower_program, wire,
 };
@@ -20,7 +20,7 @@ const URI: &str = "compact-interpolation.kgr";
 const SOURCE: &str =
     include_str!("../../../../kagari-compiler/tests/fixtures/compact-interpolation.kgr");
 
-fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
+fn render(level: OptLevel) -> (Arc<Revision>, FunctionRef) {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(URI, SOURCE);
     let root = file.id();
@@ -37,7 +37,7 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
     let (_, render) = function(&verified, "render");
     let image = link_core_fixture(verified, &cancel);
     let slot = image.function_ref(&render).unwrap();
-    (image.image, slot)
+    (image.revision, slot)
 }
 
 pub(super) fn root_string(vm: &mut Vm, text: &str) -> TypedRoot {
@@ -52,7 +52,7 @@ pub(super) fn root_string(vm: &mut Vm, text: &str) -> TypedRoot {
     }
 }
 
-fn join_phase(image: &ProgramImage, render: FunctionRef) -> (Opcode, usize, usize, usize, usize) {
+fn join_phase(image: &Revision, render: FunctionRef) -> (Opcode, usize, usize, usize, usize) {
     let body = image.function(render).unwrap();
     let op = body
         .packed_instructions()

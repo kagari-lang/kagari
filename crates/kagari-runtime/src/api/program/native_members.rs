@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::{
     api::value::{Parameters, ValueType},
-    code::{NativeMemberEntry, StagedProgram},
+    code::{NativeMemberEntry, Published},
     heap::storage::native::NativePayload,
     native::{binding::storage::NativeStorageFault, managed::NativeIdentity},
 };
@@ -154,12 +154,12 @@ struct NativeMemberBinding {
 
 impl NativeMemberBinding {
     fn new<T: NativePayload + NativeIdentity>(
-        program: &StagedProgram,
+        program: &Published,
         importer: &ModuleIdentity,
         member: NativeMemberSelector<'_>,
         method_arguments: &[Ty],
     ) -> Result<Self, NativeMemberBindError> {
-        let storage = program.image.native_storage();
+        let storage = program.revision.native_storage();
         let receiver_type = T::exact_type()
             .or_else(|| storage.payload_type::<T>())
             .ok_or(NativeStorageFault::Missing)?;
@@ -170,7 +170,7 @@ impl NativeMemberBinding {
             .ok_or(NativeMemberBindError::Missing)?;
         storage.tag::<T>(&receiver_type)?;
         let linked = program
-            .image
+            .revision
             .check_native_member(entry)
             .ok_or(NativeMemberBindError::Missing)?;
         Ok(Self {

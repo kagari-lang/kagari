@@ -3,7 +3,7 @@ use std::{hint::black_box, sync::Arc, time::Instant};
 use kagari_mir::passes::OptLevel;
 
 use super::{
-    Argument, CancellationToken, FunctionRef, RuntimeLimits, SCALARS, SharedProgram, StagedProgram,
+    Argument, CancellationToken, FunctionRef, Published, RuntimeLimits, SCALARS, SharedProgram,
     TypedRoot, Value, Vm, compile_with_level, function,
 };
 
@@ -53,17 +53,17 @@ fn dedicated_execution() {
     ] {
         let product = compile_with_level(label, source, OptLevel::Release);
         let (_, identity) = function(&product, name);
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        let image = Published::link(product, &cancel).unwrap();
         let slot = image.function_ref(&identity).unwrap();
-        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
         measure(label, &mut vm, slot, &[], expected, &cancel);
     }
 
     let product = compile_with_level("interface", INTERFACES, OptLevel::Release);
     let identities = ["make", "counter", "invoke"].map(|name| function(&product, name).1);
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let [make, counter, invoke] = identities.map(|id| image.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let mut root = |slot, scalar| {
         let Value::Ref(root) = vm.run(slot, &[Argument::Scalar(scalar)], &cancel).unwrap() else {
             panic!("expected interface or struct root");
@@ -86,7 +86,7 @@ fn idle_actor_rss() {
     const ACTORS: usize = 50_000;
     let cancel = CancellationToken::default();
     let product = compile_with_level("rss", SCALARS, OptLevel::Release);
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(image));
     let before = resident_bytes();
     let start = Instant::now();

@@ -22,7 +22,9 @@ impl Vm {
     ) -> Result<Value, ExecutionError> {
         cancel.check().map_err(|_| Fault::Cancelled)?;
         self.adopt()?;
-        if receiver.ty() != &binding.receiver || self.active.code.lineage_id() != binding.lineage {
+        if receiver.ty() != &binding.receiver
+            || self.view.revision.code.lineage_id() != binding.lineage
+        {
             return Err(Fault::InvalidInterface.into());
         }
         let boxed = self.heap.root_slot(receiver.root()).map_err(Fault::from)?;
@@ -30,26 +32,29 @@ impl Vm {
         let (application, receiver) =
             unsafe { self.heap.interface(boxed) }.ok_or(Fault::InvalidInterface)?;
         let target = self
-            .active
+            .view
+            .revision
             .interface_method(application, binding.source, binding.call)
             .ok_or(Fault::InvalidInterface)?;
         let signature = match target {
             InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
                 &self
-                    .active
+                    .view
+                    .revision
                     .function(slot)
                     .ok_or(Fault::InvalidInterface)?
                     .signature
             }
             InterfaceTarget::Script(ClosureTarget::Exact(index)) => {
                 &self
-                    .active
+                    .view
+                    .revision
                     .code
                     .body(index)
                     .ok_or(Fault::InvalidInterface)?
                     .signature
             }
-            InterfaceTarget::Native(slot) => &self.active.native_call(slot).signature,
+            InterfaceTarget::Native(slot) => &self.view.revision.native_call(slot).signature,
         };
         let receiver_type = signature.params.first().ok_or(Fault::InvalidInterface)?;
         let rooted;

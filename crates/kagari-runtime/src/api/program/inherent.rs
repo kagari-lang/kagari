@@ -11,7 +11,7 @@ use crate::{
         value::FutureRoot,
     },
     code::{
-        StagedProgram,
+        Published,
         reflection::{ReflectedStruct, TypeMetadataError},
     },
 };
@@ -199,7 +199,7 @@ struct MemberBinding {
 
 impl MemberBinding {
     fn new(
-        program: &StagedProgram,
+        program: &Published,
         type_path: &str,
         type_arguments: &[Ty],
         name: &str,
@@ -213,7 +213,7 @@ impl MemberBinding {
             layout,
             binding: ExportBinding {
                 entry,
-                image: program.image.clone(),
+                image: program.revision.clone(),
             },
             has_receiver,
         })

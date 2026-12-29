@@ -10,7 +10,7 @@ use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError},
+    code::{Bindings, LinkError, Published, aot::AotAdmissionError},
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
 };
 
@@ -78,9 +78,8 @@ impl Engine {
         &self,
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
-    ) -> Result<StagedProgram, LinkError> {
-        let linked =
-            StagedProgram::link_initial(product, self.linker.installed(), &self.jit, cancel)?;
+    ) -> Result<Published, LinkError> {
+        let linked = Published::link_initial(product, self.linker.installed(), &self.jit, cancel)?;
         if self.require_patch {
             linked.directory()?;
         }
@@ -118,7 +117,7 @@ impl Engine {
         require_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<Program, AotAdmissionError> {
-        let linked = StagedProgram::link_aot(
+        let linked = Published::link_aot(
             product,
             image,
             updates,

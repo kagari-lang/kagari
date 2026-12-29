@@ -8,11 +8,10 @@ use kagari_mir::passes::OptLevel;
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
-    FunctionRef, GcHeap, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
-    RuntimeLimits, Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram,
-    StaticCells, Ty, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit,
-    empty_product, function, i32_constant, link_core_fixture, lower_program, parameter, verify,
-    wire,
+    FunctionRef, GcHeap, MirLoweringOptions, Opcode, Operands, Published, ResultSlot, Revision,
+    RuntimeLimits, Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StaticCells, Ty,
+    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit, empty_product,
+    function, i32_constant, link_core_fixture, lower_program, parameter, verify, wire,
 };
 
 // Use the compiler's existing authored witnesses; the oracle here executes
@@ -98,7 +97,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         native: None,
         observation: None,
         tasks: None,
-        image: &image.image,
+        image: &image.revision,
         scratch: &mut scratch,
         heap: &mut GcHeap::new(),
         statics: &mut StaticCells::default(),
@@ -117,9 +116,9 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         (location.body, location.pc),
         (
             image
-                .image
+                .revision
                 .code
-                .resolved(image.image.body_index(entry).unwrap())
+                .resolved(image.revision.body_index(entry).unwrap())
                 .body
                 .local,
             back_edge_pc
@@ -164,7 +163,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
         }
         for (index, args, boundary, expected, automatic) in cases {
             let entry = image.function_ref(&identities[index]).unwrap();
-            let entry_body = image.image.body_index(entry).unwrap();
+            let entry_body = image.revision.body_index(entry).unwrap();
             let cancel = CancellationToken::default();
             let mut seen = false;
             let mut observe = |_: &mut GcHeap, _: &mut Scratch, frame: CallFrame, opcode| {
@@ -185,7 +184,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 native: None,
                 observation: None,
                 tasks: None,
-                image: &image.image,
+                image: &image.revision,
                 scratch: &mut scratch,
                 heap: &mut heap,
                 statics: &mut StaticCells::default(),
@@ -216,10 +215,10 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 let location = error.location.unwrap();
                 assert_eq!(
                     location.body,
-                    image.image.code.resolved(entry_body).body.local
+                    image.revision.code.resolved(entry_body).body.local
                 );
                 assert_eq!(*location.function, identities[index]);
-                let body = image.image.code.body(entry_body).unwrap();
+                let body = image.revision.code.body(entry_body).unwrap();
                 assert_eq!(body.instruction(location.pc).opcode(), boundary);
             } else {
                 match result {
@@ -253,7 +252,7 @@ fn declaring_body_calls_its_non_capturing_local_function() {
     let cancel = CancellationToken::default();
     let image = link_core_fixture(product, &cancel);
     let entry = image.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(42)
@@ -270,7 +269,7 @@ fn induction_result_used_after_the_tail_is_preserved() {
     let cancel = CancellationToken::default();
     let image = link_core_fixture(product, &cancel);
     let entry = image.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[Argument::Scalar(1), Argument::Scalar(5)], &cancel)
             .unwrap(),
@@ -345,15 +344,15 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
     );
     emit(body, Opcode::ReturnScalar, Operands::A { a: 257 });
 
-    let image = StagedProgram::link(verify(program), &cancel).unwrap();
-    let linked = image.image.function(FunctionRef::new(callee)).unwrap();
+    let image = Published::link(verify(program), &cancel).unwrap();
+    let linked = image.revision.function(FunctionRef::new(callee)).unwrap();
     let latch = linked.instruction(5);
     assert_eq!(
         (latch.opcode(), latch.branch_target()),
         (Opcode::ForLoopNeI32, 2)
     );
     assert_eq!(linked.instruction(7), latch);
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     for (take, expected) in [(0, -9_i64), (1, 39)] {
         let Value::Scalar(bits) = vm
             .run(FunctionRef::new(caller), &[Argument::Scalar(take)], &cancel)
@@ -422,8 +421,8 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
     let entry = FunctionRef::new(entry);
     let product = verify(program);
     let decoded = product.instructions(entry).unwrap().to_vec();
-    let staged = StagedProgram::link(product, &cancel).unwrap();
-    let body = staged.image.function(entry).unwrap();
+    let staged = Published::link(product, &cancel).unwrap();
+    let body = staged.revision.function(entry).unwrap();
     let mut pc = body.entry_pc;
     for op in decoded {
         assert_eq!(body.exec_pc(op.start_pc), pc);
@@ -435,7 +434,7 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
         }
         pc = pc.next();
     }
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     for (second, key, expected) in [
         (0, 7, 10),
         (0, 3, 11),
@@ -496,7 +495,7 @@ fn switch_compare_and_induction_match_the_unfused_program() {
             })
             .collect();
         let image = link_core_fixture(product, &cancel);
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
         for ((name, _, input, expected), identity) in cases.iter().zip(entries) {
             let slot = image.function_ref(&identity).unwrap();
             let args: Vec<_> = input
@@ -512,7 +511,7 @@ fn switch_compare_and_induction_match_the_unfused_program() {
 }
 
 fn observe_fault(
-    image: &Arc<ProgramImage>,
+    image: &Arc<Revision>,
     function: FunctionRef,
     input: [u64; 2],
     update: Opcode,
@@ -595,7 +594,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
         let image = link_core_fixture(product, &cancel);
         for (width, (identity, add, less, fused, step, max)) in loops.into_iter().enumerate() {
             let function = image.function_ref(&identity).unwrap();
-            let body = image.image.function(function).unwrap();
+            let body = image.revision.function(function).unwrap();
             let (update, overflow_index, committed_index, edge) = if level == OptLevel::Release {
                 let site = body
                     .packed_instructions()
@@ -616,7 +615,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                 (add, add_op.b(), compare.b(), Opcode::JumpBack)
             };
             let (fault, opcode, source, slot) = observe_fault(
-                &image.image,
+                &image.revision,
                 function,
                 [max, max],
                 update,
@@ -637,7 +636,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                 continue;
             }
             let (fault, opcode, source, slot) = observe_fault(
-                &image.image,
+                &image.revision,
                 function,
                 [1, 30],
                 update,

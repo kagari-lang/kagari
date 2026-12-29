@@ -9,7 +9,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
-        StagedProgram,
+        Published,
         aggregate::NativeOptionLayout,
         tests::{empty_product, verify},
     },
@@ -21,9 +21,8 @@ use crate::{
 #[test]
 fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
     let cancel = CancellationToken::default();
-    let staged =
-        StagedProgram::link(verify(empty_product("allocation-checkpoint")), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verify(empty_product("allocation-checkpoint")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     vm.heap.set_young_budget(1);
     let garbage = vm.heap.alloc_leaf(0, &[73]).unwrap();
     let before = vm.heap.live_bytes();
@@ -76,9 +75,8 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
 #[test]
 fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
     let cancel = CancellationToken::default();
-    let staged =
-        StagedProgram::link(verify(empty_product("option-string-quota")), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verify(empty_product("option-string-quota")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let text = "x".repeat(65);
     let mut probe = GcHeap::with_limit(4096);
     let mut builder = StringBuilder::new(text.len() as u32).unwrap();
@@ -160,8 +158,8 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
 #[test]
 fn native_result_keeps_the_fieldless_error_live_across_wrapper_admission() {
     let cancel = CancellationToken::default();
-    let staged = StagedProgram::link(verify(empty_product("result-error-quota")), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verify(empty_product("result-error-quota")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let probe = GcHeap::with_limit(4096);
     let inline = cfg!(target_pointer_width = "64");
     let error_bytes = if inline {

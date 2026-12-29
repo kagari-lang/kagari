@@ -475,13 +475,17 @@ impl Vm {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<(TaskHandle, Ty), ExecutionError> {
-        if self.active.code.compiled().requires_aot_entry() {
+        if self.view.revision.compiled.requires_aot_entry() {
             cancel.check().map_err(|_| Fault::Cancelled)?;
             return Err(Fault::RequiredAotSchedulerEntry.into());
         }
         let function = self.select_entry(cancel)?;
-        let index = self.active.body_index(function).expect("linked entry slot");
-        let entry = self.active.code.resolved(index).capture();
+        let index = self
+            .view
+            .revision
+            .body_index(function)
+            .expect("linked entry slot");
+        let entry = self.view.revision.code.resolved(index).capture();
         let body = entry.body.function();
         let ty = body.signature.result.clone();
         let origin = TaskOrigin::from_body(body);
@@ -493,7 +497,9 @@ impl Vm {
             .map_err(|fault| {
                 ExecutionError::at(
                     fault,
-                    Some(Location::entry(self.active.code.resolved(body_index))),
+                    Some(Location::entry(
+                        self.view.revision.code.resolved(body_index),
+                    )),
                 )
             })?;
         Ok((handle, ty))
@@ -648,7 +654,7 @@ impl Vm {
         self.adopt()?;
         // Observation disables native execution for the whole drive, including
         // branches without a DebugDispatch and synchronous provider reentry.
-        let allow_jit = observer.is_none() && self.active.code.compiled().is_jit();
+        let allow_jit = observer.is_none() && self.view.revision.compiled.is_jit();
         loop {
             if watch.is_some_and(Watch::expired) {
                 return Err(Fault::Cancelled);
@@ -756,13 +762,17 @@ impl Task {
         let mut execution = Execution {
             actor_data: &mut vm.actor_data,
             conversion_limits: vm.conversion_limits,
-            image: &vm.active,
+            image: &vm.view.revision,
             scratch: loan.scratch(),
             heap: &mut *dispatch.heap,
             statics: &mut vm.statics,
             host: vm.host.as_mut().map(|host| host.access()),
             tasks: dispatch.runtime.as_deref_mut(),
-            native: allow_jit.then(|| vm.native.begin(&vm.active)),
+            native: if allow_jit {
+                vm.native.begin(&vm.view)
+            } else {
+                None
+            },
             observation: vm.observation.as_mut(),
             limits: vm.limits,
             cancel,

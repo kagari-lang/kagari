@@ -12,7 +12,7 @@ use kagari_types::{
 };
 use thiserror::Error;
 
-use super::StagedProgram;
+use super::Published;
 
 /// One exported application. Descriptive labels may be absent after stripping.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +93,7 @@ impl ReflectedStruct {
     }
 }
 
-impl StagedProgram {
+impl Published {
     pub(crate) fn public_type(
         &self,
         path: &str,
@@ -132,7 +132,7 @@ impl StagedProgram {
             return None;
         }
         let fields = self
-            .image
+            .revision
             .code
             .descriptors
             .aggregates
@@ -149,7 +149,7 @@ impl StagedProgram {
                 let storage = stored_field(
                     &mut counts,
                     &field.ty,
-                    &self.image.code.descriptors.storage_layouts,
+                    &self.revision.code.descriptors.storage_layouts,
                 );
                 (field.visibility == Visibility::Public).then(|| ReflectedField {
                     name: field.name.clone(),
@@ -160,7 +160,7 @@ impl StagedProgram {
             })
             .collect();
         ReflectedStruct {
-            lineage: self.image.code.lineage_id(),
+            lineage: self.revision.code.lineage_id(),
             ty,
             fields,
         }
@@ -199,7 +199,7 @@ impl StagedProgram {
             return Err(TypeMetadataError::NotStruct);
         };
         let fields = self
-            .image
+            .revision
             .code
             .descriptors
             .aggregates

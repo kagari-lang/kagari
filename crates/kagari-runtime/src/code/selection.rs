@@ -5,8 +5,8 @@ use std::sync::Arc;
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    BodyId, BodyIndex, BodyLink, BodyRef, CompiledCode, Descriptors, Dispatch, LinkError,
-    PreparedFunc, Resolved, Selection,
+    BodyId, BodyIndex, BodyLink, BodyRef, Descriptors, LinkError, PreparedFunc, ProgramImage,
+    Resolved, Selection,
 };
 
 #[cfg(test)]
@@ -103,7 +103,7 @@ impl<'a> Resolved<'a> {
     }
 }
 
-impl Dispatch {
+impl ProgramImage {
     pub(crate) fn image_id(&self) -> u64 {
         self.descriptors.image_id()
     }
@@ -114,10 +114,6 @@ impl Dispatch {
 
     pub(crate) fn epoch(&self) -> u64 {
         self.descriptors.epoch()
-    }
-
-    pub(crate) fn compiled(&self) -> &CompiledCode {
-        &self.compiled
     }
 
     pub(crate) fn ordinary(&self, slot: FunctionRef) -> Option<&BodyRef> {

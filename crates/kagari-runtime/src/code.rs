@@ -65,7 +65,10 @@ use self::{
     units::Unit,
 };
 use super::{
-    compact::jit::{JitPreparationConfig, JitPreparationError, tier::Installed},
+    compact::jit::{
+        JitPreparationConfig, JitPreparationError,
+        tier::{Changes, Installed},
+    },
     heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
@@ -298,12 +301,18 @@ pub(crate) struct Resolved<'a> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Dispatch {
+pub(crate) struct ProgramImage {
     pub(crate) descriptors: Arc<Descriptors>,
     addresses: Option<Addresses>,
     active_funcs: BindingPages,
-    compiled: CompiledCode,
     closure_tags: Option<ClosureTags>,
+    pub(super) overflow: OverflowPolicy,
+    pub(super) literals: StringLiteralPool,
+    interfaces: InterfaceTables,
+    statics: VectorSync<StaticDescriptor<Selection>>,
+    host: HostInstallation,
+    natives: NativeDispatch,
+    entry: Option<FunctionRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -329,21 +338,14 @@ pub(crate) struct NativeMemberEntry {
 
 type StaticBinding = StaticDescriptor<BodyIndex>;
 
-/// Current dispatch and storage view. Literal leases outlive individual code
-/// epochs because a heap edge can contain a literal without owning its code.
+/// The interpreter image and execution backend are adopted together.
 #[derive(Debug)]
-pub(super) struct ProgramImage {
-    pub(super) overflow: OverflowPolicy,
-    pub(super) code: Dispatch,
-    pub(super) literals: StringLiteralPool,
-    interfaces: InterfaceTables,
-    statics: VectorSync<StaticDescriptor<Selection>>,
-    host: HostInstallation,
-    natives: NativeDispatch,
-    entry: Option<FunctionRef>,
+pub(super) struct Revision {
+    pub(super) code: ProgramImage,
+    pub(super) compiled: CompiledCode,
 }
 
-impl ProgramImage {
+impl Revision {
     pub(super) fn image_id(&self) -> u64 {
         self.code.image_id()
     }
@@ -366,7 +368,7 @@ impl ProgramImage {
         source: ViewId,
         call: InterfaceCall,
     ) -> Option<InterfaceTarget> {
-        self.interfaces.method(application, source, call)
+        self.code.interfaces.method(application, source, call)
     }
 
     pub(super) fn interface_view(
@@ -375,29 +377,31 @@ impl ProgramImage {
         source: ViewId,
         target: ViewId,
     ) -> Option<u32> {
-        self.interfaces.select_view(application, source, target)
+        self.code
+            .interfaces
+            .select_view(application, source, target)
     }
 
     pub(super) fn static_count(&self) -> usize {
-        self.statics.len()
+        self.code.statics.len()
     }
 
     pub(super) fn static_contract(&self, slot: usize) -> &StaticContract {
-        &self.statics[slot].contract
+        &self.code.statics[slot].contract
     }
 
     pub(super) fn static_recipe(&self, slot: usize) -> &Selection {
-        &self.statics[slot].initializer
+        &self.code.statics[slot].initializer
     }
 
     /// Installation to use when creating the actor-local Host store. A reload
     /// preserves this installation, so existing actors keep their stores.
     pub(super) fn host_bindings(&self) -> Option<&HostBindings> {
-        self.host.bindings()
+        self.code.host.bindings()
     }
 
     pub(super) fn native_call(&self, slot: u32) -> &PreparedNativeCall {
-        self.natives.get(slot)
+        self.code.natives.get(slot)
     }
 
     #[cfg(test)]
@@ -406,7 +410,7 @@ impl ProgramImage {
     }
 
     pub(super) fn entry(&self) -> Option<FunctionRef> {
-        self.entry
+        self.code.entry
     }
 }
 
@@ -423,13 +427,19 @@ pub(super) struct LineageReloadState {
     jit: JitPreparationConfig,
 }
 
-/// An independently linked installation or a candidate against one exact base.
-/// Publication consumes it and commits both halves under the same lock.
+/// Capture the executable revision and the matching verifier inputs together.
 #[derive(Debug, Clone)]
-pub(super) struct StagedProgram {
-    base_image_id: Option<u64>,
-    pub(super) image: Arc<ProgramImage>,
+pub(super) struct Published {
+    pub(super) revision: Arc<Revision>,
     reload: Arc<LineageReloadState>,
+}
+
+/// Single-use successor. No published root retains its predecessor.
+#[derive(Debug)]
+pub(crate) struct Draft {
+    pub(crate) base_image_id: u64,
+    pub(crate) next: Published,
+    pub(crate) changes: Option<Changes>,
 }
 
 #[derive(Default)]
@@ -448,7 +458,7 @@ impl Bindings {
     }
 }
 
-impl StagedProgram {
+impl Published {
     #[cfg(test)]
     pub(super) fn link(
         product: VerifiedCompactProgram,
@@ -572,14 +582,6 @@ impl StagedProgram {
             index.assign(&mut bodies, &mut projected, cancel)?;
         }
         let leaves = code.initial_leaves(&projected, &slots.wire_to_stable, &interfaces, cancel)?;
-        natives.dispatch.specialize(
-            &mut projected,
-            &bodies,
-            &slots.wire_to_stable,
-            |slot| leaves.as_ref().is_none_or(|needed| needed[slot.index()]),
-            &storage_layouts,
-            cancel,
-        )?;
         let interface_slots = interface_link.finish();
 
         poll(cancel)?;
@@ -616,7 +618,19 @@ impl StagedProgram {
                 cancel,
             )?;
         }
-        let (compiled, jit) = code.prepare(
+        natives.dispatch.specialize(
+            &mut projected,
+            &owners,
+            &slots.wire_to_stable,
+            |slot| leaves.as_ref().is_none_or(|needed| needed[slot.index()]),
+            &descriptors.storage_layouts,
+            cancel,
+        )?;
+        let jit = match &code {
+            CodePreparation::Jit(config) => (*config).clone(),
+            CodePreparation::Aot(_) => JitPreparationConfig::default(),
+        };
+        let (compiled, _) = code.prepare(
             projected,
             NativeLink {
                 id: image_id,
@@ -630,22 +644,21 @@ impl StagedProgram {
         )?;
         let statics = statics::install(None, statics, &owners, &descriptors, cancel)?;
         Ok(Self {
-            base_image_id: None,
-            image: Arc::new(ProgramImage {
-                overflow,
-                code: Dispatch {
+            revision: Arc::new(Revision {
+                compiled,
+                code: ProgramImage {
                     descriptors,
                     addresses,
                     active_funcs,
-                    compiled,
                     closure_tags,
+                    overflow,
+                    literals,
+                    interfaces,
+                    statics,
+                    host,
+                    natives: natives.dispatch,
+                    entry,
                 },
-                literals,
-                interfaces,
-                statics,
-                host,
-                natives: natives.dispatch,
-                entry,
             }),
             reload: Arc::new(LineageReloadState {
                 root,
@@ -663,10 +676,6 @@ impl StagedProgram {
     #[cfg(test)]
     pub(super) fn reload_watch(&self) -> Weak<LineageReloadState> {
         Arc::downgrade(&self.reload)
-    }
-
-    pub(super) fn base_image_id(&self) -> Option<u64> {
-        self.base_image_id
     }
 }
 

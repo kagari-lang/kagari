@@ -11,7 +11,7 @@ use kagari_types::{language::binding::range_declaration, range::RangeKind};
 use super::{
     Argument, BuiltinType, CancellationToken, CheckedCompilation, DefinitionId, DefinitionKind,
     Fault, FunctionRef, Layout, MirLoweringOptions, ModuleRef, Opcode, Operands, OptLevel,
-    RuntimeLimits, Shape, SlotType, SourceFile, StagedProgram, Ty, Value, VerifiedCompactProgram,
+    Published, RuntimeLimits, Shape, SlotType, SourceFile, Ty, Value, VerifiedCompactProgram,
     Visibility, Vm, add_body, compact_emit, empty_product, function, link_core_fixture,
     lower_program, parameter, verify,
 };
@@ -97,8 +97,8 @@ fn stripped_split_range_reads_end_by_field_slot_not_staging_order() {
         loaded.reload.is_none() && loaded.reflection.is_none() && loaded.source_manifest.is_none()
     );
     let cases = cases.map(|(name, _, expected)| (function(&product, name).1, expected));
-    let image = StagedProgram::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let image = Published::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     for (id, expected) in cases {
         let entry = image.function_ref(&id).unwrap();
         let args = [Argument::Scalar(3), Argument::Scalar(8)];
@@ -135,9 +135,10 @@ fn authored_range_bounds_roundtrip_and_execute_as_value_structs() {
         }
         assert_eq!(owners, HashSet::from(RangeKind::ALL.map(range_declaration)));
         let image = link_core_fixture(product, &cancel);
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
         assert!(matches!(
-            vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
+            vm.run(image.revision.entry().unwrap(), &[], &cancel)
+                .unwrap(),
             Value::Scalar(1)
         ));
     }
@@ -159,7 +160,7 @@ fn authored_narrow_range_step_traps_at_the_original_checked_add() {
             .start_pc;
         let image = link_core_fixture(product, &cancel);
         let range = image.function_ref(&range).unwrap();
-        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
         let args = |step| [Argument::Scalar(126), Argument::Scalar(step)];
         assert!(matches!(
             vm.run(range, &args(1), &cancel),
@@ -246,7 +247,7 @@ fn counted_window_uses_field_slots_and_preserves_neighboring_component_calls() {
     let image = link_core_fixture(verify(edited), &cancel);
     let counted = image.function_ref(&id).unwrap();
     let mut vm = Vm::dedicated(
-        image.image,
+        image.revision,
         RuntimeLimits {
             max_heap_bytes: 0,
             ..Default::default()

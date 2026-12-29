@@ -6,7 +6,7 @@ use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
     code::{
-        StagedProgram,
+        Published,
         aggregate::FieldTag,
         tests::{empty_product, verify},
     },
@@ -39,8 +39,8 @@ impl Serialize for Formatted<'_> {
 #[test]
 fn failed_formatting_and_duplicate_fields_bound_effects_before_publish() {
     let cancel = CancellationToken::default();
-    let linked = StagedProgram::link(verify(empty_product("serde-limits")), &cancel).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Default::default());
+    let linked = Published::link(verify(empty_product("serde-limits")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.revision, Default::default());
     let string = Ty::builtin(BuiltinType::String);
     let calls = Cell::new(0);
     let limits = ConversionLimits {

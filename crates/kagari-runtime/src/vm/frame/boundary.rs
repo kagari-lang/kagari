@@ -3,7 +3,7 @@
 //! always checks a complete incoming value before replacing the old one.
 use super::{clear_arguments, value::Value};
 use crate::{
-    code::{Dispatch, PreparedFunc},
+    code::{PreparedFunc, ProgramImage},
     heap::{GcHeap, GcSlot},
     vm::{CallFrame, Execution, Fault, Returned, Scratch, scratch::Registers},
 };
@@ -105,7 +105,7 @@ impl Scratch {
     /// past any stack growth, callback or frame retirement.
     pub(in crate::vm) fn frame_registers<'a>(
         &'a mut self,
-        active: &'a Dispatch,
+        active: &'a ProgramImage,
         frame: CallFrame,
     ) -> Result<(&'a PreparedFunc, Registers<'a>), Fault> {
         let body = frame.resolve(active, &self.images).function();

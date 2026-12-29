@@ -12,8 +12,8 @@ use crate::{
 
 use super::{
     Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Opcode, Operands,
-    OptLevel, RuntimeLimits, SharedProgram, SlotBank, SlotType, StagedProgram, Ty, TypedRoot,
-    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_with_level, emit,
+    OptLevel, Published, RuntimeLimits, SharedProgram, SlotBank, SlotType, Ty, TypedRoot, Value,
+    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_with_level, emit,
     empty_product, function, interpolation::root_string, parameter, verify, wire_draft,
 };
 
@@ -56,11 +56,11 @@ fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
         "set_consecutive",
     ]
     .map(|name| identity(&product, name));
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let [make, set, read, labels, consecutive] =
         functions.map(|identity| image.bind_named(&identity).unwrap());
-    let entry = image.image.entry().unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let entry = image.revision.entry().unwrap();
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(17)
@@ -168,7 +168,7 @@ fn empty_product_reads_keep_faults_and_materialize_only_observable_results() {
         1
     );
     let install = |product| {
-        let image = StagedProgram::link(product, &cancel).unwrap().image;
+        let image = Published::link(product, &cancel).unwrap().revision;
         let mut vm = Vm::dedicated(image, RuntimeLimits::default());
         let items = rooted(vm.run(make, &[], &cancel).unwrap());
         (vm, items)
@@ -211,9 +211,9 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let cancel = CancellationToken::default();
     let product = verify(literal_array("old 🦀"));
     let functions = ["make_words", "read_word", "set_word"].map(|name| identity(&product, name));
-    let first = StagedProgram::link(product, &cancel).unwrap();
+    let first = Published::link(product, &cancel).unwrap();
     let [make, read, set] = functions.map(|identity| first.bind_named(&identity).unwrap());
-    let old_image = Arc::downgrade(&first.image);
+    let old_image = Arc::downgrade(&first.revision);
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let mut peer = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -263,7 +263,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
             &cancel,
         )
         .unwrap();
-    assert!(actor.active.literals.contains("sibling old 🦀"));
+    assert!(actor.view.revision.code.literals.contains("sibling old 🦀"));
     drop(escaped);
     drop(old_array);
     // SAFETY: the surviving array now maintains its edge to the old literal.
@@ -271,17 +271,17 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let stored = read_at(&mut actor, &array, 0);
     assert_eq!(text(&actor, &stored), "old 🦀");
 
-    assert!(actor.active.literals.contains("old 🦀"));
-    assert!(!actor.active.literals.contains("sibling old 🦀"));
+    assert!(actor.view.revision.code.literals.contains("old 🦀"));
+    assert!(!actor.view.revision.code.literals.contains("sibling old 🦀"));
     drop((stored, array));
     // SAFETY: no active frames. Dropping the final object and handle
     // removes the last edges to the retired literal on this sweep.
     unsafe { actor.heap.collect(&[]) }.unwrap();
-    assert!(!actor.active.literals.contains("old 🦀"));
-    assert!(actor.active.literals.contains("new κ"));
+    assert!(!actor.view.revision.code.literals.contains("old 🦀"));
+    assert!(actor.view.revision.code.literals.contains("new κ"));
 
-    let independent = StagedProgram::link(verify(literal_array("new κ")), &cancel).unwrap();
-    let mut foreign = Vm::dedicated(independent.image, RuntimeLimits::default());
+    let independent = Published::link(verify(literal_array("new κ")), &cancel).unwrap();
+    let mut foreign = Vm::dedicated(independent.revision, RuntimeLimits::default());
     assert!(
         matches!(foreign.run_named(&make, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidHandle))
     );
@@ -311,7 +311,7 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
     };
     let product = verify(draft("held"));
     let id = identity(&product, "read");
-    let first = StagedProgram::link(product, &cancel).unwrap();
+    let first = Published::link(product, &cancel).unwrap();
     let read = first.bind_named(&id).unwrap();
     let shared = Arc::new(SharedProgram::new(first));
     let mut actor = Vm::actor(
@@ -336,10 +336,13 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
             .unwrap();
         let current = rooted(actor.run_named(&read, &[], &cancel).unwrap());
         assert_eq!(text(&actor, &current), value);
-        assert_eq!(actor.active.literals.contains(value), value.len() > 1);
+        assert_eq!(
+            actor.view.revision.code.literals.contains(value),
+            value.len() > 1
+        );
     }
     assert_eq!(text(&actor, &held), "held");
-    assert!(!actor.active.literals.contains("unused"));
+    assert!(!actor.view.revision.code.literals.contains("unused"));
 }
 
 fn literal_array(other: &str) -> CompactProgram {
@@ -524,8 +527,8 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
-    let image = StagedProgram::link(verify(product), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let image = Published::link(verify(product), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let separator = rooted(vm.run(FunctionRef::new(separator), &[], &cancel).unwrap());
     let expected = (0..65)
         .map(|i| if i % 2 == 0 { part.as_str() } else { "κ" })

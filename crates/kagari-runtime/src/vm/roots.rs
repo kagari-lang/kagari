@@ -5,7 +5,7 @@ use kagari_exec::roots::Point;
 
 use super::{CallFrame, Execution, Fault, Scratch, poll_with, scratch::ScalarBank};
 use crate::{
-    code::{Dispatch, ExecPc, PreparedFunc, Resolved, Selection},
+    code::{ExecPc, PreparedFunc, ProgramImage, Resolved, Selection},
     heap::{GcHeap, GcSlot},
 };
 
@@ -24,7 +24,7 @@ const SITE: u32 = RootSite::Inputs as u32 | RootSite::Suspended as u32;
 impl CallFrame {
     pub(super) fn resolve<'a>(
         self,
-        active: &'a Dispatch,
+        active: &'a ProgramImage,
         retained: &'a [Selection],
     ) -> Resolved<'a> {
         if self.image == 0 {
@@ -107,7 +107,7 @@ impl Scratch {
     /// poll. Split it off before lending the collector the reference bank.
     pub(super) fn roots_and_scalars<'a>(
         &'a mut self,
-        active: &'a Dispatch,
+        active: &'a ProgramImage,
     ) -> (impl FnOnce() -> &'a [GcSlot], &'a ScalarBank) {
         let Self {
             frames,
@@ -124,7 +124,7 @@ impl Scratch {
     pub(super) unsafe fn poll_heap(
         &mut self,
         heap: &mut GcHeap,
-        active: &Dispatch,
+        active: &ProgramImage,
         bytes: usize,
     ) -> Result<(), Fault> {
         let (roots, _) = self.roots_and_scalars(active);
@@ -138,7 +138,7 @@ impl Scratch {
 fn prepare<'a>(
     frames: &mut [CallFrame],
     refs: &'a mut [GcSlot],
-    active: &Dispatch,
+    active: &ProgramImage,
     retained: &[Selection],
 ) -> &'a [GcSlot] {
     for frame in frames {

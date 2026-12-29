@@ -31,7 +31,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, BodyIndex, LinkError, NamedEntry, StagedProgram, units::Unit},
+    code::{Bindings, BodyIndex, LinkError, NamedEntry, Published, units::Unit},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
@@ -148,7 +148,7 @@ impl AuthoredHost {
         let linked = link_fixture(verified, bindings, cancel);
         let entries = identities.map(|identity| linked.bind_named(&identity).unwrap());
         (
-            Vm::dedicated(linked.image, RuntimeLimits::default()),
+            Vm::dedicated(linked.revision, RuntimeLimits::default()),
             entries,
             schema,
         )
@@ -159,8 +159,8 @@ fn link_fixture(
     verified: VerifiedCompactProgram,
     bindings: Arc<HostBindings>,
     cancel: &CancellationToken,
-) -> StagedProgram {
-    StagedProgram::link_with_bindings(
+) -> Published {
+    Published::link_with_bindings(
         verified,
         Bindings {
             host: Some(bindings),
@@ -214,7 +214,7 @@ fn source_free_host_link_distinguishes_missing_adapter_from_wrong_installed_scal
         .install_type::<i32>(authored.schema.clone())
         .unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(
+        Published::link_with_bindings(
             authored.verify(&cancel),
             Bindings::host(Arc::new(missing)),
             &cancel
@@ -240,7 +240,7 @@ fn source_free_host_link_distinguishes_missing_adapter_from_wrong_installed_scal
         )
         .unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(
+        Published::link_with_bindings(
             authored.verify(&cancel),
             Bindings::host(Arc::new(wrong)),
             &cancel
@@ -269,10 +269,10 @@ fn source_free_host_proxy_preserves_readonly_alias_during_script_execution() {
         move |old, next| observed.lock().unwrap().push((old, next)),
     );
     let linked =
-        StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
+        Published::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let read = linked.bind_named(&read).unwrap();
     let update = linked.bind_named(&update).unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let handle = vm.insert_host(&schema, 10_i32).unwrap();
     let writable = vm.host_root(handle, schema.ty()).unwrap();
     let readonly = vm.host_root(handle.readonly(), schema.ty()).unwrap();
@@ -356,7 +356,7 @@ fn host_interface_box_retains_only_durable_receivers() {
         Fault::Host(HostFault::ScopedRetention)
     ));
     let location = scoped.location.unwrap();
-    let body = vm.active.code.body(location.body).unwrap();
+    let body = vm.view.revision.code.body(location.body).unwrap();
     assert_eq!(
         body.instruction(location.pc).opcode(),
         Opcode::MakeInterface
@@ -382,10 +382,10 @@ fn scoped_script_preparation_cancellation_obeys_execution_policy() {
         },
     );
     let linked =
-        StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
+        Published::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let slot = linked.function_ref(&update).unwrap();
     let update = linked.bind_named(&update).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     let mut hp = 10_i32;
     let result = vm.run_scoped_host(
         &schema,
@@ -400,10 +400,10 @@ fn scoped_script_preparation_cancellation_obeys_execution_policy() {
         };
         assert!(matches!(error.fault, Fault::Cancelled));
         let location = error.location.unwrap();
-        assert_eq!(location.body, linked.image.body_index(slot).unwrap());
+        assert_eq!(location.body, linked.revision.body_index(slot).unwrap());
         assert_eq!(
             linked
-                .image
+                .revision
                 .function(slot)
                 .unwrap()
                 .instruction(location.pc)
@@ -451,16 +451,16 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
     });
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});
     let linked = link_fixture(verified, bindings, &cancel);
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     let durable = vm.insert_host(&schema, 12_i32).unwrap();
     let durable = vm.host_root(durable, schema.ty()).unwrap();
 
     for (factory, entry, program_live) in cases {
         let factory = linked
-            .image
+            .revision
             .body_index(linked.function_ref(&factory).unwrap())
             .unwrap();
-        let resume = linked.image.code.resolved(factory).child(entry);
+        let resume = linked.revision.code.resolved(factory).child(entry);
         let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let mut hp = 12_i32;
         vm.host
@@ -507,7 +507,7 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     native: None,
                     observation: None,
                     tasks: None,
-                    image: &vm.active,
+                    image: &vm.view.revision,
                     scratch: &mut scratch,
                     heap: &mut vm.heap,
                     statics: &mut vm.statics,
@@ -749,10 +749,12 @@ fn static_initializer_returning_a_host_fails_once_without_undoing_effects() {
     ));
 
     let result = vm.run_named(&initialized_hp, &[], &cancel);
-    let slot = (0..vm.active.static_count())
-        .find(|&slot| vm.active.static_contract(slot).declaration.name() == Some("INITIALIZED"))
+    let slot = (0..vm.view.revision.static_count())
+        .find(|&slot| {
+            vm.view.revision.static_contract(slot).declaration.name() == Some("INITIALIZED")
+        })
         .unwrap();
-    let recipe = vm.active.static_recipe(slot);
+    let recipe = vm.view.revision.static_recipe(slot);
     let code = &recipe.body.unit;
     let initializer = recipe.body.local;
     let location = assert_host_storage(code, result, Opcode::ReturnRef);
@@ -835,7 +837,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             native: None,
             observation: None,
             tasks: None,
-            image: &vm.active,
+            image: &vm.view.revision,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
@@ -937,8 +939,11 @@ fn run_scalar(
 }
 
 fn entry_code<'a>(vm: &'a Vm, entry: &NamedEntry) -> &'a Unit {
-    let slot = vm.active.resolve_named(entry).unwrap();
-    vm.active.code.select(vm.active.body_index(slot).unwrap())
+    let slot = vm.view.revision.resolve_named(entry).unwrap();
+    vm.view
+        .revision
+        .code
+        .select(vm.view.revision.body_index(slot).unwrap())
 }
 
 fn assert_host_storage(
@@ -968,12 +973,18 @@ fn probe_storage_operand(
     player: &TypedRoot,
     cancel: &CancellationToken,
 ) -> Result<Value, ExecutionError> {
-    let function = vm.active.resolve_named(entry).unwrap();
+    let function = vm.view.revision.resolve_named(entry).unwrap();
     let host_slot = vm.heap.root_slot(player.root()).unwrap();
     let mut scratch = Scratch::default();
     let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
         if op == opcode {
-            let instruction = vm.active.code.body(frame.body).unwrap().record(frame.pc);
+            let instruction = vm
+                .view
+                .revision
+                .code
+                .body(frame.body)
+                .unwrap()
+                .record(frame.pc);
             let src = match op {
                 Opcode::ArraySetRef => instruction.c(),
                 Opcode::StoreStaticRef => instruction.a(),
@@ -990,7 +1001,7 @@ fn probe_storage_operand(
         native: None,
         observation: None,
         tasks: None,
-        image: &vm.active,
+        image: &vm.view.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,

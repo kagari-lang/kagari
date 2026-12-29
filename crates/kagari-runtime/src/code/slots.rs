@@ -126,11 +126,49 @@ impl BindingPages {
         self.0.get(slot / PAGE)?.get(slot % PAGE)
     }
 
+    /// The verifier orders additions after existing slots. Replacements
+    /// preserve the original handle identity and all prior callable demands.
+    pub(super) fn install(
+        &mut self,
+        slot: FunctionRef,
+        target: BodyRef,
+        labels: Option<Arc<Labels>>,
+    ) -> Result<(), LinkError> {
+        if slot.index() == self.len() {
+            self.push(ActiveSlot {
+                introduced_in: target.id().image,
+                target,
+                labels,
+                named_callable: false,
+                uniform_transport: true,
+            })
+        } else {
+            let row = self.get_mut(slot.index()).expect("verified replacement");
+            row.uniform_transport &=
+                row.target.function().transport() == target.function().transport();
+            row.target = target;
+            row.labels = labels;
+            Ok(())
+        }
+    }
+
+    pub(super) fn mark_named(&mut self, slot: FunctionRef) {
+        if !self
+            .get(slot.index())
+            .expect("resolved slot")
+            .named_callable
+        {
+            self.get_mut(slot.index())
+                .expect("resolved slot")
+                .named_callable = true;
+        }
+    }
+
     pub(super) fn get_mut(&mut self, slot: usize) -> Option<&mut ActiveSlot> {
         self.0.get_mut(slot / PAGE)?.get_mut(slot % PAGE)
     }
 
-    pub(super) fn push(&mut self, slot: ActiveSlot) -> Result<(), LinkError> {
+    fn push(&mut self, slot: ActiveSlot) -> Result<(), LinkError> {
         if self.0.last().is_none_or(|page| page.len() == PAGE) {
             self.0.push_back_mut(Vec::new());
         }

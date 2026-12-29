@@ -299,7 +299,7 @@ mod tests {
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     use crate::code::{
-        BodyIndex, StagedProgram,
+        BodyIndex, Published,
         tests::{add_body, emit, empty_product},
     };
 
@@ -345,8 +345,8 @@ mod tests {
             emit(body, Opcode::ReturnUnit, Operands::None);
         }
         let product = VerifiedCompactProgram::new(program, &cancel).unwrap();
-        let linked = StagedProgram::link(product, &cancel).unwrap();
-        let root = &linked.image.code;
+        let linked = Published::link(product, &cancel).unwrap();
+        let root = &linked.revision.code;
         let retained = Arc::clone(root.select(BodyIndex(0)));
         let sibling = Arc::downgrade(root.select(BodyIndex(1)));
         let cycle = Arc::downgrade(retained.select(BodyIndex(2)));

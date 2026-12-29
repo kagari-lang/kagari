@@ -337,7 +337,7 @@ mod tests {
 
     use crate::{
         code::{
-            StagedProgram,
+            Published,
             tests::{empty_product, verify},
         },
         heap::GcSlot,
@@ -368,8 +368,8 @@ mod tests {
 
     fn with_vm(program: CompactProgram, run: impl FnOnce(&mut Execution<'_>)) {
         let cancel = CancellationToken::default();
-        let program = StagedProgram::link(verify(program), &cancel).unwrap();
-        let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
+        let program = Published::link(verify(program), &cancel).unwrap();
+        let mut vm = Vm::dedicated(program.revision, RuntimeLimits::default());
         vm.with_execution([0, 0], &cancel, |exec| {
             exec.scratch.refs.push(GcSlot::NULL);
             exec.scratch.scalars.reserve_for_test(1);

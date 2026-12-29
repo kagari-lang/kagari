@@ -6,7 +6,7 @@ use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 
 use crate::{
     code::{
-        StagedProgram,
+        Published,
         tests::{calling_product, i32_constant, verify},
     },
     error::RuntimeErrorKind,
@@ -25,10 +25,10 @@ use super::{
 fn fixture(cancel: &CancellationToken, limits: RuntimeLimits) -> (Vm, FunctionRef, FunctionRef) {
     let program = calling_product(i32_constant(42), false);
     let helper = program.functions[1].identity.clone();
-    let linked = StagedProgram::link(verify(program), cancel).unwrap();
+    let linked = Published::link(verify(program), cancel).unwrap();
     let helper = linked.function_ref(&helper).unwrap();
-    let main = linked.image.entry().unwrap();
-    let mut vm = Vm::dedicated(linked.image, limits);
+    let main = linked.revision.entry().unwrap();
+    let mut vm = Vm::dedicated(linked.revision, limits);
     vm.adopt().unwrap();
     (vm, main, helper)
 }

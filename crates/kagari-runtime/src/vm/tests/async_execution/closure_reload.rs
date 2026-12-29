@@ -1,6 +1,6 @@
 use super::{
-    Argument, CancellationToken, DriveStatus, OptLevel, RuntimeLimits, SharedProgram,
-    StagedProgram, TypedRoot, Value, Vm, assert_scalar_outcome, compile, patch, run_root, sources,
+    Argument, CancellationToken, DriveStatus, OptLevel, Published, RuntimeLimits, SharedProgram,
+    TypedRoot, Value, Vm, assert_scalar_outcome, compile, patch, run_root, sources,
 };
 use crate::{
     code::Bindings,
@@ -161,7 +161,7 @@ fn setup(
     if tiered {
         config.enable_tiering().unwrap();
     }
-    let first = StagedProgram::link_initial(
+    let first = Published::link_initial(
         compile(URI, SOURCE, OptLevel::None, cancel),
         Bindings {
             native: Some(Arc::new(core_native(cancel))),
@@ -217,14 +217,18 @@ fn tag_reuse_after_collection_rejects_late_guarded_input() {
     assert!((1..u16::MAX).contains(&original));
     let receiver = vm.heap.root_slot(old.root()).unwrap();
     // SAFETY: old keeps this callable resident until the first full collection.
-    let lease = unsafe { vm.heap.generated_target(receiver, vm.active.image_id()) }.unwrap();
+    let lease = unsafe {
+        vm.heap
+            .generated_target(receiver, vm.view.revision.image_id())
+    }
+    .unwrap();
     let retired = Arc::downgrade(&lease.body.unit);
     {
         // Sample only the consumer. Its suspended projection still carries
         // the target's short tag when the worker completes three edits later.
         let (call, image) = shared.bind_export("invoke").unwrap();
         let body = image.function(image.resolve_named(&call).unwrap()).unwrap();
-        let backend = image.code.compiled().backend().unwrap();
+        let backend = image.compiled.backend().unwrap();
         let mut view = None;
         backend.refresh(&mut view);
         let input = view
@@ -264,7 +268,7 @@ fn tag_reuse_after_collection_rejects_late_guarded_input() {
     assert_eq!(tag(&vm, &reused), original);
     waiting.resume.send(()).unwrap();
     waiting.retired.recv_timeout(WAIT).unwrap();
-    let stats = vm.active.code.compiled().stats().unwrap();
+    let stats = vm.view.revision.compiled.stats().unwrap();
     assert_eq!((stats.entries, stats.first_error), (0, None));
     invoke(&mut vm, &shared, &fallback, 14, &cancel);
     invoke(&mut vm, &shared, &another, 25, &cancel);
@@ -290,7 +294,7 @@ fn parked_callback_and_new_layout_share_an_ordinal_but_not_a_jit_exclusion() {
         unsafe {
             let unit = vm
                 .heap
-                .generated_target(receiver, vm.active.image_id())
+                .generated_target(receiver, vm.view.revision.image_id())
                 .unwrap();
             (
                 Location::entry(unit.resolved()),

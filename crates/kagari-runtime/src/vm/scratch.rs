@@ -432,7 +432,7 @@ mod tests {
 
     use crate::{
         code::{
-            StagedProgram,
+            Published,
             tests::{calling_product, i32_constant, verify},
         },
         vm::{Fault, RuntimeLimits, Value, Vm},
@@ -468,9 +468,9 @@ mod tests {
     #[test]
     fn dedicated_entry_evicts_an_oversized_idle_stack() {
         let cancel = CancellationToken::default();
-        let image = StagedProgram::link(verify(calling_product(i32_constant(1), false)), &cancel)
+        let image = Published::link(verify(calling_product(i32_constant(1), false)), &cancel)
             .unwrap()
-            .image;
+            .revision;
         let entry = image.entry().unwrap();
         let mut vm = Vm::dedicated(image, RuntimeLimits::default());
         let scratch = vm.dedicated.as_mut().unwrap();

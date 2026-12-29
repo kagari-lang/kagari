@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Opcode,
-    RuntimeLimits, Scratch, SharedProgram, StagedProgram, Value, VerifiedCompactProgram, Vm,
+    Published, RuntimeLimits, Scratch, SharedProgram, Value, VerifiedCompactProgram, Vm,
     assert_idle, compile_as, compile_draft, verify,
 };
 
@@ -50,7 +50,7 @@ fn observed(
     mut observe: impl FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode),
 ) -> Result<Value, ExecutionError> {
     vm.adopt()?;
-    let function = vm.active.resolve_named(entry).unwrap();
+    let function = vm.view.revision.resolve_named(entry).unwrap();
     let mut scratch = Scratch::default();
     let result = Execution {
         actor_data: &mut Default::default(),
@@ -58,7 +58,7 @@ fn observed(
         native: None,
         observation: None,
         tasks: None,
-        image: &vm.active,
+        image: &vm.view.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -79,7 +79,7 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
     let mut uncommitted = compile_draft(RELOAD_URI, RELOAD, &cancel);
     uncommitted.reload = None;
     let fresh = VerifiedCompactProgram::new(uncommitted.clone(), &cancel).unwrap();
-    let fixed = StagedProgram::link(fresh, &cancel).unwrap();
+    let fixed = Published::link(fresh, &cancel).unwrap();
     assert!(matches!(
         fixed.directory(),
         Err(LinkError::MissingReloadContract)
@@ -87,20 +87,20 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
     let read_identity = identity(&uncommitted, "read_count");
     let seed_identity = identity(&uncommitted, "seed");
     for (replacement, succeeds) in [("30", true), ("2147483647", false)] {
-        let a = StagedProgram::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
+        let a = Published::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
         let shared = Arc::new(SharedProgram::new(a));
         let b = patch::edit(&shared.committed(), RELOAD_URI, initial, RELOAD, &cancel);
-        let read = b.bind_named(&read_identity).unwrap();
-        let b_id = b.image.image_id();
-        let recipe = b.image.static_recipe(0);
+        let read = b.next.bind_named(&read_identity).unwrap();
+        let b_id = b.next.revision.image_id();
+        let recipe = b.next.revision.static_recipe(0);
         let initializer = recipe.body.local;
         let old = Arc::downgrade(&recipe.body.unit);
-        let seed = b.function_ref(&seed_identity).unwrap();
-        let seed_body = b.image.body_index(seed).unwrap();
-        let old_seed = Arc::downgrade(b.image.code.select(seed_body));
-        let descriptors = Arc::downgrade(&b.image.code.descriptors);
-        let old_view = Arc::downgrade(&b.image);
-        let old_reload = b.reload_watch();
+        let seed = b.next.function_ref(&seed_identity).unwrap();
+        let seed_body = b.next.revision.body_index(seed).unwrap();
+        let old_seed = Arc::downgrade(b.next.revision.code.select(seed_body));
+        let descriptors = Arc::downgrade(&b.next.revision.code.descriptors);
+        let old_view = Arc::downgrade(&b.next.revision);
+        let old_reload = b.next.reload_watch();
         let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
         shared.publish(b).unwrap();
         let mut previous = RELOAD.to_owned();
@@ -126,18 +126,18 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
             "the dormant actor still owns A"
         );
         assert!(old_reload.upgrade().is_none());
-        let before = Arc::downgrade(&vm.active);
+        let before = Arc::downgrade(&vm.view.revision);
         vm.statics.fail_root_reserve = true;
         assert!(matches!(vm.adopt(), Err(Fault::AllocationFailure)));
         vm.statics.fail_root_reserve = false;
-        assert!(before.ptr_eq(&Arc::downgrade(&vm.active)));
+        assert!(before.ptr_eq(&Arc::downgrade(&vm.view.revision)));
         assert_eq!(vm.statics.len(), 0);
         vm.heap.reserve_static_roots(0).unwrap();
         let owners = old.strong_count();
         let mut late = Vm::actor(shared.clone(), RuntimeLimits::default());
         for actor in [&mut vm, &mut late] {
             actor.adopt().unwrap();
-            assert!(Arc::ptr_eq(&actor.active, &current));
+            assert!(Arc::ptr_eq(&actor.view.revision, &current));
             assert_eq!(old.strong_count(), owners, "a cold actor keeps state only");
             let mut reads = 0;
             let mut additions = 0;
@@ -228,7 +228,7 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
 #[test]
 fn independent_patch_cannot_replace_a_recipe_or_storage_contract() {
     let cancel = CancellationToken::default();
-    let base = StagedProgram::link(compile_as(RELOAD_URI, RELOAD), &cancel).unwrap();
+    let base = Published::link(compile_as(RELOAD_URI, RELOAD), &cancel).unwrap();
     for source in [
         RELOAD.replace("seed() + 1", "seed() + 2"),
         RELOAD.replace("static val COUNT", "static var COUNT"),
@@ -257,13 +257,13 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let cancel = CancellationToken::default();
     let product = compile_as(RELOAD_URI, RELOAD);
     let (wire, read) = super::function(&product, "read_count");
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let slot = image.function_ref(&read).unwrap();
     let read = image.bind_named(&read).unwrap();
     let mut vm = Vm::dedicated(
-        image.image.clone(),
+        image.revision.clone(),
         RuntimeLimits {
-            max_stack_bytes: super::entry_bytes(&image.image, slot),
+            max_stack_bytes: super::entry_bytes(&image.revision, slot),
             ..RuntimeLimits::default()
         },
     );
@@ -275,7 +275,7 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     assert_eq!(location.body_index() as usize, wire.index());
     assert_eq!(
         image
-            .image
+            .revision
             .function(slot)
             .unwrap()
             .instruction(location.pc)
@@ -301,7 +301,7 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     // from reaching this observer at all.
     let cancel = CancellationToken::default();
     let mut cancelled_inside = false;
-    let recipe = image.image.static_recipe(0);
+    let recipe = image.revision.static_recipe(0);
     let initializer = recipe.body.local;
     let inside = observed(&mut vm, &read, &cancel, |_, scratch, frame, op| {
         if matches!(frame.destination(), ReturnTo::Static(_)) && op == Opcode::CallDirect {
@@ -348,9 +348,9 @@ fn cold_static_store_materializes_the_evaluated_product_only_at_commit() {
         }
     })
     .unwrap();
-    let image = StagedProgram::link(verify(draft), &cancel).unwrap();
+    let image = Published::link(verify(draft), &cancel).unwrap();
     let replace = image.bind_named(&entry).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let mut constructions = 0;
     let mut stores = 0;
     let mut before_init = None;
@@ -379,10 +379,10 @@ fn static_stores_preserve_evaluated_effects_and_reference_roots_and_cycles_stay_
     let product = compile_as("compact-kernel-static-state.kgr", STATE);
     let functions = ["update", "effects", "increment_saved", "read_saved", "left"]
         .map(|name| identity(product.program(), name));
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let [update, effects, increment, saved, cycle] =
         functions.map(|id| image.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     assert_eq!(scalar(&mut vm, &update), 7);
     assert_eq!(scalar(&mut vm, &effects), 11);
     assert_eq!(scalar(&mut vm, &update), 9);

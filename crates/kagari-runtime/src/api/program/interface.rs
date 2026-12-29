@@ -9,7 +9,7 @@ use crate::{
         runtime::reflection::InterfaceRoot,
         value::{FutureRoot, Parameter, Parameters, ValueType},
     },
-    code::{NamedEntry, StagedProgram, interfaces::ReflectedInterfaceCall},
+    code::{NamedEntry, Published, interfaces::ReflectedInterfaceCall},
 };
 
 use super::{BindError, ExportBinding, Program, SharedProgram};
@@ -95,14 +95,14 @@ impl SharedProgram {
 }
 
 fn bind_interface_func<A: Parameters>(
-    program: &StagedProgram,
+    program: &Published,
     path: &str,
 ) -> Result<InterfaceFunc<A>, BindError> {
     let entry = program.bind_export(path).ok_or(BindError::Missing)?;
     let body = program
-        .image
+        .revision
         .resolve_named(&entry)
-        .and_then(|slot| program.image.function(slot))
+        .and_then(|slot| program.revision.function(slot))
         .ok_or(BindError::Missing)?;
     let view = body.signature.result.clone();
     if !program.reflected_interface(&view) {
@@ -110,24 +110,24 @@ fn bind_interface_func<A: Parameters>(
     }
     let binding = ExportBinding {
         entry,
-        image: program.image.clone(),
+        image: program.revision.clone(),
     };
     binding.check_signature(view.clone(), A::matches)?;
     Ok(InterfaceFunc {
         entry,
         view,
-        lineage: program.image.code.lineage_id(),
+        lineage: program.revision.code.lineage_id(),
         parameters: PhantomData,
     })
 }
 
 fn bind_interface_method<A: Parameters, R>(
-    program: &StagedProgram,
+    program: &Published,
     view: &InterfaceRoot,
     name: &str,
     result: Ty,
 ) -> Result<InterfaceMethod<A, R>, BindError> {
-    if view.lineage() != program.image.code.lineage_id() {
+    if view.lineage() != program.revision.code.lineage_id() {
         return Err(BindError::Missing);
     }
     let (binding, signature) = program

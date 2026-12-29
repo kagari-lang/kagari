@@ -1,7 +1,7 @@
 //! Runtime fixtures exercise the same sparse compiler or an independent
 //! binary producer. Only the compiler can authorize fresh relationships.
 use crate::{
-    code::{StagedProgram, patch::Binary},
+    code::{Draft, Published, patch::Binary},
     compact::patch::Error,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
@@ -41,12 +41,12 @@ impl Authority for Compiler<'_> {
 }
 
 pub(crate) fn edit(
-    base: &StagedProgram,
+    base: &Published,
     uri: &str,
     before: &str,
     after: &str,
     cancel: &CancellationToken,
-) -> StagedProgram {
+) -> Draft {
     edit_with(
         base,
         uri,
@@ -58,13 +58,13 @@ pub(crate) fn edit(
 }
 
 pub(crate) fn edit_with(
-    base: &StagedProgram,
+    base: &Published,
     uri: &str,
     before: &str,
     after: &str,
     cancel: &CancellationToken,
     sources: impl Fn(Arc<SourceFile>) -> SourceSnapshot,
-) -> StagedProgram {
+) -> Draft {
     let mut db = SemanticDb::default();
     let mut snapshot = |text: &str| {
         let file = Arc::new(SourceFile::new(uri, text));
@@ -93,7 +93,7 @@ pub(crate) fn edit_with(
 
 /// Use the fixture's authored local numbering without importing any
 /// declarations. Tests supply their own exports and non-function operands.
-pub(crate) fn bodies(base: &StagedProgram, draft: CompactProgram) -> Patch {
+pub(crate) fn bodies(base: &Published, draft: CompactProgram) -> Patch {
     Patch {
         modules: draft
             .modules
@@ -121,10 +121,10 @@ pub(crate) fn bodies(base: &StagedProgram, draft: CompactProgram) -> Patch {
 }
 
 pub(crate) fn prepare(
-    base: &StagedProgram,
+    base: &Published,
     patch: &Patch,
     cancel: &CancellationToken,
-) -> Result<StagedProgram, Error> {
+) -> Result<Draft, Error> {
     let owners: HashSet<_> = patch
         .modules
         .iter()

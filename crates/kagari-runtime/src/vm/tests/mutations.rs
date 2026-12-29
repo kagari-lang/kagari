@@ -4,7 +4,7 @@ use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Opcode,
-    RuntimeLimits, Scratch, StagedProgram, TypedRoot, Value, Vm, assert_idle, compile_with_level,
+    Published, RuntimeLimits, Scratch, TypedRoot, Value, Vm, assert_idle, compile_with_level,
     entry_bytes, function,
 };
 
@@ -14,9 +14,12 @@ const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-mutati
 fn setup<const N: usize>(level: OptLevel, names: [&str; N]) -> (Vm, [FunctionRef; N]) {
     let product = compile_with_level(URI, SOURCE, level);
     let identities = names.map(|name| function(&product, name).1);
-    let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
+    let image = Published::link(product, &CancellationToken::default()).unwrap();
     let slots = identities.map(|identity| image.function_ref(&identity).unwrap());
-    (Vm::dedicated(image.image, RuntimeLimits::default()), slots)
+    (
+        Vm::dedicated(image.revision, RuntimeLimits::default()),
+        slots,
+    )
 }
 
 fn reference(vm: &mut Vm, function: FunctionRef, args: &[Argument<'_>]) -> TypedRoot {
@@ -70,7 +73,8 @@ fn local_reads_keep_their_snapshots_when_a_later_argument_stores_the_local() {
                 (reference_snapshot, Opcode::MoveRef),
             ]
             .map(|(entry, opcode)| {
-                vm.active
+                vm.view
+                    .revision
                     .function(entry)
                     .unwrap()
                     .packed_instructions()
@@ -119,7 +123,7 @@ fn compound_field_store_reads_and_updates_the_current_child_after_rhs() {
             unsafe { vm.heap.collect(&[]) }.unwrap();
             assert_eq!(field(&mut vm, current, &root), expected);
 
-            let mut foreign = Vm::dedicated(vm.active.clone(), RuntimeLimits::default());
+            let mut foreign = Vm::dedicated(vm.view.revision.clone(), RuntimeLimits::default());
             let foreign_item = reference(&mut foreign, item, &[Argument::Scalar(200)]);
             let Err(error) = vm.run(
                 replace,
@@ -163,7 +167,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             }
         }
 
-        let image = vm.active.clone();
+        let image = vm.view.revision.clone();
         let repeat = image
             .function(words)
             .unwrap()
@@ -216,7 +220,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
     let cancel = CancellationToken::default();
     let (mut vm, [item, count, numbers]) =
         setup(OptLevel::Release, ["item", "count", "repeat_numbers"]);
-    let image = vm.active.clone();
+    let image = vm.view.revision.clone();
     for fail_allocation in [false, true] {
         let log = reference(&mut vm, item, &[Argument::Scalar(0)]);
         let length = if fail_allocation {
@@ -289,7 +293,7 @@ fn a_failed_calculation_precedes_the_alias_write_and_a_reread_observes_it() {
     ));
     assert_eq!(
         error.location.unwrap().body,
-        vm.active.body_index(divide).unwrap()
+        vm.view.revision.body_index(divide).unwrap()
     );
     assert_eq!(field(&mut vm, count, &log), 7);
 
@@ -334,11 +338,11 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
     let nested_pc = pc(next.0, Opcode::CallDirect);
     let add_pc = pc(increment.0, Opcode::AddI32Imm);
     let divide_pc = pc(divide.0, Opcode::NumericBinary);
-    let image = StagedProgram::link(product, &cancel).unwrap();
+    let image = Published::link(product, &cancel).unwrap();
     let [item, count, calculate, divide, increment, next] =
         [item, count, calculate, divide, increment, next]
             .map(|(_, id)| image.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let log = reference(&mut vm, item, &[Argument::Scalar(0)]);
     let args = |x, take| {
         [
@@ -348,9 +352,9 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
         ]
     };
 
-    let caller = entry_bytes(&vm.active, calculate);
-    let outer = vm.active.function(calculate).unwrap();
-    let middle = vm.active.function(next).unwrap();
+    let caller = entry_bytes(&vm.view.revision, calculate);
+    let outer = vm.view.revision.function(calculate).unwrap();
+    let middle = vm.view.revision.function(next).unwrap();
     let end = outer.instruction(call_pc).b() as usize + middle.bank_extents[1];
     let nested = caller
         + size_of::<CallFrame>()
@@ -401,7 +405,7 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
         };
         assert!(expected, "{error:?}");
         let location = error.location.unwrap();
-        assert_eq!(location.body, vm.active.body_index(target).unwrap());
+        assert_eq!(location.body, vm.view.revision.body_index(target).unwrap());
         assert_eq!(location.pc, pc);
         let span = location.source.unwrap().span;
         assert_eq!(&SOURCE[span.start as usize..span.end as usize], expression);
@@ -424,7 +428,7 @@ fn terminal_store_commits_only_after_admission_and_survives_a_later_fault() {
         Ok(Value::Scalar(8))
     ));
     assert_eq!(field(&mut vm, inspect, &target), 130);
-    vm.limits.max_stack_bytes = entry_bytes(&vm.active, write);
+    vm.limits.max_stack_bytes = entry_bytes(&vm.view.revision, write);
     vm.start_backend_observation();
     let Err(denied) = vm.run(write, &args(9), &cancel) else {
         panic!("the setter requires storage for another frame")

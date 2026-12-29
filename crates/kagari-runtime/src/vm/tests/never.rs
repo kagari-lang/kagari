@@ -1,6 +1,6 @@
 use super::{
-    Argument, CancellationToken, Fault, Opcode, Operands, OptLevel, ResultSlot, RuntimeLimits,
-    StagedProgram, Value, Vm, compile_with_level, function,
+    Argument, CancellationToken, Fault, Opcode, Operands, OptLevel, Published, ResultSlot,
+    RuntimeLimits, Value, Vm, compile_with_level, function,
 };
 use kagari_bytecode::word::numeric::{NumericBinaryOp, NumericOp};
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
@@ -58,10 +58,10 @@ fn ordinary_never_calls_preserve_the_callee_trap_and_completed_effects() {
                 .then_some(op.start_pc)
             })
             .unwrap();
-        let image = StagedProgram::link(product, &cancel).unwrap();
+        let image = Published::link(product, &cancel).unwrap();
         let entry = image.function_ref(&main_id).unwrap();
         let marker = image.function_ref(&marker_id).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
         let args = |fail| [Argument::Scalar(fail), Argument::Scalar(0)];
         assert!(matches!(
             vm.run(entry, &args(0), &cancel),

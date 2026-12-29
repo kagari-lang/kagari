@@ -52,6 +52,12 @@ A nominal value, root, continuation or external Host capability also requires it
 own actor and generation checks. Equal names and identical executable bytes give
 an independently linked program a separate identity domain.
 
+Each prepared update belongs to one exact committed predecessor. Publication
+consumes it once. Two candidates prepared from the same predecessor can
+propose the same epoch, but only one can commit. A rejected candidate
+confers no authority to use a new slot introduced by the winner. These
+rules apply equally to interpreted execution of stripped Compact.
+
 The installation fixes its [integer overflow policy](value-semantics.md#explicit-integer-arithmetic).
 Source edits inherit it. Preparing an update with another policy fails
 before publication even if the declarations and initializer recipes agree.

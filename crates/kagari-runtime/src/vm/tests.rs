@@ -1,4 +1,4 @@
-use crate::code::StagedProgram;
+use crate::code::Published;
 use crate::code::tests::patch as changes;
 #[cfg(feature = "gc-stress")]
 use crate::compact::gc_stress::{Schedule, Stress};
@@ -30,7 +30,7 @@ mod tail;
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, GcError, GcHeap, GcSlot,
-    Loan, ProgramImage, RuntimeLimits, Scratch, SharedProgram, StaticCells, TypedRoot, Value, Vm,
+    Loan, Revision, RuntimeLimits, Scratch, SharedProgram, StaticCells, TypedRoot, Value, Vm,
     call::ScriptCall,
 };
 use crate::code::tests::{
@@ -172,8 +172,8 @@ fn core_native(cancel: &CancellationToken) -> NativeBindings {
 pub(super) fn link_core_fixture(
     product: VerifiedCompactProgram,
     cancel: &CancellationToken,
-) -> StagedProgram {
-    StagedProgram::link_with_bindings(
+) -> Published {
+    Published::link_with_bindings(
         product,
         Bindings {
             native: Some(Arc::new(core_native(cancel))),
@@ -184,7 +184,7 @@ pub(super) fn link_core_fixture(
     .unwrap()
 }
 
-fn entry_bytes(image: &ProgramImage, entry: FunctionRef) -> usize {
+fn entry_bytes(image: &Revision, entry: FunctionRef) -> usize {
     let [refs, scalars] = image.function(entry).unwrap().bank_extents;
     size_of::<CallFrame>() + refs * size_of::<GcSlot>() + scalars * size_of::<u64>()
 }
@@ -223,9 +223,9 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
     let cancel = CancellationToken::default();
     let verified = compile_with_level("compact-kernel.kgr", SCALARS, OptLevel::Release);
     let [caller, helper] = ["through_select", "select"].map(|name| function(&verified, name).1);
-    let image = StagedProgram::link(verified, &cancel).unwrap();
+    let image = Published::link(verified, &cancel).unwrap();
     let [caller, helper] = [caller, helper].map(|id| image.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let args = |a: i32, take: bool| {
         [
             Argument::Scalar(a as u64),
@@ -235,7 +235,7 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
     };
     // Only the caller fits. Observation and the branch inside the helper
     // must not change admission or the failing call's PC.
-    vm.limits.max_stack_bytes = entry_bytes(&vm.active, caller);
+    vm.limits.max_stack_bytes = entry_bytes(&vm.view.revision, caller);
     for (observe, take) in [(false, false), (false, true), (true, false)] {
         if observe {
             vm.start_backend_observation();
@@ -245,9 +245,10 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
         };
         assert!(matches!(error.fault, Fault::StackOverflow));
         let at = error.location.unwrap();
-        assert_eq!(at.body, vm.active.body_index(caller).unwrap());
+        assert_eq!(at.body, vm.view.revision.body_index(caller).unwrap());
         assert_eq!(
-            vm.active
+            vm.view
+                .revision
                 .function(caller)
                 .unwrap()
                 .instruction(at.pc)
@@ -269,13 +270,13 @@ fn selected_scalar_arm_keeps_the_other_arm_cold() {
     };
     assert!(matches!(error.fault, Fault::Overflow));
     let location = error.location.unwrap();
-    assert_eq!(location.body, vm.active.body_index(helper).unwrap());
+    assert_eq!(location.body, vm.view.revision.body_index(helper).unwrap());
     let span = location.source.unwrap().span;
     assert_eq!(&SCALARS[span.start as usize..span.end as usize], "a * b");
     assert_idle(vm.dedicated.as_ref().unwrap());
 
     // Cancel after entry to isolate the call poll.
-    let banks = vm.active.function(caller).unwrap().bank_extents;
+    let banks = vm.view.revision.function(caller).unwrap().bank_extents;
     vm.with_execution(banks, &cancel, |execution| {
         execution.enter(caller, &args(2, false)).unwrap();
         cancel.cancel();
@@ -306,10 +307,10 @@ fn source_free_scalar_calls_and_overflow_use_linked_origin() {
         .unwrap()
         .identity
         .clone();
-    let image = StagedProgram::link(verified, &cancel).unwrap();
-    let entry = image.image.entry().unwrap();
+    let image = Published::link(verified, &cancel).unwrap();
+    let entry = image.revision.entry().unwrap();
     let overflow = image.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(12)
@@ -319,11 +320,11 @@ fn source_free_scalar_calls_and_overflow_use_linked_origin() {
     };
     assert!(matches!(error.fault, Fault::Overflow));
     let location = error.location.unwrap();
-    assert_eq!(location.body, image.image.body_index(overflow).unwrap());
-    assert_eq!(location.image_id, image.image.image_id());
+    assert_eq!(location.body, image.revision.body_index(overflow).unwrap());
+    assert_eq!(location.image_id, image.revision.image_id());
     assert_eq!(
         image
-            .image
+            .revision
             .function(overflow)
             .unwrap()
             .symbols
@@ -337,7 +338,7 @@ fn source_free_scalar_calls_and_overflow_use_linked_origin() {
     );
     assert!(
         image
-            .image
+            .revision
             .function(overflow)
             .unwrap()
             .symbols
@@ -355,15 +356,17 @@ fn idle_publication_and_nested_actor_scratch_do_not_change_old_code() {
     let cancel = CancellationToken::default();
     let program = calling_product(i32_constant(7), false);
     let helper = program.functions[1].identity.clone();
-    let first = StagedProgram::link(verify(program), &cancel).unwrap();
-    let held = Arc::downgrade(&first.image);
+    let first = Published::link(verify(program), &cancel).unwrap();
+    let held = Arc::downgrade(&first.revision);
     let helper = first.bind_named(&helper).unwrap();
     let shared = Arc::new(SharedProgram::new(first.clone()));
-    let mut old = Vm::dedicated(first.image.clone(), RuntimeLimits::default());
+    let mut old = Vm::dedicated(first.revision.clone(), RuntimeLimits::default());
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let draft = changes::bodies(&first, wire_draft(calling_product(i32_constant(19), true)));
     let candidate = changes::prepare(&first, &draft, &cancel).unwrap();
-    shared.publish(candidate.clone()).unwrap();
+    shared
+        .publish(changes::prepare(&first, &draft, &cancel).unwrap())
+        .unwrap();
     assert!(matches!(shared.publish(candidate), Err(Fault::StaleImage)));
     drop(first);
     let mut outer = Loan::take(usize::MAX, [0, 0]);
@@ -388,7 +391,7 @@ fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
     let cancel = CancellationToken::default();
     let program = calling_product(i32_constant(7), false);
     let identity = program.functions[1].identity.clone();
-    let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let image = Published::link(verify(program), &cancel).unwrap();
     let helper = image.bind_named(&identity).unwrap();
     let bytes = size_of::<CallFrame>() + size_of::<u64>();
     {
@@ -498,12 +501,8 @@ fn a_verified_host_field_without_a_supported_carrier_fails_linking() {
     let mut bindings = HostBindings::default();
     bindings.install_type::<Vec<i32>>(schema).unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(
-            verify(program),
-            Bindings::host(Arc::new(bindings)),
-            &cancel
-        )
-        .unwrap_err(),
+        Published::link_with_bindings(verify(program), Bindings::host(Arc::new(bindings)), &cancel)
+            .unwrap_err(),
         LinkError::HostField {
             field: field.field().clone(),
             source: HostFault::UnsupportedFieldType,
@@ -607,9 +606,9 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
         },
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
-    let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let image = Published::link(verify(program), &cancel).unwrap();
     let entry = FunctionRef::new(0);
-    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     let foreign = root_string(&mut GcHeap::new());
     assert!(matches!(
         vm.run(entry, &[Argument::Ref(&foreign)], &cancel),
@@ -624,7 +623,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
     let scratch = vm.dedicated.as_deref_mut().unwrap();
     assert_idle(scratch);
     let [caller_body, relay_body, leaf_body] = [entry, FunctionRef::new(1), FunctionRef::new(2)]
-        .map(|slot| image.image.body_index(slot).unwrap());
+        .map(|slot| image.revision.body_index(slot).unwrap());
     let mut returns = 0;
     let mut moves = 0;
     let mut returning = false;
@@ -679,7 +678,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
         native: None,
         observation: None,
         tasks: None,
-        image: &image.image,
+        image: &image.revision,
         scratch,
         heap,
         statics: &mut vm.statics,
@@ -736,7 +735,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
 #[test]
 fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(verify(window_program()), &cancel).unwrap();
+    let image = Published::link(verify(window_program()), &cancel).unwrap();
     let mut heap = GcHeap::new();
     let root = root_string(&mut heap);
     let mut scratch = Scratch::default();
@@ -753,7 +752,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         native: None,
         observation: None,
         tasks: None,
-        image: &image.image,
+        image: &image.revision,
         scratch: &mut scratch,
         heap: &mut heap,
         statics: &mut StaticCells::default(),
@@ -823,7 +822,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     };
     assert!(matches!(error.fault, Fault::AllocationFailure));
     let location = error.location.unwrap();
-    assert_eq!(location.body, image.image.body_index(entry).unwrap());
+    assert_eq!(location.body, image.revision.body_index(entry).unwrap());
     assert_eq!(location.pc, 1, "word PC after the entry's LoadImmI");
     assert_idle(execution.scratch);
 }
@@ -833,7 +832,7 @@ fn cancelled_reference_entry_obeys_execution_policy() {
     let verified = verify(window_program());
     let entry = FunctionRef::new(0);
     let pc = verified.instructions(entry).unwrap()[0].start_pc;
-    let image = StagedProgram::link(verified, &CancellationToken::default()).unwrap();
+    let image = Published::link(verified, &CancellationToken::default()).unwrap();
     let mut heap = GcHeap::new();
     let value = root_string(&mut heap);
     let expected = heap.root_slot(value.root()).unwrap();
@@ -850,7 +849,7 @@ fn cancelled_reference_entry_obeys_execution_policy() {
         native: None,
         observation: None,
         tasks: None,
-        image: &image.image,
+        image: &image.revision,
         scratch: &mut scratch,
         heap: &mut heap,
         statics: &mut StaticCells::default(),
@@ -869,7 +868,7 @@ fn cancelled_reference_entry_obeys_execution_policy() {
         let location = error.location.unwrap();
         assert_eq!(
             (location.body, location.pc),
-            (image.image.body_index(entry).unwrap(), pc)
+            (image.revision.body_index(entry).unwrap(), pc)
         );
     } else {
         let Ok(Value::Ref(result)) = result else {
@@ -896,9 +895,9 @@ fn unit_argument_is_validated_and_uses_the_scalar_bank() {
         Operands::None,
     );
     let id = program.functions[slot].identity.clone();
-    let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let image = Published::link(verify(program), &cancel).unwrap();
     let entry = image.bind_named(&id).unwrap();
-    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&entry, &[Argument::Unit], &cancel),
         Ok(Value::Unit)

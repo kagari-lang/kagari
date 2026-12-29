@@ -168,7 +168,6 @@ pub(crate) struct Tiered {
     queue: Option<Queue>,
     cursor: Arc<Cursor>,
     state: Arc<State>,
-    pending: Mutex<Option<Changes>>,
 }
 
 struct State {
@@ -476,6 +475,7 @@ impl fmt::Debug for Tiered {
 
 /// New definitions and native allocation for this one edit. Drafts
 /// never mutate an installed cell, including a cell shared by siblings.
+#[derive(Debug)]
 pub(crate) struct Changes {
     slots: usize,
     retired: Vec<u32>,
@@ -653,38 +653,33 @@ impl Body {
 }
 
 impl Tiered {
-    pub(crate) fn build(
+    pub(crate) fn initial(
         queue: Option<Queue>,
-        base: Option<&Self>,
         changes: Changes,
         cancel: &CancellationToken,
     ) -> Result<Self, JitPreparationError> {
-        let (state, cursor, pending) = if let Some(base) = base {
-            // A linked edit owns only its new definitions and machine code.
-            // Apply it once against the latest directory at publication.
-            (
-                State::new(Snapshot::default(), base.state.eager),
-                base.cursor.clone(),
-                Some(changes),
-            )
-        } else {
-            let (snapshot, _) = changes
-                .apply(Snapshot::default(), cancel)
-                .map_err(|_| JitPreparationError::Cancelled)?;
-            let state = State::new(snapshot, changes.compiled.is_some());
-            let cursor = Arc::new(Cursor {
-                current: Mutex::new(Arc::downgrade(&state)),
-                active: Mutex::default(),
-                live: Arc::default(),
-            });
-            (state, cursor, None)
-        };
+        let (snapshot, _) = changes
+            .apply(Snapshot::default(), cancel)
+            .map_err(|_| JitPreparationError::Cancelled)?;
+        let state = State::new(snapshot, changes.compiled.is_some());
+        let cursor = Arc::new(Cursor {
+            current: Mutex::new(Arc::downgrade(&state)),
+            active: Mutex::default(),
+            live: Arc::default(),
+        });
         Ok(Self {
             queue,
             cursor,
             state,
-            pending: Mutex::new(pending),
         })
+    }
+
+    pub(crate) fn successor(&self, queue: Option<Queue>) -> Self {
+        Self {
+            queue,
+            state: State::new(Snapshot::default(), self.state.eager),
+            cursor: self.cursor.clone(),
+        }
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -808,6 +803,7 @@ impl Tiered {
     pub(crate) fn stage<'a>(
         &'a self,
         previous: &Self,
+        changes: &Changes,
         cancel: &CancellationToken,
     ) -> Result<Option<Commit<'a>>, JitPreparationError> {
         let current = self.cursor.current.lock().expect("JIT publication");
@@ -815,17 +811,12 @@ impl Tiered {
             // The semantic predecessor check rejects a concurrent patch.
             return Ok(None);
         }
-        let pending = self.pending.lock().expect("private JIT draft");
-        let Some(changes) = pending.as_ref() else {
-            return Ok(None);
-        };
         let (next, reset) = changes
             .apply((*previous.state.for_write()).clone(), cancel)
             .map_err(|_| JitPreparationError::Cancelled)?;
         *self.state.latest.lock().expect("draft") = Arc::new(next);
         Ok(Some(Commit {
             current,
-            pending,
             state: &self.state,
             reset,
         }))
@@ -834,7 +825,6 @@ impl Tiered {
 
 pub(crate) struct Commit<'a> {
     current: MutexGuard<'a, Weak<State>>,
-    pending: MutexGuard<'a, Option<Changes>>,
     state: &'a Arc<State>,
     reset: Reset,
 }
@@ -844,7 +834,7 @@ impl Commit<'_> {
         *self.current = Arc::downgrade(self.state);
     }
 
-    pub(crate) fn finish(mut self) {
+    pub(crate) fn finish(self) {
         drop(self.current);
         for body in self.reset.retained.iter().filter_map(Weak::upgrade) {
             body.hot
@@ -859,7 +849,6 @@ impl Commit<'_> {
             }
             body.sample.store(LOOP, Ordering::Relaxed);
         }
-        self.pending.take();
     }
 }
 
@@ -1150,7 +1139,7 @@ impl Tiered {
         let cancel = CancellationToken::default();
         let changes =
             Changes::prepare(bodies.len(), vec![], bodies, (0, &[]), None, &cancel).unwrap();
-        Self::build(Some(queue), None, changes, &cancel).unwrap()
+        Self::initial(Some(queue), changes, &cancel).unwrap()
     }
 
     fn sample(&self, i: usize) {

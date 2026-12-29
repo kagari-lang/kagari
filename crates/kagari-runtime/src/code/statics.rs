@@ -10,7 +10,7 @@ use rpds::{HashTrieMapSync, VectorSync};
 use std::sync::Arc;
 
 use super::{
-    BodyIndex, BodyRef, Descriptors, LinkError, Selection, StagedProgram, StaticBinding, Unit, poll,
+    BodyIndex, BodyRef, Descriptors, LinkError, Published, Selection, StaticBinding, Unit, poll,
 };
 
 #[derive(Debug)]
@@ -19,7 +19,7 @@ pub(super) struct StaticSlots(HashTrieMapSync<Cell, u16>);
 impl StaticSlots {
     pub(super) fn link(
         program: &CompactProgram,
-        base: Option<&StagedProgram>,
+        base: Option<&Published>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Vec<StaticBinding>), LinkError> {
         let mut slots = base
@@ -54,14 +54,14 @@ impl StaticSlots {
 
 /// A committed slot always names the first supplier, even in an actor born later.
 pub(super) fn install(
-    previous: Option<&StagedProgram>,
+    previous: Option<&Published>,
     additions: impl IntoIterator<Item = StaticBinding>,
     units: &[Arc<Unit>],
     descriptors: &Arc<Descriptors>,
     cancel: &CancellationToken,
 ) -> Result<VectorSync<StaticDescriptor<Selection>>, LinkError> {
     let mut slots = previous
-        .map(|base| base.image.statics.clone())
+        .map(|base| base.revision.code.statics.clone())
         .unwrap_or_default();
     for binding in additions {
         poll(cancel)?;

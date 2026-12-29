@@ -1,5 +1,5 @@
 //! Optional reflection labels follow the current binding, including through aliases.
-use crate::code::{LinkError, StagedProgram, poll, reflection::FunctionMetadata};
+use crate::code::{LinkError, Published, poll, reflection::FunctionMetadata};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::{CompactProgram, contract::BodyRole, sections::Subject};
 use kagari_exec::exports::path::PublicPathError;
@@ -54,7 +54,7 @@ impl Labels {
     }
 }
 
-impl StagedProgram {
+impl Published {
     pub(crate) fn function_metadata(
         &self,
         path: &str,
@@ -69,7 +69,7 @@ impl StagedProgram {
             .function_ref(identity)
             .ok_or(PublicPathError::InvalidGraph)?;
         let binding = self
-            .image
+            .revision
             .code
             .active_funcs
             .get(slot.index())
@@ -97,7 +97,7 @@ impl StagedProgram {
 mod tests {
     use super::*;
     use crate::code::{
-        StagedProgram,
+        Published,
         tests::{add_body, emit, empty_product, patch, verify},
     };
     use kagari_bytecode::{
@@ -170,7 +170,7 @@ mod tests {
             }])
         };
         program.reflection = labels("old");
-        let base = StagedProgram::link(verify(program.clone()), &cancel).unwrap();
+        let base = Published::link(verify(program.clone()), &cancel).unwrap();
         let original = base.reload.catalog.exports();
         assert!(!original.exposes(&ty));
 
@@ -190,8 +190,8 @@ mod tests {
             ..Patch::default()
         };
         let added = patch::prepare(&base, &delta, &cancel).unwrap();
-        assert!(added.reload.catalog.exports().exposes(&ty));
-        assert!(!added.reload.catalog.exports().exposes(&hidden_ty));
+        assert!(added.next.reload.catalog.exports().exposes(&ty));
+        assert!(!added.next.reload.catalog.exports().exposes(&hidden_ty));
         assert!(!original.exposes(&ty));
         assert_eq!(
             original.function(&root, "second", &[]),
@@ -203,16 +203,15 @@ mod tests {
             reflection: labels("new"),
             ..Patch::default()
         };
-        let changed = patch::prepare(&added, &replacement, &cancel).unwrap();
+        let changed = patch::prepare(&added.next, &replacement, &cancel).unwrap();
         replacement.reflection = None;
-        let stripped = patch::prepare(&changed, &replacement, &cancel).unwrap();
-        let label = |program: &StagedProgram, name: &str| {
-            program.function_metadata(name, &[]).unwrap().name
-        };
+        let stripped = patch::prepare(&changed.next, &replacement, &cancel).unwrap();
+        let label =
+            |program: &Published, name: &str| program.function_metadata(name, &[]).unwrap().name;
         for name in ["first", "second"] {
-            assert_eq!(label(&added, name).as_deref(), Some("old"));
-            assert_eq!(label(&changed, name).as_deref(), Some("new"));
-            assert_eq!(label(&stripped, name), None);
+            assert_eq!(label(&added.next, name).as_deref(), Some("old"));
+            assert_eq!(label(&changed.next, name).as_deref(), Some("new"));
+            assert_eq!(label(&stripped.next, name), None);
         }
     }
 }

@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::compact::jit::tier::Batch;
 
 use super::{
-    Bindings, CompiledCode, LinkError, StagedProgram, compiled::CodePreparation,
+    Bindings, CompiledCode, LinkError, Published, compiled::CodePreparation,
     host::HostInstallation, poll,
 };
 
@@ -35,11 +35,11 @@ pub(crate) struct AotMount {
     pub(super) require_entry: bool,
 }
 
-impl StagedProgram {
+impl Published {
     /// Check policy before acquiring or decoding a bytecode candidate. A
     /// reloadable mount keeps its general entries on the exact old bodies.
     pub(super) fn update_code(&self) -> Result<CodePreparation<'_>, LinkError> {
-        match self.image.code.compiled() {
+        match &self.revision.compiled {
             CompiledCode::Aot(Some(mount)) if mount.updates == UpdateMode::Static => {
                 Err(LinkError::StaticAotUpdate)
             }
@@ -76,7 +76,7 @@ impl StagedProgram {
             })),
             cancel,
         )?;
-        let image = &linked.image;
+        let image = &linked.revision;
         if require_entry
             && image
                 .entry()

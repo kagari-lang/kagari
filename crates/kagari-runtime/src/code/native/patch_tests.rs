@@ -140,7 +140,7 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
         CompactTarget::Function(FunctionRef::new(0)),
     );
     program.modules[0].native_imports.push(old.clone());
-    let base = StagedProgram::link_with_bindings(
+    let base = Published::link_with_bindings(
         verify(program),
         Bindings {
             native: Some(Arc::new(bindings)),
@@ -161,7 +161,7 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
             patch,
             &slots,
             &interfaces,
-            &base.image.code.descriptors.aggregates,
+            &base.revision.code.descriptors.aggregates,
             &packed,
             &cancel,
         )?;
@@ -172,11 +172,14 @@ fn references_reuse_calls_and_new_callbacks_follow_remapped_script_slots() {
     assert_eq!(linked.slots.by_import.size(), 2);
     assert_eq!(linked.dispatch.calls.len(), 2);
     assert_eq!(base.reload.native_slots.by_import.size(), 1);
-    assert_eq!(base.image.natives.calls.len(), 1);
-    assert!(ptr::eq(linked.dispatch.get(0), base.image.natives.get(0)));
+    assert_eq!(base.revision.code.natives.calls.len(), 1);
+    assert!(ptr::eq(
+        linked.dispatch.get(0),
+        base.revision.code.natives.get(0)
+    ));
     assert!(Arc::ptr_eq(
         &linked.dispatch.storage,
-        &base.image.natives.storage
+        &base.revision.code.natives.storage
     ));
     assert!(!linked.dispatch.has_buffer());
     let call = linked.dispatch.get(1);

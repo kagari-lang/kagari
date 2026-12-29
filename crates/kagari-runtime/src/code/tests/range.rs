@@ -16,7 +16,7 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
 
 use crate::{
-    code::{Bindings, StagedProgram, fixed::FixedSelection, patch::Binary, tests::verify},
+    code::{Bindings, Published, fixed::FixedSelection, patch::Binary, tests::verify},
     native::bundled::CompactProviders,
     vm::{Argument, RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
@@ -94,7 +94,7 @@ fn retained_closure_keeps_native_call_when_new_code_omits_the_import() {
         )),
         ..Default::default()
     };
-    let a = StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap();
+    let a = Published::link_with_bindings(verified, bindings, &cancel).unwrap();
     let [make, invoke] = [make, invoke].map(|id| a.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(a));
     let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
@@ -143,7 +143,7 @@ fn retained_closure_keeps_native_call_when_new_code_omits_the_import() {
     }
     .prepare(&bytes, &cancel)
     .unwrap();
-    assert!(b.directory().unwrap().has_import(&owner, &required));
+    assert!(b.next.directory().unwrap().has_import(&owner, &required));
     shared.publish_checked(b, &cancel).unwrap();
     drop(base);
     let Value::Ref(current) = vm.run_named(&make, &[], &cancel).unwrap() else {

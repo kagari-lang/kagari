@@ -9,7 +9,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::ProgramImage,
+    code::Revision,
     native::{binding::storage::ManagedStorage, provider::ProviderIndex},
     vm::Fault,
 };
@@ -29,7 +29,7 @@ pub(crate) enum Types<'a> {
 }
 
 impl<'a> Types<'a> {
-    pub(crate) fn image(image: &'a ProgramImage) -> Self {
+    pub(crate) fn image(image: &'a Revision) -> Self {
         Self::Linked(&image.code.descriptors.dto_schemas, image.native_storage())
     }
 

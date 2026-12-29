@@ -47,7 +47,7 @@ use crate::{
         compact_fixture::{compile_fixture, fixture_view, foundation},
         engine::registration::HostPackage,
     },
-    code::{Bindings, LinkError, StagedProgram, tests::patch},
+    code::{Bindings, LinkError, Published, tests::patch},
     heap::GcHeap,
     native::{
         binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script, typed},
@@ -249,7 +249,7 @@ fn compile_file(
 }
 
 fn provider_edit(
-    base: &StagedProgram,
+    base: &Published,
     uri: &str,
     source: &str,
     changed: &str,
@@ -346,7 +346,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     wrong_binding[0].function.implementation =
         CallableImplementation::Native(binding_id(mix.declaration.module(), "other").unwrap());
     assert_eq!(
-        StagedProgram::link_with_bindings(
+        Published::link_with_bindings(
             verify(&draft, &cancel),
             bound::<Mix>(wrong_binding, &cancel),
             &cancel
@@ -355,7 +355,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         failure(NativeLinkFault::Missing),
     );
     assert_eq!(
-        StagedProgram::link_with_bindings(
+        Published::link_with_bindings(
             verify(&draft, &cancel),
             Bindings {
                 native: Some(Arc::new(rejected)),
@@ -370,15 +370,14 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     let verified = verify(&draft, &cancel);
     let [run, text] = ["run", "text"].map(|name| function(&verified, name).1);
     let linked =
-        StagedProgram::link_with_bindings(verified, bound::<Mix>(expected, &cancel), &cancel)
-            .unwrap();
+        Published::link_with_bindings(verified, bound::<Mix>(expected, &cancel), &cancel).unwrap();
     let run_body = linked
-        .image
+        .revision
         .function(linked.function_ref(&run).unwrap())
         .unwrap();
     let run = linked.bind_named(&run).unwrap();
     let text = linked.function_ref(&text).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     let Err(error) = vm.run_named(&run, &[Argument::Scalar((-10_i64) as u64)], &cancel) else {
         panic!("the Native provider must fail");
     };
@@ -420,7 +419,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         native: None,
         observation: None,
         tasks: None,
-        image: &linked.image,
+        image: &linked.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -546,7 +545,7 @@ fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disapp
         }
     }
 
-    let first = StagedProgram::link_with_bindings(
+    let first = Published::link_with_bindings(
         verified,
         bound::<CaptureMix>(fixture_declarations(owner), &cancel),
         &cancel,
@@ -586,6 +585,7 @@ fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disapp
     let successor = patch::prepare(&base, &patch, &cancel).unwrap();
     assert!(
         successor
+            .next
             .directory()
             .unwrap()
             .has_import(owner, &original_import.instance)
@@ -682,7 +682,7 @@ fn reentry_provider(identity: ModuleIdentity) -> ExecutableModule {
 fn link_reentry<const N: usize>(
     names: [&str; N],
     cancel: &CancellationToken,
-) -> (StagedProgram, [ConcreteFunctionIdentity; N]) {
+) -> (Published, [ConcreteFunctionIdentity; N]) {
     let draft = compile_with(REENTRY_URI, REENTRY_SOURCE, reentry_provider, cancel);
     let mut bindings = core_native(cancel);
     let owner = draft.modules[draft.root.index()].identity.clone();
@@ -692,7 +692,7 @@ fn link_reentry<const N: usize>(
         .unwrap();
     let verified = VerifiedCompactProgram::new(draft, cancel).unwrap();
     let entries = names.map(|name| function(&verified, name).1);
-    let linked = StagedProgram::link_with_bindings(
+    let linked = Published::link_with_bindings(
         verified,
         Bindings {
             native: Some(Arc::new(bindings)),
@@ -710,7 +710,7 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
     let (linked, [run, broken]) = link_reentry(["run", "broken"], &cancel);
     let run = linked.function_ref(&run).unwrap();
     let broken = linked.bind_named(&broken).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
     let mut outer_banks = None;
     let mut collected = false;
@@ -735,7 +735,7 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
         native: None,
         observation: None,
         tasks: None,
-        image: &linked.image,
+        image: &linked.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,

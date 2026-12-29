@@ -13,7 +13,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
-        StagedProgram,
+        Published,
         tests::{add_body, emit, empty_product, verify},
     },
     heap::{GcHeap, GcSlot},
@@ -139,8 +139,8 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
     for body in [outer_ref, caller_ref, repeat_ref] {
         project(&verified, body, &cancel).unwrap();
     }
-    let staged = StagedProgram::link(verified, &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let staged = Published::link(verified, &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let baseline = vm.heap.live_bytes();
     let null = GcSlot::NULL;

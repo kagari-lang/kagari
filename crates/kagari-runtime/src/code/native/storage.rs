@@ -15,7 +15,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{LinkError, ProgramImage, poll},
+    code::{LinkError, Revision, poll},
     native::binding::{
         NativeLinkFault,
         storage::{ManagedStorage, NativeStorageFault},
@@ -23,9 +23,9 @@ use crate::{
     vm::native::guard::GuardOperation,
 };
 
-impl ProgramImage {
+impl Revision {
     pub(crate) fn native_storage(&self) -> &ManagedStorage {
-        &self.natives.storage
+        &self.code.natives.storage
     }
 }
 
@@ -206,7 +206,7 @@ mod tests {
 
     use crate::{
         code::{
-            Bindings, StagedProgram,
+            Bindings, Published,
             patch::Binary,
             tests::{empty_product, verify},
         },
@@ -287,8 +287,8 @@ mod tests {
         program: CompactProgram,
         bindings: NativeBindings,
         cancel: &CancellationToken,
-    ) -> StagedProgram {
-        StagedProgram::link_with_bindings(
+    ) -> Published {
+        Published::link_with_bindings(
             verify(program),
             Bindings {
                 native: Some(Arc::new(bindings)),
@@ -384,7 +384,7 @@ mod tests {
             .unwrap();
         let base = install(program, bindings, &cancel);
         let before = base
-            .image
+            .revision
             .code
             .descriptors
             .aggregates
@@ -448,9 +448,10 @@ mod tests {
             }))
         ));
         let next = authority.prepare(&bytes, &cancel).unwrap();
-        assert!(next.directory().unwrap().has_layout(&other));
+        assert!(next.next.directory().unwrap().has_layout(&other));
         let after = next
-            .image
+            .next
+            .revision
             .code
             .descriptors
             .aggregates

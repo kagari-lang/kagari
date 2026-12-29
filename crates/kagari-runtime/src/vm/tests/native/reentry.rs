@@ -19,7 +19,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
     code::{
-        Bindings, StagedProgram,
+        Bindings, Published,
         tests::{add_body, emit, empty_product, i32_constant, verify},
     },
     heap::GcHeap,
@@ -249,7 +249,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
     let (draft, bindings) = reentry_product();
     let verified = verify(draft);
     let (run, _) = function(&verified, "run");
-    let linked = StagedProgram::link_with_bindings(
+    let linked = Published::link_with_bindings(
         verified,
         Bindings {
             native: Some(Arc::new(bindings)),
@@ -258,7 +258,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         &cancel,
     )
     .unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
     #[cfg(feature = "gc-stress")]
     stress_every_poll(&mut vm.heap);
@@ -332,7 +332,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         native: None,
         observation: None,
         tasks: None,
-        image: &linked.image,
+        image: &linked.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -363,10 +363,10 @@ fn rooted_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
     let cancel = CancellationToken::default();
     let product = compile(ARRAYS);
     let identities = ["make_numbers", "read_number"].map(|name| function(&product, name).1);
-    let linked = StagedProgram::link(product, &cancel).unwrap();
+    let linked = Published::link(product, &cancel).unwrap();
     let [make, read] = identities.map(|identity| linked.function_ref(&identity).unwrap());
-    let target = linked.image.body_index(make).unwrap();
-    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+    let target = linked.revision.body_index(make).unwrap();
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     vm.adopt().unwrap();
     let bytes = vm.heap.live_bytes();
     vm.with_execution([0, 0], &cancel, |execution| {
@@ -402,9 +402,9 @@ fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     let cancel = CancellationToken::default();
     let product = compile(ARRAYS);
     let make = function(&product, "make_numbers").1;
-    let linked = StagedProgram::link(product, &cancel).unwrap();
+    let linked = Published::link(product, &cancel).unwrap();
     let target = linked.function_ref(&make).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
+    let mut vm = Vm::dedicated(linked.revision.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
     let panic_at_return = Cell::new(true);
     let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, op| {
@@ -419,7 +419,7 @@ fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
         conversion_limits: Default::default(),
         native: None,
         observation: None,
-        image: &linked.image,
+        image: &linked.revision,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,

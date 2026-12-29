@@ -15,9 +15,8 @@ use kagari_bytecode::{
 use kagari_types::{scalar::BuiltinType, ty::TyKind, visibility::Visibility};
 
 use super::{
-    Argument, CancellationToken, CompactProgram, Fault, Opcode, Operands, RuntimeLimits,
-    SharedProgram, StagedProgram, TypedRoot, Value, Vm, compile_as, compile_draft, function,
-    wire_draft,
+    Argument, CancellationToken, CompactProgram, Fault, Opcode, Operands, Published, RuntimeLimits,
+    SharedProgram, TypedRoot, Value, Vm, compile_as, compile_draft, function, wire_draft,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-interfaces.kgr");
@@ -61,7 +60,7 @@ fn closed_bounds_and_proof_only_static_calls_use_distinct_routes() {
         }
     );
     let (_, run) = function(&product, "run");
-    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let staged = Published::link(product, &cancel).unwrap();
     let run = staged.bind_named(&run).unwrap();
     let mut vm = Vm::actor(
         Arc::new(SharedProgram::new(staged)),
@@ -91,7 +90,7 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
     );
     let [make, direct, bind, invoke] =
         ["make", "direct", "bind", "invoke"].map(|name| function(&product, name).1);
-    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let staged = Published::link(product, &cancel).unwrap();
     let [make, direct, bind, invoke] =
         [make, direct, bind, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged));
@@ -126,7 +125,7 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
         &cancel,
     );
     let overridden = patch::prepare(&base, &with_operands(&base, draft), &cancel).unwrap();
-    let mut sibling = Vm::dedicated(overridden.image.clone(), RuntimeLimits::default());
+    let mut sibling = Vm::dedicated(overridden.next.revision.clone(), RuntimeLimits::default());
     assert!(matches!(
         sibling.run_named(&direct, &direct_args, &cancel),
         Ok(Value::Scalar(5))
@@ -270,7 +269,7 @@ fn bounded_generic_boxes_require_the_exact_specialization() {
     );
     let [make_first, make_second, invoke] =
         ["make_first", "make_second", "invoke"].map(|name| function(&product, name).1);
-    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let staged = Published::link(product, &cancel).unwrap();
     let route = staged.bind_named(&route).unwrap();
     let [make_first, make_second, invoke] =
         [make_first, make_second, invoke].map(|id| staged.bind_named(&id).unwrap());
@@ -387,7 +386,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         "make_other",
     ]
     .map(|name| function(&product, name).1);
-    let before = StagedProgram::link(product, &cancel).unwrap();
+    let before = Published::link(product, &cancel).unwrap();
     let [make, counter, invoke, bind, invoke_bound, make_other] =
         entries.map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before.clone()));
@@ -443,21 +442,32 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     assert_ne!(draft.modules[0].vtables[0], original_wire_zero);
     let current = patch::prepare(&before, &with_operands(&before, draft), &cancel).unwrap();
     shared.publish(current).unwrap();
-    let dispatch = Arc::downgrade(&before.image);
+    let dispatch = Arc::downgrade(&before.revision);
     let method = before.function_ref(&snapshot).unwrap();
-    let method_body = before.image.body_index(method).unwrap();
-    let old_method = Arc::downgrade(before.image.code.select(method_body));
+    let method_body = before.revision.body_index(method).unwrap();
+    let old_method = Arc::downgrade(before.revision.code.select(method_body));
     let callable = vm.heap.root_slot(closure.root()).unwrap();
     // SAFETY: the typed root keeps the generated callable from bind alive.
-    let target = unsafe { vm.heap.generated_target(callable, before.image.image_id()) }
-        .unwrap()
-        .body
-        .local;
+    let target = unsafe {
+        vm.heap
+            .generated_target(callable, before.revision.image_id())
+    }
+    .unwrap()
+    .body
+    .local;
     let factory = before
-        .image
-        .body_index(before.image.resolve_named(&bind).unwrap())
+        .revision
+        .body_index(before.revision.resolve_named(&bind).unwrap())
         .unwrap();
-    let old = Arc::downgrade(&before.image.code.resolved(factory).child(target).body.unit);
+    let old = Arc::downgrade(
+        &before
+            .revision
+            .code
+            .resolved(factory)
+            .child(target)
+            .body
+            .unit,
+    );
     drop(before);
     // SAFETY: the rooted box is live, so its receiver is allocated before marking.
     let receiver = unsafe {
@@ -522,8 +532,9 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     assert!(matches!(error.fault, Fault::InvalidInterface));
     assert_eq!(
         error.location.unwrap().body,
-        vm.active
-            .body_index(vm.active.resolve_named(&invoke).unwrap())
+        vm.view
+            .revision
+            .body_index(vm.view.revision.resolve_named(&invoke).unwrap())
             .unwrap()
     );
 }
@@ -548,10 +559,10 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
             .clone()
     });
     assert_eq!(instances[0].declaration, instances[1].declaration);
-    let check_views = |program: &StagedProgram| {
+    let check_views = |program: &Published| {
         let [ancestor, direct] = instances.each_ref().map(|id| {
             let slot = program.function_ref(id).unwrap();
-            program.image.function(slot).unwrap().native_result()
+            program.revision.function(slot).unwrap().native_result()
         });
         // An ancestor view may also request a complete component result.
         // Both still resolve their exact application on every publication.
@@ -608,7 +619,7 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
         &ANCESTRY.replace("self.value * 10", "self.value * 100"),
         &cancel,
     );
-    check_views(&current);
+    check_views(&current.next);
     shared.publish(current).unwrap();
     // SAFETY: the VM is idle and the arguments and retained closure remain rooted.
     unsafe { vm.heap.collect(&[]) }.unwrap();

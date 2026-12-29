@@ -1,7 +1,7 @@
 //! Exercise native placement and fallback with a backend declining
 //! every entry. Observe when the uninstalled image releases its owner.
 use crate::{
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, LinkError, Published},
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -46,7 +46,7 @@ unsafe impl JitPreparation for ProjectionOnly {
 pub(crate) fn link_projected(
     product: VerifiedCompactProgram,
     cancel: &CancellationToken,
-) -> Result<StagedProgram, LinkError> {
+) -> Result<Published, LinkError> {
     let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
-    StagedProgram::link_initial(product, Bindings::default(), &config, cancel)
+    Published::link_initial(product, Bindings::default(), &config, cancel)
 }

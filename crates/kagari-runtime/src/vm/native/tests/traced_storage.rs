@@ -23,7 +23,7 @@ use kagari_types::{
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
     code::{
-        Bindings, StagedProgram,
+        Bindings, Draft, Published,
         tests::{patch, verify},
     },
     heap::{
@@ -216,7 +216,7 @@ fn link<T: StorageType>(
     contract: &ExecutableModule,
     operations: [Operation; 2],
     cancel: &CancellationToken,
-) -> StagedProgram {
+) -> Published {
     let mut bindings = NativeBindings::default();
     bindings
         .bind_storage::<T>(&contract.native_storage[0])
@@ -224,7 +224,7 @@ fn link<T: StorageType>(
     for (decl, op) in contract.native_declarations.iter().zip(operations) {
         bindings.bind_operation(decl.clone(), op).unwrap();
     }
-    StagedProgram::link_with_bindings(
+    Published::link_with_bindings(
         product,
         Bindings {
             native: Some(Arc::new(bindings)),
@@ -238,11 +238,11 @@ fn link<T: StorageType>(
 // Replace only the chosen leaf. Its native operands address the same
 // importer, and neither initializer is writable through this input.
 fn replace(
-    base: &StagedProgram,
+    base: &Published,
     product: &VerifiedCompactProgram,
     name: &str,
     cancel: &CancellationToken,
-) -> StagedProgram {
+) -> Draft {
     let program = product.program();
     let module = &program.modules[program.root.index()];
     let body = program

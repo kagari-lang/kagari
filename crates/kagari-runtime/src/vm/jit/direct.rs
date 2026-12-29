@@ -303,8 +303,8 @@ mod tests {
         );
         emit(body, Opcode::ReturnUnit, Operands::None);
         let linked = link_projected(verify(product), &cancel).unwrap();
-        let entry = linked.image.entry().unwrap();
-        let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
+        let entry = linked.revision.entry().unwrap();
+        let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
         vm.with_execution([1, 1], &cancel, |execution| {
             execution.enter(entry, &[]).unwrap();
             execution
@@ -371,9 +371,9 @@ mod tests {
         next.functions[0].words[4] = encode(Opcode::Trap, Operands::None).unwrap().as_words()[0];
         let draft = patch::bodies(&first, wire_draft(next));
         let next = patch::prepare(&first, &draft, &cancel).unwrap();
-        assert_eq!(next.function_ref(&helper).unwrap().index(), 1);
-        let entry = next.image.entry().unwrap();
-        let mut vm = Vm::dedicated(next.image, RuntimeLimits::default());
+        assert_eq!(next.next.function_ref(&helper).unwrap().index(), 1);
+        let entry = next.next.revision.entry().unwrap();
+        let mut vm = Vm::dedicated(next.next.revision, RuntimeLimits::default());
         vm.with_execution([0, 1], &cancel, |execution| {
             execution.enter(entry, &[]).unwrap();
             let caller = execution.scratch.frames[0];
