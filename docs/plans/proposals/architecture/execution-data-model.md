@@ -32,10 +32,16 @@ reentry changes neither. Validate authority, liveness and generation independent
 
 ### 2. Keep one storage owner, not one stack format
 
-Candidate private Rust shapes; paths and type names in sketches are local.
-Use inline headers, no boxed sub-stacks. Group fields for disjoint borrows;
-keep the flat [Scratch](../../../../crates/kagari-runtime/src/vm/scratch.rs)
-layout where grouping would worsen dispatch or borrow granularity.
+**Storage options over one contract.** [Native call ABI](../native-call-abi.md)
+prioritizes Cranelift JIT `UserStackMap` + FP-chained segments (with a frozen
+`NativeView` return-PC index and minimal dynamic `tail_elided` state) behind
+the shared semantic contract below, while keeping a simplified fixed-cursor
+shadow root bank (`MachineBanks` without `cursor mask` or mandatory hot-path
+`RawCapture`) as a fallback and keeping AOT paths decoupled. The sketches below
+illustrate the shared segment, bridge, guard and Scratch accounting obligations;
+use inline headers, no boxed sub-stacks, and keep the flat
+[Scratch](../../../../crates/kagari-runtime/src/vm/scratch.rs) layout where
+grouping would worsen dispatch or borrow granularity.
 
 ```rust,ignore
 struct Scratch {
@@ -54,9 +60,11 @@ struct VmBanks {
     images: Vec<Selection>,
 }
 
+// Fallback/historical shadow-bank sketch; Cranelift JIT prioritizes UserStackMap +
+// FP segments and v1 defers any mandatory hot-path RawCapture bank.
 struct MachineBanks {
     roots: Vec<GcSlot>,
-    captures: Vec<RawCapture>,
+    captures: Vec<RawCapture>, // deferred beyond v1
     segments: Vec<SegmentStart>,
 }
 ```
@@ -87,6 +95,8 @@ struct MachineBanks {
 ### 3. Segment starts, not per-call links
 
 ```rust,ignore
+// Fallback/historical shadow-bank sketch; v1 defers hot-path RawCapture banks
+// and recovers physical frames on demand with minimal dynamic tail_elided state.
 struct SegmentStart { ingress: usize, roots: usize, captures: usize }
 #[repr(C)]
 struct SiteKey { binding: u32, site: u32 }
@@ -129,12 +139,12 @@ machine code pushes another one. No segment crosses a wait.
   publishes requested additions. Refresh bases even on failure. No inspection
   during reserve. At a stop validate raw tags before decoding. No Rust `bool`,
   enum, dropping carrier or `Vec` header in generated storage.
-- On inspectable paths append one capture per suspended **physical** caller;
-  publish the current physical site **before** any potentially inspecting or
-  reentrant exit. Keep it through repeated captures and nested drives; pop it
-  on resume or unwind. For inspection merge each range in place of
-  its ingress frame, innermost first, counting the ingress once. Keep the
-  [trace limit and symbol ownership](../../../../crates/kagari-runtime/src/vm/backtrace.rs).
+- Under the deferred shadow-bank / `RawCapture` sketch (not v1), inspectable
+  paths would append one capture per suspended **physical** caller; in v1
+  `Backtrace::capture()` recovers physical callers on demand from frozen
+  `NativeView` PC metadata plus minimal dynamic `tail_calls_elided`, merging
+  each segment in place of its ingress frame, innermost first, counting the
+  ingress once. Keep the [trace limit and symbol ownership](../../../../crates/kagari-runtime/src/vm/backtrace.rs).
   Inline failures use logical sites, not made-up physical frames. No roots does
   not mean no trace; no trace does not mean no fault origin.
 
@@ -173,23 +183,20 @@ and [stress](managed-memory.md#p0--h2-schedule-an-operation-then-exercise-its-re
 ### 4. One destination per drive, not per frame
 
 ```rust,ignore
-struct BridgeSink { segment: usize, key: SiteKey, root_end: usize }
+struct BridgeSink { segment: usize, key: SiteKey, destination: BridgeDestination }
 ```
 
 `BridgeSink` is a non-copyable local of the synchronous bridge. `segment` is a
 live stack index, not a reusable handle. `key` identifies the **caller's**
-operation and therefore the expected transport. Freeze `root_end` as B's
-**continuation-only** end from its checked base and site width. For
-`[A live, B result, B last-use input]` that is 2, not the published input
-end 3. Preserve the full prefix through collecting admission; after C owns
-its inputs trim to 2 without a stop. A failed admission never commits.
-For a rooted result put its dedicated home last in that continuation. Derive
-`root_end - 1` with checked subtraction only for that layout; require the
-saved end to match the restored prefix and the home to lie in B's reservation.
-No arbitrary output index. Rootless results use no slot; Unit needs no payload.
-Return scalar words in a checked local reply to
-the generated caller, not in the outer completion. Keep ordinary `ReturnTo`
-and VM-to-VM fast returns unchanged. No sink in every `CallFrame`.
+operation and therefore the expected transport. `destination` binds the caller's
+protected result home (a caller-owned reply/stack home under `UserStackMap`, or
+a checked continuation-only `root_end` suffix under the shadow-root fallback)
+and saved VM floor. Preserve last-use inputs through collecting admission;
+release or clear relinquished inputs once C owns them without a stop. A failed
+admission never commits. Rootless results use no root slot; Unit needs no
+payload. Return scalar words in a checked local reply to the generated caller,
+not in the outer completion. Keep ordinary `ReturnTo` and VM-to-VM fast returns
+unchanged. No sink in every `CallFrame`.
 
 ```text
 machine A → private B → VM C → Host → machine D

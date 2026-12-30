@@ -42,21 +42,21 @@ of four otherwise. Length five can issue eight logical slot writes. Large
 arrays use slice fill and a cleared card tail. Count actual emitted stores
 separately from required bytes. A literal's fixed reservation is not this leaf.
 
-**Private experiment.** [Exec's `JitVmCtx::repeat_ref`](../../../../crates/kagari-exec/src/jit.rs#L1679-L1682)
-returns a finished object. Never reinterpret its success as permission to fill.
-Give the trial a distinct private `reserve_repeat_ref` callback: same evaluated
-seed and length, but success grants an exclusive header-ready object whose
-**tail is uninitialized**. Runtime owns the claim; the generated caller owes
-exactly one non-interruptible fill and root store. No public API or Compact hint.
+**Converged decision (cancelled `reserve_repeat_ref` callback).** Replacing
+`repeat_ref` with a separate `extern "C" reserve_repeat_ref` that lends an
+uninitialized tail across the C ABI was tested in a Cranelift 0.139.1 Release
+prototype on Storage's depth-7 tree and yielded only ~0.7% total speedup with
++50% code growth. The prototype retained the C-ABI call, `catch_unwind`,
+`renew_leaf`, class lookup and 128 B rounding on lengths 8–10. Isolating the
+cost of the ABI crossing requires an equal-charge control. **Cancel the
+`reserve_repeat_ref` uninitialized-tail C-ABI contract.** Keep the existing
+finished Runtime leaf as fallback, and pursue inline JIT dynamic allocation in
+[Topic 2 Stage 2](../gc-heap-and-collections.md#stage-2--core-allocation-competition-json-stringslice-and-streamlined-pacing)
+(comparing enhanced W6 inline class dispatch + 80/96 B classes against full
+non-moving Immix 32 KiB bump blocks, both using the binary 8/4/2/1 fill below).
 
-**Lowering obligation.** Shared codegen binds callback identity, signature,
-context offset, pre-point homes, miss successors and the mandatory finish to
-this final site. [12](native-backends.md#4-close-the-evidence-after-layout)
-must prove that obligation survives target lowering, clobbers and fixups on
-all successors. Without proof select the finished leaf or ordinary effect
-before entry. Invalidate incompatible prepared, JIT and AOT products on any
-context or callback-contract change; reject mismatches at admission even if
-pointer signatures agree. Never rebind a live caller to the other contract.
+The preflight, aliasing, initialization-completeness and binary-fill invariants
+below remain the reference contract for any inline dynamic `repeat_ref` lowering:
 
 ```text
 clean miss before canonical preflight → ordinary repeat, including its poll
@@ -74,18 +74,20 @@ stopped → Runtime cleanup, never a retry
    Test the short bound on the full `u64` **before** requesting a claim.
    No count speculation before its effects, truncation, stale bank address,
    or cutover from `from_fn`, an explicit literal or a published `fill`.
-2. **Reserve.** [09 Runtime](managed-memory.md) alone owns reservation, GC
-   eligibility, revocation and retirement. Keep `ArrayLayout`, exact class,
-   live charge, pressure, quota and bitmap supply identical. Use the existing
-   noncollecting decision with checked extent and current ceiling, not a
-   cached bound. No page attachment, new size classes, lease across repeats
-   or assumed nursery. Unavailable proof, revoked permission, class miss or
-   an individual allocation cannot yield a writable tail. A clean miss consumes
-   neither slot nor charge. On a hit Runtime charges once, writes the ordinary
-   header and lends only the initialization scope for that fresh object.
-   Keep the object base for the result and derive the tail from the checked
-   [Exec geometry](../../../../crates/kagari-exec/src/heap.rs); no second lookup
-   or fallible register-to-root conversion may follow the claim.
+2. **Reserve.** [09 Runtime](managed-memory.md) alone owns GC eligibility,
+   revocation, quota and retirement; generated fast paths consume only the
+   active machine credit and checked `ArrayLayout` / extent against the current
+   ceiling (not a cached bound). Preserve W6's existing geometry invariants
+   when comparing controls (no page attachment, cross-repeat lease or assumed
+   nursery on fast hits); in [Topic 2 Stage 2](../gc-heap-and-collections.md#stage-2--core-allocation-competition-json-stringslice-and-streamlined-pacing),
+   Arm A extends W6's inline class table with 80/96 B classes while Arm B uses
+   non-moving Immix 32 KiB bump blocks — both without a C-ABI Runtime leaf call
+   on fast hits. Unavailable proof, revoked permission, class/line miss or an
+   individual allocation takes the clean miss path and consumes neither slot
+   nor charge. On a hit, charge exact bytes once, write the ordinary header,
+   derive the tail from checked [Exec geometry](../../../../crates/kagari-exec/src/heap.rs)
+   and allow no second lookup or fallible register-to-root conversion before
+   fill completes.
 3. **Initialize.** Compare a generated straight-line sequence for `0 ≤ n < 16`
    (four guarded groups, not a validity limit). For widths 8, 4, 2, 1 in order,
    if the bit is set, write that many copies of the saved slot at the cursor
@@ -95,9 +97,10 @@ stopped → Runtime cleanup, never a retry
    Lengths outside the experiment keep today's leaf or general operation.
 4. **Publish.** From successful claim through the destination root store:
    no call out, poll, allocation, unwind, reentry, deopt, trap or fallback.
-   Include the leaf return in that proof; renew writable access **last** after
-   conflicting projections. Check emitted control flow and clobbers, not just
-   source annotations. No escaped address or partial object in a root map.
+   On any fallback leaf or refill return, renew writable access **last** after
+   conflicting projections (fast inline Stage 2 hits stay entirely inside
+   generated code without a C-ABI leaf return). Check emitted control flow and
+   clobbers, not just source annotations. No escaped address or partial object in a root map.
    If this cannot be guaranteed, keep initialization inside Runtime. Freshness
    ends at a possible collection; subsequent writes into an old ring or parent
    use ordinary barriers. Do not fuse them with construction.

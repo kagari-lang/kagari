@@ -1,9 +1,11 @@
 # Shared native lowering proposal
 
-**Queued for review, not authorized.** CG01–05 and the three design questions
-remain open. No migration, deletion, acceptance waiver or change to the
-order of other plans has been approved. The gates below belong to the
-proposal; they are neither evidence of delivery nor new release requirements.
+**Converged decision: reject the universal `BackendBuilder` rewrite (`CG01–05`).**
+Keep and extend the existing `Emit` and `Memory` traits in `kagari-codegen`
+incrementally only when a second backend (LLVM) actually implements a given
+operation. Do not rewrite Cranelift-only paths (`lower/managed/`) behind a
+generic trait or introduce a third IR. See [compiler optimization](compiler-optimization.md)
+and [12 · Native backends](architecture/native-backends.md).
 
 ## Current implementation
 
@@ -26,7 +28,7 @@ evaluated independently of the proposed common builder.
 | Owner | Proposed responsibility |
 | --- | --- |
 | `kagari-codegen` | Derive call effects, ordered arguments, result shape, logical scopes, failure edges and live managed values on the optimized Kagari graph. Specify who protects each input, continuation and output at a collecting transfer. |
-| Machine backend | Choose the private convention, registers, spills and frame layout. Preserve each surviving site, its scope and its addressable shadow slots through final emission. |
+| Machine backend | Choose the private convention, registers, spills and frame layout. Preserve each surviving site, its scope and its backend-selected root storage (`UserStackMap` slots or shadow-slot fallback on Cranelift JIT; fixed-frame banks on LLVM AOT) through final emission. |
 | `kagari-exec` | Define shared entry and helper contracts and the metadata needed to identify a suspended operation in its owning image. Keep compiler IR and target register numbers out of Compact. |
 | `kagari-runtime` | Admit the selected image and stack bound. Visit the published root prefix through the shared scanner and preserve leases through cleanup. An AOT host needs no compiler. |
 
@@ -45,65 +47,43 @@ addresses and root contents. Reload from the owning invocation and rebuild
 derived addresses. Preserve these effects through final optimization and
 linking, including inlining and tail decisions.
 
-- **Cranelift.** Keep private spills separate from the shared shadow area.
-  Use the admitted cursor layout. Neither frame chains nor user maps are required.
+- **Cranelift.** Keep private spills separate from Runtime banks. Under the
+  converged [native call ABI](native-call-abi.md), Cranelift JIT prioritizes
+  `UserStackMap` + FP segments behind the shared semantic contract (with
+  fixed-cursor shadow slots as fallback).
 - **LLVM.** Keep [banked operations](../../../crates/kagari-codegen-llvm/src/function/banks.rs)
-  under the [existing root plan](../llvm-aot.md#roots-and-managed-objects)
-  until their consumers migrate. Make the banks visible through the invocation. Reject unsound memory attributes and verify the optimized path.
+  and its verified fixed-frame path under the [existing root plan](../llvm-aot.md#roots-and-managed-objects)
+  independently of Cranelift JIT's physical stack walker. Make banks visible
+  through the invocation, reject unsound memory attributes and verify the
+  optimized path.
 
 Test a sole surviving caller reference, last-use input, relocated alias
 and rootless inspection on each applicable route. Validate private layouts,
-bounds, expected sites and cleanup before admission. Follow the
-[optional map decision](native-call-abi.md#remaining-steps-and-acceptance)
-for any future backend-specific decoder or statepoint experiment.
+bounds, expected sites and cleanup before admission. Follow the [cutover and paired measurement gates](native-call-abi.md#remaining-steps-and-acceptance)
+for Cranelift JIT `UserStackMap` validation, shadow-root fallback and any
+future LLVM statepoint experiment.
 
-## Proposed migration and acceptance conditions
+## Rejected universal builder scope (archived)
 
-The proposal would move physical optimization and lowering into
-`kagari-codegen` behind a typed builder, leaving target APIs in thin
-adapters. Each proposed step requires existing test parity as well as
-its own evidence. The original size estimates are not a new measurement.
+The former `CG01–05` migration (`BackendBuilder` / `ClifBuilder` /
+`MockBuilder` / `LlvmBuilder`, unified `EffectDesc` / `PassPipeline` rewrite,
+moving Cranelift's `lower/managed/` behind a generic trait, and the three
+former design questions on cold capture, shared MIR/codegen helpers and
+CG01/BX01/PL01 ordering) is **rejected**. A textual mock cannot establish
+machine layout, clobbers or stack safety, and rewriting Cranelift-only paths
+behind a universal trait adds indirection without a second consumer.
 
-| Phase | Proposed change | Proposed acceptance gate |
-| --- | --- | --- |
-| CG01 | Define `BackendBuilder`, `IrType`, `MemHint` and `RtHelper`; implement `ClifBuilder` and a deterministic `MockBuilder`. | Migrate `lower/emit.rs`, `lower/flow.rs` and `lower/abi.rs` to `ClifBuilder`. All existing Cranelift JIT/AOT tests must pass with bit-identical results and no performance regression. |
-| CG02 | Introduce `EffectDesc`, `GuardFact`, `OptContext` and `PassPipeline`; port guards, escape, inlining and memory passes to a uniform trait. | Pass existing guard, interval and escape tests. Demonstrate bounds-check elimination and `PhysicalLicmPass` with `MockBuilder` on array and loop benchmarks. |
-| CG03 | Share [call and safepoint obligations](#shared-calls-and-safepoints) in codegen. Keep physical placement in each backend. | Check logical handoffs in the mock and final locations on real targets. Require GC stress coverage of collecting calls and reentry. |
-| CG04 | Move managed arrays, strings, objects and buffers, plus direct calls, closures and page-table fallback, onto the builder. | Reduce the proposed Cranelift translation layer from the original 4,000+ lines to fewer than 1,000. Require VM/JIT equivalence and equal or better throughput on all four `kagari-demos` smoke workloads: `retro-gb`, `retro-nes`, `factory-sim`, `voxel-craft`. |
-| CG05 | Connect `LlvmBuilder` and BX04 `ExchangeBuffer` loop-invariant code motion to the same pipeline. | Demonstrate hoisted direct `ExchangeBuffer<T>` access in both Cranelift JIT and LLVM AOT from a single `EffectDesc` registration. |
+Retained guardrails when extending `Emit` and `Memory` incrementally:
 
-## Recommendations for evaluation
-
-Compare the proposed builder with extending the existing traits on a real
-operation. Check emitted control flow, calls, roots and traps in both targets.
-A textual mock cannot establish machine layout or stack safety. For CG03,
-compare the targets' physical options, transfer points and measured costs.
-Deletion requires a working replacement and
-[handoff evidence](../native-execution.md#root-handoff-before-frame-retirement).
-
-For CG05, [BX04 JIT](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers)
-requires a shipped BX02 path and measured repeated checks. The proposal
-does not authorize BX02, LLVM buffer access or C projection. Prove backing
-identity, authority, extent, aliasing and borrow lifetime on every path,
-including zero iterations, cancellation, reentry and failure. Reacquire
-after invalidation. A memory hint or effect flag cannot grant a loan.
-
-## Open design questions for review
-
-1. **Cold capture.** Should `guard_or_cold` emit a borrowed `FnOnce(&mut Self)`
-   immediately into a pre-created block marked with `set_cold_block`, or
-   queue boxed closures for later emission? The original recommendation
-   favors immediate emission to avoid boxing and `'static` captures. Compare
-   actual target layout, branch arguments, trap order and untaken arms.
-2. **Analysis sharing.** Should MIR and codegen share a small pure helper for
-   dominance, loop forests or intervals, or keep independent algorithms?
-   Compare edge conventions and proof lifetimes. Neither option may require
-   source analysis to verify or load a standalone executable.
-3. **Ordering.** Where would CG01 fit relative to BX01 and PL01? Should a
-   builder precede BX04 and any still-unimplemented LLVM work? The original
-   question included LA01, whose scalar path now exists. Assess migration
-   of that consumer separately from future LA work. No new dependency or
-   priority follows from the existing implementation.
+- Extract a primitive into `kagari-codegen` only when a second backend (LLVM)
+  actually implements it, verifying emitted control flow, calls, roots and
+  traps on real targets; deletion requires a working replacement and
+  [handoff evidence](../native-execution.md#root-handoff-before-frame-retirement).
+- Keep [BX04 JIT](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers)
+  gated on a shipped BX02 path and measured repeated checks. Prove backing
+  identity, authority, extent, aliasing and borrow lifetime on every path
+  (including zero iterations, cancellation, reentry and failure), reacquiring
+  after invalidation; a memory hint or effect flag cannot grant a loan.
 
 ## C6 and B2: remaining shared work
 

@@ -1,230 +1,216 @@
-# Unified compiler optimization architecture
+# Compiler optimization, JIT/AOT middle-end and reload invalidation
 
 ## Status and links
 
-Design proposal only, based on `main @ 16f48867e` after the reload/JIT ownership split.
+Converged candidate design (Topic 3); implementation is deferred.
 [Architecture](../../architecture.md), [execution](../../spec/execution.md),
 [JIT](../../spec/jit.md), [Compact bytecode](../../spec/bytecode.md),
 [module activation](../../spec/module-activation.md) and
-[codegen backend](../../spec/codegen-backend.md) own shipped contracts.
-Coordinate with [native execution](../native-execution.md),
-[value layout](../value-layout.md), [reload follow-ups](reload-followups.md),
-[shared codegen](shared-codegen.md), [native call ABI](native-call-abi.md),
-[GC, heap and collections](gc-heap-and-collections.md) and
-[JIT and nursery research](jit-and-nursery.md).
+[codegen backend](../../spec/codegen-backend.md) remain authoritative.
+
+Aligned with [Architecture overview](architecture-overview.md),
+[03 · Compiler & MIR](architecture/compiler-and-mir.md),
+[06 · Linking & code management](architecture/linking-and-code-management.md),
+[11 · Native optimizer](architecture/native-optimizer.md),
+[shared codegen](shared-codegen.md), [native call ABI](native-call-abi.md)
+and [GC, heap and collections](gc-heap-and-collections.md).
 
 ## Goal and non-goals
 
-Replace the current six overlapping optimization layers with **two orthogonal
-optimization domains** separated by **one zero-optimization verification boundary**:
+Close the remaining JIT-code gaps on AWFY (`CD 2.01x`, `DeltaBlue 2.07x`,
+`Queens 1.97x`, `Bounce 1.73x`, `Havlak` JIT share) and cut wasted Eager/Tiered
+compilation work **without** breaking source-free `.kbc` admission, VM/AOT-load
+feature boundaries (`scripts/check_features.py`), cancellation poll invariants
+or hot-reload recovery (`retained`/`rebound`).
 
-1. **Static / interpreter domain (`kagari-mir` + `compact_emit` + VM engine):**
-   reload-immune optimizations (fixed-target static inlining, local SSA passes,
-   register coloring, superinstruction fusion and low-overhead VM dispatch).
-2. **Zero-optimization portable boundary (`kagari-bytecode`):**
-   memory and type safety verification only, with zero SROA, zero loop
-   reverse-engineering and zero JIT SSA lifting.
-3. **Dynamic / JIT and AOT domain (`kagari-codegen` + `cranelift` / `llvm`):**
-   a single in-place mutable SSA optimizer consuming verified Compact plus the
-   frozen `ProgramImage`, emitting exact `Dependency` keys into `JitSnapshot`.
+**Explicitly rejected directions (do not re-introduce):**
 
-**Non-goals:** Do not trim language expressiveness (keep GATs, associated
-types/constants and blanket impls), weaken source-free `.kbc` safety, weaken
-hot-reload or trap/effect ordering, invent a third IR beside MIR and `kagari-codegen`
-SSA, or couple this pipeline to one GC implementation.
+- Wholesale relocation of `kagari-bytecode/src/native/` + `kagari-exec/src/jit.rs`
+  or deleting `verify/{groups,frame,iteration}` and `code/fixed/ranges.rs` (VM
+  and `aot-load` consume `ProjectionFacts::prepare`, `local_roots` and counted
+  iteration, and feature checks forbid linking `kagari-codegen` into them).
+- Deleting `general` recovery or `tier/retained.rs` (`JSON`, `DeltaBlue`, `CD`
+  and `Havlak` wrappers already rely on `general` on first run when `PROOF_FANOUT`
+  rejects `current`, and dropping `retained.rs` risks 385.75x reload cliffs).
+- Making `origins::verify` debug-only (it enforces Release cancellation-poll
+  coverage on SSA cycles, scope provenance, hidden receivers and borrowed roots).
+- Partial Cranelift `AliasRegion` tagging in `payload.rs` alone, blanket
+  managed `readonly`, or global Eager `OptLevel::Speed` (+10.4% compile time
+  with no warm gain in prior controls).
+- Unmeasured in-place `OptFunc` dirty-flag mutation, universal `BackendBuilder`
+  (`CG01–05`), generic MIR fixed-library inlining, unconditional MIR `Range`
+  lowering, or copying a flat `Box<[*const PreparedFunc]>` on every reload commit.
 
 ## Key decisions and invariants
 
-### 1. Collapse six fragmented layers into two domains
+### 1. Unified execution modes and clear fact ownership across crates
 
-Today optimization work is split across (1) `kagari-mir/passes`, (2) `compact_emit`,
-(3) `kagari-bytecode/verify/{groups,frame,iteration}` (~3k LOC of SROA and loop
-recovery inside the verifier), (4) `runtime/code/compiled.rs`, (5) a two-pass
-`kagari-codegen/compact/graph` (`expand` -> `memory`) plus ad-hoc workarounds
-(`prefix.rs`, `sink.rs`, `Graph::edit` whole-body cloning), and (6) Cranelift
-`OptLevel::None` with dropped `Area` alias metadata and ~850 LOC of unshared
-`managed/` lowering.
+Keep the existing pipeline stages and present three clear product tiers (five
+execution/deployment strategies) with explicit SDK boundaries instead of
+merging crates or adding a hidden `Auto` switch:
+
+| Mode | Product role | Optimization & binding | Hot reload |
+| --- | --- | --- | --- |
+| **VM** (default) | Zero compile, tiny footprint, WASM, debugging, one-shot scripts | Portable MIR + optional link prep (`groups`, `frame`, `Range`) | Full |
+| **Eager JIT** (Cranelift) | Primary workhorse for small projects, short compute scripts, benchmarks, `require_jit_entry` | Shared `Graph::optimized(Current)` + foreground full compile | Full (with `retained`/`rebound`) |
+| **Tiered JIT** (Cranelift) | Primary workhorse for large projects controlling startup compile latency | Same optimizer (`Current`); zero foreground machine compile, on-demand background worker (`LOOP=8`/`COLD=64` entry sampling; note projection still runs at link until deferred) | Full |
+| **Reloadable AOT** (Cranelift DLL) | Compiler-free offline deployment with compatible bytecode patches (`AllowFallback`) | Shared `Graph::optimized(Rebindable)` + single-function `Guards` (restoring dropped `object_bodies` guards while keeping `requires_core` admission); zero cross-function inline | Bytecode patches under `AllowFallback` (rejected under `RequireEntry`) |
+| **Static AOT** (LLVM DLL) | Compiler-free fixed deployment targeting deep offline optimization | Shared `Graph::optimized(Rebindable)` + `Schedule::offline` scalar `fastcc` DAG + LLVM O2; bounded static inlining deferred to P3 until synthetic 24-bit trap/20-bit poll origins, single-function fallback and LA02 Win64 stack reconciliation land | Prohibited |
+
+- **Explicit SDK & Runtime API (`EngineBuilder` + low-level config):** Replace
+  the asymmetric `with_jit()` / `with_tiered_jit()` and implicit
+  `require_jit_entry` fallback (which silently forces Eager on Tiered or starts
+  an unused worker) with explicit `with_jit(JitMode::Eager | JitMode::Tiered)`.
+  Keep `AotPolicy` (`RequireEntry` vs `AllowFallback`) and `link_aot` separate.
+  Do not add an `Auto` mode based on function/KBC size. Split the
+  [current JIT test](../../../crates/kagari/tests/compact_jit/tiered.rs#L476-L546)
+  into three cases:
+
+  1. Replace the implicit Eager success with explicit rejection of
+     `Tiered + require_jit_entry` in both setting orders through `EngineBuilder`
+     and low-level post-construction configuration (`api/engine.rs`,
+     `compact/jit.rs`). Apply the same checks to `VM + require_jit_entry`.
+  2. With explicit `Eager + require_jit_entry`, verify native entry on the
+     first call and after hot reload. Reject an unsupported entry replacement
+     and verify that the prior native entry still runs.
+  3. Preserve interpreter fallback for non-required functions, including an
+     over-budget replacement of `step` while `main` remains native.
 
 ```text
-Source -> kagari-mir (Domain A1: fixed static inline + local SSA + int Range loops)
-       -> compact_emit (Domain A2: coloring + fusion + FrameMap bitsets)
-       -> kagari-bytecode (0-opt linear verifier + 3-section Exec/Reload/Debug .kbc)
-            |--> VM engine (flat call table, single-word Direct/Immediate, no body.values)
-            +--> kagari-codegen (Domain B: Lift -> Inliner -> SSA Loop -> Emit/Memory)
-                   +--> Cranelift (Area AliasRegion + Speed) / LLVM (!tbaa)
+Compiler / MIR        -> reload-independent static passes + committed demand
+Verified Compact      -> (1) mandatory legality verification -> (2) optional link prep
+Runtime Link Prep     -> provider/slot/version authorization -> VM | Native projection
+kagari-codegen        -> private-candidate atomic SSA optimizer (inline, escape, memory,
+                         guards, liveness, Release origins::verify, dependencies)
+Cranelift / LLVM      -> JIT (Eager / Tiered: Current) vs AOT (CL Reloadable / LLVM Static)
+Runtime Publication   -> exact reverse dependency index, revocation, retained/rebound
 ```
 
-| Crate | Authoritative responsibility | Removed / moved out |
-| --- | --- | --- |
-| `kagari-mir` | Fixed-target static inlining, local SSA passes, built-in integer `Range` lowering | No replaceable-slot inlining; shrink `UpdateEvidence` from `Vec<CanonicalInstruction>` to digest-only static checks |
-| `kagari-compiler` | Lowering, specialization, slot coloring, bytecode fusion, `FrameMap` emission | Drop `CheckedModule` after MIR emit; remove triple cold verification |
-| `kagari-bytecode` | 3-section `.kbc` codec, single-pass `O(N)` verifier, module/patch contracts | Delete `verify/{groups,frame,iteration}` (~3k LOC); move `native/` (5.8k LOC) |
-| `kagari-exec` | Minimal shared ABI, layouts, identities and contracts | Move `src/jit.rs` (1.8k LOC JIT IR) into `kagari-codegen` |
-| `kagari-runtime` | VM execution, GC, Host/Native boundaries, `ProgramImage`, `JitSnapshot` | Retire `body.values` dual frame, `tier/retained.rs` (136 LOC), `arm64/segment.s` |
-| `kagari-codegen` | Sole JIT/AOT middle-end: lift, inline, SSA passes, guards, shared `Emit`/`Memory` | Keep machine regalloc/isel in backends |
-| `cranelift` / `llvm` | Target codegen, alias propagation, shadow slot emission, backend optimization | No per-backend semantic lowering; no optional JIT `general` dual compile |
+- Separate **mandatory verification** from **optional link preparation**
+  (grouping, frames, `Range` recognition) so optional optimization failures
+  never reject valid Compact bytes.
+- Keep `ProjectionFacts::prepare` shared with VM and `aot-load`; narrow
+  `kagari-exec`'s IR surface incrementally by moving optimizer-only state
+  (`WorkingSet`, `FrameFits`, `Probe`, `ReleaseWindow`) into `kagari-codegen`
+  and splitting `PollSite::in_frame` encoding from compile-time scope lookup.
+- Keep `Emit` and `Memory` traits; extract operations from Cranelift's
+  `lower/managed/` only when a second backend (LLVM) actually implements them.
 
-### 2. Domain A: interpreter and static optimization (reload-immune)
+### 2. Cranelift 0.139.1 aliasing and optimization policy
 
-**A1. Fixed-target MIR static inlining.**
-Ordinary replaceable slots are never inlined into `.kbc`, preserving hot reload
-and async `ParkedFrame` resume safety (see [reload follow-ups](reload-followups.md)).
-Before local [MIR passes](../../../crates/kagari-mir/src/passes.rs), add a bounded
-static inliner strictly for reload-immune callees:
+- **Dynamic `AliasRegion` requires a complete access inventory.** Cranelift
+  0.139.1 (`alias_analysis.rs`) treats untagged accesses as an implicit `other`
+  region **disjoint from every named `AliasRegion`**. Never enable `AliasRegion`
+  in `lower/payload.rs::flags` alone: object construction (`lower/allocation.rs`),
+  `managed.rs::prefix_word`, `call.rs::field_argument`, `direct.rs` and
+  `payload.rs` must share a complete region assignment first. Merge `Unaligned`
+  with `Elements` (matching LLVM's 4 TBAA classes).
+- **No blanket managed `readonly`.** `Area::Header` covers mutable GC flags and
+  card bytes (`barrier()`), and `JitBanks` moves across callbacks/reentry
+  (`refresh_jit_banks`). Mark `readonly` only on individually proven immutable
+  context fields (`struct_epoch`, `cancel_flag` pointer, never the atomic flag
+  target itself).
+- **Selective e-graph over global `Speed`.** Because `lower.rs` already runs
+  explicit `egraph_pass` on loops/installed/scoped functions, `OptLevel::Speed`
+  mainly expands e-graph coverage at higher compile cost. Keep selective
+  e-graph on Eager (testing `Speed` only on Tiered workers and offline AOT,
+  ensuring post-optimization CLIF verification remains intact).
 
-1. Non-escaping local closures and synthetic compiler wrappers (`ProtocolHelper` /
-   `BridgeWrapper`), which share the caller's lexical `Unit` and have no ordinary slot.
-2. Small leaf helpers in fixed installation infrastructure (`Core` / `Alloc` / `Std`,
-   e.g. `Option::unwrap_or`, `Option::is_some`, `Result::is_ok`, `Vec::len`, `min`/`max`).
-   When a fixed generic helper invokes a user callback, inline only the outer loop and
-   keep the user call on its ordinary slot.
-3. Optional intra-package small helpers only under an explicit `--no-reload` build.
+### 3. Eliminate wasted code emission without breaking recovery
 
-*Causality:* For `val v = opt.unwrap_or(0)`, old MIR emits a full `CallDirect`
-blocking constant folding and local promotion in pure VM/WASM builds; fixed MIR
-inlining collapses it into one tag test before `promotion`, `cse` and `fusion`,
-without introducing any runtime invalidation table.
+- **Attribute compile cost first.** Extend `KAGARI_JIT_PLAN_TIMES` to split
+  projection, graph, inline, analysis, `origins::verify`, `current`, `general`,
+  `core`, `adapter`, e-graph, and rejected `current` counts.
+- **Cut doomed emissions before touching `general` semantics:**
+  1. Move final structural assumptions ahead of emission and share one bounded
+     proof walker (`PROOF_FANOUT` / `RECOVERY_WORK`) between codegen and
+     Runtime. Skip doomed public `current` wrappers while preserving distinct
+     internal states (complete single-copy vs general-only pending recovery vs
+     private-only) so retry/sampling is never suppressed.
+  2. Separate private machine records (`private core` bytes, origins, stack
+     bounds, dependency evidence) from public ABI adapters/generals in
+     `JitImage` and `jit::validate`, dropping redundant public adapters for
+     private-only imports.
+  3. Retain `general`, `Selection::detached`, and `Selection::retained`
+     (`rebound`) so hot retained closures and tight-stack callers stay native.
+     Trial Eager parallel machine compilation (`Context::compile` + ordered
+     `define_function_bytes` via `try_for_each_ordered`, 1/2/4 jobs) in P2 only
+     after P0 attribution shows machine compilation dominates Eager startup;
+     trial optional Tiered lazy `general` only in P3.
 
-**A2. Front-loaded integer `Range` loops and leaner MIR.**
-Lower `for` loops over standard `core::ops::Range<Int>` / `RangeInclusive<Int>`
-directly to counted integer loops in MIR (preserving once-only bound evaluation,
-overflow policy and taken backedge polls), delivering counted loops uniformly to
-VM, JIT and LLVM AOT (today [`code/compiled.rs`](../../../crates/kagari-runtime/src/code/compiled.rs)
-only enables them for JIT) while deleting
-[`verify/iteration.rs`](../../../crates/kagari-bytecode/src/verify/iteration.rs)
-(592 LOC) and [`code/fixed/ranges.rs`](../../../crates/kagari-runtime/src/code/fixed/ranges.rs)
-(284 LOC). Switch [`mir/verify/analysis.rs`](../../../crates/kagari-mir/src/verify/analysis.rs)
-to block-entry/exit liveness (replacing per-instruction `PointAnalysis`), skip
-redundant pre-opt `analysis::build` before [`mir/passes.rs`](../../../crates/kagari-mir/src/passes.rs)
-(which discards it via `into_unverified()` and re-verifies after optimizing),
-and replace the four `BTreeMap<usize, _>` slot tables in
-[`MirFunction`](../../../crates/kagari-mir/src/function.rs) (`semantic`/`carriers`)
-with dense `Vec<SlotType>`.
+### 4. Optimizer commit model and targeted runtime wins
 
-**A3. Proof-carrying `FrameMap` and three-section `.kbc`.**
-Because `CompactFunction` already fixes static slot types per bank (`refs` / `scalars`),
-attach a compact `FrameMap` (one `init_bitmap` per block entry, ~8 B for `<=64` locals;
-one `live_refs_bitmap` per `Await`). External `.kbc` verification becomes a single
-linear `O(N)` bitwise check while remaining zero-trust. Split `.kbc` into **Exec**
-(hot), **Reload** (loaded only for live installations) and **Debug** (lazy on
-backtrace/debugger). Pre-validate compiled-in Core/Alloc/Std images at Rust build time.
+- **Unified private-candidate atomic commit:** Unify `Graph::edit` and
+  `Expander::transform` behind one private-candidate commit that publishes body,
+  facts and `memory_assumptions` together (fixing post-`edit` assumption
+  insertion in `memory.rs`), keeping Release `origins::verify` on transformed
+  bodies and full-solve `Guards::analyze`. Pull this commit refactor ahead of
+  P2 if any earlier rewrite pass depends on atomic body/facts/assumption
+  publication. Trial selective fixed-CFG `liveness` repair only if compile
+  profiling justifies it.
+- **`ArrayRepeatScalar` fast path (P0 design / post-Stage-0 merge):** `Queens`
+  (1.97x) hits 40,000 scalar repeat helpers because `lower.rs` only accelerates
+  `ArrayKind::Ref`. Add a non-collecting `try_repeat_scalar` Runtime leaf
+  (reusing `ArrayInit::RepeatScalar`, `admits`, `try_array`, preserving
+  `u64->u32`, `ceiling`, staged roots and single-evaluation miss semantics)
+  before considering fixed-width CLIF unrolling. **Ordering gate:** attribution,
+  design and baseline for allocation fast paths touching `vm/jit.rs`,
+  `heap/arrays.rs` or `lower.rs` may proceed in parallel with Topic 2 Stage 0,
+  but **merging them into production fast paths must run serially after
+  Topic 2 Stage 0 (H1/H2 and relevant M5–M7)** so no fast path bypasses
+  unified GC pressure/stress admission.
+- **`ReadRoot`, `BindArrayLength` and guarded LICM (P1–P2):** Forward `ReadRoot`
+  inside non-collecting regions using proper `CopyRoot`/root homes (never raw
+  integer copies), expand `BindArrayLength` reuse, and extend loop-body scalar
+  LICM only where zero-trip, early-break and alias-write safety are proved.
+- **Conservative `DefinitelyHostFree` capture proof (P1–P2):** Derive
+  `DefinitelyHostFree` vs `MayContainHost` bound to **final values and
+  installed revisions** (defaulting generics, open interfaces, unknown
+  closures, mutable aliases, Cells, Futures and opaque Native payloads to
+  `MayContainHost`) from the final verified Compact type graph with reload
+  dependencies, unlocking safe closure SROA (`Havlak::chase_predecessors`, `CD`)
+  while preserving `check_parkable` DFS on unknown captures/mutable aliases
+  and guarding against post-revocation residual Host proxies.
+- **Better `CallClosure` ranking & `Dependency::Receivers` (P1):** Rank
+  candidates (exact constructor > incoming source > immutable prefix > hotness >
+  stable tie-break) before the 8-arm cutoff, retain dynamic miss fallback, and
+  emit actual `Dependency::Receivers` whenever closing a receiver set.
+- **Topic 1-gated inlining (P3):** Once [Topic 1](native-call-abi.md)'s
+  verified semantic transition contract and recovery path (whether via
+  `UserStackMap` or a winning fixed-cursor shadow-root fallback) provide
+  logical `InlineScope` provenance (definition + descriptors, not bare `u16
+  struct_epoch`) and collecting-call recovery, lift `inline.rs` bans on
+  collecting residual calls and banked bounded self-recursion, plus
+  cross-safepoint `ReadRoot` reuse.
+- **Low-risk MIR & VM wins (P0–P1):** Reuse `BlockDominance` from MIR `memory`
+  to adjacent `cse` when CFG is unchanged; merge `SetStructFieldScalar`'s double
+  check in `vm/aggregate.rs::try_field`; cache `lease_literals` only after the
+  first actual `LoadString` hit in the current execution frame/table lease;
+  cache resolved `Unit` positions in `BodyRef` (preserving O(affected pages)
+  `BindingPages` reload) and specialize hot integer arithmetic handlers rather
+  than duplicating the entire `interpret` loop. Evaluate `Option<String>`
+  `EnumStorage::Direct` independently alongside Topic 2's short-string pool.
 
-**A4. Interpreter microarchitecture and single-word value rule (Decision A).**
-- Materialize a flat `Box<[*const PreparedFunc]>` call table on `ProgramImage` commit
-  alongside `BindingPages` ([`code/slots.rs`](../../../crates/kagari-runtime/src/code/slots.rs)),
-  eliminating `rpds::VectorSync` traversal and [`Unit::body`](../../../crates/kagari-runtime/src/code/units.rs)
-  binary search on `CallDirect` / `Return*`.
-- Monomorphize `interpret_fast::<const WRAPPING: bool>` in
-  [`vm/dispatch.rs`](../../../crates/kagari-runtime/src/vm/dispatch.rs), delete the
-  double check on `SetStructFieldScalar` in
-  [`vm/aggregate.rs`](../../../crates/kagari-runtime/src/vm/aggregate.rs), and lease
-  string literal tables once per frame/adoption instead of per-`LoadString` `HashMap`
-  lookup ([`heap/strings.rs`](../../../crates/kagari-runtime/src/heap/strings.rs)).
-- **Selected unboxing policy (Route A):** Keep single-word direct/immediate carriers
-  in the interpreter (`Option<i32>`, `Option<Ref>`, and add `BuiltinType::String` to
-  [`EnumStorage::Direct`](../../../crates/kagari-bytecode/src/verify/layout.rs)).
-  Retire cross-function [`verify/groups/`](../../../crates/kagari-bytecode/src/verify/groups/analysis.rs)
-  and [`verify/frame.rs`](../../../crates/kagari-bytecode/src/verify/frame.rs) once JIT
-  SROA reaches parity, removing `body.access(pc)` per-instruction overhead and
-  cross-revision `needs_transfer` conversion. *(Fallback alternative if no-JIT WASM
-  multi-word `value struct` workloads later prove bottlenecked: explicit multi-slot
-  scalar expansion during MIR -> Compact emission instead of verifier-side recovery.)*
+### 5. Mature compiler precedents absorbed
 
-### 3. Domain B: unified JIT and AOT middle-end (`kagari-codegen`)
-
-**B1. Finish the `reload-and-jit` cleanup (Decision C).**
-Now that `JitSnapshot` resolves by `BodyId` and falls back to the VM before entry:
-- **Drop optional JIT `general` dual compilation** in
-  [`compact.rs`](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs):
-  emit one optimized entry per root. Cache miss, invalidation, observation or tight
-  remaining stack falls back to the VM before effects; keep `require_jit_entry` and
-  AOT explicit.
-- Collapse [`CachedEntry`](../../../crates/kagari-runtime/src/compact/jit/tier/index.rs)
-  (`recovery`/`rebound`) and delete the remaining 136 LOC of
-  [`tier/retained.rs`](../../../crates/kagari-runtime/src/compact/jit/tier/retained.rs).
-- **Preserve linked closure-dispatch evidence (per `16f48867e`):** keep a revision-level
-  closure-candidate catalog when moving `bytecode/src/native/` into `kagari-codegen`
-  so `CallClosure` prediction never degrades to isolated per-function projection.
-  Replace per-job whole-graph `JitBody` cloning and `relocate`/`rebind` in
-  [`tier/selection.rs`](../../../crates/kagari-runtime/src/compact/jit/tier/selection.rs)
-  with stable `BodyId` / `FunctionRef` lookup against the frozen `ProgramImage`.
-
-**B2. In-place mutable `OptFunc` replacing `Graph::edit` cloning.**
-Replace [`Graph::edit`](../../../crates/kagari-codegen/src/compact/graph.rs)'s full
-`body.clone()` + full re-analysis with an in-place mutable `OptFunc { root: BodyId,
-body: SsaBody, scopes: ScopeTree, deps: DependencySet, dom, loops, guards }` using
-lazy dirty flags. Gate [`origins::verify`](../../../crates/kagari-codegen/src/compact/graph/check.rs)
-to `cfg(any(debug_assertions, test))`, and remove the duplicate `Analysis::live_roots`
-`BTreeMap` in favor of shared liveness on the final Kagari graph.
-Each backend validates [surviving safepoints](shared-codegen.md#shared-calls-and-safepoints)
-after its own transformations.
-
-**B3. Five-stage standard SSA pipeline.**
-1. **Lift & intrinsics:** lift Compact into `OptFunc` using the linked closure catalog
-   and `ProgramImage` intrinsics (`Math`, `String`, `Buffer`, checked integers), tagging
-   immutable `val` fields (`FieldMutability::Val`).
-2. **Bounded inliner:** where the backend satisfies [Block 1's recovery requirements](native-call-abi.md)
-   for the expanded body and all residual transfers, lift the
-   [`inline.rs`](../../../crates/kagari-codegen/src/compact/graph/inline.rs) bans on
-   residual `NativeEffect::Runtime` ops and banked recursive self-inlining (measure depth against
-   code growth, compilation work and stack pressure), extend `select()` through `Op::Field { shape: Prefix }`, record every
-   consumed `Binding(slot)` / `Receivers(view)` in `func.deps`, carry per-scope
-   `struct_epoch` in `ScopeTree` (restoring fast allocation hooks for retained v1
-   closures inlining v2 callees), and delete `inline/prefix.rs` + `escape/sink.rs`.
-3. **Post-inline SSA cleanup loop (up to 2 rounds):**
-   - `SimplifyCFG + ConstFold`: fold dead branches directly in CFG instead of side-table
-     `Guards::branches` workarounds.
-   - `EscapeAnalysis + SROA` (**Decision B**): scalar-replace non-escaping `struct`,
-     `value struct`, `Tuple`, `Option`/`Result` and closures. Derive a static type
-     property `may_contain_host(ty)` in Sema/Compact so ordinary script types without
-     `Host` handles or erased interfaces set `requires_host_check = false` (replacing
-     unconditional `true` on `MakeClosure` in
-     [`managed.rs`](../../../crates/kagari-bytecode/src/native/jit/managed.rs) and
-     eliminating the actor-wide `no_host_handles` cliff). Extend
-     [`GroupLayout`](../../../crates/kagari-exec/src/layout/transport.rs) to admit
-     `Bool` and `Ref | Ref` enums across surviving calls.
-   - `GVN / CSE + Load/Store Forwarding`: handle both scalars and `Transfer::ReadRoot`
-     (fixing [`graph/memory.rs`](../../../crates/kagari-codegen/src/compact/graph/memory.rs)),
-     add cross-merge Phi forwarding and local DSE, and keep `FieldMutability::Val` live
-     across non-aliasing writes and pure calls.
-   - `Guards`: run existing [`guards/`](../../../crates/kagari-codegen/src/compact/guards.rs)
-     interval/BCE/overflow/div/tag proofs on the simplified CFG.
-   - `LICM + DCE`: extend [`memory/loops.rs`](../../../crates/kagari-codegen/src/compact/graph/memory/loops.rs)
-     from header-only scalar loads to full loop-body dominated invariant loads
-     (array lengths, `val` fields, `ReadRoot`, `cancel_flag`).
-4. **Unified physical lowering ([`Emit`](../../../crates/kagari-codegen/src/compact/physical.rs) /
-   [`Memory`](../../../crates/kagari-codegen/src/compact/physical/memory.rs)):**
-   extend existing traits (`fabs`, `sqrt`, `rotl`/`rotr`, `ctz`, `call_leaf`, `mem_move`,
-   `load_readonly`) to absorb Cranelift's ~850 LOC
-   [`lower/managed/`](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
-   without introducing a third IR (superseding the `BackendBuilder` rewrite in
-   [shared codegen](shared-codegen.md)). Route `ArrayRepeatScalar` off `Recovery::Always`
-   ([`physical/access.rs`](../../../crates/kagari-codegen/src/compact/physical/access.rs))
-   and route [`NativeCtx::build_string`](../../../crates/kagari-runtime/src/vm/native.rs)
-   through page-backed `GcHeap::build_string`.
-5. **Pure machine backends:** map all five `Area` classes to Cranelift `AliasRegion` +
-   `readonly` in [`lower/payload.rs`](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/payload.rs)
-   (matching LLVM `!tbaa`), adopt uniform `OptLevel::Speed` (or L0/L1 tiers) instead of
-   conditional `egraph_pass` under `OptLevel::None`
-   ([`lower.rs`](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)),
-   and jump inlined traps to one shared cold `trap_stub` per body.
-
-**GC decoupling.** Share allocation, barrier and root handoff semantics.
-Use [precise shadow slots](native-call-abi.md#3-runtime-transitions-and-root-ownership). A [moving collector](gc-heap-and-collections.md)
-also requires valid reference updates and reconstruction of derived addresses
-on every resuming path.
+- **HotSpot C2:** Exact dependency registration (`Binding`/`Definition`/
+  `Receivers` including folded/eliminated calls), distinguishing non-escaping
+  vs scalar-replaceable vs safepoint-recoverable, and allocation-aware inline
+  profitability (without building dual C1/C2 compilers or Sea-of-Nodes).
+- **V8 (Maglev / TurboFan):** Tiered compile effort, profitability-ranked
+  inlining before truncation, commit-time dependency recheck and discarding
+  stale worker jobs (without an arbitrary-PC general deoptimizer).
+- **Cranelift / Wasmtime:** Supplying language-level layout/dependency/alias
+  facts cleanly to Cranelift's e-graph and backend (without incomplete
+  `AliasRegion` tagging or blanket `Speed`).
+- **rustc MIR:** Static portable passes, same-CFG dominance reuse and
+  post-transform verification (while keeping independent Compact verification).
 
 ## Remaining steps and acceptance
 
-| Phase | Scope | Deletions / moves | Acceptance gate |
-| --- | --- | --- | --- |
-| **P1 · Cleanup & boundary alignment** | Drop optional JIT `general` compile, simplify `CachedEntry`; VM flat call table, `interpret_fast::<WRAPPING>`, frame `lease_literals`, delete `SetStructFieldScalar` double check; restore Cranelift `Area` aliasing, debug-gate `origins::verify`, page-backed `NativeCtx::build_string`, `Option<String>` direct, division-free `slot_bit`; move `bytecode/native` + `exec/jit.rs` into `kagari-codegen` (keeping linked closure catalog) and hoist `managed/` onto `Emit`/`Memory`. | Delete optional `general`, `tier/retained.rs` (136 LOC), double field check, `slot_bit` division; move 7.6k LOC. | AWFY + VM-vs-Lua controls improve; warm closure-dispatch handler stays flat (`16f48867e` control); JIT compile time drops; Cranelift/LLVM parity; Clippy + structure checks pass. |
-| **P2 · Mutable SSA & post-inline loop** | Replace `Graph::edit` cloning with `OptFunc` + `OptPass`; add `SimplifyCFG/ConstFold`, `GVN/LoadForwarding` (incl. `ReadRoot` + Phi), loop-body `LICM`; implement static `may_contain_host(ty)` for closure escape + extend `GroupLayout` (`Bool`, `Ref\|Ref`). | Delete `Analysis::live_roots` duplicate, `Guards::branches` workaround, unconditional `MakeClosure.requires_host_check`. | Bounce / Queens / CD / NBody measured gains; zero regressions on 4 perturbation cliff controls (cold branch, cross-module move, unrelated reload, target reload). |
-| **P3 · Recovery and bounded inlining** | Apply [Block 1](native-call-abi.md) to residual calls and inlined exits with per-scope `struct_epoch`. Measure recursive expansion, `Escape + SROA`, `ArrayRepeatScalar` fast path and cold traps independently. | Retire superseded inline and escape paths only after parity. Block 1 owns pending publication removal. | Hold inlining fixed for publication comparisons. Check GC stress, nested Host reentry, retained closures, explicit physical captures and logical trap origins. |
-| **P4 · MIR static inline & verifier slimming** | Add MIR fixed-target static inliner + front-loaded integer `Range` loops; add `FrameMap` bitsets + 3-section `.kbc` + build-time platform image validation; block-only MIR liveness + dense `Vec<SlotType>` + drop `CheckedModule` after MIR emit; retire `verify/{groups,frame,iteration}` and `arm64/segment.s`. | Net removal of ~4k+ LOC of verifier-embedded optimization and dual frame ABIs; eliminate 3x cold verify and 6-generation RAM overlap. | Cold startup/load latency and 10M peak RSS drop; pure VM/WASM small-call benchmarks improve; 1,000+ mutated `.kbc` fuzz cases pass with 0 crashes and 100% VM/JIT parity. |
-
-**Mandatory cliff-regression controls (every JIT phase):** verify hot-loop native
-coverage and throughput remain stable under (1) adding an untaken complex cold branch,
-(2) moving a hot callee across modules, (3) reloading an unrelated module (cache hit
-preserved), and (4) reloading an inlined callee (exact invalidation, VM fallback, then
-recompiled warm recovery).
+| Phase | Scope | Acceptance gate |
+| --- | --- | --- |
+| **P0 · Attribution, API & immediate wins** | Clean SDK/Runtime `with_jit(JitMode::Eager \| Tiered)` with explicit conflict rejection; restore final `Arc<Guards>` in `Graph::object_bodies` -> Reloadable Cranelift AOT (`object.rs`, keeping `requires_core` admission) **and measure AOT peak RAM immediately in P0**; add compile-stage/emission breakdown counters; design/baseline `ArrayRepeatScalar` non-collecting leaf (**serial merge into production fast path gated after Topic 2 Stage 0 H1/H2/M5–M7**); merge `SetStructFieldScalar` double check; first-hit `lease_literals` cache; MIR `memory -> cse` dominance reuse; paired `None`/manual/`Speed` control; complete managed memory access inventory. | Queens scalar-repeat hits verified with unchanged charge/faults after Topic 2 Stage 0; Cranelift AOT guard-elimination lowering tests and peak-RAM measurements pass with jobs=1/4; Builder and low-level APIs reject Tiered + required in both orders, explicit Eager + required passes first-call and reload checks, and non-required functions retain fallback; compile-time breakdown recorded. |
+| **P1 · Cut wasted emission & safe load opts** | Share bounded `PROOF_FANOUT` precheck to skip doomed public `current` wrappers (preserving retry state); split private machine records from public adapters/generals in `JitImage`/`validate`; land full-inventory Cranelift 0.139.1 dynamic `AliasRegion`; non-collecting `ReadRoot` forwarding (`CopyRoot`), `BindArrayLength` & strictly-proved loop-body scalar LICM; final-value/version-bound `DefinitelyHostFree` closure proof with reload deps (unknown captures & mutable aliases still DFS); `CallClosure` ranking + `Dependency::Receivers`; VM `BodyRef` position cache & hot int-arith handlers. | Eager link time/text drops with `retained`/`rebound` intact; CLIF + execution parity across all AliasRegion counterexamples; zero regressions >5% on NA05-E / player-HP loop controls. |
+| **P2 · Unified commit, Eager parallelism & wider SSA** | Unify `Graph::edit` + `inline` private-candidate commit (atomic `memory_assumptions`, Release `origins::verify` retained; pull earlier if an earlier rewrite depends on it); split optimizer-only IR variants out of `kagari-exec`; trial Eager parallel `Context::compile` + ordered `define_function_bytes` (1/2/4 jobs) if P0 shows machine-compile dominance; freeze compact AOT `Guards` slices only if P0 peak-RAM measurement requires it; trial fixed-CFG incremental `liveness`; scalar Phi forwarding; allocation-aware inline profitability. | Identical facts/decisions vs full derivation on rejected & accepted edits; 1/2/4-job Eager parity on bounds/origins/loop alignment; `scripts/check_features.py` passes cleanly. |
+| **P3 · Topic 1-gated inlining, lazy general & Static LLVM** | (Gated on Topic 1's verified semantic contract & recovery — `UserStackMap` or winning shadow-root fallback) Full logical `InlineScope` provenance (definition + descriptors); collecting residual-call inlining; banked bounded self-recursion; cross-safepoint `ReadRoot` reuse; polymorphic speculative inlining; evaluate optional Tiered lazy `general`; bounded Static LLVM scalar inlining (after LA02 deployment, logical trap/poll origins, per-function compile fallback and Win64 stack reconciliation). | The revised `tiered.rs` and existing `facts.rs`, `materialization.rs`, `fields.rs`, `jit_roots.rs`, `fixed_library.rs` and `check_aot.py` suites pass; no recurrence of historical cliffs (retained loop 385.75x, 128/129 placement, 8/9 dispatch, 64/128/256 inline budget). |

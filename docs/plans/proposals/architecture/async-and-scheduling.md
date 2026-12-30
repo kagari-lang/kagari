@@ -10,8 +10,11 @@ and [handoff controls](../../../performance/architecture/handoff.md) exercised `
 [Execution](../../../spec/execution.md#owned-interpreter-driving) · [Host API](../../../spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
 
 **P0: repair the drain.** Connect each owner's token to its tickets through
-retirement, recheck at park, isolate notification failures and preserve owned
-cancellation on disarm. External subscriber isolation needs an explicit contract.
+retirement, recheck at park, isolate notification and final `WakeRegistration`/
+`Waker` release failures, and preserve owned cancellation on disarm. Internal
+delivery and owned teardown can land first; external subscriber panic
+propagation needs an explicit Owner decision and contract update.
+Coordinated with the converged P0–P3 sequence in [Host interop and async](../host-interop-and-async.md).
 
 ## Goal and non-goals
 
@@ -256,7 +259,12 @@ eight despite an escaping unwind. Neither control excuses losing the first walk.
    registration. Keep slot, typed result and kind in `PendingAwait`. On failure
    unwind provisional roots/waits and owned claims without replay. The local
    phase owns all edges before Scratch release and map insertion. Keep registered
-   roots during transfer: neither map scanning nor empty running banks suffice.
+   roots during transfer: neither map scanning nor empty running banks suffice;
+   removing `_refs` requires the Actor/Heap Continuation Root Registry across
+   all GC entrypoints with explicit forced-GC injection in all 5 windows,
+   transfer/cancel/rollback/retirement/capacity proofs and 256-wide-chain Minor
+   scan/pause/peak parity (retain `_refs` if unproved;
+   [converged P2](../host-interop-and-async.md#3-lock-free-sync-temp-roots-and-all-gc-entrypoint-continuation-roots)).
 5. Restore into empty Scratch after authority checks. Reserve maximum ends, frames
    and leases under current limits; expose top ends. Protect through cancellation,
    actor-side conversion and full destination commit. Advance once, drop old phase

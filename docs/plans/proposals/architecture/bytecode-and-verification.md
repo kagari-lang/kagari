@@ -19,9 +19,13 @@ source expressibility. The same rule covers interface dispatch, closures,
 products and suspension. Offline inspection needs no engine or installed service.
 
 **Decide now:** admit independent graphs in full. Keep the flow solvers;
-consume owned evidence into a separate, installation-specific preparation step.
-**Experiment separately:** move shared suspension maps to the body. Do not add
-an IR, persistent proof cache, wire certificate, lazy admission or trust tier.
+consume owned evidence into a separate, installation-specific preparation step
+(converged P1a in [Topic 5](../compact-bytecode-slimming.md)).
+**Experiment separately:** move shared suspension maps to the body (P3) and
+measure selective F6 Watch skipping (retaining verified trap `origins` per
+`error-reporting.md`) / explicitly fixed non-reloadable CLI publication-digest
+avoidance (P2, never inferred from section `03` length). Do not add an IR,
+persistent proof cache, wire certificate, lazy admission or trust tier.
 
 ## Key decisions and invariants
 
@@ -196,8 +200,10 @@ Put [06's initial ordinary numbering](linking-and-code-management.md) on an immu
 seal or initial draft. [Records::initial](../../../../crates/kagari-bytecode/src/patch/directory.rs)
 and [SlotPlan::new](../../../../crates/kagari-runtime/src/code/slots.rs) share the walk:
 poll before filtering each wire, check narrowing and slot increment, yield
-`(wire, stable slot, &body)` in wire order. Include fixed links; patches use
-`VerifiedPatch.slots` instead. Preserve [parallel projection](../../../../crates/kagari-runtime/src/code/compiled.rs)
+`(wire, stable slot, &body)` in wire order. Also expose the original decoded
+relocation candidates needed by canonical publication (`wire/archive/emit.rs`).
+Include fixed links; patches use `VerifiedPatch.slots` instead. Preserve
+[parallel projection](../../../../crates/kagari-runtime/src/code/compiled.rs)
 without borrowing a seal during preparation or exposing rewritten flow to capture.
 
 1. Bind enum storage and prove private cursor uses against the **installed**

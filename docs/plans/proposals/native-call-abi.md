@@ -1,39 +1,52 @@
-# Native calls, precise shadow roots and Runtime transitions
+# Native call ABI, root ownership and Runtime transitions
 
 ## Status and links
 
-Selected design for synchronous private calls. Implementation is deferred. [Execution](../../spec/execution.md#optimized-synchronous-calls)
+Converged candidate design for synchronous private calls; implementation is
+deferred. [Execution](../../spec/execution.md#optimized-synchronous-calls)
 and [JIT publication](../../spec/jit.md#runtime-abi-and-safepoints) still govern
 every pending frame. This is the recovery design for the
 [non-leaf gate](../native-execution.md#design-required-before-general-non-leaf-expansion).
 
 [Optimization](compiler-optimization.md), [shared lowering](shared-codegen.md#shared-calls-and-safepoints),
 [GC](gc-heap-and-collections.md) and [Host transitions](host-interop-and-async.md)
-consume this contract. Physical stack maps, register roots, native stack
-walking and LLVM statepoints are independent, deferred optimization options.
+consume the shared semantic contract below. **Physical root storage is decoupled
+by backend:** Cranelift JIT prioritizes `UserStackMap` + FP-chained segments in
+an isolated experimental entry (with fixed-cursor shadow roots as fallback),
+while Reloadable Cranelift AOT and Static LLVM AOT keep independent paths.
 
 ## Goal and non-goals
 
-Use ordinary typed machine calls within a pinned execution view. Make roots
-visible through **precise shadow slots** at collecting transfers. Recover
-observable physical callers separately from logical fault sites. Preserve
-pre-entry safety and once-only execution through recursion and reentry.
+Use ordinary typed machine calls within a pinned execution view without paying
+for VM pending-frame publication on every private edge. Unify the **Runtime
+semantic contract** (handoff, bridge destination, logical Guard cleanup, stack
+admission, fault provenance and replayable GC root enumeration) across engines,
+while letting Cranelift JIT exploit machine stack maps for zero-publication
+noncollecting calls and minimal root/capture traffic.
 
 The [scheduler](../../../crates/kagari-codegen/src/compact/physical/call.rs)
-can require banks and pending PCs even for noncollecting recursion because
-the static stack peak is unbounded. [Cranelift cores](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+can require banks and pending PCs even for noncollecting recursion because the
+static stack peak is unbounded. [Cranelift cores](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 already use `Fast`. Remove this coupling without changing Compact, public
-ingress, observed debugging, VM frame semantics or task suspension. No
-machine storage survives await. No general deoptimizer or moving GC is required.
+ingress, observed debugging, VM frame semantics or task suspension. No machine
+storage survives await. No general deoptimizer, mandatory moving GC or unified
+JIT+AOT physical stack walker is required.
 
 ## Key decisions and invariants
 
 Follow [HotSpot C2 on the same workloads](../../performance/native-workloads.md#hotspot-call-sites-and-roots)
-for direct calls, selective inlining and cold allocation exits. Separate root lifetimes from machine unwind as in
-[OCaml local roots](https://github.com/ocaml/ocaml/blob/5.3.0/runtime/caml/memory.h#L250-L396)
-and [CoreCLR GCFrame](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/frames.h#L2207-L2255).
-For Kagari's synchronous stops use [contiguous slots](../../performance/native-workloads.md#private-call-root-storage)
-with explicit ends. Linking a record on each call was costly in both models.
+for direct calls, selective inlining and cold allocation exits. Separate the
+**semantic transition contract** (phase 1) from **physical root storage**
+(phase 2 on Cranelift JIT, phase 3 independent AOT). Defer two premature ABI
+specializations from v1:
+
+- **No `cursor mask` specialization in v1.** Combining optional root and capture
+  cursors multiplies signatures, cross-function fixed-point propagation, indirect
+  adapters and reload invalidation before any workload justifies it.
+- **No mandatory hot-path `RawCapture` bank in v1.** Explicit
+  `Backtrace::capture()` is rare; recover physical frames on demand and store
+  only minimal dynamic state that static PCs cannot reconstruct (such as
+  `tail_calls_elided`).
 
 ### 1. Decisions at each transfer
 
@@ -47,252 +60,247 @@ frames may each contain multiple inlined logical activations.
   fixed point over affected recursive groups including callbacks, allocation
   misses, fallback arms and cleanup. Unknown calls allow all effects. Reentry
   includes collection and inspection. A checked divide can fail without either.
-- After specialization and inlining, recompute affected dependencies and
-  derive live values from final SSA on each edge. Include exceptional uses,
-  partial windows, active components, aliases and bases of derived addresses.
-  Use path-specific initialization at joins. Missing type precision cannot
-  prove a staged slot dead. Keep checked facts in codegen, outside Compact.
+  When every observable physical call site stays recoverable from frozen image
+  metadata, adding `Backtrace::capture()` in a leaf does not invalidate
+  callers' inspection proofs; collection, inlining, selection, stack-bound and
+  transport dependencies still invalidate affected callers.
+- After specialization and inlining, recompute affected dependencies and derive
+  live values from final SSA on each edge. Include exceptional uses, partial
+  windows, active components, aliases and bases of derived addresses. Use
+  path-specific initialization at joins. Missing type precision cannot prove a
+  slot dead. Keep checked facts in codegen, outside Compact.
 - A site in a leased definition identifies the physical body and call word,
   logical inline chain and operation word, input and output layouts, taken-edge
-  origins, effects and required homes. Distinguish copies of one operation.
-  Use direct site operands for exits. Preserve the selected generation
-  and environment per inline scope. Retain the call or decline the route
-  before entry if a required [site encoding](../../spec/jit.md#runtime-abi-and-safepoints) cannot fit.
+  origins, effects and required homes. Distinguish copies of one operation and
+  non-Script fragments (`Part::Entry`, `Core`, `Adapter`, `Worker`). Preserve
+  the selected generation and environment per inline scope. Retain the call or
+  decline the route before entry if a required [site encoding](../../spec/jit.md#runtime-abi-and-safepoints)
+  cannot fit.
 
 | Selected path | Root action | Other action |
 | --- | --- | --- |
-| Noncollecting search, even recursive | None | Stack admission, polls, terminal status and exact fault |
-| Collecting child | Expose caller continuation before entry | Protect arguments through handoff |
-| Proven local allocation | No new publication on success | Publish at the cold miss, preserving prior effects |
-| Inspectable descendant, even without roots | Expose only roots required by collection | Record the suspended physical caller |
-| Runtime operation or VM bridge | Protect operation inputs, intermediates and live continuation as needed | Supply the exact site, loans and completion storage |
+| Noncollecting search, even recursive | None | Pre-prologue stack admission, polls, terminal status and exact fault |
+| Collecting child | Keep caller continuation live across the call site | Protect last-use inputs through handoff |
+| Proven local allocation | No publication on fast hit | Expose live continuation at the cold miss, preserving prior effects |
+| Inspectable descendant, even without roots | Expose only roots required by collection | Keep physical site recoverable (plus dynamic `tail_elided` if applicable) |
+| Runtime operation or VM bridge | Protect inputs, intermediates and live continuation as needed | Supply exact site, explicit bridge destination, loans and completion storage |
 
 ### 2. Private calls and physical stack admission
 
-Use one typed signature per private target. Pass `vmctx`, the required root
-and capture cursors in that order, any caller-owned group result address,
-then verified inputs including receiver, environment and opaque references.
-Use target registers and overflow slots. Cranelift uses `Fast`, LLVM its
-internal convention. C ingress and callbacks retain the platform ABI.
-Bind the cursor mask, convention and complete argument and result layouts
-to the leased address and bound. Exact calls specialize on that contract.
-Replaceable indirect slots always accept both cursors through a matching
-adapter. Validate the whole contract before dispatch. A mask change
-invalidates dependent direct callers even with identical Script types.
+Use one fixed typed signature per private target without cursor-mask variants:
 
-Return control status separately from a scalar or reference payload.
-Unit needs status only. Groups use their checked layout in caller storage.
-Success initializes a complete active result. Failure leaves the destination
-unchanged. Keep managed results rooted across public ingress, validate the
-verified Return word and group, and never let a private return overwrite the
-outer completion. No payload bit denotes failure.
+```text
+Fast(vmctx, [group_out], receiver, environment, args...) -> (control, payload)
+```
 
-Keep receiver validation, selection and enabled call polls in order even
-on bypass and inline paths. Poll before the first required effect. Poll only
-taken back edges, distinguishing step overflow from cancellation. A GC miss
-adds no cancellation point. A pre-entry miss can route evaluated inputs to
-a fitting eligible target. A started activation completes or fails without replay.
+Use target registers and overflow slots. Cranelift JIT uses `CallConv::Fast`;
+C ingress and Rust callbacks retain the platform ABI (handling Win64 register
+saves, alignment, overflow args and 32-byte home space in stubs). Bind the
+convention, argument/result layouts and checked stack bound to the leased
+endpoint. If a simplified shadow-root fallback is ever selected, pass one fixed
+root cursor rather than a 4-way cursor mask.
 
-**Machine stack.** Define a bound for each entry from the caller's pre-call
-SP to the deepest access before the next checked edge. Include linkage,
-alignment, probe reach, saves, spills, outgoing areas, adapters, exit stubs,
-unchecked descendants and space for safe failure handling. Count caller-owned
-areas once. A leaf can still have a large frame.
+Return control status separately from a scalar or reference payload. Unit needs
+status only. Multi-word or mixed-root aggregates ([`GroupResult`](../../../crates/kagari-exec/src/jit.rs#L45))
+use their checked layout in caller-owned `group_out` storage. Success
+initializes a complete active result after full validation; failure leaves the
+destination unchanged. Keep managed results rooted across public ingress,
+validate the verified Return word and active discriminator, and never let a
+private return overwrite the outer completion. No payload bit denotes failure.
 
-- Require the final unchecked machine call graph to be acyclic. Compute its
-  peaks bottom-up using the largest reachable unchecked path. A recursive
-  back edge can be checked even when the whole cycle has zero GC roots.
-- Finalize checked targets' bounds after layout. Pair each selected entry
-  address with its bound in the immutable image or binding. This breaks the
-  dependency between emitting a recursive call and knowing its final size.
-  Every surviving edge requires a bounded target, an audited helper reserve
-  or a dominating check of the same address and bound, without reselection.
-  Preserve [LLVM Win64 rejection](../../../crates/kagari-codegen-llvm/src/win64.rs)
+Keep receiver validation, selection and enabled call polls in order even on
+bypass and inline paths. Poll before the first required effect. Poll only taken
+back edges, distinguishing step overflow from cancellation. A GC miss adds no
+cancellation point. A pre-entry miss can route evaluated inputs to a fitting
+eligible target. A started activation completes or fails without replay.
+
+**Machine stack.** Define a complete bound for each entry from the caller's
+pre-call SP to the deepest access before the next checked edge. A frame's active
+`span` alone is **not** a complete bound: include linkage, alignment, probe
+reach, callee-saved spills, outgoing argument areas, adapters, exit stubs,
+unchecked descendants, SP drift between check and call, and safe failure
+handling. Count caller-owned areas once. A leaf can still have a large frame.
+
+- Require the final unchecked machine call graph to be acyclic; compute peaks
+  bottom-up. Pair each checked target's final address atomically with its
+  post-layout bound in the immutable image or binding. Every surviving edge
+  requires a bounded target, an audited helper reserve or a dominating check of
+  the same address and bound without reselection. Preserve [LLVM Win64 rejection](../../../crates/kagari-codegen-llvm/src/win64.rs)
   of unproved cycles or indirect edges until final evidence covers them.
-- At segment entry, probe actual thread headroom and reserve the embedding
-  margin. Before an unreserved call, require the remaining usable bytes at
-  the caller's SP to cover the selected bound, using checked arithmetic.
-  Account for stack adjustments between the check and call. Recompute on
-  reentry. Unknown bounds or headroom prohibit that entry. Use an eligible
-  fitting route before effects or propagate native exhaustion at the call.
+- At segment entry, probe actual thread headroom and reserve the embedding and
+  helper margins (`128 KiB` helper headroom, independent Rust reentry depth).
+  Before an unreserved call, check remaining usable bytes at caller SP against
+  the selected bound with checked arithmetic. Recompute on reentry. Unknown
+  bounds or headroom prohibit that entry.
 - [Cranelift's prologue](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/machinst/abi.rs#L2416-L2509)
-  runs before an IR entry-block SP comparison. A 256 KiB callee can exhaust
-  64 KiB of headroom before that comparison. Inline probes do not provide
-  recoverable admission. Retain required platform probes.
+  runs before an IR entry-block SP comparison (and `ir::StackLimit::Call` only
+  supports `CallConv::Tail`). A 256 KiB callee can exhaust 64 KiB of headroom
+  before an entry-block check; inline probes do not give recoverable admission.
+  Always enforce the check on the caller side before entering the prologue.
 
-**Scratch.** Independently charge actual committed [execution storage](../../spec/security.md#execution-control)
-including bridge windows, retained leases and Guard records shared by reentry.
-Preserve storage exhaustion, native exhaustion and allocation failure reasons.
-Removing machine credit cannot remove private eligibility, exclusion or
-sticky-failure checks currently encoded alongside it.
+**Scratch.** Independently charge committed [execution storage](../../spec/security.md#execution-control)
+(`max_stack_bytes`, default 8 MiB) including bridge windows, retained leases and
+Guard records. Preserve distinct `StackOverflow` (Scratch quota),
+`NativeStackOverflow` (thread stack) and `AllocationFailure` reasons.
 
 ### 3. Runtime transitions and root ownership
 
-**Storage.** Use a contiguous shadow root bank in [Scratch](../../../crates/kagari-runtime/src/vm/scratch.rs),
-disjoint from VM windows. A separate dense trace area holds physical caller
-sites only on inspectable paths. Charge both committed capacities including
-slack under the shared execution limit. No per-call heap node, link or VM
-frame. Each segment records the previous suspended segment, VM boundary,
-pinned view and entry marks in both areas. Reentry starts at the suspended
-ends. Pass indices, never persistent pointers into growable storage.
+**Primary Cranelift JIT storage: `UserStackMap` + FP segments.** Within
+restricted Cranelift JIT frames (`preserve_frame_pointers=true`, verified
+x64/aarch64 prologue and call emitters, no unintended tail calls), place live
+managed references in explicitly reused sized stack slots and register each
+collecting call site with Cranelift `UserStackMap`:
 
 ```text
-roots   [suspended segments | ancestors | this continuation | unused]
-                            ^start      ^base               ^child_base
-capture [suspended segments | inspectable callers           | unused]
+sp = fp - span
+root_slot = sp + stack_map_offset
+parent_fp = [fp]
+return_pc = [fp + 8]
 ```
 
-Each site defines active widths and ordering. Check addition, representation
-and capacity independently for each required range. Before any write beyond
-capacity, a bounded noncollecting, nonreentrant reserve helper receives the
-initialized ends, preserves those prefixes on growth and refreshes bases.
-Reserve failure propagates without partial publication. It cannot run Script,
-poll or inspect callers. Only grow areas with known ends. Charge helper
-headroom. Never read spare bytes. Scratch owns the authoritative headers.
-After any possible growth, including nested or partial failure, reload bases
-and capacities before accessing either area. Restore only logical ends.
+Each Runtime → machine entry pushes one `NativeSegment` record linking the
+previous suspended segment, VM ingress frame index, frozen `NativeView` pin,
+entry/exit boundary FP and stop PC. **A frame's `UserStackMap` `span`
+(`sp = fp - span`) locates local root slots only; it does NOT replace the
+complete physical stack admission bound in §2** (which must still cover
+linkage, alignment, probe reach, callee-saved spills, outgoing areas, adapters,
+exit stubs, unchecked descendants and helper margin, with boundary tests at
+exact headroom thresholds and overflow refusal/fallback). No global
+`CodeRegistry` lock: index return PCs directly inside the immutable frozen
+`NativeView` snapshot (accounting for non-contiguous batches,
+general/current/rebound variants, retained old batches and
+`JitImage::table_bytes` memory budgets). Validate FP alignment, stack bounds,
+monotonicity, stop boundary, span and slot range before reading any machine
+word. Reuse spill slots across non-overlapping safepoints to avoid frame bloat,
+and pair `UserStackMap` with an explicit mandatory site inventory because
+Cranelift omits entries for empty iterators (distinguishing a proved zero-root
+safepoint from an accidentally missing map).
 
-Capture entries carry the leased site and otherwise unrecoverable selection,
-tail elision and route. Roots are dense, writable [GcSlot](../../../crates/kagari-runtime/src/heap.rs)
-carriers with the Runtime representation and provenance. Exclude scalar,
-derived, uninitialized and inactive words. Coalesce equal SSA references
-only if all continuing uses read the same updated home. Split paths or
-initialize absent slots to canonical null. A verified zero width consumes
-no space. Missing required evidence rejects the route.
+**Simplified shadow-root fallback.** If paired AWFY/JSON measurements (especially
+under moving GC) show no net gain from stack maps over shadow slots, the same
+semantic contract below supports a single contiguous, fixed-cursor shadow root
+bank in [Scratch](../../../crates/kagari-runtime/src/vm/scratch.rs) without
+`cursor mask` or hot-path `RawCapture`.
 
-**Protocol.** Only synchronous stops on the owning thread observe these areas.
+**Decoupled AOT backends.** Do not apply Cranelift's FP walker formula to LLVM
+AOT. On Win64, LLVM's `frame-pointer=all` prologue pushes callee-saved
+registers after `rbp` and sets `rbp` to the bottom of the save area (yielding
+`parent_fp = [fp + 16]`, `return_pc = [fp + 24]`, `sp != fp - stack_size`),
+while [win64/unwind.rs](../../../crates/kagari-codegen-llvm/src/win64/unwind.rs)
+rejects `UWOP_SET_FPREG` and `.llvm_stackmaps` requires PE `.reloc`
+reconciliation and manifest binding. Reloadable Cranelift AOT keeps its public
+context boundary and protected Runtime slots; Static LLVM AOT keeps its
+verified fixed-frame path until an independent LLVM proof is justified.
 
-1. Evaluate once in order. Retain receivers, last-use arguments and partial
-   windows through fallible selection and admission. If a slow branch can
-   collect during admission, publish inputs plus continuation. Reload the
-   arguments after that stop. In a no-stop interval transfer the arguments
-   and switch to the continuation-only site, including cleanup uses. The
-   callee protects consumed inputs before its first collecting action.
-   Place continuing values first. Null dead interior inputs after last use.
-   Trim only dead suffixes. Reinitialize any range reused by descendants.
-2. Pass the initialized end of each required area to the child. Callers
-   write only live roots on collecting paths and one physical site on
-   inspectable paths. Inline values share that physical owner's window.
-   A zero-width continuation forwards the incoming cursor unchanged.
-   Omit a cursor only if no descendant or intervening helper can need it.
-   Reuse unchanged homes while their values and ownership are valid.
-3. Publish the relevant ends at the actual Runtime exit, after initialization.
-   Pass context, site and a bounded operation view. Use
-   typed scalar words and indices into live reference homes for receivers,
-   local runs and staged inputs. Borrow only declared fields. Runtime roots
-   new intermediates before the next allocation. Keep outputs private until
-   complete. No borrowed bank or payload pointer crosses growth or reentry.
-4. On return, protect the complete result before releasing its source. Use
-   a scoped root if another stop can intervene. Reload all continuing
-   references from updated homes on every resumable path, reconstruct
-   derived addresses and restore prior ends before reuse. Commit once.
-   On failure preserve the destination, clean up with roots protected
-   and retire each suffix once.
+**Handoff protocol (shared across storage backends).** Only synchronous stops
+on the owning thread observe roots. Every root carrier holds a valid
+[`GcSlot`](../../../crates/kagari-runtime/src/heap.rs#L57) (null, heap object
+pointer or inline enum — never treat arbitrary nonzero `I64` words as pointers).
 
-In `retain(make(17), make(3), spare, divisor)`, the first result survives
-the second constructor's slow path. Once [retain](../../../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
-takes it, collection inside `consume` sees it in the suspended caller.
-For `parent[i] = build(next_length())`, an inlined allocation miss keeps
-the parent and the advanced seed. Resume with the refreshed parent and
-the evaluated length. Never run the generator twice.
+1. **Once-only evaluation and last-use handoff.** Evaluate once in order. A
+   single return PC cannot by itself distinguish "caller still owns last-use
+   input `source` during admission GC (e.g. `admit_native_string`)" from
+   "callee/Runtime has taken ownership and `source` must become collectible".
+   Either transfer last-use inputs into Runtime scoped roots in a noncollecting
+   interval before admission, split admission and execution safepoints, or
+   clear relinquished caller root slots after handoff. Dead-slot hygiene is
+   reduced, not eliminated.
+2. **Explicit bridge destination (`BridgeSink`).** In
+   `A(v1 retained) → private B(v2) → VM C → Host → native D`, VM frames are
+   `[A, C, D]`; `frames[len - 2]` points to A, not B. Keep a non-copyable local
+   bridge destination in the synchronous bridge drive carrying B's leased site,
+   expected transport, protected result home and saved VM floor. Both
+   `vm_reply` and `return_reply` commit to this destination, never `frames[len - 2]`.
+   Keep `LoadStatic*`/`StoreStatic*` cold-initializer retry (`ReturnTo::Static`)
+   with the store operand rooted across initialization, GC and sticky poison.
+3. **Return and reload.** Protect the complete result before releasing its
+   source; commit once after validation. Under non-moving GC (first milestone),
+   roots stay valid in place; under moving GC (verified upfront via simulated
+   writeback), reload all continuing SSA references from their updated stack
+   slots on every resumable path and reconstruct derived addresses. Never reuse
+   pre-call SSA reference values or stale derived addresses across safepoints.
 
 ### 4. Runtime consumers and backend obligations
 
 | Consumer | Replacement for implicit pending frames |
 | --- | --- |
-| [Heap entry](../../../crates/kagari-runtime/src/vm/roots.rs) | Include every active segment with VM and scoped roots, including VM-initiated polls and paths borrowing scalar slices. Preserve the heap's slot semantics. |
-| [Effects](../../../crates/kagari-runtime/src/vm/jit/effect.rs) | Resolve the leased logical operation from the site. Share checked implementations with the VM. A true interpreter transfer uses a disjoint charged Scratch suffix and explicit return destination. No fabricated ancestor banks. |
-| [Entry and return](../../../crates/kagari-runtime/src/vm/jit/direct.rs) | Keep ingress as the VM boundary. Transfer inputs without a stop. Clear only relinquished mirrors with no other owner, never mask a fixed bank range. Write active references to the exact verified Return slots before releasing protection. |
-| [Explicit capture](../../../crates/kagari-runtime/src/vm/backtrace.rs) | Merge capture ranges and real VM frames at saved boundaries. Count the native ingress once. Report one entry per physical Script frame, innermost first, with its selected version, outermost physical call word and dynamic tail flag. Preserve the [128-frame limit and omission count](../../spec/error-reporting.md#bounds-versions-and-source-positions), route metrics and symbol ownership. |
+| [Heap entry](../../../crates/kagari-runtime/src/vm/roots.rs) | Replace one-shot `FnOnce() -> &[GcSlot]` with a replayable, allocation-free segmented root provider covering VM banks, scoped roots and all suspended native segments across Minor, Start, Remark and pressure retries (including VM-initiated polls and borrowed-scalar paths). Preserve `GcSlot` semantics and `gc-stress` / heap verifier visibility. |
+| [Effects & calls](../../../crates/kagari-runtime/src/vm/jit/call.rs) | Resolve the leased logical operation from the site; replace `stage_snapshot` and top-frame assumptions with explicit typed arguments, protected root homes and `BridgeSink`. Stage VM children above complete VM extents without fabricating ancestor VM frames. |
+| [Entry and return](../../../crates/kagari-runtime/src/vm/jit/direct.rs) | Keep ingress as the VM boundary. Clear relinquished ingress mirrors with no other owner. Validate `GroupResult` and verified Return slots before releasing protection. Retained v1 → collecting v2 requires explicit selection/environment proof. |
+| [Explicit capture](../../../crates/kagari-runtime/src/vm/backtrace.rs) | Walk suspended segments and real VM frames at saved boundaries, counting ingress once and skipping non-Script `Adapter`/`Worker` frames. Report up to [128 physical Script frames plus exact omission count](../../spec/error-reporting.md#bounds-versions-and-source-positions) with actual image/epoch/concrete function/word PC and dynamic `tail_calls_elided` (stored per tail-capable frame when replaced). |
 
-Prepare VM dead slots once per poll. Give the [collector](../../../crates/kagari-runtime/src/heap/collection.rs)
-a replayable, allocation-free segmented view. Each requested pass enumerates
-every owned slot once, even for Minor followed by Start, Remark or a pressure
-retry in one poll. No one-shot iterator or copied snapshot of root values.
-
-Suspend the segment before callbacks. Reentry adds a segment above intervening
-VM frames. Nested collection includes outer roots. Propagating inspection
-transitively keeps all physical callers visible.
-A fault needs the innermost logical origin even when no capture is possible.
-Restore segment and VM boundaries in reverse order before releasing leases.
-
-**Backend proof.** `kagari-exec` owns the private layout and site contract.
-Cranelift and LLVM lower the same obligations through the existing physical
-handoff. Expose the growable banks through the invocation
-to every relevant call. Permit reads and writes through that alias. Forbid
-attributes, tail calls or optimizations that hide publication, reuse a live
-area, skip reloads or end its lifetime early. Validate transformed paths,
-site ownership, cursor restoration, typed initialization, bounds and stack
-evidence before publishing JIT or [AOT](../../spec/aot.md) code. Freeze identity-sensitive
-boundaries after shared inlining (e.g. LLVM `noinline` and `notail`) or
-recompute physical sites, effects, dependencies and stack proofs after any
-merge. Unsupported routes remain ineligible. Require no compiler in an AOT host.
-
-Prove prefix initialization and ownership on every generated edge before
-admission. Before collection validate segment order, disjoint ranges,
-checked ends within initialized storage and leased exit layouts. Stop on
-failure before mutating the heap. Trust only admitted code. Range checks
-cannot establish liveness. Restore saved marks even on terminal failure.
+**Backend proof (three lifetimes).** Keep the separation between codegen plan,
+final machine evidence and immutable Runtime product (`Exec` image/bindings).
+`Cranelift` alias analysis treats `Call` as a memory fence, so spill/reload
+safety depends on Kagari's own lowering and post-finalization checks under both
+production (`None` + selective e-graph) and `opt_level=speed` settings. Verify
+mandatory site inventory against emitted `UserStackMap` entries, return-PC
+ownership, AArch64 FP/LR/PAC rules and Win64 stub conventions independently on
+each target before publishing. Never upgrade test-only diagnostic checks into
+GC safety proofs.
 
 ### 5. Scope exit, failure and reload
 
-- Associate Guard cleanup with a dynamic logical activation. A physical FP
-  alone conflates inlined callers and children. Use the segment, live frame
-  and inline scope identity or an equivalent scoped ownership proof. Restore
-  outstanding Guards on normal return, inline exit, tail replacement, trap,
-  cancellation and terminated reentry before reuse. A child cannot release a
-  caller's Guard. Reserve and root cleanup before acquiring a Guard.
-  Restore independent owners in order without polling or running Script.
-- Carry the innermost checked operation and capture required caller origins
-  while their frames are live. Record the original site before returning
-  status or retiring an exit. Preserve caller words, taken-edge origins,
-  truncation and completed writes without constructing an implicit trace.
-- Contain Rust unwinding at callbacks. Restore loans, roots, segments and
-  leases on every exit, restoring only the nested suffix before resuming
-  the caller. Host may handle an ordinary nested trap. At the prescribed
-  exit check, sticky termination and applicable cancellation take priority
-  over provider results. Resume panic only after generated frames return.
-- Publish code, sites, bounds and [dependencies](../../spec/jit.md#optimization-dependencies-across-patches)
-  together. Pin them through the last reader. The adopted view spans reentry.
-  Proven direct calls need no per-call version check within that view.
-  An old closure retains its definition and environment while its
-  ordinary calls select the adopted implementations. Invalidate all affected
-  consumers of no-collection and no-inspection proofs, including transitive,
-  recursive and inlined callers. A new capture in C invalidates rootless A
-  in A → B → C. Recheck stack peaks, provider and selection assumptions.
+- **Logical Guard watermark.** Physical FP alone conflates inlined caller and
+  callee scopes. Save a logical `guard_len` watermark at each scope that can
+  acquire or leave a Guard, and bound **both** explicit `leave` lookup (which
+  supports out-of-order release and scoped-root compaction) and exit cleanup by
+  that floor, covering inline exits, tail replacement, traps, cancellation,
+  panic and `Reentry::drop`.
+- **Fault provenance.** Inline frames have no machine frame and returning
+  status can pop the faulting frame before Runtime inspects it. Record
+  `JitTrapOrigin` / innermost fault word and taken-edge origins while the frame
+  is live; do not rely on post-hoc FP walking for fault attribution.
+- **Panic and reentry containment.** Catch Rust unwinding at callback
+  boundaries, restore nested segments, loans, roots and leases in reverse
+  order, preserve sticky termination over cancellation and provider results,
+  and resume panic only after generated frames exit.
+- **Hot reload.** Pin code, sites, bounds and [dependencies](../../spec/jit.md#optimization-dependencies-across-patches)
+  in the frozen `NativeView` through the last reader. Count map metadata in
+  `JitImage::table_bytes` and tier budgets. Ordinary calls use adopted slots;
+  retained closures keep their definition and environment while their inner
+  calls follow current slots.
 
 ## Remaining steps and acceptance
 
-1. **Contract cutover.** Amend the execution, JIT and
-   applicable AOT rules together with the consumers above. Replace full
-   pending publication on migrated private edges with the transfer protocol.
-   Preserve public entry, VM bridges and dynamic checks.
-   Remove obsolete pending PCs, clears, finish loops and packed credit when
-   their last consumer moves. No dual publication or transitional public ABI.
-2. **Correctness.** Use one lowering for trapping noncollecting recursion
-   and a collecting tree with an inline miss. Check real native routing,
-   live sets against an independent VM oracle, simulated writeback, values,
-   seed, fault word and zero unnecessary publications. Vary argument width,
-   actual stack headroom and Scratch independently. Test pre-prologue refusal,
-   missing sites, cold wide roots in deep recursion, multi-pass collection,
-   wrong layouts, rootless capture and writeback after bank relocation.
-3. **Boundary tests.** Extend [pending coverage](../../../crates/kagari/tests/compact_jit/pending.rs)
-   for partial windows, dead roots, aliases, double allocation, group
-   returns and `early_child`. Exercise JIT → Host → VM → JIT, explicit
-   capture across versions, panic, cancellation, retained closures and
-   reload changing cursor masks or capture. Mix targets with identical Script
-   types. Grow roots at nonzero reentry marks, fail capture growth and
-   verify outer cleanup with renewed bases, preserved writes and a fresh
-   successful invocation. Validate each supported target
-   independently. Require the [moving-root gate](jit-and-nursery.md#moving-root-gate) for motion.
-4. **Measure.** Hold graph, checks, collector and inlining fixed to isolate
-   publication, then vary inlining alone with a code growth budget. Count
-   actual transfers, root traffic, frame sizes and scanning work. Include
-   compile/load, first call, warm execution, metadata, peak memory, pause
-   tails and the [scorecard](../native-execution.md#scorecard) with embedding
-   controls. Reject regressions hidden by simpler kernels.
-5. **Optional maps.** Reopen only for measured residual shadow cost. Require
-   complete target-specific, leased location and relocation proofs, exact
-   empty versus missing stops, writable saved registers if used, nested
-   transitions, corruption rejection and an end-to-end gain including
-   walking. No baseline feature depends on that experiment.
+1. **Phase 1 — Shared semantic contract.** Factor once-only handoff, explicit
+   `BridgeSink`, logical `Guard` watermark, complete caller-side stack
+   admission, pinned selection/evidence and the replayable multi-pass collector
+   root provider out of the current `pending` model. Keep `cursor mask` and
+   hot-path `RawCapture` deferred.
+2. **Phase 2 — Cranelift JIT `UserStackMap` trial (isolated entry).** Implement
+   `Fast(vmctx, [group_out], args...)`, reused sized stack slots, `UserStackMap`,
+   FP segments, frozen `NativeView` PC index and dynamic `tail_elided` behind a
+   distinct experimental entry (do not bypass `JitCode::invoke`'s production
+   pending-publication contract via a flag). Ship non-moving GC first and verify
+   with simulated moving writeback.
+3. **Phase 3 — Decoupled AOT.** Keep Reloadable Cranelift AOT on its public
+   context boundary and Static LLVM AOT on its verified fixed-frame path; defer
+   independent LLVM stack-map and PE relocation work so AOT does not block JIT.
+4. **Correctness and boundary acceptance.** Reuse and extend
+   [pending.rs](../../../crates/kagari/tests/compact_jit/pending.rs),
+   [effect_calls.rs](../../../crates/kagari/tests/compact_jit/effect_calls.rs),
+   [groups.rs](../../../crates/kagari-runtime/src/vm/tests/jit/groups.rs) and
+   [publication.rs](../../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs)
+   to prove: noncollecting recursion with zero publication and pre-prologue
+   stack refusal (small thread stack + large cold frame + helper margin, exact
+   headroom boundary and overflow fallback distinct from `UserStackMap` `span`);
+   collecting recursion matching an independent VM live-root oracle; last-use
+   String slice surviving admission GC then becoming collectible; mixed
+   `GroupResult` preserving destination on tag/root failure; retained
+   `v1 → v2 → VM` transport/descriptor/fault versions; `JIT → Host → VM → JIT`
+   multi-segment roots and trace order; 129+ frames with omission count and
+   dynamic `tail_calls_elided`; cold static store retry and sticky poison;
+   scoped Guard cleanup and panic unwinding; reload/eviction with zero dangling
+   maps and last-reader budget refund. Require the [moving-root gate](jit-and-nursery.md#moving-root-gate)
+   before enabling moving collection.
+5. **Paired measurement and cutover.** Hold graph, checks, inlining and
+   collector fixed to isolate root storage on real AWFY and JSON workloads
+   (separating compile/load, first call, warm execution, map bytes, scanning
+   work and pause tails). Measure **both** `UserStackMap` and the simplified
+   fixed-cursor shadow-root candidate against **both** the shipped path (Arm A)
+   and an equivalent semantic adapter control (Arm B). Cut over production
+   specs (`execution.md`, `jit.md`) and remove obsolete pending publication
+   only when the winning candidate beats both controls and passes the full
+   acceptance suite; **if neither candidate delivers a net end-to-end gain,
+   retain the current shipped path**.

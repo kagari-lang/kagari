@@ -1,12 +1,17 @@
-# Proposal: GC, Bump Allocation, Object Layout and Collection Storage
+# Proposal: GC, Allocation, Object Layout and Collection Storage
 
 ## Status and links
 
-- **Status:** Deferred proposal (Block 2 architecture audit, cross-verified
-  against `main @ 16f48867e`).
-- **Related architecture and plans:** [Architecture](../../architecture.md),
-  [Runtime specification](../../spec/runtime.md),
-  [Native call ABI and precise shadow roots](native-call-abi.md),
+- **Status:** Converged candidate design (Topic 2); implementation is deferred.
+  [W6](../../architecture/gc.md) and [Runtime contract](../../spec/runtime.md#gc-heap)
+  remain authoritative until cutover.
+- **Related architecture and plans:** [Architecture overview](architecture-overview.md),
+  [08 · Values](architecture/object-and-value-model.md),
+  [08a · Storage](architecture/value-storage.md),
+  [09 · Managed memory](architecture/managed-memory.md),
+  [09a · Collection pacing](architecture/collection-pacing.md),
+  [14 · Standard library](architecture/standard-library.md),
+  [Native call ABI](native-call-abi.md),
   [JIT and nursery research](jit-and-nursery.md),
   [Native workloads](../native-workloads.md),
   [Value layout](../value-layout.md).
@@ -15,163 +20,210 @@
 
 ### Goal
 
-Eliminate the allocator, promotion, object-layout and collection-storage
-overhead responsible for Kagari's five largest AWFY gaps against HotSpot
-(`Havlak 6.124x`, `Storage 3.803x`, `JSON 2.786x`, `DeltaBlue 2.689x`,
-`CD 2.535x`) while preserving Kagari's compact 8-byte `ObjHeader`, bounded
-actor heap quotas, incremental Major GC pause bounds (P99 < 2 ms), and hot
-reload semantics.
+Close the allocation, short-string, young-generation pacing and layout gaps
+contributing to Kagari's AWFY misses (`Storage 5.30x`, `Havlak 4.44x`,
+`JSON 2.26x`, `DeltaBlue 2.07x`, `CD 2.01x`) and long-running service tails
+while preserving Kagari's 8-byte `ObjHeader`, exact per-actor `max_live_bytes`
+quotas, W6's matched G3/G6 pause and write-barrier gates (per
+[`docs/architecture/gc.md`](../../architecture/gc.md), without applying one
+pause threshold across all AWFY cases), and hot reload isolation.
 
 ### Non-goals
 
-- Implementing a concurrent/multi-threaded GC across actors (each actor owns a
+- Concurrent or multi-threaded GC across actors (each actor owns an exclusive
   single-threaded `GcHeap`).
-- Breaking `Buffer::new(0)` distinct object identity when user code allocates a
-  `Buffer` directly, or weakening collection reentrancy `Guard` safety.
-- Enabling object movement before [writable root recovery](shared-codegen.md#shared-calls-and-safepoints) on every participating backend and
-  the [moving-root gate](jit-and-nursery.md#moving-root-gate) (RS-C0) pass.
+- Replacing W6 without head-to-head parity and net gains over an enhanced W6
+  control on matched geometry, sparse multi-actor footprints and finite quotas.
+- Landing K=2 promotion or moving GC before their full transactional and
+  writable-root proofs pass.
+- Blanket scalar packing of ordinary `ObjKind::Fields` structs, or shipping
+  the cancelled `reserve_repeat_ref` uninitialized-tail C-ABI callback. The
+  standalone prototype measured a ~0.7% speedup with 50% code growth and
+  added cross-ABI safety obligations.
 
 ## Key decisions and invariants
 
-### 1. Live-code root causes verified in `main @ 16f48867e`
+Separate four independent owners instead of coupling them to one allocator:
 
-1. **High-cost bitmap allocation and a 512 B OS-malloc cliff
-   (`heap/page.rs`, `lower/allocation.rs`):**
-   - `SLOT_SIZES = [16, 32, 48, 64, 128, 256, 512]` on 4 KiB pages (`DATA_OFFSET
-     = 128`) wastes up to 2x per slot (e.g., 72 B charged as 128 B) and holds
-     only 7 slots per 512 B page.
-   - JIT `take_bit` (`lower/allocation.rs:143-186`) runs ~15 instructions, 3
-     branches, `ctz`, `imul`, and 2 stores, and misses to `extern "C" reserve`
-     on every exhausted 64-bit word (every 6 allocs for 512 B).
-   - Dynamic-length allocations (`repeat_ref` in `Storage`, `NewBuffer` in
-     `Havlak`) cannot use `take_bit` at all: every call enters `extern "C"`
-     (`try_repeat_ref` / `try_new_buffer`) with `catch_unwind` + `renew_leaf` +
-     linear `SLOT_SIZES` scan, and anything > 512 B (> 63 refs) falls through to
-     `native_effect` -> `std::alloc::alloc` (`individual: Vec<Block>`).
-2. **1-survival in-place promotion (`heap/page.rs:163-195`, `heap.rs:46`):**
-   - `Page::sweep` immediately promotes every young survivor on its first 2 MiB
-     Minor GC (`header.old = keep; ptr.promote()`). Phase-local medium-lived
-     graphs (`Havlak`, `DeltaBlue`) are promoted prematurely, inflating old-gen
-     volume, triggering incremental Major GC, and flipping `BARRIER` on for all
-     subsequent mutations. This directly explains G6's checked-AWFY regression
-     on Havlak (+17.13%) and DeltaBlue (+4.36%).
-3. **Collection object explosion (`library/std/std/collections/sequence/vec.kgr`,
-   `hash.kgr`, `hash/map.kgr`):**
-   - `Vec::new()` allocates **3 heap objects** (~80 B + `extern "C" new_buffer`):
-     `Buffer::new(0u64)` (16 B), `Guard::new()` (16 B), and `Vec<T>` (48 B).
-     Every `push`/`get`/`len` chases `self.guard -> state` through a separate
-     heap object.
-   - `HashMap::new()` allocates **6 heap objects** (~240 B): `HashMap` wrapper
-     (16 B), `HashTable` (64 B), `Guard` (16 B), eager 8-bucket `Buffer<HashRow>`
-     (64–128 B via `extern "C"`), `positions: [0u32; 8]` (48 B), and
-     `slots: [0u32; 6]` (32 B). Every inserted `(K, V)` allocates another boxed
-     `HashRow<K, V>` heap object (32 B) unless scalar-only `Product`, adding a
-     write barrier and extra pointer chase per probe in `Havlak` and `JSON`.
-4. **8-byte scalar padding in structs (`heap/storage.rs:230, 920-955`):**
-   - While Kagari's 8-byte `ObjHeader` is already tighter than HotSpot's
-     12–16 B header, every sub-64-bit scalar field (`bool`, `i8..i32`, `f32`,
-     `char`) in `ObjKind::Fields` occupies a full 8-byte `u64` word, doubling
-     footprint and GC frequency for scalar-rich records.
-5. **String slice cliff (`lower/managed/text.rs:195-260`):**
-   - `short_slice` only accelerates length `0` and `1` ASCII slices via
-     `SHORT_TEXT`. Every 2+ byte substring (every JSON key and number literal)
-     exits to `native_effect` + `direct::publish` + `build_string`.
+```text
+Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot cards, path)
+  -> Actor Heap Supply (small-object allocator | exact short-string pool | large blocks)
+  -> Unified liveness / weak-table / finalizer commit -> Non-moving K=1 generational GC
+```
 
-### 2. Concrete causality: `Havlak` / `JSON` collection & allocation path
+### 1. Ground-truth constraints from the live codebase
 
-- **Before (`HashMap::new()` + 4 inserts in JSON):** 6 heap allocs for the
-  empty map + 4 `HashRow` heap allocs + 4 `native_effect` string slices +
-  premature 1-survival promotion into `OLD` -> 10+ heap objects, multiple C-ABI
-  transitions, and `BARRIER` hits on table updates.
-- **After:** Lazy empty `HashMap` = **1 heap object** (inlined `HashTable` +
-  inline `guard_state`); first insert allocates compact SoA buffers (`hashes`,
-  `keys`, `values`) via inline bump allocation; 4 inserts = **0 `HashRow`
-  objects**; short string slices (`<= 256 B`) allocate inline via 3-instruction
-  bump + `memcpy`; medium-lived graphs die in the nursery before promotion.
+1. **Dynamic allocation vs size geometry (`Storage 5.30x`):**
+   - `Storage` allocates 4,096,000 dynamic `repeat_ref` arrays (lengths 1–10,
+     16–88 B) and 0 individual blocks. The [41.7% sample share](../../performance/architecture/native.md#independent-stacks-on-the-ordinary-worker)
+     covers `repeat_ref` reservation, fill and return together. It cannot
+     isolate the cost of crossing the C ABI.
+   - Rounding lengths 8–10 (72/80/88 B) into W6's 128 B class incurs
+     **+17.8% excess charge**
+     (`346,416` vs `294,032 B`, i.e. a **15.1% reduction** if 80/96 B classes
+     are added — at the trade-off of expanding a sparse single-actor footprint
+     from 1 page to 2 pages).
+   - Measure the ABI crossing independently with an equal-charge control
+     comparing `extern "C"` and inline JIT paths with the same checks, size
+     classes, fill and publication. Keep this comparison separate from the
+     Stage 2 allocator trials.
+2. **Exact-fit short strings (`M1`) and JSON `String::slice` use two paths:**
+   - `GcHeap::page_string_class` rejects 9 B strings (`20 B != 32 B`) under a
+     finite quota, creating millions of individual `Block` owners and 33,552
+     Sweep stops. Meanwhile JSON's 240,800 `String::slice` calls go through
+     `NativeString::Built` (`StringBuilder -> Block::new`), bypassing
+     `page_string_class` completely. Exact short-string pooling must cover
+     **both** `build_string` and `NativeString::Built`.
+3. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
+   - W6 already scales its young interval from 2 MiB to 6 MiB when cumulative
+     promotion exceeds `since_major / 3`, but `young_budget` also drives Major
+     minimum growth/volume (`8x`), idle page retention and literal adoption.
+   - Changing K=1 (`docs/spec/runtime.md`: every young survivor becomes old at
+     Minor commit) to non-moving K=2 breaks 10 live invariants: `RootSlab::recent`
+     clearing on stable external roots, old-parent remembered/card retention
+     across two Minors without new writes, promotion-time remset reservation
+     before irreversible commit, `old_individual` / touched-page boundaries,
+     `old_finalizers` dangling/missed drops, `WeakTable::young` pruning
+     (closures, Futures, overflow `StructureOrigins` across reload),
+     `Scope::YoungDuringMark` and `start_mark` fast Finish, shared-closure /
+     literal liveness, `MarkCycle::drop` rollback, and `baseline` accounting.
+   - Decoupling and tuning **K=1 adaptive young intervals (2 → 4 → 6 → 8 MiB)**
+     captures most phase-local survival gains (e.g. `Havlak`) without breaking
+     Kagari's generational transaction model (note: the 8 MiB upper step still
+     requires integrated Runtime verification).
+4. **AWFY vs Std collections:**
+   - AWFY `Havlak` and `JSON` use SOM containers (`SomVector`, `SomDictionary`,
+     `SomSet`), not `Std::Vec`/`Std::HashMap`. Std improvements (`HashTable`
+     singleton `u == 1` reset, deferred lazy/SoA experiments) must be measured
+     on real Std workloads rather than credited to AWFY.
+5. **Hard requirements for any non-moving Immix candidate:**
+   - **Exact `live_bytes`:** Never bill by 128 B line; track `attached_bytes`,
+     `metadata_bytes`, `stranded_bytes` and `largest_hole` separately. Physical
+     allocation exhaustion under available quota returns `AllocationFailure`,
+     never a forged `LimitExceeded`.
+   - **Immutable physical extent:** Do **not** infer allocation size from
+     `ObjHeader` alone — `GcPtr::clear_future_captures` zeroes `aux` on claimed
+     Futures, `ObjKind::Native` has arbitrary payload layouts, and `layout_tag`
+     can carry struct epochs. Store an immutable extent per allocated object.
+   - **Separate object mark vs line occupancy:** `gc_color` uses all 8 bits
+     (`heap/storage.rs`); keep object marks distinct from line reuse bits so
+     same-line siblings and multi-line objects stay sound.
+   - **Uniform 32 KiB block alignment first:** Never mix independent 4 KiB and
+     32 KiB blocks under one `ptr & !(BLOCK_BYTES - 1)` mask; evaluate 32 KiB
+     uniform blocks on sparse multi-actor controls first.
+   - **Decouple card tables from allocator size-class ownership first:**
+     [`heap/storage/arrays.rs`](../../../crates/kagari-runtime/src/heap/storage/arrays.rs#L129-L139)
+     currently attaches card tails only when `Classes::class_for(self.payload)`
+     is `None`. Before any Stage 2 allocator expansion or swap (Arm A or Arm B),
+     decouple card-table attachment from W6 size classes so reference arrays
+     with >= 64 slots always retain card tables (plus cross-card reference
+     verification); removing cards up to 8 KiB magnifies dirty-parent
+     rescanning up to 16x and risks regressing `Havlak`/`DeltaBlue`.
+   - **Whole-block freeze & Sweep budgeting:** Freeze blocks at `Finish`
+     without clobbering post-freeze dirty cards; recalibrate Sweep step budgets
+     for 32 KiB blocks rather than inheriting W6's `2,048` 4 KiB owners.
 
-### 3. Staged heap & allocator architecture
+### 2. Mature runtime precedents absorbed (and intentionally declined)
 
-Follow the single-change isolation protocol in
-[native-workloads.md](../native-workloads.md#research-protocol-for-the-next-machine):
-
-1. **Stage 2A — Collection & layout wins (zero GC-algorithm risk, immediate
-   impact on Havlak/JSON/CD):**
-   - **Inline `Guard` state:** Replace `val guard: Guard` heap indirection on
-     `Vec`, `VecDeque`, `HashMap`, and `HashSet` with an inline scalar
-     `guard_state` field (keeping the same `GuardScope` unwind safety by keying
-     native guard helpers on `(owner_slot, scalar_offset)` instead of a
-     dedicated `Guard` object). Eliminates 1 heap object per collection and 1
-     pointer chase per read/write.
-   - **Lazy empty collections & SoA `HashMap`:** `Vec::new()` stores a private
-     shared empty buffer sentinel (never exposed publicly, preserving
-     `Buffer::new(0)` identity for direct callers) so empty `Vec` = **1 object**.
-     Collapse `HashMap -> HashTable` into one struct, defer bucket allocation
-     until first insert, and split `Buffer<HashRow<K, V>>` into parallel SoA
-     buffers (`hashes: Buffer<i64>`, `keys: Buffer<K>`, `values: Buffer<V>`) so
-     map entries allocate **0 `HashRow` objects**.
-   - **Packed struct scalar tails:** Keep the contiguous `GcSlot` reference
-     prefix unchanged (`refs[0..ref_count]`) so GC scanning stays a flat slice,
-     and pack scalar fields by alignment (`8 -> 4 -> 2 -> 1` bytes) with
-     verified byte offsets in `FieldLayout`.
-2. **Stage 2B — Non-moving Immix-style 32 KiB bump blocks (eliminating
-   `take_bit` and the 512 B cliff):**
-   - Replace 4 KiB bitmap size-class pages with 32 KiB blocks divided into
-     128 B lines (with per-line mark bits + per-object mark bitmap).
-   - JIT fast path becomes a **3-instruction bump allocator** reading
-     `(cursor, limit)` directly from `JitVmCtx`:
-     `ptr = cursor; next = ptr + aligned_size; if next > limit { call refill }; cursor = next;`
-   - Supports arbitrary exact 16 B-aligned object sizes up to **8 KiB** (raising
-     the OS-malloc cliff 16x from 512 B to 8 KiB, eliminating 2x size-class
-     waste, and unifying `Struct`/`Enum`/`Closure`, `ArrayRepeatRef`,
-     `Buffer::new(n)`, and `String::slice(<= 256 B)` onto one inline JIT path
-     with zero `extern "C"` / `catch_unwind` on the hot path!).
-   - Keep `live_bytes` charging exact allocated bytes (bounded by `limit` so
-     the single `next > limit` check enforces both line end AND GC/quota
-     threshold!).
-3. **Stage 2C — Moving Eden + K=2 Survivor Nursery (gated on Block 1 + RS-C0):**
-   - Once each participating backend's writable roots and all five RS-C0 root
-     owners (`jit-and-nursery.md#moving-root-gate`) pass verification:
-   - Allocate young objects via one contiguous Eden bump region (adaptive
-     `2..16 MiB` capped by `max_live_bytes / 4`).
-   - Minor GC copies surviving Eden objects into a survivor space (age 1) and
-     promotes only age >= 2 survivors to old Immix blocks — eliminating
-     premature 1-survival promotion on `Havlak` and `DeltaBlue`, skipping sweep
-     of dead young objects completely, and keeping young allocation strictly
-     contiguous in L2/L3 cache.
-   - **Write barrier refinement:** Filter old->old and old->null/immortal stores
-     in the generational fast path when `phase != Phase::Mark`, avoiding
-     `remember` calls on old->old pointer mutations (e.g., `DeltaBlue`,
-     `Richards`, `CD`). During `Phase::Mark`, preserve the existing marking
-     barrier contract.
-   - **Preserved K=2 correctness invariants:** Explicitly renew recent external
-     handles surviving into age 1, flush remembered/young cohorts on
-     `Start -> Finish`, and retain the old-volume trigger for abandoned old
-     graphs (resolving all three contracts flagged in `jit-and-nursery.md`).
-
-### 4. Components retired on completion
-
-- `heap/page.rs` 4 KiB `SLOT_SIZES` bitmap allocator and `BitmapSlot` /
-  `lower/allocation.rs::take_bit`;
-- C-ABI hot paths `vm/jit.rs::{reserve, repeat_ref, new_buffer}` (replaced by
-  single cold `refill_tlab` stub behind Block 1's exit stub);
-- Separate heap `Guard` field indirection on stdlib collections and boxed
-  `HashRow<K, V>` in `library/std/std/collections/hash.kgr`.
+| Runtime | Adopted | Declined for Kagari |
+| --- | --- | --- |
+| **OCaml 5** | Clean K=1 single-survival minor closure on an exclusive heap | Moving young survivors during Minor |
+| **MMTk / Immix** | 32 KiB blocks, 128 B line-hole bump supply, whole-block reclaim | Opportunistic evacuation for defragmentation (must prove non-moving fragmentation bounds independently) |
+| **HotSpot (TLAB / G1)** | Local `(cursor, limit)` fast bump merged with actor ceiling; decoupling allocator tier from card-table membership | Multi-threaded TLAB contention and parallel evacuation |
+| **Go (`mcache` / `deductSweepCredit`)** | Fast size-class inline allocation as a first-class competitor; crediting actual completed Mark/Sweep work | Background concurrent sweeping assumptions |
+| **V8 (Orinoco / Scavenger)** | Complete soundness bar for K=2 (persistent young roots, multi-minor remembered edges, promotion scanning) — motivating deferral of K=2 to Stage 3 | Copying semispace assumptions in a non-moving heap |
+| **Rust (`rustc_abi`)** | Separating physical field offsets from logical field order for scalar `Product` arrays | Blanket bit-packing or child-padding reuse |
 
 ## Remaining steps and acceptance
 
-1. **Stage 2A (stdlib collections & packed struct scalars):** Inline `Guard`
-   state, make `Vec::new()` / `HashMap::new()` lazy 1-object allocations,
-   convert `HashTable` to SoA buffers, and pack sub-64-bit struct scalar fields.
-   Measure AWFY `Havlak`, `JSON`, `CD`, and `DeltaBlue` in isolation.
-2. **Stage 2B (Immix 32 KiB bump blocks + inline dynamic arrays/strings):**
-   Replace 4 KiB bitmap pages with 32 KiB line-marked bump blocks, emit the
-   3-instruction `(cursor, limit)` bump path for objects, `repeat_ref`,
-   `NewBuffer` (<= 8 KiB), and short `String::slice` (<= 256 B). Verify G6
-   pause gates (150 MiB retained Minor P99 < 2 ms, bounded sweep debt on
-   repeated large replacements) and measure AWFY `Storage`, `Havlak`, and `JSON`.
-3. **Stage 2C (Moving Eden + K=2 nursery, after Block 1):** Complete RS-C0
-   writable-root audit across VM/JIT/Host/Futures/Weak tables, implement
-   contiguous Eden evacuation with K=2 tenuring and generational write-barrier
-   filtering, and verify against stopped-actor reachability oracles, tight
-   quota tests, and full 4-round wrapping AWFY + 200 MiB persistent-heap
-   controls.
+### Stage 0 · P0 correctness and verification foundation
+
+1. Fix **H1** *(latent aliasing/projection safety gate; no UB is currently
+   proven in Rust-side Miri controls)*: form the writable heap projection
+   **last** after `project_callables` and all conflicting borrows on every
+   resumable exit, including failure and reentry.
+2. Fix **H2** (stress-only preflight with `Point::before(pc)` state restoration
+   so every eligible canonical preflight is counted **exactly once**,
+   separately recording `hit` / `page-miss` / `over-limit` / `fallback` /
+   `uncovered path` rather than silently bypassing or forcing slow-only paths;
+   does not require 100% actual fast-path hits).
+3. Harden `heap/verify.rs` (**M7**: zero frozen owners after `DrainSweep` and
+   unquarantined Full; `REMEMBERED` parity including unreachable old objects),
+   verify card-base physical length (**M5**) and `remember` unwind boundaries (**M6**).
+4. **Check in minimal counterexamples:** promote the minimal **I1–I12**
+   (sparse multi-actor / Immix) and **K1–K15** (K=2 transactional/weak-table/
+   finalizer/rollback) counterexamples into version-controlled docs (e.g.
+   [`docs/review/gc.md`](../../review/gc.md) or
+   [`managed-memory.md`](architecture/managed-memory.md)) — never depend on
+   local untracked `target/codex-gc-review.md`.
+
+### Stage 1 · Low-risk, independent wins (preserve K=1 GC model)
+
+1. **Decouple K=1 adaptive young budget:** Separate young interval (`2 → 4 → 6 → 8 MiB`
+   with hysteresis, bounded by quota and pause controls; integrated
+   verification required for the 8 MiB step) from Major growth/volume
+   minimums, idle page retention and literal adoption.
+2. **Exact short-string pooling (`M1`):** Pool high-frequency 4 B-aligned short
+   string layouts (20/24/28 B+) across **both** `GcHeap::build_string` and
+   `NativeString::Built`, preserving pre-fill polls, exact quota and rollback.
+3. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
+   with linear fallback and progress at budget 1; release empty pages, fully
+   idle drained slabs (minting fresh queue identity) and closed retired-actor
+   queues separately.
+4. **`Product` scalar layout reordering & `Std::HashTable` singleton reset:**
+   Sort scalar `Product` physical offsets by descending alignment (keep logical
+   order and intact children); clear only `positions[slots[0]] = 0` when
+   `length == 0 && used == 1` in `library/std/std/collections/hash.kgr`.
+
+### Stage 2 · Core allocation competition, JSON `String::slice` and streamlined pacing
+
+1. **Prerequisite — decouple card tables & commit I1–I12 oracles:** first
+   remove the `Classes::class_for` coupling in
+   [`heap/storage/arrays.rs`](../../../crates/kagari-runtime/src/heap/storage/arrays.rs#L129-L139)
+   with cross-card reference verification, and ensure minimal I1–I12
+   counterexamples live in version-controlled docs (not untracked `target/`).
+2. **Head-to-head allocator bake-off (pick one primary small-object allocator):**
+   - **Arm A (Enhanced W6):** Dynamic short `repeat_ref` inline class table +
+     `take_bit` + 80 B / 96 B size classes (weighing the 15.1% charge reduction
+     against the 1→2 page sparse single-actor footprint), zero `extern "C"` on
+     fast hits.
+   - **Arm B (Full Non-Moving Immix):** 32 KiB blocks, 128 B (and 256 B control)
+     lines, 3-instruction `(cursor, limit)` bump, immutable physical extents,
+     separate object/line marks, whole-block freeze, decoupled >= 64-slot cards
+     and independent `verify.rs` oracle.
+   - Require Arm B to beat Arm A under **matched charge geometry, K=1 policy
+     and full reclamation obligations** without regressing sparse multi-actor
+     footprints (version-controlled I1–I12) or finite quotas before retiring W6.
+3. **Dedicated JSON `String::slice` fast path:** Validate installed
+   `NativeInvoker::StringSlice`, full `u64` bounds, UTF-8 endpoints, exact fault
+   PC and uncommitted cancellation before committing header/charge, routing
+   through the short-string pool or bump path to cut JSON's 240,800 general
+   Native exits.
+4. **Streamlined `H5` and `H4` fixes:** Land early-fit Sweep recovery,
+   single-shortcut late-Mark Minor and exact Mark→Sweep crossing step transfer.
+   Keep `extending guard`, unconditional 8 KiB lending and full persistent debt
+   accounting deferred unless remeasured residual H4 requires them.
+
+### Stage 3 · Deferred (reopen only on residual measured evidence)
+
+- Non-moving **K=2** promotion (gated on spec amendment and all 15
+  version-controlled K1–K15 transactional/weak-table/finalizer/rollback
+  counterexamples; consider Idle-only K=2 closing to old before Major).
+- **Moving GC** (gated on [Block 1](native-call-abi.md) writable roots across
+  all participating backends and [RS-C0](jit-and-nursery.md#moving-root-gate)).
+- Mixed 4 KiB / 32 KiB virtual-reserve blocks and blanket `ObjKind::Fields`
+  packing.
+
+### Acceptance gates
+
+Preserve all existing W6 regression tests (replacing W6-only geometry checks
+with equivalent independent physical oracles if Immix wins). Run **G3** and
+**G6** separately on their own matched inputs and controls per
+[`docs/architecture/gc.md`](../../architecture/gc.md) — **G3**: Minor P99,
+frame GC P99, < 3% write-barrier overhead on Richards/List/DeltaBlue and < 5%
+churn regression; **G6**: Major P99 < 3 ms, frame GC P99.9 < 2 ms and < 8%
+throughput overhead — keeping write-barrier and churn controls intact rather
+than applying a single pause threshold across all AWFY cases. Cover Storage,
+Havlak, DeltaBlue, JSON, CD, Richards, 150 MiB resident graphs, 8/9 B
+finite-quota strings, post-burst replacements, sparse multi-actor churn and
+hot-reload closures/Futures.

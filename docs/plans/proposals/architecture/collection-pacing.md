@@ -2,13 +2,20 @@
 
 ## Status and links
 
-**P1 experiment, not an activation decision. Keep W6 as control.**
+**Converged P2 subset; keep W6 as control.**
+[Topic 2 plan](../gc-heap-and-collections.md) ·
 [09 · allocation, stress and idle roots](managed-memory.md) ·
 [H3–H6 and M1–M2](../../../review/gc.md#high-priority) ·
 [W6](../../native-workloads.md#w6-generational-and-incremental-gc) ·
 [Heap contract](../../../spec/runtime.md#collection-pressure-and-failure).
 Source at `1659996be`; [B](../../../performance/architecture/memory.md) at
-`5400d80c9`. The standalone controls below are not Runtime results.
+`5400d80c9`. Solve **M1** first via exact short-string pooling (both
+`build_string` and `NativeString::Built`), then land **H5** (early Sweep fit
+and late-Mark single Minor) plus exact Mark→Sweep crossing step transfer.
+Drop `extending guard` and defer the full persistent debt ledger (`P`,
+unconditional 8 KiB lending, page share) unless remeasured residual H4
+requires it under the new allocator. The standalone controls below are not
+Runtime results.
 
 ## Goal and non-goals
 
@@ -87,7 +94,14 @@ A shorter streak can reflect a *larger* stop or simply reaching the end.
 
 ### Split candidate
 
-**First trial:** preserve W6 triggers, block-first order, work units and
+> **Deferred backup detail (see Status above):** The persistent unpaid-debt
+> ledger (`P`, `H = 8 KiB` loan, progress check) and frozen-page-share
+> experiments below are **deferred** behind exact short-string pooling (M1),
+> H5 early recovery and exact Mark→Sweep crossing transfer. Reopen this ledger
+> only if remeasured residual H4 persists under the Stage 2 allocator;
+> `extending guard` remains dropped.
+
+**If reopened (first trial):** preserve W6 triggers, block-first order, work units and
 quota recovery. Change only the wake ledger in pure Sweep. Then isolate the
 crossing rule and repeated-shock rule below, before combining them. Keep a
 W6 arm on identical inputs at every step. [Go 1.24 `deductSweepCredit`](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcsweep.go)

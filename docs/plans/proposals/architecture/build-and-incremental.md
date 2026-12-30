@@ -8,10 +8,12 @@
 [Current sessions](../../../architecture.md#local-compiler-sessions) · [Incremental target](../../incremental-compilation.md) ·
 [Step 20](../../../implementation-roadmap.md#large-project-roadmap).
 
-**Trial A:** move old admission after projected eligibility. **Trial B:** independently
-reuse checked answers when the executable attempt fails. Keep exact hits, fresh
-builds and required admission intact. [Delivery](../../../performance/architecture/delivery.md)
+**Trial A (P0):** move old admission after projected eligibility. **Trial B (P1):**
+independently reuse checked answers when the executable attempt fails. Keep exact
+hits, fresh builds and required admission intact. [Delivery](../../../performance/architecture/delivery.md)
 measured existing routes at `5400d80c9`, not these changes or their frequency.
+Coordinated with the converged P0–P3 scale sequence in
+[10M-LOC build scale](../ten-million-loc-build-scale.md).
 
 ## Goal and non-goals
 
@@ -259,10 +261,14 @@ from requested Rust bytes, mappings and GC. Do not sum independent stage maxima.
   at its owner, not total independent functions. Fail required allocation explicitly.
 - **Retention.** Keep [body frames](../../../../crates/kagari-sema/src/db/persistence.rs) distinct from root
   evidence: up to two histories per scope, 4,096 entries / 16 MiB per body layer,
-  CLI 64 MiB aggregate prior body reads, root first. Root records have separate
-  source-relative limits. Evict deterministically with eligibility. Release batch
-  references at last use; measure replay, retained executions and store generations
-  after failed drafts, eviction, supersession and final reader release.
+  CLI 64 MiB aggregate prior body reads, root first, **as transitional P0–P1
+  experimental controls** (replaced in P2 by sharded per-module/package indexed
+  segments with configurable disk/index/decode budgets in
+  [10M-LOC build scale](../ten-million-loc-build-scale.md#2-trial-a-trial-b-and-sharded-persistent-reuse-replacing-kqryx01-caps)).
+  Root records have separate source-relative limits. Evict deterministically with
+  eligibility. Release batch references at last use; measure replay, retained
+  executions and store generations after failed drafts, eviction, supersession
+  and final reader release.
 - **Cost floor.** Fresh discovery and comparison read the selected inputs. A patch
   can lower one definition yet traverse all slots and write a complete delivery.
   Resident work should follow affected readers and publication, not disk traversal.

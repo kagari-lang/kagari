@@ -10,16 +10,19 @@
 
 **P0: remove the second Host method arity limit (§3).** Preserve independent
 installation and live authority checks. Adopt [10's notification guarantee](async-and-scheduling.md#4-order-cancellation-by-the-decision-it-can-still-affect)
-at the SDK boundary (§7). Neither correction requires the [combined redesign](../host-interop-and-async.md),
-a new executor or the optional reservation experiment. D measured behavior, not latency.
+at the SDK boundary (§7). These corrections lead the converged P0–P3 sequence in
+[Host interop and async](../host-interop-and-async.md) and require neither a new
+executor nor the optional reservation experiment. D measured behavior, not latency.
 
 ## Goal and non-goals
 
 A tool can check a script without initializing a service. A binary-only host
 can load stripped code with just the required providers. A script can pass
 one small request or a batch without turning an external object into a Rust
-reference it can save. No new public API, format, ABI, ambient service, executor,
-compiler dependency for the interpreter or requirement to trust generated code.
+reference it can save. No new format, ABI, ambient service, executor, compiler
+dependency for the interpreter or requirement to trust generated code; P0 adds
+no public API (only P1a opts into explicit `unsafe` `Shared*Source` traits and
+nominal `*View` wrappers under `kagari::advanced`).
 
 In the [resize example](../../../../crates/kagari/tests/sdk_values/automation.rs),
 Script edits a request map between asynchronous listing and saving. Even if no
@@ -261,11 +264,19 @@ an Await rejection nor a check only at first drive establishes this.
   check the whole live window after snapshots, including empty aliases. Keep
   Value copies, rooted identity, immutable Shared backing and traceable Native
   payloads distinct. Share closed type lookup and diagnostic paths, not one codec.
-- Reject one `may_contain_host` test. [Ordinary storage](../../../../crates/kagari-runtime/src/vm/tests/host.rs)
+- Reject moving `HostStorage` rejection to compile time. [Ordinary storage](../../../../crates/kagari-runtime/src/vm/tests/host.rs)
   rejects even durable handles through tuples **after** operand effects. Retention
   follows reachable captures, cells and interfaces at Future creation/entry and
   parking; revoked durable proxies may remain, scoped or reserved ones may not.
   Only optional watches may be omitted. Transfer still requires live authority.
+  A separate **transitive** verified-Compact `DefinitelyHostFree` proof bound
+  to final values and installed revisions (distinct from shallow
+  `opaque_storage_reference`; treating `Cell`, open `Interface`, unknown
+  closures, mutable aliases, opaque Native payloads, generics and Futures
+  conservatively) plus a safe `check_parkable` bypass only when no live **or**
+  post-revocation residual Host proxies can exist may skip unnecessary scans on
+  proven edges without changing trap timing or authority
+  ([converged P1](../host-interop-and-async.md#2-high-roi-host-data-path-capability-isolation-and-sdk-extensibility)).
 - [Detached work](../../../spec/host-interop.md#native-async-producers) snapshots owned inputs,
   starts on first drive and publishes a bounded reply before wake. Only the
   driver converts it. Reject duplicate sends and sends after retirement, but

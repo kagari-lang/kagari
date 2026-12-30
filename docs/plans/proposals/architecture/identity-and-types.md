@@ -7,11 +7,13 @@
 [Traits](../../../spec/traits.md) · [Compact records](../../../spec/bytecode/records.md) ·
 [Patch authority](../../../spec/bytecode/patches.md#authority) · [Live calls](../../../spec/module-activation.md#live-installations-and-call-selection).
 
-**Decision to test:** carry the existing structural `Ty` through Runtime's
-aggregate index instead of reconstructing a second key. Keep membership in
-one verified graph, representation in one layout environment and authority
-at the operation that needs it. Do not introduce a global interner, a type
-registry shared by installations or a general Host-reachability flag.
+**Decision to test (converged P1b in [Topic 5](../compact-bytecode-slimming.md)):**
+carry the existing structural `Ty` through Runtime's aggregate index instead of
+reconstructing a second key, and clarify the generic-evidence wording in
+`docs/spec/traits.md` (P0). Keep membership in one verified graph,
+representation in one layout environment and authority at the operation that
+needs it. Do not introduce a global interner, a type registry shared by
+installations or a general Host-reachability flag.
 
 [05](build-and-incremental.md) owns capture and retry, [02](frontend-and-semantics.md) semantic answers, [03](compiler-and-mir.md)
 specialization, [04](bytecode-and-verification.md) admission, [06](linking-and-code-management.md)
@@ -226,9 +228,11 @@ First-use edge selection belongs to this transaction, not the resulting type.
    [Generic reload tests](../../../../crates/kagari/src/engine/tests/generic_reload.rs)
    distinguish the callback's own result from early and late interface calls.
 3. Release each unit, descriptor snapshot and shared trie path at its own last
-   use. Metadata alone must not enable entry. Test [R13](../../../review.md#r13--type-and-layout-provenance-retains-retired-code)
-   separately; the ownership sketch neither proves reclamation nor diagnoses
-   a current leak.
+   use. Metadata alone must not enable entry. Existing [128-replacement lifecycle
+   controls](../../../performance/architecture/lifecycle.md#5-reclamation-after-reload-r13)
+   already show `0` retained code units for descriptor-only holders; reuse those
+   controls on nested generics and retained reflection metadata to verify term
+   memory and [R13](../../../review.md#r13--type-and-layout-provenance-retains-retired-code).
 
 ### 5. A type is not a Host capability
 

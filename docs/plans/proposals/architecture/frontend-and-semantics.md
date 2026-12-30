@@ -8,8 +8,13 @@
 [Editor](../../../architecture/lsp.md#progressive-editing) · [Incremental compilation](../../incremental-compilation.md).
 
 **First delivery question:** can a checked answer outlive a failed executable
-projection? Test this separately from resident receiver invalidation, method
-classification and inference pruning. No combined [solver or cache replacement](../frontend-sema-lsp.md).
+projection? Hand persistent retry orchestration to [05](build-and-incremental.md) /
+[Topic 7](../ten-million-loc-build-scale.md). In Topic 6
+([converged plan](../frontend-sema-lsp.md)), prioritize the three reproduced P0
+correctness fixes (iterative flat chains, `constrain_declared_bound`
+disjoint-head probing and HIR-owner caller bounds for default-method `Self`),
+followed by P1a method classification and P1b `AnyTrait(H)` resident reads. No
+combined solver or cache replacement.
 
 ## Goal and non-goals
 
@@ -211,8 +216,10 @@ tries `trait_bounds_for` for the requested trait, **not just caller assumptions*
 Absent a unique compatible result it follows nested obligations. Each scan uses
 `declared_trait_implementations` without a receiver, recording a whole-trait read
 when tracked. It returns after 4,096 checks across that traversal and skips depth
-64. These are not limits on solver rounds. Disjoint rows might suppress useful
-hints; this is a hypothesis, not a reproduced Kagari failure.
+64. These are not limits on solver rounds. Disjoint rows suppress useful hints
+in practice (reproduced at 4,096 unrelated `Accept` impls and 2,047 on nested
+2-scan obligations, producing `E0225 + E0224`); this is upgraded to **P0** in
+the [converged Topic 6 plan](../frontend-sema-lsp.md#1-p0-correctness-fixes-reproduced-in-live-code).
 
 [Proof search](../../../performance/scale/source-analysis.md#trait-search) already uses
 receiver and first-input buckets. [rustc's `for_each_relevant_impl`](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/trait_def.rs#L89-L167)

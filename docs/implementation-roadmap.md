@@ -233,7 +233,7 @@ lowering first.
   [JIT review](review/jit.md) MIR/update findings; keep residual calls physical
   (general non-leaf expansion, delayed initialization, general VM inlining,
   deoptimization and [nursery research](plans/proposals/jit-and-nursery.md) stay
-  unactivated; [shared codegen](plans/proposals/shared-codegen.md) awaits review).
+  unactivated; [shared codegen](plans/proposals/shared-codegen.md) rejected `CG01–05` in favor of incremental `Emit`/`Memory` extensions).
 - **Cranelift AOT:** prove compiler-free Windows x64 DLL entry with reused
   public SDK handles across updates and old-generation cleanup; replace
   workspace source fingerprints with a packaged build contract before release.

@@ -130,8 +130,11 @@ address range nor a root count proves initialization or alias safety.
 Use [JITLink's post-fixup distinction](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/include/llvm/ExecutionEngine/JITLink/JITLink.h#L1871-L1889):
 assigned addresses still precede stub elimination and applied relocations.
 [LLVM stack maps](https://llvm.org/docs/StackMaps.html) locate requested values
-but do not check ID uniqueness or supply language identity. Use neither debug
-info nor a copied plan as independent evidence. No new map walker.
+but do not check ID uniqueness or supply language identity; on Win64 LLVM's
+callee-saved `rbp` layout also violates Cranelift's FP-chain formula, so LLVM
+AOT keeps its independent fixed-frame path rather than sharing a physical stack
+walker with Cranelift JIT. Use neither debug info nor a copied plan as
+independent evidence.
 
 - Freeze identity-sensitive boundaries after shared expansion. For LLVM use
   `noinline` and `notail` where necessary, disable folding of distinct entries
@@ -150,12 +153,13 @@ info nor a copied plan as independent evidence. No new map walker.
   missing status branch cannot be excused by an intact relocation. Where bytes
   alone cannot recover data flow, require the emitter's checked path through
   lowering and a preservation guarantee for each later pass, or refuse the route.
-- **JIT:** retain placement labels and relocation records through finalization;
-  reconcile the final target or a bounded transparent veneer before constructing
-  the unsafe image. For indirect edges require a dominating check of the same
-  pinned endpoint and full contract, including cursor mask, with no reload of
-  the target between check and branch. Unknown inserted call or opaque fixup:
-  no new private route. Check x64 and arm64 independently.
+- **JIT:** retain placement labels, mandatory site inventory and relocation
+  records through finalization; reconcile the final target or a bounded
+  transparent veneer before constructing the unsafe image. For indirect edges
+  require a dominating check of the same pinned endpoint and full signature
+  contract (no v1 cursor-mask variants), with no reload of the target between
+  check and branch. Unknown inserted call or opaque fixup: no new private route.
+  Check x64 and arm64 independently.
 - **Reloadable AOT:** keep standalone calls through the context, stable sparse
   publication and Core requirements. Before expanding coverage require an
   object-to-linked-range check including table relocations, code and constants.
@@ -272,7 +276,7 @@ identity and reject mixed 41/42 products. No GC, machine probe or deployment pro
    [private calls](../../../../crates/kagari-codegen-cranelift/src/jit/compact/tests/calls.rs),
    [sparse COFF](../../../../crates/kagari-codegen-cranelift/src/object/tests.rs) and
    [linked LLVM frames](../../../../benchmarks/examples/llvm_ir/tests/windows.rs).
-   Mutate one relocation, site, cursor mask, unwind extent or bound at a time.
+   Mutate one relocation, site, signature, unwind extent or bound at a time.
    Require rejection at its owner with no partial publication. Add real shallow
    stack, large cold frame, checked recursion and stale-worker controls.
 2. **Cut over by contract, not by emitter convenience.** Amend affected specs,

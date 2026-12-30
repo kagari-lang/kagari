@@ -86,9 +86,11 @@ and diagnostic truncation.
 ### Root handoff before frame retirement
 
 Keep banks and the pending chain until every collecting descendant can expose
-all callers. Precise shadow slots at transfers remain a valid long-term design;
-replace them with physical stack maps only for measured residual cost and
-end-to-end gain (including spills, reloads, map bytes and walking cost).
+all callers. Separate the shared semantic transition contract from backend
+root storage: prioritize Cranelift JIT `UserStackMap` + FP segments behind an
+isolated experimental entry, retaining simplified fixed-cursor shadow slots as
+fallback if paired end-to-end measurements (including spills, reloads, map
+bytes and walking cost) favor them.
 
 - **Before transfer:** expose live caller references, partially evaluated
   argument windows, exceptional successors and bases of live interior pointers.
@@ -96,8 +98,10 @@ end-to-end gain (including spills, reloads, map bytes and walking cost).
   ownership on admission failure.
 - **On return or failure:** protect results before retiring callee roots,
   reacquire bank addresses after callbacks, and never restart after effects.
-- **Selected design:** use [precise shadow slots](proposals/native-call-abi.md#3-runtime-transitions-and-root-ownership)
-  on migrated transfers. Physical stack maps and native walks remain optional.
+- **Selected design:** unify the semantic transition contract first, then
+  prioritize Cranelift JIT `UserStackMap` + FP segments in an isolated
+  experimental entry (keeping simplified fixed-cursor shadow roots as fallback
+  and AOT paths decoupled); see [native call ABI](proposals/native-call-abi.md#3-runtime-transitions-and-root-ownership).
   Require the [handoff fixture](../../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
   and [pending tests](../../crates/kagari/tests/compact_jit/pending.rs).
 

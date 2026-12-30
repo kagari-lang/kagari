@@ -32,11 +32,11 @@ checks. The review recommends discussion order, not a migration schedule.
   [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
 - **Language & runtime:** [Host interop and async](proposals/host-interop-and-async.md),
-  [Compact bytecode slimming](proposals/compact-bytecode-slimming.md),
+  [Compact bytecode, verification, identity and startup](proposals/compact-bytecode-slimming.md),
   [Interface downcast](proposals/interface-downcast.md),
   [Reload and JIT follow-ups](proposals/reload-followups.md),
   [Transient scripts](proposals/transient-scripts.md), [Bytecode protection](proposals/bytecode-protection.md).
-- **Codegen & GC research:** [Native call ABI and precise shadow roots](proposals/native-call-abi.md),
+- **Codegen & GC research:** [Native call ABI, root ownership and Runtime transitions](proposals/native-call-abi.md),
   [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Compiler optimization](proposals/compiler-optimization.md),
   [Shared codegen](proposals/shared-codegen.md),

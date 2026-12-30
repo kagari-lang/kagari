@@ -2,9 +2,19 @@
 
 ## Status and links
 
-**Keep full analysis for the publication trial.** Test a single checked rewrite commit and
-fixed-shape liveness repair separately. Neither incremental SSA nor new inlining policy is a
-prerequisite. This is a proposal, not a change to execution or an approved rollout.
+**Converged with [Topic 3](../compiler-optimization.md): keep full analysis
+and Release `origins::verify` for the publication trial.** Prioritize P0
+compile-cost attribution, AOT `Arc<Guards>` peak-RAM check and
+`ArrayRepeatScalar` design/baseline (merging new allocation fast paths serially
+after Topic 2 Stage 0 H1/H2/M5–M7), then P1 wasted-emission elimination (doomed
+public `current` wrappers / private-only adapters), full-inventory Cranelift
+0.139.1 dynamic `AliasRegion`, non-collecting `ReadRoot` forwarding and
+final-value/version-bound `DefinitelyHostFree` closure proofs, before P2
+unified private-candidate commit (pulling earlier if an earlier rewrite needs
+it) and P3 Topic 1-gated residual-call inlining (independent of `UserStackMap`
+vs winning shadow-root storage). Neither incremental SSA nor a new universal IR
+is a prerequisite. This is a proposal, not a change to execution or an approved
+rollout.
 
 [Overview](../architecture-overview.md) · [Current implementation](../../../architecture/native.md) ·
 [Verified handoff](../../../spec/codegen-backend.md#verified-handoff) · [Patch rules](../../../spec/jit.md#optimization-dependencies-across-patches) ·

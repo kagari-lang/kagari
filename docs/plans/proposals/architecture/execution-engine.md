@@ -9,7 +9,7 @@
 
 This proposal owns the meaning of entry, transfer and completion. The
 [execution data model](execution-data-model.md) owns candidate storage and lifetimes. The
-[private call ABI](../native-call-abi.md) owns cursors, physical stack bounds and
+[private call ABI](../native-call-abi.md) owns root storage, physical stack bounds and
 site layouts; [backends](native-backends.md) own the evidence in emitted code.
 Until coordinated cutover, [full pending publication](../../../spec/execution.md#optimized-synchronous-calls)
 is mandatory. Price one Native exit in an isolated experiment, not an ABI rollout.
@@ -169,8 +169,8 @@ nor [Mac segment timings](../../../performance/applications.md#arm64-segment-con
 | --- | --- |
 | VM → VM | Caller at call word, checked windows, child frame and destination. In-loop transfer and cold admission share the commit rule. |
 | VM → machine | Keep the ingress frame, exact code pin, completion destination and entry checks. A successful machine return feeds the caller once, never a second VM execution. |
-| Machine → machine | Today use the admitted private ABI including required pending records. Under the [candidate ABI](../native-call-abi.md), use typed calls, stack proof and only the required shadow/capture ranges. No VM record per private edge. |
-| Machine → VM | Suspend the machine caller. Today [the bridge](../../../../crates/kagari-runtime/src/vm/jit/call.rs) publishes the chain and drives above a floor. With shadow slots, use a disjoint charged VM suffix, operation site and explicit result sink. No synthetic VM ancestors. Never suspend this synchronous bridge. |
+| Machine → machine | Today use the admitted private ABI including required pending records. Under the [candidate ABI](../native-call-abi.md), use typed calls, stack proof and backend-selected root storage (`UserStackMap` + FP segments prioritized on Cranelift JIT, or simplified fixed-cursor shadow roots). No VM record per private edge. |
+| Machine → VM | Suspend the machine caller. Today [the bridge](../../../../crates/kagari-runtime/src/vm/jit/call.rs) publishes the chain and drives above a floor. Under the candidate ABI (`UserStackMap` or shadow-root fallback), use a disjoint charged VM suffix, operation site and explicit `BridgeSink`. No synthetic VM ancestors. Never suspend this synchronous bridge. |
 | Either → Rust → Script | Publish the inputs and continuation required by the actual adapter. Release conflicting borrows; keep reservations. Reenter on the same turn above a fresh floor, with independent admission and a protected nested reply. |
 | Task → wait → task | Only unfinished awaits park Script frames. Reject a guard or initializer before claiming even ready inputs. Own operand, live state, leases, cancellation and site before release. Resume once, without machine stack, prepared write or loan. [Frameless waits](async-and-scheduling.md) belong to the scheduler. |
 

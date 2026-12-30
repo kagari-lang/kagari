@@ -8,11 +8,23 @@
 Source reviewed at `1659996be`; [B](../../../performance/architecture/memory.md)
 measured `5400d80c9`. Neither is an implementation of these changes.
 
-**Keep [W6](../../native-workloads.md#w6-generational-and-incremental-gc), bitmap
-slots, nonmoving pages and one-survival promotion as the control.** P0 with
-[12](native-backends.md): prove the lifetime of generated accesses and make
-stress exercise fast allocations. P1: measure vacant-root work and idle
-capacity independently of 09a. Do not change the collector to fix a test mode.
+**Keep [W6](../../native-workloads.md#w6-generational-and-incremental-gc), nonmoving
+pages and K=1 single-survival promotion as the production control.** Follow the
+converged [Topic 2 staged plan](../gc-heap-and-collections.md):
+**P0** with [12](native-backends.md) — fix H1 borrow provenance (latent safety
+gate; no proven UB today), H2 stress preflight (counting every eligible
+canonical preflight once with hit/page-miss/over-limit/fallback/uncovered
+breakdown), `verify.rs` (M5–M7) and check in minimal I1–I12 / K1–K15
+counterexamples; **P1** — `RootSlab` 256-entry summary, idle capacity release,
+exact short-string pooling (covering both `build_string` and
+`NativeString::Built`), and decoupled K=1 adaptive young intervals
+(`2 → 4 → 6 → 8 MiB`, 8 MiB requiring integrated verification); **P2** — first
+decouple card tables in `heap/storage/arrays.rs` (L129–139), then head-to-head
+trial of enhanced W6 (inline dynamic class + 80/96 B) vs full non-moving Immix
+32 KiB bump blocks (with immutable physical extents and decoupled >= 64-slot
+card tables); **P3** — defer non-moving K=2 and moving GC until their full
+transactional and writable-root proofs pass. Do not change the collector to fix
+a test mode.
 
 ## Goal and non-goals
 
@@ -180,9 +192,8 @@ as uncovered. Never move an observable check across a poll.
    Check stopped status first; resume construction from saved operands with
    actual admission, attachment and binding checks, **no second poll or
    ordinal**. The ordinary effect is only for paths not yet preflighted.
-   Apply this split to [08's scoped repeat](value-storage.md#dynamic-reference-runs-construction-not-a-new-array-kind)
-   too; its private claim callback lends a tail, not a finished-array result.
-   Only a completed instruction can use after-state restoration.
+   Apply this split to any inline dynamic [repeat lowering](value-storage.md#dynamic-reference-runs-construction-not-a-new-array-kind)
+   too; only a completed instruction can use after-state restoration.
 
 Keep this permission on the immediate edge for one invocation, PC and request;
 consume on commit or failure. No skip-next flag, reentry, suspension or reuse
