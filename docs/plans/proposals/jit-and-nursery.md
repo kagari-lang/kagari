@@ -58,7 +58,7 @@ that rely on reducing checks or omitting charging, cold code or old work.
 
 ## Recoverable native segment
 
-The walk below is a research alternative to the [contiguous shadow slots](native-call-abi.md#3-runtime-transitions-and-root-ownership).
+Compare the proposed collector with [production JIT root ownership](../../architecture/runtime/calls.md#stopping-a-jit-segment).
 Its machine-map gates apply only to that alternative. Compare both on W6
 before considering a change to the selected design.
 

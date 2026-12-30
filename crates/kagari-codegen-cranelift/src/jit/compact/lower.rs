@@ -198,20 +198,7 @@ fn lower_context(
         )
     } else {
         if jit {
-            let fp = builder.ins().get_frame_pointer(pointer);
-            let stop = builder.ins().get_return_address(pointer);
-            builder.ins().store(
-                MemFlagsData::trusted(),
-                fp,
-                vmctx,
-                offset_of!(JitVmCtx, entry_fp) as i32,
-            );
-            builder.ins().store(
-                MemFlagsData::trusted(),
-                stop,
-                vmctx,
-                offset_of!(JitVmCtx, stop_pc) as i32,
-            );
+            abi::record_entry(&mut builder, vmctx);
         }
         let params = builder.block_params(prologue);
         (Ingress::Bank(params[1]), Some(params[2]), true)
@@ -499,16 +486,6 @@ impl<'a> BodyLowering<'a> {
 
     // Preserve the innermost origin while each caller is still live. Do not
     // republish any references from the failing continuation.
-    fn terminal_failure(
-        &mut self,
-        _pc: usize,
-        status: ir::Value,
-        origin: ir::Value,
-    ) -> Result<(), BackendCompileError> {
-        self.return_failure(status, origin);
-        Ok(())
-    }
-
     fn return_failure(&mut self, status: ir::Value, origin: ir::Value) {
         if self.out.is_some() {
             self.builder.ins().store(
@@ -944,7 +921,7 @@ impl<'a> BodyLowering<'a> {
                 JitTrapOrigin::encode(JitBody::runtime_origin(self.bodies, scope.target), caller)
                     .ok_or_else(|| internal_error("invalid inlined trap origin"))?;
             let origin = self.builder.ins().iconst(types::I64, raw as i64);
-            self.terminal_failure(caller, status, origin)?;
+            self.return_failure(status, origin);
         } else {
             self.builder.ins().jump(self.error, &[status.into()]);
         }

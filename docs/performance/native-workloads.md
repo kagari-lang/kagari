@@ -5,6 +5,9 @@ Only the Windows **wrapping** run below matches the [AWFY scorecard](../plans/na
 Full per-run logs, intermediate pairs and raw counter dumps are retained in Git
 history at commit `3fa074480`.
 
+For a same-machine comparison of the private-call ABI and stack walks,
+see the [Apple Silicon controls](native-call-abi.md).
+
 ## Windows AWFY and the redesign decision
 
 **Baseline (`9f9559c18`, 2026-12-26):** Windows 11 x64, i9-12900K, Rust 1.101.0

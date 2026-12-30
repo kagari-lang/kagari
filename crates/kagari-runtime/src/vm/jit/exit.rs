@@ -11,6 +11,7 @@ macro_rules! suspend {
     ($target:ident) => {
         #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
         naked_asm!(
+            "endbr64",
             "mov [rcx + {fp}], rbp",
             "mov rax, [rsp]",
             "mov [rcx + {pc}], rax",
@@ -19,6 +20,7 @@ macro_rules! suspend {
         );
         #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
         naked_asm!(
+            "endbr64",
             "mov [rdi + {fp}], rbp",
             "mov rax, [rsp]",
             "mov [rdi + {pc}], rax",
@@ -27,6 +29,7 @@ macro_rules! suspend {
         );
         #[cfg(target_arch = "aarch64")]
         naked_asm!(
+            "hint #34", // bti c
             "str x29, [x0, #{fp}]",
             "str x30, [x0, #{pc}]",
             "b {target}",

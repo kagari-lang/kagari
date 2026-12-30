@@ -1,9 +1,11 @@
 //! Close stack evidence on emitted fragments, not on the source call schedule.
+mod cranelift_0139;
+
+use self::cranelift_0139::{VENEER_BYTES, VENEER_SLOT, branch_target, direct_fits, veneer};
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
     CompiledCode, MachBufferFrameLayout, RelocTarget,
-    binemit::Reloc,
     ir::{self, ExternalName, Function, Opcode, StackSlot, StackSlotKind, types},
 };
 use cranelift_module::{DataDescription, DataId, FuncId, Module};
@@ -16,14 +18,7 @@ use std::slice;
 pub(super) fn checked_layout(
     code: &CompiledCode,
 ) -> Result<&MachBufferFrameLayout, BackendCompileError> {
-    let text = code.buffer.data();
-    let linked = if cfg!(target_arch = "aarch64") {
-        // Optional BTI C, then stp x29,x30,[sp,#-16]!; mov x29,sp. No signed LR.
-        let text = text.strip_prefix(&[0x5f, 0x24, 0x03, 0xd5]).unwrap_or(text);
-        text.starts_with(&[0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91])
-    } else {
-        text.starts_with(&[0x55, 0x48, 0x89, 0xe5]) // push rbp; mov rbp,rsp
-    };
+    let linked = cranelift_0139::linked(code.buffer.data());
     code.buffer
         .frame_layout()
         .filter(|layout| linked && layout.frame_to_fp_offset.is_multiple_of(16))
@@ -37,21 +32,7 @@ pub(super) fn is_call(text: &[u8], ret: u32, direct: bool) -> bool {
     let Some(end) = text.get(..ret as usize) else {
         return false;
     };
-    if cfg!(target_arch = "aarch64") {
-        ret.is_multiple_of(4)
-            && end.last_chunk::<4>().is_some_and(|bytes| {
-                let inst = u32::from_le_bytes(*bytes);
-                if direct {
-                    inst >> 26 == 0b100101
-                } else {
-                    inst & !0x3e0 == 0xd63f_0000
-                }
-            })
-    } else if direct {
-        end.last_chunk::<5>().is_some_and(|bytes| bytes[0] == 0xe8)
-    } else {
-        matches!(end.last_chunk::<2>(), Some([0xff, 0xd0..=0xd7]))
-    }
+    cranelift_0139::call_ends_at(end, direct)
 }
 
 const WORD: u32 = size_of::<u64>() as u32;
@@ -214,10 +195,7 @@ impl Evidence {
         frame.helper = helper;
         frame.text = code.code_info().total_size;
         for reloc in code.buffer.relocs() {
-            let branch = matches!(
-                reloc.kind,
-                Reloc::X86CallPCRel4 | Reloc::X86CallPLTRel4 | Reloc::Arm64Call
-            );
+            let branch = cranelift_0139::call_relocation(reloc.kind);
             let name = match reloc.target {
                 RelocTarget::ExternalName(ExternalName::User(key)) => {
                     &function.params.user_named_funcs()[key]
@@ -231,14 +209,7 @@ impl Evidence {
             let Some((ret, target, checked)) = calls.next() else {
                 return Err(internal_error("unexpected Compact JIT call relocation"));
             };
-            let valid = match reloc.kind {
-                Reloc::X86CallPCRel4 | Reloc::X86CallPLTRel4 => {
-                    cfg!(target_arch = "x86_64") && reloc.addend == -4
-                }
-                Reloc::Arm64Call => cfg!(target_arch = "aarch64") && reloc.addend == 0,
-                _ => false,
-            };
-            if !valid
+            if !cranelift_0139::valid_relocation(reloc.kind, reloc.addend)
                 || name.namespace != 0
                 || name.index != target.as_u32()
                 || reloc.offset.checked_add(4) != Some(ret)
@@ -340,57 +311,16 @@ impl Evidence {
                 }
                 // SAFETY: the branch count bounds the allocation. Read only
                 // the initialized bytes of the corresponding transparent stub.
-                let len = if cfg!(target_arch = "aarch64") {
-                    16
-                } else {
-                    14
-                };
+                let len = VENEER_BYTES;
                 let stub = unsafe { slice::from_raw_parts(start.add(next), len) };
                 if !veneer(stub, target) {
                     return Err(internal_error("unknown Compact JIT stack veneer"));
                 }
-                next += 16;
+                next += VENEER_SLOT;
             }
         }
         Ok(())
     }
-}
-
-fn direct_fits(return_pc: usize, target: usize) -> bool {
-    let delta = target as i128 - return_pc as i128;
-    if cfg!(target_arch = "aarch64") {
-        // BL is relative to the instruction, not the following PC.
-        (-(1 << 27)..(1 << 27)).contains(&(delta + 4))
-    } else {
-        i32::try_from(delta).is_ok()
-    }
-}
-
-fn branch_target(text: &[u8], ret: usize) -> Option<usize> {
-    let end = text.get(..ret)?;
-    let word = i32::from_le_bytes(*end.last_chunk::<4>()?);
-    let pc = text.as_ptr().addr().checked_add(ret)?;
-    if cfg!(target_arch = "aarch64") {
-        if word as u32 >> 26 != 0b100101 {
-            return None;
-        }
-        pc.checked_sub(4)?
-            .checked_add_signed(((word << 6) >> 4) as isize)
-    } else {
-        if end.last_chunk::<5>()?[0] != 0xe8 {
-            return None;
-        }
-        pc.checked_add_signed(word as isize)
-    }
-}
-
-fn veneer(stub: &[u8], target: usize) -> bool {
-    let prefix: &[u8] = if cfg!(target_arch = "aarch64") {
-        &[0x50, 0, 0, 0x58, 0, 2, 0x1f, 0xd6] // ldr x16, #8; br x16
-    } else {
-        &[0xff, 0x25, 0, 0, 0, 0] // jmp [rip]
-    };
-    stub.strip_prefix(prefix) == Some(target.to_le_bytes().as_slice())
 }
 
 pub(super) fn publish(

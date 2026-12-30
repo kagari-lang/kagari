@@ -139,12 +139,6 @@ impl JitImage {
     /// every entry. The table must correspond to the exact projected body order.
     pub unsafe fn new(entries: Vec<Option<JitEntry>>, owner: Arc<dyn NativeCodeOwner>) -> Self {
         Self {
-            largest_frame: entries
-                .iter()
-                .flatten()
-                .map(|entry| entry.current.stack_bytes)
-                .max()
-                .unwrap_or_default(),
             checked_stack_bytes: None,
             entries: Entries::Dense(entries.into_boxed_slice()),
             functions: Box::default(),
@@ -187,11 +181,6 @@ impl JitImage {
         self.checked_stack_bytes.is_some()
     }
 
-    /// Worst machine bound among entries eligible for private dispatch.
-    pub fn largest_frame(&self) -> usize {
-        self.largest_frame
-    }
-
     /// Length of the compiler input, including holes and retained callers.
     pub fn body_count(&self) -> usize {
         match &self.entries {
@@ -218,7 +207,7 @@ impl JitImage {
         }
     }
 
-    /// Entry, origin and stack tables plus the frozen PC directory payload.
+    /// Entry, origin, root-map and stack table payloads.
     /// Excludes shared local-root maps, allocator overhead and machine code.
     pub fn table_bytes(&self) -> usize {
         let entries = match &self.entries {

@@ -39,7 +39,7 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// After a mutable reference store to an old parent dirty the written
 /// cards of a large reference array and call the context's `remember`
 /// leaf for a clean old parent before any exit or transfer. This also
-/// applies inside pending and retained calls. Never replay the store.
+/// applies inside private and retained calls. Never replay the store.
 /// Reservations require the enabled callback and any Host proof. Pass
 /// the exact linked request or consume the linked bitmap between helpers.
 /// For a bitmap, check the full charge against overflow and the current
@@ -50,10 +50,10 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// safepoint or fallible operation.
 /// Closure dispatch must resolve the live, rooted receiver in this
 /// invocation. A terminal call requires the exact generated definition.
-/// A pending frame also requires the current execution selection.
+/// A framed private call also requires the current execution selection.
 /// A constructor in this installation can prove the body through exact
 /// SSA arguments. All captures still come from the live receiver.
-/// The resolver cannot collect, reenter, change the pending chain
+/// The resolver cannot collect, reenter, change the active segment
 /// or retain a pointer to either bank.
 /// A literal may use a process-lifetime static object or a base attached for
 /// this exact definition and actor. Otherwise publish at the original
@@ -76,7 +76,7 @@ pub unsafe trait CompactJitCompiler {
     ) -> Result<JitImage, BackendCompileError>;
 }
 
-/// Whether an installed body needs a physical Runtime frame on private entry.
+/// Whether an installed private body must support a Runtime stop.
 /// Include all reachable operations and cold continuations. For an edge
 /// eliminated by a complete expansion, include its selected effects in
 /// place of the call. Valid only for this compilation and binding.

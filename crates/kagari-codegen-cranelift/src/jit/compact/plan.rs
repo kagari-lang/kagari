@@ -36,6 +36,8 @@ pub(super) struct Plan {
     pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
     pub(super) direct_heap: bool,
+    /// Only JIT entries can borrow a live binding directory.
+    pub(super) may_bind: bool,
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,
     pub(super) installed: bool,
@@ -63,6 +65,7 @@ impl Plan {
             folded_switches: BTreeSet::new(),
             skip_egraph: false,
             may_reserve: false,
+            may_bind: false,
             installed: false,
             core: None,
             calls: Vec::new(),
@@ -200,6 +203,7 @@ pub(super) fn prepare<'a>(
         plans.push(Plan {
             emit: i < target_end && body.is_some(),
             may_reserve: direct_heap,
+            may_bind: direct_heap,
             skip_egraph: !optimize,
             ..Plan::new(direct_heap, facts.is_some_and(|f| f.has_polls), guards)
         });

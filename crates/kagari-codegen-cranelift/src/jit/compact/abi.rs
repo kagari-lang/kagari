@@ -241,6 +241,17 @@ fn root_bank(b: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value {
         .load(pointer, flags, runtime, offset_of!(JitBanks, roots) as i32)
 }
 
+pub(super) fn record_entry(b: &mut FunctionBuilder, ctx: ir::Value) {
+    let pointer = b.func.dfg.value_type(ctx);
+    let flags = MemFlagsData::trusted();
+    let fp = b.ins().get_frame_pointer(pointer);
+    let stop = b.ins().get_return_address(pointer);
+    b.ins()
+        .store(flags, fp, ctx, offset_of!(JitVmCtx, entry_fp) as i32);
+    b.ins()
+        .store(flags, stop, ctx, offset_of!(JitVmCtx, stop_pc) as i32);
+}
+
 pub(super) fn adapter(
     module: &mut impl Link,
     body: &JitBody,
@@ -265,12 +276,7 @@ pub(super) fn adapter(
     let flags = MemFlagsData::trusted();
     let pointer = module.target_config().pointer_type();
     if output.maps().is_some() {
-        let fp = b.ins().get_frame_pointer(pointer);
-        let stop = b.ins().get_return_address(pointer);
-        b.ins()
-            .store(flags, fp, ctx, offset_of!(JitVmCtx, entry_fp) as i32);
-        b.ins()
-            .store(flags, stop, ctx, offset_of!(JitVmCtx, stop_pc) as i32);
+        record_entry(&mut b, ctx);
     }
     // A scalar entry need not have a Runtime bank.
     let roots = if body.ref_count != 0 {

@@ -130,6 +130,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             cancel,
                             &Plan {
                                 skip_egraph: plan.skip_egraph,
+                                may_bind: plan.may_bind,
                                 ..Plan::new(
                                     plan.direct_heap,
                                     fallback.map_or(plan.has_polls, |source| {

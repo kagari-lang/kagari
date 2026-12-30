@@ -477,8 +477,9 @@ headroom independently of VM limits.
 ### Synchronous Runtime stops
 
 Each Runtime → JIT entry links one same-thread frame-pointer (FP) segment
-with its VM ingress slot, frozen `NativeView` and stack bounds. Private
-calls stay in that segment.
+with its VM ingress slot, selected code image and checked stack bounds.
+Resolve return PCs in that image even for rebound or retained entry.
+Private calls stay in that segment.
 Reentry can nest another segment. Only a synchronous stop can expose a
 segment for walking. Never follow a frame pointer into Rust, AOT or another
 segment. Unlink before releasing the code or returning Scratch to its pool.
@@ -487,15 +488,22 @@ Every `Private`, `Call`, `Effect` and `Adapter` return site requires an exact
 map in its owning JIT function, including sites with **zero** roots. Reconcile
 Cranelift `UserStackMap` locations with the final site inventory. An omitted
 empty list in compiler output does not waive the image's map requirement.
-A map identifies initialized root homes and, separately, any tail-elision
-word. Polls do not collect or expose the stack for inspection. A successful poll preserves the caller's
-windows. An audited noncollecting leaf borrows only its operation's inputs.
+Only a `Private` map may name roots. Reject a nonempty `Call`, `Effect`
+or `Adapter` map before entry. Root homes must be initialized, ordered,
+distinct, aligned, within the frame and disjoint from the optional
+tail-elision word. Polls do not expose the stack for collection or
+inspection. A successful poll preserves the caller's windows. An audited
+noncollecting leaf borrows only its operation's inputs.
 
-At `Call` or `Effect`, expose only the youngest operation in the ingress VM
-slot. A standalone entry already uses its Runtime banks. For a core, project
-its exact body and initialized root window, including outgoing roots, and
-read only the declared scalar inputs. Preserve the ingress destination and
-lease. Publish the checked operation and its root phase before observation.
+At `Call` or `Effect`, match both the transfer kind and the requested word
+against the stopped machine site before running the callback. Advance the
+invocation's saturating stop counter even if the operation only relocates
+banks without collecting. Only an unchanged, unsaturated counter proves
+that a private child made no such stop. Expose only the youngest operation
+in the ingress VM slot. A standalone entry already uses its Runtime banks.
+For a core, project its exact body and initialized root window, including
+outgoing roots, and read only the declared scalar inputs. Preserve the
+ingress destination and lease. Publish the checked operation and its root phase before observation.
 Scratch owns the exposed roots; the stop's map has no duplicate roots.
 Suspended callers contribute their live continuation homes through private
 return maps. Every collector pass must be able to revisit all stopped
@@ -508,9 +516,11 @@ returns validate the complete result before committing once. Nested drives
 do not inherit the sink. Only an external return applies the Host escape
 check. A static initializer completes its cell, not the bridge reply.
 
-On success, reacquire moved banks, copy the core's updated window back and
-restore the ingress before resuming. Reload live references from their
-current homes; no borrowed interior address survives a transfer. On failure
+On success, reacquire moved banks, copy back the core's updated roots
+and required scalar outputs and restore the ingress before resuming.
+Clear the operation-specific mask on entry resumption and ordinary
+reference returns. Reload live references from their current homes.
+No borrowed interior address survives a transfer. On failure
 keep the projected site or failing VM child available for attribution and
 cleanup. Bound both explicit Guard release and unwind by the logical scope's
 saved Guard floor, not the number of VM or machine frames.

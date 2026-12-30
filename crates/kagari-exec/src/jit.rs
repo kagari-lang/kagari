@@ -1289,11 +1289,6 @@ impl ScalarTerminator {
         )
     }
 
-    /// Whether the block ends without a successful continuation.
-    pub fn traps(&self) -> bool {
-        matches!(self, Self::Trap { .. } | Self::NativeFailure { .. })
-    }
-
     /// Projected block indices in edge order, including repeated targets.
     /// A switch visits the default first, then each case in stored order.
     pub fn successors(&self) -> impl Iterator<Item = usize> + '_ {
@@ -1539,15 +1534,13 @@ pub struct JitVmCtx {
     /// JIT-only outer FP and its return address. Never walk past this pair.
     pub entry_fp: usize,
     pub stop_pc: usize,
-    /// Advance at each stateful stop, including noncollecting bank relocation.
-    /// Saturation permanently disables the unchanged-window shortcut.
-    pub stop_epoch: u64,
     /// The executing core lends initialized roots and only the scalar inputs
     /// described by `JitBanks::inputs` until this stateful callback returns.
     pub frame_roots: *mut *mut c_void,
     pub frame_scalars: *mut u64,
-    /// Set only by effects producing scalar words. Runtime consumes it on return.
-    pub frame_output: u8,
+    /// Advance at each stateful stop, including noncollecting bank relocation.
+    /// Saturation permanently disables the unchanged-window shortcut.
+    pub stop_epoch: u64,
     /// Logical scope watermark, independent of the number of physical frames.
     pub guard_floor: usize,
     pub guard_len: usize,
@@ -1569,6 +1562,8 @@ pub struct JitVmCtx {
     /// Allocation generation selected at entry, including for private
     /// children. The maximum value requires Runtime's overflow table.
     pub struct_epoch: u16,
+    /// Set only by effects producing scalar words. Runtime consumes it on return.
+    pub frame_output: u8,
     /// Exact constant table identity. Mounted AOT uses its wire module.
     /// Use constants directly only on a matching ordinary literal load.
     pub constant_owner: u64,
@@ -1774,10 +1769,12 @@ impl JitCode {
     /// must match the context's active capacity. Active
     /// capacity requires the exact current binding. An explicitly allowed
     /// retained invocation uses retained permissions and its original generation.
-    /// A mapped JIT invocation must pin the frozen PC index, install its
+    /// A mapped JIT invocation must pin the selected image, install its
     /// thread-local segment and capture the exit FP and return PC before
-    /// any Rust prologue. At each collecting stop expose the initialized
-    /// operation windows and all mapped ancestors. Reload continuing roots
+    /// any Rust prologue. Each stateful call or effect must advance the
+    /// saturating stop epoch before changing projections or collecting.
+    /// Expose initialized windows and all mapped ancestors only for the
+    /// duration of that synchronous stop. Reload continuing roots
     /// and rebuild derived addresses on resume. No machine loan escapes.
     #[inline(always)]
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
@@ -1789,7 +1786,6 @@ impl JitCode {
 /// Entries are indexed by the exact Compact function index, not a live dispatch slot.
 #[derive(Debug)]
 pub struct JitImage {
-    largest_frame: usize,
     checked_stack_bytes: Option<usize>,
     entries: image::Entries,
     functions: Box<[origins::Function]>,

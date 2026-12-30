@@ -7,7 +7,7 @@ use kagari_codegen::compact::graph::{Binding, Graph};
 use kagari_exec::{
     heap::{self, ArrayKind},
     jit::{
-        Assumption, DirectCall, EnumOp, EnumPayload, InstalledOp,
+        Assumption, DirectCall, EnumOp, EnumPayload, InstalledOp, JitImage,
         JitInstruction::{Direct, Enum, Literal, Primitive},
         JitTrapOrigin, TagStorage,
         text::LiteralSource,
@@ -458,11 +458,12 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         .find(|f| f.body == 3)
         .unwrap()
         .start;
-    let (text, stack, tables) = (
-        image.code_bytes(),
-        image.largest_frame(),
-        image.table_bytes(),
-    );
+    let bounds = |image: &JitImage| {
+        [0, 1, 3].map(|body| {
+            [false, true].map(|active| image.entry(body).unwrap().select(active).stack_bytes())
+        })
+    };
+    let (text, stack, tables) = (image.code_bytes(), bounds(&image), image.table_bytes());
     let image = image.into_sparse();
     assert_eq!((image.body_count(), image.entry_count()), (5, 3));
     assert_eq!(
@@ -471,9 +472,9 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     );
     assert!(image.entry(2).is_none() && image.entry(4).is_none() && image.entry(5).is_none());
     assert!(image.table_bytes() < tables);
-    assert_eq!((image.code_bytes(), image.largest_frame()), (text, stack));
+    assert_eq!((image.code_bytes(), bounds(&image)), (text, stack));
     assert_eq!(image.instruction_owner(banked).unwrap().body, 3);
-    assert!(image.largest_frame() >= image.entry(0).unwrap().select(true).stack_bytes());
+    assert!(stack.into_iter().flatten().all(|bound| bound > 0));
     let mut roots = [ptr::null_mut(); 2];
     let mut scalars = [0u64; 2];
     let mut banks = JitBanks {

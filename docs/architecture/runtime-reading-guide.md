@@ -56,7 +56,7 @@ into the next Minor, even if an old scan has not yet visited the parent.
   failure unwinds only its suffix; publish results before dropping protection.
 - **Machine code:** follow `select_native_entry`, `invoke_machine_entry`
   and `Invocation::helper` in [vm/jit.rs](../../crates/kagari-runtime/src/vm/jit.rs).
-  Publish pending frames before a collecting transfer and refresh bank
+  Validate the active machine stop before collection and refresh bank
   projections after it. Never restart a body after a committed effect.
 - **Wait or reload:** [parking](runtime.md#owned-task-driving) retains
   initialized demand at unfinished awaits, not a thread or a Scratch loan.

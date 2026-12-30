@@ -149,12 +149,16 @@ ingress slot. Scratch exposes its roots; exact return-site maps expose live
 roots in suspended machine callers. Keep every suspended segment available
 for collection and Script stack capture through reentry. A nested drive
 owns its reply and cleanup scope, not its caller's. No machine stack survives
-suspension.
+suspension. Each stop ends when its synchronous callback exits, including
+on failure or unwind. A cleanup panic terminates generated execution before
+it can publish a result or resume the caller.
 
 A failed speculative check can discard only private work. Preserve completed
 effects and the evaluated call arguments. A backend choice cannot restart a
 running activation or change the selected version. Record the faulting
-operation before releasing its selection or unwinding its scope.
+operation before releasing its selection or unwinding its scope. A self-tail
+restart belongs to the activation that restarted. A trap or cancellation
+inside an inlined child does not inherit its caller's tail-elision flag.
 
 ### Semantic origins
 

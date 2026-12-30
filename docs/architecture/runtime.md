@@ -87,7 +87,7 @@ program does not own actor roots. Neither its immutable code nor a worker's
   checked overflow, component homes and the caller's fault PC.
 - [HotSpot 21 frame scanning](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/runtime/frame.cpp)
   illustrates why a VM transition needs a walkable frame chain. Here only
-  one actor stops. Publish pending frames and roots before collection,
+  one actor stops. Make suspended callers walkable before collection,
   reentry or inspection. A noncollecting leaf cannot turn a committed effect
   into a miss. Loop cancellation and allocation pressure are separate checks.
 - [V8 handles](https://v8.dev/docs/embed#handles-and-garbage-collection)

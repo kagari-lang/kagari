@@ -202,7 +202,7 @@ compiler reports a machine-stack bound for each entry. Runtime checks that the
 image has the expected body count. Its native snapshot owns optional code
 independently of the exact verified definition. Only the backend can
 authorize the final current entry for a retained generation. It must work
-with zero credit, no active binding tables and no pending child frames.
+with no private permission, no active binding tables and no private descendants.
 An unframed leaf alone cannot certify its caller. If an inlined allocator
 would use the caller's epoch for an adopted child, keep the general path
 for that retained invocation.

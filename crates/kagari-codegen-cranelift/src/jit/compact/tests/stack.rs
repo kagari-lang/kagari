@@ -1,5 +1,6 @@
 //! Exercise the production Fast call with a real cold outgoing area.
 use super::*;
+use kagari_exec::ids::FunctionRef;
 use kagari_exec::jit::{
     CallSite, DirectCall,
     JitInstruction::{Call, Direct},
@@ -61,6 +62,96 @@ fn body(outgoing: u16, target: Option<usize>) -> Option<JitBody> {
             },
         }],
     })
+}
+
+#[test]
+fn standalone_calls_do_not_lower_a_jit_binding_directory() {
+    let mut owner = host_module();
+    let module = owner.0.get_mut().unwrap().as_mut().unwrap();
+    assert!(Plan::direct_heap(module));
+    let cancel = CancellationToken::default();
+    let mut emit = |slot| {
+        let mut caller = body(1, Some(0)).unwrap();
+        let Direct(site) = &mut caller.blocks[0].instructions[0] else {
+            unreachable!()
+        };
+        site.slot = slot;
+        let (_, code, _) =
+            lower::compile_object_body(module, true, &caller, true, &cancel).unwrap();
+        assert!(code.buffer.call_sites().next().is_some());
+        code.buffer.data().to_vec()
+    };
+    assert_eq!(emit(None), emit(Some(FunctionRef::new(42))));
+}
+
+#[test]
+fn cleanup_failure_exits_generated_code_before_committing_success() {
+    #[repr(C)]
+    #[derive(Default)]
+    struct State {
+        banks: JitBanks,
+        ctx: *mut JitVmCtx,
+        released: Option<usize>,
+    }
+
+    unsafe extern "C" fn acquire(
+        runtime: *mut c_void,
+        _: usize,
+        _: *const u64,
+        _: *mut u64,
+    ) -> i32 {
+        // SAFETY: the synchronous entry lends the trace and context.
+        unsafe { (*(*runtime.cast::<State>()).ctx).guard_len += 1 };
+        JIT_STATUS_OK
+    }
+
+    unsafe extern "C" fn fail(runtime: *mut c_void, floor: usize) -> i32 {
+        // SAFETY: model the terminal status of a caught cleanup panic.
+        unsafe { (*runtime.cast::<State>()).released = Some(floor) };
+        JIT_STATUS_ENGINE_FAULT
+    }
+
+    let mut child = body(1, None).unwrap();
+    child.ssa.may_guard = true;
+    let mut parent = body(1, Some(0)).unwrap();
+    parent.blocks[0].terminator = Return {
+        pc: 10,
+        value: JitSlot::Scalar(0),
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(
+            &[Some(child), Some(parent)],
+            2,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    let mut ctx = isolated_context(ptr::null_mut());
+    ctx.capacity = JitCapacity::CURRENT;
+    ctx.stack_limit = 0;
+    ctx.call = acquire;
+    ctx.guard_len = 3;
+    ctx.release_guards = Some(fail);
+    let ctx_ptr = ptr::from_mut(&mut ctx);
+    let mut state = State {
+        ctx: ctx_ptr,
+        ..Default::default()
+    };
+    let mut out = UNWRITTEN;
+    // SAFETY: publish after setup. The trace and argument outlive the entry.
+    unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut state).cast() };
+    let status = unsafe {
+        image
+            .entry(1)
+            .unwrap()
+            .select(true)
+            .invoke(ctx_ptr, [37].as_ptr(), &mut out)
+    };
+    assert_eq!(state.released, Some(3));
+    assert_eq!(
+        (status, ctx.return_pc, out),
+        (JIT_STATUS_ENGINE_FAULT, usize::MAX, UNWRITTEN)
+    );
 }
 
 #[repr(C)]

@@ -89,7 +89,7 @@ impl BodyLowering<'_> {
             )
         };
         let slot = match site.slot {
-            Some(slot) if self.plan.direct_heap => slot,
+            Some(slot) if self.plan.may_bind => slot,
             _ => return replay(self),
         };
         // The evaluated operands carry the stable slot's signature even
@@ -154,7 +154,7 @@ impl BodyLowering<'_> {
                     ..
                 },
                 JitSlot::Empty | JitSlot::Scalar(_),
-            ) if self.plan.direct_heap => (receiver, ancestor, method),
+            ) if self.plan.may_bind => (receiver, ancestor, method),
             _ => {
                 self.prepare_outgoing()?;
                 return replay(self);
@@ -500,7 +500,7 @@ impl BodyLowering<'_> {
         let CallTarget::Closure(source) = call.target else {
             return Err(internal_error("missing closure receiver"));
         };
-        let indirect = group.signature.filter(|_| self.plan.direct_heap);
+        let indirect = group.signature.filter(|_| self.plan.may_bind);
         if indirect.is_none()
             && !group
                 .arms
@@ -709,7 +709,7 @@ impl BodyLowering<'_> {
         let rebased = self.builder.ins().bor(nested, caller);
         let origin = self.builder.ins().select(payload, rebased, origin);
         let status = abi::high_word(&mut self.builder, control);
-        self.terminal_failure(pc, status, origin)?;
+        self.return_failure(status, origin);
         self.enter_local(done);
         if let Some(frame) = suspended {
             self.restore_suspended(frame)?;

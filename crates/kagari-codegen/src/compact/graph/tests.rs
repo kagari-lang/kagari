@@ -527,8 +527,7 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
     let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
     assert_eq!(graph.bodies(), source);
     let effects = Schedule::derive(&graph, &cancel).unwrap().functions[0].effects;
-    assert!(effects.may_mutate);
-    assert!(!effects.may_collect && !effects.may_inspect && !effects.may_reenter);
+    assert!(!effects.may_collect && !effects.may_reenter);
 }
 
 #[test]

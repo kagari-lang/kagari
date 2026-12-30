@@ -48,15 +48,12 @@ slot have different lifetimes. A transfer can invalidate all derived addresses.
   application and selected method. Keep exact helper bindings where specified.
   Poll before the call and protect evaluated arguments. Internal reference
   results enter a protected destination, not a new public handle.
-* **Private call.** Admit real capacity and machine headroom. Terminal
-  scalar paths can avoid a pending frame. On a framed path record the
-  original PC and synchronize required homes before exposure. An active
-  binding with zero spare capacity differs from no permission. On transfer
-  [publish](../../crates/kagari-runtime/src/vm/jit/direct.rs) oldest first,
-  resolve the saved receiver before retirement, fill gaps and commit
-  initialized extents. Preserve staged arguments, protected partial results
-  and independent Host roots. A second allocation can need an output absent
-  from the first input mask. Apply liveness with the exact owning lease.
+* **Private call.** Check permission and machine headroom independently.
+  Protect evaluated arguments, staged roots and previous grouped destinations.
+  At a [synchronous stop](runtime/calls.md#stopping-a-jit-segment) expose
+  the youngest operation in the VM ingress slot. Older machine callers
+  contribute their live stack homes through the selected image's exact maps.
+  Preserve independent Host roots and apply liveness with the owning lease.
 * **Completion.** Private success can transfer directly. For published
   success validate the exit, commit once, renew bases and reload live
   results. Record the actual Return even on success. If terminal arbitration

@@ -160,15 +160,7 @@ pub struct Edge {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Effects {
     pub may_collect: bool,
-    /// Inspect physical Script callers, independently of scanning GC roots.
-    pub may_inspect: bool,
     pub may_reenter: bool,
-    /// Mutate existing visible state, not just initialize a fresh object.
-    pub may_mutate: bool,
-    /// Body failure (including checked traps), not stack admission failure.
-    pub may_fail: bool,
-    /// Acquire or release scoped Guards.
-    pub may_cleanup: bool,
 }
 
 impl Default for Effects {
@@ -181,29 +173,17 @@ impl Default for Effects {
 impl Effects {
     const NONE: Self = Self {
         may_collect: false,
-        may_inspect: false,
         may_reenter: false,
-        may_mutate: false,
-        may_fail: false,
-        may_cleanup: false,
     };
 
     pub const UNKNOWN: Self = Self {
         may_collect: true,
-        may_inspect: true,
         may_reenter: true,
-        may_mutate: true,
-        may_fail: true,
-        may_cleanup: true,
     };
 
     fn include(&mut self, other: Self) {
         self.may_reenter |= other.may_reenter;
         self.may_collect |= other.may_collect;
-        self.may_inspect |= other.may_inspect;
-        self.may_mutate |= other.may_mutate;
-        self.may_fail |= other.may_fail;
-        self.may_cleanup |= other.may_cleanup;
     }
 
     fn observe(&mut self, op: &JitInstruction, effect: NativeEffect) {
@@ -224,19 +204,10 @@ impl Effects {
             | JitInstruction::Concat { .. }
             | JitInstruction::Literal { .. } => {
                 self.may_collect = true;
-                self.may_fail = true;
             }
             // Includes captured and dispatched calls, cold static initializers,
             // opaque effects and replay of a guarded Native operation.
             _ if effect == NativeEffect::Runtime => *self = Self::UNKNOWN,
-            _ if effect == NativeEffect::Store => {
-                self.may_mutate = true;
-                self.may_fail = true;
-            }
-            JitInstruction::Numeric { .. }
-            | JitInstruction::Primitive { .. }
-            | JitInstruction::Array { .. }
-            | JitInstruction::ProductArray { .. } => self.may_fail = true,
             _ => {}
         }
     }
@@ -275,17 +246,12 @@ impl Schedule {
             let guards = &facts.guards;
             let function = &mut functions[i];
             function.frame = FrameExposure::Never;
-            function.effects = Effects {
-                may_fail: facts.has_polls,
-                ..Effects::NONE
-            };
+            function.effects = Effects::NONE;
             if *policy.get_or_insert(body.overflow) != body.overflow {
                 return Err(invalid("mixed integer policies in one native image"));
             }
             for block in &body.blocks {
                 check_cancel(cancel)?;
-                function.effects.may_fail |= block.terminator.traps()
-                    || matches!(block.terminator, ScalarTerminator::ForLoop { .. });
                 if matches!(block.terminator, ScalarTerminator::NativeFailure { .. }) {
                     function.installed = true;
                 }
@@ -402,7 +368,6 @@ fn propagate(
         // Close local seeds once. Union preserves this implication.
         if f.effects.may_reenter {
             f.effects.may_collect = true;
-            f.effects.may_inspect = true;
         }
         if f.effects != Effects::NONE && !callers[i].is_empty() {
             work.push(i);

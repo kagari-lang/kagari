@@ -471,7 +471,8 @@ and expanded regions use SSA throughout. In a physical frame the
 [lowering](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
 compares static counts per home. Keep the local in SSA when live
 appearances before and after potentially stateful instructions do
-not outnumber reads, writes and ingress. Otherwise use the initialized
+not outnumber reads, writes and ingress. A reserved unframed call has
+no transfer cost. A checked edge can miss even with a noncollecting hit. Otherwise use the initialized
 bank directly. A body without a map uses the bank for every local.
 For example a loop rotating two inputs can keep both in registers,
 while objects first read after dozens of later allocations can stay
@@ -479,12 +480,25 @@ in their homes. Placement never changes a root's lifetime.
 
 For a potentially collecting private call, [placement](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs)
 selects suspended locals and the previous root of a mixed result. Spill
-live SSA references before the call. A core maps its fixed stack homes;
-a standalone entry copies even unchanged bank inputs to stack slots because
-a younger core may reuse its VM slot. A noncollecting edge has an explicit
-empty root set. On resumption reload live references, restore any relocated
-entry bank from mapped words and clear unmapped locals. Do not let an old
-address reappear at a later stop.
+live SSA references before the call. A core defines local parameters
+directly from its incoming values and stores them in fixed stack homes.
+An unmodified input already occupies its mapped word. A standalone entry
+copies even unchanged bank inputs because a younger core may reuse its VM
+slot. A noncollecting edge has an explicit empty root set.
+
+Initialize all local homes at ingress, including old group destinations
+that have no SSA use. Initialize outgoing gaps on staging, joins and
+before exposing a frame. A failed child bypasses recovery. On success
+renew any relocated entry base, reload live references and clear unmapped
+locals, even for an empty suspended set. Otherwise a later grouped call
+could expose a dangling word.
+
+For a restore that would emit a clearing loop, save the invocation's
+`stop_epoch` before calling. A no-stop child leaves every address valid.
+Branch to the cold restore only if the current epoch differs from the saved
+value. Clamp the saved value below saturation so a saturated counter always
+forces recovery. Short straight-line restores omit the comparison. Both
+use the same emitter and the same maps.
 
 Scalar locals are SSA values. In any body, a scalar argument can
 outlive the local value it captured. A move of 7 followed by a write
@@ -532,29 +546,50 @@ point. The expansion limit controls just the local machine sequence.
 ### Stopping a JIT segment
 
 Each Runtime → JIT invocation links one same-thread [NativeSegment](../../../crates/kagari-runtime/src/vm/segments.rs)
-for the duration of the C call. The stack-local record borrows the frozen
-`NativeView`, records the stack bounds, saves the ingress frame and index,
-and links the previous segment. Private calls add machine frames, not
-segments. A nested Runtime → JIT entry pushes another segment. Pop before
+for the duration of the C call. Validate bounds before opening a native
+window or charging entry counters. The stack-local record borrows the exact
+`JitImage` selected after rebinding, saves the bounds, ingress and index,
+and links the previous segment. Publish the callback pointer only after
+all direct setup accesses to the invocation. Private calls add machine
+frames within the segment. A nested Runtime → JIT entry pushes another. Pop before
 releasing its code lease. Only a synchronous stop permits inspection.
 
 The [final site inventory](../../../crates/kagari-codegen-cranelift/src/jit/compact/origins.rs)
 reconciles `UserStackMap` homes with the exact return PC of every `Private`,
 `Call`, `Effect` and `Adapter` transfer. Empty lists need explicit maps even
-when Cranelift emits no entries. A separate optional word records dynamic
-tail elision. It is never a root. [Installation](../../../crates/kagari-runtime/src/compact/jit.rs)
-checks ordering, site correspondence and aligned, disjoint homes. A poll
-is not a collecting or inspectable stop.
+when Cranelift emits no entries. Each function owns one span, optional
+tail slot and a pool of count-prefixed 32-bit byte offsets. Each return
+site carries a 31-bit word mask or a tagged pool index. Zero means an
+explicit empty map. Polls carry no map. [Installation](../../../crates/kagari-runtime/src/compact/jit.rs)
+checks ordering, bounds, exact pool consumption and aligned, disjoint homes.
+Only a private site can have roots. The separate volatile tail word starts
+at zero and changes to one on the first successful self-tail restart.
+
+[Production checks](../../../crates/kagari-codegen-cranelift/src/jit/compact/stack.rs)
+verify the frame record, actual call instruction, final target or veneer
+and emitted homes. Cranelift 0.139 can also record a tail jump as a call
+site. Its [decoder](../../../crates/kagari-codegen-cranelift/src/jit/compact/stack/cranelift_0139.rs)
+therefore checks the bytes. The naked exits accept indirect branches via
+`endbr64` or `bti c`. Signed return addresses remain unsupported.
 
 At a `Call` or `Effect` callback, record the entry FP and its saved return
-PC plus the exit FP and return PC. Validate the boundary and youngest link;
-collection and explicit capture walk deeper on demand. The [walker](../../../crates/kagari-runtime/src/vm/segments/walk.rs)
-resolves each exact return PC in the pinned view. For these Cranelift x64
+PC plus the exit FP and return PC. Validate the boundary, youngest link,
+transition kind and word. The entry identity persists across callbacks.
+A guard disarms the active stop on every exit, including unwind. Within
+one stop the [walker](../../../crates/kagari-runtime/src/vm/segments/walk.rs)
+reuses the checked youngest frame and resolves older PCs in the pinned
+image on demand. Each pass borrows consecutive root runs directly from
+the machine homes so writes reach the suspended caller. For Cranelift x64
 and arm64 frames the parent FP and return PC occupy the two words at FP.
 Check alignment, thread bounds, monotone links, non-overlap and entry identity.
 Stop at the recorded `Entry` or `Adapter`, never follow its saved FP into Rust.
 A mapped word lives at `fp - span + offset`. The span locates words; it is
 not the bound used to admit the prologue.
+
+With `gc-stats`, each `WALK` row records elapsed nanoseconds, segments,
+frames, empty maps, lookups and contiguous root runs across the collector
+passes of one stop. This includes the root visitor. The `GC` root interval
+also includes other root providers. Do not add the two times.
 
 [Projection](../../../crates/kagari-runtime/src/vm/jit/direct.rs) makes only the
 **youngest** core visible in the ingress VM slot for this operation. An
@@ -571,8 +606,9 @@ roots; the `Call` or `Effect` map has no roots to scan again. [Root enumeration]
 combines VM banks with mapped ancestor homes from **all** suspended segments.
 The collector can revisit these alongside scoped roots on each pass, including
 pressure retries. On success check frame, image and bank ends, reacquire
-possibly moved vectors, copy updated windows back and restore the ingress.
-Clear stale reference mirrors and retire the old mask. On failure leave the
+possibly moved vectors, copy roots back and restore the ingress. Copy
+the scalar window back only for effects with scalar output. Calls have a
+separate reply pointer. Clear stale reference mirrors and retire the old mask. On failure leave the
 projected operation or failing VM child available for location and unwind.
 
 ### Replies and failures
@@ -604,6 +640,15 @@ destination, then commits matching components or a converted result before
 releasing the child. It does not infer the destination from a predecessor or
 advance the ingress. A nested Host drive gets its own completion. A cold
 initializer retains `ReturnTo::Static` and completes or poisons its cell.
+A projected descendant can restart itself without owning that destination.
+An inlined trap or poll uses its own logical origin and never inherits
+the physical caller's restart bit.
+
+The linker marks Guard-capable activations before primitive substitution,
+including dynamically selected Native interface calls. A pure length read
+needs no Guard floor. The invocation restores the previous floor on drop.
+A cleanup panic returns terminal failure before any result publication.
+Subsequent helpers and leaves cannot resume the failed operation.
 
 On private failure the high half of control carries the signed status and
 the payload carries fault provenance. If A calls B at word 3 and B calls C

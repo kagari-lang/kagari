@@ -396,7 +396,7 @@ keeps the defining unit and capture layout alive. Within the installation,
 a current local arm with that tag or a current leaf binding with that
 tag and signature can borrow the receiver across adoptions if the final
 schedule proves the call cannot publish a frame. Terminal faults use
-the defining body's symbols. A pending frame also requires the actor's
+the defining body's symbols. A framed private call also requires the actor's
 exact selection to match the executing image before admission. This
 preserves the generation of allocations and newly created children.
 Exhaustion or a competing live selection of the same tag leaves ordinary

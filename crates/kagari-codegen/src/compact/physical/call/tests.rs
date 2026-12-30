@@ -77,13 +77,7 @@ fn checked_division_is_a_terminal_failure_not_a_runtime_transition() {
     let plan = schedule(&[Some(body(vec![direct(1, 1), direct(2, 1)])), Some(leaf)]);
     assert_eq!(plan.order, [1, 0]);
     for f in &plan.functions {
-        assert_eq!(
-            f.effects,
-            Effects {
-                may_fail: true,
-                ..Effects::NONE
-            }
-        );
+        assert_eq!(f.effects, Effects::NONE);
         assert!(f.frame == FrameExposure::Never);
     }
     assert_eq!(plan.functions[0].calls.len(), 2);
@@ -106,7 +100,7 @@ fn recursive_stack_checks_do_not_seed_effects_but_a_reservation_miss_does() {
     ];
     let plan = schedule(&input);
     for f in &plan.functions[..3] {
-        assert!(!f.effects.may_collect && !f.effects.may_inspect && !f.effects.may_reenter);
+        assert!(!f.effects.may_collect && !f.effects.may_reenter);
         assert!(f.frame == FrameExposure::DuringCall);
         assert!(matches!(f.calls[0].admission, Admission::Check));
     }
@@ -143,7 +137,6 @@ fn recursive_stack_checks_do_not_seed_effects_but_a_reservation_miss_does() {
             f.effects,
             Effects {
                 may_collect: true,
-                may_fail: true,
                 ..Effects::NONE
             }
         );
@@ -171,7 +164,7 @@ fn large_outgoing_windows_do_not_cut_private_edges_or_seed_unknown_effects() {
         Some(body(vec![direct(0, 3)])),
     ]);
     for f in &plan.functions {
-        assert!(!f.effects.may_collect && !f.effects.may_inspect && !f.effects.may_reenter);
+        assert!(!f.effects.may_collect && !f.effects.may_reenter);
         assert_eq!(f.calls.len(), 1);
         assert!(matches!(f.calls[0].admission, Admission::Check));
     }
@@ -285,33 +278,24 @@ fn opaque_callbacks_and_guarded_native_replay_allow_all_effects() {
     ] {
         let plan = schedule(&[Some(body(vec![direct(0, 1)])), Some(body(vec![op]))]);
         for f in plan.functions {
-            assert!(f.effects.may_collect && f.effects.may_inspect && f.effects.may_reenter);
-            assert!(f.effects.may_mutate && f.effects.may_fail && f.effects.may_cleanup);
+            assert_eq!(f.effects, Effects::UNKNOWN);
         }
     }
 }
 
 #[test]
-fn inspection_propagates_independently_and_reentry_implies_both() {
-    // The projection has no inspection-only opcode. Exercise that contract
-    // directly rather than assuming a particular Native import is capture.
-    let mut functions = [Effects::NONE; 4].map(|effects| Function {
+fn collection_does_not_imply_reentry_but_reentry_requires_collection() {
+    let mut functions = [Effects::NONE; 3].map(|effects| Function {
         effects,
         ..Function::default()
     });
-    functions[1].effects.may_inspect = true;
-    functions[2].effects.may_collect = true;
-    functions[3].effects.may_reenter = true;
-    let callers = [vec![], vec![0], vec![0], vec![]];
+    functions[1].effects.may_collect = true;
+    functions[2].effects.may_reenter = true;
     let cancel = CancellationToken::default();
-    propagate(&mut functions, &callers, &cancel).unwrap();
-    assert!(functions[3].effects.may_collect && functions[3].effects.may_inspect);
-    assert!(functions[0].effects.may_collect && functions[0].effects.may_inspect);
+    propagate(&mut functions, &[vec![], vec![0], vec![]], &cancel).unwrap();
+    assert_eq!(functions[2].effects, Effects::UNKNOWN);
+    assert!(functions[0].effects.may_collect);
     assert!(!functions[0].effects.may_reenter);
-    assert!(!functions[1].effects.may_collect);
-    assert!(!functions[2].effects.may_inspect);
-    let callers = [vec![], vec![], vec![], vec![1]];
-    propagate(&mut functions, &callers, &cancel).unwrap();
-    assert!(functions[1].effects.may_collect && functions[1].effects.may_inspect);
-    assert!(functions[1].effects.may_reenter);
+    propagate(&mut functions, &[vec![], vec![0], vec![1]], &cancel).unwrap();
+    assert!(functions.iter().all(|f| f.effects == Effects::UNKNOWN));
 }
