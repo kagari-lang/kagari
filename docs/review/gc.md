@@ -10,6 +10,11 @@ as controls, including rollback and finalizer failure.
 
 ## High priority
 
+[Integrated controls at 5400d80c9](../performance/architecture/memory.md#what-the-stress-and-lifetime-probes-actually-exercised)
+passed six H1 Rust sequences under both borrow models. Generated-code coverage remains open.
+The [H2 witness](../../benchmarks/architecture.md#integrated-witnesses) measured only four
+and thirteen stress opportunities per 1,024 optimized calls versus 1,024 on the VM.
+
 ### H1. Write provenance after JIT reservation
 
 In [reserve](../../crates/kagari-runtime/src/vm/jit.rs), `leaf` renews the

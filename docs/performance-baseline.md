@@ -10,6 +10,7 @@ owns open work. A measured result is not necessarily a passing result.
 
 | Question | Evidence and limits |
 | --- | --- |
+| Which architecture hypotheses held up? | [Integrated validation](performance/architecture.md) covers task ownership, Host arity, native execution, GC and incremental builds at `5400d80c9`. |
 | What blocks a large build or deployment? | [Scale](performance/scale.md): single, split and explicit units; Windows and macOS; actual VM, JIT and AOT coverage. The 10M split VM sample missed memory and first-result targets. |
 | What does a cache hit save? | [Edits](performance/edits.md): fresh CLI, forced output, two roots, budget experiments and resident publication. [Scale measurements](performance/scale.md#measurement-guides) include independent checks for steps 20–23. |
 | Where does compilation spend time? | [Frontend](performance/frontend.md): lexer and tree experiments, semantic queries, handoff, MIR and derive. |

@@ -55,6 +55,9 @@ redundant checks on an immutable program. See [call ownership](../architecture/r
 
 ### Wait handoff and cleanup (source questions)
 
+[Integrated witnesses](../../benchmarks/architecture.md#integrated-witnesses) at `5400d80c9`
+[reproduced both paths](../performance/architecture/lifecycle.md#reproduced-failures-and-negative-controls).
+
 - [Script cancellation](../../crates/kagari-runtime/src/vm/driver/script.rs) can set the running
   task's token while its ticket is absent from the [task map](../../crates/kagari-runtime/src/vm/driver.rs).
   With automatic polls off, self-cancel then await an independent pending Task.
@@ -63,6 +66,13 @@ redundant checks on an immutable program. See [call ownership](../architecture/r
   payload. With two registered waiters, check a second unwind during payload cleanup
   cannot skip a peer. Require [drive teardown](../../crates/kagari-runtime/src/api/runtime/driving.rs) to request
   owned cancellation even if releasing a displaced hint fails. Test unwind builds.
+- [Cancellation forwarding](../../crates/kagari-base/src/cancellation.rs) clears the subscriber
+  list before delivery. After an interrupted scope drop, late replies committed 255 writes.
+  A preceding subscriber panic also allowed a write before a cancelled read. Define the unwind
+  guarantee and [verify](../performance/architecture/handoff.md) each pending outcome and effect.
+- [Initializer test](../../crates/kagari-runtime/src/vm/driver/tests.rs#L576) compares dispatch
+  slot 98 to selected body 109. Derive location from the selected definition and require all
+  three causes to preserve PC 3, sticky failure and independent sibling execution.
 
 ### Scheduler costs (C25)
 

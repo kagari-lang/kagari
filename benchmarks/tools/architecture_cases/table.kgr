@@ -1,0 +1,197 @@
+use core::option::Some;
+use std::collections::HashMap;
+
+static var TABLE: HashMap<i32, i32> = HashMap::new();
+static var INITIALIZED: bool = false;
+static var GRID: [u32] = [];
+
+fn table_for(capacity: i32) -> HashMap<i32, i32> {
+    if !INITIALIZED {
+        TABLE = HashMap::with_capacity(capacity as u64);
+        INITIALIZED = true;
+    }
+    TABLE
+}
+
+pub fn erase_last(capacity: i32) -> i32 {
+    val table = table_for(capacity);
+    var sum = 0;
+    var i = 0;
+    while i < 64 {
+        table.insert(7, i);
+        val Some(v) =
+            table.remove(7) else {
+                return -1;
+            };
+        sum += v;
+        i += 1;
+    }
+    if !table.is_empty() || table.capacity() != capacity as u64 || table.contains_key(7) {
+        return -2;
+    }
+    sum
+}
+
+pub fn anchor(capacity: i32) -> i32 {
+    val table = table_for(capacity);
+    if table.is_empty() {
+        table.insert(23, 89);
+    }
+    var sum = 0;
+    var i = 0;
+    while i < 64 {
+        table.insert(7, i);
+        val Some(v) =
+            table.remove(7) else {
+                return -1;
+            };
+        sum += v;
+        i += 1;
+    }
+    val Some(kept) =
+        table.get(23) else {
+            return -2;
+        };
+    if kept != 89 || table.len() != 1u64 || table.contains_key(7) {
+        return -3;
+    }
+    sum
+}
+
+pub fn clear_sparse(capacity: i32) -> i32 {
+    val table = table_for(capacity);
+    var sum = 0;
+    var i = 0;
+    while i < 64 {
+        table.insert(7, i);
+        val Some(v) =
+            table.get(7) else {
+                return -1;
+            };
+        sum += v;
+        table.clear();
+        i += 1;
+    }
+    if !table.is_empty() || table.capacity() != capacity as u64 || table.contains_key(7) {
+        return -2;
+    }
+    sum
+}
+
+pub fn clear_empty(capacity: i32) -> i32 {
+    val table = table_for(capacity);
+    var sum = 0;
+    var i = 0;
+    while i < 64 {
+        table.clear();
+        sum += i;
+        i += 1;
+    }
+    if !table.is_empty() || table.capacity() != capacity as u64 {
+        return -2;
+    }
+    sum
+}
+
+pub fn replace_live(capacity: i32) -> i32 {
+    val table = table_for(capacity);
+    if table.is_empty() {
+        table.insert(7, 63);
+    }
+    var sum = 0;
+    var i = 0;
+    while i < 64 {
+        val Some(old) =
+            table.insert(7, i) else {
+                return -1;
+            };
+        sum += old;
+        i += 1;
+    }
+    val Some(v) =
+        table.get(7) else {
+            return -2;
+        };
+    if table.len() != 1u64 || v != 63 {
+        return -3;
+    }
+    sum
+}
+
+pub fn clear_dense(capacity: i32) -> i32 {
+    val table = table_for(capacity);
+    var i = 0;
+    while i < capacity {
+        table.insert(i, i);
+        i += 1;
+    }
+    if table.len() != capacity as u64 {
+        return -1;
+    }
+    var sum = 0;
+    var j = 0;
+    while j < capacity {
+        val Some(v) =
+            table.get(j) else {
+                return -2;
+            };
+        if v != j {
+            return -3;
+        }
+        sum += v;
+        j += 1;
+    }
+    table.clear();
+    if !table.is_empty() || table.capacity() != capacity as u64 {
+        return -4;
+    }
+    sum
+}
+
+fn index_for(capacity: i32) -> [u32] {
+    val width = (capacity as u64) / 3u64 * 4u64;
+    if GRID.len() != width {
+        GRID = [0u32; width];
+    }
+    GRID
+}
+
+pub fn script_reset(capacity: i32) -> i32 {
+    val a = index_for(capacity);
+    val n = a.len();
+    var i = 0;
+    var sum = 0;
+    while i < 64 {
+        val j = ((i * 3) as u64) % n;
+        a[j] = (i + 2) as u32;
+        var k = 0u64;
+        while k < n {
+            a[k] = 0u32;
+            k += 1u64;
+        }
+        if a[j] != 0u32 {
+            return -1;
+        }
+        sum += i;
+        i += 1;
+    }
+    sum
+}
+
+pub fn bulk_reset(capacity: i32) -> i32 {
+    val a = index_for(capacity);
+    val n = a.len();
+    var i = 0;
+    var sum = 0;
+    while i < 64 {
+        val j = ((i * 3) as u64) % n;
+        a[j] = (i + 2) as u32;
+        a.fill(0u32);
+        if a[j] != 0u32 {
+            return -1;
+        }
+        sum += i;
+        i += 1;
+    }
+    sum
+}

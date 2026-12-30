@@ -1,0 +1,138 @@
+enum Tree {
+    Empty,
+    Array([Tree]),
+}
+
+static var SAVED: [[Tree]] = [];
+
+fn verify(ring: [[Tree]], width: i32) -> i32 {
+    SAVED = ring;
+    var k = 0u64;
+    var sum = 0;
+    while k < ring.len() {
+        val v = ring[k];
+        if v.len() != width as u64 {
+            return -1;
+        }
+        var j = 0u64;
+        while j < v.len() {
+            match v[j] {
+                Tree::Empty => {
+                    sum += 1;
+                },
+                Tree::Array(_) => return -2,
+            }
+            j += 1u64;
+        }
+        k += 1u64;
+    }
+    sum
+}
+
+pub fn dynamic(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] = [Tree::Empty; width as u64];
+        i += 1u64;
+    }
+    verify(ring, width)
+}
+
+pub fn literal1(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] = [Tree::Empty];
+        i += 1u64;
+    }
+    verify(ring, width)
+}
+
+pub fn literal4(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] = [Tree::Empty, Tree::Empty, Tree::Empty, Tree::Empty];
+        i += 1u64;
+    }
+    verify(ring, width)
+}
+
+pub fn literal5(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] = [Tree::Empty, Tree::Empty, Tree::Empty, Tree::Empty, Tree::Empty];
+        i += 1u64;
+    }
+    verify(ring, width)
+}
+
+pub fn literal7(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] =
+            [
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+            ];
+        i += 1u64;
+    }
+    verify(ring, width)
+}
+
+pub fn literal8(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] =
+            [
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+            ];
+        i += 1u64;
+    }
+    verify(ring, width)
+}
+
+pub fn literal10(width: i32) -> i32 {
+    val first: [Tree] = [];
+    val ring = [first; 1024u64];
+    var i = 0u64;
+    while i < 131072u64 {
+        ring[i % 1024u64] =
+            [
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+                Tree::Empty,
+            ];
+        i += 1u64;
+    }
+    verify(ring, width)
+}

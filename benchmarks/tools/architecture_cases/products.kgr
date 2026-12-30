@@ -1,0 +1,361 @@
+static var SAVED_INTER3: [(u8, u64, u8)] = [];
+
+fn init_inter3(n: u64) -> [(u8, u64, u8)] {
+    if SAVED_INTER3.len() != n {
+        val data = [(3u8, 29u64, 5u8); n];
+        var i = 0u64;
+        while i < n {
+            data[i] = ((i % 241u64) as u8, i + 7u64, ((i * 3u64 + 5u64) % 239u64) as u8);
+            i += 1u64;
+        }
+        SAVED_INTER3 = data;
+    }
+    SAVED_INTER3
+}
+
+pub fn repeat_inter3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = [(3u8, 29u64, 5u8); n];
+    SAVED_INTER3 = data;
+    val (a, b, c) = data[n - 1u64];
+    val sum = (a as u64) + b * 2u64 + (c as u64) * 3u64;
+    (sum + n) as i32
+}
+
+pub fn stream_inter3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_inter3(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, b, c) = data[i];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn scatter_inter3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_inter3(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, b, c) = data[(i * 104729u64 + 17u64) % n];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn update_inter3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_inter3(n);
+    val other = SAVED_INTER3;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, b, c) = data[i];
+        data[i] = (a, b + 1u64, c);
+        val (va, vb, vc) = other[i];
+        if va != a || vb != b + 1u64 || vc != c {
+            return -1;
+        }
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        data[i] = (a, b, c);
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+static var SAVED_DENSE3: [(u64, u8, u8)] = [];
+
+fn init_dense3(n: u64) -> [(u64, u8, u8)] {
+    if SAVED_DENSE3.len() != n {
+        val data = [(29u64, 3u8, 5u8); n];
+        var i = 0u64;
+        while i < n {
+            data[i] = (i + 7u64, (i % 241u64) as u8, ((i * 3u64 + 5u64) % 239u64) as u8);
+            i += 1u64;
+        }
+        SAVED_DENSE3 = data;
+    }
+    SAVED_DENSE3
+}
+
+pub fn repeat_dense3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = [(29u64, 3u8, 5u8); n];
+    SAVED_DENSE3 = data;
+    val (b, a, c) = data[n - 1u64];
+    val sum = (a as u64) + b * 2u64 + (c as u64) * 3u64;
+    (sum + n) as i32
+}
+
+pub fn stream_dense3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_dense3(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (b, a, c) = data[i];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn scatter_dense3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_dense3(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (b, a, c) = data[(i * 104729u64 + 17u64) % n];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn update_dense3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_dense3(n);
+    val other = SAVED_DENSE3;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (b, a, c) = data[i];
+        data[i] = (b + 1u64, a, c);
+        val (vb, va, vc) = other[i];
+        if va != a || vb != b + 1u64 || vc != c {
+            return -1;
+        }
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        data[i] = (b, a, c);
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+static var SAVED_TIE3: [(u8, u8, u64)] = [];
+
+fn init_tie3(n: u64) -> [(u8, u8, u64)] {
+    if SAVED_TIE3.len() != n {
+        val data = [(3u8, 5u8, 29u64); n];
+        var i = 0u64;
+        while i < n {
+            data[i] = ((i % 241u64) as u8, ((i * 3u64 + 5u64) % 239u64) as u8, i + 7u64);
+            i += 1u64;
+        }
+        SAVED_TIE3 = data;
+    }
+    SAVED_TIE3
+}
+
+pub fn repeat_tie3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = [(3u8, 5u8, 29u64); n];
+    SAVED_TIE3 = data;
+    val (a, c, b) = data[n - 1u64];
+    val sum = (a as u64) + b * 2u64 + (c as u64) * 3u64;
+    (sum + n) as i32
+}
+
+pub fn stream_tie3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_tie3(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, c, b) = data[i];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn scatter_tie3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_tie3(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, c, b) = data[(i * 104729u64 + 17u64) % n];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn update_tie3(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_tie3(n);
+    val other = SAVED_TIE3;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, c, b) = data[i];
+        data[i] = (a, c, b + 1u64);
+        val (va, vc, vb) = other[i];
+        if va != a || vb != b + 1u64 || vc != c {
+            return -1;
+        }
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64;
+        data[i] = (a, c, b);
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+static var SAVED_INTER4: [(u8, u64, u8, u32)] = [];
+
+fn init_inter4(n: u64) -> [(u8, u64, u8, u32)] {
+    if SAVED_INTER4.len() != n {
+        val data = [(3u8, 29u64, 5u8, 7u32); n];
+        var i = 0u64;
+        while i < n {
+            data[i] =
+                (
+                    (i % 241u64) as u8,
+                    i + 7u64,
+                    ((i * 3u64 + 5u64) % 239u64) as u8,
+                    (i + 13u64) as u32,
+                );
+            i += 1u64;
+        }
+        SAVED_INTER4 = data;
+    }
+    SAVED_INTER4
+}
+
+pub fn repeat_inter4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = [(3u8, 29u64, 5u8, 7u32); n];
+    SAVED_INTER4 = data;
+    val (a, b, c, d) = data[n - 1u64];
+    val sum = (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+    (sum + n) as i32
+}
+
+pub fn stream_inter4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_inter4(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, b, c, d) = data[i];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn scatter_inter4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_inter4(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, b, c, d) = data[(i * 104729u64 + 17u64) % n];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn update_inter4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_inter4(n);
+    val other = SAVED_INTER4;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (a, b, c, d) = data[i];
+        data[i] = (a, b + 1u64, c, d);
+        val (va, vb, vc, vd) = other[i];
+        if va != a || vb != b + 1u64 || vc != c || vd != d {
+            return -1;
+        }
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+        data[i] = (a, b, c, d);
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+static var SAVED_DENSE4: [(u64, u32, u8, u8)] = [];
+
+fn init_dense4(n: u64) -> [(u64, u32, u8, u8)] {
+    if SAVED_DENSE4.len() != n {
+        val data = [(29u64, 7u32, 3u8, 5u8); n];
+        var i = 0u64;
+        while i < n {
+            data[i] =
+                (
+                    i + 7u64,
+                    (i + 13u64) as u32,
+                    (i % 241u64) as u8,
+                    ((i * 3u64 + 5u64) % 239u64) as u8,
+                );
+            i += 1u64;
+        }
+        SAVED_DENSE4 = data;
+    }
+    SAVED_DENSE4
+}
+
+pub fn repeat_dense4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = [(29u64, 7u32, 3u8, 5u8); n];
+    SAVED_DENSE4 = data;
+    val (b, d, a, c) = data[n - 1u64];
+    val sum = (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+    (sum + n) as i32
+}
+
+pub fn stream_dense4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_dense4(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (b, d, a, c) = data[i];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn scatter_dense4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_dense4(n);
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (b, d, a, c) = data[(i * 104729u64 + 17u64) % n];
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}
+
+pub fn update_dense4(size: i32) -> i32 {
+    val n = size as u64;
+    val data = init_dense4(n);
+    val other = SAVED_DENSE4;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < n {
+        val (b, d, a, c) = data[i];
+        data[i] = (b + 1u64, d, a, c);
+        val (vb, vd, va, vc) = other[i];
+        if va != a || vb != b + 1u64 || vc != c || vd != d {
+            return -1;
+        }
+        sum += (a as u64) + b * 2u64 + (c as u64) * 3u64 + (d as u64) * 5u64;
+        data[i] = (b, d, a, c);
+        i += 1u64;
+    }
+    (sum % 2147483629u64) as i32
+}

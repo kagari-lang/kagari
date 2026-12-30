@@ -1,0 +1,20 @@
+use core::future::Future;
+use alloc::string::String;
+
+static var EFFECT: i32 = 0;
+
+pub async fn wait_number(gate: Future<i32>) -> i32 {
+    val number = gate.await;
+    EFFECT += number;
+    number
+}
+
+pub async fn wait_text(gate: Future<String>, marker: i32) -> i32 {
+    val reply = gate.await;
+    EFFECT += marker;
+    marker
+}
+
+pub fn effects() -> i32 {
+    EFFECT
+}

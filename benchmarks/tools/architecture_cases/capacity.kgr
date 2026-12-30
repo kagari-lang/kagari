@@ -1,0 +1,43 @@
+use core::future::Future;
+use core::task::{TaskScope, SpawnError, join};
+use core::result::{Ok, Err};
+
+static var EFFECT: i32 = 0;
+
+pub fn effects() -> i32 {
+    EFFECT
+}
+
+pub async fn counted(input: Future<i32>) -> i32 {
+    val value = input.await;
+    EFFECT += value;
+    value
+}
+
+pub async fn ordered(marker: i32) -> i32 {
+    EFFECT = EFFECT * 10 + marker;
+    marker
+}
+
+pub async fn ready(marker: i32) -> i32 {
+    marker
+}
+
+pub fn accept(scope: TaskScope, left: Future<i32>, right: Future<i32>) -> i32 {
+    match scope.spawn(join(left, right)) {
+        Ok(_) => 0,
+        Err(SpawnError::ScopeClosed) => 1,
+        Err(SpawnError::CapacityExceeded) => 2,
+        Err(SpawnError::DispatchUnavailable) => 3,
+    }
+}
+
+pub async fn nest(depth: i32, input: Future<i32>) -> i32 {
+    if depth <= 0 {
+        val value = input.await;
+        EFFECT += value;
+        return value;
+    }
+    val (a, b) = join(nest(depth - 1, input), ready(1)).await;
+    a + b
+}

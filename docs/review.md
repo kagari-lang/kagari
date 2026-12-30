@@ -175,12 +175,13 @@ to isolate DOM walk, tape construction and codec separately.
 
 ## Embedding and tooling gaps
 
-- **Host method arity (source finding):** [generated adapters](../crates/kagari-runtime/src/native/binding/callback.rs)
+- **Host method arity (reproduced):** [generated adapters](../crates/kagari-runtime/src/native/binding/callback.rs)
   and the [SDK](spec/embedding-api.md#synchronous-callbacks-and-typed-calls) allow 16 user arguments.
   `&Report` plus seven `i32`s gives eight parameters, but [host_value_method](../crates/kagari-exec/src/declarations/host.rs)
   permits seven including the receiver when [binding](../crates/kagari-runtime/src/api/engine/registration.rs).
-  Reproduce at 6/7/16 through registration and stripped execution; align the
-  limits without weakening policy, receiver or payload checks.
+  [Both real receiver forms](performance/architecture/lifecycle.md#4-external-host-methods-reject-supported-arities)
+  failed installation at 7–16. Require stripped execution across 0–16 while retaining
+  receiver, policy and payload checks and Rust rejection at 17.
 - **SDK diagnostics & frame-paced compilation:** verify readable rendering of
   `source diagnostics emitted` ([error.rs](../crates/kagari/src/error.rs)) with
   detached reports, missing source, Unicode and rejected revisions; compare

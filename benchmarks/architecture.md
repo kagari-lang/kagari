@@ -1,5 +1,8 @@
 # Architecture validation assignments
 
+See the [integrated report](../docs/performance/architecture.md) and [portable witnesses](#integrated-witnesses)
+for results and focused follow-up.
+
 Dispatch one letter per machine. Each assignment is independent and includes the
 [common rules](#common-rules). These are baseline studies, not approvals to
 implement the [candidate designs](../docs/plans/proposals/architecture-overview.md).
@@ -127,3 +130,146 @@ which assertions actually exercise the specified route. Do not substitute a
 Native receiver for a Host receiver or a passing model for a Runtime test.
 Report a coverage table: observed result, expected invariant, evidence and
 remaining test needed. Separate missing coverage from reproduced failures.
+
+## Integrated witnesses
+
+Use the [measured baseline](../docs/performance/architecture.md) for expected outcomes at
+`5400d80c9`. Run the following commands **from a checkout containing this guide and the new
+witnesses**. The measured commit itself predates these files. No previous `target/` tree or
+external path is required. Start with the models under Common rules, then use a focused case.
+
+```sh
+uv run python benchmarks/tools/architecture_cases.py vm admission::
+uv run python benchmarks/tools/architecture_cases.py vm owners::self_cancel
+uv run python benchmarks/tools/architecture_cases.py vm arity::shared_07
+uv run python benchmarks/tools/architecture_cases.py vm scope::scope_drop_256_2
+```
+
+Run commands individually. Known failures return nonzero. The
+[runner](tools/architecture_cases.py) builds the locked local SDK and obtains Rust and native
+library paths directly from that build. It links standalone [test cases](tools/architecture_cases/main.rs)
+with Rust 2024, opt-level 1 and unwind. It runs one test thread, rejects zero matches and writes
+the executable under `target/architecture-cases/`. It leaves the workspace test graph unchanged.
+Use a native host toolchain and default Cargo target. The build deadline is 30 minutes,
+link deadline six minutes and SDK test deadline five minutes. Keep stderr when comparing runs.
+Some controls intentionally catch a panic, so read the final assertion and effect, not just the
+panic hook. Omit the selector to run all 100 SDK cases for one mode.
+
+| Mode | Features beyond defaults | Baseline outcome on the measured host |
+| --- | --- | --- |
+| `vm` | `source,derive` | 66 passed, 34 failed |
+| `cancel` | `source,derive,cancellation` | 67 passed, 33 failed |
+| `jit` | `source,derive,jit` | 66 passed, 34 failed |
+
+- [Admission](tools/architecture_cases/admission.rs) passed all 19 cases. In particular, follow
+  `MakeFuture` to the selected body in `depth_33`. Do not compare a generated body name to the
+  factory name or assume a stripped artifact lost its source anchor.
+- [Host methods](tools/architecture_cases/arity.rs) generate the same two receiver families
+  at each arity. Both `shared_07` through `shared_16` and `unique_mixed_07` through
+  `unique_mixed_16` reached registration but failed installation. The remaining 15 cases passed.
+  After correction, require both checked calls per supported shape and keep the separate
+  17-argument dynamic Script control.
+- [Ownership](tools/architecture_cases/owners.rs) failed `abandoned_call_panicking_hint_drop`,
+  `extra_close_secondary_panic`, `extra_forward_disarm_panics` and `wake_panicking_payload_drop`.
+  Only `vm` and `jit` additionally failed `self_cancel`. Preserve the legal completed prefix and
+  independent producer. A cancelled waiting task should free its slot without a reply.
+- [Scope](tools/architecture_cases/scope.rs) failed `fan_complete_2`, `fan_drop_2`,
+  `forward_first` and both `scope_close_N_2` and `scope_drop_N_2` for N = 2, 8, 256.
+  Compare [terminal outcomes, accepted replies and writes](../docs/performance/architecture/handoff.md).
+  Check the failing set, not only its size. The assertions express desired cleanup, so a fix
+  should reduce the number of failures. The external subscriber unwind guarantee needs a decision.
+
+```sh
+uv run python benchmarks/tools/architecture_cases.py stress
+```
+
+The [H2 counter probe](tools/architecture_cases/stress.rs) needs JIT support. It checks 32 and
+1,024 calls under off, every and seeded schedules for VM, forced public JIT and ordinary JIT.
+Read `opportunities` and `completed` for both fixed and dynamic allocation. Successful output
+checks do not establish equivalent stress coverage. Compare the [observed counts](../docs/performance/architecture/memory.md#interpreted-raw-writes-and-actual-generated-entries).
+This short replay uses one pass with invocation counters. The original study also used separate
+raw tracing processes and repetitions. Diagnostics on stderr can be large.
+
+The original stock initializer assertion and the corrected feature-dependent filters are separate
+from this SDK suite. Check these individually when revisiting their owners.
+
+```sh
+cargo test --locked -p kagari-runtime --lib --features cancellation --no-fail-fast -- initializer_cancellation_policy_preserves_terminal_arbitration
+cargo test --locked -p kagari-runtime --lib --features cancellation --no-fail-fast -- running_entry_observes_local
+cargo test --locked -p kagari --lib --features source,derive,jit,stdlib --no-fail-fast -- host_method_conversion_limits cross_module_callbacks module::tests::array_loans::
+cargo test --locked -p kagari-stdlib --lib --features full --no-fail-fast -- library_collections::hash_tables::
+```
+
+The first selection had three failures at the measured revision. The remaining selections passed
+one, six and ten cases respectively. See [the location comparison](../docs/performance/architecture/lifecycle.md#repeatability-resource-checks-and-the-test-oracle).
+
+## Repeating the measured workloads
+
+Apply Common rules and the A–D instructions above. Use the current source and toolchain on the
+destination host for a new baseline, then repeat on that host with the candidate. A journal
+restored from another machine cannot measure the destination host.
+
+- **A.** Repeat the full scored command with identical KBCs for the replication. Keep cold stages,
+  Java switches and JIT controls separate. See the [fill workload](tools/architecture_cases/fill.kgr)
+  and [paired protocol](../docs/performance/architecture/native.md#controlled-construction-and-fill).
+- **B.** For each label below, append the arguments to
+  `uv run python benchmarks/tools/gc_frames.py target/gc/w6`. Repeat with `w6-time`.
+  Match checksums and compare with the [tail tables](../docs/performance/architecture/tails.md).
+  The four `re-` rows repeated their named controls after background indexing. The single short
+  pressure row met the stop condition. Check resources before escalating on another machine.
+- **C.** Use the three sizes and fresh primes above. The [input and result table](../docs/performance/architecture/equivalence.md)
+  gives both root oracles. Compare hashes within a fixed layout and source origin.
+- **D.** Compare the stock selectors above with the integrated witnesses. Internal weak-owner
+  counters, allocator observations and Miri probes required temporary test instrumentation.
+  Their methods and limits are in the reports. They are not part of the portable SDK test runner.
+
+| W6 label | Arguments following the worker path |
+| --- | --- |
+| smoke | `jit graph 150 1024 16384 --frames 128 --warmups 16 --runs 1` |
+| graph0 | `jit graph 0 1024 16384 --frames 310000 --warmups 2048 --runs 4` |
+| graph150 | `jit graph 150 1024 16384 --frames 310000 --warmups 2048 --runs 4` |
+| pressure-check | `jit graph 150 1024 16384 --frames 128 --warmups 16 --runs 1 --heap-bytes 158334976` |
+| buffer | `jit buffer 32 1024 1048576 --frames 160 --warmups 0 --runs 4` |
+| links | `jit links 1 65536 65536 --frames 1024 --warmups 0 --runs 4` |
+| drop | `jit drop 150 65536 16384 --frames 6000 --warmups 0 --runs 4` |
+| roots20 | `vm roots 524288 65536 8 --frames 190 --warmups 0 --runs 4 --heap-bytes 20971520` |
+| roots8 | `vm roots 524288 65536 8 --frames 190 --warmups 0 --runs 4 --heap-bytes 134217728` |
+| roots9 | `vm roots 524288 65536 9 --frames 190 --warmups 0 --runs 4 --heap-bytes 134217728` |
+| reload | `jit arena 4 1024 2000 --frames 25000 --warmups 512 --runs 4` |
+| noreload | `jit arena 4 1024 0 --frames 25000 --warmups 512 --runs 4` |
+| fanout | `jit fanout 150 1024 16384 --frames 6000 --warmups 0 --runs 4` |
+| writes | `jit writes 150 65536 16384 --frames 25000 --warmups 2048 --runs 4` |
+| re-reload | `jit arena 4 1024 2000 --frames 25000 --warmups 512 --runs 4` |
+| re-noreload | `jit arena 4 1024 0 --frames 25000 --warmups 512 --runs 4` |
+| re-fanout | `jit fanout 150 1024 16384 --frames 6000 --warmups 0 --runs 4` |
+| re-writes | `jit writes 150 65536 16384 --frames 25000 --warmups 2048 --runs 4` |
+| roots8free | `vm roots 524288 65536 8 --frames 190 --warmups 0 --runs 4` |
+| roots9free | `vm roots 524288 65536 9 --frames 190 --warmups 0 --runs 4` |
+| drop1 | `jit drop 150 65536 16384 --frames 1 --warmups 0 --runs 4` |
+| buffer320 | `jit buffer 32 1024 1048576 --frames 320 --warmups 0 --runs 4` |
+| graph8 | `jit graph 8 1024 16384 --frames 25000 --warmups 256 --runs 4` |
+| ring0 | `jit graph 0 524288 16384 --frames 310000 --warmups 2048 --runs 4` |
+| ring150 | `jit graph 150 524288 16384 --frames 310000 --warmups 2048 --runs 4` |
+| graph200 | `jit graph 200 1024 16384 --frames 310000 --warmups 2048 --runs 4` |
+
+## Build and delivery regressions
+
+The baseline selected six SDK cases, two CLI cases and five compiler cases. Compare the selected
+tests with the [incremental delivery controls](../docs/performance/architecture/delivery.md#where-reuse-must-stop).
+
+```sh
+cargo test --locked -p kagari --lib --features source \
+  --no-fail-fast -- \
+  driver::incremental::tests::
+cargo test --locked -p kagari-cli --bin kg --test toolchain \
+  --no-fail-fast -- \
+  competing_publications_read_one_generation_and_never_revive_a_cleaned_root \
+  library_units_close_private_templates_after_source_removal
+cargo test --locked -p kagari-compiler --lib \
+  --no-fail-fast -- \
+  closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler \
+  worklist_interface_wrapper_survives_late_foreign_body_without_regeneration \
+  worklist_fixed_slot_layout_survives_late_foreign_body_without_regeneration \
+  worklist_chain_and_converging_demands_do_not_regenerate_bodies \
+  worklist_recursive_dependency_reuses_the_admitted_body
+```

@@ -1,0 +1,58 @@
+use core::cmp::PartialOrd;
+
+// Only a single managed allocation in each tested call. All results escape.
+// Initialization has already attached the same storage classes.
+struct Node {
+    val serial: u64,
+}
+
+static var CELLS: [Node] = [];
+static var ARRAYS: [[Node]] = [];
+
+pub fn prepare(n: u64) -> u64 {
+    val item = Node { serial: 1u64 };
+    CELLS = [item; n];
+    ARRAYS = [[item; 2u64]; n];
+    CELLS.len() + ARRAYS.len()
+}
+
+pub fn fixed(i: u64) -> u64 {
+    val slot = i % 16u64;
+    CELLS[slot] = Node { serial: i };
+    CELLS[slot].serial
+}
+
+pub fn dynamic(i: u64) -> u64 {
+    val slot = i % 16u64;
+    val n = i % 2u64 + 2u64;
+    ARRAYS[slot] = [CELLS[slot]; n];
+    ARRAYS[slot].len()
+}
+
+pub fn inspect_cells() -> u64 {
+    var sum = 0u64;
+    var i = 0u64;
+    while i < 16u64 {
+        sum += CELLS[i].serial;
+        i += 1u64;
+    }
+    sum
+}
+
+pub fn inspect_arrays() -> u64 {
+    var sum = 0u64;
+    var i = 0u64;
+    while i < 16u64 {
+        val row = ARRAYS[i];
+        var j = 0u64;
+        while j < row.len() {
+            if !(row[j] === CELLS[i]) {
+                return 0u64;
+            }
+            sum += row[j].serial;
+            j += 1u64;
+        }
+        i += 1u64;
+    }
+    sum
+}

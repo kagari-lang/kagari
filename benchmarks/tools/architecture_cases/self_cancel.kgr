@@ -1,0 +1,49 @@
+use core::future::Future;
+use core::option::{Option, Some, None};
+use core::result::{Ok, Err};
+use core::task::{Task, TaskScope};
+
+struct Link {
+    var own: Option<Task<i32>>,
+}
+
+static var EFFECT: i32 = 0;
+
+async fn worker(link: Link, other: Task<i32>, mode: i32) -> i32 {
+    EFFECT += 1;
+    if mode == 1 {
+        match link.own {
+            Some(t) => t.cancel(),
+            None => return -20,
+        }
+    }
+    EFFECT += 10;
+    val result = other.await;
+    EFFECT += result;
+    result
+}
+
+pub fn launch(scope: TaskScope, gate: Future<i32>, mode: i32) -> i32 {
+    val link = Link { own: None };
+    match scope.spawn(gate) {
+        Ok(other) => match scope.spawn(worker(link, other, mode)) {
+            Ok(task) => {
+                link.own = Some(task);
+                if mode == 2 {
+                    task.cancel();
+                }
+                2
+            },
+            Err(_) => -2,
+        },
+        Err(_) => -1,
+    }
+}
+
+pub fn effects() -> i32 {
+    EFFECT
+}
+
+pub async fn ready() -> i32 {
+    4
+}
