@@ -21,7 +21,7 @@ use kagari_exec::{
 struct Recovery {
     banks: JitBanks,
     argument: Option<(usize, u64)>,
-    ctx: *const JitVmCtx,
+    ctx: *mut JitVmCtx,
     windows: Vec<(usize, [*mut c_void; 40])>,
     polls: Vec<usize>,
 }
@@ -29,7 +29,9 @@ struct Recovery {
 unsafe extern "C" fn record_window(runtime: *mut c_void, pc: usize) -> i32 {
     // SAFETY: the wide-child fixture lends its trace and context during the effect.
     let recovery = unsafe { &mut *runtime.cast::<Recovery>() };
-    let roots = unsafe { (*recovery.ctx).frame_roots };
+    let ctx = unsafe { &mut *recovery.ctx };
+    ctx.stop_epoch = ctx.stop_epoch.saturating_add(1);
+    let roots = ctx.frame_roots;
     if !matches!(pc, 13 | 14) || roots.is_null() || roots == recovery.banks.roots {
         return JIT_STATUS_ENGINE_FAULT;
     }
@@ -706,18 +708,16 @@ fn wide_private_windows_are_disjoint_on_trap_and_public_return() {
             banks,
             ..Recovery::default()
         };
-        let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut recovery).cast(),
-            back,
-            unexpected_call,
-            record_window,
-            unexpected_remember,
-        );
+        let mut ctx = isolated_context(ptr::null_mut());
+        ctx.poll = back;
+        ctx.effect = record_window;
         ctx.cancel_flag = &REQUESTED;
         ctx.stack_limit = 0;
         ctx.capacity = JitCapacity::CURRENT;
         let ctx_ptr = ptr::from_mut(&mut ctx);
         recovery.ctx = ctx_ptr;
+        // SAFETY: publish the fully initialized trace.
+        unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut recovery).cast() };
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap();
         // SAFETY: both levels fit and the public frame, trace and static
@@ -766,7 +766,7 @@ fn wide_private_windows_are_disjoint_on_trap_and_public_return() {
     struct Renewal {
         banks: JitBanks,
         fresh: *mut *mut c_void,
-        ctx: *const JitVmCtx,
+        ctx: *mut JitVmCtx,
         polls: Vec<usize>,
         observed: Option<[*mut c_void; 40]>,
     }
@@ -784,9 +784,12 @@ fn wide_private_windows_are_disjoint_on_trap_and_public_return() {
     unsafe extern "C" fn renew(runtime: *mut c_void, pc: usize) -> i32 {
         // SAFETY: entry four lends this exact renewal and both banks.
         let state = unsafe { &mut *runtime.cast::<Renewal>() };
+        // SAFETY: this stateful effect has exclusive use of the context.
+        let ctx = unsafe { &mut *state.ctx };
+        ctx.stop_epoch = ctx.stop_epoch.saturating_add(1);
         if pc == 13 && state.observed.is_none() && state.banks.roots == state.fresh {
             // SAFETY: the child exposes its initialized stack window for this effect.
-            let roots = unsafe { (*state.ctx).frame_roots };
+            let roots = ctx.frame_roots;
             if roots.is_null() || roots == state.fresh {
                 return JIT_STATUS_ENGINE_FAULT;
             }
@@ -821,22 +824,20 @@ fn wide_private_windows_are_disjoint_on_trap_and_public_return() {
             ..JitBanks::default()
         },
         fresh: fresh.as_mut_ptr(),
-        ctx: ptr::null(),
+        ctx: ptr::null_mut(),
         polls: Vec::new(),
         observed: None,
     };
-    let mut ctx = JitVmCtx::new(
-        ptr::from_mut(&mut renewal).cast(),
-        observe,
-        unexpected_call,
-        renew,
-        unexpected_remember,
-    );
+    let mut ctx = isolated_context(ptr::null_mut());
+    ctx.poll = observe;
+    ctx.effect = renew;
     ctx.cancel_flag = &REQUESTED;
     ctx.stack_limit = 0;
     ctx.capacity = JitCapacity::CURRENT;
     let ctx_ptr = ptr::from_mut(&mut ctx);
     renewal.ctx = ctx_ptr;
+    // SAFETY: publish after both pointers have been initialized.
+    unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut renewal).cast() };
     let mut out = UNWRITTEN;
     // SAFETY: both public banks and the context outlive the callbacks.
     let status = unsafe {

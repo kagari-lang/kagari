@@ -829,6 +829,7 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
                             request.ok_or(Fault::InvalidEntry)?,
                         )?
                     };
+                    ctx.stop_epoch = ctx.stop_epoch.saturating_add(1);
                     if self.exit_fp == ctx.entry_fp {
                         let status = run(self.execution, &mut origin, false)?;
                         let frame = self

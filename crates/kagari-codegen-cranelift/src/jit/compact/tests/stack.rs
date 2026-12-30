@@ -4,7 +4,8 @@ use kagari_exec::jit::{
     CallSite, DirectCall,
     JitInstruction::{Call, Direct},
 };
-use std::thread;
+use kagari_exec::roots::{LocalRoots, Point, RootFacts, Run, Usage};
+use std::{sync::Arc, thread};
 
 const LARGE: u16 = 24 * 1024;
 
@@ -81,6 +82,7 @@ fn noncollecting_nested_fallback_restores_the_relocated_ingress() {
     #[repr(C)]
     struct Window {
         banks: JitBanks,
+        ctx: *mut JitVmCtx,
         fresh: *mut *mut c_void,
         seen: Option<(usize, u64)>,
     }
@@ -98,6 +100,8 @@ fn noncollecting_nested_fallback_restores_the_relocated_ingress() {
             return JIT_STATUS_ENGINE_FAULT;
         }
         unsafe {
+            let ctx = &mut *window.ctx;
+            ctx.stop_epoch = ctx.stop_epoch.saturating_add(1);
             window.seen = Some((pc, args.read()));
             window.banks.roots.write(ptr::null_mut());
         }
@@ -107,7 +111,8 @@ fn noncollecting_nested_fallback_restores_the_relocated_ingress() {
 
     let mut outer = body(1, Some(1)).unwrap();
     outer.ref_count = 1;
-    outer.refs = tag_slots(1);
+    const LOCALS: usize = 24;
+    outer.refs = tag_slots(LOCALS);
     outer.ssa.homes = Box::new([Scalar(0), Root(0)]);
     outer.blocks[0].terminator = Return {
         pc: 10,
@@ -115,40 +120,77 @@ fn noncollecting_nested_fallback_restores_the_relocated_ingress() {
     };
     let mut backend = CraneliftBackend::for_host().unwrap();
     backend.optimize_jit = false;
+    // No live continuation inputs. Even an empty map must retire a
+    // stale address in the replacement bank before the next operation.
+    let mut dead = outer.clone();
+    dead.blocks[0].terminator = Return {
+        pc: 10,
+        value: JitSlot::Empty,
+    };
+    for (body, live) in [(&mut outer, 1), (&mut dead, 0)] {
+        let mut usage = vec![Usage::default(); LOCALS];
+        usage[0].reads = live as u32;
+        body.ssa.local_roots = Some(RootFacts {
+            map: Arc::new(LocalRoots {
+                locals: LOCALS,
+                lanes: Box::new([Box::new([Run {
+                    through: Point::after(10),
+                    live,
+                }])]),
+            }),
+            usage: usage.into(),
+        });
+    }
     // Recursive but allocation-free: the cold frame cannot be prepaid.
     let image = backend
         .compile_jit(
-            &[body(LARGE, Some(0)), body(1, Some(0)), Some(outer)],
-            3,
+            &[
+                body(LARGE, Some(0)),
+                body(1, Some(0)),
+                Some(outer),
+                Some(dead),
+            ],
+            4,
             &CancellationToken::default(),
         )
         .unwrap();
-    let tag = ptr::without_provenance_mut(3);
-    let mut old = [tag];
-    let mut fresh = [ptr::null_mut()];
-    let mut scalars = [37, 0];
-    let mut window = Window {
-        banks: JitBanks {
-            roots: old.as_mut_ptr(),
-            scalars: scalars.as_mut_ptr(),
-            ..Default::default()
-        },
-        fresh: fresh.as_mut_ptr(),
-        seen: None,
-    };
-    let mut ctx = isolated_context(ptr::from_mut(&mut window).cast());
-    ctx.call = resume;
-    ctx.capacity = JitCapacity::CURRENT;
-    ctx.stack_limit = ptr::from_ref(&ctx).addr() - 64 * 1024;
-    let entry = image.entry(2).unwrap().select(true);
-    let mut out = UNWRITTEN;
-    // SAFETY: both banks and the scalar arguments remain live through return.
-    let status = unsafe { entry.invoke(&mut ctx, scalars.as_ptr(), &mut out) };
-    assert_eq!(status, JIT_STATUS_OK);
-    assert_eq!(ctx.direct_entries, counted_private(1));
-    assert_eq!(window.seen, Some((4, 37)));
-    assert_eq!(old, [ptr::null_mut()]);
-    assert_eq!(fresh, [tag]);
+    for (index, initial) in [(2, 0), (2, u64::MAX - 1), (2, u64::MAX), (3, 0)] {
+        let tag = ptr::without_provenance_mut(3);
+        let mut old = [ptr::null_mut(); LOCALS];
+        old[0] = tag;
+        let mut fresh = [ptr::without_provenance_mut(5); LOCALS];
+        let mut scalars = [37, 0];
+        let mut window = Window {
+            banks: JitBanks {
+                roots: old.as_mut_ptr(),
+                scalars: scalars.as_mut_ptr(),
+                ..Default::default()
+            },
+            ctx: ptr::null_mut(),
+            fresh: fresh.as_mut_ptr(),
+            seen: None,
+        };
+        let mut ctx = isolated_context(ptr::null_mut());
+        ctx.stop_epoch = initial;
+        ctx.call = resume;
+        ctx.capacity = JitCapacity::CURRENT;
+        ctx.stack_limit = ptr::from_ref(&ctx).addr() - 64 * 1024;
+        let ctx_ptr = ptr::from_mut(&mut ctx);
+        window.ctx = ctx_ptr;
+        // SAFETY: publish the window only after completing setup.
+        unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut window).cast() };
+        let entry = image.entry(index).unwrap().select(true);
+        let mut out = UNWRITTEN;
+        // SAFETY: both banks and the scalar arguments remain live through return.
+        let status = unsafe { entry.invoke(ctx_ptr, scalars.as_ptr(), &mut out) };
+        assert_eq!(status, JIT_STATUS_OK);
+        assert_eq!(ctx.direct_entries, counted_private(1));
+        assert_eq!(window.seen, Some((4, 37)));
+        assert_eq!(old, [ptr::null_mut(); LOCALS]);
+        assert_eq!(fresh[0], if index == 2 { tag } else { ptr::null_mut() });
+        assert!(fresh[1..].iter().all(|v| v.is_null()));
+        assert_eq!(ctx.stop_epoch, initial.saturating_add(1));
+    }
 }
 
 #[test]

@@ -11,10 +11,12 @@ use kagari_exec::{
 };
 use std::sync::Arc;
 
-fn reader(target: usize) -> JitBody {
+// Both a short straight-line restore and a disjoint tail requiring
+// a clearing loop use the same three definitions and live masks.
+fn reader(target: usize, locals: usize) -> JitBody {
     let args = |first, roots| CallArgs {
         deferred: true,
-        ref_base: 3,
+        ref_base: locals as u16,
         roots,
         scalars: ScalarSnapshot {
             first,
@@ -43,7 +45,7 @@ fn reader(target: usize) -> JitBody {
     // its local copy must survive, even though they hold the same pointer.
     let facts = RootFacts {
         map: Arc::new(LocalRoots {
-            locals: 3,
+            locals,
             lanes: Box::new([Box::new([
                 Run {
                     through: Point::before(1),
@@ -63,20 +65,24 @@ fn reader(target: usize) -> JitBody {
                 },
             ])]),
         }),
-        usage: Box::new([
-            Usage {
-                reads: 4,
-                writes: 0,
-            },
-            Usage {
-                reads: 1,
-                writes: 0,
-            },
-            Usage {
-                reads: 1,
-                writes: 1,
-            },
-        ]),
+        usage: {
+            let mut usage = vec![
+                Usage {
+                    reads: 4,
+                    writes: 0,
+                },
+                Usage {
+                    reads: 1,
+                    writes: 0,
+                },
+                Usage {
+                    reads: 1,
+                    writes: 1,
+                },
+            ];
+            usage.resize(locals, Usage::default());
+            usage.into()
+        },
     };
     JitBody {
         group_result: None,
@@ -104,7 +110,7 @@ fn reader(target: usize) -> JitBody {
         slots: vec![U64, I32, I32, I32, I32],
         param_count: 1,
         ref_count: 2,
-        refs: vec![SlotType::Value(buffer(Ty::builtin(BuiltinType::I32))); 3].into(),
+        refs: vec![SlotType::Value(buffer(Ty::builtin(BuiltinType::I32))); locals].into(),
         outgoing_refs: 2,
         outgoing_scalars: 1,
         blocks: vec![JitBlock {
@@ -184,7 +190,7 @@ const FRAMES: [Frame; 3] = [
 #[repr(C)]
 struct Trace<'a> {
     banks: JitBanks,
-    ctx: *const JitVmCtx,
+    ctx: *mut JitVmCtx,
     image: &'a JitImage,
     fresh: *mut *mut c_void,
     old: *mut c_void,
@@ -199,7 +205,8 @@ struct Trace<'a> {
 unsafe extern "C" fn collect(runtime: *mut c_void, pc: usize, mut child: usize) -> i32 {
     // SAFETY: the synchronous callback borrows this trace and live context.
     let trace = unsafe { &mut *runtime.cast::<Trace<'_>>() };
-    let ctx = unsafe { &*trace.ctx };
+    let ctx = unsafe { &mut *trace.ctx };
+    ctx.stop_epoch = ctx.stop_epoch.saturating_add(1);
     if pc != 15 || ctx.frame_roots.is_null() || ctx.frame_roots == trace.banks.roots {
         return JIT_STATUS_ENGINE_FAULT;
     }
@@ -326,73 +333,133 @@ fn check_moving(level: OptLevel) {
     // Installed reads select the explicit e-graph pass at None.
     assert!(backend.optimize_jit);
     assert_eq!(backend.isa.flags().opt_level(), level);
-    let image = backend
+    for locals in [3, 24] {
+        let image = backend
+            .compile_jit(
+                &[
+                    Some(reader(1, locals)),
+                    Some(reader(2, locals)),
+                    Some(collector()),
+                ],
+                3,
+                &CancellationToken::default(),
+            )
+            .unwrap();
+        // Omit each write in isolation, keeping the old buffer valid. Exactly
+        // one of the four resumed reads must then see its poisoned payload.
+        for skip in [
+            None,
+            Some((CodePart::Core, 0)),
+            Some((CodePart::Core, 1)),
+            Some((CodePart::Entry, 0)),
+            Some((CodePart::Entry, 1)),
+        ] {
+            let header =
+                (2u64 << 32) | ((ArrayKind::I32 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+            let mut old = [header, 11 << 32];
+            let mut moved = [header, 23 << 32];
+            let mut last = [header, 41 << 32];
+            let old = old.as_mut_ptr().cast();
+            let moved = moved.as_mut_ptr().cast();
+            let last = last.as_mut_ptr().cast();
+            let null = ptr::null_mut();
+            let mut roots = vec![null; locals + 2];
+            roots[..2].copy_from_slice(&[old, last]);
+            let mut fresh = vec![null; locals + 2];
+            fresh[..locals].fill(last);
+            let mut scalars = [UNWRITTEN; 6];
+            let mut trace = Trace {
+                banks: JitBanks {
+                    roots: roots.as_mut_ptr(),
+                    scalars: scalars.as_mut_ptr(),
+                    ..Default::default()
+                },
+                ctx: ptr::null_mut(),
+                image: &image,
+                fresh: fresh.as_mut_ptr(),
+                old,
+                moved,
+                last,
+                skip,
+                frames: Vec::with_capacity(FRAMES.len()),
+            };
+            let mut ctx = isolated_context(ptr::null_mut());
+            ctx.capacity = JitCapacity::CURRENT;
+            ctx.stack_limit = 0;
+            ctx.effect = effect;
+            let ctx_ptr = ptr::from_mut(&mut ctx);
+            trace.ctx = ctx_ptr;
+            unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut trace).cast() };
+            let mut out = UNWRITTEN;
+            let entry = image.entry(0).unwrap().select(true);
+            // SAFETY: the pinned code, buffers, context and both complete public
+            // banks outlive the call, including the simulated collection.
+            let status = unsafe { entry.invoke(ctx_ptr, [1_u64].as_ptr(), &mut out) };
+            assert_eq!(ctx.stop_epoch, 1);
+            assert_eq!(trace.frames, FRAMES, "{skip:?}");
+            let expected = 1 + 2 * 11 + if skip.is_some() { 3 * 23 + 97 } else { 4 * 23 };
+            assert_eq!(
+                (status, ctx.return_pc, out),
+                (JIT_STATUS_OK, 13, expected),
+                "{skip:?}"
+            );
+            assert_eq!(ctx.direct_entries, counted_private(2));
+            let mut restored = vec![null; locals + 2];
+            restored[0] = moved;
+            restored[2] = moved;
+            if let Some((CodePart::Entry, index)) = skip {
+                restored[[0, 2][index]] = old;
+            }
+            assert_eq!(fresh, restored, "{skip:?}");
+            assert_eq!(scalars, [UNWRITTEN; 6]);
+        }
+    }
+}
+
+#[test]
+fn framed_hit_without_a_stop_keeps_the_entry_bank_untouched() {
+    let mut child = collector();
+    child.ssa.homes = Box::new([Scalar(0), Root(0), Root(1), Scalar(1), Root(0)]);
+    // A cold static would require an Effect. The ready cell never stops.
+    child.blocks[0].instructions[0] = StaticRoot {
+        pc: 15,
+        slot: Some(0),
+        dst: 4,
+    };
+    const LOCALS: usize = 24;
+    let image = CraneliftBackend::for_host()
+        .unwrap()
         .compile_jit(
-            &[Some(reader(1)), Some(reader(2)), Some(collector())],
+            &[
+                Some(reader(1, LOCALS)),
+                Some(reader(2, LOCALS)),
+                Some(child),
+            ],
             3,
             &CancellationToken::default(),
         )
         .unwrap();
-    // Omit each write in isolation, keeping the old buffer valid. Exactly
-    // one of the four resumed reads must then see its poisoned payload.
-    for skip in [
-        None,
-        Some((CodePart::Core, 0)),
-        Some((CodePart::Core, 1)),
-        Some((CodePart::Entry, 0)),
-        Some((CodePart::Entry, 1)),
-    ] {
-        let header = (2u64 << 32) | ((ArrayKind::I32 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
-        let mut old = [header, 11 << 32];
-        let mut moved = [header, 23 << 32];
-        let mut last = [header, 41 << 32];
-        let old = old.as_mut_ptr().cast();
-        let moved = moved.as_mut_ptr().cast();
-        let last = last.as_mut_ptr().cast();
-        let null = ptr::null_mut();
-        let mut roots = [old, last, null, null, null];
-        let mut fresh = [null; 5];
-        let mut scalars = [UNWRITTEN; 6];
-        let mut trace = Trace {
-            banks: JitBanks {
-                roots: roots.as_mut_ptr(),
-                scalars: scalars.as_mut_ptr(),
-                ..Default::default()
-            },
-            ctx: ptr::null(),
-            image: &image,
-            fresh: fresh.as_mut_ptr(),
-            old,
-            moved,
-            last,
-            skip,
-            frames: Vec::with_capacity(FRAMES.len()),
-        };
-        let mut ctx = isolated_context(ptr::null_mut());
-        ctx.capacity = JitCapacity::CURRENT;
-        ctx.stack_limit = 0;
-        ctx.effect = effect;
-        let ctx_ptr = ptr::from_mut(&mut ctx);
-        trace.ctx = ctx_ptr;
-        unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut trace).cast() };
-        let mut out = UNWRITTEN;
-        let entry = image.entry(0).unwrap().select(true);
-        // SAFETY: the pinned code, buffers, context and both complete public
-        // banks outlive the call, including the simulated collection.
-        let status = unsafe { entry.invoke(ctx_ptr, [1_u64].as_ptr(), &mut out) };
-        assert_eq!(trace.frames, FRAMES, "{skip:?}");
-        let expected = 1 + 2 * 11 + if skip.is_some() { 3 * 23 + 97 } else { 4 * 23 };
-        assert_eq!(
-            (status, ctx.return_pc, out),
-            (JIT_STATUS_OK, 13, expected),
-            "{skip:?}"
-        );
-        assert_eq!(ctx.direct_entries, counted_private(2));
-        let mut restored = [moved, null, moved, null, null];
-        if let Some((CodePart::Entry, index)) = skip {
-            restored[[0, 2][index]] = old;
-        }
-        assert_eq!(fresh, restored, "{skip:?}");
-        assert_eq!(scalars, [UNWRITTEN; 6]);
-    }
+    let header = (2u64 << 32) | ((ArrayKind::I32 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+    let mut array = [header, 11 << 32];
+    let value = array.as_mut_ptr().cast();
+    let mut roots = [ptr::null_mut(); LOCALS + 2];
+    roots[..2].fill(value);
+    let mut scalars = [UNWRITTEN; 6];
+    let mut banks = JitBanks {
+        roots: roots.as_mut_ptr(),
+        scalars: scalars.as_mut_ptr(),
+        static_roots: &value,
+        ..Default::default()
+    };
+    let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
+    ctx.capacity = JitCapacity::CURRENT;
+    ctx.stack_limit = 0;
+    let mut out = UNWRITTEN;
+    let entry = image.entry(0).unwrap().select(true);
+    // SAFETY: the cell, both banks and the array stay live through return.
+    let status = unsafe { entry.invoke(&mut ctx, [1_u64].as_ptr(), &mut out) };
+    assert_eq!((status, out, ctx.stop_epoch), (JIT_STATUS_OK, 67, 0));
+    assert_eq!(ctx.direct_entries, counted_private(2));
+    // This input dies at handoff. Unconditional recovery would clear it.
+    assert_eq!(roots[1], value);
 }

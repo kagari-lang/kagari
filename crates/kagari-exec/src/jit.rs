@@ -1539,6 +1539,9 @@ pub struct JitVmCtx {
     /// JIT-only outer FP and its return address. Never walk past this pair.
     pub entry_fp: usize,
     pub stop_pc: usize,
+    /// Advance at each stateful stop, including noncollecting bank relocation.
+    /// Saturation permanently disables the unchanged-window shortcut.
+    pub stop_epoch: u64,
     /// The executing core lends initialized roots and only the scalar inputs
     /// described by `JitBanks::inputs` until this stateful callback returns.
     pub frame_roots: *mut *mut c_void,

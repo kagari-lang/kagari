@@ -57,6 +57,7 @@ impl JitVmCtx {
             direct_entries: 0,
             entry_fp: 0,
             stop_pc: 0,
+            stop_epoch: 0,
             frame_roots: ptr::null_mut(),
             frame_scalars: ptr::null_mut(),
             frame_output: 0,

@@ -47,18 +47,21 @@ pub(super) fn bank_word(
 
 // This bound controls only emitted instructions. Even the long path
 // stays in native code with no callback, allocation or safepoint.
+pub(super) fn needs_clear_loop(words: Range<u32>) -> bool {
+    words.len() > 16
+}
+
 pub(super) fn clear_words(
     builder: &mut FunctionBuilder<'_>,
     base: ir::Value,
     words: Range<u32>,
 ) -> Result<(), BackendCompileError> {
-    const UNROLL: usize = 16;
     if words.is_empty() {
         return Ok(());
     }
     let pointer = builder.func.dfg.value_type(base);
     let null = builder.ins().iconst(pointer, 0);
-    if words.len() <= UNROLL {
+    if !needs_clear_loop(words.clone()) {
         for slot in words {
             builder.ins().store(
                 MemFlagsData::trusted(),
@@ -78,6 +81,13 @@ pub(super) fn clear_words(
     let end = builder.ins().iadd_imm_u(base, i64::from(words.end) * bytes);
     let clear = builder.create_block();
     let done = builder.create_block();
+    if builder
+        .current_block()
+        .is_some_and(|block| builder.func.layout.is_cold(block))
+    {
+        builder.set_cold_block(clear);
+        builder.set_cold_block(done);
+    }
     builder.append_block_param(clear, pointer);
     builder.ins().jump(clear, &[start.into()]);
     builder.switch_to_block(clear);

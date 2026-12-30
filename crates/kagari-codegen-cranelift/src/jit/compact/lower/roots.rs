@@ -5,11 +5,11 @@ mod placement;
 use super::{BodyLowering, Ingress, call::stack_words, check_cancel};
 use crate::{
     internal_error,
-    jit::compact::banks::{bank_word, clear_words, offset},
+    jit::compact::banks::{bank_word, clear_words, needs_clear_loop, offset},
 };
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
-    ir::{self, InstBuilder, MemFlagsData},
+    ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types},
 };
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
@@ -29,6 +29,7 @@ pub(super) struct Frame {
 }
 
 pub(super) struct Suspended {
+    saved_epoch: Option<ir::Value>,
     homes: Vec<u32>,
     roots: Vec<(ir::StackSlot, u32)>,
 }
@@ -363,13 +364,65 @@ impl BodyLowering<'_> {
             }
         }
         self.register_safepoint(call, &roots);
-        Ok(Some(Suspended { homes, roots }))
+        // Protect a clearing loop from running on no-stop calls. For
+        // straight-line restores the extra live register and branch cost
+        // more than the short sequence itself.
+        let mut next = 0;
+        let has_loop = homes
+            .iter()
+            .copied()
+            .chain([self.outgoing_refs.start])
+            .any(|home| {
+                let gap = next..home;
+                next = home + 1;
+                needs_clear_loop(gap)
+            });
+        let saved_epoch = has_loop.then(|| {
+            // Capture before the actual transfer, alongside its spills. A
+            // saturated counter can never prove that a child's banks are intact.
+            let mut cursor = FuncCursor::new(self.builder.func);
+            cursor.goto_inst(call);
+            let epoch = cursor.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                self.vmctx,
+                offset_of!(JitVmCtx, stop_epoch) as i32,
+            );
+            let limit = cursor.ins().iconst(types::I64, -2);
+            cursor.ins().umin(epoch, limit)
+        });
+        Ok(Some(Suspended {
+            homes,
+            roots,
+            saved_epoch,
+        }))
     }
 
     pub(super) fn restore_suspended(
         &mut self,
-        Suspended { homes, roots }: Suspended,
+        Suspended {
+            homes,
+            roots,
+            saved_epoch,
+        }: Suspended,
     ) -> Result<(), BackendCompileError> {
+        let join = saved_epoch.map(|saved_epoch| {
+            let current = self.builder.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                self.vmctx,
+                offset_of!(JitVmCtx, stop_epoch) as i32,
+            );
+            let stopped = self
+                .builder
+                .ins()
+                .icmp(IntCC::NotEqual, current, saved_epoch);
+            let restore = self.miss_block();
+            let done = self.continuation();
+            self.builder.ins().brif(stopped, restore, &[], done, &[]);
+            self.enter_local(restore);
+            done
+        });
         self.renew_base();
         let base = self.roots();
         let mut next = 0;
@@ -394,7 +447,12 @@ impl BodyLowering<'_> {
                 self.builder.def_var(var, value);
             }
         }
-        clear_words(&mut self.builder, base, next..self.outgoing_refs.start)
+        clear_words(&mut self.builder, base, next..self.outgoing_refs.start)?;
+        if let Some(done) = join {
+            self.builder.ins().jump(done, &[]);
+            self.enter_local(done);
+        }
+        Ok(())
     }
 
     fn spill_slot(&mut self, count: usize) -> ir::StackSlot {
