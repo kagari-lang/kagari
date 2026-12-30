@@ -13,8 +13,8 @@ use kagari_exec::abi::native_call::JIT_STATUS_OK;
 use kagari_exec::abi::representation::SlotBank;
 
 use crate::vm::{
-    Execution, Fault, FaultOrigin, arrays::Element, dispatch::FrameEffect, jit::Invocation,
-    roots::RootSite,
+    Execution, Fault, FaultOrigin, ReturnTo, arrays::Element, dispatch::FrameEffect,
+    jit::Invocation, roots::RootSite,
 };
 
 pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -> i32 {
@@ -176,7 +176,13 @@ impl Execution<'_> {
             | Opcode::StoreStaticRef => {
                 let floor = self.scratch.frames.len();
                 if !self.access_static(frame, &instruction, None)? {
-                    self.finish_jit_child(floor, origin)?;
+                    let value = self.run_sync(floor, origin, None)?;
+                    let child = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+                    let ReturnTo::Static(slot) = child.destination() else {
+                        return Err(Fault::InvalidEntry);
+                    };
+                    self.finish_static(slot, value)?;
+                    self.retire_child(child, self.call_handoff(frame, [0, 0]));
                     // The initializer committed its cell, not the parked access.
                     // Do not replay generated code or rematerialize store inputs.
                     if !self.access_static(frame, &instruction, None)? {

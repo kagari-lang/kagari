@@ -43,6 +43,8 @@ impl JitVmCtx {
             method_rows: ptr::null(),
             method_slot: None,
             capacity: JitCapacity::default(),
+            stack_limit: usize::MAX,
+            binding_stack_bound: usize::MAX,
             no_host_handles: 0,
             struct_epoch: u16::MAX,
             constant_owner: u64::MAX,

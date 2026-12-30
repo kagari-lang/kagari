@@ -10,6 +10,7 @@ use kagari_exec::ids::FunctionRef;
 use super::{
     Argument, Execution, ExecutionError, Fault, FaultOrigin, Value,
     closures::resolve_closure,
+    native::guard::GuardFloor,
     statics::{abandoned_initializer, initializer_failure},
 };
 use crate::{
@@ -186,6 +187,7 @@ struct Reentry<'run, 'vm> {
     frames: usize,
     images: usize,
     previous_floor: usize,
+    previous_guard_floor: GuardFloor,
 }
 
 impl<'run, 'vm> Reentry<'run, 'vm> {
@@ -198,9 +200,12 @@ impl<'run, 'vm> Reentry<'run, 'vm> {
         }
         scratch.reentry_depth += 1;
         let previous_floor = scratch.reentry_floor;
+        let previous_guard_floor = scratch.guard_floor;
         scratch.reentry_floor = scratch.frames.len();
+        scratch.guard_floor = scratch.guard_mark();
         Ok(Self {
             previous_floor,
+            previous_guard_floor,
             refs: scratch.refs.len(),
             scalars: scratch.scalars.len(),
             frames: scratch.frames.len(),
@@ -214,10 +219,11 @@ impl Drop for Reentry<'_, '_> {
     fn drop(&mut self) {
         // Also handle an unwinding Rust provider. Completed effects survive,
         // but no nested initializer, execution root or code lease stays active.
-        self.execution.release_guards_above(self.frames);
+        self.execution.release_drive_guards();
         self.execution
             .fail_initializers_from(self.frames, abandoned_initializer);
         let scratch = &mut self.execution.scratch;
+        scratch.guard_floor = self.previous_guard_floor;
         scratch.reentry_floor = self.previous_floor;
         scratch.frames.truncate(self.frames);
         scratch.refs.truncate(self.refs);

@@ -5,6 +5,7 @@ mod column;
 pub(crate) mod lower;
 mod origins;
 mod plan;
+mod stack;
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests;
@@ -155,17 +156,21 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         }
         drop(context);
         let Compilation {
-            plans, stack_order, ..
+            plans, stack_table, ..
         } = compilation;
-        let reservations = stack_order
-            .into_iter()
-            .map(|i| (i, plans[i].reserved_children()));
-        reserve_children(&mut entries, reservations, cancel)?;
+        let evidence = mem::take(&mut maps.stack);
+        let peaks = evidence.solve(cancel)?;
+        let stack_bytes = stack::publish(module, stack_table, &peaks)?;
         check_cancel(cancel)?;
         module
             .finalize_definitions()
             .map_err(|e| internal_error(format!("finalize Compact JIT image: {e}")))?;
 
+        // SAFETY: TextMemory retains readable finalized allocations through
+        // the image lease. No module can be invoked before this join succeeds.
+        unsafe { evidence.verify(|id| module.get_finalized_function(id), cancel)? };
+        drop(evidence);
+        let peak = |id: FuncId| peaks[id.as_u32() as usize] as usize;
         let entries = entries
             .into_iter()
             .zip(bodies.iter().zip(plans))
@@ -181,24 +186,17 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .filter(|c| index < target_end && body.export_leaf.is_some() && !c.framed());
                 let local_roots = body.ssa.local_roots.as_ref().map(|facts| facts.map.clone());
                 let resolve = |code: Definition| {
-                    let bounds = code.bounds;
+
                     let pointer = module.get_finalized_function(code.id);
                     // SAFETY: both public entries have the JitEntryFn signature.
                     let function = unsafe { mem::transmute::<*const u8, JitEntryFn>(pointer) };
-                    (
-                        function,
-                        bounds.stack_bytes as usize,
-                        bounds.code_bytes as usize,
-                    )
+                    (function, peak(code.id), code.code_bytes as usize)
                 };
                 let leaf = export.map(|core| {
                     let pointer = module.get_finalized_function(core.id);
                     // SAFETY: the unframed core has the typed leaf signature.
                     let function = unsafe { mem::transmute::<*const u8, JitLeafFn>(pointer) };
-                    (
-                        function,
-                        current.core_stack.expect("declared core") as usize,
-                    )
+                    (function, peak(core.id))
                 });
                 // SAFETY: each bound includes that entry's adapter. Only
                 // invocations with current bindings may use an expansion.
@@ -256,7 +254,11 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         }
         // SAFETY: entries are in body order. Each range uses the finalized
         // address and exact text and return offsets of its own definition.
-        Ok(unsafe { JitImage::new(entries, Arc::new(owner)).with_functions(functions) })
+        Ok(unsafe {
+            JitImage::new(entries, Arc::new(owner))
+                .with_functions(functions)
+                .with_stack_checks(stack_bytes)
+        })
     }
 }
 
@@ -312,34 +314,6 @@ impl Link for Recording<'_> {
     ) -> Result<(), Box<ModuleError>> {
         self.record(id, ctx, |module, ctx| module.define_loop(id, ctx, maps))
     }
-}
-
-/// Fold the deepest simultaneous path into the public and private
-/// bounds. A machine child skips the public adapter at every level.
-fn reserve_children(
-    entries: &mut [Option<(Definition, Option<Definition>)>],
-    reservations: impl IntoIterator<Item = (usize, impl IntoIterator<Item = usize>)>,
-    cancel: &CancellationToken,
-) -> Result<(), BackendCompileError> {
-    for (i, children) in reservations {
-        check_cancel(cancel)?;
-        let mut peak = 0;
-        for child in children {
-            check_cancel(cancel)?;
-            let stack = entries[child]
-                .and_then(|(code, _)| code.core_stack)
-                .ok_or_else(|| internal_error("missing reserved private core"))?;
-            peak = peak.max(stack);
-        }
-        let (code, _) = entries[i].as_mut().expect("compiled caller");
-        let reserve = |own: u32| {
-            own.checked_add(peak)
-                .ok_or_else(|| internal_error("reserved private stack bound overflow"))
-        };
-        code.bounds.stack_bytes = reserve(code.bounds.stack_bytes)?;
-        code.core_stack = code.core_stack.map(reserve).transpose()?;
-    }
-    Ok(())
 }
 
 fn compact_isa(isa: &Arc<dyn TargetIsa>) -> Result<Arc<dyn TargetIsa>, BackendCompileError> {

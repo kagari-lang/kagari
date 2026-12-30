@@ -17,6 +17,7 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap::ArrayKind,
     ids::FunctionRef,
+    layout::transport::GroupLayout,
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
 };
@@ -50,7 +51,7 @@ impl Execution<'_> {
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
     ) -> Result<RunOutcome, Fault> {
-        match self.drive_until_boundary(0, fault_origin, debug, fresh_frame, None)? {
+        match self.drive_until_boundary(0, fault_origin, debug, fresh_frame, None, None)? {
             RunOutcome::Complete(reply) => {
                 let returned = self.managed_reply(reply)?;
                 self.finish(returned).map(RunOutcome::Complete)
@@ -66,7 +67,7 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
         entry: Option<&PreparedFunc>,
     ) -> Result<Returned, Fault> {
-        let reply = self.run_reply(floor, fault_origin, entry)?;
+        let reply = self.run_reply(floor, fault_origin, entry, None)?;
         self.managed_reply(reply)
     }
 
@@ -76,8 +77,9 @@ impl Execution<'_> {
         floor: usize,
         fault_origin: &mut FaultOrigin,
         entry: Option<&PreparedFunc>,
+        output: Option<GroupLayout>,
     ) -> Result<Reply, Fault> {
-        match self.drive_until_boundary(floor, fault_origin, None, true, entry) {
+        match self.drive_until_boundary(floor, fault_origin, None, true, entry, output) {
             Ok(RunOutcome::Complete(returned)) => Ok(returned),
             Ok(RunOutcome::Waiting(_)) => Err(Fault::SuspensionUnavailable),
             Err(fault) => Err(fault),
@@ -94,6 +96,7 @@ impl Execution<'_> {
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
         entry: Option<&PreparedFunc>,
+        output: Option<GroupLayout>,
     ) -> Result<RunOutcome<Reply>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled(fresh_frame, entry);
         #[cfg(feature = "jit-dump")]
@@ -103,7 +106,7 @@ impl Execution<'_> {
         {
             return Ok(RunOutcome::Complete(returned));
         }
-        self.interpret(floor, fault_origin, debug, native_enabled, entry)
+        self.interpret(floor, fault_origin, debug, native_enabled, entry, output)
     }
 
     // A newly admitted frame either completes here or starts interpretation.
@@ -135,6 +138,7 @@ impl Execution<'_> {
         mut debug: Option<DebugDispatch<'_, '_>>,
         native_enabled: bool,
         mut entry: Option<&PreparedFunc>,
+        output: Option<GroupLayout>,
     ) -> Result<RunOutcome<Reply>, Fault> {
         let observing = self.observation.is_some();
         let (call, effect) = if debug.is_some() {
@@ -590,7 +594,9 @@ impl Execution<'_> {
                             ),
                             Word(ReturnRef) => {
                                 if final_frame
-                                    && let Some(parts) = self.vm_reply(returning, body, src)?
+                                    && let Some(layout) = output
+                                    && let Some(parts) =
+                                        self.vm_reply(returning, body, src, layout)?
                                 {
                                     return Ok(RunOutcome::Complete(Reply::Components(parts)));
                                 }
@@ -702,7 +708,7 @@ impl Execution<'_> {
             }
             if let Some(returned) = self.enter_frame(native_enabled, fault_origin, None)? {
                 let frame = *self.scratch.frames.last().expect("returning native callee");
-                self.return_reply(frame, returned)?;
+                self.return_vm_child(frame, returned)?;
             }
         }
     }

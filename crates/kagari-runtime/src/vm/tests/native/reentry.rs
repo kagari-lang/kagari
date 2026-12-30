@@ -33,7 +33,7 @@ use crate::{
 use super::{Drive, drive_import, reentry_provider};
 #[cfg(feature = "gc-stress")]
 use crate::vm::{
-    poll_with,
+    poll_heap,
     tests::{stress_collections, stress_every_poll},
 };
 
@@ -311,7 +311,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
                 {
                     let before = stress_collections(heap);
                     // SAFETY: same published bank as the direct collection above.
-                    unsafe { poll_with(heap, 0, || &scratch.refs) }.unwrap();
+                    unsafe { poll_heap(heap, &scratch.refs, 0) }.unwrap();
                     assert_eq!(stress_collections(heap), before + 1);
                 }
                 collected = true;

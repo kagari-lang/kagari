@@ -334,6 +334,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         );
         let mut page = [JitLeafBinding::default(); 64];
         let directory;
+        ctx.stack_limit = 0;
         ctx.capacity = if matches!(route, Route::Pending) {
             JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
         } else if current {
@@ -341,7 +342,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         } else if matches!(route, Route::Retained) {
             // The deepest failure crosses a stable slot into a core
             // whose own machine call is included in its exported bound.
-            let (function, _) = image.entry(1).unwrap().leaf().unwrap();
+            let (function, peak) = image.entry(1).unwrap().leaf().unwrap();
+            ctx.binding_stack_bound = peak;
             page[0] = JitLeafBinding {
                 signature: 0,
                 function: Some(function),
@@ -723,6 +725,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             unexpected_remember,
         );
         ctx.cancel_flag = &REQUESTED;
+        ctx.stack_limit = 0;
         ctx.capacity = JitCapacity::available(2, 2, [41, 1]);
         ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
@@ -832,6 +835,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         unexpected_remember,
     );
     ctx.cancel_flag = &REQUESTED;
+    ctx.stack_limit = 0;
     ctx.capacity = JitCapacity::available(1, 1, [40, 0]);
     let mut out = UNWRITTEN;
     // SAFETY: only the 40-root child can enter. It has no scalar inputs
@@ -1105,6 +1109,8 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
             unexpected_effect,
             unexpected_remember,
         );
+        ctx.stack_limit = 0;
+        ctx.binding_stack_bound = image.entry(0).unwrap().leaf().unwrap().1;
         ctx.capacity = JitCapacity::RETAINED;
         ctx.bindings = directory[0].as_ptr();
         ctx.method_rows = ptr::from_ref(&slot).cast();
@@ -1208,7 +1214,7 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
             &CancellationToken::default(),
         )
         .unwrap();
-    let (function, _) = image.entry(0).unwrap().leaf().unwrap();
+    let (function, peak) = image.entry(0).unwrap().leaf().unwrap();
     let caller = image.entry(1).unwrap();
     assert_eq!(
         caller.assumptions(),
@@ -1248,6 +1254,8 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
             ..JitBanks::default()
         };
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
+        ctx.stack_limit = 0;
+        ctx.binding_stack_bound = peak;
         ctx.capacity = JitCapacity::available(0, credit, [0, 0]);
         ctx.closures = pages.as_ptr();
         ctx.closure_count = count;

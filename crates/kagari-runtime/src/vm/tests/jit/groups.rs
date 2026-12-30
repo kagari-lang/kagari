@@ -30,6 +30,7 @@ use crate::{
     vm::{
         Argument, Fault, Returned, RuntimeLimits, Value, Vm,
         call::{Reply, ScriptCall},
+        jit::boundary::BridgeSink,
         roots::RootSite,
         scratch::Registers,
         tests::compile,
@@ -437,6 +438,8 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             let old = unsafe { execution.heap.alloc_struct(epoch, &[], &[19]) }.unwrap();
             execution.scratch.refs[dest] = old;
             execution.scratch.scalars[first..first + 2].fill(99);
+            let sink = BridgeSink::new(execution.scratch, caller, parent, result);
+            let invalid_sink = BridgeSink::new(execution.scratch, caller, parent, result);
             let target = ScriptCall::direct(execution.image, target).unwrap();
             let body = target.body;
             let child = execution
@@ -478,7 +481,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             let invalid = unsafe { execution.heap.alloc_edge(1, wrong) }.unwrap();
             execution.scratch.refs[source] = invalid;
             assert!(matches!(
-                execution.return_to_caller(child, Returned::Ref(invalid)),
+                execution.return_reply(invalid_sink, Reply::Value(Returned::Ref(invalid))),
                 Err(Fault::InvalidEntry)
             ));
             assert_eq!(execution.scratch.frames.as_slice(), &[caller, child]);
@@ -501,19 +504,16 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
                 assert!(!execution.heap.collection_due());
                 assert_eq!(execution.scratch.refs[dest], old);
                 let returned = execution
-                    .return_to_caller(child, Returned::Ref(wrapper))
+                    .return_reply(sink, Reply::Value(Returned::Ref(wrapper)))
                     .unwrap();
                 assert!(matches!(returned, Reply::Components(parts) if parts.root == Some(new)));
             } else {
                 execution.scratch.refs[source] = root;
                 let returned = execution.return_from_jit(body, return_pc, reply).unwrap();
-                let completed = *execution.scratch.frames.last().unwrap();
-                let Reply::Components(parts) = returned else {
-                    panic!("expected a complete native result")
-                };
-                execution.finish_components(completed, parts).unwrap();
+                assert!(matches!(execution.return_reply(sink, returned).unwrap(), Reply::Components(parts) if parts.root == Some(root)));
             }
-            assert_eq!(execution.scratch.frames[0].pc, caller.pc.next());
+            assert_eq!(execution.scratch.frames.len(), 1);
+            assert_eq!(execution.scratch.frames[0].pc, caller.pc, "a bridge cannot advance the ingress");
             assert_eq!(execution.scratch.refs[dest], root);
             assert_eq!(&execution.scratch.scalars[first..first + 2], &reply[..2]);
         });

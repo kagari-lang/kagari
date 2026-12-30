@@ -6,7 +6,7 @@ use std::time::Instant;
 
 #[cfg(feature = "gc-stats")]
 use crate::heap::metrics::Metrics;
-use crate::heap::{GcError, GcHeap, GcSlot, page::PAGE_BYTES, storage::GcPtr};
+use crate::heap::{GcError, GcHeap, page::PAGE_BYTES, roots::RootProvider, storage::GcPtr};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 
@@ -113,7 +113,7 @@ impl GcHeap {
     // SAFETY: the caller presents a rooted stop and no pending mutator.
     pub(super) unsafe fn sweep_stop(
         &mut self,
-        _vm: &[GcSlot],
+        _roots: &dyn RootProvider,
         stop: Stop,
     ) -> Result<usize, GcError> {
         self.check_quarantine()?;
@@ -127,7 +127,7 @@ impl GcHeap {
         }
         self.classes.commit_allocations();
         #[cfg(any(test, feature = "gc-stress"))]
-        let graph = unsafe { self.snapshot(_vm, Collection::Minor)? };
+        let graph = unsafe { self.snapshot(_roots, Collection::Minor)? };
         let budget = match stop {
             Stop::DrainSweep => usize::MAX,
             Stop::Sweep(owners) => owners,

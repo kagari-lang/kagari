@@ -93,15 +93,18 @@ pub(crate) fn compile_object_body(
     let code = context
         .take_compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
-    let metadata = abi::bounds(&code, module.isa().flags(), Some(&context.func))?;
+    let reach = abi::bounds(&code, module.isa().flags(), Some(&context.func))?;
+    let metadata = ObjectBody {
+        stack_bytes: reach.peak(0, code.buffer.call_sites().next().is_some())?,
+        code_bytes: code.code_info().total_size,
+    };
     Ok((context.func, code, metadata))
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Definition {
     pub(super) id: FuncId,
-    pub(super) bounds: ObjectBody,
-    pub(super) core_stack: Option<u32>,
+    pub(super) code_bytes: u32,
 }
 
 pub(super) fn define_linked(
@@ -138,19 +141,14 @@ pub(super) fn define_linked(
     } else {
         Part::Entry
     };
-    let bounds = abi::emit(module, context, id, &mut output, part)?;
-    let core_stack = declared.map(|_| bounds.stack_bytes);
-    let (id, bounds) = if let Some(core) = declared {
+    let bytes = abi::emit(module, context, id, &mut output, part)?;
+    let (id, code_bytes) = if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds, &mut output, cancel, context)?
+        abi::adapter(module, body, core, bytes, &mut output, cancel, context)?
     } else {
-        (id, bounds)
+        (id, bytes)
     };
-    Ok(Definition {
-        id,
-        bounds,
-        core_stack,
-    })
+    Ok(Definition { id, code_bytes })
 }
 
 fn lower_context(
@@ -578,10 +576,10 @@ impl<'a> BodyLowering<'a> {
                 check_captures,
             } => {
                 let ready = match self.plan.prefix_route(pc) {
-                    Some((_, Admission::Reserved)) => self.builder.ins().iconst(types::I8, 1),
-                    Some((child, Admission::Check { need, .. })) => {
+                    Some((_, _, Admission::Reserved)) => self.builder.ins().iconst(types::I8, 1),
+                    Some((child, target, Admission::Check { need, .. })) => {
                         let available = self.admission_credit(child)?;
-                        call::capacity(&mut self.builder, available, need)
+                        self.child_fits(target.id, available, need)?
                     }
                     None => call::capacity(&mut self.builder, self.calls.credit()?, need),
                 };
@@ -947,6 +945,9 @@ impl<'a> BodyLowering<'a> {
         args: &[ir::Value],
     ) -> ir::Value {
         let call = self.builder.ins().call_indirect(signature, target, args);
+        if let Some(maps) = self.output.maps() {
+            maps.helper(self.builder.func, call);
+        }
         self.builder.inst_results(call)[0]
     }
 

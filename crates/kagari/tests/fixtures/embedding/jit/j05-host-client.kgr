@@ -20,7 +20,7 @@ pub fn produce(seed: i32) -> i32 {
     } else if seed == 27 {
         PLAYER.hp = 19;
         3
-    } else if seed == 23 || seed == 29 {
+    } else if seed == 23 || seed == 29 || seed == 16384 {
         var index = 0;
         while index < 4096 {
             val garbage = [index; seed as u64];
@@ -58,11 +58,17 @@ fn interpreted(driver: Driver, seed: i32) -> i32 {
     }
 }
 
-pub fn through_host(driver: Driver, seed: i32) -> i32 {
-    val suspended = [seed + 1];
+fn bridge_host(driver: Driver, seed: i32) -> i32 {
     val owner = (Player { hp: seed }, seed - 1);
     val result = interpreted(driver, seed);
-    suspended[0] + result + owner[0].hp + owner[1]
+    COMMITTED = result;
+    result * 2 + owner[0].hp + owner[1]
+}
+
+pub fn through_host(driver: Driver, seed: i32) -> i32 {
+    val suspended = [seed + 1];
+    val result = bridge_host(driver, seed);
+    suspended[0] + result
 }
 
 pub fn read_across_host(driver: Driver) -> i32 {

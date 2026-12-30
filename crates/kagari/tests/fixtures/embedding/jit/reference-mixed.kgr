@@ -259,6 +259,13 @@ fn early_child(owner: Guard, other: Guard) -> i32 {
 fn guarded_child(owner: Guard, other: Guard, mode: i32) -> i32 {
     owner.exclusive();
     val value = 42 / mode;
+    if mode == 2 {
+        var i = 0;
+        while i < 256 {
+            val garbage = [i; 128];
+            i = garbage[0] + 1;
+        }
+    }
     val receiver = if mode < 0 {
         other
     } else {
@@ -266,6 +273,20 @@ fn guarded_child(owner: Guard, other: Guard, mode: i32) -> i32 {
     };
     receiver.leave();
     value
+}
+
+fn guard_bridge(owner: Guard, other: Guard, mode: i32) -> i32 {
+    val factor = [2];
+    other.probe();
+    val value = guarded_child(owner, other, mode);
+    other.leave();
+    value * factor[0]
+}
+
+pub fn guard_outer(mode: i32) -> i32 {
+    val bias = [100];
+    val value = guard_bridge(OWNER, OTHER, mode);
+    bias[0] + value
 }
 
 pub fn guard_call(mode: i32) -> i32 {

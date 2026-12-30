@@ -114,7 +114,8 @@ back edges, distinguishing step overflow from cancellation. A GC miss adds no
 cancellation point. A pre-entry miss can route evaluated inputs to a fitting
 eligible target. A started activation completes or fails without replay.
 
-**Machine stack.** Define a complete bound for each entry from the caller's
+**Machine stack.** Preserve [Cranelift JIT caller-side admission](../../architecture/runtime/calls.md#same-image-machine-calls)
+when replacing pending publication. Bound each entry from the caller's
 pre-call SP to the deepest access before the next checked edge. A frame's active
 `span` alone is **not** a complete bound: include linkage, alignment, probe
 reach, callee-saved spills, outgoing argument areas, adapters, exit stubs,
@@ -264,8 +265,7 @@ GC safety proofs.
 ## Remaining steps and acceptance
 
 1. **Phase 1 — Shared semantic contract.** Factor once-only handoff, explicit
-   `BridgeSink`, logical `Guard` watermark, complete caller-side stack
-   admission, pinned selection/evidence and the replayable multi-pass collector
+   `BridgeSink`, logical `Guard` watermark, pinned selection/evidence and the replayable multi-pass collector
    root provider out of the current `pending` model. Keep `cursor mask` and
    hot-path `RawCapture` deferred.
 2. **Phase 2 — Cranelift JIT `UserStackMap` trial (isolated entry).** Implement

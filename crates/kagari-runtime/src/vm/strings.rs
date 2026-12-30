@@ -10,6 +10,7 @@ use crate::heap::{GcError, GcHeap, GcSlot, roots::Root, storage::StringOutput};
 
 use super::{
     CallFrame, Execution, Fault, Vm, check_execution_cancel, poll_with,
+    roots::PollRoots,
     text::{compare_utf8, write_debug_string, write_scalar},
 };
 
@@ -26,7 +27,9 @@ impl Vm {
         cancel.check().map_err(|_| Fault::Cancelled)?;
         // SAFETY: exclusive entry has no running frames. Parked tasks
         // and static cells have registered roots.
-        let slot = unsafe { StringInput::Snapshot(text).build(&mut self.heap, cancel, || &[])? };
+        let slot = unsafe {
+            StringInput::Snapshot(text).build(&mut self.heap, cancel, PollRoots::published(&[]))?
+        };
         // SAFETY: the fresh string is live and registration cannot collect.
         Ok(unsafe { self.heap.root(slot) }?)
     }
@@ -220,13 +223,13 @@ enum StringInput<'a> {
 }
 
 impl StringInput<'_> {
-    // SAFETY: the callback publishes every live edge, including the
-    // complete backing graph of a join. Filling cannot collect or reenter.
-    unsafe fn build<'a>(
+    // SAFETY: the provider covers every live edge, including the complete
+    // backing graph of a join. Filling cannot collect or reenter.
+    unsafe fn build(
         self,
         heap: &mut GcHeap,
         cancel: &CancellationToken,
-        roots: impl FnOnce() -> &'a [GcSlot],
+        roots: PollRoots<'_>,
     ) -> Result<GcSlot, Fault> {
         let len = match self {
             Self::Prepared(text) | Self::Snapshot(text) => string_len(text)?,

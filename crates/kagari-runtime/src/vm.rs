@@ -56,7 +56,7 @@ use self::{
     futures::PendingAwait,
     jit::{ActorNative, NativeActivation},
     publication::SharedProgram,
-    roots::RootSite,
+    roots::{PollRoots, RootSite},
     scratch::{Loan, Scratch},
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
@@ -869,7 +869,7 @@ impl<'a> Execution<'a> {
             .ok_or(Fault::InvalidEntry)?;
         // Tests can drive the same Execution again. Production drops it on exit.
         let result = self.run_prepared(index, body, arguments);
-        self.release_guards_above(0);
+        self.release_drive_guards();
         self.scratch.clear();
         result
     }
@@ -891,7 +891,7 @@ impl<'a> Execution<'a> {
             self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
             // Discard failed frames after recording the real initializer
             // failure. Drop handles abandoned initializers during unwinding.
-            self.release_guards_above(0);
+            self.release_drive_guards();
             self.scratch.clear();
             error
         })
@@ -1095,7 +1095,7 @@ impl<'a> Execution<'a> {
 
 impl Drop for Execution<'_> {
     fn drop(&mut self) {
-        self.release_guards_above(0);
+        self.release_drive_guards();
         self.fail_initializers(abandoned_initializer);
         self.scratch.clear();
     }
@@ -1113,15 +1113,15 @@ pub(super) unsafe fn poll_heap(
     upcoming_bytes: usize,
 ) -> Result<(), Fault> {
     // SAFETY: the caller supplied the complete initialized root set.
-    unsafe { poll_with(heap, upcoming_bytes, || roots) }
+    unsafe { poll_with(heap, upcoming_bytes, PollRoots::published(roots)) }
 }
 
 /// # Safety
-/// The callback must produce the complete initialized root set at this safepoint.
-unsafe fn poll_with<'a>(
+/// All live banks and suspended segments must stay published through every pass.
+unsafe fn poll_with(
     heap: &mut GcHeap,
     upcoming_bytes: usize,
-    roots: impl FnOnce() -> &'a [GcSlot],
+    roots: PollRoots<'_>,
 ) -> Result<(), Fault> {
     #[cfg(feature = "gc-stress")]
     let stress = heap.stress_collection_due(upcoming_bytes);
@@ -1130,11 +1130,11 @@ unsafe fn poll_with<'a>(
     if stress || heap.collection_due_for(upcoming_bytes) {
         #[cfg(feature = "gc-stats")]
         let start = heap.start_poll();
-        let published = roots();
+        let published = roots.prepare();
         #[cfg(feature = "gc-stats")]
         let prepared = start.elapsed();
         // SAFETY: the caller established that this is a valid safepoint.
-        let result = unsafe { heap.collect_due(published, upcoming_bytes) };
+        let result = unsafe { heap.collect_due(&published, upcoming_bytes) };
         #[cfg(feature = "gc-stats")]
         heap.record_poll(start, prepared);
         result?;

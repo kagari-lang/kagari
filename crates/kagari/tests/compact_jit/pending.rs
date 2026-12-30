@@ -1,7 +1,7 @@
 //! Physical handoff and cleanup when a private caller has pending children.
 use super::{
     MIXED, MIXED_URI, compile, core_engine, counted_entries, function_ref, instructions, link_jit,
-    opcode_pc,
+    mixed_engine, opcode_pc,
 };
 use crate::{edit::editor, release_lowering};
 use kagari::engine::source::SourceSession;
@@ -12,7 +12,7 @@ use kagari_bytecode::{
     word::{Opcode, Operands, encode},
 };
 use kagari_runtime::{
-    compact::{ArrayRoot, RuntimeLimits},
+    compact::{ArrayRoot, ExecutionError, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -145,7 +145,9 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
             panic!("expected quota failure at the reference array")
         };
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-        assert_eq!(error.location().unwrap().word_pc(), array_pc);
+        let site = error.location().unwrap();
+        assert_eq!(site.function().declaration.name(), Some("consume"));
+        assert_eq!(site.word_pc(), array_pc);
         assert_eq!(tight.call_with_cancel(read, (&held,), &cancel).unwrap(), 9);
     }
 }
@@ -367,16 +369,91 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
     assert_eq!(fresh.call(read, (&held,)).unwrap(), 37);
 }
 
-#[test]
-fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
-    let cancel = CancellationToken::default();
-    let product = compile(MIXED_URI, MIXED, &cancel);
-    let divide = opcode_pc(&product, "guarded_child", Opcode::NumericBinary);
-    let leave = instructions(&product, "guarded_child")
+fn guard_faults(
+    product: &VerifiedCompactProgram,
+) -> [(i32, RuntimeErrorKind, usize, &'static str); 2] {
+    let divide = opcode_pc(product, "guarded_child", Opcode::NumericBinary);
+    let leave = instructions(product, "guarded_child")
         .iter()
         .rfind(|op| op.opcode == Opcode::CallNative)
         .unwrap()
         .start_pc;
+    [
+        (0, RuntimeErrorKind::ScriptTrap, divide, "42 / mode"),
+        (
+            -1,
+            RuntimeErrorKind::HostCallFailure,
+            leave,
+            "receiver.leave()",
+        ),
+    ]
+}
+
+fn assert_guard_fault(error: &ExecutionError, kind: RuntimeErrorKind, pc: usize, expression: &str) {
+    assert_eq!(error.kind(), kind);
+    if kind == RuntimeErrorKind::HostCallFailure {
+        assert_eq!(
+            error.to_string(),
+            "native call failed: collection access conflict"
+        );
+    }
+    let site = error.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("guarded_child"));
+    assert_eq!(site.word_pc(), pc);
+    let source = site.source().unwrap();
+    assert_eq!(source.uri(), MIXED_URI);
+    let span = source.span();
+    assert_eq!(&MIXED[span.start as usize..span.end as usize], expression);
+}
+
+#[test]
+fn pending_bridge_returns_to_its_private_caller_and_preserves_guard_ownership() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let faults = guard_faults(&product);
+    opcode_pc(&product, "guarded_child", Opcode::ArrayRepeatScalar);
+    let program = mixed_engine(core_engine(&cancel).unwrap(), &product, "guarded_child")
+        .link(product, &cancel)
+        .unwrap();
+    let outer = program.bind::<(i32,), i32>("guard_outer").unwrap();
+    let check = program.bind::<(i32,), i32>("guard_call").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    // Warm both static owners. This path checks writability before acquiring either.
+    assert_eq!(actor.call(check, (2,)).unwrap(), 17);
+    for (public, entries) in [(true, 2), (false, 1)] {
+        actor.set_public_jit_entries(public);
+        actor.start_backend_observation();
+        let before = actor.jit_entries();
+        // VM returns 21 after collecting. Only the private bridge owns the
+        // factor and the probe; the outer caller owns the separate bias.
+        assert_eq!(actor.call(outer, (2,)).unwrap(), 142);
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(
+            (counts.interpreted, counts.jit, counts.aot),
+            (1, entries, 0)
+        );
+        assert_eq!(actor.jit_entries() - before, counted_entries(entries, 2));
+    }
+    for (mode, kind, pc, expression) in faults {
+        // The VM child must not be able to leave its caller's live probe.
+        actor.start_backend_observation();
+        let error = actor.call(outer, (mode,)).unwrap_err();
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 1, 0));
+        assert_guard_fault(&error, kind, pc, expression);
+        assert_eq!(actor.call(check, (2,)).unwrap(), 17);
+        assert_eq!(actor.call(outer, (2,)).unwrap(), 142);
+    }
+}
+
+#[test]
+fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let faults = guard_faults(&product);
     let program = link_jit(product, &cancel);
     let call = program.bind::<(i32,), i32>("guard_call").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
@@ -390,21 +467,9 @@ fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
     assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
     // A balanced entry scope may stay pending across the branch.
     assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
-    for (mode, kind, pc) in [
-        (0, RuntimeErrorKind::ScriptTrap, divide),
-        (-1, RuntimeErrorKind::HostCallFailure, leave),
-    ] {
+    for (mode, kind, pc, expression) in faults {
         let error = actor.call_with_cancel(call, (mode,), &cancel).unwrap_err();
-        assert_eq!(error.kind(), kind);
-        let at = error.location().unwrap();
-        assert_eq!(at.function().declaration.name(), Some("guarded_child"));
-        assert_eq!(at.word_pc(), pc);
-        if mode == -1 {
-            assert_eq!(
-                error.to_string(),
-                "native call failed: collection access conflict"
-            );
-        }
+        assert_guard_fault(&error, kind, pc, expression);
         // The same two static owners must already be writable on entry.
         assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
     }

@@ -1,6 +1,6 @@
 //! Internal machine entries use Cranelift Fast with
 //! two word results. Rust only calls the ordinary C entry adapter.
-use super::{Link, banks, check_cancel, origins::Output};
+use super::{Link, banks, check_cancel, origins::Output, stack::Reach};
 use crate::internal_error;
 use cranelift_codegen::{
     CompiledCode, Context, RelocTarget,
@@ -10,7 +10,7 @@ use cranelift_codegen::{
         types,
     },
     isa::CallConv,
-    settings::Flags,
+    settings::{Flags, ProbestackStrategy},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
@@ -18,7 +18,6 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::physical::call::{self, Handoff, Input},
     diagnostic::BackendCompileError,
-    object::ObjectBody,
 };
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
@@ -247,11 +246,11 @@ pub(super) fn adapter(
     module: &mut impl Link,
     body: &JitBody,
     core: Target,
-    inner: ObjectBody,
+    inner_bytes: u32,
     output: &mut Output<'_>,
     cancel: &CancellationToken,
     context: &mut Context,
-) -> Result<(FuncId, ObjectBody), BackendCompileError> {
+) -> Result<(FuncId, u32), BackendCompileError> {
     module.clear_context(context);
     context.func.signature = signature(module);
     let id = module
@@ -288,7 +287,7 @@ pub(super) fn adapter(
     }
     let call = b.ins().call(function, &inputs);
     if let Some(maps) = output.maps() {
-        maps.tag(b.func, call, Transition::Adapter);
+        maps.direct(b.func, call, Some(Transition::Adapter), core.id, false);
     }
     let [bits, code] = *b
         .inst_results(call)
@@ -340,21 +339,10 @@ pub(super) fn adapter(
     b.seal_all_blocks();
     b.finalize(module.target_config());
     let wrapper = emit(module, context, id, output, Part::Adapter)?;
-    let stack_bytes = inner
-        .stack_bytes
-        .checked_add(wrapper.stack_bytes)
-        .ok_or_else(|| internal_error("adapter stack bound overflow"))?;
-    let code_bytes = inner
-        .code_bytes
-        .checked_add(wrapper.code_bytes)
+    let code_bytes = inner_bytes
+        .checked_add(wrapper)
         .ok_or_else(|| internal_error("adapter text bound overflow"))?;
-    Ok((
-        id,
-        ObjectBody {
-            stack_bytes,
-            code_bytes,
-        },
-    ))
+    Ok((id, code_bytes))
 }
 
 pub(super) fn emit(
@@ -363,7 +351,7 @@ pub(super) fn emit(
     id: FuncId,
     output: &mut Output<'_>,
     part: Part,
-) -> Result<ObjectBody, BackendCompileError> {
+) -> Result<u32, BackendCompileError> {
     // With per-pass diagnostics enabled Cranelift verifies the input
     // on entry. Otherwise check it here, after any explicit e-graph pass.
     if !module.isa().flags().enable_verifier() {
@@ -382,15 +370,18 @@ pub(super) fn emit(
     let code = context
         .compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
-    output.record(id, code, part)?;
-    bounds(code, module.isa().flags(), None)
+    let reach = bounds(code, module.isa().flags(), None)?;
+    if let Some(maps) = output.maps() {
+        maps.record(id, code, &context.func, part, reach)?;
+    }
+    Ok(code.code_info().total_size)
 }
 
 pub(super) fn bounds(
     code: &CompiledCode,
     flags: &Flags,
     exported: Option<&ir::Function>,
-) -> Result<ObjectBody, BackendCompileError> {
+) -> Result<Reach, BackendCompileError> {
     // All AOT helper calls go through the context. Do not publish code needing
     // external symbols, including libcalls introduced by machine lowering.
     if let Some(function) = exported
@@ -409,7 +400,7 @@ pub(super) fn bounds(
         .buffer
         .frame_layout()
         .ok_or_else(|| internal_error("compiled Compact native frame layout unavailable"))?;
-    let stack_bytes = stack_bound(layout.frame_to_fp_offset, flags)
+    let frame = stack_bound(layout.frame_to_fp_offset, flags)
         .ok_or_else(|| internal_error("Compact native stack bound overflow"))?;
     let code_bytes = code.code_info().total_size;
     // Cranelift JIT can redirect a distant call to a 16-byte veneer
@@ -425,26 +416,56 @@ pub(super) fn bounds(
             return Err(internal_error("Compact call veneer out of range"));
         }
     }
-    Ok(ObjectBody {
-        stack_bytes,
-        code_bytes,
-    })
+    Ok(frame)
 }
 
 // Cranelift 0.139 charges spills, callee saves, slots and outgoing arguments
 // (including Win64 home space) to this frame. The caller owns incoming
 // arguments. No machine tail calls grow that area. Both supported targets
 // use at most two linkage words, including the x64 return address.
-fn stack_bound(frame_to_fp: u32, flags: &Flags) -> Option<u32> {
+fn stack_bound(frame_to_fp: u32, flags: &Flags) -> Option<Reach> {
     const LINKAGE: u32 = 16;
-    let bytes = frame_to_fp.checked_add(LINKAGE)?;
+    let held = frame_to_fp
+        .checked_next_multiple_of(16)?
+        .checked_add(LINKAGE)?;
+    let mut local = held;
     if flags.enable_probestack() {
+        if flags.probestack_strategy() != ProbestackStrategy::Inline {
+            return None;
+        }
         // Probes start after linkage. Cranelift includes a possible callee's
         // linkage in the probed size, then loop probes touch whole guards.
         let guard = 1u32.checked_shl(flags.probestack_size_log2().into())?;
-        if bytes >= guard {
-            return bytes.checked_next_multiple_of(guard)?.checked_add(LINKAGE);
+        if held >= guard {
+            local = held.checked_next_multiple_of(guard)?.checked_add(LINKAGE)?;
         }
     }
-    Some(bytes)
+    Some(Reach { held, local })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_codegen::settings::{self, Configurable};
+
+    #[test]
+    fn stack_bound_covers_alignment_linkage_and_transient_probes_without_wrapping() {
+        let mut settings = settings::builder();
+        settings.enable("enable_probestack").unwrap();
+        settings.set("probestack_strategy", "inline").unwrap();
+        settings.set("probestack_size_log2", "12").unwrap();
+        let flags = Flags::new(settings);
+        for (layout, held, local) in [
+            (0, 16, 16),
+            (1, 32, 32),
+            (4096 - 16, 4096, 4096 + 16),
+            (5 * 4096, 5 * 4096 + 16, 6 * 4096 + 16),
+        ] {
+            let frame = stack_bound(layout, &flags).unwrap();
+            assert_eq!((frame.held, frame.local), (held, local));
+        }
+        for layout in [u32::MAX, u32::MAX - 15, u32::MAX - 4095] {
+            assert!(stack_bound(layout, &flags).is_none());
+        }
+    }
 }

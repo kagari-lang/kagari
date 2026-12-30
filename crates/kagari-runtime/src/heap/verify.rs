@@ -14,6 +14,7 @@ use crate::code::Selection;
 use super::{
     GcError, GcHeap, GcSlot,
     collection::Collection,
+    roots::RootProvider,
     storage::{GC_MARKED, GcPtr},
 };
 
@@ -162,7 +163,7 @@ impl GcHeap {
     /// must have the same provenance and validity as for a full trace.
     pub(super) unsafe fn snapshot(
         &self,
-        vm: &[GcSlot],
+        roots: &dyn RootProvider,
         kind: Collection,
     ) -> Result<Option<Graph>, GcError> {
         #[cfg(all(feature = "gc-stress", not(test)))]
@@ -185,14 +186,19 @@ impl GcHeap {
                 assert!(recent.contains(&index), "unrecorded young root");
             }
         }
-        let mut pending: Vec<_> = vm
-            .iter()
-            .chain(&self.static_roots)
-            .chain(&self.scoped)
-            .copied()
-            .chain(handles.iter().map(|entry| entry.2))
-            .filter_map(GcSlot::ptr)
-            .collect();
+        let mut pending = Vec::new();
+        roots.visit(&mut |run| {
+            pending.extend(run.iter().copied().filter_map(GcSlot::ptr));
+            Ok(())
+        })?;
+        pending.extend(
+            self.static_roots
+                .iter()
+                .chain(&self.scoped)
+                .copied()
+                .chain(handles.iter().map(|entry| entry.2))
+                .filter_map(GcSlot::ptr),
+        );
         let mut objects = Vec::new();
         let mut literals = HashSet::new();
         let mut seen = HashSet::new();

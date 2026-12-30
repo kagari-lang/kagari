@@ -11,6 +11,7 @@ use crate::heap::metrics::Metrics;
 use crate::heap::{
     GcError, GcHeap, GcSlot,
     callables::CallableTable,
+    roots::RootProvider,
     storage::{GcPtr, arrays::CARD_SLOTS},
     strings::LoadedLiterals,
 };
@@ -63,7 +64,11 @@ struct Trace<'a> {
 
 // The caller has stopped an actor with complete roots and owns rollback.
 // A local stack always drains before a commit. Only old work can persist.
-pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(), GcError> {
+pub(super) unsafe fn mark(
+    h: &mut GcHeap,
+    roots: &dyn RootProvider,
+    stop: Stop,
+) -> Result<usize, GcError> {
     #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
     if let Phase::Mark(mark) = &h.phase {
         h.metrics.detail.gray = mark.work.gray.len();
@@ -120,11 +125,18 @@ pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(
         #[cfg(feature = "jit-dump")]
         counts: [0; 2],
     };
+    let mut vm_roots = 0usize;
     if stop.scans_roots() || !external.is_empty() {
-        let active = vm.iter().chain(&h.scoped).chain(&h.static_roots).copied();
         if stop.scans_roots() {
-            // SAFETY: these banks are published at every rooted stop.
-            unsafe { trace.roots(active)? };
+            roots.visit(&mut |run| {
+                if cfg!(feature = "jit-dump") {
+                    vm_roots = vm_roots.saturating_add(run.len());
+                }
+                // SAFETY: each run belongs to this stopped activation.
+                unsafe { trace.roots(run.iter().copied()) }
+            })?;
+            // SAFETY: the heap owns both initialized banks throughout the stop.
+            unsafe { trace.roots(h.scoped.iter().chain(&h.static_roots).copied())? };
         }
         // SAFETY: an occupied entry stays live until release drain.
         // Its target is reloaded from the current slab for each visit.
@@ -151,7 +163,7 @@ pub(super) unsafe fn mark(h: &mut GcHeap, vm: &[GcSlot], stop: Stop) -> Result<(
     unsafe { trace.advance(budget)? };
     #[cfg(feature = "jit-dump")]
     jit_metrics::traced(trace.counts[0], trace.counts[1]);
-    Ok(())
+    Ok(vm_roots)
 }
 
 impl Trace<'_> {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::code::tests::{add_body, authored, emit, projection::link_projected};
 use kagari_bytecode::word::{Opcode, Operands};
+use kagari_exec::jit::LeafExport;
 use rpds::HashTrieSetSync;
 
 #[test]
@@ -310,6 +311,36 @@ fn an_exact_interface_call_imports_the_replaced_method() {
         shared.snapshot().code.ordinary(method_slot).unwrap().id(),
         method
     );
+}
+
+#[test]
+fn a_larger_sibling_cannot_supply_missing_stack_evidence() {
+    unsafe extern "C" fn leaf() {}
+
+    let bodies = [0, 1].map(|slot| {
+        let mut body = empty();
+        body.export_leaf = Some(LeafExport::Slot(slot));
+        Some(body)
+    });
+    let check = |general, current, export| {
+        // SAFETY: metadata only. Neither the missing bounds nor the erased
+        // leaf addresses are ever used for execution or publication.
+        let image = unsafe {
+            let sibling = JitEntry::new(unit, 16384, 4).with_linkage(None, Some((leaf, 16384)));
+            let entry = JitEntry::new(unit, general, 4)
+                .with_current(unit, current, 4, false)
+                .with_linkage(None, Some((leaf, export)));
+            JitImage::new(vec![Some(sibling), Some(entry)], Arc::new(Code))
+        };
+        crate::compact::jit::validate(&image, &bodies, 2, 2, &CancellationToken::default())
+    };
+    assert_eq!(check(8192, 8192, 8192), Ok(()));
+    for (general, current, export) in [(8192, 8192, 0), (0, 8192, 8192), (8192, 0, 8192)] {
+        assert_eq!(
+            check(general, current, export),
+            Err(JitPreparationError::InvalidImage)
+        );
+    }
 }
 
 #[test]

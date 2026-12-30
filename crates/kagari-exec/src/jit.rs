@@ -1507,7 +1507,7 @@ pub struct JitClosureRow {
     pub row: u16,
 }
 
-/// Independent headroom for publication slots, machine frames and both
+/// Independent headroom for publication slots, machine permissions and both
 /// outgoing banks. A caller can subtract four demands in one operation.
 /// Active inputs use only 15 bits per lane. The lowest insufficient lane
 /// sets its high bit. Higher lanes may borrow on this rejected path.
@@ -1690,6 +1690,11 @@ pub struct JitVmCtx {
     pub remember: unsafe extern "C" fn(*mut c_void, *mut u8),
     /// Overlapping initialized ranges of root-free elements, in bytes.
     pub move_bytes: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void,
+    /// Lowest usable pre-call stack address after Runtime reserves. Fixed for
+    /// one synchronous segment. `usize::MAX` refuses every checked edge.
+    pub stack_limit: usize,
+    /// Conservative peak covering every target in the pinned binding tables.
+    pub binding_stack_bound: usize,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference
@@ -1782,6 +1787,8 @@ pub struct JitEntry {
 }
 
 impl JitCode {
+    /// Maximum physical reach below caller pre-call SP through the next
+    /// admission check, excluding the separately reserved Runtime margin.
     pub fn stack_bytes(&self) -> usize {
         self.stack_bytes
     }
@@ -1825,8 +1832,10 @@ impl JitCode {
     /// signature, including parameter banks and any trailing group output.
     /// Method rows must cover every live box, ancestor and method ordinal.
     /// Methods take the receiver word first, then roots and typed scalars.
-    /// With bindings the machine lane must be active, and each credit
-    /// must cover every present private export's peak.
+    /// Only an active, positive machine lane permits a binding call.
+    /// For caller-checked images supply the segment's immutable stack limit and a nonzero
+    /// binding bound covering every present export. Never renew either
+    /// from Scratch or inherit them across Runtime reentry.
     /// Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
     /// capacity requires the exact current binding. An explicitly allowed
@@ -1836,8 +1845,8 @@ impl JitCode {
     /// must set [JitBanks::renewed_capacity] to INACTIVE or to the current
     /// headroom of the same active outer frame with its original machine
     /// credit. Private children cannot borrow the caller's budget.
-    /// Machine calls require a valid finish callback
-    /// and enough space for the stated number of largest machine frames.
+    /// Machine calls require a valid finish callback. Without caller-side
+    /// checks reserve each credit at the largest machine or export bound.
     /// Starting at the current outgoing bases, each bank must be exclusively
     /// writable through its capacity lane. For a nonzero scalar lane,
     /// `staged` must point at that outgoing start, including after renewal.
@@ -1849,6 +1858,7 @@ impl JitCode {
     /// All observable callbacks must publish pending calls oldest first
     /// into admitted Scratch storage, including the live scalar stage,
     /// before touching execution state.
+    #[inline(always)]
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
         // SAFETY: the caller supplies the admitted invocation for this entry.
         unsafe { (self.function)(ctx, args, out) }
@@ -1859,6 +1869,7 @@ impl JitCode {
 #[derive(Debug)]
 pub struct JitImage {
     largest_frame: usize,
+    checked_stack_bytes: Option<usize>,
     entries: image::Entries,
     functions: Box<[origins::Function]>,
     _owner: Arc<dyn NativeCodeOwner>,

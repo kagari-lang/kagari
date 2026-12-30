@@ -51,7 +51,7 @@ fn frozen_holes_and_moving_boundaries_preserve_new_active_words() {
         let mut freed = Vec::new();
         let mut step = |heap: &mut GcHeap, roots: &[GcSlot]| {
             let before = heap.live_bytes();
-            heap.sweep_stop(roots, Stop::Sweep(1)).unwrap();
+            heap.sweep_stop(&roots, Stop::Sweep(1)).unwrap();
             freed.push(before - heap.live_bytes());
         };
         step(&mut heap, &roots);

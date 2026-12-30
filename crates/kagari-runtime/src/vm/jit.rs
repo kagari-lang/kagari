@@ -1,6 +1,6 @@
 //! Enter native bodies after Compact admission. Helpers borrow execution only
 //! for the duration of each synchronous transition.
-mod boundary;
+pub(super) mod boundary;
 mod call;
 mod direct;
 mod effect;
@@ -265,10 +265,26 @@ impl<'drive> Execution<'drive> {
         if body.is_async || frame.pc != body.entry_pc {
             return Ok(None);
         }
+        // Anchor the floor in the fixed caller itself, not in a helper whose
+        // frame could be deeper than stacker's. If stacker samples D bytes
+        // below us, subtracting its remaining count raises the floor by D.
+        #[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let sp = {
+            let sp: usize;
+            // SAFETY: read the current SP without touching memory or flags.
+            unsafe {
+                #[cfg(target_arch = "x86_64")]
+                core::arch::asm!("mov {}, rsp", out(reg) sp, options(nostack, preserves_flags));
+                #[cfg(target_arch = "aarch64")]
+                core::arch::asm!("mov {}, sp", out(reg) sp, options(nostack, preserves_flags));
+            }
+            Some(sp)
+        };
+        #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        let sp: Option<usize> = None;
         let remaining = remaining_stack();
         // A cold leaf can make the current peak too large. Use the
         // general implementation from the start, before any effects.
-        let image = &code.batch.image;
         let entry = code.entry();
         // The frozen view already checked exact body identity and removed
         // any invalidated dependency. A retained frame still owns its original
@@ -279,17 +295,21 @@ impl<'drive> Execution<'drive> {
         let rebound = rebound.filter(|candidate| {
             check_stack(candidate.entry().select(true).stack_bytes(), remaining).is_ok()
         });
-        let native = rebound.map_or_else(
-            || entry.select(optimized),
-            |candidate| candidate.entry().select(true),
-        );
-        if !optimized && rebound.is_none() {
-            check_stack(native.stack_bytes(), remaining)?;
-        }
-        let headroom = remaining
-            .unwrap_or_default()
-            .saturating_sub(native.stack_bytes())
-            .saturating_sub(2 * POLL_STACK_MARGIN);
+        let selected = rebound.unwrap_or(code);
+        let image = &selected.batch.image;
+        let native = selected.entry().select(optimized || rebound.is_some());
+        let usable = check_stack(native.stack_bytes(), remaining)?;
+        // Keep the additional synchronous-drive reserve for private nesting.
+        // A public entry can fit even when no private child may start.
+        let private_bytes = usable.saturating_sub(POLL_STACK_MARGIN);
+        let headroom = private_bytes.saturating_sub(native.stack_bytes());
+        let checked = image.checks_stack();
+        let stack_limit = if checked {
+            sp.and_then(|sp| sp.checked_sub(private_bytes))
+                .ok_or(Fault::NativeStackOverflow)?
+        } else {
+            usize::MAX
+        };
         body.lease_literals(self.heap)?;
         self.enter_native_window(frame, body)?;
         let constants = body.constants_ptr();
@@ -326,7 +346,8 @@ impl<'drive> Execution<'drive> {
                 .and_then(|activation| activation.view)
                 .and_then(NativeView::exports)
                 .filter(|code| {
-                    headroom >= code.peak
+                    code.peak != 0
+                        && (checked || headroom >= code.peak)
                         && (!code.leaves.is_empty() || (active && !code.closures.is_empty()))
                 })
         } else {
@@ -335,13 +356,19 @@ impl<'drive> Execution<'drive> {
         // Freeze the outer frame before lending the Invocation to callbacks.
         // Terminal calls already fit. Pending edges spend machine credit.
         let capacity = if active {
-            let largest = image
-                .largest_frame()
-                .max(bindings.map_or(0, |code| code.peak));
-            let machine = headroom
-                .checked_div(largest)
-                .unwrap_or(0)
-                .min(u32::MAX as usize) as u32;
+            // Only a producer that checks SP at every unreserved edge may
+            // treat this lane as permission instead of prepaid frames.
+            let machine = if checked {
+                u32::MAX
+            } else {
+                let largest = image
+                    .largest_frame()
+                    .max(bindings.map_or(0, |code| code.peak));
+                headroom
+                    .checked_div(largest)
+                    .unwrap_or(0)
+                    .min(u32::MAX as usize) as u32
+            };
             state.outer = Some((state.execution.scratch.frames.len(), frame.body, machine));
             state.execution.jit_capacity(frame, body, machine)
         } else {
@@ -363,6 +390,7 @@ impl<'drive> Execution<'drive> {
             context.cancel_flag = state.execution.cancel.flag();
         }
         context.capacity = capacity;
+        context.stack_limit = stack_limit;
         context.constants = constants;
         context.constant_owner = constant_owner;
         if active {
@@ -379,6 +407,7 @@ impl<'drive> Execution<'drive> {
         }
         context.finish = Some(direct::finish);
         if let Some(code) = bindings {
+            context.binding_stack_bound = code.peak;
             context.bindings = code.leaves.as_ptr();
             state.execution.image.bind_method_rows(&mut context);
             if active {
@@ -417,7 +446,14 @@ impl<'drive> Execution<'drive> {
             NativeTier::Jit => InvocationEntry::Jit,
             NativeTier::Aot => InvocationEntry::Aot,
         });
+        let previous_floor = state.execution.scratch.guard_floor;
+        let guard_floor = state.execution.scratch.guard_mark();
+        state.execution.scratch.guard_floor = guard_floor;
         let status = unsafe { native.invoke(&mut context, args, result.as_mut_ptr()) };
+        // No callback may unwind through the machine entry. Restore logical
+        // ownership here even when a fault or panic has disabled helpers.
+        state.execution.release_guards_to(guard_floor);
+        state.execution.scratch.guard_floor = previous_floor;
         #[cfg(feature = "jit-dump")]
         if first && active {
             jit_metrics::completed(frame.body.index(), entry, &context, state.first_call);
@@ -637,15 +673,11 @@ fn remaining_stack() -> Option<usize> {
     None
 }
 
-fn check_stack(frame: usize, remaining: Option<usize>) -> Result<(), Fault> {
-    let required = frame
-        .checked_add(POLL_STACK_MARGIN)
-        .ok_or(Fault::NativeStackOverflow)?;
-    if remaining.is_some_and(|bytes| bytes >= required) {
-        Ok(())
-    } else {
-        Err(Fault::NativeStackOverflow)
-    }
+fn check_stack(frame: usize, remaining: Option<usize>) -> Result<usize, Fault> {
+    remaining
+        .and_then(|bytes| bytes.checked_sub(POLL_STACK_MARGIN))
+        .filter(|&usable| frame != 0 && frame <= usable)
+        .ok_or(Fault::NativeStackOverflow)
 }
 
 /// Reserve headroom for another synchronous drive as well as the generated
@@ -654,7 +686,7 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
     let frame = frame
         .checked_add(POLL_STACK_MARGIN)
         .ok_or(Fault::NativeStackOverflow)?;
-    check_stack(frame, remaining_stack())
+    check_stack(frame, remaining_stack()).map(|_| ())
 }
 
 impl Execution<'_> {
@@ -1146,13 +1178,25 @@ mod tests {
     #[test]
     fn machine_stack_admission_requires_a_known_complete_bound() {
         assert!(matches!(
-            check_stack(0, None),
+            check_stack(1, None),
+            Err(Fault::NativeStackOverflow)
+        ));
+        assert!(matches!(
+            check_stack(0, Some(usize::MAX)),
             Err(Fault::NativeStackOverflow)
         ));
         assert!(matches!(
             check_stack(1, Some(POLL_STACK_MARGIN)),
             Err(Fault::NativeStackOverflow)
         ));
-        assert!(check_stack(1, Some(POLL_STACK_MARGIN + 1)).is_ok());
+        assert_eq!(check_stack(1, Some(128 * 1024 + 1)).unwrap(), 1);
+        assert!(matches!(
+            check_stack(usize::MAX, Some(usize::MAX)),
+            Err(Fault::NativeStackOverflow)
+        ));
+        assert!(matches!(
+            super::check_native_call_stack(usize::MAX),
+            Err(Fault::NativeStackOverflow)
+        ));
     }
 }

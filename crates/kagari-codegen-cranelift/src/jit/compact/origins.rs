@@ -1,5 +1,6 @@
 //! Carry typed call origins through machine layout. Only the finalized
 //! call's post tag is a return address. Pre tags may describe argument moves.
+use super::stack::{Evidence, Reach};
 use crate::internal_error;
 use cranelift_codegen::{
     CompiledCode, MachDebugTagPos,
@@ -21,10 +22,16 @@ pub(super) struct Maps {
     pub(super) body: u32,
     pub(super) header: Arc<AtomicU32>,
     pub(super) label: Option<SourceLoc>,
-    tags: Vec<Transition>,
+    pub(super) stack: Evidence,
+    tags: Vec<CallTag>,
     positions: Vec<Position>,
     faults: Vec<(JitTrap, u32)>,
     functions: Vec<(FuncId, Function)>,
+}
+
+struct CallTag {
+    site: Option<Transition>,
+    direct: Option<(FuncId, bool)>,
 }
 
 impl Maps {
@@ -49,8 +56,48 @@ impl Maps {
     }
 
     pub(super) fn tag(&mut self, f: &mut ir::Function, call: ir::Inst, site: Transition) {
+        self.attach(
+            f,
+            call,
+            CallTag {
+                site: Some(site),
+                direct: None,
+            },
+        );
+    }
+
+    pub(super) fn helper(&mut self, f: &mut ir::Function, call: ir::Inst) {
+        self.attach(
+            f,
+            call,
+            CallTag {
+                site: None,
+                direct: None,
+            },
+        );
+    }
+
+    pub(super) fn direct(
+        &mut self,
+        f: &mut ir::Function,
+        call: ir::Inst,
+        site: Option<Transition>,
+        target: FuncId,
+        checked: bool,
+    ) {
+        self.attach(
+            f,
+            call,
+            CallTag {
+                site,
+                direct: Some((target, checked)),
+            },
+        );
+    }
+
+    fn attach(&mut self, f: &mut ir::Function, call: ir::Inst, tag: CallTag) {
         let index = self.tags.len() as u32;
-        self.tags.push(site);
+        self.tags.push(tag);
         f.debug_tags.set(call, [DebugTag::User(index)]);
     }
 
@@ -89,14 +136,19 @@ impl Maps {
         Ok(ranges.into_boxed_slice())
     }
 
-    fn record(
+    pub(super) fn record(
         &mut self,
         id: FuncId,
         code: &CompiledCode,
+        function: &ir::Function,
         part: Part,
+        reach: Reach,
     ) -> Result<(), BackendCompileError> {
         let bytes = code.code_info().total_size;
         let mut returns = Vec::new();
+        let mut direct = Vec::new();
+        let mut helper = false;
+        let mut calls = code.buffer.call_sites();
         for item in code.buffer.debug_tags() {
             if item.pos != MachDebugTagPos::PostCall {
                 continue;
@@ -104,24 +156,30 @@ impl Maps {
             let [DebugTag::User(index)] = item.tags else {
                 return Err(internal_error("unexpected Compact call origin"));
             };
-            let transition = *self
+            let tag = self
                 .tags
                 .get(*index as usize)
                 .ok_or_else(|| internal_error("unknown Compact call origin"))?;
-            returns.push(ReturnSite {
-                offset: item.offset,
-                transition,
-            });
-        }
-        // Compare with the ISA emitter's independent return offsets.
-        // Stateless libcalls and private workers need no transition tag.
-        #[cfg(test)]
-        {
-            let mut calls = code.buffer.call_sites();
-            for site in &returns {
-                assert!(calls.any(|call| call.ret_addr == site.offset));
+            if calls.next().map(|call| call.ret_addr) != Some(item.offset) {
+                return Err(internal_error("unmatched Compact machine call"));
+            }
+            if let Some((target, checked)) = tag.direct {
+                direct.push((item.offset, target, checked));
+            } else if !matches!(tag.site, Some(Transition::Private(_))) {
+                helper = true;
+            }
+            if let Some(transition) = tag.site {
+                returns.push(ReturnSite {
+                    offset: item.offset,
+                    transition,
+                });
             }
         }
+        if calls.next().is_some() {
+            return Err(internal_error("unaudited Compact machine call"));
+        }
+        self.stack
+            .record(id, reach, code, function, helper, direct.into_iter())?;
         let faults = self.fault_ranges(code)?;
         self.label = None;
         self.tags.clear();
@@ -167,17 +225,5 @@ impl<'a> Output<'a> {
             Self::Standalone => None,
             Self::Image(maps) => Some(maps),
         }
-    }
-
-    pub(super) fn record(
-        &mut self,
-        id: FuncId,
-        code: &CompiledCode,
-        part: Part,
-    ) -> Result<(), BackendCompileError> {
-        if let Some(maps) = self.maps() {
-            maps.record(id, code, part)?;
-        }
-        Ok(())
     }
 }

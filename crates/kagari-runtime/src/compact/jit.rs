@@ -303,6 +303,11 @@ fn validate(
             continue;
         };
         let body = body.as_ref().ok_or_else(invalid)?;
+        // A maximum over a batch or binding directory cannot distinguish a
+        // missing bound from a smaller valid one. Check before aggregation.
+        if entry.select(false).stack_bytes() == 0 || entry.select(true).stack_bytes() == 0 {
+            return Err(invalid());
+        }
         for &assumption in entry.assumptions() {
             let input = assumption.input() as usize;
             if bodies.get(input).is_none_or(Option::is_none)
@@ -311,8 +316,8 @@ fn validate(
                 return Err(invalid());
             }
         }
-        if entry.leaf().is_some() {
-            if wire >= target_end {
+        if let Some((_, peak)) = entry.leaf() {
+            if peak == 0 || wire >= target_end {
                 return Err(invalid());
             }
             match body.export_leaf {
@@ -338,7 +343,7 @@ pub struct TieredStats {
     pub detached_entries: usize,
     /// Machine text, excluding page rounding and compiler bookkeeping.
     pub code_bytes: usize,
-    /// Installed entry, origin and current binding tables, excluding allocator overhead.
+    /// Installed entry, origin, stack and current binding tables, excluding allocator overhead.
     pub table_bytes: usize,
     /// Portion of installed tables used for retained alternatives and
     /// their proof storage, forward evidence and reverse membership.

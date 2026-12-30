@@ -1,8 +1,10 @@
-//! Synchronous scopes for the sealed Alloc Guard methods. The Script frame,
-//! not the short-lived Native argument window, owns the cleanup and its root.
+//! The logical Script scope, not the Native argument window, owns each
+//! sealed Alloc Guard and its root. A machine scope need not have a VM frame.
 
 #[cfg(test)]
 mod tests;
+
+use std::num::NonZeroUsize;
 
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::program::contract::Native;
@@ -11,7 +13,7 @@ use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use crate::{
     heap::GcSlot,
     native::binding::NativeFault,
-    vm::{Execution, Fault},
+    vm::{Execution, Fault, scratch::Scratch},
 };
 
 #[derive(Debug, Copy, Clone)]
@@ -58,8 +60,25 @@ impl GuardOperation {
     }
 }
 
+/// An index, not a borrow: the guard vector can move across a callback.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(in crate::vm) struct GuardFloor(usize);
+
+impl Scratch {
+    pub(in crate::vm) fn guard_mark(&self) -> GuardFloor {
+        GuardFloor(self.guards.len())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::vm) enum GuardOwner {
+    // Current pending calls already have a unique eventual VM depth.
+    Vm(NonZeroUsize),
+    Machine,
+}
+
 pub(in crate::vm) struct GuardScope {
-    depth: usize,
+    owner: GuardOwner,
     root: usize,
     previous: u64,
 }
@@ -77,16 +96,40 @@ impl Execution<'_> {
         owner: GcSlot,
         operation: GuardOperation,
     ) -> Result<(), Fault> {
-        self.guard_at(owner, operation, self.scratch.frames.len())
+        let depth = NonZeroUsize::new(self.scratch.frames.len()).ok_or(Fault::InvalidEntry)?;
+        self.guard_at(
+            owner,
+            operation,
+            GuardOwner::Vm(depth),
+            self.scratch.guard_floor,
+        )
     }
 
-    /// A miss cannot change either allocation or a Guard word. Growth and
-    /// resource failures belong to the original Native call at its own PC.
+    /// Pending calls in the current ABI materialize as distinct VM frames.
+    /// A private scope without that guarantee must use its own entry mark.
     pub(in crate::vm) fn try_guard_leaf(
         &mut self,
         owner: GcSlot,
         operation: GuardOperation,
         pending: usize,
+    ) -> Option<()> {
+        let depth = NonZeroUsize::new(self.scratch.frames.len().checked_add(pending)?)?;
+        self.try_guard_at(
+            owner,
+            operation,
+            GuardOwner::Vm(depth),
+            self.scratch.guard_floor,
+        )
+    }
+
+    /// A miss cannot change either allocation or a Guard word. Growth and
+    /// resource failures belong to the original Native call at its own PC.
+    pub(in crate::vm) fn try_guard_at(
+        &mut self,
+        owner: GcSlot,
+        operation: GuardOperation,
+        scope: GuardOwner,
+        floor: GuardFloor,
     ) -> Option<()> {
         if self.scratch.reentry_failure.is_some()
             || (!matches!(operation, GuardOperation::Leave)
@@ -95,21 +138,35 @@ impl Execution<'_> {
         {
             return None;
         }
-        let depth = self.scratch.frames.len().checked_add(pending)?;
-        self.guard_at(owner, operation, depth).ok()
+        self.guard_at(owner, operation, scope, floor).ok()
     }
 
-    fn guard_at(
+    /// A private machine caller passes the guard count saved on logical entry,
+    /// even for a leave-only scope. Equal marks are valid under strict nesting.
+    pub(in crate::vm) fn guard_at(
         &mut self,
         owner: GcSlot,
         operation: GuardOperation,
-        depth: usize,
+        scope: GuardOwner,
+        GuardFloor(floor): GuardFloor,
     ) -> Result<(), Fault> {
-        if depth <= self.scratch.reentry_floor {
+        let scratch = &self.scratch;
+        if scratch.frames.len() <= scratch.reentry_floor
+            || floor < scratch.guard_floor.0
+            || floor > scratch.guards.len()
+        {
             return Err(Fault::InvalidEntry);
         }
         if matches!(operation, GuardOperation::Leave) {
-            return self.leave_guard(owner, depth);
+            return self.leave_guard(owner, scope, floor);
+        }
+        // A nested temporary may separate two scopes, but must never split
+        // the adjacent run that an out-of-order leave will compact.
+        if let Some(last) = scratch.guards[floor..].last()
+            && (last.owner == scope && last.root + 1 != self.heap.scoped_base()
+                || scope == GuardOwner::Machine && last.owner != scope)
+        {
+            return Err(Fault::InvalidEntry);
         }
         // SAFETY: the sealed signature and layout prove a live ordinary Script
         // object with one private u64. No borrow crosses a call or safepoint.
@@ -123,7 +180,7 @@ impl Execution<'_> {
         };
         self.scratch.reserve_guard(self.limits.max_stack_bytes)?;
         let root = self.heap.scoped_reserve(1)?;
-        // SAFETY: the outgoing bank still roots the receiver. Publish the new
+        // SAFETY: the caller still roots the receiver. Publish the new
         // root before the state change; no fallible growth follows the write.
         unsafe { self.heap.scoped_set(root, owner) };
         // SAFETY: the same rooted, mutable object owns scalar zero.
@@ -132,31 +189,42 @@ impl Execution<'_> {
             return Err(error.into());
         }
         self.scratch.guards.push(GuardScope {
-            depth,
+            owner: scope,
             root,
             previous,
         });
-        if let Some(frame) = self.scratch.frames.get_mut(depth - 1) {
+        if let GuardOwner::Vm(depth) = scope
+            && let Some(frame) = self.scratch.frames.get_mut(depth.get() - 1)
+        {
             frame.set_guarded(true);
         }
         Ok(())
     }
 
-    fn leave_guard(&mut self, owner: GcSlot, depth: usize) -> Result<(), Fault> {
+    fn leave_guard(&mut self, owner: GcSlot, scope: GuardOwner, floor: usize) -> Result<(), Fault> {
         let guards = &mut self.scratch.guards;
-        let index = guards
-            .iter()
-            .enumerate()
-            .rev()
-            .take_while(|(_, scope)| scope.depth == depth)
-            .find(|(_, scope)| self.heap.scoped_slot(scope.root) == owner)
-            .map(|(i, _)| i)
-            .ok_or_else(conflict)?;
-        let scope = &guards[index];
-        // SAFETY: this frame still holds the receiver's scoped root.
-        unsafe { self.heap.set_scalar(owner, 0, scope.previous) }?;
+        let mut end = self.heap.scoped_base();
+        let mut index = guards.len();
+        loop {
+            if index == floor || guards[index - 1].owner != scope {
+                return Err(conflict());
+            }
+            index -= 1;
+            let record = &guards[index];
+            // Check the entire suffix we would move before changing the word.
+            // A live temporary must first transfer to a separate rooted home.
+            if record.root + 1 != end {
+                return Err(Fault::InvalidEntry);
+            }
+            end = record.root;
+            if self.heap.scoped_slot(record.root) == owner {
+                break;
+            }
+        }
+        // SAFETY: this scope still holds the receiver's scoped root.
+        unsafe { self.heap.set_scalar(owner, 0, guards[index].previous) }?;
         let mut root = guards.remove(index).root;
-        // Distinct owners in one frame may be released out of order. Their
+        // Distinct receivers in one scope may be released out of order. Their
         // roots are adjacent; preserve nested probe order when closing a gap.
         for later in &mut guards[index..] {
             debug_assert_eq!(later.root, root + 1);
@@ -167,8 +235,11 @@ impl Execution<'_> {
             root += 1;
         }
         self.heap.scoped_truncate(root);
-        if guards.last().is_none_or(|scope| scope.depth != depth)
-            && let Some(frame) = self.scratch.frames.get_mut(depth - 1)
+        if let GuardOwner::Vm(depth) = scope
+            && guards[floor..]
+                .last()
+                .is_none_or(|last| last.owner != scope)
+            && let Some(frame) = self.scratch.frames.get_mut(depth.get() - 1)
         {
             frame.set_guarded(false);
         }
@@ -177,28 +248,56 @@ impl Execution<'_> {
 
     /// A collecting call, reentry or fault materializes every pending frame.
     /// Active scopes already own their roots and logical frame depths.
-    pub(in crate::vm) fn publish_guards(&mut self, floor: usize) {
-        for scope in self.scratch.guards.iter().rev() {
-            if scope.depth <= floor {
+    pub(in crate::vm) fn publish_guards(&mut self, published: usize) {
+        for scope in self.scratch.guards[self.scratch.guard_floor.0..]
+            .iter()
+            .rev()
+        {
+            let GuardOwner::Vm(depth) = scope.owner else {
+                break;
+            };
+            if depth.get() <= published {
                 break;
             }
-            self.scratch.frames[scope.depth - 1].set_guarded(true);
+            self.scratch.frames[depth.get() - 1].set_guarded(true);
         }
     }
 
-    /// Retire only exiting frames, before their roots or frame indices can be
-    /// reused. Neither cancellation nor heap quarantine can skip restoration.
-    pub(in crate::vm) fn release_guards_above(&mut self, floor: usize) {
-        while let Some(scope) = self.scratch.guards.last()
-            && scope.depth > floor
+    pub(in crate::vm) fn release_frame_guards(&mut self) {
+        let depth = NonZeroUsize::new(self.scratch.frames.len()).expect("returning frame");
+        while let Some(last) = self.scratch.guards[self.scratch.guard_floor.0..].last()
+            && last.owner == GuardOwner::Vm(depth)
         {
-            let owner = self.heap.scoped_slot(scope.root);
-            // SAFETY: acquisition proved this write and kept the object rooted.
-            // The layout cannot change and this operation cannot collect.
-            unsafe { self.heap.set_scalar(owner, 0, scope.previous) }
-                .expect("rooted Guard retains its writable state word");
-            self.heap.scoped_truncate(scope.root);
-            self.scratch.guards.pop();
+            self.restore_guard();
         }
+    }
+
+    pub(in crate::vm) fn release_drive_guards(&mut self) {
+        self.release_guards_to(self.scratch.guard_floor);
+    }
+
+    /// Restore a logical scope before return, tail replacement or unwind.
+    /// Never depend on a running JIT helper, cancellation or heap admission.
+    pub(in crate::vm) fn release_guards_to(&mut self, floor: GuardFloor) {
+        let floor = floor.0.max(self.scratch.guard_floor.0);
+        while self.scratch.guards.len() > floor {
+            self.restore_guard();
+        }
+    }
+
+    fn restore_guard(&mut self) {
+        let scope = self.scratch.guards.last().expect("live Guard");
+        assert_eq!(
+            scope.root + 1,
+            self.heap.scoped_base(),
+            "live temporary above Guard"
+        );
+        let owner = self.heap.scoped_slot(scope.root);
+        // SAFETY: acquisition proved this write and kept the object rooted.
+        // The layout cannot change and this operation cannot collect.
+        unsafe { self.heap.set_scalar(owner, 0, scope.previous) }
+            .expect("rooted Guard retains its writable state word");
+        self.heap.scoped_truncate(scope.root);
+        self.scratch.guards.pop();
     }
 }

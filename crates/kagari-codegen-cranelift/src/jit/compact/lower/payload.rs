@@ -156,9 +156,13 @@ impl Memory for BodyLowering<'_> {
     fn remember(&mut self, parent: Self::V) {
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, remember));
         let sig = abi::import_callback(self.module, &mut self.builder, [self.pointer; 2], None);
-        self.builder
+        let call = self
+            .builder
             .ins()
             .call_indirect(sig, callback, &[self.runtime, parent]);
+        if let Some(maps) = self.output.maps() {
+            maps.helper(self.builder.func, call);
+        }
     }
 
     fn load_or(&mut self, condition: Self::V, ptr: Self::V, load: Load, other: Self::V) -> Self::V {

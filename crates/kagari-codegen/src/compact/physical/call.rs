@@ -8,6 +8,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
     DirectCall, JitBody, JitCapacity, JitInstruction, LeafExport, NativeEffect, ScalarTerminator,
+    text::LiteralSource,
 };
 use std::{iter, slice};
 
@@ -157,8 +158,97 @@ pub struct Edge {
     pub repeated: bool,
 }
 
+/// Transitive effects of the selected private body, including its cold exits.
+/// Valid only for this graph and installation, not a rebound or general entry.
+/// These facts do not authorize skipping pending publication or stack admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effects {
+    pub may_collect: bool,
+    /// Inspect physical Script callers, independently of scanning GC roots.
+    pub may_inspect: bool,
+    pub may_reenter: bool,
+    /// Mutate existing visible state, not just initialize a fresh object.
+    pub may_mutate: bool,
+    /// Body failure (including checked traps), not stack admission failure.
+    pub may_fail: bool,
+    /// Acquire or release scoped Guards.
+    pub may_cleanup: bool,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        // Sparse entries have no body from which to prove exclusions.
+        Self::UNKNOWN
+    }
+}
+
+impl Effects {
+    const NONE: Self = Self {
+        may_collect: false,
+        may_inspect: false,
+        may_reenter: false,
+        may_mutate: false,
+        may_fail: false,
+        may_cleanup: false,
+    };
+
+    pub const UNKNOWN: Self = Self {
+        may_collect: true,
+        may_inspect: true,
+        may_reenter: true,
+        may_mutate: true,
+        may_fail: true,
+        may_cleanup: true,
+    };
+
+    fn include(&mut self, other: Self) {
+        self.may_reenter |= other.may_reenter;
+        self.may_collect |= other.may_collect;
+        self.may_inspect |= other.may_inspect;
+        self.may_mutate |= other.may_mutate;
+        self.may_fail |= other.may_fail;
+        self.may_cleanup |= other.may_cleanup;
+    }
+
+    fn observe(&mut self, op: &JitInstruction, effect: NativeEffect) {
+        match op {
+            // A Probe's residual call is a separate instruction in the final graph.
+            JitInstruction::Probe { .. }
+            | JitInstruction::BindArrayLength { .. }
+            | JitInstruction::StageRoot { .. }
+            | JitInstruction::Literal {
+                source: LiteralSource::Static(_),
+                ..
+            } => {}
+            // Even a linked noncollecting reservation can miss. The original
+            // constructor allocates but does not invoke user code.
+            JitInstruction::Allocate(_)
+            | JitInstruction::Construct(_)
+            | JitInstruction::ArrayRepeat { .. }
+            | JitInstruction::Concat { .. }
+            | JitInstruction::Literal { .. } => {
+                self.may_collect = true;
+                self.may_fail = true;
+            }
+            // Includes captured and dispatched calls, cold static initializers,
+            // opaque effects and replay of a guarded Native operation.
+            _ if effect == NativeEffect::Runtime => *self = Self::UNKNOWN,
+            _ if effect == NativeEffect::Store => {
+                self.may_mutate = true;
+                self.may_fail = true;
+            }
+            JitInstruction::Numeric { .. }
+            | JitInstruction::Primitive { .. }
+            | JitInstruction::Array { .. }
+            | JitInstruction::ProductArray { .. } => self.may_fail = true,
+            _ => {}
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Function {
+    pub effects: Effects,
     pub handoff: Option<Handoff>,
     pub frame: FrameExposure,
     pub installed: bool,
@@ -181,6 +271,7 @@ impl Schedule {
         let bodies = graph.bodies();
         let mut functions = Vec::with_capacity(bodies.len());
         let mut pending = vec![Vec::new(); bodies.len()];
+        let mut callers = vec![Vec::new(); bodies.len()];
         let mut policy = None;
         for (i, body) in bodies.iter().enumerate() {
             check_cancel(cancel)?;
@@ -190,24 +281,31 @@ impl Schedule {
             let guards = &facts.guards;
             let function = &mut functions[i];
             function.frame = FrameExposure::Never;
+            function.effects = Effects {
+                may_fail: facts.has_polls,
+                ..Effects::NONE
+            };
             if *policy.get_or_insert(body.overflow) != body.overflow {
                 return Err(invalid("mixed integer policies in one native image"));
             }
             for (id, block) in body.blocks.iter().enumerate() {
                 check_cancel(cancel)?;
+                function.effects.may_fail |= block.terminator.traps()
+                    || matches!(block.terminator, ScalarTerminator::ForLoop { .. });
                 if matches!(block.terminator, ScalarTerminator::NativeFailure { .. }) {
                     function.installed = true;
                 }
                 for op in &block.instructions {
                     check_cancel(cancel)?;
-                    // Only an ordinary call can inherit its child's frame
-                    // decision. Captures and dispatch retain a Runtime miss
-                    // even when every selected arm is a leaf.
-                    if function.frame == FrameExposure::Never
-                        && !matches!(op, JitInstruction::Direct(site) if site.captures.is_none())
-                        && guards.effect(op) == NativeEffect::Runtime
-                    {
-                        function.frame = FrameExposure::DuringCall;
+                    // Only an ordinary direct call can inherit its child's
+                    // effects and frame decision. Captures and dispatch retain
+                    // a Runtime miss even when every selected arm is a leaf.
+                    if !matches!(op, JitInstruction::Direct(site) if site.captures.is_none()) {
+                        let effect = guards.effect(op);
+                        function.effects.observe(op, effect);
+                        if effect == NativeEffect::Runtime {
+                            function.frame = FrameExposure::DuringCall;
+                        }
                     }
                     let sites = match op {
                         JitInstruction::Direct(site) | JitInstruction::Probe { call: site, .. } => {
@@ -228,14 +326,16 @@ impl Schedule {
                         }
                         if bodies.get(site.target).is_some_and(Option::is_some) {
                             pending[i].push((site, facts.dominance.repeated.contains(&id)));
+                            callers[site.target].push(i);
                         } else {
+                            function.effects = Effects::UNKNOWN;
                             function.frame = FrameExposure::DuringCall;
                         }
                     }
                 }
             }
         }
-        let mut order = resolve(&mut functions, &pending, cancel)?;
+        let mut order = resolve(&mut functions, &pending, &callers, cancel)?;
         order.retain(|&index| bodies[index].is_some());
         let mut environments = vec![None; bodies.len()];
         let mut declared = vec![false; bodies.len()];
@@ -265,6 +365,7 @@ impl Schedule {
                     Admission::Reserved
                 } else {
                     let Some((need, cost)) = JitCapacity::frame(body, site, child) else {
+                        functions[i].effects = Effects::UNKNOWN;
                         continue;
                     };
                     functions[i].checks_capacity = true;
@@ -285,6 +386,7 @@ impl Schedule {
                 return Err(invalid("duplicate native target at one PC"));
             }
         }
+        propagate(&mut functions, &callers, cancel)?;
         for (i, plan) in functions.iter_mut().enumerate() {
             check_cancel(cancel)?;
             if declared[i] {
@@ -299,25 +401,58 @@ impl Schedule {
     }
 }
 
+/// Unlike stack peaks, a recursive component starts with just its local
+/// effects. Revisit callers (including framed ones) only as facts grow.
+fn propagate(
+    functions: &mut [Function],
+    callers: &[Vec<usize>],
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    let mut work = Vec::new();
+    let mut queued = vec![false; functions.len()];
+    for (i, f) in functions.iter_mut().enumerate() {
+        check_cancel(cancel)?;
+        // Close local seeds once. Union preserves this implication.
+        if f.effects.may_reenter {
+            f.effects.may_collect = true;
+            f.effects.may_inspect = true;
+        }
+        if f.effects != Effects::NONE && !callers[i].is_empty() {
+            work.push(i);
+            queued[i] = true;
+        }
+    }
+    while let Some(child) = work.pop() {
+        queued[child] = false;
+        let effects = functions[child].effects;
+        for &parent in &callers[child] {
+            check_cancel(cancel)?;
+            let summary = &mut functions[parent].effects;
+            let before = *summary;
+            summary.include(effects);
+            if before != *summary && !queued[parent] && !callers[parent].is_empty() {
+                work.push(parent);
+                queued[parent] = true;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A store alone cannot publish a frame. A recursive cycle has no
 /// finite stack peak, including for an otherwise local operation.
 fn resolve(
     functions: &mut [Function],
     pending: &[Vec<(&DirectCall, bool)>],
+    callers: &[Vec<usize>],
     cancel: &CancellationToken,
 ) -> Result<Vec<usize>, BackendCompileError> {
     let mut order = Vec::with_capacity(functions.len());
-    let mut callers = vec![Vec::new(); functions.len()];
     let mut remaining = vec![0; functions.len()];
     for (i, f) in functions.iter().enumerate() {
         check_cancel(cancel)?;
         if f.frame == FrameExposure::Never {
-            // Count sites, including repeated targets. Framed parents
-            // never become ready and need no reverse edges.
-            for (site, _) in &pending[i] {
-                check_cancel(cancel)?;
-                callers[site.target].push(i);
-            }
+            // Count sites, including repeated targets.
             remaining[i] = pending[i].len();
             if remaining[i] == 0 {
                 order.push(i);
@@ -328,6 +463,9 @@ fn resolve(
     while let Some(&child) = order.get(cursor) {
         for &parent in &callers[child] {
             check_cancel(cancel)?;
+            if functions[parent].frame == FrameExposure::DuringCall {
+                continue;
+            }
             remaining[parent] -= 1;
             if remaining[parent] == 0 {
                 order.push(parent);
@@ -344,6 +482,9 @@ fn resolve(
     }
     Ok(order)
 }
+
+#[cfg(test)]
+mod tests;
 
 /// The offline emitter currently admits only complete scalar call DAGs.
 /// A missing core, a staged root or a cycle retains the physical C transfer.

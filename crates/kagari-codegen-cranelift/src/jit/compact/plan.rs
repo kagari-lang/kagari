@@ -6,7 +6,7 @@ use super::{
 };
 use crate::internal_error;
 use cranelift_codegen::ir::Endianness;
-use cranelift_module::Module;
+use cranelift_module::{DataId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
@@ -86,13 +86,13 @@ impl Plan {
     /// A partial expansion retains one direct call at this PC, never a
     /// multi-target dispatch. Its prefix uses the same admission as that
     /// call. Without a private route the original frame demand still applies.
-    pub(super) fn prefix_route(&self, pc: usize) -> Option<(usize, Admission)> {
+    pub(super) fn prefix_route(&self, pc: usize) -> Option<(usize, Target, Admission)> {
         let index = self
             .calls
             .binary_search_by_key(&pc, |((word, _), _)| *word)
             .ok()?;
-        let ((_, child), Call(_, admission)) = &self.calls[index];
-        Some((*child, *admission))
+        let ((_, child), Call(target, admission)) = &self.calls[index];
+        Some((*child, *target, *admission))
     }
 
     /// Compare original direct sites with committed fragments and the final
@@ -150,12 +150,6 @@ impl Plan {
             .collect()
     }
 
-    pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
-        self.calls.iter().filter_map(|&((_, child), ref route)| {
-            matches!(route, Call(_, Admission::Reserved)).then_some(child)
-        })
-    }
-
     /// Both the public adapter and the exported leaf use this same core.
     /// A private edge imports the linked child's stack, root and effect
     /// decisions. Its evidence stays in this image even after rebinding.
@@ -188,8 +182,8 @@ pub(super) struct Compilation<'a> {
     pub(super) bodies: &'a [Option<JitBody>],
     pub(super) plans: Vec<Plan>,
     pub(super) tables: Tables,
-    /// Every reserved callee precedes all callers that charge it.
-    pub(super) stack_order: Vec<usize>,
+    /// Dense by private FuncId, independent of sparse projection indices.
+    pub(super) stack_table: Option<DataId>,
 }
 
 pub(super) fn prepare<'a>(
@@ -254,21 +248,28 @@ pub(super) fn prepare<'a>(
             }
         }
     }
-    let Some(mut schedule) = schedule else {
+    let Some(schedule) = schedule else {
         return Ok(Compilation {
             bodies,
             plans,
             tables,
-            stack_order: Vec::new(),
+            stack_table: None,
         });
     };
-    schedule.order.retain(|&i| plans[i].emit);
+    let mut stack_table = None;
     for (i, f) in schedule.functions.iter().enumerate() {
         check_cancel(cancel)?;
         if !plans[i].emit {
             continue;
         }
         plans[i].checks_capacity = f.checks_capacity;
+        if f.checks_capacity && stack_table.is_none() {
+            stack_table = Some(
+                module
+                    .declare_anonymous_data(false, false)
+                    .map_err(|e| internal_error(format!("declare private stack table: {e}")))?,
+            );
+        }
         if let Some(handoff) = f.handoff {
             let body = bodies[i].as_ref().expect("declared body");
             plans[i].core = Some(abi::declare_core(module, body, handoff, cancel)?);
@@ -298,7 +299,7 @@ pub(super) fn prepare<'a>(
         bodies,
         plans,
         tables,
-        stack_order: schedule.order,
+        stack_table,
     })
 }
 

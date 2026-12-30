@@ -286,9 +286,9 @@ impl<'image> Execution<'image> {
     }
 
     #[inline(always)]
-    pub(super) fn retire_child(&mut self, frame: CallFrame, handoff: CallHandoff) -> CallFrame {
+    pub(super) fn release_child(&mut self, frame: CallFrame, handoff: CallHandoff) {
         if !frame.plain_caller_return() {
-            self.release_guards_above(self.scratch.frames.len() - 1);
+            self.release_frame_guards();
         }
         self.scratch.frames.pop();
         if frame.image != 0 {
@@ -296,6 +296,11 @@ impl<'image> Execution<'image> {
             self.scratch.images.pop();
         }
         handoff.restore_child(self.scratch);
+    }
+
+    #[inline(always)]
+    pub(super) fn retire_child(&mut self, frame: CallFrame, handoff: CallHandoff) -> CallFrame {
+        self.release_child(frame, handoff);
         let caller = self.scratch.frames.last_mut().expect("parked caller");
         // A completed initializer retries its parked static access.
         if let ReturnTo::Caller(_) = frame.destination() {

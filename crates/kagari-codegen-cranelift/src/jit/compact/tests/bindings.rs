@@ -509,6 +509,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             reject_literal,
             unexpected_remember,
         );
+        ctx.stack_limit = 0;
         ctx.capacity = JitCapacity::available(depth, machine, [refs, slots]);
         ctx.constants = table.as_ptr().cast();
         ctx.constant_owner = owner;

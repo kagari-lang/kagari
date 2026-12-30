@@ -190,6 +190,18 @@ impl HostFn for Drive {
         *ctx.actor_data_mut::<i32>()? = seed;
         let result = ctx.reenter(producer, (seed,));
         match mode {
+            0 if seed == 16384 => {
+                let Err(NativeFault::Execution(error)) = result else {
+                    panic!("expected nested heap exhaustion: {result:?}");
+                };
+                assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+                assert!(matches!(
+                    ctx.reenter(producer, (10,)),
+                    Err(NativeFault::Execution(prior)) if Arc::ptr_eq(&prior, &error)
+                ));
+                swallowed.store(true, Ordering::Relaxed);
+                Ok(999)
+            }
             1 if EXECUTION_CANCELLATION => {
                 let Err(NativeFault::Execution(error)) = result else {
                     panic!("nested producer did not return an execution error: {result:?}");
@@ -250,11 +262,12 @@ impl NativeFn for CallerPc {
                 ("trace_parent", "trace_child(next)", false),
                 ("trace_entry", "trace_parent(1)", false),
             ],
-            [_, _, _, _] => &[
+            [_, _, _, _, _] => &[
                 ("trace_tail", "caller_pc()", true),
                 ("produce", "trace_tail(2)", false),
                 ("interpreted", "drive(driver, 0, seed)", false),
-                ("through_host", "interpreted(driver, seed)", false),
+                ("bridge_host", "interpreted(driver, seed)", false),
+                ("through_host", "bridge_host(driver, seed)", false),
             ],
             _ => panic!("unexpected suspended script frames: {trace:?}"),
         };
@@ -347,7 +360,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     opcode_pc(&product, "run", Opcode::CallNative);
     opcode_pc(&product, "produce", Opcode::CallNative);
     opcode_pc(&product, "interpreted", Opcode::FormatBuiltin);
-    opcode_pc(&product, "produce", Opcode::ArrayRepeatScalar);
+    let allocation_pc = opcode_pc(&product, "produce", Opcode::ArrayRepeatScalar);
     let producer_pc = opcode_pc(&product, "produce", Opcode::CallDirect) as i32;
     let second_pc = instructions(&product, "trace_parent")
         .iter()
@@ -544,33 +557,30 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     assert_eq!(actor.actor_data::<i32>(), Some(&5));
     assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 17);
 
-    // JIT → interpreter → Host → JIT. The suspended array and the
-    // tuple's only Player root survive more than a heap quota of garbage.
-    // The player and the separate scalar contribute 23 and 22.
+    // JIT → private JIT → interpreter → Host → JIT. The array in the
+    // outer caller and the tuple in the bridge must both survive collection.
     let through_host = program
         .bind::<(HostRoot<Driver>, i32), i32>("through_host")
         .unwrap();
-    actor.set_public_jit_entries(true);
-    actor.start_backend_observation();
-    assert_eq!(
-        actor
-            .call_with_cancel(through_host, (&root, 23), &cancel)
-            .unwrap(),
-        24 + 4096 + 23 + producer_pc + 7 + 23 + 22
-    );
-    actor.set_public_jit_entries(false);
-    let counts = actor.take_backend_observation().unwrap();
-    assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 3, 0));
-    // Repeat with private calls. The private child publishes at its
-    // first self-tail restart, then captures inside the reentered segment.
-    let before = actor.jit_entries();
-    assert_eq!(
-        actor
-            .call_with_cancel(through_host, (&root, 23), &cancel)
-            .unwrap(),
-        24 + 4096 + 23 + producer_pc + 8 + 23 + 22
-    );
-    assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
+    for (public, attempt, entries) in [(true, 7, 4), (false, 8, 2)] {
+        actor.set_public_jit_entries(public);
+        actor.start_backend_observation();
+        let before = actor.jit_entries();
+        let reply = 4096 + 23 + producer_pc + attempt;
+        assert_eq!(
+            actor
+                .call_with_cancel(through_host, (&root, 23), &cancel)
+                .unwrap(),
+            24 + reply * 2 + 23 + 22
+        );
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(
+            (counts.interpreted, counts.jit, counts.aot),
+            (1, entries, 0)
+        );
+        assert_eq!(actor.jit_entries() - before, counted_entries(entries, 4));
+        assert_eq!(actor.call(committed, ()).unwrap(), reply);
+    }
 
     // The ninth Host call reenters produce and mutates the same object.
     let read = program
@@ -597,6 +607,33 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     actor.set_public_jit_entries(false);
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
+
+    // The provider tries another reentry and returns success. Neither may
+    // replace the original fault or resume the bridge's pending store.
+    swallowed.store(false, Ordering::Relaxed);
+    actor.start_backend_observation();
+    let error = actor.call(through_host, (&root, 16384)).unwrap_err();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 2, 0));
+    assert!(swallowed.load(Ordering::Relaxed));
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    let site = error.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("produce"));
+    assert_eq!(site.word_pc(), allocation_pc);
+    assert_eq!(
+        source_expression(site.source().unwrap(), HOST_URI, HOST_CLIENT),
+        "[index; seed as u64]"
+    );
+    assert_eq!(
+        actor.call(committed, ()).unwrap(),
+        4096 + 23 + producer_pc + 8
+    );
+    // Attempt 12 reacquires the loan and commits exactly one new reply.
+    assert_eq!(
+        actor.call(through_host, (&root, 4)).unwrap(),
+        5 + 21 * 2 + 4 + 3
+    );
+    assert_eq!(actor.call(committed, ()).unwrap(), 21);
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {
@@ -766,6 +803,11 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
     );
     opcode_pc(&product, "read_items", Opcode::LoadStaticRef);
     opcode_pc(&product, "churn", Opcode::ArrayRepeatScalar);
+    let divide_pc = instructions(&product, "fail")
+        .iter()
+        .rfind(|op| op.opcode == Opcode::NumericBinary)
+        .unwrap()
+        .start_pc;
     let poisoned_pc = opcode_pc(&product, "read_broken", Opcode::LoadStaticScalar);
     let program = link_jit(product, &cancel);
     let number = program.bind::<(), i32>("read_number").unwrap();
@@ -821,10 +863,14 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
         "reader, initializer, fail and note"
     );
     assert_eq!(first.kind(), RuntimeErrorKind::ScriptTrap);
+    let site = first.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("fail"));
+    assert_eq!(site.word_pc(), divide_pc);
     assert_eq!(
-        source_expression(first.location().unwrap().source().unwrap(), URI, STATICS),
+        source_expression(site.source().unwrap(), URI, STATICS),
         "100 / (tag % 2)"
     );
+    assert_eq!(actor.call(order, ()).unwrap(), 1234);
     let before = actor.jit_entries();
     let retry = actor.call_with_cancel(broken, (), &cancel).unwrap_err();
     assert_eq!(
@@ -839,7 +885,13 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
             .contains("failed initialization: integer division by zero"),
         "{retry}"
     );
-    assert_eq!(retry.location().unwrap().word_pc(), poisoned_pc);
+    let site = retry.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("read_broken"));
+    assert_eq!(site.word_pc(), poisoned_pc);
+    assert_eq!(
+        source_expression(site.source().unwrap(), URI, STATICS),
+        "BROKEN"
+    );
     assert_eq!(actor.call_with_cancel(order, (), &cancel).unwrap(), 1234);
     assert_eq!(actor.call_with_cancel(items, (), &cancel).unwrap(), 12);
 }

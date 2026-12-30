@@ -1,4 +1,5 @@
-//! External root leases. Last-drop release can happen off the heap thread.
+//! Stopped execution roots and external leases. Last-drop release can happen
+//! off the heap thread.
 
 use std::{
     ops::Range,
@@ -6,6 +7,22 @@ use std::{
 };
 
 use super::{GcError, GcSlot};
+
+pub(crate) type RootVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
+
+/// A synchronous execution loan, not a cursor. Restart at the first initialized
+/// run on every visit, including verification and retries within the same poll.
+/// Enumerate without allocating or reentering, and propagate visitor errors.
+/// The heap adds its own scoped, static and external roots independently.
+pub(crate) trait RootProvider {
+    fn visit(&self, visitor: &mut RootVisitor<'_>) -> Result<(), GcError>;
+}
+
+impl<T: AsRef<[GcSlot]>> RootProvider for T {
+    fn visit(&self, visitor: &mut RootVisitor<'_>) -> Result<(), GcError> {
+        visitor(self.as_ref())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Root(Arc<Lease>);

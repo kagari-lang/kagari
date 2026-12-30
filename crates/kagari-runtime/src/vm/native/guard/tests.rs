@@ -19,6 +19,7 @@ use crate::{
 
 use super::{
     GuardOperation::{Exclusive, Leave, Probe},
+    GuardOwner::Machine,
     GuardScope,
 };
 
@@ -110,6 +111,109 @@ fn enter_callback(execution: &mut Execution<'_>, slot: FunctionRef) -> Result<()
 }
 
 #[test]
+fn logical_scopes_bound_leave_compaction_and_tail_replacement_without_tagging_ingress() {
+    let cancel = CancellationToken::default();
+    let (mut vm, main, _) = fixture(&cancel, RuntimeLimits::default());
+    vm.with_execution([0, 1], &cancel, |execution| {
+        execution.enter(main, &[]).unwrap();
+        let a = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        let b = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        let c = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        let base = execution.heap.scoped_base();
+        let parent = execution.scratch.guard_mark();
+        execution.guard_at(a, Probe, Machine, parent).unwrap();
+        execution.guard_at(b, Exclusive, Machine, parent).unwrap();
+        assert!(execution.scratch.frames[0].plain_caller_return());
+        assert_conflict(execution.guard_operation(a, Leave));
+
+        let child = execution.scratch.guard_mark();
+        assert!(execution.try_guard_at(a, Leave, Machine, child).is_none());
+        assert_conflict(execution.guard_at(a, Leave, Machine, child));
+        assert_eq!(child, execution.scratch.guard_mark());
+        execution.guard_at(a, Probe, Machine, child).unwrap();
+        execution.guard_at(c, Exclusive, Machine, child).unwrap();
+        execution.guard_at(a, Probe, Machine, child).unwrap();
+        assert_conflict(execution.guard_at(b, Leave, Machine, child));
+        execution.guard_at(a, Leave, Machine, child).unwrap();
+        assert_eq!(state(execution.heap, a), 2);
+        execution.try_guard_at(a, Leave, Machine, child).unwrap();
+        assert_eq!(state(execution.heap, a), 1);
+        assert_conflict(execution.guard_at(a, Leave, Machine, child));
+        assert_eq!(execution.heap.scoped_base(), base + 3);
+        assert_eq!(
+            [0, 1, 2].map(|i| execution.heap.scoped_slot(base + i)),
+            [a, b, c]
+        );
+
+        // A tail replacement reuses the same physical frame and entry mark.
+        execution.release_guards_to(child);
+        assert_eq!(state(execution.heap, c), 0);
+        assert_eq!(state(execution.heap, b), u64::MAX);
+        assert_eq!(execution.scratch.guard_mark(), child);
+        assert_conflict(execution.guard_at(a, Leave, Machine, child));
+        execution
+            .try_guard_at(c, Exclusive, Machine, child)
+            .unwrap();
+        execution.release_guards_to(child);
+        execution.release_guards_to(parent);
+        assert_eq!(execution.heap.scoped_base(), base);
+        assert_eq!([a, b, c].map(|slot| state(execution.heap, slot)), [0; 3]);
+    });
+}
+
+#[test]
+fn temporary_above_a_guard_blocks_edits_until_the_nested_drive_exits() {
+    let cancel = CancellationToken::default();
+    let (mut vm, main, helper) = fixture(&cancel, RuntimeLimits::default());
+    vm.with_execution([0, 1], &cancel, |execution| {
+        execution.enter(main, &[]).unwrap();
+        let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        let result = execution.heap.alloc_leaf(0, &[42]).unwrap();
+        execution.guard_operation(owner, Probe).unwrap();
+        let machine = execution.scratch.guard_mark();
+        execution.guard_at(owner, Probe, Machine, machine).unwrap();
+        let drive = execution.scratch.guard_mark();
+        execution.with_temp_roots(|execution| {
+            let temp = execution.heap.scoped_reserve(1).unwrap();
+            // SAFETY: this freshly allocated object is live in the same heap.
+            unsafe { execution.heap.scoped_set(temp, result) };
+            for operation in [Leave, Probe] {
+                assert!(matches!(
+                    execution.guard_at(owner, operation, Machine, machine),
+                    Err(Fault::InvalidEntry)
+                ));
+            }
+            assert_eq!(execution.scratch.guard_mark(), drive);
+            assert_eq!(state(execution.heap, owner), 2);
+            execution
+                .with_native_suffix(|execution| {
+                    assert_eq!(execution.scratch.guard_floor, drive);
+                    assert!(execution.try_guard_leaf(owner, Probe, 1).is_none());
+                    enter_callback(execution, helper)?;
+                    assert!(matches!(
+                        execution.guard_at(owner, Leave, Machine, machine),
+                        Err(Fault::InvalidEntry)
+                    ));
+                    assert_conflict(execution.guard_at(owner, Leave, Machine, drive));
+                    execution.guard_at(owner, Probe, Machine, drive)?;
+                    execution.release_guards_to(machine);
+                    assert_eq!(execution.scratch.guard_mark(), drive);
+                    execution.guard_operation(owner, Probe)
+                })
+                .unwrap();
+            assert_eq!(execution.heap.scoped_base(), temp + 1);
+            assert_eq!(execution.heap.scoped_slot(temp), result);
+            assert_eq!(state(execution.heap, owner), 2);
+        });
+        execution.release_guards_to(machine);
+        assert_eq!(state(execution.heap, owner), 1);
+        assert!(!execution.scratch.frames[0].plain_caller_return());
+        execution.guard_operation(owner, Leave).unwrap();
+        assert!(execution.scratch.frames[0].plain_caller_return());
+    });
+}
+
+#[test]
 fn nested_failure_and_unwind_preserve_outer_roots_and_reuse_the_same_owners() {
     let cancel = CancellationToken::default();
     let (mut vm, main, helper) = fixture(&cancel, RuntimeLimits::default());
@@ -142,6 +246,9 @@ fn nested_failure_and_unwind_preserve_outer_roots_and_reuse_the_same_owners() {
                     execution.guard_operation(outer, Probe)?;
                     execution.guard_operation(inner, Leave)?;
                     assert_eq!(state(execution.heap, inner), 0);
+                    let mark = execution.scratch.guard_mark();
+                    execution.guard_at(outer, Probe, Machine, mark)?;
+                    execution.guard_at(inner, Exclusive, Machine, mark)?;
                     panic!("provider unwound")
                 })
             }));
@@ -151,12 +258,45 @@ fn nested_failure_and_unwind_preserve_outer_roots_and_reuse_the_same_owners() {
             );
             assert_eq!(execution.heap.scoped_base(), reserved + 1);
             assert_eq!(state(execution.heap, outer), 1);
+            assert_eq!(state(execution.heap, inner), 0);
         });
         execution.guard_operation(outer, Leave).unwrap();
         execution.guard_operation(outer, Exclusive).unwrap();
     });
     assert_eq!(vm.heap.scoped_base(), base);
     assert_eq!(state(&vm.heap, outer), 0);
+}
+
+#[test]
+fn cancelled_reentry_restores_only_its_machine_suffix_before_root_teardown() {
+    let cancel = CancellationToken::default();
+    let (mut vm, main, helper) = fixture(&cancel, RuntimeLimits::default());
+    let owner = vm.heap.alloc_leaf(0, &[0]).unwrap();
+    let base = vm.heap.scoped_base();
+    vm.with_execution([0, 1], &cancel, |execution| {
+        execution.enter(main, &[]).unwrap();
+        let parent = execution.scratch.guard_mark();
+        execution.guard_at(owner, Probe, Machine, parent).unwrap();
+        let result = execution.with_native_suffix(|execution| {
+            enter_callback(execution, helper)?;
+            let child = execution.scratch.guard_mark();
+            execution.guard_at(owner, Probe, Machine, child)?;
+            execution.guard_at(owner, Probe, Machine, child)?;
+            assert_eq!(state(execution.heap, owner), 3);
+            cancel.cancel();
+            execution.check_cancel()
+        });
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(result, Err(Fault::Cancelled)));
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(state(execution.heap, owner), 1);
+        assert_eq!(execution.heap.scoped_base(), base + 1);
+        assert_eq!(execution.scratch.guard_floor, parent);
+    });
+    assert_eq!(state(&vm.heap, owner), 0);
+    assert_eq!(vm.heap.scoped_base(), base);
 }
 
 #[test]

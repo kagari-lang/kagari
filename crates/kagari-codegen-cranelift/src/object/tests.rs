@@ -155,6 +155,23 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         jit.code_bytes(),
         (large.code_bytes + small.code_bytes) as usize
     );
+
+    // Without the large probe, the x64 helper's return address is the
+    // deepest touch. Standalone and JIT callers must both include it.
+    let mut caller = bodies[0].clone().unwrap();
+    caller.outgoing_scalars = 1;
+    let Call(site) = &mut caller.blocks[0].instructions[1] else {
+        unreachable!()
+    };
+    site.args.scalars.base = 2;
+    let bodies = [Some(caller)];
+    let jit = backend.compile_jit(&bodies, 1, &cancel).unwrap();
+    let (_, metadata) = backend
+        .compile_object(bodies.into(), NonZeroUsize::MIN, &[], &cancel)
+        .unwrap();
+    let peak = jit.entry(0).unwrap().select(true).stack_bytes();
+    assert_eq!(peak % 16, 8);
+    assert_eq!(metadata[0].unwrap().stack_bytes as usize, peak);
 }
 
 #[test]

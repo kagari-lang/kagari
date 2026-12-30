@@ -3,6 +3,7 @@ mod bindings;
 mod calls;
 mod columns;
 mod origins;
+mod stack;
 
 use super::{
     abi, compact_isa, lower,

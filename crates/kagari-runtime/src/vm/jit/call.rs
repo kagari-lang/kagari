@@ -3,6 +3,8 @@
 use crate::jit_metrics;
 use std::slice;
 
+use super::boundary::BridgeSink;
+
 use kagari_bytecode::{
     verify::groups::Action,
     word::{Opcode, ResultSlot, read::PreparedInstruction},
@@ -184,7 +186,7 @@ impl Execution<'_> {
         {
             return Ok(None);
         }
-        let floor = self.scratch.frames.len();
+        let sink = BridgeSink::new(self.scratch, caller, caller_body, result);
         let body = target.body;
         let native = !inputs.is_empty()
             && self
@@ -212,7 +214,7 @@ impl Execution<'_> {
         if let Some(inputs) = vm_inputs {
             inputs.bind(self.scratch, child);
         }
-        self.finish_jit_child(floor, origin).map(Some)
+        self.finish_jit_child(sink, origin).map(Some)
     }
 
     // Keep callback and receiver selection off direct/exact script admission.
@@ -227,15 +229,23 @@ impl Execution<'_> {
         match instruction.opcode() {
             Opcode::CallClosure => {
                 self.check_cancel()?;
-                let floor = self.scratch.frames.len();
+                let result = instruction
+                    .extension()
+                    .closure_result()
+                    .ok_or(Fault::InvalidEntry)?;
+                let sink = BridgeSink::new(self.scratch, caller, caller_body, result);
                 self.call_closure(caller_body, &instruction, true)?;
-                self.finish_jit_child(floor, origin)
+                self.finish_jit_child(sink, origin)
             }
             Opcode::CallInterface => {
-                let floor = self.scratch.frames.len();
+                let result = instruction
+                    .extension()
+                    .interface_result()
+                    .ok_or(Fault::InvalidEntry)?;
+                let sink = BridgeSink::new(self.scratch, caller, caller_body, result);
                 match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
                     InterfaceDispatch::CompletedNative(reply) => Ok(reply),
-                    InterfaceDispatch::Script => self.finish_jit_child(floor, origin),
+                    InterfaceDispatch::Script => self.finish_jit_child(sink, origin),
                     InterfaceDispatch::InBatch => {
                         unreachable!("native calls cannot batch VM frames")
                     }
@@ -272,13 +282,12 @@ impl Execution<'_> {
     }
 
     #[inline]
-    pub(super) fn finish_jit_child(
+    fn finish_jit_child(
         &mut self,
-        floor: usize,
+        sink: BridgeSink<'_>,
         origin: &mut FaultOrigin,
     ) -> Result<Reply, Fault> {
-        let returned = self.run_reply(floor, origin, None)?;
-        let frame = *self.scratch.frames.last().expect("completed callee");
-        self.return_reply(frame, returned)
+        let returned = self.run_reply(sink.floor, origin, None, sink.layout())?;
+        self.return_reply(sink, returned)
     }
 }

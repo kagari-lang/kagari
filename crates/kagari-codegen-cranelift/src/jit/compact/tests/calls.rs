@@ -1,10 +1,9 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
-use crate::jit::compact::{abi, lower::Definition, reserve_children};
+use crate::jit::compact::abi;
 use cranelift_codegen::{ir::types, isa::CallConv};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{FuncId, Module};
-use kagari_codegen::{diagnostic::BackendDiagnosticKind, object::ObjectBody};
+use cranelift_module::Module;
 use kagari_exec::{
     abi::representation::ValueType::Unit,
     ids::FunctionRef,
@@ -33,46 +32,6 @@ fn a_private_caller_cannot_change_the_runtime_callback_abi() {
     let platform = CallConv::triple_default(module.isa().triple());
     assert_ne!(platform, CallConv::Fast);
     assert_eq!(builder.func.dfg.signatures[sig].call_conv, platform);
-}
-
-#[test]
-fn terminal_calls_share_the_largest_private_stack_reservation() {
-    let code = |id, stack_bytes, core_stack| Definition {
-        id: FuncId::from_u32(id),
-        bounds: ObjectBody {
-            stack_bytes,
-            code_bytes: 64,
-        },
-        core_stack,
-    };
-    // Forward and backward calls. The first child's public adapter is
-    // expensive, but only the second child's core reaches a second page.
-    let mut entries = [
-        Some((code(0, 16_384, Some(32)), None)),
-        Some((code(1, 192, Some(128)), Some(code(2, 96, None)))),
-        Some((code(3, 8_320, Some(8_208)), None)),
-        Some((code(4, 96, Some(48)), None)),
-    ];
-    let cancel = CancellationToken::default();
-    reserve_children(&mut entries, [(1, vec![0, 2, 0]), (3, vec![1])], &cancel).unwrap();
-    let (current, general) = entries[1].unwrap();
-    assert_eq!(current.bounds.stack_bytes, 8_400);
-    assert_eq!(general.unwrap().bounds.stack_bytes, 96);
-    assert_eq!(current.core_stack, Some(8_336));
-    let (ancestor, _) = entries[3].unwrap();
-    assert_eq!(ancestor.bounds.stack_bytes, 8_432);
-    assert_eq!(ancestor.core_stack, Some(8_384));
-    entries[1] = Some((code(1, u32::MAX - 31, None), None));
-    let error = reserve_children(&mut entries, vec![(1, vec![0])], &cancel).unwrap_err();
-    assert_eq!(error.diagnostics.len(), 1);
-    assert_eq!(
-        error.diagnostics[0].kind,
-        BackendDiagnosticKind::InternalError
-    );
-    assert_eq!(
-        error.diagnostics[0].message,
-        "reserved private stack bound overflow"
-    );
 }
 
 #[test]
@@ -261,7 +220,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         // The retained signature comes from evaluated arguments. Exercise
         // the same mixed register and stack boundary through a stable slot.
         if index == 1 {
-            let (function, _) = image.entry(0).unwrap().leaf().unwrap();
+            let (function, peak) = image.entry(0).unwrap().leaf().unwrap();
             let mut bindings = [JitLeafBinding::default(); 64];
             bindings[1] = JitLeafBinding {
                 signature: 0,
@@ -269,6 +228,8 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
                 body: 0,
             };
             let directory = sparse_directory(&bindings, [127, 13, 7, 22]);
+            ctx.stack_limit = 0;
+            ctx.binding_stack_bound = peak;
             ctx.capacity = JitCapacity::RETAINED;
             ctx.bindings = directory[0].as_ptr();
             ctx.direct_entries = 0;
@@ -288,12 +249,15 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
             assert!(entry.select(false).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
 
-            // Exhausted machine credit and a missing slot must each replay
-            // the original staged arguments, without entering the leaf.
-            for (capacity, binding) in [
-                (JitCapacity::available(1, 0, [1, 1]), bindings[1]),
-                (JitCapacity::RETAINED, JitLeafBinding::default()),
+            // Neither permission nor a live address suffices without stack
+            // headroom. All misses must preserve the evaluated arguments.
+            for (capacity, binding, bound) in [
+                (JitCapacity::available(1, 0, [1, 1]), bindings[1], peak),
+                (JitCapacity::INACTIVE, bindings[1], peak),
+                (JitCapacity::RETAINED, bindings[1], usize::MAX),
+                (JitCapacity::RETAINED, JitLeafBinding::default(), peak),
             ] {
+                ctx.binding_stack_bound = bound;
                 bindings[1] = binding;
                 let directory = sparse_directory(&bindings, [127, 13, 7, 22]);
                 ctx.capacity = capacity;
@@ -782,6 +746,15 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
     ctx.direct_entries = UNWRITTEN;
     let mut out = UNWRITTEN;
     let entry = image.entry(1).unwrap();
+    // Unknown headroom refuses before the child can write a pending PC.
+    // SAFETY: the bridge rejects without reading or writing its arguments.
+    let miss = unsafe { entry.select(true).invoke(&mut ctx, args.as_ptr(), &mut out) };
+    assert_eq!(
+        (miss, out, sites, trace.banks.pending),
+        (JIT_STATUS_ENGINE_FAULT, UNWRITTEN, [u32::MAX], 0)
+    );
+    assert!(trace.visits.is_empty());
+    ctx.stack_limit = 0;
     // SAFETY: the caller lends one PC, one root and two scalar words to
     // its only child. Both scalar windows stay live across relocation.
     let status = unsafe { entry.select(true).invoke(&mut ctx, args.as_ptr(), &mut out) };

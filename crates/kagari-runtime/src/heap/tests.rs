@@ -1258,8 +1258,9 @@ fn pressure_is_relative_to_each_committed_live_set() {
     heap.set_young_budget(32);
     let roots = [(); 7].map(|()| heap.alloc_leaf(1, &[7]).unwrap());
     for (count, first_due) in [(7, 17), (6, 32), (1, 32)] {
+        let retained = &roots[..count];
         // SAFETY: each retained prefix is a subset of the last live roots.
-        unsafe { heap.collect(&roots[..count]).unwrap() };
+        unsafe { heap.collect(&retained).unwrap() };
         assert_eq!(heap.live_bytes(), 16 * count);
         // Hard pressure only on overflow. Young pressure at exact fill.
         assert!(!heap.collection_due_for(first_due - 1));

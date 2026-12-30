@@ -1,5 +1,8 @@
 use super::*;
-use crate::{compact::guards::ArrayBounds, diagnostic::BackendDiagnosticKind};
+use crate::{
+    compact::{guards::ArrayBounds, physical::call::Schedule},
+    diagnostic::BackendDiagnosticKind,
+};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
@@ -521,12 +524,11 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
         .instructions
         .push(field(5, 3, Transfer::WriteScalar(1)));
     let source = [Some(body)];
-    assert_eq!(
-        Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel)
-            .unwrap()
-            .bodies(),
-        source
-    );
+    let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
+    assert_eq!(graph.bodies(), source);
+    let effects = Schedule::derive(&graph, &cancel).unwrap().functions[0].effects;
+    assert!(effects.may_mutate);
+    assert!(!effects.may_collect && !effects.may_inspect && !effects.may_reenter);
 }
 
 #[test]
@@ -608,8 +610,13 @@ fn replacement_charges_all_temporary_definitions_before_publishing() {
         JitInstruction::CopyRoot { dst: 2, src },
     ] if temp == src));
     assert_eq!(allowed.budgets[0].growth, 0);
+    let effects =
+        |graph: &Graph<'_>| Schedule::derive(graph, &cancel).unwrap().functions[0].effects;
+    assert!(!effects(&allowed).may_collect);
     for limit in [0, 2] {
-        assert_eq!(optimize(limit).bodies(), source);
+        let retained = optimize(limit);
+        assert_eq!(retained.bodies(), source);
+        assert!(effects(&retained).may_collect);
     }
 }
 

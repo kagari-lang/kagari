@@ -107,8 +107,8 @@ impl fmt::Display for GcError {
 
 impl Error for GcError {}
 
-/// Owns object storage, external roots, and any active handle scopes. VM roots
-/// are supplied as a borrowed slice at each safepoint, not registered here.
+/// Owns object storage, external roots, and any active handle scopes. Execution
+/// lends a replayable provider at each safepoint, never a persistent stack loan.
 pub(super) struct GcHeap {
     #[cfg(feature = "gc-stats")]
     metrics: metrics::Metrics,
@@ -962,7 +962,7 @@ impl HandleScope<'_> {
         prune: impl FnOnce(&Marked<'_>),
     ) -> Result<(), GcError> {
         // SAFETY: the scope's roots supplement, but do not validate, vm_roots.
-        unsafe { self.heap.collect_with_weak(vm_roots, prune) }
+        unsafe { self.heap.collect_with_weak(&vm_roots, prune) }
     }
 }
 

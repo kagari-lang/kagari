@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{CallFrame, ExecutionError, Fault, RuntimeLimits, native::guard::GuardScope};
+use super::{
+    CallFrame, ExecutionError, Fault, RuntimeLimits,
+    native::guard::{GuardFloor, GuardScope},
+};
 use crate::{code::Selection, heap::GcSlot};
 
 #[derive(Default)]
@@ -18,6 +21,8 @@ pub(super) struct Scratch {
     /// is index zero and does not occupy a slot here.
     pub(super) images: Vec<Selection>,
     pub(super) guards: Vec<GuardScope>,
+    /// Count protected by the suspended drive, independent of VM frame depth.
+    pub(super) guard_floor: GuardFloor,
     /// A selected Native callback has no Script frame of its own. It must
     /// not acquire or release guards in the suspended caller's name.
     pub(super) reentry_floor: usize,
@@ -311,6 +316,7 @@ impl Scratch {
         self.scalars.expose(0);
         self.frames.clear();
         self.images.clear();
+        self.guard_floor = GuardFloor::default();
         self.reentry_floor = 0;
         self.reentry_depth = 0;
         self.reentry_failure = None;

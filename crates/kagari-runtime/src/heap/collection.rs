@@ -13,7 +13,8 @@ use super::metrics::Metrics;
 #[cfg(any(test, feature = "gc-stress"))]
 use super::verify::Graph;
 use super::{
-    GcError, GcHeap, GcSlot, Marked,
+    GcError, GcHeap, Marked,
+    roots::RootProvider,
     weak::{Releases, Retirement},
 };
 
@@ -133,11 +134,11 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// The actor has published all live roots at the pending allocation.
-    /// No invocation may resume until all transactions in this poll finish.
+    /// `roots` must satisfy `collect`'s safepoint contract for every transaction
+    /// in this poll, including a fresh full trace after a committed Minor.
     pub(crate) unsafe fn collect_due(
         &mut self,
-        roots: &[GcSlot],
+        roots: &dyn RootProvider,
         upcoming: usize,
     ) -> Result<(), GcError> {
         if self.dirty.full_required {
@@ -195,7 +196,11 @@ impl GcHeap {
     }
 
     // SAFETY: a rooted poll with a complete write log.
-    unsafe fn recover_space(&mut self, roots: &[GcSlot], upcoming: usize) -> Result<(), GcError> {
+    unsafe fn recover_space(
+        &mut self,
+        roots: &dyn RootProvider,
+        upcoming: usize,
+    ) -> Result<(), GcError> {
         if self.phase.sweeping() {
             unsafe { self.sweep_stop(roots, Stop::DrainSweep)? };
             if upcoming <= self.max_live_bytes - self.live_bytes {
@@ -224,7 +229,7 @@ impl GcHeap {
     }
 
     // SAFETY: a rooted poll from Idle, with room for the allocation.
-    unsafe fn start_due(&mut self, roots: &[GcSlot], slots: usize) -> Result<(), GcError> {
+    unsafe fn start_due(&mut self, roots: &dyn RootProvider, slots: usize) -> Result<(), GcError> {
         // The first Minor commits independently, even if the following
         // root discovery or retirement reservation fails. Its allocation
         // volume includes everything just reclaimed.
@@ -254,7 +259,7 @@ impl GcHeap {
     }
 
     // Every caller has published all roots and excluded a missing record.
-    pub(super) unsafe fn minor(&mut self, roots: &[GcSlot]) -> Result<(), GcError> {
+    pub(super) unsafe fn minor(&mut self, roots: &dyn RootProvider) -> Result<(), GcError> {
         unsafe { self.run_stop(roots, Stop::Trace(Collection::Minor), |_| {}) }
     }
 
@@ -262,7 +267,7 @@ impl GcHeap {
     // No writes, allocation or resumption may separate these transactions.
     pub(super) unsafe fn start_mark(
         &mut self,
-        roots: &[GcSlot],
+        roots: &dyn RootProvider,
         slots: usize,
     ) -> Result<(), GcError> {
         debug_assert!(matches!(self.phase, Phase::Idle));
@@ -285,7 +290,7 @@ impl GcHeap {
     // Any old-to-young edge installed since the last stop has a record.
     pub(super) unsafe fn advance_mark(
         &mut self,
-        roots: &[GcSlot],
+        roots: &dyn RootProvider,
         upcoming: usize,
         slots: usize,
     ) -> Result<(), GcError> {
@@ -318,14 +323,14 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// Each VM object root must point to its original live object in this heap
-    /// or a leased immutable literal. The slice must cover all VM refs needed after
-    /// this safepoint unless they are reachable through another root. Inactive
-    /// or uninitialized bank entries must not be part of the slice. Call
-    /// `collect_with_weak` instead if raw weak keys will be used after this GC.
-    pub(crate) unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
+    /// On every pass, publish the same complete live execution roots, excluding
+    /// inactive and uninitialized homes. Each object slot must name its original
+    /// live object in this heap or a leased immutable literal. The actor must
+    /// remain stopped through the last visit. Use `collect_with_weak` instead
+    /// if raw weak keys will be used after this GC.
+    pub(crate) unsafe fn collect(&mut self, roots: &dyn RootProvider) -> Result<(), GcError> {
         // SAFETY: same safepoint contract as collect_with_weak.
-        unsafe { self.collect_with_weak(vm_roots, |_| {}) }
+        unsafe { self.collect_with_weak(roots, |_| {}) }
     }
 
     /// Complete any committed sweep before tracing fresh roots. Process
@@ -333,28 +338,28 @@ impl GcHeap {
     /// A finalizer panic is reported after sweep and quarantines the heap.
     ///
     /// # Safety
-    /// `vm_roots` must satisfy `collect`'s safepoint contract. When invoked, the
+    /// `roots` must satisfy `collect`'s safepoint contract. When invoked, the
     /// callback must prune all unmarked raw keys, even if collection ultimately
     /// reports a finalizer error. Every key must have been live when registered
     /// and survived every intervening liveness commit. A dead key is already
     /// invalid even if its physical storage is still awaiting sweep.
     pub(crate) unsafe fn collect_with_weak(
         &mut self,
-        vm_roots: &[GcSlot],
+        roots: &dyn RootProvider,
         prune: impl FnOnce(&Marked<'_>),
     ) -> Result<(), GcError> {
         // SAFETY: the complete current roots are stable through both stops.
         if self.phase.sweeping() {
-            unsafe { self.sweep_stop(vm_roots, Stop::DrainSweep)? };
+            unsafe { self.sweep_stop(roots, Stop::DrainSweep)? };
         }
-        unsafe { self.run_stop(vm_roots, Stop::Trace(Collection::Full), prune) }
+        unsafe { self.run_stop(roots, Stop::Trace(Collection::Full), prune) }
     }
 
     // The caller publishes the same complete safepoint as collect_with_weak.
     // Only an explicit fresh trace may supply an external weak callback.
     unsafe fn run_stop(
         &mut self,
-        vm: &[GcSlot],
+        roots: &dyn RootProvider,
         stop: Stop,
         prune: impl FnOnce(&Marked<'_>),
     ) -> Result<(), GcError> {
@@ -398,22 +403,21 @@ impl GcHeap {
         #[cfg(any(test, feature = "gc-stress"))]
         if let Some(kind) = collection {
             // Even a Native callback in the independent walk may unwind.
-            cycle.graph = unsafe { cycle.heap.snapshot(vm, kind)? };
+            cycle.graph = unsafe { cycle.heap.snapshot(roots, kind)? };
         }
         // SAFETY: every root and edge belongs to this stopped actor.
-        if matches!(stop, Stop::Finish) {
+        let _vm_roots = if matches!(stop, Stop::Finish) {
             debug_assert!(matches!(&cycle.heap.phase, Phase::Mark(mark) if mark.drained()));
             debug_assert_eq!(cycle.heap.baseline, cycle.heap.live_bytes);
             debug_assert!(cycle.heap.dirty.parents.is_empty());
+            0
         } else {
-            unsafe { trace::mark(cycle.heap, vm, stop)? };
-        }
-        #[cfg(feature = "jit-dump")]
-        let vm_roots = if stop.scans_roots() { vm.len() } else { 0 };
+            unsafe { trace::mark(cycle.heap, roots, stop)? }
+        };
         let Some(kind) = collection else {
             cycle.rollback = None;
             #[cfg(feature = "jit-dump")]
-            jit_metrics::gc_stop(start, None, vm_roots);
+            jit_metrics::gc_stop(start, None, _vm_roots);
             #[cfg(feature = "gc-stats")]
             cycle.heap.record_stop(stop, before, start, None);
             return Ok(());
@@ -488,7 +492,7 @@ impl GcHeap {
             drops.capture(|| unsafe { graph.check(cycle.heap) });
         }
         #[cfg(feature = "jit-dump")]
-        jit_metrics::gc_stop(start, Some((marked_at, sweep)), vm_roots);
+        jit_metrics::gc_stop(start, Some((marked_at, sweep)), _vm_roots);
         #[cfg(feature = "gc-stats")]
         cycle
             .heap

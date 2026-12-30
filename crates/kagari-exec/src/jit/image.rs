@@ -15,7 +15,11 @@ pub(super) enum Entries {
 impl JitEntry {
     /// # Safety
     /// The function must implement the JIT ABI for its exact projected body,
-    /// report its word PCs and bound its own machine frame by `stack_bytes`.
+    /// report its word PCs and bound its complete physical reach by a nonzero
+    /// `stack_bytes`. Zero denotes missing evidence and prohibits entry.
+    /// Include linkage, saves, alignment, outgoing areas, transient probes,
+    /// adapters and every unchecked descendant. Caller-owned incoming areas
+    /// and the separately reserved Runtime helper margin are excluded.
     /// Direct calls must reserve machine and publication storage before entry,
     /// keep the selected target alive and initialize all physical root
     /// locals before entry. Initialize arguments before use and the youngest
@@ -94,7 +98,7 @@ impl JitEntry {
     /// # Safety
     /// All ordinary binding indices must be stable slots with the
     /// linked signatures. Null bindings preserve the original call.
-    /// The export must implement [JitLeafFn] for this body with the supplied
+    /// The export must implement [JitLeafFn] for this body with a nonzero
     /// stack bound, no frame publication, literals or stateful transitions.
     /// These guarantees cover every nested private call in the export.
     /// An attached map must match the exact local prefix and cover every
@@ -145,6 +149,7 @@ impl JitImage {
                 .map(|entry| entry.current.stack_bytes)
                 .max()
                 .unwrap_or_default(),
+            checked_stack_bytes: None,
             entries: Entries::Dense(entries.into_boxed_slice()),
             functions: Box::default(),
             _owner: owner,
@@ -168,6 +173,22 @@ impl JitImage {
             };
         }
         self
+    }
+
+    /// Mark a finalized image with physical caller-side admission.
+    ///
+    /// # Safety
+    /// Every non-prepaid private edge must check caller SP against the
+    /// invocation limit and the pinned target's complete post-layout bound
+    /// before entry. Machine credits are then permissions, not byte proofs.
+    /// The image owner pins `bytes` of immutable bound data with its code.
+    pub unsafe fn with_stack_checks(mut self, bytes: usize) -> Self {
+        self.checked_stack_bytes = Some(bytes);
+        self
+    }
+
+    pub fn checks_stack(&self) -> bool {
+        self.checked_stack_bytes.is_some()
     }
 
     /// Worst machine bound among entries eligible for private dispatch.
@@ -201,7 +222,7 @@ impl JitImage {
         }
     }
 
-    /// Bytes in the owned entry and origin tables, excluding shared root
+    /// Bytes in the owned entry, origin and stack tables, excluding shared root
     /// maps, executable memory and backend bookkeeping.
     pub fn table_bytes(&self) -> usize {
         let entries = match &self.entries {
@@ -221,7 +242,8 @@ impl JitImage {
                         .sum::<usize>()
             }
         };
-        let mut bytes = entries + size_of_val(self.functions());
+        let mut bytes =
+            entries + size_of_val(self.functions()) + self.checked_stack_bytes.unwrap_or(0);
         for function in self.functions() {
             bytes += size_of_val(function.returns.as_ref())
                 + size_of_val(function.faults.as_ref())

@@ -5,12 +5,47 @@ use crate::{
     heap::GcSlot,
     vm::{
         CallFrame, Execution, Fault, NATIVE_WINDOW, ReturnTo, Returned, Scratch,
-        aggregate::value::Components, call::Reply,
+        aggregate::value::Components,
+        call::{CallHandoff, Reply},
     },
 };
 use kagari_bytecode::{verify::frame::Frame, word::ResultSlot};
 use kagari_exec::{jit::ComponentHome, layout::transport::GroupLayout};
 use std::ops::Range;
+
+/// One synchronous drive owns one completion. The site borrows the pinned
+/// caller definition; the protected output is addressed by bank indices so
+/// nested admissions can relocate every vector. Never inherit this on reentry.
+pub(in crate::vm) struct BridgeSink<'a> {
+    pub(super) floor: usize,
+    images: usize,
+    caller: CallFrame,
+    site: &'a PreparedFunc,
+    result: ResultSlot,
+    home: Option<ComponentHome>,
+}
+
+impl<'a> BridgeSink<'a> {
+    pub(in crate::vm) fn new(
+        scratch: &Scratch,
+        caller: CallFrame,
+        site: &'a PreparedFunc,
+        result: ResultSlot,
+    ) -> Self {
+        Self {
+            floor: scratch.frames.len(),
+            images: scratch.images.len(),
+            caller,
+            site,
+            result,
+            home: site.native_output(caller.pc),
+        }
+    }
+
+    pub(super) fn layout(&self) -> Option<GroupLayout> {
+        self.home.map(|home| home.layout)
+    }
+}
 
 /// Both graphs project the same verified application. A retained caller
 /// may supply a group absent in the selected body's VM environment.
@@ -223,6 +258,7 @@ impl Execution<'_> {
         frame: CallFrame,
         body: &PreparedFunc,
         src: usize,
+        layout: GroupLayout,
     ) -> Result<Option<Components>, Fault> {
         let ReturnTo::Caller(ResultSlot::Ref(_)) = frame.destination() else {
             return Ok(None);
@@ -230,17 +266,12 @@ impl Execution<'_> {
         let Some(home) = body.values.as_ref().and_then(|map| map.home(src)) else {
             return Ok(None);
         };
-        let caller = self.scratch.frames[self.scratch.frames.len() - 2];
-        if caller.native_window()
-            && let Some(out) = self.body(caller).native_output(caller.pc)
-            && home.layout.transport == Some(out.layout)
-        {
+        if home.layout.transport == Some(layout) {
             let source = frame.absolute(home.start);
-            let parts =
-                Components::read(out.layout, &self.scratch.scalars[source.scalars..], || {
-                    self.scratch.refs[source.roots]
-                })
-                .ok_or(Fault::InvalidEntry)?;
+            let parts = Components::read(layout, &self.scratch.scalars[source.scalars..], || {
+                self.scratch.refs[source.roots]
+            })
+            .ok_or(Fault::InvalidEntry)?;
             self.validate_component_root(&parts)?;
             return Ok(Some(parts));
         }
@@ -252,42 +283,84 @@ impl Execution<'_> {
     /// different transport from the currently selected machine body.
     pub(in crate::vm) fn return_reply(
         &mut self,
+        sink: BridgeSink<'_>,
+        reply: Reply,
+    ) -> Result<Reply, Fault> {
+        let child = *self
+            .scratch
+            .frames
+            .get(sink.floor)
+            .ok_or(Fault::InvalidEntry)?;
+        if self.scratch.frames.len() != sink.floor + 1
+            || self.scratch.images.len() != sink.images + usize::from(child.image != 0)
+            || !matches!(child.destination(), ReturnTo::Caller(dst) if dst == sink.result)
+        {
+            return Err(Fault::InvalidEntry);
+        }
+        let caller = sink.caller;
+        let locals = [sink.site.local_refs, sink.site.native_locals()];
+        let committed = match (sink.home, reply) {
+            (Some(home), Reply::Components(parts))
+                if !child.native_window()
+                    || self.body(child).native_result() == Some(home.layout) =>
+            {
+                let ResultSlot::Ref(slot) = sink.result else {
+                    return Err(Fault::InvalidEntry);
+                };
+                self.write_components(caller, locals, slot, home, parts)?;
+                Reply::Components(parts)
+            }
+            (home, reply) => {
+                let value = self.managed_reply(reply)?;
+                if let Some(home) = home {
+                    let (Returned::Ref(root), ResultSlot::Ref(slot)) = (value, sink.result) else {
+                        return Err(Fault::InvalidEntry);
+                    };
+                    let parts = self.components(home.layout, root)?;
+                    self.validate_component_root(&parts)?;
+                    self.write_components(caller, locals, slot, home, parts)?;
+                    Reply::Components(parts)
+                } else {
+                    self.scratch.registers(caller).commit_result(
+                        self.heap,
+                        None,
+                        sink.result,
+                        value,
+                    )?;
+                    Reply::Value(value)
+                }
+            }
+        };
+        self.release_child(child, CallHandoff::new(sink.site, caller, [0, 0]));
+        Ok(committed)
+    }
+
+    /// A native entry made by the interpreter supplies an ordinary VM child.
+    pub(in crate::vm) fn return_vm_child(
+        &mut self,
         child: CallFrame,
         reply: Reply,
     ) -> Result<Reply, Fault> {
         let caller = self.scratch.frames[self.scratch.frames.len() - 2];
         if let Reply::Components(parts) = reply
             && let ReturnTo::Caller(ResultSlot::Ref(slot)) = child.destination()
-        {
-            if caller.native_window() {
-                if let Some(home) = self.body(caller).native_output(caller.pc)
-                    && (!child.native_window()
-                        || self.body(child).native_result() == Some(home.layout))
-                {
-                    // A VM reply is produced only by vm_reply for this home.
-                    self.commit_components(caller, slot, home, parts)?;
-                    self.retire_child(child, self.call_handoff(caller, [0, 0]));
-                    return Ok(reply);
-                }
-            } else if let Some(home) = self
+            && let Some(home) = self
                 .body(caller)
                 .values
                 .as_ref()
                 .and_then(|m| m.home(slot as usize))
-                && let Some(shape) = self.body(child).native_result()
-                && home.layout.transport == Some(shape)
-            {
-                let start = caller.absolute(home.start);
-                let words = parts.words.as_slice();
-                self.scratch.scalars[start.scalars..start.scalars + words.len()]
-                    .copy_from_slice(words);
-                if let Some(root) = parts.root {
-                    self.scratch.refs[start.roots] = root;
-                }
-                self.scratch.refs[caller.ref_base as usize + slot as usize] = GcSlot::NULL;
-                self.retire_child(child, self.call_handoff(caller, [0, 0]));
-                return Ok(reply);
+            && let Some(shape) = self.body(child).native_result()
+            && home.layout.transport == Some(shape)
+        {
+            let start = caller.absolute(home.start);
+            let words = parts.words.as_slice();
+            self.scratch.scalars[start.scalars..start.scalars + words.len()].copy_from_slice(words);
+            if let Some(root) = parts.root {
+                self.scratch.refs[start.roots] = root;
             }
+            self.scratch.refs[caller.ref_base as usize + slot as usize] = GcSlot::NULL;
+            self.retire_child(child, self.call_handoff(caller, [0, 0]));
+            return Ok(reply);
         }
         let returned = self.managed_reply(reply)?;
         self.return_to_caller(child, returned)
@@ -342,10 +415,22 @@ impl Execution<'_> {
         components: Components,
     ) -> Result<(), Fault> {
         let body = self.body(caller);
+        let locals = [body.local_refs, body.native_locals()];
+        self.write_components(caller, locals, slot, home, components)
+    }
+
+    fn write_components(
+        &mut self,
+        caller: CallFrame,
+        [refs, scalars]: [usize; 2],
+        slot: u32,
+        home: ComponentHome,
+        components: Components,
+    ) -> Result<(), Fault> {
         let words = components.words.as_slice();
         if slot != u32::from(home.logical)
-            || slot as usize >= body.local_refs
-            || usize::from(home.first) + words.len() > body.native_locals()
+            || slot as usize >= refs
+            || usize::from(home.first) + words.len() > scalars
             || home.layout.width() != words.len()
             || home.layout.has_root() != components.root.is_some()
         {

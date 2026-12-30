@@ -10,7 +10,9 @@ use crate::{
         plan::{Call, Plan},
     },
 };
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{
+    self, GlobalValueData, InstBuilder, MemFlagsData, condcodes::IntCC, types,
+};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
@@ -188,11 +190,15 @@ impl BodyLowering<'_> {
         );
         self.require(table, miss);
         let credit = self.calls.credit()?;
-        let machine = self
+        // Test only the machine lane after spending one credit. Both zero
+        // and INACTIVE leave its guard set; RETAINED has exactly one.
+        let balance = self.builder.ins().iadd_imm_s(credit, -(1 << 16));
+        let guard = self
             .builder
             .ins()
-            .band_imm_s(credit, JitCapacity::MACHINE as i64);
-        self.require(machine, miss);
+            .band_imm_s(balance, (JitCapacity::MACHINE & JitCapacity::GUARDS) as i64);
+        let allowed = self.builder.ins().icmp_imm_u(IntCC::Equal, guard, 0);
+        self.require(allowed, miss);
         Ok(table)
     }
 
@@ -359,6 +365,49 @@ impl BodyLowering<'_> {
         self.builder.ins().iadd(page, offset)
     }
 
+    // Fast and platform calls have fixed, already allocated outgoing areas.
+    // No SP adjustment occurs between this test and the call instruction.
+    fn stack_fits(&mut self, bound: ir::Value) -> ir::Value {
+        let limit = self.header_word(self.vmctx, offset_of!(JitVmCtx, stack_limit));
+        let sp = self.builder.ins().get_stack_pointer(self.pointer);
+        let below = self.builder.ins().icmp(IntCC::UnsignedLessThan, sp, limit);
+        let available = self.builder.ins().isub(sp, limit);
+        let short = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, available, bound);
+        let refused = self.builder.ins().bor(below, short);
+        self.builder.ins().icmp_imm_u(IntCC::Equal, refused, 0)
+    }
+
+    pub(super) fn child_fits(
+        &mut self,
+        target: FuncId,
+        available: ir::Value,
+        need: u64,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let table = self
+            .compilation
+            .stack_table
+            .ok_or_else(|| internal_error("missing private stack table"))?;
+        let symbol = self.module.declare_data_in_func(table, self.builder.func);
+        if let GlobalValueData::Symbol { colocated, .. } =
+            &mut self.builder.func.global_values[symbol]
+        {
+            *colocated = false;
+        }
+        let base = self.builder.ins().symbol_value(self.pointer, symbol);
+        let offset = i64::from(target.as_u32()) * 4;
+        let slot = self.builder.ins().iadd_imm_u(base, offset);
+        let bound =
+            self.builder
+                .ins()
+                .uload32(MemFlagsData::trusted().with_readonly(true), slot, 0);
+        let fits = self.stack_fits(bound);
+        let ready = capacity(&mut self.builder, available, need);
+        Ok(self.builder.ins().band(ready, fits))
+    }
+
     fn bound_leaf(
         &mut self,
         site: LeafCall,
@@ -373,6 +422,12 @@ impl BodyLowering<'_> {
             offset_of!(JitLeafBinding, function) as i32,
         );
         self.require(function, miss);
+        if self.output.maps().is_some() {
+            let peak = self.header_word(self.vmctx, offset_of!(JitVmCtx, binding_stack_bound));
+            self.require(peak, miss);
+            let fits = self.stack_fits(peak);
+            self.require(fits, miss);
+        }
         self.poll_call(site.pc)?;
         let (receiver, env) = match prefix {
             LeafPrefix::Ordinary(receiver) => (receiver, None),
@@ -621,7 +676,7 @@ impl BodyLowering<'_> {
         let function = self.direct_calls.imports[&target.id];
         let credit = if let Admission::Check { need, cost } = demand {
             let available = self.admission_credit(site.target)?;
-            let ready = capacity(&mut self.builder, available, need);
+            let ready = self.child_fits(target.id, available, need)?;
             self.require(ready, miss);
             Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))
         } else {
@@ -633,7 +688,15 @@ impl BodyLowering<'_> {
         self.poll_call(key)?;
         let inputs = self.child_inputs(site, credit, target.handoff, None, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
-        self.mark_call(call, Transition::Private(site.pc as u32));
+        if let Some(maps) = self.output.maps() {
+            maps.direct(
+                self.builder.func,
+                call,
+                Some(Transition::Private(site.pc as u32)),
+                target.id,
+                credit.is_some(),
+            );
+        }
         let [bits, terminal] = *self
             .builder
             .inst_results(call)
@@ -817,6 +880,9 @@ impl BodyLowering<'_> {
         let function = self.direct_calls.imports[&target.id];
         let inputs = self.child_inputs(site, None, target.handoff, view, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
+        if let Some(maps) = self.output.maps() {
+            maps.direct(self.builder.func, call, None, target.id, false);
+        }
         if COUNT_PRIVATE_ENTRIES {
             self.count_child();
         }

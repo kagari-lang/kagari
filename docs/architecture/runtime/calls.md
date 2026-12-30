@@ -349,9 +349,15 @@ and reserve helper headroom on the embedding thread's stack. The
 counts linkage and the final spill, save, slot and outgoing argument areas.
 The caller owns incoming stack arguments and Win64 home space. Include
 the deepest inline probe, which can touch beyond the allocated frame.
-Limit direct nesting
-by the largest final entry bound in this image. This conservatively
-counts the adapter even on an internal edge. Scratch supplies the spare
+Runtime samples SP and remaining thread stack in the fixed public caller,
+leaving 128 KiB for helpers and failure handling. Private nesting also
+preserves 128 KiB for a synchronous Rust drive. Reentry probes again.
+The three-register C entry is invoked directly. Cranelift's
+fixed outgoing areas keep SP stable from a private check through the call.
+Before a checked edge, compare caller SP with the segment floor and then
+compare their unsigned distance with the selected core's immutable peak.
+An unknown floor or a shortfall takes the ordinary miss before publication.
+Scratch supplies the spare
 physical frame slots and the reference and scalar bank capacities.
 A private child that can expose its frame reserves one slot for its
 pending PC and eventual publication as a complete frame. On these
@@ -362,12 +368,16 @@ can grow Scratch, report a fault or enter another backend. A
 leaf that cannot publish needs only permission and machine headroom.
 
 Reserve the deepest unframed call path once in both cancellation modes.
-After emission process callees before callers. Add the maximum final
-child core bound to both the public and private caller bounds. Include
-linkage, probes and nested reservations at every level. Exclude the
-unused C adapters of all children. Siblings and loop iterations reuse
-the reservation. A private caller itself enters under the image's
-largest bound. A public caller too close to the thread stack limit can take
+[Stack evidence](../../../crates/kagari-codegen-cranelift/src/jit/compact/stack.rs)
+joins emitted call offsets with lowering tags and direct relocations. Check
+final direct destinations or transparent veneers before publishing the image.
+Remove leaves iteratively, rejecting unchecked cycles and overflow. Take the
+maximum of transient probe reach and the held frame plus the largest
+unchecked child peak or helper linkage. Adapters are separate callers;
+internal calls skip them.
+Siblings and loop iterations reuse the reservation. The module owns the
+read-only bound table indexed by the same function ID as each checked call.
+A public caller too close to the thread stack limit can take
 the general entry from the start. That implementation admits each
 original call only when reached. Enabled cancellation retains the original
 poll on either path.
@@ -398,7 +408,8 @@ Partial expansion keeps a direct call for the slow path. The
 [Cranelift plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
 uses that edge's final admission for the prefix's `FrameFits` test. A
 reserved child already fits, even when its parent has a frame. A checked
-edge uses its scheduled demand. Without a private route the original
+edge uses its scheduled demand and the same physical SP check as the call.
+Without a private route the original
 demand still applies. The SSA graph can retain the test even after
 branch folding makes its result unnecessary.
 Only a proven reservation lets the test succeed without reading credit.
@@ -421,8 +432,11 @@ With an admitted table a retained general entry can instead receive
 one machine credit. Its publication lane stays at 0xffff, so every
 current-image route still fails the packed check. Only a non-null
 binding table allows the separate machine lane test. Current children
-spend the remaining machine credit of their caller. Each credit covers
-the larger of the executing image's bound and the adopted table's peak.
+spend the remaining machine credit of their caller. For caller-checked
+Cranelift images this lane grants permission, not stack bytes. Indirect
+calls also check SP against the pinned directory's maximum export peak,
+without reloading the selected address. For images without caller checks
+each credit still covers the larger of the image and export peaks.
 
 ```mermaid
 flowchart LR

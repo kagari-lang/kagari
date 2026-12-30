@@ -160,20 +160,45 @@ fn bounded_pressure_pass_crosses_live_prefix_and_refunds_after_the_last_reader()
     }
 }
 
+#[derive(Debug)]
+struct StackTable([u32; 2]);
+
+impl NativeCodeOwner for StackTable {}
+
 #[test]
-fn one_shared_allocation_is_charged_until_both_siblings_and_views_release_it() {
+fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
     let cancel = CancellationToken::default();
     let (queue, _) = Queue::channel(1);
-    let tier = JitCache::new(queue, vec![Some(empty()); 2]);
-    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-    let image = backend
-        .prepare(&[Some(empty()), Some(empty())], 2, &cancel)
-        .unwrap();
-    let live = &tier.cursor.live;
+    let mut tier = JitCache::new(queue, vec![Some(empty()); 2]);
+    let owner = Arc::new(StackTable([16384; 2]));
+    let weak_owner = Arc::downgrade(&owner);
+    let stack_bytes = size_of_val(&owner.0);
+    // SAFETY: both static Unit returns have no private edges. The image
+    // owns the immutable bounds for their entire lifetime.
+    let image = unsafe {
+        let entries = owner
+            .0
+            .map(|peak| Some(JitEntry::new(unit, peak as usize, 4)));
+        JitImage::new(entries.into(), owner)
+    };
+    let baseline = image.table_bytes();
+    // SAFETY: the exact two-word allocation is pinned by the image owner.
+    let image = unsafe { image.with_stack_checks(stack_bytes) };
+    assert_eq!(image.table_bytes(), baseline + stack_bytes);
     let mut batch = CompileResult::new(image, Box::new([0, 1]), 1);
+    let tables = baseline + stack_bytes + size_of::<CompileResult>() + size_of::<[u32; 2]>();
+    tier.limit(|state| state.table_limit = tables - 1);
+    assert_eq!(
+        batch.charge(&tier.cursor.live, &tier.state),
+        Err("tiered table budget reached")
+    );
+    assert_eq!(tier.cursor.live.tables.load(Ordering::Relaxed), 0);
+    assert_eq!(tier.cursor.live.text.load(Ordering::Relaxed), 0);
+    tier.limit(|state| state.table_limit = tables);
+    let live = &tier.cursor.live;
     batch.charge(live, &tier.state).unwrap();
+    assert_eq!(live.tables.load(Ordering::Relaxed), tables);
     let batch = Arc::new(batch);
-    let tables = batch.table_bytes();
     let mut snapshot = (*tier.state.read()).clone();
     snapshot.install(&batch, &[], &cancel).unwrap();
     drop(batch);
@@ -192,9 +217,9 @@ fn one_shared_allocation_is_charged_until_both_siblings_and_views_release_it() {
     drop(old);
     assert_eq!(live.tables.load(Ordering::Relaxed), tables);
     assert_eq!(live.text.load(Ordering::Relaxed), 8);
-    assert!(backend.1.lock().unwrap()[0].upgrade().is_some());
+    assert!(weak_owner.upgrade().is_some());
     drop(sibling);
-    assert!(backend.1.lock().unwrap()[0].upgrade().is_none());
+    assert!(weak_owner.upgrade().is_none());
     assert_eq!(live.tables.load(Ordering::Relaxed), 0);
     assert_eq!(live.text.load(Ordering::Relaxed), 0);
 }

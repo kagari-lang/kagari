@@ -24,7 +24,7 @@ ABI, sandbox, deoptimization, suspended stacks or assumed coverage parity.
 
 | Route today | Evidence available | What it cannot establish |
 | --- | --- | --- |
-| [Cranelift JIT](../../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) | [Plan](../../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) chooses local edges and reachable imports. C adapters and private `Fast` cores have distinct bounds. `reserve_children` adds the largest reserved **core** before `finalize_definitions`; addresses follow finalization. | Scheduled edges and [veneer reach](../../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs) are not a post-fixup inventory. A public adapter's address or size is not the private target. |
+| [Cranelift JIT](../../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) | [Plan](../../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) chooses local edges and reachable imports. [Physical stack evidence](../../../../crates/kagari-codegen-cranelift/src/jit/compact/stack.rs) separates adapters and cores and checks direct targets after fixup. | Stack evidence does not verify all site operands, return paths or indirect data flow. A public adapter's address or size is not the private target. |
 | [Cranelift object](../../../../crates/kagari-codegen-cranelift/src/object.rs) | SDK specializes eligible Core uses. Independent workers must cover every projected row, reject external text relocations and emit standalone context calls. One publisher orders the sparse table. [Product::link](../../../../crates/kagari/src/program/aot.rs) hashes the DLL and keeps object bounds. | No linked JIT graph and no LLVM-style text reconciliation. A matching digest cannot justify adding cross-object private edges. |
 | [LLVM module](../../../../crates/kagari-codegen-llvm/src/lib.rs) | `Unsupported::Interpret` rolls back unsupported bodies before tools run. [Win64 reconciliation](../../../../crates/kagari-codegen-llvm/src/win64.rs) matches selected exports, fixed frames, stack reports, unwind extents, constants, probes and surviving local calls. | [COFF references](../../../../crates/kagari-codegen-llvm/src/win64/text.rs) do not enumerate indirect context calls or identify their live inputs. The trusted lowering still owes those. Static prohibits updates, not callbacks or interpreted children. |
 
@@ -189,14 +189,12 @@ whole adjustment; a transient probe need not stay live.
 [Cranelift](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/machinst/abi.rs#L2424-L2445)
 also accounts for setup before the next check. An IR entry test can be too late.
 
-**Baseline to beat.** Today [invocation](../../../../crates/kagari-runtime/src/vm/jit.rs)
-converts spare headroom to machine credit using the larger of the image's
-largest frame and eligible export peak. [Packed lanes](../../../../crates/kagari-exec/src/jit.rs)
-also encode storage and permission. With 64 KiB usable after reserves and a
-128 KiB unrelated frame, that division buys no pending child, even a 1 KiB one.
-Test a per-endpoint check against that case and a uniform tiny recursion where
-extra checks may lose. Don't remove permission checks or charge machine bytes
-against Scratch. Keep the conservative baseline until the replacement is proved.
+**Stack controls.** Compare [caller-side admission](../../../architecture/runtime/calls.md#same-image-machine-calls)
+with the conservative credit baseline retained for images without SP checks.
+With 64 KiB usable and an unrelated 128 KiB frame, the baseline buys no
+pending child, even a 1 KiB one. Also measure uniform tiny recursion where
+extra checks may lose. Test per-binding bounds against the pinned export
+maximum before changing the directory. Keep permissions and Scratch separate.
 
 ### 5. Admit and retire one coherent product
 

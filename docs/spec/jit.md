@@ -157,7 +157,7 @@ bytes and the first bounded diagnostic. Only saved selections can reach
 a detached general entry. Count its allocation once while the current
 snapshot owns it, separately from the count of published entry indices.
 Tables cover installed body rows, retained alternatives, dependency edges,
-machine origins and current leaf directory. The dependency subtotal
+machine origins, private stack bounds and current leaf directory. The dependency subtotal
 covers the runtime index, including retained alternatives, forward evidence,
 reverse keys and their distinct members. Original backend assumptions
 count separately in image tables. Tables exclude
@@ -334,7 +334,14 @@ follow a committed store.
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
 area with the child's roots. Check private permission and machine
-stack headroom before entering the child. A bound established at
+stack headroom on the caller side before entering the child's prologue.
+A physical bound covers the deepest access from pre-call SP until the next
+checked edge, including linkage, alignment, probes, saves, spills, outgoing
+areas, adapters, exits and unchecked descendants. Count caller-owned areas
+once. A stack-map span alone is insufficient. Reserve helper and failure
+headroom separately. Unknown bounds, unknown headroom and arithmetic
+overflow cannot authorize entry. Use the same pinned target and bound
+through the call. A bound established at
 caller admission can cover repeated terminal calls. Include
 the largest such callee's final private stack requirement. Without
 that space select a compatible implementation that fits before any
