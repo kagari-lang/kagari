@@ -108,7 +108,7 @@ impl NativeSegment<'_> {
         if fp > stop.entry_fp || fp < floor || pc == stop.stop_pc {
             return Err(INVALID);
         }
-        let (function, site) = self.view.return_site(pc).ok_or(INVALID)?;
+        let (function, site) = self.image.return_site(pc).ok_or(INVALID)?;
         let boundary = fp == stop.entry_fp;
         if boundary != matches!(function.part, Part::Entry | Part::Adapter)
             || (boundary && function.runtime_body != self.runtime_body.index())

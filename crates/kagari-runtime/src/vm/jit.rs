@@ -317,14 +317,9 @@ impl<'drive> Execution<'drive> {
             usize::MAX
         };
         let bounds = if tier == NativeTier::Jit && !image.functions().is_empty() {
-            let view = self
-                .native
-                .as_ref()
-                .and_then(|n| n.view)
-                .ok_or(Fault::InvalidEntry)?;
             let high = sp.ok_or(Fault::NativeStackOverflow)?;
             let low = high.checked_sub(usable).ok_or(Fault::NativeStackOverflow)?;
-            Some((view, low, high))
+            Some((low, high))
         } else {
             None
         };
@@ -430,8 +425,8 @@ impl<'drive> Execution<'drive> {
                 context.capacity = JitCapacity::RETAINED;
             }
         }
-        let mut segment = bounds
-            .map(|(view, low, high)| NativeSegment::new(state.execution.scratch, view, low, high));
+        let mut segment =
+            bounds.map(|(low, high)| NativeSegment::new(state.execution.scratch, image, low, high));
         if segment.is_some() {
             #[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
             {

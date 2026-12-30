@@ -1123,7 +1123,7 @@ impl CompileRequest {
                     return fail(reason, false);
                 }
             } else {
-                if let Err(reason) = next.index.put(
+                next.index.put(
                     &root,
                     MachineCode {
                         batch: batch.clone(),
@@ -1131,9 +1131,7 @@ impl CompileRequest {
                     },
                     None,
                     &[],
-                ) {
-                    return fail(reason, false);
-                }
+                );
                 next.index.detached += 1;
             }
             Some(root)

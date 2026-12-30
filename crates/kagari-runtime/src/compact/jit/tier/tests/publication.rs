@@ -331,28 +331,36 @@ fn frozen_return_sites_distinguish_rebound_and_recycled_body_addresses() {
     ] {
         for start in starts {
             let pc = start + 4;
-            let (function, transition) = view.return_site(pc).unwrap();
-            let (expected, site) = code.batch.image.return_site(pc).unwrap();
-            assert!(std::ptr::eq(function, expected));
-            assert_eq!(transition, site);
+            let image = &code.batch.image;
+            let (function, transition) = image.return_site(pc).unwrap();
+            assert_eq!(function.start, start);
+            assert_eq!(
+                transition,
+                if start == starts[0] {
+                    Transition::Adapter
+                } else {
+                    Transition::Private(7)
+                }
+            );
             assert_eq!(function.stack_map(pc).unwrap().tail, Some(16));
-            assert!(function.stack_map(pc - 1).is_none());
-            assert!(function.stack_map(0).is_none());
-            assert!(view.return_site(pc - 1).is_none());
+            assert!(image.return_site(pc - 1).is_none());
+            assert!(image.return_site(0).is_none());
+            for other in [104, 108, 204, 304, 404, 504] {
+                assert_eq!(
+                    image.return_site(other).is_some(),
+                    starts.contains(&(other - 4))
+                );
+            }
         }
     }
-    assert!(view.return_site(0).is_none());
-    assert!(view.return_site(250).is_none());
-    assert!(old.return_site(104).is_some());
-    assert!(old.return_site(108).is_none());
-    assert!(old.return_site(204).is_none());
-    let conflict = changes(3, replaced(2, [0]), [200, 500]);
-    let rejected = next.successor(None);
-    assert!(matches!(
-        rejected.stage(&next, &conflict, &cancel),
-        Err(JitPreparationError::InvalidImage)
-    ));
-    assert!(next.capture(0).return_site(204).is_none());
+    let retained = &old.snapshot.current(0).unwrap().batch.image;
+    assert!(retained.return_site(104).is_some());
+    assert!(retained.return_site(108).is_none());
+    // Even an identical numerical PC in two synthetic images is local to
+    // its selected owner. Nested selection cannot change the outer lookup.
+    let nested = image([500, 700]);
+    assert_eq!(nested.return_site(504).unwrap().1, Transition::Adapter);
+    assert_eq!(retained.return_site(504).unwrap().1, Transition::Private(7));
 }
 
 #[derive(Debug)]
@@ -390,11 +398,7 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
             + size_of::<ReturnSite>()
             + size_of::<StackMap>()
             + size_of::<[u32; 2]>());
-    let index = 2 * size_of::<(usize, Arc<CompileResult>)>();
-    assert_eq!(
-        image.table_bytes(),
-        baseline + stack_bytes + metadata + index
-    );
+    assert_eq!(image.table_bytes(), baseline + stack_bytes + metadata);
     let tables = image.table_bytes() + size_of::<CompileResult>() + size_of::<[u32; 2]>();
     let mut batch = CompileResult::new(image, Box::new([0, 1]), 1);
     tier.limit(|state| state.table_limit = tables - 1);
@@ -433,10 +437,27 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
         .invalidate(&replaced(0, [1]), false, &cancel)
         .unwrap();
     assert_eq!(snapshot.index.batches(), 0);
-    assert!(capture(&snapshot).return_site(304).is_none());
-    assert_eq!(old.return_site(104).unwrap().1, Transition::Call(0));
+    assert!(capture(&snapshot).snapshot.current(1).is_none());
+    assert_eq!(
+        old.snapshot
+            .current(0)
+            .unwrap()
+            .batch
+            .image
+            .return_site(104)
+            .unwrap()
+            .1,
+        Transition::Call(0)
+    );
     drop(old);
-    let (function, site) = sibling.return_site(304).unwrap();
+    let (function, site) = sibling
+        .snapshot
+        .current(1)
+        .unwrap()
+        .batch
+        .image
+        .return_site(304)
+        .unwrap();
     assert_eq!(site, Transition::Effect(0));
     assert_eq!(&*function.stack_map(304).unwrap().roots, &[0, 8]);
     assert_eq!(live.tables.load(Ordering::Relaxed), tables);

@@ -5,10 +5,8 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::native::jit::project_image;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_INVALID_RUNTIME},
-    ids::FunctionRef,
     jit::{
         JitEntry, JitImage, JitVmCtx,
         origins::{Function, Part, ReturnSite, StackMap, Transition},
@@ -17,13 +15,9 @@ use kagari_exec::{
 
 use super::*;
 use crate::{
-    code::{
-        patch::ChangedFacts,
-        tests::{
-            calling_product, i32_constant, patch, projection::link_projected, verify, wire_draft,
-        },
+    code::tests::{
+        calling_product, i32_constant, patch, projection::link_projected, verify, wire_draft,
     },
-    compact::jit::tier::{Changes, JitCache},
     heap::GcSlot,
     vm::{Execution, RuntimeLimits, TAIL_ELIDED_BIT, Vm},
 };
@@ -47,9 +41,7 @@ unsafe extern "C" fn unused(_: *mut JitVmCtx, _: *const u64, _: *mut u64) -> i32
     JIT_STATUS_INVALID_RUNTIME
 }
 
-fn view() -> NativeView {
-    let cancel = CancellationToken::default();
-    let bodies = project_image(&verify(calling_product(i32_constant(7), false)), &cancel).unwrap();
+fn image() -> JitImage {
     let functions = [
         (ENTRY, Part::Entry, 0, Transition::Call(0)),
         (CORE, Part::Core, 0, Transition::Call(0)),
@@ -86,28 +78,13 @@ fn view() -> NativeView {
     })
     .collect();
     // SAFETY: these disjoint synthetic PC ranges describe only the records
-    // below. The cache is used for reverse lookup and never installed in a VM.
-    let image = unsafe {
+    // below. The image is used for reverse lookup and never installed in a VM.
+    unsafe {
         let entries = (0..2)
             .map(|_| Some(JitEntry::new(unused, 16384, 16)))
             .collect();
         JitImage::new(entries, Arc::new(Code)).with_functions(functions)
-    };
-    let bindings = [0, 1].map(|i| Some(FunctionRef::new(i)));
-    let changes = Changes::prepare(
-        2,
-        ChangedFacts::default(),
-        bodies,
-        (1, &[], &bindings),
-        Some((image, 2)),
-        &cancel,
-    )
-    .unwrap();
-    let mut view = None;
-    JitCache::initial(None, changes, &cancel)
-        .unwrap()
-        .refresh(&mut view);
-    view.unwrap()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -138,13 +115,13 @@ fn records(pcs: &[usize]) -> Vec<Record> {
 
 fn linked<T>(
     e: &mut Execution<'_>,
-    view: &NativeView,
+    image: &JitImage,
     records: &mut [Record],
     run: impl FnOnce(&mut Execution<'_>, usize, usize) -> T,
 ) -> T {
     let low = records.as_mut_ptr().expose_provenance();
     let high = low + size_of_val(records);
-    let mut segment = NativeSegment::new(e.scratch, view, low, high);
+    let mut segment = NativeSegment::new(e.scratch, image, low, high);
     // SAFETY: synchronous, stable stack local. Even a failing test unlinks
     // before unwinding through the VM's Scratch cleanup.
     unsafe { segment.push(e.scratch) };
@@ -154,21 +131,21 @@ fn linked<T>(
     result.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
-fn execute(run: impl FnOnce(&mut Execution<'_>, &NativeView)) {
+fn execute(run: impl FnOnce(&mut Execution<'_>, &JitImage)) {
     let cancel = CancellationToken::default();
     let linked = link_projected(verify(calling_product(i32_constant(7), false)), &cancel).unwrap();
     let entry = linked.revision.entry().unwrap();
     let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     vm.with_execution([0, 1], &cancel, |e| {
         e.enter(entry, &[]).unwrap();
-        run(e, &view());
+        run(e, &image());
         assert!(e.scratch.segments.is_empty());
     });
 }
 
 #[test]
 fn only_the_entry_or_the_adapters_own_core_is_ingress() {
-    execute(|e, view| {
+    execute(|e, image| {
         for (pcs, expected) in [
             (&[ENTRY][..], (true, 0)),
             (&[CORE, ADAPTER], (true, 0)),
@@ -176,7 +153,7 @@ fn only_the_entry_or_the_adapters_own_core_is_ingress() {
             (&[CORE, PRIVATE, ADAPTER], (false, 0)),
             (&[CHILD, PRIVATE, ADAPTER], (false, 1)),
         ] {
-            linked(e, view, &mut records(pcs), |e, entry, exit| {
+            linked(e, image, &mut records(pcs), |e, entry, exit| {
                 // SAFETY: the exact FP and home records are live in linked.
                 let site = unsafe {
                     e.scratch.suspend_segment(
@@ -218,10 +195,10 @@ fn only_the_entry_or_the_adapters_own_core_is_ingress() {
 
 #[test]
 fn suspension_checks_both_ends_and_one_link_but_defers_deeper_failures() {
-    execute(|e, view| {
+    execute(|e, image| {
         let mut stack = records(&[CHILD, PRIVATE, PRIVATE, ADAPTER]);
         stack[1].parent = stack[0].parent; // cycle above the immediate caller
-        linked(e, view, &mut stack, |e, entry, exit| {
+        linked(e, image, &mut stack, |e, entry, exit| {
             for (top, stop, fp, pc) in [
                 (entry, STOP + 1, exit, CHILD),
                 (entry + 16, STOP, exit, CHILD),
@@ -256,7 +233,7 @@ fn suspension_checks_both_ends_and_one_link_but_defers_deeper_failures() {
             let mut stack = records(&[CHILD, PRIVATE, ADAPTER]);
             let fp = ptr::addr_of!(stack[0].parent).addr();
             stack[0].parent = fp.saturating_add(parent);
-            linked(e, view, &mut stack, |e, entry, exit| {
+            linked(e, image, &mut stack, |e, entry, exit| {
                 // SAFETY: the bad link must be rejected before it can be
                 // followed: cycle, overlapping homes, or outside this segment.
                 let stop = unsafe {
@@ -267,7 +244,7 @@ fn suspension_checks_both_ends_and_one_link_but_defers_deeper_failures() {
             });
         }
         for pc in [ADAPTER, CORE, PRIVATE, ENTRY_PRIVATE + 1] {
-            linked(e, view, &mut records(&[CHILD, pc]), |e, entry, exit| {
+            linked(e, image, &mut records(&[CHILD, pc]), |e, entry, exit| {
                 // SAFETY: only the caller's site/part or body is mismatched.
                 let stop = unsafe {
                     e.scratch
@@ -281,7 +258,7 @@ fn suspension_checks_both_ends_and_one_link_but_defers_deeper_failures() {
 
 #[test]
 fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
-    execute(|e, view| {
+    execute(|e, image| {
         let outer = e.heap.alloc_leaf(0, &[11]).unwrap();
         let inner = e.heap.alloc_leaf(0, &[22]).unwrap();
         let live = e.heap.live_bytes();
@@ -293,7 +270,7 @@ fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
         a[2].root = outer;
         let expected = [a[1].root, outer];
         let saved = e.scratch.frames[0];
-        linked(e, view, &mut a, |e, entry, exit| {
+        linked(e, image, &mut a, |e, entry, exit| {
             // SAFETY: all mapped words remain initialized through both stops.
             let (site, stop) = unsafe {
                 e.scratch
@@ -310,7 +287,7 @@ fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
                 let mut b = records(&[CORE, ENTRY_PRIVATE]);
                 b[1].root = inner;
                 let address = ptr::addr_of!(b[1].root).addr();
-                linked(e, view, &mut b, |e, entry, exit| {
+                linked(e, image, &mut b, |e, entry, exit| {
                     // SAFETY: the outer stop survives the entire nested drive.
                     let _stop = unsafe {
                         e.scratch
@@ -402,7 +379,7 @@ fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
 
 #[test]
 fn bounded_trace_counts_script_frames_not_adapters_or_projected_ingresses() {
-    execute(|e, view| {
+    execute(|e, image| {
         e.enter_body(BodyIndex::new(0), None, None, None, &[])
             .unwrap();
         let mut pcs = vec![PRIVATE; 131];
@@ -410,7 +387,7 @@ fn bounded_trace_counts_script_frames_not_adapters_or_projected_ingresses() {
         pcs.push(ADAPTER);
         let mut stack = records(&pcs);
         stack[127].tail = 1;
-        let trace = linked(e, view, &mut stack, |e, entry, exit| {
+        let trace = linked(e, image, &mut stack, |e, entry, exit| {
             // SAFETY: all physical callers have initialized maps and links.
             let _stop = unsafe {
                 e.scratch
@@ -437,7 +414,7 @@ fn projected_descendant_and_retained_ingress_resolve_recycled_addresses_independ
         e.enter_body(old.body.local, None, Some(old), None, &[])
             .unwrap();
         let mut stack = records(&[REBOUND, PRIVATE, ADAPTER]);
-        let trace = linked(e, &view(), &mut stack, |e, entry, exit| {
+        let trace = linked(e, &image(), &mut stack, |e, entry, exit| {
             // SAFETY: both definitions use address zero in distinct leases.
             let _stop = unsafe {
                 e.scratch

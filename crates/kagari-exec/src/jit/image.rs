@@ -241,10 +241,7 @@ impl JitImage {
         let mut bytes =
             entries + size_of_val(self.functions()) + self.checked_stack_bytes.unwrap_or(0);
         for function in self.functions() {
-            // One absolute key and one owning batch pointer per return PC.
-            // The tier charges this once, not once per sharing snapshot.
-            bytes += function.returns.len() * size_of::<(usize, Arc<()>)>()
-                + size_of_val(function.returns.as_ref())
+            bytes += size_of_val(function.returns.as_ref())
                 + size_of_val(function.stack_maps.as_ref())
                 + size_of_val(function.faults.as_ref())
                 + size_of_val(function.positions.as_ref());

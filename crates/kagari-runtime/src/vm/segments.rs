@@ -3,12 +3,11 @@
 
 use std::{iter, ptr::NonNull};
 
-use kagari_exec::jit::origins::Transition;
+use kagari_exec::jit::{JitImage, origins::Transition};
 
 use super::{CallFrame, Fault, Scratch};
 use crate::{
     code::BodyIndex,
-    compact::jit::tier::NativeView,
     heap::{
         GcError,
         roots::{RootProvider, RootVisitor},
@@ -21,7 +20,7 @@ mod walk;
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests;
 
-// Erase only the view lifetime. Recover it for at most the duration of the
+// Erase only the image lifetime. Recover it for at most the duration of the
 // Scratch loan, never by manufacturing a 'static reference to a code lease.
 type Link = Option<NonNull<()>>;
 
@@ -59,7 +58,7 @@ pub(super) struct MachineSite {
 
 pub(super) struct NativeSegment<'view> {
     previous: Link,
-    view: &'view NativeView,
+    image: &'view JitImage,
     bounds: Bounds,
     pub(super) index: usize,
     // The callback can project a private child over this VM slot. The saved
@@ -71,7 +70,7 @@ pub(super) struct NativeSegment<'view> {
 }
 
 impl<'view> NativeSegment<'view> {
-    pub(super) fn new(scratch: &Scratch, view: &'view NativeView, low: usize, high: usize) -> Self {
+    pub(super) fn new(scratch: &Scratch, image: &'view JitImage, low: usize, high: usize) -> Self {
         let ingress = *scratch.frames.last().expect("admitted JIT entry");
         let runtime_body = if ingress.image == 0 {
             ingress.body
@@ -84,7 +83,7 @@ impl<'view> NativeSegment<'view> {
         };
         Self {
             previous: scratch.segments.0,
-            view,
+            image,
             bounds: Bounds { low, high },
             index: scratch.frames.len() - 1,
             ingress,
@@ -95,7 +94,7 @@ impl<'view> NativeSegment<'view> {
     }
 
     /// # Safety
-    /// Keep this local at a stable address, its view and ingress lease alive,
+    /// Keep this local at a stable address, its image and ingress lease alive,
     /// and Scratch and its chain on this thread until the matching pop. Do not
     /// unwind across the invocation. Only access the chain from stopped callbacks.
     pub(super) unsafe fn push(&mut self, scratch: &mut Scratch) {
