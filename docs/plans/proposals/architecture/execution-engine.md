@@ -2,17 +2,15 @@
 
 ## Status and links
 
-**Candidate design, not shipped behavior.** [Measured priorities](../../../performance/architecture/native.md#ranked-experiments).
+**Execution design and open acceptance.** [Priorities](../../../performance/architecture/native.md#ranked-experiments).
 [Overview](../architecture-overview.md) · [Execution contract](../../../spec/execution.md) ·
 [One call today](../../../architecture/runtime/calls.md) · [Selection](linking-and-code-management.md) ·
 [Value model](object-and-value-model.md) · [GC](managed-memory.md) · [Scheduling](async-and-scheduling.md).
 
-This proposal owns the meaning of entry, transfer and completion. The
-[execution data model](execution-data-model.md) owns candidate storage and lifetimes. The
-[private call ABI](../native-call-abi.md) owns root storage, physical stack bounds and
-site layouts; [backends](native-backends.md) own the evidence in emitted code.
-Until coordinated cutover, [full pending publication](../../../spec/execution.md#optimized-synchronous-calls)
-is mandatory. Price one Native exit in an isolated experiment, not an ABI rollout.
+Use the [synchronous execution contract](../../../spec/execution.md#optimized-synchronous-calls)
+and [JIT safepoints](../../../spec/jit.md#runtime-abi-and-safepoints) for current behavior.
+This proposal connects VM improvements to [storage lifetimes](execution-data-model.md),
+[private call obligations](../native-call-abi.md) and [backend evidence](native-backends.md).
 
 ## Goal and non-goals
 
@@ -50,8 +48,8 @@ Keep the [existing execution borrow](../../../../crates/kagari-runtime/src/vm.rs
 [Scratch](../../../../crates/kagari-runtime/src/vm/scratch.rs) and `CallFrame` for the VM.
 A fixed actor may keep its synchronous storage; a live actor can borrow pooled
 storage. Scratch owns capacity, never the semantic lifetime of a value. Charge
-committed capacity including slack, retained selections, guards and any future
-shadow areas. Check bank arithmetic, heap quota, machine headroom and Rust
+committed capacity including slack, retained selections, guards and projected
+operation windows. Check bank arithmetic, heap quota, machine headroom and Rust
 reentry depth separately. The same byte limits need not allow equal recursion
 depths across engines. Do not charge by source-level call count.
 
@@ -169,28 +167,28 @@ nor [Mac segment timings](../../../performance/applications.md#arm64-segment-con
 | --- | --- |
 | VM → VM | Caller at call word, checked windows, child frame and destination. In-loop transfer and cold admission share the commit rule. |
 | VM → machine | Keep the ingress frame, exact code pin, completion destination and entry checks. A successful machine return feeds the caller once, never a second VM execution. |
-| Machine → machine | Today use the admitted private ABI including required pending records. Under the [candidate ABI](../native-call-abi.md), use typed calls, stack proof and backend-selected root storage (`UserStackMap` + FP segments prioritized on Cranelift JIT, or simplified fixed-cursor shadow roots). No VM record per private edge. |
-| Machine → VM | Suspend the machine caller. Today [the bridge](../../../../crates/kagari-runtime/src/vm/jit/call.rs) publishes the chain and drives above a floor. Under the candidate ABI (`UserStackMap` or shadow-root fallback), use a disjoint charged VM suffix, operation site and explicit `BridgeSink`. No synthetic VM ancestors. Never suspend this synchronous bridge. |
+| JIT → JIT | Use typed `Fast` calls within the segment. Check permission and stack bound before entry. Map the caller's live continuation at the private return PC. No VM record per private edge. |
+| JIT → Runtime | Stop the segment. Project only the youngest operation into the ingress slot. Scratch owns its exposed roots; maps cover suspended callers. [The bridge](../../../../crates/kagari-runtime/src/vm/jit/call.rs) drives a real VM child above a saved floor. |
+| AOT → Runtime | Keep the platform C boundary and Runtime banks. Neither offline backend participates in the JIT frame walk. |
 | Either → Rust → Script | Publish the inputs and continuation required by the actual adapter. Release conflicting borrows; keep reservations. Reenter on the same turn above a fresh floor, with independent admission and a protected nested reply. |
 | Task → wait → task | Only unfinished awaits park Script frames. Reject a guard or initializer before claiming even ready inputs. Own operand, live state, leases, cancellation and site before release. Resume once, without machine stack, prepared write or loan. [Frameless waits](async-and-scheduling.md) belong to the scheduler. |
 
-**A bridge owns its reply.** In machine A → private B → VM C, the VM frame
-beneath C may describe A. Today's [`vm_reply` / `return_reply`](../../../../crates/kagari-runtime/src/vm/jit/boundary.rs)
-use the materialized predecessor. Without pending frames, pass B's leased site,
-expected transport, protected destination indices and saved floor to the nested
-drive. Both direct component return and conversion must use this sink, **not**
-`frames[len-2]`. Retire C's suffix without advancing A or writing A's result.
+**A bridge owns its reply.** In JIT A → private B → VM C, B temporarily
+occupies A's ingress slot. The non-copyable [`BridgeSink`](../../../../crates/kagari-runtime/src/vm/jit/boundary.rs)
+binds B's leased site, typed result, protected home and saved floor. Both
+`vm_reply` and `return_reply` use that sink, not a positional predecessor.
+Retire C's suffix without advancing A or writing A's result. Restore the
+ingress after copying the successful operation's output back to B.
 On failure preserve B's site and C's fault through unwind. Check Rust driver
 headroom even when C is interpreted; check each later machine entry separately.
 A wait crossing a synchronous drive fails with `SuspensionUnavailable`.
 
 ### Trial: JSON token exits
 
-[JSON](../../../../benchmarks/suites/awfy/macro/json.kgr)'s `read_string` word 82 and
-`read_number` word 74 accounted for [173,900 and 66,900 general Native calls](../../../performance/architecture/native.md#a-third-unobserved-call-after-two-calls).
-These counts identify neither stops nor eligibility. Match each verified call
-and installed `StringSlice` per build. Preserve short hits; compare [12's arms](native-backends.md#trial-design)
-only on the general exit. Non-reentrant does **not** mean noncollecting.
+For [JSON](../../../../benchmarks/suites/awfy/macro/json.kgr)'s `read_string` and
+`read_number`, match each verified call and installed `StringSlice` per build.
+Distinguish short hits from [general exits](native-backends.md#trial-design).
+Non-reentrant does **not** mean noncollecting.
 
 1. At the original call check, keep the evaluated receiver and two `u64` offsets.
    `read_number` has advanced the parser; no retry may consume another digit.
@@ -203,17 +201,16 @@ only on the general exit. Non-reentrant does **not** mean noncollecting.
    across the next `self.read()` and number text across wrapper construction.
    On denial drop unpublished storage, retain prior writes and old destination.
 3. **Fault before inspection.** Keep the checked youngest `CallNative` word
-   separately from ancestor PCs. Restore refreshed homes without a stop and
-   [materialize](../../../../crates/kagari-runtime/src/vm/jit/direct.rs) any pending children oldest first.
-   [Publish the youngest site](../../../../crates/kagari-runtime/src/vm/jit/call.rs) at `caller_body.exec_pc(word)`
-   with `RootSite::Suspended` **even at depth zero**, not the entry PC. Preserve
-   selection, inline origin, ancestor words and first fault. No adapter replay.
+   separately from ancestor PCs. [Project](../../../../crates/kagari-runtime/src/vm/jit/direct.rs)
+   the active core and [publish its site](../../../../crates/kagari-runtime/src/vm/jit/call.rs)
+   at `caller_body.exec_pc(word)` with `RootSite::Suspended`, even at ingress.
+   Preserve the failing site or VM child for attribution. No adapter replay.
 4. Force [UTF-8 interior 2..3, valid 1..7 and zero-quota 0..1](../../../../crates/kagari-runtime/src/native/bundled/string/tests.rs).
    Require original offsets and call word, `é🙂`, and heap denial respectively.
    Compare VM and machine fault sites at zero and positive depth, including
    cancellation, then reuse the actor. Bounded heaps cannot assume sharing.
    Separately substitute a callback-capable test operation, **not** a reentrant
-   slice. Require full publication before it runs, nested growth, GC, capture,
+   slice. Require a walkable stopped segment, nested growth, GC, capture,
    patch during reentry, caught trap, sticky exhaustion and panic cleanup.
 
 ### 5. Completion, failure and cleanup
@@ -238,8 +235,9 @@ only on the general exit. Non-reentrant does **not** mean noncollecting.
   the increment. A [physical capture](../../../../crates/kagari-runtime/src/vm/backtrace.rs)
   reports up to 128 frames plus omissions, not every inlined logical activation.
 - **Reentry:** [save the floor](../../../../crates/kagari-runtime/src/vm/reentry.rs),
-  bank lengths and retained-owner marks. Each scoped owner restores its own
-  guards, abandoned initializers, loans, temporary roots and any native cursors
+  bank lengths and retained-owner marks. Bound Guard release and cleanup by
+  the logical guard floor, independently of VM depth. Restore abandoned
+  initializers, loans, temporary roots and the previous segment
   in dependency order on success, fault or panic. Restore logical ends, never
   stale addresses or old capacities. A provider may handle an ordinary nested
   trap. Terminal failures including observed cancellation and exhaustion stay
@@ -266,13 +264,13 @@ only on the general exit. Non-reentrant does **not** mean noncollecting.
 | `kagari-codegen` and targets | Derive effects and live transfer obligations on final SSA; prove real machine sites, bounds and placement in each target. No VM pointer retained as a compiler fact. |
 
 Borrow [CPython's in-loop calls](https://docs.python.org/3/whatsnew/3.11.html#inlined-python-function-calls), not adaptive executable words;
-[HotSpot's selective machine calls](../../../performance/native-workloads.md#hotspot-call-sites-and-roots), not mandatory stack walking.
+[HotSpot's selective machine calls](../../../performance/native-workloads.md#hotspot-call-sites-and-roots), not a cross-backend stack walker.
 Share obligations and differential oracles, not necessarily a Rust helper.
 
 ## Remaining steps and acceptance
 
-1. **Models.** `uv run python benchmarks/tools/architecture_models.py 07` checks
-   2,880 window combinations, 16 mutations and storage, not real GC or routing.
+1. **Models.** Use `uv run python benchmarks/tools/architecture_models.py 07`
+   for window combinations, mutations and storage, not real GC or routing.
 2. **VM-only slice.** Extend [closure staging](../../../../crates/kagari-runtime/src/vm/tests/closures.rs),
    [renumbered interfaces](../../../../crates/kagari-runtime/src/vm/tests/interfaces.rs) and
    [reentry](../../../../crates/kagari-runtime/src/vm/tests/native/reentry.rs) with forced fit,
@@ -281,15 +279,15 @@ Share obligations and differential oracles, not necessarily a Rust helper.
    Use non-stepping hooks (`before_instruction` disables batching). Require one
    selection, original enabled poll and at most one admission. Force image-only
    exhaustion, growth then frame denial and child import failure.
-3. **Mixed engines.** Extend [pending coverage](../../../../crates/kagari/tests/compact_jit/pending.rs)
+3. **Mixed engines.** Extend [private call coverage](../../../../crates/kagari/tests/compact_jit/pending.rs)
    with VM → machine → Host → VM → machine, stack denial before and after admission,
-   alternating Rust-stack pressure, both B sinks, skipped first collection and
+   alternating Rust-stack pressure, both reply paths, skipped first collection and
    repeated scans, sticky failure, static cycles, capture and patch. Compare VM
    effects on stripped inputs. Test queued, fixed and cold selections, publication
    between dispatches in one drive, repeated reentry after sticky failure, both
    cancellation policies and observed park → unobserved resume → fresh machine child.
-   Require the [ABI cutover gates](../native-call-abi.md#remaining-steps-and-acceptance)
-   before removing pending records; no simultaneous publication by two owners.
+   Check the [ABI obligations](../native-call-abi.md#remaining-steps-and-acceptance)
+   with one authoritative root owner per live home.
 4. **Price each change independently.** Separate cold load, warm inner calls,
    patch recovery, failures, code bytes, storage and teardown. Use identical-binary
    A/A and alternating release pairs. Count selections, growth, root traffic,

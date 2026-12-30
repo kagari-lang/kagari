@@ -465,7 +465,6 @@ pub enum JitInstruction {
     FrameFits {
         pc: usize,
         dst: u32,
-        need: u64,
         /// The skipped constructor must check the capture unless this
         /// activation excludes issued Host handles.
         check_captures: bool,
@@ -1434,21 +1433,10 @@ pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u
 pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
 /// Prefix of the Runtime invocation for entries that use managed operations.
-/// The prefix names the published frame between transfers. Private calls
-/// carry their own depth and root pointer. At a stateful callback or
-/// native fault they expose the youngest frame, including windows in spare
-/// Scratch capacity. Initialize every local before entry and start with
-/// null outgoing roots on public entry. Only an unstaged suffix of a
-/// pending root window may remain uninitialized. A staged prefix must also
-/// initialize holes on paths into a join. Publication preserves all live
-/// arguments, fills gaps between local banks and sees complete outgoing
-/// roots at the youngest frame. Consuming callbacks retire the whole window.
-/// Other successful callbacks preserve it, even across relocation.
-/// The scalar base stays at the last published frame. Pending children share
-/// the published outgoing start as raw storage. Locals and staged scalars
-/// stay in SSA until a consumer needs them. Every call consumes the
-/// caller's entire outgoing window. A private child receives typed scalar
-/// arguments independently of this stage. Only publication changes lengths.
+/// Public entries borrow initialized Runtime windows. Private JIT cores
+/// pass typed inputs directly and expose only the current operation at a
+/// Runtime stop. Suspended callers keep their roots at mapped stack homes.
+/// A consuming operation retires the whole outgoing window, including gaps.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
 /// Stateful callbacks renew all bases before resuming native code, including
@@ -1456,16 +1444,9 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 #[repr(C)]
 #[derive(Default)]
 pub struct JitBanks {
-    /// Direct children to publish at this transfer, oldest first.
-    pub pending: usize,
     pub roots: *mut *mut c_void,
     pub scalars: *mut u64,
-    /// One caller word PC per spare physical frame, oldest first.
-    /// Only the pending prefix has been initialized.
-    pub sites: *mut u32,
-    /// The published caller lends its outgoing start through the admitted
-    /// scalar end to the youngest pending child. Renew after every transfer.
-    pub staged: *mut u64,
+
     /// Initialized scalar inputs to the next stateful helper. A consumer
     /// takes one contiguous range. An effect reads up to two distinct
     /// local words. Nonempty ranges are disjoint and in increasing order.
@@ -1476,7 +1457,7 @@ pub struct JitBanks {
     /// Only a committed reference cell has a non-null word.
     pub static_roots: *const *mut c_void,
     /// Actor-local callable index. Renew after registration or collection.
-    /// A pending closure frame requires the row's exact execution selection.
+    /// A private closure call requires the row's exact execution selection.
     pub closure_rows: *const JitClosureRow,
     pub closure_row_count: usize,
     /// Exclusive between helpers. Only linked bitmap slots may project
@@ -1489,10 +1470,7 @@ pub struct JitBanks {
     /// Only the immediately successful ordinary literal effect may supply
     /// the executing frame's attached constant rows. Null on renewal.
     pub literal_base: *const u8,
-    /// Result of the immediately preceding successful banked call.
-    /// Only the original active frame may receive a new physical budget.
-    /// INACTIVE leaves the caller's private credit unchanged.
-    pub renewed_capacity: JitCapacity,
+
     /// One count per size class. Only a diagnostic layout supplies offsets.
     #[cfg(feature = "jit-entry-counts")]
     pub inline_hits: [usize; 7],
@@ -1507,77 +1485,22 @@ pub struct JitClosureRow {
     pub row: u16,
 }
 
-/// Independent headroom for publication slots, machine permissions and both
-/// outgoing banks. A caller can subtract four demands in one operation.
-/// Active inputs use only 15 bits per lane. The lowest insufficient lane
-/// sets its high bit. Higher lanes may borrow on this rejected path.
-/// Only a difference with all high bits clear is usable as child credit.
+/// Selection permission only. Physical admission checks the pinned bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct JitCapacity(u64);
 
 impl JitCapacity {
-    /// The invocation cannot use private routes, even zero-storage expansions.
-    /// Every lane starts at 0xffff. Subtracting any valid demand leaves
-    /// all four guard bits set, without borrowing from a neighboring lane.
-    pub const INACTIVE: Self = Self(u64::MAX);
-    /// Only an adopted binding may spend this machine frame.
-    /// Other lanes stay disabled, including for zero-demand expansions.
-    pub const RETAINED: Self = Self(!Self::MACHINE | (1 << 16));
-    /// Mask of the machine lane, including its guard bit.
-    pub const MACHINE: u64 = 0xffff_0000;
-    pub const GUARDS: u64 = 0x8000_8000_8000_8000;
-    const LIMIT: u32 = 0x7fff;
+    /// No private permission, including for zero-storage substitutions.
+    pub const INACTIVE: Self = Self(0);
+    /// The selected entry may use current-image routes and adopted bindings.
+    pub const CURRENT: Self = Self(1);
+    /// Only ordinary stable slots in the adopted directory are eligible.
+    pub const RETAINED: Self = Self(2);
 
-    /// Excess capacity is unusable on the fast path. Runtime can still
-    /// admit larger calls at their actual sites.
-    pub fn available(frames: u32, machine: u32, banks: [u32; 2]) -> Self {
-        let lanes = [frames, machine, banks[0], banks[1]].map(|n| n.min(Self::LIMIT));
-        Self(Self::encode(lanes))
-    }
-
-    /// Required capacity and debit for a surviving call. Both direct
-    /// transfer and partial inlining use the installed frame layout.
-    pub fn frame(caller: &JitBody, site: &DirectCall, child: &JitBody) -> Option<(u64, u64)> {
-        // Only the selected child's locals displace its descendants.
-        // Its outgoing windows must fit but remain available to them.
-        let bank = |base: u16, locals: usize, prefix: usize, outgoing: usize| {
-            let start = usize::from(base).checked_sub(locals)?;
-            let used = start.checked_add(prefix)?;
-            let end = used.checked_add(outgoing)?;
-            Some((u32::try_from(used).ok()?, u32::try_from(end).ok()?))
-        };
-        let (refs, rend) = bank(
-            site.args.ref_base,
-            caller.refs.len(),
-            child.refs.len(),
-            child.outgoing_refs,
-        )?;
-        let (scalars, send) = bank(
-            site.args.scalars.base,
-            caller.slots.len(),
-            child.slots.len(),
-            child.outgoing_scalars,
-        )?;
-        Some((
-            Self::demand(1, 1, [rend, send])?,
-            Self::demand(1, 1, [refs, scalars])?,
-        ))
-    }
-
-    pub fn demand(frames: u32, machine: u32, banks: [u32; 2]) -> Option<u64> {
-        let lanes = [frames, machine, banks[0], banks[1]];
-        lanes
-            .iter()
-            .all(|&n| n <= Self::LIMIT)
-            .then(|| Self::encode(lanes))
-    }
-
-    fn encode([frames, machine, refs, scalars]: [u32; 4]) -> u64 {
-        u64::from(frames)
-            | (u64::from(machine) << 16)
-            | (u64::from(refs) << 32)
-            | (u64::from(scalars) << 48)
+    /// Machine word compared by generated code, independent of stack bounds.
+    pub const fn bits(self) -> u64 {
+        self.0
     }
 }
 
@@ -1595,7 +1518,7 @@ pub struct JitVmCtx {
     /// A null or dangling address is invalid when polls are enabled.
     pub cancel_flag: *const AtomicBool,
     /// Checks cancellation at a call or taken back edge without collecting.
-    /// Success leaves the activation, pending calls and both banks untouched.
+    /// Success leaves the activation and both banks untouched.
     /// An unframed failure relays a terminal status to the nearest frame.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
     pub call: JitCallFn,
@@ -1611,14 +1534,17 @@ pub struct JitVmCtx {
     /// Diagnostic child count for this invocation. The context layout is
     /// identical across builds. Ordinary code leaves this field untouched.
     pub direct_entries: u64,
-    /// Complete a published child or propagate a fault. On success the
-    /// control word holds the return PC and the result carries scalar
-    /// bits or zero. For a successful group only, result is the address
-    /// of all its initialized u64 words in the caller's private result area,
-    /// readable for this callback. On failure the high half holds status.
-    /// For a native trap the result then carries a [JitTrapOrigin] or
-    /// zero for a physical frame. This callback must contain any unwind.
-    pub finish: Option<unsafe extern "C" fn(*mut c_void, u64, u64) -> i32>,
+    /// JIT-only outer FP and its return address. Never walk past this pair.
+    pub entry_fp: usize,
+    pub stop_pc: usize,
+    /// The executing core lends initialized roots and only the scalar inputs
+    /// described by `JitBanks::inputs` until this stateful callback returns.
+    pub frame_roots: *mut *mut c_void,
+    pub frame_scalars: *mut u64,
+    /// Logical scope watermark, independent of the number of physical frames.
+    pub guard_floor: usize,
+    pub guard_len: usize,
+    pub release_guards: Option<unsafe extern "C" fn(*mut c_void, usize)>,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,
@@ -1631,7 +1557,9 @@ pub struct JitVmCtx {
     /// a constructor lacks an opaque-input proof or a Buffer accepts
     /// a new reference. Read-only operations need no such proof.
     pub no_host_handles: u8,
-    /// Allocation generation selected at entry, including for pending
+    /// Set only by the activation taking a local trap, before it unwinds.
+    pub trap_tail_elided: u8,
+    /// Allocation generation selected at entry, including for private
     /// children. The maximum value requires Runtime's overflow table.
     pub struct_epoch: u16,
     /// Exact constant table identity. Mounted AOT uses its wire module.
@@ -1650,7 +1578,7 @@ pub struct JitVmCtx {
     /// The caller roots the result before any transfer.
     pub new_buffer: Option<unsafe extern "C" fn(*mut c_void, ArrayKind, u64) -> *mut u8>,
     /// A Guard or move borrows the exact argument windows and the
-    /// private depth. Zero leaves the call untouched. A committed
+    /// logical Guard floor. Zero status leaves the call untouched. A committed
     /// operation must return one. No collection, reentry or bank changes.
     pub unit_leaf: Option<
         unsafe extern "C" fn(*mut c_void, u32, *const *mut c_void, *const u64, usize) -> i32,
@@ -1667,8 +1595,8 @@ pub struct JitVmCtx {
     /// `0..closure_count` or a null directory requires ordinary replay.
     pub closures: *const *const c_void,
     pub closure_count: usize,
-    /// Nonzero executing selection for pending closure frames. Compare with
-    /// [JitBanks::closure_rows] before lending the active frame budget.
+    /// Nonzero executing selection for private closure calls. Compare with
+    /// [JitBanks::closure_rows] before using an active target.
     pub closure_image: u64,
     /// Borrowed immutable application directory for [Self::method_slot].
     pub method_rows: *const c_void,
@@ -1685,7 +1613,7 @@ pub struct JitVmCtx {
     pub decode_char: unsafe extern "C" fn(*const u8, usize, u64) -> u64,
     pub count_chars: unsafe extern "C" fn(*const u8, usize) -> u64,
     /// Complete a store to a previously unremembered old parent, including
-    /// in a retained or pending call. Never collects, unwinds or returns a
+    /// in a retained or private call. Never collects, unwinds or returns a
     /// replay status. The emitter has dirtied any destination cards.
     pub remember: unsafe extern "C" fn(*mut c_void, *mut u8),
     /// Overlapping initialized ranges of root-free elements, in bytes.
@@ -1727,11 +1655,10 @@ pub struct JitCode {
 /// With [JitBody::scalar_receiver], pass scalar
 /// zero as an i64 carrier before the references. A reference receiver
 /// already occupies that position. Only a body with [JitBody::group_result]
-/// takes a final pointer after all ordinary parameters. The caller lends
+/// takes a result pointer immediately after the context. The caller lends
 /// a disjoint, aligned area of one u64 per component for this call.
-/// On success write all components there and return zero in the first
-/// register. On failure leave the area untouched. Never retain
-/// the address. The two register results remain payload and control (i64).
+/// On success write all scalar components there. On failure leave the
+/// area untouched. Never retain the address. Return control and payload (i64).
 /// Negative control carries a native trap status in its upper half.
 /// On failure the payload is zero for a local trap or a [JitTrapOrigin]
 /// for a nested trap in this image.
@@ -1812,7 +1739,7 @@ impl JitCode {
     /// and body across all live selections in the installation. Pin the
     /// unit while a tagged receiver or current target can use it. Supply
     /// the checked projection for that definition and the actor's exact
-    /// selection in [JitBanks::closure_rows] for pending frames. Only a
+    /// selection in [JitBanks::closure_rows] for private frames. Only a
     /// terminal call may borrow captures across selections. On collection,
     /// relocation or reentry, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
@@ -1839,25 +1766,12 @@ impl JitCode {
     /// Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
     /// capacity requires the exact current binding. An explicitly allowed
-    /// retained invocation uses zero credit and its original generation.
-    /// Machine calls need
-    /// initialized JitBanks with no pending calls. Successful banked calls
-    /// must set [JitBanks::renewed_capacity] to INACTIVE or to the current
-    /// headroom of the same active outer frame with its original machine
-    /// credit. Private children cannot borrow the caller's budget.
-    /// Machine calls require a valid finish callback. Without caller-side
-    /// checks reserve each credit at the largest machine or export bound.
-    /// Starting at the current outgoing bases, each bank must be exclusively
-    /// writable through its capacity lane. For a nonzero scalar lane,
-    /// `staged` must point at that outgoing start, including after renewal.
-    /// Only ranges initialized by the transfer may be read in spare storage.
-    /// A successful helper must restore
-    /// at least that much storage at the renewed bases. The sites buffer
-    /// must hold one u32 per spare physical frame. Its initialized prefix
-    /// stays private to this invocation until the next publication.
-    /// All observable callbacks must publish pending calls oldest first
-    /// into admitted Scratch storage, including the live scalar stage,
-    /// before touching execution state.
+    /// retained invocation uses retained permissions and its original generation.
+    /// A mapped JIT invocation must pin the frozen PC index, install its
+    /// thread-local segment and capture the exit FP and return PC before
+    /// any Rust prologue. At each collecting stop expose the initialized
+    /// operation windows and all mapped ancestors. Reload continuing roots
+    /// and rebuild derived addresses on resume. No machine loan escapes.
     #[inline(always)]
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
         // SAFETY: the caller supplies the admitted invocation for this entry.

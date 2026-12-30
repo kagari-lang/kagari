@@ -1,0 +1,153 @@
+//! One stack-local link per Runtime → generated JIT entry. Only synchronous
+//! callbacks can observe the stopped chain; no VM bank address survives entry.
+
+use std::{iter, ptr::NonNull};
+
+use super::{CallFrame, Fault, Scratch};
+use crate::{
+    code::BodyIndex,
+    compact::jit::tier::NativeView,
+    heap::{
+        GcError,
+        roots::{RootProvider, RootVisitor},
+    },
+};
+use walk::{Bounds, Stop};
+
+mod walk;
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests;
+
+// Erase only the view lifetime. Recover it for at most the duration of the
+// Scratch loan, never by manufacturing a 'static reference to a code lease.
+type Link = Option<NonNull<()>>;
+
+#[derive(Default)]
+pub(super) struct Segments(Link);
+
+// SAFETY: push requires exclusive, same-thread execution through pop. Only an
+// empty chain can be returned to a pool or transferred with its owning actor.
+unsafe impl Send for Segments {}
+
+impl Segments {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &NativeSegment<'_>> {
+        let mut link = self.0;
+        iter::from_fn(move || {
+            // SAFETY: links are live, immovable stack locals until pop, which
+            // needs exclusive access to the borrowed chain.
+            let segment = unsafe { link?.cast::<NativeSegment<'_>>().as_ref() };
+            link = segment.previous;
+            Some(segment)
+        })
+    }
+}
+
+/// The ingress keeps its own lease. Only a private descendant needs a
+/// separate address in the adopted image.
+pub(super) struct MachineSite {
+    pub(super) descendant: Option<BodyIndex>,
+    pub(super) word: u32,
+    pub(super) tail: bool,
+}
+
+pub(super) struct NativeSegment<'view> {
+    previous: Link,
+    view: &'view NativeView,
+    bounds: Bounds,
+    pub(super) index: usize,
+    // The callback can project a private child over this VM slot. The saved
+    // image index still selects the pinned lease if either VM vector moves.
+    ingress: CallFrame,
+    runtime_body: BodyIndex,
+    stop: Option<Stop>,
+}
+
+impl<'view> NativeSegment<'view> {
+    pub(super) fn new(scratch: &Scratch, view: &'view NativeView, low: usize, high: usize) -> Self {
+        let ingress = *scratch.frames.last().expect("admitted JIT entry");
+        let runtime_body = if ingress.image == 0 {
+            ingress.body
+        } else {
+            scratch.images[ingress.image as usize - 1]
+                .body
+                .function()
+                .native_index
+                .expect("retained JIT address")
+        };
+        Self {
+            previous: scratch.segments.0,
+            view,
+            bounds: Bounds { low, high },
+            index: scratch.frames.len() - 1,
+            ingress,
+            runtime_body,
+            stop: None,
+        }
+    }
+
+    /// # Safety
+    /// Keep this local at a stable address, its view and ingress lease alive,
+    /// and Scratch and its chain on this thread until the matching pop. Do not
+    /// unwind across the invocation. Only access the chain from stopped callbacks.
+    pub(super) unsafe fn push(&mut self, scratch: &mut Scratch) {
+        assert_eq!(scratch.segments.0, self.previous);
+        assert_eq!(scratch.frames.len(), self.index + 1);
+        scratch.segments.0 = Some(NonNull::from(self).cast());
+    }
+
+    /// # Safety
+    /// Called immediately after this invocation returns, before another stop or
+    /// releasing any lease. Nested invocations must already have been popped.
+    pub(super) unsafe fn pop(&mut self, scratch: &mut Scratch) {
+        assert_eq!(scratch.segments.0, Some(NonNull::from(&*self).cast()));
+        scratch.segments.0 = self.previous;
+        self.stop = None;
+    }
+}
+
+impl Scratch {
+    /// Publish the current stop without walking the private ancestors.
+    ///
+    /// # Safety
+    /// Called by the top linked entry before any inspection or safepoint on
+    /// every callback. FP records and mapped homes must obey the Cranelift JIT
+    /// ABI, be initialized and stable until resumption, and lie in the supplied
+    /// thread bounds. No observer may run between resumption and the next stop.
+    pub(super) unsafe fn suspend_segment(
+        &mut self,
+        entry_fp: usize,
+        stop_pc: usize,
+        exit_fp: usize,
+        exit_pc: usize,
+    ) -> Result<MachineSite, Fault> {
+        let link = self.segments.0.ok_or(Fault::InvalidEntry)?;
+        // SAFETY: push pins this record. Exclusive Scratch access precludes
+        // simultaneous walks and only the innermost record is republished.
+        let segment = unsafe { link.cast::<NativeSegment<'_>>().as_mut() };
+        let previous = segment.stop.take();
+        // SAFETY: the caller supplies the live machine stop described above.
+        let stop = unsafe { Stop::new(entry_fp, stop_pc, exit_fp, exit_pc) };
+        if self.frames.len() != segment.index + 1
+            || previous.is_some_and(|old| !old.same_entry(stop))
+        {
+            return Err(Fault::InvalidEntry);
+        }
+        let result = segment.validate(stop).map_err(|_| Fault::InvalidEntry)?;
+        segment.stop = Some(stop);
+        Ok(result)
+    }
+}
+
+impl RootProvider for Segments {
+    fn visit(&self, visitor: &mut RootVisitor<'_>) -> Result<(), GcError> {
+        for segment in self.iter() {
+            segment.walk(|frame, _| frame.visit_roots(visitor))?;
+        }
+        Ok(())
+    }
+}

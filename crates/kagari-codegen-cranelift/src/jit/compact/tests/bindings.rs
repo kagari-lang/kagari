@@ -1,3 +1,4 @@
+mod moving;
 mod product;
 
 use super::*;
@@ -243,16 +244,10 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     assert_eq!(trace.calls, [(40, args)]);
     assert_eq!(trace.polls.sites, [instruction(40)]);
 
-    // The same activation with no spare storage may substitute either
-    // leaf. Its caller already owns every input, even at a nonzero offset.
+    // The current activation may substitute either leaf. Its caller
+    // already owns every input, even at a nonzero offset.
     let current = |args: &[u64], reply, stop_at| {
-        invoke_with_capacity(
-            entry,
-            args,
-            reply,
-            stop_at,
-            JitCapacity::available(0, 0, [0, 0]),
-        )
+        invoke_with_permission(entry, args, reply, stop_at, JitCapacity::CURRENT)
     };
     let (outcome, trace) = current(&args, CallReply::Scalar(99), None);
     assert_eq!(outcome, (JIT_STATUS_OK, 7));
@@ -294,13 +289,37 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
 
 #[test]
 fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
-    // A different table must enter the child and publish at the load.
+    #[repr(C)]
+    struct Trace {
+        banks: JitBanks,
+        ctx: *const JitVmCtx,
+        miss: Option<(usize, bool, u64)>,
+    }
+
+    unsafe extern "C" fn reject_call(
+        runtime: *mut c_void,
+        pc: usize,
+        args: *const u64,
+        _: *mut u64,
+    ) -> i32 {
+        // SAFETY: both callers provide one evaluated Boolean. Null selects
+        // the public bank's outgoing word instead of a stack snapshot.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        let word = if args.is_null() {
+            unsafe { trace.banks.scalars.add(1).read() }
+        } else {
+            unsafe { args.read() }
+        };
+        trace.miss = Some((pc, args.is_null(), word));
+        JIT_STATUS_ENGINE_FAULT
+    }
+
+    // A different table must enter the child and expose its own literal slot.
     unsafe extern "C" fn reject_literal(runtime: *mut c_void, pc: usize) -> i32 {
-        // SAFETY: the invocation below lends this callback the bank prefix.
-        let banks = unsafe { &mut *runtime.cast::<JitBanks>() };
-        let published = pc == 18 && banks.pending == 1;
-        banks.pending = 0;
-        if published {
+        // SAFETY: the synchronous invocation lends the trace and context.
+        let trace = unsafe { &*runtime.cast::<Trace>() };
+        let roots = unsafe { (*trace.ctx).frame_roots };
+        if pc == 18 && !roots.is_null() && roots != trace.banks.roots {
             JIT_STATUS_CANCELLED
         } else {
             JIT_STATUS_ENGINE_FAULT
@@ -387,8 +406,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             Direct(Box::new(site)),
         ];
         if banked {
-            // Child root zero is disjoint from parent root zero even
-            // though its physical window is part of the same bank.
+            // The child's stack slot must not overwrite parent root zero.
             instructions.push(CopyRoot { src: 0, dst: 2 });
         }
         JitBody {
@@ -456,14 +474,11 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     assert_eq!((image.code_bytes(), image.largest_frame()), (text, stack));
     assert_eq!(image.instruction_owner(banked).unwrap().body, 3);
     assert!(image.largest_frame() >= image.entry(0).unwrap().select(true).stack_bytes());
-    let mut roots = [ptr::null_mut(); 3];
-    let mut scalars = [0u64; 3];
-    let mut sites = [u32::MAX; 2];
+    let mut roots = [ptr::null_mut(); 2];
+    let mut scalars = [0u64; 2];
     let mut banks = JitBanks {
-        sites: sites.as_mut_ptr(),
         roots: roots.as_mut_ptr(),
         scalars: scalars.as_mut_ptr(),
-        staged: scalars.as_mut_ptr().wrapping_add(1),
         ..JitBanks::default()
     };
     let table = [1_u64, 0];
@@ -487,58 +502,69 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         assert_eq!((actual, ctx.return_pc, out), (expected, pc, UNWRITTEN));
     }
     let held = ptr::without_provenance_mut(5);
-    // Each lane must independently reject a shortfall, even when the
-    // next lane can absorb its borrow. The last lane can wrap the word.
-    for (caller, owner, [depth, machine, refs, slots], count, status) in [
-        (1, 42, [0, 2, 1, 1], 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 42, [1, 0, 2, 1], 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 42, [1, 1, 0, 2], 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 42, [1, 1, 1, 0], 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 41, [1; 4], 1, JIT_STATUS_CANCELLED),
-        (1, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
-        (3, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
+    let current = JitCapacity::CURRENT;
+    let trap = JitTrap::Trap.status(5).unwrap();
+    let unknown = usize::MAX;
+    // Permission and physical headroom are independent, including on a
+    // banked miss that must replay the evaluated scalar in the public bank.
+    for (caller, owner, permission, limit, count, status) in [
+        (1, 42, JitCapacity::INACTIVE, 0, 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, JitCapacity::RETAINED, 0, 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, current, unknown, 0, JIT_STATUS_ENGINE_FAULT),
+        (3, 42, current, unknown, 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 41, current, 0, 1, JIT_STATUS_CANCELLED),
+        (1, 42, current, 0, 1, trap),
+        (3, 42, current, 0, 1, trap),
     ] {
         let entry = image.entry(caller).unwrap();
-        sites.fill(u32::MAX);
-        roots = [held, ptr::null_mut(), ptr::null_mut()];
-        banks.roots = roots.as_mut_ptr();
+        roots = [held, ptr::null_mut()];
+        scalars = [UNWRITTEN; 2];
+        let mut trace = Trace {
+            banks: JitBanks {
+                roots: roots.as_mut_ptr(),
+                scalars: scalars.as_mut_ptr(),
+                ..JitBanks::default()
+            },
+            ctx: ptr::null(),
+            miss: None,
+        };
         let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
+            ptr::from_mut(&mut trace).cast(),
             unexpected_poll,
-            unexpected_call,
+            reject_call,
             reject_literal,
             unexpected_remember,
         );
-        ctx.stack_limit = 0;
-        ctx.capacity = JitCapacity::available(depth, machine, [refs, slots]);
+        ctx.stack_limit = limit;
+        ctx.capacity = permission;
         ctx.constants = table.as_ptr().cast();
         ctx.constant_owner = owner;
-        ctx.finish = Some(finish);
+        let ctx_ptr = ptr::from_mut(&mut ctx);
+        trace.ctx = ctx_ptr;
         let mut out = UNWRITTEN;
+        let replay = (3, caller == 3, 1);
         if count != 0 {
             // A retained invocation has the same headroom and literal
             // owner but cannot enter the defining image's framed child.
             // SAFETY: the banks cover both routes. The bridge rejects.
-            let rebound = unsafe { entry.select(false).invoke(&mut ctx, [].as_ptr(), &mut out) };
-            assert_eq!(
-                (rebound, ctx.direct_entries, banks.pending),
-                (JIT_STATUS_ENGINE_FAULT, 0, 0)
-            );
-            assert_eq!((out, sites[0]), (UNWRITTEN, u32::MAX));
+            let rebound = unsafe { entry.select(false).invoke(ctx_ptr, [].as_ptr(), &mut out) };
+            assert_eq!((rebound, ctx.direct_entries), (JIT_STATUS_ENGINE_FAULT, 0));
+            assert_eq!(trace.miss.take(), Some(replay));
+            assert_eq!((out, ctx.return_pc), (UNWRITTEN, usize::MAX));
+            scalars[1] = UNWRITTEN;
         }
-        // SAFETY: the live image and table outlast the call. The child's
-        // root, scalar and pending PC fit the supplied windows. No outer arguments or
-        // collecting operations are involved and all helpers reject.
-        let actual = unsafe { entry.select(true).invoke(&mut ctx, [].as_ptr(), &mut out) };
+        // SAFETY: the live image, context, table and complete caller banks
+        // outlast the call. Only the child can reach the literal callback.
+        let actual = unsafe { entry.select(true).invoke(ctx_ptr, [].as_ptr(), &mut out) };
         assert_eq!(actual, status);
         assert_eq!(ctx.return_pc, usize::MAX);
         assert_eq!(out, UNWRITTEN);
         assert_eq!(ctx.direct_entries, counted_private(count));
-        assert_eq!(banks.pending, 0);
-        if caller == 3 {
-            assert_eq!(roots[..2], [held, held]);
-        }
-        assert_eq!(sites[0], if count == 0 { u32::MAX } else { 3 });
+        assert_eq!(trace.miss, (count == 0).then_some(replay));
+        let copied = caller == 3 && count != 0;
+        assert_eq!(roots, [held, if copied { held } else { ptr::null_mut() }]);
+        let replayed = caller == 3 && count == 0;
+        assert_eq!(scalars[1], if replayed { 1 } else { UNWRITTEN });
     }
 }
 
@@ -625,14 +651,13 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         roots[0] = ptr;
         let mut scalars = [index, 0, UNWRITTEN];
         let mut banks = JitBanks {
-            sites: ptr::null_mut(),
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
             ..JitBanks::default()
         };
         let mut context = isolated_context(ptr::from_mut(&mut banks).cast());
         context.capacity = if current {
-            JitCapacity::available(0, 0, [0, 0])
+            JitCapacity::CURRENT
         } else {
             JitCapacity::RETAINED
         };
@@ -745,7 +770,7 @@ fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
             ..JitBanks::default()
         };
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
-        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        ctx.capacity = JitCapacity::CURRENT;
         let mut out = UNWRITTEN;
         // SAFETY: the Buffer, two input roots and complete banks remain live.
         // The return PC identifies the root destination on success.
@@ -883,7 +908,7 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
             unexpected_remember,
         );
         ctx.capacity = if current {
-            JitCapacity::available(0, 0, [0, 0])
+            JitCapacity::CURRENT
         } else {
             JitCapacity::RETAINED
         };
@@ -996,7 +1021,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
                 unexpected_effect,
                 remember_buffer,
             );
-            context.capacity = JitCapacity::available(0, 0, [0, 0]);
+            context.capacity = JitCapacity::CURRENT;
             context.no_host_handles = u8::from(clear);
             context
         };

@@ -37,16 +37,16 @@ fn benchmark_observation_preserves_native_call_routes() {
         let program = engine
             .link(product, &cancel)
             .unwrap_or_else(|error| panic!("link {name}: {error}"));
-        if name != "fibonacci" {
-            // The loop can expand even before a child has grown Scratch.
-            let mut cold = program.runtime(Default::default());
-            assert_eq!(
-                cold.run_entry(&cancel).unwrap().scalar::<i32>(),
-                Some(expected),
-                "{name}"
-            );
-            assert_eq!(cold.jit_entries(), 1, "{name}");
-        }
+        // Only Fibonacci retains physical children: fib(8), then 8 visits
+        // at depth 3 and 12 at depth 6, all private from the first run.
+        let physical = if name == "fibonacci" { 22 } else { 1 };
+        let mut cold = program.runtime(Default::default());
+        assert_eq!(
+            cold.run_entry(&cancel).unwrap().scalar::<i32>(),
+            Some(expected),
+            "{name}"
+        );
+        assert_eq!(cold.jit_entries(), counted_entries(1, physical), "{name}");
         let mut baseline = program.runtime(Default::default());
         baseline.set_public_jit_entries(true);
         assert_eq!(
@@ -67,30 +67,17 @@ fn benchmark_observation_preserves_native_call_routes() {
             Some(expected)
         );
         assert_eq!(actor.jit_entries(), control.jit_entries(), "{name}");
-        // The first run may grow scratch. Observation and its control must
-        // enter the same number of physical bodies, with no interpretation.
-        let transfers = if name == "fibonacci" { 16 } else { 1 };
+        assert_eq!(actor.jit_entries(), cold.jit_entries(), "{name}");
         let counts = actor.take_backend_observation().unwrap();
         assert_eq!(
             (counts.interpreted, counts.jit, counts.aot),
-            (0, transfers, 0)
+            (0, 1, 0),
+            "{name}"
         );
-        if name == "fibonacci" {
-            let before = actor.jit_entries();
-            let result = actor.run_entry(&cancel).unwrap();
-            assert_eq!(result.scalar::<i32>(), Some(expected));
-            // Main and fib(8), then 8 visits at depth 3 and 12 at depth 6.
-            let warm_entries = counted_entries(1, 22);
-            assert_eq!(actor.jit_entries() - before, warm_entries, "{name}");
-        }
-        if name == "calls" {
-            let before = actor.jit_entries();
-            let result = actor.run_entry(&cancel).unwrap();
-            assert_eq!(result.scalar::<i32>(), Some(expected));
-            // The warmed main expands run and the nested mix calls.
-            let physical = 1;
-            assert_eq!(actor.jit_entries() - before, physical, "{name}");
-        }
+        let before = actor.jit_entries();
+        let result = actor.run_entry(&cancel).unwrap();
+        assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
+        assert_eq!(actor.jit_entries() - before, cold.jit_entries(), "{name}");
     }
 
     // These suites expose public named functions rather than main. Keep their
@@ -139,9 +126,8 @@ fn benchmark_observation_preserves_native_call_routes() {
         let mut actor = program.runtime(Default::default());
         for (name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
-            // The observer records each actual frame and warms both banks.
-            // Private calls can reduce the recurrence and discard unused arguments.
-            let physical = if matches!(
+            // The public control counts every call before private expansion.
+            let expected_entries = if matches!(
                 name,
                 "helper" | "concrete_generic" | "call_multi_arg_scalar"
             ) {
@@ -149,7 +135,7 @@ fn benchmark_observation_preserves_native_call_routes() {
                 // Each direct scalar leaf retains its own call poll.
                 1
             } else {
-                entries
+                counted_entries(1, entries)
             };
             let before = actor.jit_entries();
             assert_eq!(
@@ -157,7 +143,7 @@ fn benchmark_observation_preserves_native_call_routes() {
                 expected,
                 "{name}"
             );
-            assert_eq!(actor.jit_entries() - before, physical, "{name}");
+            assert_eq!(actor.jit_entries() - before, expected_entries, "{name}");
         }
     }
 }

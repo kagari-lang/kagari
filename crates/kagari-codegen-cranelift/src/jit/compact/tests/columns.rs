@@ -182,7 +182,7 @@ fn check_absorbed_column([mut caller, mut callee]: [JitBody; 2]) {
         (i32::MIN + 127, 0),
     ] {
         let mut ctx = isolated_context(ptr::null_mut());
-        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        ctx.capacity = JitCapacity::CURRENT;
         let mut out = UNWRITTEN;
         // SAFETY: The single scalar input and output outlive the synchronous call.
         let status = unsafe { entry.select(true).invoke(&mut ctx, &(key as u64), &mut out) };

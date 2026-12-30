@@ -50,7 +50,9 @@ fn dispatch(
         .ins()
         .load(I64, pinned, ctx, offset_of!(JitVmCtx, closures) as i32);
     require(b, directory);
-    let machine = b.ins().band_imm_s(credit, JitCapacity::MACHINE as i64);
+    let machine = b
+        .ins()
+        .icmp_imm_u(IntCC::Equal, credit, JitCapacity::CURRENT.bits() as i64);
     require(b, machine);
     let ordinal = b.ins().load(I16, mem, owner, heap::TAG as i32);
     let tag = b.ins().uextend(I64, ordinal);
@@ -204,7 +206,7 @@ pub(super) fn run(module: &JITModule, ids: &HashMap<&'static str, FuncId>, check
         unexpected_remember,
     );
     ctx.closures = pages.as_ptr();
-    ctx.capacity = JitCapacity::available(0, 1, [0, 0]);
+    ctx.capacity = JitCapacity::CURRENT;
     ctx.closure_count = 91;
     let invoke = |ctx: &JitVmCtx, n, x, tag: u16| {
         let mut owner = Cell {
@@ -224,9 +226,9 @@ pub(super) fn run(module: &JITModule, ids: &HashMap<&'static str, FuncId>, check
     ctx.closures = ptr::null();
     assert_eq!(invoke(&ctx, 4, 17, 9), 2);
     ctx.closures = pages.as_ptr();
-    ctx.capacity = JitCapacity::available(1, 0, [1, 1]);
+    ctx.capacity = JitCapacity::INACTIVE;
     assert_eq!(invoke(&ctx, 4, 17, 9), 2);
-    ctx.capacity = JitCapacity::available(0, 1, [0, 0]);
+    ctx.capacity = JitCapacity::CURRENT;
     ctx.closure_count = 10;
     assert_eq!(invoke(&ctx, 2, i32::MAX, 9), overflow(1));
     assert_eq!(invoke(&ctx, 65_536, 1, 9), overflow(7));

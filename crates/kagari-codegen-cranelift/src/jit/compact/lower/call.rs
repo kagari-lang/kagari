@@ -12,8 +12,8 @@ use kagari_codegen::{compact::graph::Poll, diagnostic::BackendCompileError};
 use kagari_exec::{
     heap,
     jit::{
-        CallArgs, JIT_STATUS_TAIL, JitBanks, JitBody, JitCapacity, JitSlot, JitVmCtx,
-        ScalarSnapshot, origins::Transition,
+        CallArgs, JIT_STATUS_TAIL, JitBody, JitCapacity, JitSlot, JitVmCtx, ScalarSnapshot,
+        origins::Transition,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -21,8 +21,6 @@ use std::mem::{offset_of, size_of};
 const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
-    credit: Option<ir::Value>,
-    renewed: Option<Variable>,
     banked: bool,
     restarted: Variable,
     signature: Option<ir::SigRef>,
@@ -33,31 +31,14 @@ pub(super) struct CallLowering {
 }
 
 impl CallLowering {
-    pub(super) fn credit(&self) -> Result<ir::Value, BackendCompileError> {
-        self.credit
-            .ok_or_else(|| internal_error("call in an unframed leaf"))
-    }
-
-    pub(super) fn new(
-        builder: &mut FunctionBuilder<'_>,
-        credit: Option<ir::Value>,
-        body: &JitBody,
-        renews: bool,
-    ) -> Self {
+    pub(super) fn new(builder: &mut FunctionBuilder<'_>, body: &JitBody) -> Self {
         // Initialize once at ABI entry. Ordinary back edges carry this fact unchanged.
         let restarted = builder.declare_var(types::I8);
         let initial = builder.ins().iconst(types::I8, 0);
         builder.def_var(restarted, initial);
-        let renewed = credit.filter(|_| renews && body.banked()).map(|initial| {
-            let var = builder.declare_var(types::I64);
-            builder.def_var(var, initial);
-            var
-        });
         Self {
             banked: body.banked(),
             restarted,
-            credit,
-            renewed,
             signature: None,
             param_count: body.param_count,
             outgoing_scalars: body.outgoing_scalars,
@@ -76,36 +57,32 @@ pub(super) fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir
     ))
 }
 
-pub(super) fn capacity(
-    builder: &mut FunctionBuilder<'_>,
-    available: ir::Value,
-    demand: u64,
-) -> ir::Value {
-    let balance = builder.ins().iadd_imm_s(available, -(demand as i64));
-    fits(builder, balance)
-}
-
-pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir::Value {
-    let guards = builder
-        .ins()
-        .band_imm_s(balance, JitCapacity::GUARDS as i64);
-    builder.ins().icmp_imm_u(IntCC::Equal, guards, 0)
-}
-
 impl BodyLowering<'_> {
-    // Only the outer physical frame can renew. Opening a private chain
-    // with a partial budget would move repeated misses into its children.
-    // Reserved edges spend no credit and do not constrain renewal.
-    pub(super) fn admission_credit(
-        &mut self,
-        child: usize,
-    ) -> Result<ir::Value, BackendCompileError> {
-        if let Some(var) = self.calls.renewed
-            && !self.compilation.plans[child].checks_capacity
-        {
-            return Ok(self.builder.use_var(var));
+    pub(super) fn current_permission(&mut self) -> ir::Value {
+        self.private_permission(false)
+    }
+
+    pub(super) fn private_permission(&mut self, stable_slot: bool) -> ir::Value {
+        let permission = self.builder.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, capacity) as i32,
+        );
+        let current = self.builder.ins().icmp_imm_u(
+            IntCC::Equal,
+            permission,
+            JitCapacity::CURRENT.bits() as i64,
+        );
+        if !stable_slot {
+            return current;
         }
-        self.calls.credit()
+        let retained = self.builder.ins().icmp_imm_u(
+            IntCC::Equal,
+            permission,
+            JitCapacity::RETAINED.bits() as i64,
+        );
+        self.builder.ins().bor(current, retained)
     }
 
     // All outgoing snapshots end at the next return, including those
@@ -207,10 +184,9 @@ impl BodyLowering<'_> {
         self.load_result(result, out)
     }
 
-    /// A substitution uses only caller values. Only the current activation
-    /// may bypass Runtime, even when no physical storage is available.
+    /// Only the current activation may substitute an installed operation.
     pub(super) fn require_current(&mut self, miss: ir::Block) -> Result<(), BackendCompileError> {
-        let current = fits(&mut self.builder, self.calls.credit()?);
+        let current = self.current_permission();
         self.require(current, miss);
         Ok(())
     }
@@ -283,15 +259,6 @@ impl BodyLowering<'_> {
         self.publish_roots(pc)?;
         let status = self.invoke_call(pc, args, out);
         self.resume(pc, status)?;
-        if let Some(var) = self.calls.renewed {
-            let old = self.builder.use_var(var);
-            let next = self.header_word(self.runtime, offset_of!(JitBanks, renewed_capacity));
-            // Runtime returns either available credit or JitCapacity::INACTIVE
-            // (all bits set). No per-lane admission check is needed here.
-            let inactive = self.builder.ins().icmp_imm_s(IntCC::Equal, next, -1);
-            let credit = self.builder.ins().select(inactive, old, next);
-            self.builder.def_var(var, credit);
-        }
         self.load_result(result, out)
     }
 
@@ -315,9 +282,9 @@ impl BodyLowering<'_> {
         self.transfer(origin, signature, function, &[self.runtime, pc, args, out])
     }
 
-    // The first restart selects the current body, publishes pending callers
-    // and marks the surviving frame for traces. The image stays pinned and
-    // a verified scalar-only frame cannot acquire a managed Guard.
+    // The first restart selects the current body and marks the surviving
+    // frame for traces. The image stays pinned and a verified scalar-only
+    // frame cannot acquire a managed Guard.
     fn tail_call(
         &mut self,
         pc: usize,
@@ -348,7 +315,7 @@ impl BodyLowering<'_> {
         self.enter_local(restart);
         let yes = self.builder.ins().iconst(types::I8, 1);
         self.builder.def_var(self.calls.restarted, yes);
-        self.reset_depth();
+        self.mark_tail();
         // Only the scalar SSA homes are live on restart. Each later
         // effect stages its own inputs before exposing them to Runtime.
         for index in 0..self.calls.param_count {

@@ -1,25 +1,32 @@
-//! Synchronize local SSA references with the shadow bank at transfers.
-//! Physical outgoing roots for a single native frame. Slots below the
-//! staged end are initialized, including holes. Slots above it are null
-//! on standalone public paths. A core may leave stale words there
-//! until publication. Uninitialized words require a pending private frame.
-//! No machine state is needed to track this boundary.
+//! A framed core owns a fixed stack window. Public entries use Runtime
+//! banks and spill suspended callers to a separate reusable stack slot.
 mod placement;
 
-use super::{BodyLowering, Ingress, check_cancel};
+use super::{BodyLowering, Ingress, abi, call::stack_words, check_cancel};
 use crate::{
     internal_error,
-    jit::compact::banks::{bank_word, clear_words},
+    jit::compact::banks::{bank_word, clear_words, offset},
 };
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
+use cranelift_codegen::{
+    cursor::{Cursor, FuncCursor},
+    ir::{self, InstBuilder, MemFlagsData},
+};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    jit::{JitBanks, JitBody, ScalarTerminator},
+    jit::{JitBanks, JitBody, JitVmCtx, ScalarTerminator, ScalarWindow},
     roots::Point,
 };
-use std::mem::offset_of;
+use std::{collections::BTreeMap, mem::offset_of};
+
+#[derive(Default)]
+pub(super) struct Frame {
+    roots: Option<ir::StackSlot>,
+    groups: BTreeMap<u32, u32>,
+    pub(super) scalars: Option<ir::StackSlot>,
+    pub(super) inputs: [ScalarWindow; 2],
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Root {
@@ -30,15 +37,8 @@ pub(super) enum Root {
 }
 
 impl BodyLowering<'_> {
-    // A private invocation cannot resume after a collecting transfer.
-    // Keep the caller's SSA definition through arbitrary joins and loops
-    // unless an operation can replace this particular home.
-    pub(super) fn private_root(
-        &mut self,
-        body: &JitBody,
-        slot: usize,
-        input: Option<ir::Value>,
-    ) -> Root {
+    // Only a noncollecting leaf can retain immutable input pointers.
+    fn leaf_root(&mut self, body: &JitBody, slot: usize, input: Option<ir::Value>) -> Root {
         if let Some(value) = input
             && let Some(facts) = &body.ssa.local_roots
             && facts.usage[slot].writes == 0
@@ -52,110 +52,29 @@ impl BodyLowering<'_> {
         Root::Local(var)
     }
 
-    fn physical_roots(&mut self) -> ir::Value {
-        self.header_word(self.runtime, offset_of!(JitBanks, roots))
-    }
-
     pub(super) fn roots(&mut self) -> ir::Value {
-        if self.pending.is_none() && !self.flow.body.banked() {
-            return self.physical_roots();
-        }
-        let base = self
-            .builder
-            .use_var(self.root_base.expect("physical frame"));
-        if self.flow.body.banked() {
-            return base;
-        }
-        // A scalar-only frame needs storage only for an admitted child
-        // or a managed operation. Its public adapter cannot borrow it.
-        let published = self.physical_roots();
-        let pending = self.pending_depth();
-        self.builder.ins().select(pending, base, published)
-    }
-
-    pub(super) fn pending_depth(&mut self) -> ir::Value {
-        match self.pending {
-            Some(depth) => self
-                .builder
-                .ins()
-                .stack_load(self.pointer, self.pointer, depth, 0),
-            None => self.builder.ins().iconst(self.pointer, 0),
-        }
-    }
-
-    pub(super) fn reset_depth(&mut self) {
-        if let Some(depth) = self.pending {
-            let zero = self.builder.ins().iconst(self.pointer, 0);
-            self.builder.ins().stack_store(self.pointer, zero, depth, 0);
-        }
-    }
-
-    // A banked body always has an admitted prefix. A scalar public
-    // entry can have opaque callback state, so it can only project
-    // a pending frame admitted by its private caller.
-    fn with_frame_banks(&mut self, emit: impl FnOnce(&mut Self, ir::Value)) {
-        if self.pending.is_none() {
-            return;
-        }
-        let pending = self.pending_depth();
-        if self.flow.body.banked() {
-            emit(self, pending);
-            return;
-        }
-        let expose = self.continuation();
-        let next = self.continuation();
-        self.builder.ins().brif(pending, expose, &[], next, &[]);
-        self.enter_local(expose);
-        emit(self, pending);
-        self.builder.ins().jump(next, &[]);
-        self.enter_local(next);
-    }
-
-    fn set_frame(&mut self, pending: ir::Value, roots: ir::Value) {
-        let flags = MemFlagsData::trusted();
-        self.builder.ins().store(
-            flags,
-            pending,
-            self.runtime,
-            offset_of!(JitBanks, pending) as i32,
-        );
-        self.builder.ins().store(
-            flags,
-            roots,
-            self.runtime,
-            offset_of!(JitBanks, roots) as i32,
-        );
-    }
-
-    fn store_frame(&mut self, pending: ir::Value) {
-        let roots = self.builder.use_var(self.root_base.expect("framed entry"));
-        self.set_frame(pending, roots);
+        self.builder
+            .use_var(self.root_base.expect("physical frame"))
     }
 
     pub(super) fn expose_frame(&mut self) {
-        self.with_frame_banks(Self::store_frame);
-    }
-
-    // Cancellation consumes the chain. A successful poll leaves both
-    // the published prefix and the private continuation unchanged.
-    pub(super) fn expose_poll(&mut self) -> Variable {
-        let saved = self.builder.declare_var(self.pointer);
-        let zero = self.builder.ins().iconst(self.pointer, 0);
-        self.builder.def_var(saved, zero);
-        self.with_frame_banks(|this, pending| {
-            let published = this.physical_roots();
-            this.builder.def_var(saved, published);
-            this.store_frame(pending);
-        });
-        saved
-    }
-
-    pub(super) fn restore_poll(&mut self, saved: Variable) {
-        self.with_frame_banks(|this, _| {
-            let roots = this.builder.use_var(saved);
-            let zero = this.builder.ins().iconst(this.pointer, 0);
-            this.set_frame(zero, roots);
-        });
+        if self.out.is_some() {
+            return;
+        }
+        let roots = if self.frame.roots.is_some() {
+            self.roots()
+        } else {
+            self.builder.ins().iconst(self.pointer, 0)
+        };
+        let scalars = self.expose_scalars();
+        for (field, value) in [
+            (offset_of!(JitVmCtx, frame_roots), roots),
+            (offset_of!(JitVmCtx, frame_scalars), scalars),
+        ] {
+            self.builder
+                .ins()
+                .store(MemFlagsData::trusted(), value, self.vmctx, field as i32);
+        }
     }
 
     pub(super) fn enter_roots(
@@ -164,13 +83,38 @@ impl BodyLowering<'_> {
         ingress: &Ingress,
     ) -> Result<(), BackendCompileError> {
         self.root_bindings.reserve(body.refs.len());
-        let costs = if self.root_base.is_some() {
-            placement::costs(self, body)?
-        } else {
-            Vec::new()
-        };
-        if self.root_base.is_some() {
-            self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
+        let first = 1 + usize::from(self.group_out.is_some());
+        if let Some(var) = self.root_base {
+            placement::prepare(self, body)?;
+            if let Ingress::Core {
+                block,
+                receiver,
+                environment,
+            } = *ingress
+            {
+                if environment.is_some() {
+                    return Err(internal_error("borrowed environment in a framed core"));
+                }
+                if body.banked() {
+                    let slot = stack_words(&mut self.builder, self.outgoing_refs.end as usize);
+                    self.frame.roots = Some(slot);
+                    let base = self.builder.ins().stack_addr(self.pointer, slot, 0);
+                    self.builder.def_var(var, base);
+                    let start = first + usize::from(receiver);
+                    for i in 0..body.ref_count {
+                        check_cancel(self.cancel)?;
+                        let value = self.builder.block_params(block)[start + i];
+                        self.store_word(base, i as u32, value)?;
+                    }
+                    clear_words(
+                        &mut self.builder,
+                        base,
+                        body.ref_count as u32..self.outgoing_refs.end,
+                    )?;
+                }
+            } else {
+                self.renew_base();
+            }
         }
         for slot in 0..body.refs.len() {
             check_cancel(self.cancel)?;
@@ -188,7 +132,7 @@ impl BodyLowering<'_> {
                     None
                 } else if let Some(env) = environment {
                     Some(if slot < env.refs {
-                        let base = params[1];
+                        let base = params[first];
                         if body
                             .ssa
                             .local_roots
@@ -200,21 +144,17 @@ impl BodyLowering<'_> {
                         }
                         bank_word(&mut self.builder, base, slot as u32)?
                     } else {
-                        params[3 + slot - env.refs]
+                        params[first + 2 + slot - env.refs]
                     })
                 } else {
-                    Some(params[1 + usize::from(receiver) + slot])
+                    Some(params[first + usize::from(receiver) + slot])
                 };
-                self.private_root(body, slot, input)
-            } else if body.ssa.local_roots.as_ref().is_some_and(|facts| {
-                // Estimate synchronization versus storage in bank words.
-                let usage = facts.usage[slot];
-                costs[slot]
-                    <= usage.reads as usize
-                        + usage.writes as usize
-                        + usize::from(slot < body.ref_count)
-            }) {
-                self.sync_masks[slot / 64] |= 1 << (slot % 64);
+                self.leaf_root(body, slot, input)
+            } else if self
+                .sync_masks
+                .get(slot / 64)
+                .is_some_and(|mask| mask & (1 << (slot % 64)) != 0)
+            {
                 Root::Local(self.builder.declare_var(self.pointer))
             } else {
                 Root::Bank
@@ -232,9 +172,7 @@ impl BodyLowering<'_> {
         if self.root_base.is_none() {
             return Ok(());
         }
-        if self.pending.is_none() && body.banked() {
-            self.renew_base();
-        }
+
         self.reload_roots(Point::before(0))
     }
 
@@ -266,7 +204,7 @@ impl BodyLowering<'_> {
     // return PC itself, after the last pre-instruction GC snapshot.
     pub(super) fn publish_result(&mut self, home: u32) -> Result<(), BackendCompileError> {
         let slot = home as usize;
-        if self.root_base.is_some()
+        if self.out.is_some()
             && let Root::Local(var) = self.root_bindings[slot]
             && self
                 .flow
@@ -298,15 +236,15 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn refresh_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
-        self.reset_depth();
-        if self.flow.body.banked() {
-            self.renew_base();
-        }
+        self.renew_base();
         self.reload_roots(Point::after(pc as u32))
     }
 
     fn renew_base(&mut self) {
-        let base = self.physical_roots();
+        if self.out.is_none() || !self.flow.body.banked() {
+            return;
+        }
+        let base = self.header_word(self.runtime, offset_of!(JitBanks, roots));
         self.builder
             .def_var(self.root_base.expect("physical frame"), base);
     }
@@ -321,6 +259,139 @@ impl BodyLowering<'_> {
             this.builder.def_var(var, value);
             Ok(())
         })
+    }
+
+    // Runtime takes the youngest frame into Scratch before it can collect.
+    // The site is still required even though it owns no machine roots.
+    pub(super) fn runtime_safepoint(&mut self, call: ir::Inst, _pc: usize) {
+        self.register_safepoint(call, &[]);
+    }
+
+    fn register_safepoint(&mut self, call: ir::Inst, roots: &[(ir::StackSlot, u32)]) {
+        if let Some(maps) = self.output.maps() {
+            maps.safepoint(self.builder.func, call, roots, self.tail_slot);
+        }
+    }
+
+    pub(super) fn private_safepoint(
+        &mut self,
+        call: ir::Inst,
+        pc: usize,
+        can_stop: bool,
+    ) -> Result<(), BackendCompileError> {
+        if !can_stop || !self.flow.body.banked() {
+            self.register_safepoint(call, &[]);
+            return Ok(());
+        }
+        if self.root_base.is_none() {
+            return Err(internal_error("collecting call in an unframed leaf"));
+        }
+        let pc = pc as u32;
+        let homes = placement::suspended(
+            self.flow
+                .body
+                .ssa
+                .local_roots
+                .as_ref()
+                .map(|facts| facts.map.as_ref()),
+            self.outgoing_refs.start,
+            pc,
+            self.frame.groups.get(&pc).copied(),
+            self.cancel,
+        )?;
+        let mut roots = Vec::with_capacity(homes.len());
+        if !homes.is_empty() {
+            let slot = self.spill_slot(homes.len());
+            let base = self.roots();
+            for (index, &home) in homes.iter().enumerate() {
+                check_cancel(self.cancel)?;
+                // A core's banked homes already occupy their stack-map
+                // locations. An Entry must copy even unmodified inputs.
+                let at = offset(home, self.pointer.bytes())?;
+                let spill = if self.out.is_some() {
+                    offset(index as u32, self.pointer.bytes())?
+                } else {
+                    at
+                };
+                roots.push((slot, spill as u32));
+                let local = match self.root_bindings[home as usize] {
+                    Root::Local(var) => Some(self.builder.use_var(var)),
+                    Root::Bank if self.out.is_none() => continue,
+                    Root::Bank => None,
+                    _ => return Err(internal_error("collecting call in an unframed leaf")),
+                };
+                // The call already carries its final origin tag. Insert both
+                // the bank read and spill before it, not just the store.
+                let mut cursor = FuncCursor::new(self.builder.func);
+                cursor.goto_inst(call);
+                let value = local.unwrap_or_else(|| {
+                    cursor
+                        .ins()
+                        .load(self.pointer, MemFlagsData::trusted(), base, at)
+                });
+                cursor.ins().stack_store(self.pointer, value, slot, spill);
+            }
+        }
+        self.register_safepoint(call, &roots);
+        // A failed child need not restore the public bank. Leave its
+        // terminal status and fault origin to the ordinary call epilogue.
+        if self.out.is_some() {
+            let control = self.builder.inst_results(call)[0];
+            let failed = abi::failed(&mut self.builder, control);
+            let restore = self.continuation();
+            let done = self.continuation();
+            self.builder.ins().brif(failed, done, &[], restore, &[]);
+            self.enter_local(restore);
+            self.renew_base();
+            self.restore_suspended(homes, roots)?;
+            self.builder.ins().jump(done, &[]);
+            self.enter_local(done);
+            return Ok(());
+        }
+        self.restore_suspended(homes, roots)
+    }
+
+    fn restore_suspended(
+        &mut self,
+        homes: Vec<u32>,
+        roots: Vec<(ir::StackSlot, u32)>,
+    ) -> Result<(), BackendCompileError> {
+        let base = self.roots();
+        let mut next = 0;
+        for (home, (slot, spill)) in homes.into_iter().zip(roots) {
+            check_cancel(self.cancel)?;
+            // An unmapped old word may now be a dangling address. Never
+            // offer it to a later Runtime transition or grouped result.
+            clear_words(&mut self.builder, base, next..home)?;
+            next = home + 1;
+            let binding = self.root_bindings[home as usize];
+            if self.out.is_none() && matches!(binding, Root::Bank) {
+                continue;
+            }
+            let value =
+                self.builder
+                    .ins()
+                    .stack_load(self.pointer, self.pointer, slot, spill as i32);
+            if self.out.is_some() {
+                self.store_word(base, home, value)?;
+            }
+            if let Root::Local(var) = binding {
+                self.builder.def_var(var, value);
+            }
+        }
+        clear_words(&mut self.builder, base, next..self.outgoing_refs.start)
+    }
+
+    fn spill_slot(&mut self, count: usize) -> ir::StackSlot {
+        // A public entry needs at most its largest suspended set. A core
+        // reuses the fixed frame allocated at ingress without repacking it.
+        let slot = *self
+            .frame
+            .roots
+            .get_or_insert_with(|| stack_words(&mut self.builder, count));
+        let size = &mut self.builder.func.sized_stack_slots[slot].size;
+        *size = (*size).max(count as u32 * self.pointer.bytes());
+        slot
     }
 
     pub(super) fn staged_limit(&self, count: u32) -> Result<u32, BackendCompileError> {
@@ -390,16 +461,6 @@ impl BodyLowering<'_> {
                 roots,
                 self.outgoing_refs.start..self.staged_end,
             )?;
-        }
-        Ok(())
-    }
-
-    // A child can borrow the entire suffix through its descendants.
-    // Restore the public entry invariant even when no argument was staged.
-    pub(super) fn clear_outgoing(&mut self) -> Result<(), BackendCompileError> {
-        if !self.outgoing_refs.is_empty() {
-            let roots = self.roots();
-            clear_words(&mut self.builder, roots, self.outgoing_refs.clone())?;
         }
         Ok(())
     }

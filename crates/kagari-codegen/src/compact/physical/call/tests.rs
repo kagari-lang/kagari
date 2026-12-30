@@ -4,8 +4,10 @@ use kagari_exec::{
     abi::representation::{SlotType, ValueType},
     jit::{
         Allocation, AllocationLayout, CallSite, CallTarget, ClosureDispatch, ClosureInputs,
-        Constructor, ConstructorKind, Home, InstalledOp, JitBlock, JitSlot, ScalarOperand,
+        Constructor, ConstructorKind, GroupResult, Home, InstalledOp, JitBlock, JitSlot,
+        ScalarOperand,
     },
+    layout::transport::ScalarGroup,
     numeric_exec::payload::operation::ScalarOperation,
 };
 use kagari_types::{
@@ -83,7 +85,6 @@ fn checked_division_is_a_terminal_failure_not_a_runtime_transition() {
             }
         );
         assert!(f.frame == FrameExposure::Never);
-        assert!(!f.checks_capacity);
     }
     assert_eq!(plan.functions[0].calls.len(), 2);
     assert!(
@@ -107,10 +108,15 @@ fn recursive_stack_checks_do_not_seed_effects_but_a_reservation_miss_does() {
     for f in &plan.functions[..3] {
         assert!(!f.effects.may_collect && !f.effects.may_inspect && !f.effects.may_reenter);
         assert!(f.frame == FrameExposure::DuringCall);
-        assert!(f.checks_capacity);
-        assert!(matches!(f.calls[0].admission, Admission::Check { .. }));
+        assert!(matches!(f.calls[0].admission, Admission::Check));
     }
-    assert!(plan.functions[1].handoff.unwrap().framed());
+    assert!(
+        plan.functions[1]
+            .handoff
+            .unwrap()
+            .inputs()
+            .eq([Input::Context])
+    );
 
     let mut leaf = body(vec![JitInstruction::Allocate(Box::new(Allocation {
         site: Constructor {
@@ -155,9 +161,7 @@ fn recursive_stack_checks_do_not_seed_effects_but_a_reservation_miss_does() {
 }
 
 #[test]
-fn declined_private_edge_is_unknown_even_with_a_present_target() {
-    // The child calls a small recursive target, so it needs a pending
-    // frame. Only its incoming edge exceeds the packed capacity lane.
+fn large_outgoing_windows_do_not_cut_private_edges_or_seed_unknown_effects() {
     let mut child = body(vec![direct(0, 3)]);
     child.outgoing_scalars = 0x8000;
     let plan = schedule(&[
@@ -166,12 +170,52 @@ fn declined_private_edge_is_unknown_even_with_a_present_target() {
         Some(child),
         Some(body(vec![direct(0, 3)])),
     ]);
-    assert!(!plan.functions[2].effects.may_collect);
-    assert!(!plan.functions[2].effects.may_inspect);
-    assert_eq!(plan.functions[2].calls.len(), 1);
-    assert!(plan.functions[1].calls.is_empty());
-    assert_eq!(plan.functions[0].effects, Effects::UNKNOWN);
-    assert_eq!(plan.functions[1].effects, Effects::UNKNOWN);
+    for f in &plan.functions {
+        assert!(!f.effects.may_collect && !f.effects.may_inspect && !f.effects.may_reenter);
+        assert_eq!(f.calls.len(), 1);
+        assert!(matches!(f.calls[0].admission, Admission::Check));
+    }
+}
+
+#[test]
+fn private_group_out_precedes_receiver_or_environment_and_offline_keeps_it_last() {
+    use Input::*;
+
+    let mut child = body(vec![]);
+    child.group_result = Some(GroupResult {
+        words: ScalarGroup::Two([ValueType::I32, ValueType::F64]),
+        root: false,
+    });
+    child.slots = vec![ValueType::I32, ValueType::F64];
+    child.param_count = 2;
+    child.scalar_receiver = true;
+    child.refs = Box::new([SlotType::Value(Ty::array(Box::new(Ty::builtin(
+        BuiltinType::I32,
+    ))))]);
+    child.ref_count = 1;
+    let expected = [Context, Reply, Receiver, Root(0), Scalar(1)];
+    for frame in [FrameExposure::Never, FrameExposure::DuringCall] {
+        let handoff = Handoff::new(&child, frame, None).unwrap();
+        assert!(handoff.inputs().eq(expected));
+    }
+    let imported = Handoff::import(true, 1, 1, true);
+    assert!(imported.inputs().eq([
+        Context,
+        Reply,
+        CaptureRoots,
+        CaptureScalars,
+        Root(0),
+        Scalar(0),
+    ]));
+    child.ref_count = 0;
+    child.refs = Box::default();
+    let function = Function {
+        frame: FrameExposure::Never,
+        handoff: Some(Handoff::new(&child, FrameExposure::Never, None).unwrap()),
+        ..Function::default()
+    };
+    let offline = function.offline(&child, &[]).core.unwrap();
+    assert!(offline.inputs().eq([Context, Scalar(0), Scalar(1), Reply]));
 }
 
 #[test]

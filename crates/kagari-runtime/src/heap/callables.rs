@@ -96,6 +96,7 @@ impl GcHeap {
     ///
     /// # Safety
     /// The receiver must be a live callable in this actor.
+    #[cfg(test)]
     pub(crate) unsafe fn generated_target(
         &self,
         receiver: GcSlot,

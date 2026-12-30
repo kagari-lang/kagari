@@ -1,0 +1,8 @@
+pub fn descend(n: i32) -> i32 {
+    val held = [n, n + 1];
+    if n == 0 {
+        return held[1];
+    }
+    val child = descend(n - 1);
+    child + held[0] + held[1]
+}

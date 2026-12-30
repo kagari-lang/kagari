@@ -1,0 +1,10 @@
+use core::panic::assert;
+
+pub fn check(ok: bool) -> i32 {
+    assert(ok);
+    42
+}
+
+pub fn outer(ok: bool) -> i32 {
+    check(ok) + 1
+}

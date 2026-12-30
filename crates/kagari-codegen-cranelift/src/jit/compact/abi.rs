@@ -16,7 +16,10 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::physical::call::{self, Handoff, Input},
+    compact::{
+        FrameExposure,
+        physical::call::{self, Handoff, Input},
+    },
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
@@ -36,8 +39,9 @@ pub(super) struct Target {
 }
 
 impl Target {
+    /// Exposure still restricts leaf exports and retained substitutions, not the ABI.
     pub(super) fn framed(self) -> bool {
-        self.handoff.framed()
+        self.handoff.frame == FrameExposure::DuringCall
     }
 }
 
@@ -126,12 +130,8 @@ pub(super) fn core_signature(
         check_cancel(cancel)?;
         let ty = match input {
             Input::Scalar(id) => scalar_type(scalar(id)?)?,
-            Input::Root(_) | Input::Receiver | Input::Depth | Input::Credit => types::I64,
-            Input::Context
-            | Input::RootBase
-            | Input::CaptureRoots
-            | Input::CaptureScalars
-            | Input::Reply => pointer,
+            Input::Root(_) | Input::Receiver => types::I64,
+            Input::Context | Input::CaptureRoots | Input::CaptureScalars | Input::Reply => pointer,
         };
         signature.params.push(AbiParam::new(ty));
     }
@@ -143,8 +143,16 @@ pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
     handoff: Handoff,
+    collecting: bool,
     cancel: &CancellationToken,
 ) -> Result<Target, BackendCompileError> {
+    // Imported leaves have no per-binding effect field. Their callers
+    // rely on this exclusion when recording an empty suspended root set.
+    if handoff.frame == FrameExposure::Never && collecting {
+        return Err(internal_error(
+            "collecting target classified as a private leaf",
+        ));
+    }
     let sig = core_signature(module, handoff, |id| Ok(child.slots[id]), cancel)?;
     let id = module
         .declare_anonymous_function(&sig)
@@ -177,15 +185,6 @@ pub(super) fn import_callback(
     }));
     sig.returns.extend(result.into().map(AbiParam::new));
     builder.import_signature(sig)
-}
-
-pub(super) fn credit(builder: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value {
-    builder.ins().load(
-        types::I64,
-        MemFlagsData::trusted(),
-        ctx,
-        offset_of!(JitVmCtx, capacity) as i32,
-    )
 }
 
 /// Only public C entries have the extra word for the completed shape.
@@ -263,21 +262,28 @@ pub(super) fn adapter(
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
+    let flags = MemFlagsData::trusted();
+    let pointer = module.target_config().pointer_type();
+    if output.maps().is_some() {
+        let fp = b.ins().get_frame_pointer(pointer);
+        let stop = b.ins().get_return_address(pointer);
+        b.ins()
+            .store(flags, fp, ctx, offset_of!(JitVmCtx, entry_fp) as i32);
+        b.ins()
+            .store(flags, stop, ctx, offset_of!(JitVmCtx, stop_pc) as i32);
+    }
     // A scalar entry need not have a Runtime bank.
-    let roots = if (core.framed() && body.banked()) || body.ref_count != 0 {
+    let roots = if body.ref_count != 0 {
         root_bank(&mut b, ctx)
     } else {
-        b.ins().iconst(module.target_config().pointer_type(), 0)
+        b.ins().iconst(pointer, 0)
     };
-    let flags = MemFlagsData::trusted();
     let mut inputs = Vec::new();
     for input in core.handoff.inputs() {
         check_cancel(cancel)?;
         inputs.push(match input {
             Input::Context => ctx,
-            Input::Credit => credit(&mut b, ctx),
-            Input::RootBase | Input::CaptureRoots => roots,
-            Input::Depth => b.ins().iconst(types::I64, 0),
+            Input::CaptureRoots => roots,
             Input::CaptureScalars => args,
             Input::Receiver => parameter_word(&mut b, args, 0, body.slots[0], flags)?,
             Input::Root(i) => banks::bank_word(&mut b, roots, i as u32)?,
@@ -289,7 +295,7 @@ pub(super) fn adapter(
     if let Some(maps) = output.maps() {
         maps.direct(b.func, call, Some(Transition::Adapter), core.id, false);
     }
-    let [bits, code] = *b
+    let [code, bits] = *b
         .inst_results(call)
         .first_chunk::<2>()
         .expect("machine result");
@@ -317,9 +323,7 @@ pub(super) fn adapter(
     let mut pc = runtime_control(&mut b, code);
     if matches!(result, Some(JitSlot::Scalar(_))) {
         b.ins().store(MemFlagsData::trusted(), bits, out, 0);
-    } else if !core.framed()
-        && matches!(result, Some(JitSlot::Root(_) | JitSlot::Group(_, Some(_))))
-    {
+    } else if matches!(result, Some(JitSlot::Root(_) | JitSlot::Group(_, Some(_)))) {
         let base = root_bank(&mut b, ctx);
         let home = b.ins().uextend(types::I64, high);
         let offset = b.ins().ishl_imm_u(home, 3);
@@ -327,14 +331,7 @@ pub(super) fn adapter(
         b.ins().store(MemFlagsData::trusted(), bits, address, 0);
         pc = b.ins().band_imm_u(pc, i64::from(u32::MAX));
     }
-    // Runtime can observe the caller again. A successful core may have
-    // borrowed this entire suffix for a chain of private children.
-    // Use the renewed root base, never the one preceding the call.
-    if body.outgoing_refs != 0 {
-        let pointer = module.target_config().pointer_type();
-        let roots = root_bank(&mut b, ctx);
-        banks::clear_words(&mut b, roots, banks::root_window(body, pointer)?)?;
-    }
+
     publish(&mut b, ctx, pc, out, body);
     b.seal_all_blocks();
     b.finalize(module.target_config());

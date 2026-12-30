@@ -182,7 +182,7 @@ impl Execution<'_> {
                         return Err(Fault::InvalidEntry);
                     };
                     self.finish_static(slot, value)?;
-                    self.retire_child(child, self.call_handoff(frame, [0, 0]));
+                    self.release_child(child, self.call_handoff(frame, [0, 0]));
                     // The initializer committed its cell, not the parked access.
                     // Do not replay generated code or rematerialize store inputs.
                     if !self.access_static(frame, &instruction, None)? {

@@ -46,13 +46,12 @@ With Cranelift and Runtime `jit-dump`, the same switch reports
 Backend compilation errors still follow the preparation error path.
 `JIT_DIRECT` in logged invocations and the measured work record can
 identify the first outer call bridge when the first entry is active.
-Without a bridge, a sole planned site is static evidence only. A checked
-miss reports the first failing capacity lane. The first helper can
+Without a bridge, a sole planned site is static evidence only. The first helper can
 be nested and is observed separately. These observations never authorize
 execution or alter the machine interface.
 
-Only unambiguous original ordinary direct calls are attributed. A pending
-or published child and a reentrant invocation have their own credit.
+Only unambiguous original ordinary direct calls are attributed. A private
+child, a VM child and a reentrant invocation are distinct from the outer call.
 Retained entries and recursive copies sharing a word cannot borrow the
 outer observation. A missing batch target is unknown and absence of a
 local route still permits a bound leaf. Match body and word within a
@@ -321,7 +320,7 @@ admission checks remain intact. A total, read-only decision can bypass a
 nested transfer or expose a [guarded allocation](#non-collecting-reservation).
 A bypass retains the call poll. If the return requires only this poll
 after the total decision and a miss enters just the original call, only
-the miss needs child storage. Otherwise check capacity before the decision
+the miss needs child storage. Otherwise check admission before the decision
 and poll before any effect, including deferred work and guarded allocation.
 When argument propagation proves that every path requiring a physical
 call is unreachable, the call is fully eliminated. It retains its poll
@@ -331,10 +330,33 @@ or store can move to the returning path only if no decision depends on
 it and every returning path requires the same sequence. A miss cannot
 follow a committed store.
 
-A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
-may share the invocation context and overlap the caller's outgoing
-area with the child's roots. Check private permission and machine
-stack headroom on the caller side before entering the child's prologue.
+### Private JIT calls
+
+Rust enters generated code only through the platform C ABI. The
+[Cranelift JIT](../architecture/runtime/calls.md#same-image-machine-calls)
+uses one convention for private cores, including recursive and collecting
+calls:
+
+```text
+Fast(ctx, [group_out], [receiver or environment], roots..., typed args...) -> (control, payload)
+```
+
+The selected signature fixes each optional input. `group_out` is caller-owned
+storage for grouped words. A noncollecting closure leaf can borrow capture
+bases; otherwise pass captures by value in the root and scalar prefixes.
+Check control before using any result. Success identifies the actual Return
+and, where applicable, its root home. The payload carries scalar bits or a
+reference word, including a group's root component. Unit needs no value.
+Failure carries status and fault provenance, never a successful payload.
+Protect the complete result before releasing its source. Only the C entry
+publishes `return_pc`; references never use the C scalar output. These JIT
+rules do not change [AOT](aot.md) calling conventions or stack evidence.
+
+Private permission is independent of storage. `CURRENT` allows current-image
+routes and eligible adopted bindings. `RETAINED` permits only eligible
+ordinary stable-slot bindings, not image-local dispatch. `INACTIVE` permits
+neither. Check the selected route's permission and machine stack headroom
+on the caller side before entering the child's prologue.
 A physical bound covers the deepest access from pre-call SP until the next
 checked edge, including linkage, alignment, probes, saves, spills, outgoing
 areas, adapters, exits and unchecked descendants. Count caller-owned areas
@@ -345,35 +367,18 @@ through the call. A bound established at
 caller admission can cover repeated terminal calls. Include
 the largest such callee's final private stack requirement. Without
 that space select a compatible implementation that fits before any
-effects, or report real stack exhaustion. When the child can publish,
-also require a spare frame and both complete bank extents. A pending
-child may reuse the published caller's outgoing scalar storage
-for the current transfer. Preserve partially staged arguments across any
-non-consuming operation. Retain the precise parent PC and all live bank
-contents. Initialize all physical root locals before entry. An unstaged private
-suffix may remain uninitialized until first use. At a control-flow
+effects, or report real stack exhaustion. A checked private miss uses the
+original operation with the evaluated arguments before the child starts.
+No private edge consumes a VM frame or a quota of future calls.
+
+Preserve partially staged arguments across non-consuming operations. At a
 join, a partial argument on even one incoming path can still be a root.
-Losing a definite type does not establish an empty slot. Publication
-initializes skipped slots and includes the youngest frame's full
-outgoing bank without overwriting any staged inputs. Consuming an
-operation retires the entire window logically, including unused inputs.
-The size of an inline clear alone cannot disqualify an unrelated call.
-Before any collection, reentry or error inspection, publish every
-pending frame in order. Protect the receiver through target selection
-and inputs through handoff. Once the child owns its arguments, the
-caller need only retain local roots readable before replacement on
-any continuation. Preserve independently rooted aliases, including
-Host loans and SDK roots. The executing operation retains its inputs
-through their last reads, including any receiver and local array run.
-Protect intermediate roots across further allocations by the same
-operation. On success the verified terminal determines the result slot.
-A private caller may take a copy of a framed child's selected
-reference only while the child is pending. An unframed leaf can pass
-the selected word directly. Protect the result before clearing its
-source or allowing another transition. An internal return must
-leave the outer entry's sentinel untouched. A materialized child returns
-via Runtime, which resolves references by the actual verified return PC.
-Neither path exposes a reference through the C scalar output.
+Losing a definite type does not establish an empty slot. A consuming
+operation retires the whole window, including unused inputs. Protect the
+receiver through selection and inputs through handoff. Retain independent
+aliases, live continuations and any old destination needed until commit.
+The executing operation protects its inputs through their last reads and
+intermediate roots across further allocations.
 `Runtime::jit_entries()` counts transfers from Runtime into JIT code,
 including reentries and faulted entries. A private machine call within or across
 images has no Runtime transfer. The SDK's explicit
@@ -387,29 +392,17 @@ It preserves private binding, expansion, retained dispatch and tier sampling.
 A private machine entry contributes to diagnostic `jit_entries()` only.
 The debugger's observed drive still withholds native capability.
 
-A private leaf without shared staging or stateful transfers needs
-no additional Scratch frame or bank space. Its enabled polls test
-the same token. A requested cancellation on a register-only path
-returns a terminal status through the selected caller, preserving
-the physical call, fault word and taken-edge origin. A checked store
-can commit directly when no subsequent exit can replay the call.
-A later trap keeps the write. A store that needs a Runtime admission
-check still requires a recoverable frame.
+A noncollecting leaf can receive opaque references directly. No root word
+may outlive the noncollecting interval without a protected home. Enabled
+polls test the same token. A checked store can commit directly when no
+subsequent exit can replay the call. A later trap keeps the write.
 
-An unframed leaf can receive opaque references directly. No root word may
-outlive the noncollecting interval without a protected home. Its machine call leaves
-the pending chain and root base untouched. On a terminal trap, publish
-any pending ancestors, preserve the parent's call PC and identify the
-fault by the selected child's image-local body and faulting word.
-Check this obligation for each selected dispatch arm. A stateless
-scalar helper can satisfy it even if arithmetic can trap. Apply the
-same rule after full terminal expansion and across acyclic
-private calls whose entire machine stack requirement is reserved
-before entry. A private failure result carries the original body
-through every unframed child and the call word of the nearest
-physical caller. The public entry conveys that origin in `JitVmCtx::trap_origin`
-on a native trap. Initialize it to zero for each invocation. A fault
-in the physical frame needs no separate origin.
+Each dispatch arm must propagate the selected faulting body and word,
+including expanded operations and taken-edge cancellation. Carry the
+origin through private returns, updating the enclosing call coordinate
+without replacing the fault. The C entry conveys a native trap origin in
+`JitVmCtx::trap_origin`, initialized to zero for each invocation. Do not
+reconstruct faults by walking machine frames that may already have returned.
 
 A scalar recursive edge can use the same [bounded expansion](../architecture/runtime/calls.md#same-image-machine-calls).
 Preserve operand order and checked failures in both children. Each
@@ -424,7 +417,7 @@ selections of an installation. Reuse requires retirement of that unit.
 A terminal call may borrow the live capture prefix across publications
 when the active binding proves that same definition and all its consumed
 dependencies. Its faults retain the defining body's source location.
-A call that can publish a pending frame also requires the actor's binding
+A local arm that can transfer to Runtime also requires the actor's binding
 for that tag to select the current image. Otherwise enter Runtime under
 the receiver's original selection. Missing targets and unassigned tags
 keep ordinary resolution, including in partially assigned groups.
@@ -481,21 +474,55 @@ target and reserves actual frame and bank storage
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.
 
-References never travel through the public scalar ABI. An internal reference return
-writes to the caller's protected slot before clearing the callee's bank. Only an
-external return applies the Host escape check. The Runtime invocation begins with
-`JitBanks`. Between transfers its bases identify the last published
-frame. A private framed entry receives its own reference base and
-unpublished depth. Expose these to Runtime on a stateful transfer
-or native fault. A successful poll preserves the original bases and
-private depth. A noncollecting Native leaf receives the exact argument
-addresses and depth for that operation only. Pending machine
-children consume ingress values before reusing the admitted outgoing
-storage. Staged scalars can remain in SSA across a collection. Only
-initialized operands may be read from borrowed scalar storage. A
-successful stateful callback publishes all pending frames, retires
-the scalar input description and renews all bases. All live references are visible to the ordinary
-collector on every such transfer. No interior address survives a transfer.
+### Synchronous Runtime stops
+
+Each Runtime → JIT entry links one same-thread frame-pointer (FP) segment
+with its VM ingress slot, frozen `NativeView` and stack bounds. Private
+calls stay in that segment.
+Reentry can nest another segment. Only a synchronous stop can expose a
+segment for walking. Never follow a frame pointer into Rust, AOT or another
+segment. Unlink before releasing the code or returning Scratch to its pool.
+
+Every `Private`, `Call`, `Effect` and `Adapter` return site requires an exact
+map in its owning JIT function, including sites with **zero** roots. Reconcile
+Cranelift `UserStackMap` locations with the final site inventory. An omitted
+empty list in compiler output does not waive the image's map requirement.
+A map identifies initialized root homes and, separately, any tail-elision
+word. Polls do not collect or expose the stack for inspection. A successful poll preserves the caller's
+windows. An audited noncollecting leaf borrows only its operation's inputs.
+
+At `Call` or `Effect`, expose only the youngest operation in the ingress VM
+slot. A standalone entry already uses its Runtime banks. For a core, project
+its exact body and initialized root window, including outgoing roots, and
+read only the declared scalar inputs. Preserve the ingress destination and
+lease. Publish the checked operation and its root phase before observation.
+Scratch owns the exposed roots; the stop's map has no duplicate roots.
+Suspended callers contribute their live continuation homes through private
+return maps. Every collector pass must be able to revisit all stopped
+segments alongside VM, scoped and other actor roots.
+
+A synchronous bridge from generated code to a Script child owns a typed,
+non-copyable `BridgeSink`. It binds the caller's leased operation, expected
+result, protected destination and saved drive floor. Direct and converted
+returns validate the complete result before committing once. Nested drives
+do not inherit the sink. Only an external return applies the Host escape
+check. A static initializer completes its cell, not the bridge reply.
+
+On success, reacquire moved banks, copy the core's updated window back and
+restore the ingress before resuming. Reload live references from their
+current homes; no borrowed interior address survives a transfer. On failure
+keep the projected site or failing VM child available for attribution and
+cleanup. Bound both explicit Guard release and unwind by the logical scope's
+saved Guard floor, not the number of VM or machine frames.
+
+Explicit [Script capture](../architecture/runtime/calls.md#capturing-mixed-calls)
+merges physical JIT callers with VM frames, counting each ingress once.
+Adapters, workers and inlined operations add no Script frames. Preserve the
+selected image, word PC and dynamic tail elision independently of the root
+count. On a terminal fault, preserve the failing activation's own restart
+flag before unwinding; a relaying caller must not replace it.
+
+### Managed operations
 
 On little-endian 64-bit targets, direct compact fields and packed array
 elements require independent receiver and member proofs and a matching
@@ -523,24 +550,20 @@ Runtime with the activation and word PC and reloads a scalar output from
 the renewed bank only after success. A certified self-tail restart renews
 the bases as well.
 
-Every observable transition sees the live local roots in the bank.
-Between transitions a generated frame can keep local references in
-SSA, including newly allocated objects and returned values. Materialize
-the required roots before a collecting or stateful operation, a framed
-child, a cancellation poll, a fault or a public return. Preserve staged
-arguments independently. See [root publication](../architecture/runtime/calls.md#same-image-machine-calls).
-After a successful effect, ordinary call or published return, reacquire
-the bank and any local words needed by the continuation, including
-new results. A successful poll and a certified noncollecting leaf
-leave the caller's bank unchanged. Use the current root to read the
-payload. Aliased mutation remains visible and reference stores retain
-their carrier and Host restrictions.
+Between stops a generated frame can keep local references in SSA,
+including newly allocated objects and returned values. Before a private call
+that can stop in Runtime, spill the live continuation to mapped homes. Even
+an allocation-free descendant can miss a stack check and cause the ingress
+banks to be reused or relocated.
+Preserve staged arguments independently. After success restore live values,
+retire dead homes and use the current root to read the payload. Aliased
+mutation remains visible and reference stores retain their carrier and Host
+restrictions. See [root placement](../architecture/runtime/calls.md#same-image-machine-calls).
 
 The [store barrier](codegen-backend.md#managed-reference-stores) can call
-the noncollecting `remember` leaf even below a pending private call or
-from retained code. The leaf preserves both bank bases, roots, values
-and pending frames. It may grow the actor's dirty log, refresh the heap
-borrow and close the reservation ceiling. Generated allocation must
+the noncollecting `remember` leaf inside a private call or from retained
+code. The leaf preserves bank bases, roots and values. It may grow the
+actor's dirty log, refresh the heap borrow and close the reservation ceiling. Generated allocation must
 observe that ceiling. No callback, safepoint, unwind or retry of the
 committed store is permitted.
 
@@ -635,7 +658,7 @@ single-byte ASCII literals reuse immutable process-lifetime objects.
 Only the in-memory JIT can embed those addresses. KBC and offline
 objects use module rows. Ordinary loads can use the outer base only
 for the same owner.
-Otherwise the first read publishes the executing frame at the original
+Otherwise the first read exposes the executing operation at the original
 word. Runtime attaches its exact table before writing the destination.
 Registration cannot collect. Failure unwinds at the read, preserving
 prior effects without restarting the call.
@@ -744,11 +767,11 @@ If reuse is denied the site uses ordinary call admission. See
 [activation](module-activation.md#live-installations-and-call-selection) and
 [execution](execution.md).
 
-A retained general JIT entry can call an adopted unframed leaf
+A retained general JIT entry can call an adopted noncollecting leaf
 implementation through an ordinary stable slot. Keep the original
 argument evaluation and the compatible signature checked at link.
 The adopted implementation supplies its own effect and stack proofs.
-The old caller receives no current-image capacity. Exclusions or
+The old caller receives no current-image permission. Exclusions or
 a sticky reentry failure prevent binding. Cancellation preserves the
 same slot selection and checks the call before entering the target. When the implementation cannot be bound, including for
 insufficient headroom or a stateful replacement, use the ordinary
@@ -762,8 +785,9 @@ against the adopted ordinary callees. Keep the exact caller's captures,
 literals, root maps, return and fault PCs. Rebind only ordinary edges.
 Discard defining-image field reuse across those edges. A surviving
 substitution, installed operation or unproved dependency keeps the
-general route. Both cancellation modes admit independent unframed
-exports. No retained specialization can publish a pending adopted frame.
+general route. Both cancellation modes admit independent noncollecting
+leaf exports. A retained specialization cannot treat its ingress as an
+adopted body.
 
 The frozen JIT snapshot owns the optional batches. The worker uses weak
 references to defining inputs and receives no actor or capture values.
@@ -795,8 +819,8 @@ evaluated arguments.
 ## Non-collecting reservation
 
 A linked JIT constructor can request a slot of its exact allocator class
-from an existing page. The reservation leaf preserves both bank bases
-and the entire pending chain. It cannot collect, reenter or grow storage.
+from an existing page. The reservation leaf preserves the caller's windows
+and cannot collect, reenter or grow storage.
 A miss consumes no slot or charge and executes the original effect at its
 original PC. The ordinary path owns collection, resource faults and
 storage checks. A successful reservation charges the physical stride.
@@ -848,7 +872,7 @@ can move to the first observation that dominates all escapes. No
 intervening fault, mutation, other allocation, unknown call or loop
 may reorder effects. For example, an index can reject a candidate key
 using two coordinates before publishing it. Check the consumer's
-capacity before bypassing it. When a key survives, the original
+admission requirements before bypassing it. When a key survives, the original
 constructor or factory runs at its own PC with the same evaluated
 arguments. Two destinations retaining it see one identity. The bypass
 preserves each call poll and clears the unused home. The physical path

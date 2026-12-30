@@ -137,7 +137,7 @@ fn body(fields: [BuiltinType; 2], read_index: u32) -> JitBody {
 }
 
 #[test]
-fn installed_product_uses_capacity_for_proven_indices_and_replays_the_remapped_window() {
+fn installed_product_checks_permission_and_replays_the_remapped_window() {
     let body = body([BuiltinType::I16, BuiltinType::F32], 0);
     let cancel = CancellationToken::default();
     if !EXECUTION_CANCELLATION {
@@ -178,7 +178,7 @@ fn installed_product_uses_capacity_for_proven_indices_and_replays_the_remapped_w
         };
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.capacity = if current {
-            JitCapacity::available(0, 0, [0, 0])
+            JitCapacity::CURRENT
         } else {
             JitCapacity::RETAINED
         };
@@ -251,7 +251,7 @@ fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
             ..Default::default()
         };
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
-        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        ctx.capacity = JitCapacity::CURRENT;
         if read == 8 {
             ctx.cancel_flag = &REQUESTED;
             ctx.poll = cancel_write;

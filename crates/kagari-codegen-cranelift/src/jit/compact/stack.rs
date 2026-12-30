@@ -2,14 +2,154 @@
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
-    CompiledCode, RelocTarget,
+    CompiledCode, MachBufferFrameLayout, RelocTarget,
     binemit::Reloc,
-    ir::{ExternalName, Function},
+    ir::{self, ExternalName, Function, Opcode, StackSlot, StackSlotKind, types},
 };
 use cranelift_module::{DataDescription, DataId, FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_exec::jit::origins::StackMap;
 use std::slice;
+
+/// Cranelift 0.139 sets FP before probing or saving clobbers, including on
+/// Win64. Require the frame record at [FP, FP + 8], not just an ISA setting.
+pub(super) fn checked_layout(
+    code: &CompiledCode,
+) -> Result<&MachBufferFrameLayout, BackendCompileError> {
+    let text = code.buffer.data();
+    let linked = if cfg!(target_arch = "aarch64") {
+        // Optional BTI C, then stp x29,x30,[sp,#-16]!; mov x29,sp. No signed LR.
+        let text = text.strip_prefix(&[0x5f, 0x24, 0x03, 0xd5]).unwrap_or(text);
+        text.starts_with(&[0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91])
+    } else {
+        text.starts_with(&[0x55, 0x48, 0x89, 0xe5]) // push rbp; mov rbp,rsp
+    };
+    code.buffer
+        .frame_layout()
+        .filter(|layout| linked && layout.frame_to_fp_offset.is_multiple_of(16))
+        .ok_or_else(|| internal_error("invalid Compact JIT frame record"))
+}
+
+/// The pinned emitters use BL/BLR and CALL rel32/register. A jump (including
+/// a machine tail call) cannot own a post-call stack map. Direct targets are
+/// independently checked again after relocation and veneer insertion.
+pub(super) fn is_call(text: &[u8], ret: u32, direct: bool) -> bool {
+    let Some(end) = text.get(..ret as usize) else {
+        return false;
+    };
+    if cfg!(target_arch = "aarch64") {
+        ret.is_multiple_of(4)
+            && end.last_chunk::<4>().is_some_and(|bytes| {
+                let inst = u32::from_le_bytes(*bytes);
+                if direct {
+                    inst >> 26 == 0b100101
+                } else {
+                    inst & !0x3e0 == 0xd63f_0000
+                }
+            })
+    } else if direct {
+        end.last_chunk::<5>().is_some_and(|bytes| bytes[0] == 0xe8)
+    } else {
+        matches!(end.last_chunk::<2>(), Some([0xff, 0xd0..=0xd7]))
+    }
+}
+
+const WORD: u32 = size_of::<u64>() as u32;
+
+pub(super) struct Safepoint {
+    roots: Box<[(StackSlot, u32)]>,
+    tail: Option<StackSlot>,
+}
+
+impl Safepoint {
+    pub(super) fn register(
+        f: &mut Function,
+        call: ir::Inst,
+        roots: &[(StackSlot, u32)],
+        tail: Option<StackSlot>,
+    ) -> Option<Self> {
+        // Never hand an invalid slot or offset to Cranelift's bitset builder.
+        let valid = |slot, offset: u32| {
+            f.sized_stack_slots.get(slot).is_some_and(|data| {
+                data.kind == StackSlotKind::ExplicitSlot
+                    && offset.checked_add(WORD).is_some_and(|end| end <= data.size)
+            })
+        };
+        if !matches!(
+            f.dfg.insts[call].opcode(),
+            Opcode::Call | Opcode::CallIndirect
+        ) || !roots.iter().all(|&(slot, offset)| valid(slot, offset))
+            || tail.is_some_and(|slot| !valid(slot, 0))
+        {
+            return None;
+        }
+        f.dfg.append_user_stack_map_entries(
+            call,
+            roots.iter().map(|&(slot, offset)| ir::UserStackMapEntry {
+                ty: types::I64,
+                slot,
+                offset,
+            }),
+        );
+        Some(Self {
+            roots: roots.into(),
+            tail,
+        })
+    }
+
+    pub(super) fn reconcile(
+        &self,
+        layout: &MachBufferFrameLayout,
+        offset: u32,
+        emitted: &mut slice::Iter<'_, (u32, u32, ir::UserStackMap)>,
+    ) -> Result<StackMap, BackendCompileError> {
+        // Both frame_slot_metadata and UserStackMap use the active SP below
+        // outgoing arguments, slots, spills and saved registers. Neither the
+        // linkage record nor transient probe reach is part of this span.
+        let span = layout.frame_to_fp_offset;
+        let home = |slot, within| {
+            layout
+                .stackslots
+                .get(slot)
+                .and_then(|home| home.offset.checked_add(within))
+                .filter(|base| {
+                    base.is_multiple_of(WORD)
+                        && base.checked_add(WORD).is_some_and(|end| end <= span)
+                })
+                .ok_or_else(|| internal_error("invalid Compact stack map home"))
+        };
+        let tail = self.tail.map(|slot| home(slot, 0)).transpose()?;
+        let mut roots = self
+            .roots
+            .iter()
+            .map(|&(slot, within)| home(slot, within))
+            .collect::<Result<Box<[_]>, _>>()?;
+        roots.sort_unstable();
+        // Empty iterators produce no Cranelift map. Consume exactly one map
+        // for every other site in machine order, never CLIF insertion order.
+        if !roots.is_empty() {
+            let Some((pc, size, map)) = emitted.next() else {
+                return Err(internal_error("missing Compact user stack map"));
+            };
+            if *pc != offset
+                || *size != span
+                || tail.is_some_and(|flag| roots.binary_search(&flag).is_ok())
+                || !map
+                    .entries()
+                    .eq(roots.iter().map(|&home| (types::I64, home)))
+            {
+                return Err(internal_error("mismatched Compact user stack map"));
+            }
+        }
+        Ok(StackMap {
+            offset,
+            span,
+            roots,
+            tail,
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Evidence {

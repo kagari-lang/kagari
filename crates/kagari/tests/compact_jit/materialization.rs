@@ -30,12 +30,27 @@ fn a_rejected_point_still_requires_consumer_admission() {
     let program = link_jit(product, &cancel);
     let positions = program.bind::<(i32,), i32>("positions").unwrap();
     let mut limited = program.runtime(shallow);
+    // The public constructor fits, but the first offer needs a larger window.
+    limited.set_public_jit_entries(true);
     assert_eq!(limited.call(positions, (0,)).unwrap(), 0);
+    limited.start_backend_observation();
     let denied = limited.call(positions, (1,)).unwrap_err();
+    limited.set_public_jit_entries(false);
+    let seen = limited.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted, seen.aot), (2, 0, 0));
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("positions"));
     assert_eq!(at.word_pc(), offer_pc);
+
+    // Neither private offer publishes its point. The two original array
+    // elements must still alias, without charging a public consumer frame.
+    limited.start_backend_observation();
+    let before = limited.jit_entries();
+    assert_eq!(limited.call(positions, (1,)).unwrap(), 1);
+    let seen = limited.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted, seen.aot), (1, 0, 0));
+    assert_eq!(limited.jit_entries() - before, 1);
 }
 
 const KEY_SOURCE: &str = include_str!("../fixtures/embedding/jit/guarded-key.kgr");

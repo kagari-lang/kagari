@@ -1,3 +1,5 @@
+mod script_failure;
+
 use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
     scratch_for, warm_inline_call,
@@ -255,6 +257,17 @@ impl NativeFn for CallerPc {
 
     fn call(ctx: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
         let trace = ctx.capture_backtrace()?;
+        if trace.frames()[0].function().declaration.name() == Some("deep") {
+            assert_eq!(trace.frames().len(), 128);
+            for (i, frame) in trace.frames().iter().enumerate() {
+                assert_eq!(frame.function().declaration.name(), Some("deep"));
+                assert!(!frame.tail_calls_elided());
+                let call = if i == 0 { "caller_pc()" } else { "deep(n - 1)" };
+                let source = frame.source().unwrap();
+                assert_eq!(source_expression(source, HOST_URI, HOST_CLIENT), call);
+            }
+            return Ok(i32::try_from(trace.omitted_frames()).unwrap());
+        }
         assert_eq!(trace.omitted_frames(), 0);
         let expected: &[_] = match trace.frames() {
             [_, _, _] => &[
@@ -416,7 +429,17 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         ..Default::default()
     };
     let mut actor = program.runtime_with_data(limits, 0_i32);
-    // The public-entry control warms all three frame windows.
+    let deep = program.bind::<(i32,), i32>("deep").unwrap();
+    for (n, omitted) in [(127, 0), (128, 1), (132, 5)] {
+        let before = actor.jit_entries();
+        actor.start_backend_observation();
+        assert_eq!(actor.call(deep, (n,)).unwrap(), n + omitted);
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+        let entries = counted_entries(1, n as u64 + 1);
+        assert_eq!(actor.jit_entries() - before, entries);
+    }
+
     // The first child returns zero. Only its sibling reaches the Native callback.
     let trace = program.bind::<(), i32>("trace_entry").unwrap();
     warm_inline_call(&mut actor, trace, &cancel, "trace_entry", second_pc, 4);
@@ -828,12 +851,16 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
 
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(number, (), &cancel).unwrap(), 1);
-    assert_eq!(actor.jit_entries() - before, 3, "reader, initializer, note");
+    assert_eq!(
+        actor.jit_entries() - before,
+        counted_entries(2, 3),
+        "reader, initializer and private note"
+    );
     let before = actor.jit_entries();
     actor.call_with_cancel(store, (), &cancel).unwrap();
     assert_eq!(
         actor.jit_entries() - before,
-        counted_entries(3, 6),
+        counted_entries(2, 6),
         "store, RHS note, initializer, make_items, its note and churn"
     );
     assert_eq!(
@@ -1086,18 +1113,18 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
             "memory:///j05-dynamic.kgr",
             DYNAMIC,
             &[
-                ("interface_poly", 61, 32),
-                ("closure_stateless", 31, 32),
-                ("closure_captured_read", 31, 32),
-                ("closure_captured_cell", 31, 32),
+                ("interface_poly", 61, Some(32), counted_entries(1, 32)),
+                ("closure_stateless", 31, Some(32), 1),
+                ("closure_captured_read", 31, Some(32), 1),
+                ("closure_captured_cell", 31, Some(32), 1),
             ][..],
         ),
         (
             "memory:///j05-values.kgr",
             VALUES,
             &[
-                ("string_eq_equal_distinct", 31, 2),
-                ("string_concat", 2532, 1),
+                ("string_eq_equal_distinct", 31, None, counted_entries(1, 2)),
+                ("string_concat", 2532, None, 1),
             ][..],
         ),
     ] {
@@ -1109,24 +1136,11 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
         let product = compile(uri, &source, &cancel);
         let program = engine.link(product, &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
-        for &(name, value, entries) in cases {
+        for &(name, value, public, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
-            let entries = if matches!(
-                name,
-                "interface_poly"
-                    | "closure_stateless"
-                    | "closure_captured_read"
-                    | "closure_captured_cell"
-            ) {
-                warm_inline_call(&mut actor, function, &cancel, name, value, entries);
-                if name == "interface_poly" {
-                    counted_entries(1, entries)
-                } else {
-                    1
-                }
-            } else {
-                entries
-            };
+            if let Some(public) = public {
+                warm_inline_call(&mut actor, function, &cancel, name, value, public);
+            }
             let before = actor.jit_entries();
             assert_eq!(
                 actor.call_with_cancel(function, (), &cancel).unwrap(),
@@ -1253,20 +1267,15 @@ fn literal_free_wrapper_cannot_lend_the_outer_modules_table_to_its_leaf() {
     let program = link_jit(product, &cancel);
     let select = program.bind::<(bool, bool), StringRoot>("select").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    actor.start_backend_observation();
-    let initial = actor
-        .call_with_cancel(select, (false, false), &cancel)
-        .unwrap();
-    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
-    assert_eq!(actor.string(&initial).unwrap(), "inner");
-    for (local, expected) in [(true, "outer"), (false, "inner")] {
+    // Visit the private wrapper and leaf both before and after the local literal.
+    for (local, expected) in [(false, "inner"), (true, "outer"), (false, "inner")] {
         let before = actor.jit_entries();
         actor.start_backend_observation();
         let result = actor
             .call_with_cancel(select, (local, false), &cancel)
             .unwrap();
         let counts = actor.take_backend_observation().unwrap();
-        assert_eq!((counts.jit, counts.interpreted), (1, 0));
+        assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
         assert_eq!(
             actor.jit_entries() - before,
             counted_entries(1, if local { 1 } else { 3 })

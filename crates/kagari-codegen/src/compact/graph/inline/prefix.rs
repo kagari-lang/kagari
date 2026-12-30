@@ -6,8 +6,7 @@ use crate::compact::graph::{exhausted, values::Values};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
-        BlockParams, DirectCall, JitBody, JitCapacity, JitSlot, JumpKind, NativeEffect,
-        ScalarTerminator as Term,
+        BlockParams, DirectCall, JitBody, JitSlot, JumpKind, NativeEffect, ScalarTerminator as Term,
     },
     numeric_exec::payload::operation::ScalarOperation as Numeric,
 };
@@ -341,9 +340,6 @@ impl Expander<'_> {
         {
             return Ok(false);
         }
-        let Some((need, _)) = JitCapacity::frame(body, site, child) else {
-            return Ok(false);
-        };
         let consumer = self.costs[site.target];
         self.budget.spend(consumer.steps, consumer.bytes)?;
         let mut region = child.clone();
@@ -369,8 +365,7 @@ impl Expander<'_> {
         }) else {
             return Ok(false);
         };
-        let Some(range) = splice::apply(body, &region, site, block, pos, Some((blocks, need)))
-        else {
+        let Some(range) = splice::apply(body, &region, site, block, pos, Some(blocks)) else {
             return Ok(false);
         };
         for (b, block) in region.blocks.iter().enumerate().rev() {

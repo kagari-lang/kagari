@@ -2,15 +2,15 @@
 
 ## Status and links
 
-**Candidate design, not a change to the shipped ABI.** [Measurement A](../../../performance/architecture/native.md#ranked-experiments).
+**Backend evidence and open acceptance.** [Priorities](../../../performance/architecture/native.md#ranked-experiments).
 [Overview](../architecture-overview.md) · [Current native execution](../../../architecture/native.md) ·
 [Backend contract](../../../spec/codegen-backend.md) · [JIT](../../../spec/jit.md) · [AOT](../../../spec/aot.md)
 
 Test a per-use contract against actual emitted code, not a shared builder.
-[11](native-optimizer.md) owns transformations; [native calls](../native-call-abi.md)
-own the deferred protocol. [07](execution-engine.md) and [07a](execution-data-model.md)
-own execution order and storage. [Full pending publication](../../../spec/execution.md#optimized-synchronous-calls)
-remains mandatory until joint cutover. No change to Native or LLVM work order.
+[11](native-optimizer.md) owns transformations; the [native call proposal](../native-call-abi.md)
+tracks private call acceptance. [07](execution-engine.md) and [07a](execution-data-model.md)
+cover execution order and storage. The [JIT stop contract](../../../spec/jit.md#synchronous-runtime-stops)
+applies to Cranelift JIT, not to either offline producer.
 
 ## Goal and non-goals
 
@@ -24,7 +24,7 @@ ABI, sandbox, deoptimization, suspended stacks or assumed coverage parity.
 
 | Route today | Evidence available | What it cannot establish |
 | --- | --- | --- |
-| [Cranelift JIT](../../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) | [Plan](../../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) chooses local edges and reachable imports. [Physical stack evidence](../../../../crates/kagari-codegen-cranelift/src/jit/compact/stack.rs) separates adapters and cores and checks direct targets after fixup. | Stack evidence does not verify all site operands, return paths or indirect data flow. A public adapter's address or size is not the private target. |
+| [Cranelift JIT](../../../../crates/kagari-codegen-cranelift/src/jit/compact.rs) | [Plan](../../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) chooses local edges and reachable imports. [Stack evidence](../../../../crates/kagari-codegen-cranelift/src/jit/compact/stack.rs) checks direct targets after fixup. [Final maps](../../../../crates/kagari-codegen-cranelift/src/jit/compact/origins.rs) identify exact return sites. | Stack evidence does not verify all site operands, return paths or indirect data flow. A public adapter's address or size is not the private target. |
 | [Cranelift object](../../../../crates/kagari-codegen-cranelift/src/object.rs) | SDK specializes eligible Core uses. Independent workers must cover every projected row, reject external text relocations and emit standalone context calls. One publisher orders the sparse table. [Product::link](../../../../crates/kagari/src/program/aot.rs) hashes the DLL and keeps object bounds. | No linked JIT graph and no LLVM-style text reconciliation. A matching digest cannot justify adding cross-object private edges. |
 | [LLVM module](../../../../crates/kagari-codegen-llvm/src/lib.rs) | `Unsupported::Interpret` rolls back unsupported bodies before tools run. [Win64 reconciliation](../../../../crates/kagari-codegen-llvm/src/win64.rs) matches selected exports, fixed frames, stack reports, unwind extents, constants, probes and surviving local calls. | [COFF references](../../../../crates/kagari-codegen-llvm/src/win64/text.rs) do not enumerate indirect context calls or identify their live inputs. The trusted lowering still owes those. Static prohibits updates, not callbacks or interpreted children. |
 
@@ -37,8 +37,8 @@ Two source findings motivate the split, not performance claims:
   [`checked_index`](../../../../crates/kagari-codegen/src/compact/physical/access.rs)
   with different evidence. This does **not** prove an extra machine branch.
 - [Schedule and Function::offline](../../../../crates/kagari-codegen/src/compact/physical/call.rs)
-  tie cycles to frame exposure and can make a whole caller physical for one
-  missing core. Then [LLVM direct](../../../../crates/kagari-codegen-llvm/src/function/abi.rs)
+  restrict offline core eligibility to complete scalar DAGs. One missing core
+  can put a whole caller on the C path. Then [LLVM direct](../../../../crates/kagari-codegen-llvm/src/function/abi.rs)
   routes even hot scalar `step` through Runtime if cold `explain` lacks a core.
   Separate eligibility per edge, but keep the existing conservative route until
   a mixed caller pays for its adapter, exits and actual stack peak.
@@ -85,8 +85,8 @@ Exec, with the code allocation
   variant, leased selection, descriptors, provider and type environment against
   those requirements. An unchanged [v1 factory](linking-and-code-management.md)
   invoked under v2 captures v1 code with v2 descriptors; under v3 its ordinary
-  calls use v3 slots. Resolve [07a's `SiteKey`](execution-data-model.md#3-segment-starts-not-per-call-links)
-  from that ingress and pinned view, never the latest slot. A private import
+  calls use v3 slots. Resolve [stopped JIT sites](execution-data-model.md#3-segment-starts-not-per-call-links)
+  by exact return PC in the pinned view, never the latest slot. A private import
   names its definition in that artifact, not a public dispatch row. Use a real
   boundary if the binding cannot be recovered.
 
@@ -157,7 +157,7 @@ independent evidence.
   records through finalization; reconcile the final target or a bounded
   transparent veneer before constructing the unsafe image. For indirect edges
   require a dominating check of the same pinned endpoint and full signature
-  contract (no v1 cursor-mask variants), with no reload of the target between
+  contract, with no reload of the target between
   check and branch. Unknown inserted call or opaque fixup: no new private route.
   Check x64 and arm64 independently.
 - **Reloadable AOT:** keep standalone calls through the context, stable sparse
@@ -189,12 +189,12 @@ whole adjustment; a transient probe need not stay live.
 [Cranelift](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/machinst/abi.rs#L2424-L2445)
 also accounts for setup before the next check. An IR entry test can be too late.
 
-**Stack controls.** Compare [caller-side admission](../../../architecture/runtime/calls.md#same-image-machine-calls)
-with the conservative credit baseline retained for images without SP checks.
-With 64 KiB usable and an unrelated 128 KiB frame, the baseline buys no
-pending child, even a 1 KiB one. Also measure uniform tiny recursion where
-extra checks may lose. Test per-binding bounds against the pinned export
-maximum before changing the directory. Keep permissions and Scratch separate.
+**Stack controls.** For [caller-side admission](../../../architecture/runtime/calls.md#same-image-machine-calls),
+check the selected local peak independently of unrelated frames. With 64 KiB
+usable, a 1 KiB checked local target can fit even if another needs 128 KiB.
+Indirect JIT bindings use the pinned export maximum. Check exact thresholds,
+probe reach and refusal before the prologue. Neither `CURRENT` nor `RETAINED`
+grants stack bytes or Scratch capacity.
 
 ### 5. Admit and retire one coherent product
 
@@ -206,8 +206,8 @@ maximum before changing the directory. Keep permissions and Scratch separate.
 | Invocation | [Runtime](../../../../crates/kagari-runtime/src/vm/jit.rs) freezes visibility, checks exclusions, retained eligibility, sticky failure, dynamic authority, Scratch and actual thread headroom. Use one selected address/bound pair. Reprobe on reentry. Observation without machine capability and AOT scheduling stay interpreted where permitted. |
 
 **Deployment choice.** Keep `aot-load` compiler-free with defaults disabled.
-At cutover extend the [manifest](../../../../crates/kagari-exec/src/native_bundle.rs)
-with indispensable address-free site/contract slices. Require one trusted
+If offline coverage needs additional sites, extend the [manifest](../../../../crates/kagari-exec/src/native_bundle.rs)
+only with indispensable address-free site/contract slices. Require one trusted
 producer association after final link: **exact checked bytecode identity,
 effective cancellation, target, Runtime/helper ABI and build contract, update
 mode, canonical sparse rows, site and contract slices, exact native image**.
@@ -226,41 +226,25 @@ exact old bodies and current ordinary calls without starting a JIT.
 
 **Invalidation is not release.** Like [HotSpot registration](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/ci/ciEnv.cpp#L1038-L1046),
 recheck dependencies at installation. Follow [06](linking-and-code-management.md) for
-publication races and last-reader refunds. Adding inspection under `A → B → C`
-can revoke A even with identical types and zero roots. Remove stale selectors
+publication races and last-reader refunds. A changed collecting edge under
+`A → B → C` can invalidate A's live-home proof even with identical types. Remove stale selectors
 from the successor; pin code, sites, layouts and providers through cleanup.
 
 ### Trial design
 
-Compare [both JSON sites](execution-engine.md#trial-json-token-exits) in Cranelift JIT. The
-[32.6% publication and 28.7% Native groups](../../../performance/architecture/native.md#independent-stacks-on-the-ordinary-worker) are samples, not savings.
-Fix signatures, stack checks, staging and [short hits](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs).
+Use [both JSON sites](execution-engine.md#trial-json-token-exits) to exercise the
+ordinary JIT entry. Distinguish [short hits](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs)
+from allocating exits. Verify the final `Private`, `Call`, `Effect` and
+`Adapter` map inventory against emitted `UserStackMap` homes, including
+explicit empty maps. Reject missing, extra, duplicate or mismatched sites.
+Check that the leased view resolves the exact return PC, including across
+non-contiguous batches, and that a tail flag is never a root.
 
-**C is forbidden through production invocation.** [Execution](../../../spec/execution.md#optimized-synchronous-calls)
-and [Exec's unsafe entry contract](../../../../crates/kagari-exec/src/jit.rs#L1835-L1852) require full
-publication. Use a non-deployable harness with a distinct unsafe entry, callback
-contract and [collector root provider](execution-data-model.md#token-stop), never a flag on
-`JitCode::invoke` or a production image. Without those proofs run A/B only.
-
-| Arm | Same evaluated slice and allocating miss |
-| --- | --- |
-| A · shipped | [Invocation::helper](../../../../crates/kagari-runtime/src/vm/jit.rs) materializes any pending chain, then [call_from_jit](../../../../crates/kagari-runtime/src/vm/jit/call.rs) uses the linked operation and ordinary banks. |
-| B · adapter control | Keep full publication. Use a bounded Runtime view (leased site, receiver home, two offsets, result home) over published storage. Share the installed checks, range, builder, copy and exit logic with C. Price B−A separately. |
-| C · publication only | Before consuming pending state, resolve [11's final maps](native-optimizer.md#slice-exit-proof) along the actual PC chain. Use the same view over [07a's dense roots](execution-data-model.md#token-stop). Compare C−B within matched routes. |
-
-C excludes inspection, reentry, implicit top-frame access, pending Guard cleanup,
-original bank growth and unproved [return reloads](native-optimizer.md#slice-exit-proof).
-Unsupported chain or optional reserve miss: choose full before transfer. Reject
-malformed evidence. [Faults](execution-engine.md#trial-json-token-exits) restore exact sites without replay.
-
-**Private success.** Take and reset both `inputs` descriptors; retire the whole
-outgoing window including surplus roots and staging. Preserve private depth,
-root offset and initialized ancestor PCs. Restore the [shared prefix](../../../../crates/kagari-exec/src/jit.rs#L1436-L1495)
-to the last published frame (`JitBanks.pending = 0`, renewed bases and heap
-access). Children always report `renewed_capacity = INACTIVE`, even if Scratch
-still looks like the outer frame. Never reset private depth or finish an
-unpublished child. Test immediate private return and a [zero-input call](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs#L158-L169)
-that writes no descriptor, publishes the right chain once, then returns.
+At the allocating exit check [Scratch and suspended homes](execution-data-model.md#token-stop)
+through collection, reentry and a subsequent zero-input call. Verify that
+scalar input descriptors are consumed once, no dead root is resurrected and
+[continuing callers reload](native-optimizer.md#slice-exit-proof) before use.
+A fault must retain the original site without retrying the operation.
 
 ### 6. Independent control and its limits
 
@@ -277,26 +261,18 @@ identity and reject mixed 41/42 products. No GC, machine probe or deployment pro
    Mutate one relocation, site, signature, unwind extent or bound at a time.
    Require rejection at its owner with no partial publication. Add real shallow
    stack, large cold frame, checked recursion and stale-worker controls.
-2. **Cut over by contract, not by emitter convenience.** Amend affected specs,
-   invalidate disposable products and migrate all participating consumers under
-   the [ABI gates](../native-call-abi.md#remaining-steps-and-acceptance). Replace
-   pending PCs, credit and publish/finish together, never dual-publish. Preserve
-   [pending cases](../../../../crates/kagari/tests/compact_jit/pending.rs) and the
+2. **Check each backend independently.** Apply the
+   [ABI gates](../native-call-abi.md#remaining-steps-and-acceptance) to JIT
+   [private calls](../../../../crates/kagari/tests/compact_jit/pending.rs). Keep the AOT
    [14 KiB package oracle](../../../../crates/kagari/src/aot/compact/tests.rs): fail
    at `consume` for 2048, then 42 for 1024 on the same actor. Require real
    compiler-free Windows DLL runs, nested GC, both entry policies, retained
    closures and [last-reader refund](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs).
    Ignored LLVM tests, IR and cross-link alone do not close deployment.
-3. **Price before cutover.** Same KBC, wrapper, inputs, inlining, checks, heap
-   and allocation policy. Alternate fresh Release pairs plus A/A. Separate
-   build, verify, eager link, first unobserved result, warm 30+11 and post-edit
-   recovery. [JSON went from 1,019 Runtime entries to 2](../../../performance/architecture/native.md#a-third-unobserved-call-after-two-calls).
-   In separate diagnostics scope the requested invocation even without a private
-   wrapper proof. Split by actual variant, depth (including zero), hit/miss and
-   site. Count lookup/argument work, publishes/finishes, saved registers, slots
-   copied/reloaded/scanned, construction bytes, polls and collections. Check
-   later route changes, stack peak, text/maps, scratch and tails. Require actual
-   C exits at **positive pending depth at both sites**, not just wrapper entries
-   or depth-zero hits. Reject attribution if provider work or routing differs.
-   C must beat **both B and A** repeatedly beyond A/A noise. Require parity on held-out
-   string clients, Richards and CD; reject [scorecard](../../native-execution.md#scorecard) cost shifts.
+3. **Measure actual transfers.** Hold KBC, inputs, inlining, checks, heap and
+   allocation policy fixed. Separate build, link, first call, warm execution
+   and post-edit recovery. Attribute general exits by site and actual private
+   depth, not wrapper counts. Account for stack peaks, text, maps, Scratch,
+   copied, reloaded and scanned slots, provider work and collection tails.
+   Check held-out string clients, Richards and CD against the
+   [scorecard](../../native-execution.md#scorecard).

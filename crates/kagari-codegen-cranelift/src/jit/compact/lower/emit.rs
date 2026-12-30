@@ -32,7 +32,7 @@ fn fp_type(bits: u32) -> Type {
 
 impl BodyLowering<'_> {
     /// Both arguments and the result use the same ABI type. No Runtime
-    /// state is exposed and pending frames stay private to the caller.
+    /// state is exposed and no collection or reentry is possible.
     fn scalar_leaf(
         &mut self,
         ty: Type,

@@ -1,5 +1,5 @@
-//! Short, non-collecting accesses to admitted Runtime banks.
-//! Never retain a bank base or interior pointer across a stateful callback.
+//! Managed operations use the current frame's roots and scalar inputs.
+//! Never retain a Runtime bank or heap interior pointer across a callback.
 
 mod bulk;
 mod numeric;
@@ -104,6 +104,9 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         self.publish_roots(pc)?;
         self.effect_inputs(inputs)?;
+        if output.is_some() {
+            self.reserve_scalars()?;
+        }
         let signature = self.site_callback();
         let origin = Transition::Effect(pc as u32);
         let word = self.builder.ins().iconst(self.pointer, pc as i64);
@@ -111,9 +114,8 @@ impl BodyLowering<'_> {
         let status = self.transfer(origin, signature, callback, &[self.runtime, word]);
         self.resume(pc, status)?;
         if let Some(ids) = output {
-            // A successful stateful helper has published every pending frame.
             self.flow.group_types(ids)?;
-            let base = self.physical_scalars();
+            let base = self.scalar_bank();
             for &dst in ids.as_slice() {
                 let home = u32::from(self.flow.scalar_home(dst)?);
                 let bits = self.builder.ins().load(
@@ -157,10 +159,6 @@ impl BodyLowering<'_> {
         self.load_root_at(self.root_input_home(args, index)?)
     }
 
-    fn private_roots(&self) -> bool {
-        self.root_base.is_none()
-    }
-
     pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         match self.root_bindings.get(src as usize) {
             Some(&Root::Capture(base)) => return bank_word(&mut self.builder, base, src),
@@ -168,8 +166,8 @@ impl BodyLowering<'_> {
             Some(&Root::Local(var)) => return Ok(self.builder.use_var(var)),
             Some(Root::Bank) | None => {}
         }
-        if self.private_roots() {
-            return Err(internal_error("unknown private root"));
+        if self.root_base.is_none() {
+            return Err(internal_error("unknown leaf root"));
         }
         let roots = self.roots();
         bank_word(&mut self.builder, roots, src)
@@ -198,8 +196,8 @@ impl BodyLowering<'_> {
             self.builder.def_var(var, value);
             return Ok(());
         }
-        if self.private_roots() {
-            return Err(internal_error("unknown private root"));
+        if self.root_base.is_none() {
+            return Err(internal_error("unknown leaf root"));
         }
         let roots = self.roots();
         self.store_word(roots, dst, value)
@@ -502,7 +500,7 @@ impl BodyLowering<'_> {
         let scalars = self.spill_window(args.scalars)?;
         let base = self.roots();
         let refs = self.builder.ins().iadd_imm_s(base, i64::from(receiver) * 8);
-        let pending = self.pending_depth();
+
         let sig = abi::import_callback(
             self.module,
             &mut self.builder,
@@ -516,7 +514,11 @@ impl BodyLowering<'_> {
             types::I32,
         );
         let target = self.builder.ins().iconst(types::I32, i64::from(slot));
-        let committed = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars, pending]);
+        let committed = self.invoke(
+            sig,
+            leaf,
+            &[self.runtime, target, refs, scalars, self.guard_floor],
+        );
         self.require(committed, miss);
         Ok(())
     }

@@ -21,6 +21,7 @@ use crate::{
         arrays::Element,
         call::{CallHandoff, CallPrefix, Reply, ScriptCall},
         interfaces::{InterfaceDispatch, InterfaceMode},
+        native::guard::GuardFloor,
         roots::RootSite,
     },
 };
@@ -30,14 +31,16 @@ impl Execution<'_> {
     /// failing frame live for the enclosing execution boundary to diagnose.
     ///
     /// # Safety
-    /// The top frame is an entered native caller, `pc` its projected call site,
-    /// and `args` is null for outgoing banks already staged in Scratch, or
+    /// The top slot describes the calling entry or projected core, `pc` its
+    /// verified call site. `args` is null for banks already staged in Scratch, or
     /// points to a readable canonical snapshot for a scalar-only call.
+    /// A machine Guard uses its logical entry mark, not the projected slot.
     pub(super) unsafe fn call_from_jit(
         &mut self,
         pc: usize,
         args: *const u64,
         origin: &mut FaultOrigin,
+        guard_floor: Option<GuardFloor>,
     ) -> Result<Option<Reply>, Fault> {
         let caller = *self.scratch.frames.last().expect("native caller");
         // Only retained callers need a separate owner across reentry.
@@ -113,7 +116,7 @@ impl Execution<'_> {
             }
             self.check_cancel()?;
             return self
-                .call_linked_native(caller, result, linked, handoff)
+                .call_linked_native_at(caller, result, linked, handoff, guard_floor)
                 .map(Some);
         }
         if !matches!(

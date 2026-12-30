@@ -1,8 +1,16 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::word::ResultSlot;
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 
 use crate::{
     code::{
@@ -11,6 +19,7 @@ use crate::{
     },
     error::RuntimeErrorKind,
     heap::{GcHeap, GcSlot},
+    native::binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult},
     vm::{
         CallFrame, Execution, ExecutionError, Fault, FaultOrigin, RuntimeLimits, Value, Vm,
         call::ScriptCall,
@@ -111,6 +120,71 @@ fn enter_callback(execution: &mut Execution<'_>, slot: FunctionRef) -> Result<()
 }
 
 #[test]
+fn slow_guard_uses_the_leaf_mark_and_restores_the_handoff_before_reporting_failure() {
+    let cancel = CancellationToken::default();
+    let (mut vm, main, _) = fixture(&cancel, RuntimeLimits::default());
+    let declaration = DefinitionId::root(ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap())
+        .and_then(|root| root.child(DefinitionKind::Struct, "Guard", 0))
+        .unwrap();
+    let mut linked = PreparedNativeCall {
+        invoker: NativeInvoker::Guard(Probe),
+        selected: Box::default(),
+        signature: Signature {
+            params: vec![Ty::structure(NominalTy {
+                declaration,
+                arguments: vec![],
+                associated_types: Default::default(),
+            })],
+            result: Ty::builtin(BuiltinType::Unit),
+        },
+        argument_counts: [1, 0],
+        payload_tags: Box::default(),
+        result: PreparedNativeResult::Unit,
+    };
+    vm.with_execution([1, 1], &cancel, |execution| {
+        execution.enter(main, &[]).unwrap();
+        let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        let mut slow = |execution: &mut Execution<'_>, operation, floor| {
+            linked.invoker = NativeInvoker::Guard(operation);
+            let frame = execution.scratch.frames[0];
+            let handoff = execution.call_handoff(frame, [0, 0]);
+            execution.scratch.refs.push(owner);
+            let result =
+                execution.call_linked_native_at(frame, ResultSlot::Unit, &linked, handoff, floor);
+            assert!(execution.scratch.refs.is_empty());
+            result.map(drop)
+        };
+        slow(execution, Probe, None).unwrap();
+        assert!(!execution.scratch.frames[0].plain_caller_return());
+        slow(execution, Leave, None).unwrap();
+        let parent = execution.scratch.guard_mark();
+        slow(execution, Probe, Some(parent)).unwrap();
+        assert!(execution.scratch.frames[0].plain_caller_return());
+        let child = execution.scratch.guard_mark();
+        assert_conflict(slow(execution, Leave, Some(child)));
+        assert_conflict(slow(execution, Leave, None));
+        assert_eq!(state(execution.heap, owner), 1);
+        execution
+            .try_guard_at(owner, Leave, Machine, parent)
+            .unwrap();
+        execution
+            .try_guard_at(owner, Probe, Machine, parent)
+            .unwrap();
+        slow(execution, Leave, Some(parent)).unwrap();
+        assert_eq!(state(execution.heap, owner), 0);
+
+        // Model cancellation after the entrance poll. It outranks a failed leave.
+        cancel.cancel();
+        let result = slow(execution, Leave, Some(parent));
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(result, Err(Fault::Cancelled)));
+        } else {
+            assert_conflict(result);
+        }
+    });
+}
+
+#[test]
 fn logical_scopes_bound_leave_compaction_and_tail_replacement_without_tagging_ingress() {
     let cancel = CancellationToken::default();
     let (mut vm, main, _) = fixture(&cancel, RuntimeLimits::default());
@@ -188,7 +262,11 @@ fn temporary_above_a_guard_blocks_edits_until_the_nested_drive_exits() {
             execution
                 .with_native_suffix(|execution| {
                     assert_eq!(execution.scratch.guard_floor, drive);
-                    assert!(execution.try_guard_leaf(owner, Probe, 1).is_none());
+                    assert!(
+                        execution
+                            .try_guard_at(owner, Probe, Machine, drive)
+                            .is_none()
+                    );
                     enter_callback(execution, helper)?;
                     assert!(matches!(
                         execution.guard_at(owner, Leave, Machine, machine),
@@ -314,7 +392,12 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
             Err(Fault::InvalidEntry)
         ));
         execution.enter(main, &[]).unwrap();
-        assert!(execution.try_guard_leaf(owner, Probe, 0).is_none());
+        let mark = execution.scratch.guard_mark();
+        assert!(
+            execution
+                .try_guard_at(owner, Probe, Machine, mark)
+                .is_none()
+        );
         assert_eq!(state(execution.heap, owner), 0);
         assert!(matches!(
             execution.guard_operation(owner, Probe),

@@ -1,4 +1,8 @@
 use super::*;
+use crate::compact::jit::validate;
+use kagari_exec::jit::origins::{
+    Function as MachineFunction, Part, ReturnSite, StackMap, Transition,
+};
 
 impl JitCache {
     /// Simulate an empty optional cache without changing the program.
@@ -160,6 +164,191 @@ fn bounded_pressure_pass_crosses_live_prefix_and_refunds_after_the_last_reader()
     }
 }
 
+fn machine_function(start: usize, body: u32, transition: Transition) -> MachineFunction {
+    MachineFunction {
+        start,
+        bytes: 4,
+        body,
+        runtime_body: body,
+        part: Part::Core,
+        returns: Box::new([ReturnSite {
+            offset: 4,
+            transition,
+        }]),
+        stack_maps: Box::new([StackMap {
+            offset: 4,
+            span: 32,
+            roots: Box::new([0, 8]),
+            tail: Some(16),
+        }]),
+        faults: Box::default(),
+        positions: Box::default(),
+    }
+}
+
+#[test]
+fn installation_requires_exact_maps_even_for_zero_roots() {
+    let check = |function: MachineFunction| {
+        let mut input = empty();
+        input.ssa.origin = Some(7);
+        // SAFETY: only exercise metadata validation; these synthetic machine
+        // addresses and intentionally malformed maps are never executed.
+        let image = unsafe {
+            JitImage::new(vec![Some(JitEntry::new(unit, 16384, 4))], Arc::new(Code))
+                .with_functions(vec![function])
+        };
+        validate(&image, &[Some(input)], 1, 1, &CancellationToken::default())
+    };
+    let site = |transition| {
+        let mut f = machine_function(100, 0, transition);
+        f.runtime_body = 7;
+        f
+    };
+    for transition in [
+        Transition::Adapter,
+        Transition::Private(1),
+        Transition::Call(2),
+        Transition::Effect(3),
+    ] {
+        let mut missing = site(transition);
+        missing.stack_maps = Box::default();
+        assert_eq!(check(missing), Err(JitPreparationError::InvalidImage));
+        let mut empty = site(transition);
+        empty.stack_maps[0].roots = Box::default();
+        empty.stack_maps[0].tail = None;
+        empty.stack_maps[0].span = 0;
+        assert_eq!(check(empty), Ok(()));
+    }
+    for transition in [Transition::Poll(4), Transition::ForLoopBackEdge(5)] {
+        let mut poll = site(transition);
+        poll.stack_maps = Box::default();
+        assert_eq!(check(poll), Ok(()));
+    }
+    let call = || site(Transition::Call(0));
+    let mut mixed = call();
+    mixed.bytes = 12;
+    mixed.returns = Box::new([
+        mixed.returns[0],
+        ReturnSite {
+            offset: 8,
+            transition: Transition::Poll(1),
+        },
+        ReturnSite {
+            offset: 12,
+            transition: Transition::Effect(2),
+        },
+    ]);
+    let first = mixed.stack_maps.into_iter().next().unwrap();
+    mixed.stack_maps = Box::new([
+        first,
+        StackMap {
+            offset: 12,
+            span: 32,
+            roots: Box::new([24]),
+            tail: None,
+        },
+    ]);
+    assert!(mixed.stack_map(108).is_none());
+    assert_eq!(mixed.stack_map(112).unwrap().roots.as_ref(), &[24]);
+    assert_eq!(check(mixed), Ok(()));
+    let invalid = |edit: fn(&mut MachineFunction)| {
+        let mut function = call();
+        edit(&mut function);
+        assert_eq!(check(function), Err(JitPreparationError::InvalidImage));
+    };
+    invalid(|f| f.runtime_body = f.body);
+    invalid(|f| f.start = usize::MAX - 2);
+    invalid(|f| f.stack_maps[0].offset = 3);
+    invalid(|f| f.stack_maps[0].roots = Box::new([8, 8]));
+    invalid(|f| f.stack_maps[0].roots = Box::new([8, 0]));
+    invalid(|f| f.stack_maps[0].span = 31);
+    invalid(|f| f.stack_maps[0].roots[0] = 1);
+    invalid(|f| f.stack_maps[0].roots[0] = 32);
+    invalid(|f| f.stack_maps[0].tail = Some(8));
+    invalid(|f| f.stack_maps[0].tail = Some(31));
+    invalid(|f| f.stack_maps[0].tail = Some(32));
+    invalid(|f| f.returns = Box::new([f.returns[0]; 2]));
+    invalid(|f| f.returns = Box::default());
+}
+
+#[test]
+fn frozen_return_sites_distinguish_rebound_and_recycled_body_addresses() {
+    let cancel = CancellationToken::default();
+    let linked = Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
+    let owner = linked.revision.code.select(BodyIndex::new(0)).clone();
+    let image = |starts: [usize; 2]| {
+        let mut general = machine_function(starts[0], 0, Transition::Adapter);
+        general.part = Part::Adapter;
+        let current = machine_function(starts[1], 0, Transition::Private(7));
+        // SAFETY: synthetic disjoint extents used only for PC lookup, never
+        // as executable addresses. Both static entry points return Unit.
+        unsafe {
+            let entry = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, true);
+            JitImage::new(vec![Some(entry)], Arc::new(Code)).with_functions(vec![current, general])
+        }
+    };
+    let changes = |group, retired, starts| {
+        Changes::prepare(
+            1,
+            retired,
+            vec![Some(empty())],
+            (group, std::slice::from_ref(&owner), &bindings(1)),
+            Some((image(starts), 1)),
+            &cancel,
+        )
+        .unwrap()
+    };
+    let initial = changes(1, ChangedFacts::default(), [100, 500]);
+    let tier = JitCache::initial(None, initial, &cancel).unwrap();
+    let old = tier.capture(0);
+    let root = old.snapshot.body(0).unwrap();
+    let next = tier.successor(None);
+    let edit = changes(2, replaced(1, [0]), [104, 300]);
+    let mut commit = next.stage(&tier, &edit, &cancel).unwrap().unwrap();
+    commit.switch();
+    commit.finish();
+    let mut snapshot = (*next.state.read()).clone();
+    let rebound = Arc::new(CompileResult::new(image([200, 400]), Box::new([0]), 1));
+    snapshot.install_rebound(root, &rebound, &cancel).unwrap();
+    snapshot.cutoff = 1;
+    let view = NativeView {
+        observed: 1,
+        snapshot: Arc::new(snapshot),
+    };
+    let (general, active, rebound) = view.machine(root.id).unwrap();
+    assert!(!active);
+    let current = view.snapshot.current(0).unwrap();
+    for (code, starts) in [
+        (general, [100, 500]),
+        (current, [104, 300]),
+        (rebound.unwrap(), [200, 400]),
+    ] {
+        for start in starts {
+            let pc = start + 4;
+            let (function, transition) = view.return_site(pc).unwrap();
+            let (expected, site) = code.batch.image.return_site(pc).unwrap();
+            assert!(std::ptr::eq(function, expected));
+            assert_eq!(transition, site);
+            assert_eq!(function.stack_map(pc).unwrap().tail, Some(16));
+            assert!(function.stack_map(pc - 1).is_none());
+            assert!(function.stack_map(0).is_none());
+            assert!(view.return_site(pc - 1).is_none());
+        }
+    }
+    assert!(view.return_site(0).is_none());
+    assert!(view.return_site(250).is_none());
+    assert!(old.return_site(104).is_some());
+    assert!(old.return_site(108).is_none());
+    assert!(old.return_site(204).is_none());
+    let conflict = changes(3, replaced(2, [0]), [200, 500]);
+    let rejected = next.successor(None);
+    assert!(matches!(
+        rejected.stage(&next, &conflict, &cancel),
+        Err(JitPreparationError::InvalidImage)
+    ));
+    assert!(next.capture(0).return_site(204).is_none());
+}
+
 #[derive(Debug)]
 struct StackTable([u32; 2]);
 
@@ -183,10 +372,25 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
     };
     let baseline = image.table_bytes();
     // SAFETY: the exact two-word allocation is pinned by the image owner.
-    let image = unsafe { image.with_stack_checks(stack_bytes) };
-    assert_eq!(image.table_bytes(), baseline + stack_bytes);
+    // Synthetic disjoint PCs are used for lookup only, never execution.
+    let image = unsafe {
+        image.with_stack_checks(stack_bytes).with_functions(vec![
+            machine_function(100, 0, Transition::Call(0)),
+            machine_function(300, 1, Transition::Effect(0)),
+        ])
+    };
+    let metadata = 2
+        * (size_of::<MachineFunction>()
+            + size_of::<ReturnSite>()
+            + size_of::<StackMap>()
+            + size_of::<[u32; 2]>());
+    let index = 2 * size_of::<(usize, Arc<CompileResult>)>();
+    assert_eq!(
+        image.table_bytes(),
+        baseline + stack_bytes + metadata + index
+    );
+    let tables = image.table_bytes() + size_of::<CompileResult>() + size_of::<[u32; 2]>();
     let mut batch = CompileResult::new(image, Box::new([0, 1]), 1);
-    let tables = baseline + stack_bytes + size_of::<CompileResult>() + size_of::<[u32; 2]>();
     tier.limit(|state| state.table_limit = tables - 1);
     assert_eq!(
         batch.charge(&tier.cursor.live, &tier.state),
@@ -202,19 +406,33 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
     let mut snapshot = (*tier.state.read()).clone();
     snapshot.install(&batch, &[], &cancel).unwrap();
     drop(batch);
-    let old = snapshot.clone();
+    snapshot.cutoff = 1;
+    let capture = |snapshot: &JitSnapshot| NativeView {
+        observed: 1,
+        snapshot: Arc::new(snapshot.clone()),
+    };
+    let old = capture(&snapshot);
+    assert_eq!(
+        snapshot.table_bytes(),
+        tables + snapshot.index.directory_bytes()
+    );
     snapshot
         .invalidate(&replaced(0, [0]), false, &cancel)
         .unwrap();
     assert_eq!(snapshot.index.batches(), 1);
     assert!(snapshot.current(1).is_some());
     assert_eq!(live.text.load(Ordering::Relaxed), 8);
-    let sibling = snapshot.clone();
+    let sibling = capture(&snapshot);
     snapshot
         .invalidate(&replaced(0, [1]), false, &cancel)
         .unwrap();
     assert_eq!(snapshot.index.batches(), 0);
+    assert!(capture(&snapshot).return_site(304).is_none());
+    assert_eq!(old.return_site(104).unwrap().1, Transition::Call(0));
     drop(old);
+    let (function, site) = sibling.return_site(304).unwrap();
+    assert_eq!(site, Transition::Effect(0));
+    assert_eq!(&*function.stack_map(304).unwrap().roots, &[0, 8]);
     assert_eq!(live.tables.load(Ordering::Relaxed), tables);
     assert_eq!(live.text.load(Ordering::Relaxed), 8);
     assert!(weak_owner.upgrade().is_some());

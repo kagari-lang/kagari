@@ -13,24 +13,28 @@ use kagari_exec::{
     layout::transport::ScalarGroup,
 };
 
-// Stop without publishing. This leaves the triggering child's live
-// window untouched for inspection at the first Runtime boundary.
+// Capture stack-owned windows only while their machine frame is live.
 #[repr(C)]
 #[derive(Default)]
 struct Recovery {
     banks: JitBanks,
     argument: Option<(usize, u64)>,
-    origin: Option<JitTrapOrigin>,
+    ctx: *const JitVmCtx,
+    windows: Vec<(usize, [*mut c_void; 40])>,
     polls: Vec<usize>,
 }
 
-unsafe extern "C" fn record_trap(runtime: *mut c_void, control: u64, result: u64) -> i32 {
-    // SAFETY: both callers in this test lend the same Recovery.
+unsafe extern "C" fn record_window(runtime: *mut c_void, pc: usize) -> i32 {
+    // SAFETY: the wide-child fixture lends its trace and context during the effect.
     let recovery = unsafe { &mut *runtime.cast::<Recovery>() };
-    if let Some(origin) = JitTrapOrigin::decode(result) {
-        recovery.origin = Some(origin);
+    let roots = unsafe { (*recovery.ctx).frame_roots };
+    if !matches!(pc, 13 | 14) || roots.is_null() || roots == recovery.banks.roots {
+        return JIT_STATUS_ENGINE_FAULT;
     }
-    (control >> 32) as i32
+    // SAFETY: both children have exactly 40 initialized local + outgoing words.
+    let snapshot = unsafe { roots.cast::<[*mut c_void; 40]>().read() };
+    recovery.windows.push((pc, snapshot));
+    JIT_STATUS_OK
 }
 
 unsafe extern "C" fn record_miss(
@@ -141,7 +145,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         Cancel,
         Current,
         Adapter,
-        Pending,
+        Framed,
         Miss,
         Retained,
     }
@@ -159,7 +163,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     probes.extend([
         (i32::MAX - 1, Route::Current),
         (i32::MAX - 1, Route::Adapter),
-        (i32::MAX - 1, Route::Pending),
+        (i32::MAX - 1, Route::Framed),
         (i32::MAX - 2, Route::Retained),
     ]);
     leaf.extend(
@@ -284,10 +288,9 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 vec![(6, 31), (5, 27), (4, 25), (3, 22), (2, 14)]
             ]
         );
-        // The public adapter reports the same trap relative to its own
-        // physical frame, with no parent available for a finish callback.
+        // The adapter reports the same trap relative to its own frame.
         let mut ctx = isolated_context(ptr::null_mut());
-        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        ctx.capacity = JitCapacity::CURRENT;
         let mut out = UNWRITTEN;
         let input = [(i32::MAX - 1) as u64];
         let code = image.entry(2).unwrap().select(true);
@@ -304,19 +307,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
     }
     for (input, route) in probes {
-        let mut sites = [u32::MAX; 2];
-        let mut scalars = [input as u64, 0, 0];
-        let mut recovery = Recovery {
-            origin: None,
-            polls: Vec::new(),
-            argument: None,
-            banks: JitBanks {
-                sites: sites.as_mut_ptr(),
-                scalars: scalars.as_mut_ptr(),
-                staged: scalars.as_mut_ptr().wrapping_add(1),
-                ..JitBanks::default()
-            },
-        };
+        let scalars = [input as u64];
+        let mut recovery = Recovery::default();
         let mut ctx = JitVmCtx::new(
             ptr::from_mut(&mut recovery).cast(),
             cancel_expansion,
@@ -330,15 +322,13 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         }
         let current = matches!(
             route,
-            Route::Cancel | Route::Current | Route::Adapter | Route::Pending
+            Route::Cancel | Route::Current | Route::Adapter | Route::Framed
         );
         let mut page = [JitLeafBinding::default(); 64];
         let directory;
         ctx.stack_limit = 0;
-        ctx.capacity = if matches!(route, Route::Pending) {
-            JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
-        } else if current {
-            JitCapacity::available(0, 0, [0, 0])
+        ctx.capacity = if current {
+            JitCapacity::CURRENT
         } else if matches!(route, Route::Retained) {
             // The deepest failure crosses a stable slot into a core
             // whose own machine call is included in its exported bound.
@@ -355,29 +345,26 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         } else {
             JitCapacity::INACTIVE
         };
-        ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
         let entry = image
             .entry(match route {
                 Route::Adapter => 7,
-                Route::Pending => 8,
+                Route::Framed => 8,
                 _ => 0,
             })
             .unwrap();
-        // SAFETY: the polling and pending paths can borrow the middle
-        // window and one PC. Both calls have their scalar operand.
+        // SAFETY: all routes take one scalar and require no public banks.
         // Slot zero names the pinned middle core whenever enabled.
         let status = unsafe {
             entry
                 .select(current)
                 .invoke(&mut ctx, scalars.as_ptr(), &mut out)
         };
-        let banks = recovery.banks;
         if !admitted {
             // The miss must still recover the value preceding the overwrite.
             assert_eq!(ctx.direct_entries, 0);
             assert_eq!(recovery.argument, Some((3, 41)));
-            assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
+            assert_eq!(ctx.trap_origin, 0);
             assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
             continue;
@@ -412,7 +399,6 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             );
             assert_eq!(status, JitTrap::Cancelled.status(27).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
-            assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
         } else if input != 41 {
             let (body, word) = match i32::MAX - input {
                 0 => (102, 13),
@@ -422,29 +408,28 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             };
             assert_eq!(status, JitTrap::Overflow.status(word).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
-            if matches!(route, Route::Pending) {
-                assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
-                assert_eq!(recovery.origin, Some(JitTrapOrigin { body, caller_pc: 8 }));
-            } else {
-                assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
-                assert_eq!(recovery.origin, None);
-                assert_eq!(
-                    JitTrapOrigin::decode(ctx.trap_origin),
-                    Some(JitTrapOrigin {
-                        body,
-                        caller_pc: if adapter { 8 } else { 3 }
-                    })
-                );
-            }
+            // Both leaf and framed calls rebase the innermost origin to
+            // the outermost physical call, not an intermediate return.
+            assert_eq!(
+                JitTrapOrigin::decode(ctx.trap_origin),
+                Some(JitTrapOrigin {
+                    body,
+                    caller_pc: if adapter { 8 } else { 3 }
+                })
+            );
         } else {
             assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 5, 42));
-            assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
+            assert_eq!(ctx.trap_origin, 0);
         }
     }
 }
 
+fn private_poll(pc: usize) -> usize {
+    instruction(pc) | PollSite::UNFRAMED
+}
+
 #[test]
-fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roots() {
+fn wide_private_windows_are_disjoint_on_trap_and_public_return() {
     unsafe extern "C" fn back(runtime: *mut c_void, site: usize) -> i32 {
         // SAFETY: the synchronous entry lends this recovery until return.
         unsafe { &mut *runtime.cast::<Recovery>() }.polls.push(site);
@@ -496,10 +481,9 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         pc: 18,
         value: JitSlot::Empty,
     };
-    // The middle frame owns local 33. Its first child dirties
-    // [34, 74). The second stages a high argument on one incoming path
-    // only. The trap must expose initialized holes, that exact argument
-    // and an empty suffix on both paths, plus both outer loop copies.
+    // The first sibling dirties 40 words. Inspect the next sibling at
+    // the join before either trap: only one path staged a high argument.
+    // Both the holes and the suffix must be initialized on both paths.
     let mut trapping = body(
         2,
         38,
@@ -545,13 +529,16 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         JitBlock {
             parameters: Default::default(),
             staged_entry: 33,
-            instructions: vec![],
+            instructions: vec![Effect {
+                pc: 14,
+                inputs: [JitSlot::Empty; 3],
+                output: JitSlot::Empty,
+            }],
             terminator: Trap { pc: 17 },
         },
     ]);
-    // The staged arm fails inside an expanded
-    // Unit call. Its parent already has a pending frame. The failure
-    // payload must survive even though no success value would be read.
+    // The staged arm fails inside an expanded Unit call. Its payload
+    // must cross both private returns despite the absent success value.
     let nested = {
         trapping.blocks[2].terminator = Branch {
             condition: Truthy(2),
@@ -604,8 +591,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));
     let mut dirty = body(40, 0, dirty, done()).unwrap();
     dirty.ssa.homes = (0..40).map(Root).collect();
-    // Exercise a successful poll while borrowing the renewed window.
-    // The public adapter must still retire roots from its own base.
+    // Exercise a successful poll before inspecting all 40 stack words.
     dirty.blocks[0].terminator = Jump {
         target: 1,
         kind: JumpKind::BackEdge(12),
@@ -613,7 +599,11 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     dirty.blocks.push(JitBlock {
         parameters: Default::default(),
         staged_entry: 0,
-        instructions: vec![],
+        instructions: vec![Effect {
+            pc: 13,
+            inputs: [JitSlot::Empty; 3],
+            output: JitSlot::Empty,
+        }],
         terminator: done(),
     });
     let mut outer = body(33, 1, vec![call(3, 1, [33, 2])], done()).unwrap();
@@ -674,8 +664,8 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         body(1, 2, vec![call(5, 2, [1, 0]), call(8, 3, [1, 0])], done()),
         Some(dirty),
         Some(trapping),
-        // Enter the same kind of core via C. The first effect relocates
-        // its bank. Its child then borrows all 40 outgoing slots.
+        // Enter the same kind of core via C. Relocate the public bank
+        // before its child dirties an independent 40-word stack window.
         body(
             1,
             40,
@@ -700,15 +690,12 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     let other = ptr::without_provenance_mut(9);
     for (second, staged) in [(held, held), (other, ptr::null_mut())] {
         let cells = [held, second];
-        let mut roots = [ptr::null_mut(); 74];
+        let mut roots = [ptr::null_mut(); 34];
         roots[0] = other;
-        let mut scalars = [0; 3];
-        let mut sites = [u32::MAX; 2];
+        let mut scalars = [0; 2];
         let banks = JitBanks {
-            sites: sites.as_mut_ptr(),
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
-            staged: scalars.as_mut_ptr().wrapping_add(2),
             static_roots: cells.as_ptr(),
             ..JitBanks::default()
         };
@@ -721,81 +708,90 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             ptr::from_mut(&mut recovery).cast(),
             back,
             unexpected_call,
-            unexpected_effect,
+            record_window,
             unexpected_remember,
         );
         ctx.cancel_flag = &REQUESTED;
         ctx.stack_limit = 0;
-        ctx.capacity = JitCapacity::available(2, 2, [41, 1]);
-        ctx.finish = Some(record_trap);
+        ctx.capacity = JitCapacity::CURRENT;
+        let ctx_ptr = ptr::from_mut(&mut ctx);
+        recovery.ctx = ctx_ptr;
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap();
-        // SAFETY: both admitted call levels fit. The outer scalar pair, all
-        // root words and static cell live through this non-collecting invocation.
+        // SAFETY: both levels fit and the public frame, trace and static
+        // cells remain live until the private trap reaches this entry.
         let status = unsafe {
             entry
                 .select(true)
-                .invoke(&mut ctx, [0, 2].as_ptr(), &mut out)
+                .invoke(ctx_ptr, [0, 2].as_ptr(), &mut out)
         };
-        let banks = recovery.banks;
         let expanded = second == held;
         let mut expected = Vec::new();
         if EXECUTION_CANCELLATION {
-            expected.extend([PollSite::ForLoopBackEdge(1).encode().unwrap(), 3, 5, 12, 8]);
+            expected.extend([
+                PollSite::ForLoopBackEdge(1).encode().unwrap(),
+                instruction(3),
+            ]);
+            expected.extend([5, 12, 8].map(private_poll));
             if expanded {
-                expected.push(15);
+                expected.push(private_poll(15));
             }
         }
         assert_eq!(recovery.polls, expected);
         let pc = if expanded { 21 } else { 17 };
         assert_eq!(status, JitTrap::Trap.status(pc).unwrap());
         assert_eq!(
-            recovery.origin,
-            expanded.then_some(JitTrapOrigin {
-                body: 106,
-                caller_pc: 15
+            JitTrapOrigin::decode(ctx.trap_origin),
+            Some(JitTrapOrigin {
+                body: if expanded { 106 } else { 3 },
+                caller_pc: 3
             })
         );
         assert_eq!(ctx.direct_entries, counted_private(3));
-        assert_eq!(sites, [3, 8]);
-        assert_eq!(banks.pending, 2);
-        assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(34));
+        assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
+        let mut joined = [ptr::null_mut(); 40];
+        joined[..2].copy_from_slice(&cells);
+        joined[34] = staged;
+        assert_eq!(recovery.windows, [(13, [held; 40]), (14, joined)]);
+        assert_eq!(recovery.banks.roots, roots.as_mut_ptr());
         assert_eq!(roots[..2], [held, held]);
         assert_eq!(roots[2..32], [ptr::null_mut(); 30]);
         assert_eq!(roots[32], held);
-        assert_eq!(roots[33..36], [ptr::null_mut(), held, second]);
-        assert_eq!(roots[36..68], [ptr::null_mut(); 32]);
-        assert_eq!(roots[68], staged);
-        assert_eq!(roots[69..], [ptr::null_mut(); 5]);
+        assert!(roots[33].is_null());
     }
 
     #[repr(C)]
     struct Renewal {
         banks: JitBanks,
         fresh: *mut *mut c_void,
-        observed: Option<(usize, *mut *mut c_void)>,
+        ctx: *const JitVmCtx,
+        polls: Vec<usize>,
+        observed: Option<[*mut c_void; 40]>,
     }
 
     unsafe extern "C" fn observe(runtime: *mut c_void, site: usize) -> i32 {
         // SAFETY: entry four borrows this renewal through its child.
         let state = unsafe { &mut *runtime.cast::<Renewal>() };
-        if site == PollSite::Instruction(4).encode().unwrap()
-            && state.banks.pending == 0
-            && state.banks.roots == state.fresh
-        {
-            return JIT_STATUS_OK;
-        }
-        if site != PollSite::Instruction(12).encode().unwrap() || state.observed.is_some() {
+        if state.banks.roots != state.fresh {
             return JIT_STATUS_ENGINE_FAULT;
         }
-        state.observed = Some((state.banks.pending, state.banks.roots));
+        state.polls.push(site);
         JIT_STATUS_OK
     }
 
     unsafe extern "C" fn renew(runtime: *mut c_void, pc: usize) -> i32 {
         // SAFETY: entry four lends this exact renewal and both banks.
         let state = unsafe { &mut *runtime.cast::<Renewal>() };
-        if pc != 1 || state.banks.pending != 0 {
+        if pc == 13 && state.observed.is_none() && state.banks.roots == state.fresh {
+            // SAFETY: the child exposes its initialized stack window for this effect.
+            let roots = unsafe { (*state.ctx).frame_roots };
+            if roots.is_null() || roots == state.fresh {
+                return JIT_STATUS_ENGINE_FAULT;
+            }
+            state.observed = Some(unsafe { roots.cast::<[*mut c_void; 40]>().read() });
+            return JIT_STATUS_OK;
+        }
+        if pc != 1 || state.banks.roots == state.fresh {
             return JIT_STATUS_ENGINE_FAULT;
         }
         // SAFETY: the discarded bank has exactly 41 words. Poison it to
@@ -816,15 +812,15 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     let mut fresh = [ptr::null_mut(); 42];
     fresh[0] = held;
     fresh[41] = other;
-    let mut site = u32::MAX;
     let mut renewal = Renewal {
         banks: JitBanks {
-            sites: &mut site,
             roots: previous.as_mut_ptr(),
             static_roots: &held,
             ..JitBanks::default()
         },
         fresh: fresh.as_mut_ptr(),
+        ctx: ptr::null(),
+        polls: Vec::new(),
         observed: None,
     };
     let mut ctx = JitVmCtx::new(
@@ -836,24 +832,30 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     );
     ctx.cancel_flag = &REQUESTED;
     ctx.stack_limit = 0;
-    ctx.capacity = JitCapacity::available(1, 1, [40, 0]);
+    ctx.capacity = JitCapacity::CURRENT;
+    let ctx_ptr = ptr::from_mut(&mut ctx);
+    renewal.ctx = ctx_ptr;
     let mut out = UNWRITTEN;
-    // SAFETY: only the 40-root child can enter. It has no scalar inputs
-    // and does not need a second site. Both banks stay live for inspection.
+    // SAFETY: both public banks and the context outlive the callbacks.
     let status = unsafe {
         image
             .entry(4)
             .unwrap()
             .select(true)
-            .invoke(&mut ctx, [].as_ptr(), &mut out)
+            .invoke(ctx_ptr, [].as_ptr(), &mut out)
     };
-    assert_eq!((status, site), (JIT_STATUS_OK, 4));
+    assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 18, UNWRITTEN));
     assert_eq!(ctx.direct_entries, counted_private(1));
+    let polls = [private_poll(4), private_poll(12)];
     assert_eq!(
-        renewal.observed,
-        EXECUTION_CANCELLATION.then_some((1, fresh.as_mut_ptr().wrapping_add(1)))
+        renewal.polls,
+        if EXECUTION_CANCELLATION {
+            &polls[..]
+        } else {
+            &[]
+        }
     );
-    assert_eq!(renewal.banks.pending, 0);
+    assert_eq!(renewal.observed, Some([held; 40]));
     assert_eq!(renewal.banks.roots, fresh.as_mut_ptr());
     assert_eq!(previous, [other; 41]);
     assert_eq!(fresh[0], held);
@@ -1227,14 +1229,17 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
     let explicit = ptr::without_provenance_mut(9);
     let mut rows = [JitClosureRow::default(); 66];
     rows[65] = JitClosureRow { image: 11, row: 1 };
-    for (flag, signature, count, credit, image, expected) in [
-        (1, 7, 66, 1, 11, Some(captured)),
-        (0, 7, 66, 1, 11, Some(explicit)),
-        (1, 8, 66, 1, 11, None),
-        (1, 7, 65, 1, 11, None),
-        (1, 7, 66, 0, 11, None),
+    let current = JitCapacity::CURRENT;
+    for (flag, signature, count, permission, image, expected) in [
+        (1, 7, 66, current, 11, Some(captured)),
+        (0, 7, 66, current, 11, Some(explicit)),
+        (1, 8, 66, current, 11, None),
+        (1, 7, 65, current, 11, None),
+        (1, 7, 66, JitCapacity::INACTIVE, 11, None),
         // The same live tag and signature still name this unframed leaf.
-        (1, 7, 66, 1, 12, Some(captured)),
+        (1, 7, 66, current, 12, Some(captured)),
+        // Closure tags are not ordinary stable slots.
+        (1, 7, 66, JitCapacity::RETAINED, 12, None),
     ] {
         let mut page = empty;
         page[1] = JitLeafBinding {
@@ -1256,7 +1261,7 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.stack_limit = 0;
         ctx.binding_stack_bound = peak;
-        ctx.capacity = JitCapacity::available(0, credit, [0, 0]);
+        ctx.capacity = permission;
         ctx.closures = pages.as_ptr();
         ctx.closure_count = count;
         ctx.closure_image = image;

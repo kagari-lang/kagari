@@ -395,7 +395,9 @@ impl CompileResult {
     }
 
     fn table_bytes(&self) -> usize {
-        self.tables + size_of::<Self>() + size_of_val(&*self.origins)
+        self.tables
+            .saturating_add(size_of::<Self>())
+            .saturating_add(size_of_val(&*self.origins))
     }
 }
 
@@ -531,8 +533,14 @@ impl Changes {
         &self,
         mut next: JitSnapshot,
         cancel: &CancellationToken,
-    ) -> Result<(JitSnapshot, Reset), &'static str> {
-        let reset = next.invalidate(&self.changes, self.compiled.is_none(), cancel)?;
+    ) -> Result<(JitSnapshot, Reset), JitPreparationError> {
+        let failure = |_| match cancel.check() {
+            Ok(()) => JitPreparationError::InvalidImage,
+            Err(_) => JitPreparationError::Cancelled,
+        };
+        let reset = next
+            .invalidate(&self.changes, self.compiled.is_none(), cancel)
+            .map_err(failure)?;
         if self.slots > next.slots
             && let Some(exports) = &mut next.exports
             && !exports.leaves.is_empty()
@@ -541,7 +549,7 @@ impl Changes {
         }
         next.slots = self.slots;
         for body in &self.added {
-            cancel.check().map_err(|_| "cancelled")?;
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             let index = body.address as usize;
             while index >= next.inputs.len() {
                 next.inputs.push_back_mut(None)
@@ -549,7 +557,7 @@ impl Changes {
             next.inputs.set_mut(index, Some(body.clone()));
         }
         if let Some(batch) = &self.compiled {
-            next.install(batch, &[], cancel)?;
+            next.install(batch, &[], cancel).map_err(failure)?;
         }
         Ok((next, reset))
     }
@@ -624,9 +632,7 @@ impl JitCache {
         changes: Changes,
         cancel: &CancellationToken,
     ) -> Result<Self, JitPreparationError> {
-        let (snapshot, _) = changes
-            .apply(JitSnapshot::default(), cancel)
-            .map_err(|_| JitPreparationError::Cancelled)?;
+        let (snapshot, _) = changes.apply(JitSnapshot::default(), cancel)?;
         let state = State::new(snapshot, changes.compiled.is_some());
         let cursor = Arc::new(Cursor {
             current: Mutex::new(Arc::downgrade(&state)),
@@ -805,9 +811,7 @@ impl JitCache {
         if current.as_ptr() != Arc::as_ptr(&previous.state) {
             return Ok(None);
         }
-        let (next, reset) = changes
-            .apply((*previous.state.read()).clone(), cancel)
-            .map_err(|_| JitPreparationError::Cancelled)?;
+        let (next, reset) = changes.apply((*previous.state.read()).clone(), cancel)?;
         *self.state.latest.lock().expect("draft") = Arc::new(next);
         Ok(Some(Commit {
             current,
@@ -1119,7 +1123,7 @@ impl CompileRequest {
                     return fail(reason, false);
                 }
             } else {
-                next.index.put(
+                if let Err(reason) = next.index.put(
                     &root,
                     MachineCode {
                         batch: batch.clone(),
@@ -1127,7 +1131,9 @@ impl CompileRequest {
                     },
                     None,
                     &[],
-                );
+                ) {
+                    return fail(reason, false);
+                }
                 next.index.detached += 1;
             }
             Some(root)

@@ -311,8 +311,8 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     );
     assert_eq!(
         actor.jit_entries(),
-        3,
-        "scoped, leaf, and observe enter JIT"
+        counted_entries(2, 3),
+        "scoped and leaf enter through Runtime; observe is private"
     );
     let before = actor.jit_entries();
     let Err(error) = actor.scope_host_with_cancel(&escape, &mut hp, (), &cancel) else {
@@ -337,8 +337,6 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
             .unwrap(),
         53
     );
-    // The interpreted middle still dispatches leaf through Runtime.
-    // Only observe can take the warm private edge.
     assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
 
     // Preserve the actual Host read, then allow a pure scalar call in its
@@ -455,8 +453,7 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
             "memory:///jit-ref-values.kgr",
             VALUES,
             &[
-                ("string_eq_same_ref", 259, 2),
-                // The first comparison warms score_string_eq's frame.
+                ("string_eq_same_ref", 259, counted_entries(1, 2)),
                 ("string_eq_different_length", -259, counted_entries(1, 2)),
                 ("string_eq_equal_length", -259, counted_entries(1, 2)),
             ],
@@ -1091,7 +1088,7 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
 }
 
 #[test]
-fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
+fn dynamic_closure_selects_live_captures_and_preserves_child_faults() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "through", Opcode::CallClosure);
@@ -1106,6 +1103,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
         ..RuntimeLimits::default()
     });
     let items = actor.call_with_cancel(make, (5,), &cancel).unwrap();
+    let before = actor.jit_entries();
     actor.start_backend_observation();
     assert_eq!(
         actor
@@ -1114,7 +1112,9 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
         16
     );
     let counts = actor.take_backend_observation().unwrap();
-    assert_eq!((counts.jit, counts.interpreted), (3, 0));
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
+    assert_eq!(actor.call(read, (&items,)).unwrap(), 12);
     let before = actor.jit_entries();
     assert_eq!(
         actor
@@ -1122,10 +1122,12 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
             .unwrap(),
         13
     );
-    assert_eq!(actor.jit_entries() - before, counted_entries(1, 1));
+    assert_eq!(actor.jit_entries() - before, 1);
+    let before = actor.jit_entries();
     let error = actor
         .call_with_cancel(choose, (&items, 11, 0, true), &cancel)
         .unwrap_err();
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(
         mixed_expression(error.location().unwrap().source().unwrap()),

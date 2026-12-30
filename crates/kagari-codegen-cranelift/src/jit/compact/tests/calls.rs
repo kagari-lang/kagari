@@ -185,7 +185,6 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
     input[last as usize - 2..].copy_from_slice(&[1, (-17_i64) as u64, negative_zero]);
     for (index, pc, expected, children) in [(1, 2051, nan, 1), (0, 7, negative_zero, 0)] {
         let entry = image.entry(index).unwrap();
-        let mut sites = [u32::MAX];
         let mut storage = input.clone();
         storage.resize(2 * slots.len(), UNWRITTEN);
         let first = ptr::without_provenance_mut(5);
@@ -193,14 +192,11 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         let mut roots = [first, second, ptr::null_mut(), ptr::null_mut()];
         let mut banks = JitBanks {
             roots: roots.as_mut_ptr(),
-            sites: sites.as_mut_ptr(),
             scalars: storage.as_mut_ptr(),
-            staged: storage.as_mut_ptr().wrapping_add(slots.len()),
             ..JitBanks::default()
         };
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
-        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
-        ctx.finish = Some(finish);
+        ctx.capacity = JitCapacity::CURRENT;
         let mut out = UNWRITTEN;
         // SAFETY: both entries share this readable prefix. The leaf has
         // machine space only. The caller has its own two-slot root window.
@@ -233,7 +229,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             ctx.capacity = JitCapacity::RETAINED;
             ctx.bindings = directory[0].as_ptr();
             ctx.direct_entries = 0;
-            ctx.return_pc = 0;
+            ctx.return_pc = usize::MAX;
             out = UNWRITTEN;
             roots[0] = first;
             // SAFETY: the stable slot names the pinned core. The tables
@@ -251,8 +247,8 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
 
             // Neither permission nor a live address suffices without stack
             // headroom. All misses must preserve the evaluated arguments.
-            for (capacity, binding, bound) in [
-                (JitCapacity::available(1, 0, [1, 1]), bindings[1], peak),
+            for (permission, binding, bound) in [
+                (JitCapacity::CURRENT, bindings[1], usize::MAX),
                 (JitCapacity::INACTIVE, bindings[1], peak),
                 (JitCapacity::RETAINED, bindings[1], usize::MAX),
                 (JitCapacity::RETAINED, JitLeafBinding::default(), peak),
@@ -260,9 +256,10 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
                 ctx.binding_stack_bound = bound;
                 bindings[1] = binding;
                 let directory = sparse_directory(&bindings, [127, 13, 7, 22]);
-                ctx.capacity = capacity;
+                ctx.capacity = permission;
                 ctx.bindings = directory[0].as_ptr();
                 ctx.direct_entries = 0;
+                ctx.return_pc = usize::MAX;
                 roots[0] = first;
                 roots[2..].fill(ptr::null_mut());
                 storage[slots.len()..].fill(UNWRITTEN);
@@ -278,6 +275,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
                     (status, ctx.direct_entries, out),
                     (JIT_STATUS_ENGINE_FAULT, 0, UNWRITTEN)
                 );
+                assert_eq!(ctx.return_pc, usize::MAX);
                 assert_eq!(&roots[2..], &[first, second]);
                 assert_eq!(storage[slots.len() + FIRST_FLOAT], negative_zero);
                 assert_eq!(storage[slots.len() + last as usize], nan);
@@ -291,33 +289,56 @@ struct EffectTrace {
     banks: JitBanks,
     next: *mut u64,
     visits: Vec<(usize, [u64; 2])>,
-    publications: Vec<(usize, [ScalarWindow; 2])>,
+    ctx: *const JitVmCtx,
+    publications: Vec<[ScalarWindow; 2]>,
     stop_at: Option<usize>,
     reply: u64,
 }
 
 unsafe extern "C" fn trace_effect(runtime: *mut c_void, pc: usize) -> i32 {
-    // SAFETY: this test lends one trace and initialized two-word windows
-    // for the published frame and any pending child through return.
+    // SAFETY: each invocation lends a trace and either a public bank or
+    // a live core projection. Only the described private inputs are readable.
     let trace = unsafe { &mut *runtime.cast::<EffectTrace>() };
-    let pending = mem::take(&mut trace.banks.pending);
     let ranges = mem::take(&mut trace.banks.inputs);
-    trace.publications.push((pending, ranges));
-    let bank = if pending == 0 {
-        trace.banks.scalars
+    trace.publications.push(ranges);
+    let mut values = [UNWRITTEN; 2];
+    let bank = if trace.ctx.is_null() {
+        values = unsafe { trace.banks.scalars.cast::<[u64; 2]>().read() };
+        trace.next
     } else {
-        trace.banks.staged
+        let ctx = unsafe { &*trace.ctx };
+        let bank = ctx.frame_scalars;
+        if bank.is_null()
+            || bank == trace.banks.scalars
+            || ctx.frame_roots.is_null()
+            || ctx.frame_roots == trace.banks.roots
+        {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        if pc == 21 {
+            // SAFETY: the static load defines the core's only root.
+            unsafe { ctx.frame_roots.write(ptr::without_provenance_mut(5)) };
+        }
+        for range in ranges {
+            let first = usize::from(range.base);
+            let Some(slice) = values.get_mut(first..first + usize::from(range.count)) else {
+                return JIT_STATUS_ENGINE_FAULT;
+            };
+            for (i, value) in slice.iter_mut().enumerate() {
+                *value = unsafe { bank.add(first + i).read() };
+            }
+        }
+        bank
     };
-    let values = unsafe { bank.cast::<[u64; 2]>().read() };
     trace.visits.push((pc, values));
     if trace.stop_at == Some(pc) {
         return JIT_STATUS_CANCELLED;
     }
     if pc == 10 {
         trace.banks.scalars = trace.next;
-        trace.banks.staged = trace.next.wrapping_add(2);
-        // SAFETY: slot one is the projected output in the refreshed bank.
-        unsafe { trace.next.add(1).write(trace.reply) };
+        // SAFETY: the core keeps its stack output across public relocation.
+        // A standalone Entry instead reads from the renewed public bank.
+        unsafe { bank.add(1).write(trace.reply) };
     }
     JIT_STATUS_OK
 }
@@ -583,12 +604,12 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
         let mut new = [UNWRITTEN; 5];
         let mut trace = EffectTrace {
             banks: JitBanks {
-                sites: ptr::null_mut(),
                 roots: roots.as_mut_ptr(),
                 scalars: old.as_mut_ptr(),
                 ..JitBanks::default()
             },
             next: new.as_mut_ptr(),
+            ctx: ptr::null(),
             visits: Vec::new(),
             publications: Vec::new(),
             stop_at,
@@ -609,7 +630,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
             trace
                 .publications
                 .iter()
-                .all(|&entry| entry == (0, [ScalarWindow::default(); 2]))
+                .all(|&entry| entry == [ScalarWindow::default(); 2])
         );
         (outcome, trace.visits)
     };
@@ -625,12 +646,11 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     assert_eq!(outcome, (JIT_STATUS_OK, UNWRITTEN));
     assert_eq!(visits, expected);
 
-    // A machine caller leaves one child pending until its first effect.
     // Cancel after relocation so the child cannot complete or be replayed.
-    pending_effects(child(), args, result, &expected[..2]);
+    private_effects(child(), args, result, &expected[..2]);
 }
 
-fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
+fn private_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
     let caller = JitBody {
         group_result: None,
         scalar_receiver: false,
@@ -682,8 +702,8 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
             &CancellationToken::default(),
         )
         .unwrap();
-    // The private call, its publication exit and the original miss have
-    // the same script word but three distinct native continuations.
+    // A private call and the original miss have the same script word
+    // but distinct native continuations.
     let mut mapped = Vec::new();
     for f in image.functions() {
         for site in &f.returns {
@@ -692,6 +712,11 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
             assert!(ptr::eq(owner, f));
             assert!(ptr::eq(image.instruction_owner(address - 1).unwrap(), f));
             assert!(image.return_site(address - 1).is_none());
+            if !matches!(origin, Transition::Poll(_) | Transition::ForLoopBackEdge(_)) {
+                let map = owner.stack_map(address).unwrap();
+                assert_eq!(map.offset, site.offset);
+                assert!(owner.stack_map(address - 1).is_none());
+            }
             mapped.push((owner.body, owner.part, origin));
         }
     }
@@ -707,75 +732,75 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
     for pc in [10, 20, 21] {
         assert!(mapped.contains(&(0, Part::Core, Transition::Effect(pc))));
     }
-    for site in [
-        Transition::Private(4),
-        Transition::Finish(4),
-        Transition::Call(4),
-    ] {
+    for site in [Transition::Private(4), Transition::Call(4)] {
         assert!(mapped.contains(&(1, Part::Entry, site)));
     }
 
-    let mut sites = [u32::MAX];
-    let mut roots = [ptr::null_mut(); 2];
-    let mut old = [UNWRITTEN; 7];
-    let mut new = [UNWRITTEN; 5];
-    let mut trace = EffectTrace {
-        banks: JitBanks {
-            sites: sites.as_mut_ptr(),
-            roots: roots.as_mut_ptr(),
-            scalars: old.as_mut_ptr(),
-            staged: old.as_mut_ptr().wrapping_add(2),
-            ..JitBanks::default()
-        },
-        next: new.as_mut_ptr(),
-        visits: Vec::new(),
-        publications: Vec::new(),
-        stop_at: Some(20),
-        reply: result,
-    };
-    let mut ctx = JitVmCtx::new(
-        ptr::from_mut(&mut trace).cast(),
-        unexpected_poll,
-        unexpected_call,
-        trace_effect,
-        unexpected_remember,
-    );
-    ctx.capacity = JitCapacity::available(1, 1, [1, 2]);
-    ctx.finish = Some(finish);
-    // Ordinary code must leave even an existing counter untouched.
-    ctx.direct_entries = UNWRITTEN;
-    let mut out = UNWRITTEN;
-    let entry = image.entry(1).unwrap();
-    // Unknown headroom refuses before the child can write a pending PC.
-    // SAFETY: the bridge rejects without reading or writing its arguments.
-    let miss = unsafe { entry.select(true).invoke(&mut ctx, args.as_ptr(), &mut out) };
-    assert_eq!(
-        (miss, out, sites, trace.banks.pending),
-        (JIT_STATUS_ENGINE_FAULT, UNWRITTEN, [u32::MAX], 0)
-    );
-    assert!(trace.visits.is_empty());
-    ctx.stack_limit = 0;
-    // SAFETY: the caller lends one PC, one root and two scalar words to
-    // its only child. Both scalar windows stay live across relocation.
-    let status = unsafe { entry.select(true).invoke(&mut ctx, args.as_ptr(), &mut out) };
-    assert_eq!((status, out), (JIT_STATUS_CANCELLED, UNWRITTEN));
-    assert_eq!(sites, [4]);
-    assert_eq!(ctx.direct_entries, UNWRITTEN + counted_private(1));
-    assert_eq!(trace.visits, expected);
-    let word = |base| ScalarWindow { base, count: 1 };
-    assert_eq!(
-        trace.publications,
-        [
-            (1, [word(0), word(1)]),
-            (0, [word(1), ScalarWindow::default()]),
-        ]
-    );
-    assert_eq!(old[..2], [UNWRITTEN; 2]);
-    assert_eq!(old[2..4], args);
-    assert_eq!(old[4..], [UNWRITTEN; 3]);
-    assert_eq!(new[2..], [UNWRITTEN; 3]);
-    assert_eq!(trace.banks.pending, 0);
-    assert_eq!(trace.banks.inputs, [ScalarWindow::default(); 2]);
+    for stop_at in [Some(20), None] {
+        let mut roots = [ptr::null_mut(); 1];
+        let mut old = [UNWRITTEN; 4];
+        let mut new = [UNWRITTEN; 5];
+        let mut trace = EffectTrace {
+            banks: JitBanks {
+                roots: roots.as_mut_ptr(),
+                scalars: old.as_mut_ptr(),
+                ..JitBanks::default()
+            },
+            next: new.as_mut_ptr(),
+            ctx: ptr::null(),
+            visits: Vec::new(),
+            publications: Vec::new(),
+            stop_at,
+            reply: result,
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut trace).cast(),
+            unexpected_poll,
+            unexpected_call,
+            trace_effect,
+            unexpected_remember,
+        );
+        ctx.capacity = JitCapacity::CURRENT;
+        // Ordinary code must leave even an existing counter untouched.
+        ctx.direct_entries = UNWRITTEN;
+        let mut out = UNWRITTEN;
+        let entry = image.entry(1).unwrap();
+        // Unknown headroom must replay the original call in the public bank.
+        // SAFETY: the bridge rejects without reading or writing its arguments.
+        let miss = unsafe { entry.select(true).invoke(&mut ctx, args.as_ptr(), &mut out) };
+        assert_eq!((miss, out), (JIT_STATUS_ENGINE_FAULT, UNWRITTEN));
+        assert_eq!(ctx.return_pc, usize::MAX);
+        assert_eq!(ctx.direct_entries, UNWRITTEN);
+        assert_eq!(old[2..], args);
+        assert!(trace.visits.is_empty());
+        old.fill(UNWRITTEN);
+        ctx.stack_limit = 0;
+        let ctx_ptr = ptr::from_mut(&mut ctx);
+        trace.ctx = ctx_ptr;
+        // SAFETY: both public banks and the context outlive all callbacks.
+        let status = unsafe { entry.select(true).invoke(ctx_ptr, args.as_ptr(), &mut out) };
+        if stop_at.is_some() {
+            assert_eq!((status, ctx.return_pc), (JIT_STATUS_CANCELLED, usize::MAX));
+            assert!(roots[0].is_null());
+        } else {
+            assert_eq!((status, ctx.return_pc), (JIT_STATUS_OK, 6));
+            assert_eq!(roots, [ptr::without_provenance_mut(5)]);
+            assert_eq!(trace.visits.pop(), Some((21, [UNWRITTEN; 2])));
+            assert_eq!(trace.publications.pop(), Some([ScalarWindow::default(); 2]));
+        }
+        assert_eq!(out, UNWRITTEN);
+        assert_eq!(ctx.direct_entries, UNWRITTEN + counted_private(1));
+        assert_eq!(trace.visits, expected);
+        let word = |base| ScalarWindow { base, count: 1 };
+        assert_eq!(
+            trace.publications,
+            [[word(0), word(1)], [word(1), ScalarWindow::default()]]
+        );
+        assert_eq!(old, [UNWRITTEN; 4]);
+        assert_eq!(new, [UNWRITTEN; 5]);
+        assert_eq!(trace.banks.scalars, new.as_mut_ptr());
+        assert_eq!(trace.banks.inputs, [ScalarWindow::default(); 2]);
+    }
 }
 
 #[test]
@@ -1030,14 +1055,12 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let mut grown = [0; 4];
         let mut trace = BankTrace {
             banks: JitBanks {
-                sites: ptr::null_mut(),
                 static_roots: old_static.as_ptr(),
                 roots: roots.as_mut_ptr(),
                 scalars: scalars.as_mut_ptr(),
                 ..JitBanks::default()
             },
             next: JitBanks {
-                sites: ptr::null_mut(),
                 static_roots: new_static.as_ptr(),
                 roots: moved.as_mut_ptr(),
                 scalars: grown.as_mut_ptr(),

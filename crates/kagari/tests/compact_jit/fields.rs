@@ -15,7 +15,7 @@ use kagari_exec::{
     jit::{CallTarget, JitBody, JitInstruction, Transfer},
 };
 use kagari_runtime::{
-    compact::{ExecutionError, Program, RuntimeLimits, gc_stress::Schedule},
+    compact::{ExecutionError, Program, Runtime, RuntimeLimits, gc_stress::Schedule},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -418,6 +418,11 @@ fn packed_stores_preserve_alias_order_before_a_late_bounds_trap() {
     assert_eq!(actor.jit_entries() - before, 1);
 }
 
+fn assert_jit_ingresses(actor: &mut Runtime, expected: u64) {
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted, seen.aot), (expected, 0, 0));
+}
+
 #[test]
 fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     let cancel = CancellationToken::default();
@@ -443,18 +448,28 @@ fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
     assert_eq!(actor.call(inspect, ()).unwrap(), 41);
 
-    // Both materialized visits increment. Neither resumes after the denied child.
-    let error = actor.call(walk, (3,)).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
-    let at = error.location().unwrap();
-    assert_eq!(at.function().declaration.name(), Some("walk"));
-    assert_eq!(at.word_pc(), recursive);
-    assert_eq!(actor.call(inspect, ()).unwrap(), 43);
-    // A prior mutation rules out replay on the residual recursive call.
-    let denied = actor.call(walk, (2,)).unwrap_err();
-    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
-    assert_eq!(denied.location().unwrap().word_pc(), recursive);
-    assert_eq!(actor.call(inspect, ()).unwrap(), 45);
+    // Scratch admits two public visits. Both increment, but neither resumes
+    // after denial, even when the denied child would have been the last.
+    for (depth, saved) in [(3, 43), (2, 45)] {
+        actor.set_public_jit_entries(true);
+        actor.start_backend_observation();
+        let error = actor.call(walk, (depth,)).unwrap_err();
+        actor.set_public_jit_entries(false);
+        assert_jit_ingresses(&mut actor, 3);
+        assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("walk"));
+        assert_eq!(at.word_pc(), recursive);
+        assert_eq!(actor.call(inspect, ()).unwrap(), saved);
+    }
+
+    // Private recursion stays in one FP segment under the same Scratch limit.
+    actor.start_backend_observation();
+    let before = actor.jit_entries();
+    actor.call(walk, (3,)).unwrap();
+    assert_jit_ingresses(&mut actor, 1);
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 4));
+    assert_eq!(actor.call(inspect, ()).unwrap(), 45 + 4 + 3 * 10);
     let mut roomy = program.runtime(RuntimeLimits::default());
     roomy.call(walk, (2,)).unwrap();
     assert_eq!(roomy.call(inspect, ()).unwrap(), 40);
@@ -541,8 +556,8 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 43);
 
-    // A miss at the store forces a real call. If only the forwarder fits,
-    // no increment runs. The observed side call must see both increments.
+    // Public admission rejects guarded before either write, or add_eight
+    // after both aliasing writes but before the final store.
     for (limits, args, caller, pc, saved) in [
         (short, (1 << 32, false), "forward", forward, 17),
         (common, (0, true), "guarded", side, 22),
@@ -569,14 +584,13 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
                 19
             );
             assert_eq!(shallow.jit_entries() - before, counted_entries(1, 2));
-            shallow.set_public_jit_entries(true);
-            shallow.start_backend_observation();
         }
+        shallow.set_public_jit_entries(true);
+        shallow.start_backend_observation();
         let error = shallow.call_with_cancel(staged, args, &cancel).unwrap_err();
-        if args.1 {
-            shallow.set_public_jit_entries(false);
-            assert_eq!(shallow.take_backend_observation().unwrap().jit, 3);
-        }
+        shallow.set_public_jit_entries(false);
+        let entries = if args.1 { 3 } else { 2 };
+        assert_jit_ingresses(&mut shallow, entries);
         assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
         let at = error.location().unwrap();
         assert_eq!(at.function().declaration.name(), Some(caller));
@@ -584,6 +598,30 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
         assert_eq!(
             shallow.call_with_cancel(inspect, (), &cancel).unwrap(),
             saved
+        );
+
+        // Private calls need no extra Scratch frames. A bad index traps
+        // after one increment; a valid store sees all three writes.
+        shallow.start_backend_observation();
+        let before = shallow.jit_entries();
+        let result = shallow.call_with_cancel(staged, args, &cancel);
+        assert_jit_ingresses(&mut shallow, 1);
+        assert_eq!(shallow.jit_entries() - before, counted_entries(1, entries));
+        let expected = if args.1 {
+            let stored = result.unwrap();
+            assert_eq!(stored, saved + 1 + 2 + 8);
+            stored
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+            let at = error.location().unwrap();
+            assert_eq!(at.function().declaration.name(), Some("guarded"));
+            assert_eq!(at.word_pc(), store);
+            saved + 1
+        };
+        assert_eq!(
+            shallow.call_with_cancel(inspect, (), &cancel).unwrap(),
+            expected
         );
     }
 }

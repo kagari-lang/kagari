@@ -9,8 +9,8 @@ use crate::compact::graph::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallTarget, Constructor, ConstructorKind, FieldShape, Home, InstalledOp, JitBody, JitCapacity,
-    JitSlot, ProductTransfer, Transfer,
+    CallTarget, Constructor, ConstructorKind, FieldShape, Home, InstalledOp, JitBody, JitSlot,
+    ProductTransfer, Transfer,
     rename::{self, Rename},
     working::{InlineScope, WorkingSet},
 };
@@ -458,7 +458,6 @@ pub(super) fn verify(
             let Some(pc) = origin(op) else { continue };
             if let Op::FrameFits {
                 dst,
-                need,
                 check_captures,
                 ..
             } = *op
@@ -474,13 +473,12 @@ pub(super) fn verify(
                         .iter()
                         .any(|op| matches!(op, Op::Allocate(plan) if plan.site.requires_host_check))
                     || body.value_type(dst) != Some(ValueType::Bool)
-                    || !ops.get(&pc).into_iter().flatten().any(|&(_, op)| {
-                        let Op::Direct(site) = op else { return false };
-                        input
-                            .get(site.target)
-                            .and_then(Option::as_ref)
-                            .and_then(|child| JitCapacity::frame(body, site, child))
-                            .is_some_and(|(n, _)| n == need)
+                    || !entries.get(&pc).is_some_and(|scope| {
+                        scope.inputs.is_none()
+                            && slow.iter().any(|op| {
+                                matches!(op, Op::Direct(site)
+                                    if site.pc == pc && site.target == scope.target)
+                            })
                     })
                 {
                     return Err(invalid("invalid SSA call admission"));

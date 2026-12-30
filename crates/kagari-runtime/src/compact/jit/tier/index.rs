@@ -1,14 +1,17 @@
 //! One reverse index for final consumers. Only publication touches it.
 use super::{
-    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, RECOVERY_WORK,
-    Reset, State,
+    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, NativeView,
+    RECOVERY_WORK, Reset, State,
 };
 use crate::code::{
     BodyIndex,
     patch::{ChangedFacts, Dependency},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{Assumption, JitLeafBinding, LeafExport};
+use kagari_exec::jit::{
+    Assumption, JitLeafBinding, LeafExport,
+    origins::{Function, Transition},
+};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use rustc_hash::FxBuildHasher;
 use std::{
@@ -111,6 +114,7 @@ pub(super) struct Entries {
     rows: HashTrieMapSync<BodyId, CachedEntry, FxBuildHasher>,
     consumers: HashTrieMapSync<Dependency, HashTrieSetSync<BodyId>>,
     allocations: HashTrieMapSync<usize, usize>,
+    returns: HashTrieMapSync<usize, Arc<CompileResult>, FxBuildHasher>,
     // Successful Tiered singletons that omitted callees during a split.
     pub(super) isolated: HashTrieSetSync<BodyId>,
     proofs: usize,
@@ -119,6 +123,26 @@ pub(super) struct Entries {
     pub(super) text: usize,
     pub(super) count: usize,
     pub(super) detached: usize,
+}
+
+impl NativeView {
+    /// Resolve an absolute return PC under this frozen lease, never the latest
+    /// publication. Exact keys avoid both range-iterator allocation and any
+    /// assumption that a batch occupies one contiguous address interval.
+    pub(crate) fn return_site(&self, pc: usize) -> Option<(&Function, Transition)> {
+        self.snapshot.index.returns.get(&pc)?.image.return_site(pc)
+    }
+}
+
+impl CompileResult {
+    fn return_pcs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.image.functions().iter().flat_map(|function| {
+            function
+                .returns
+                .iter()
+                .map(|site| function.start + site.offset as usize)
+        })
+    }
 }
 
 impl Entries {
@@ -156,7 +180,7 @@ impl Entries {
             .saturating_add(self.dependency_bytes())
     }
 
-    fn insert(&mut self, id: BodyId, row: CachedEntry) {
+    fn insert(&mut self, id: BodyId, row: CachedEntry) -> Result<(), &'static str> {
         debug_assert!(!self.rows.contains_key(&id));
         self.worker_bytes = self.worker_bytes.saturating_add(row.worker_bytes());
         for fact in row.dependencies() {
@@ -169,19 +193,20 @@ impl Entries {
             self.proofs +=
                 size_of::<Dependency>() + (users.size() - previous) * size_of::<BodyId>();
         }
-        self.acquire(&row.code.batch);
+        self.acquire(&row.code.batch)?;
         if row.recovery.is_some() {
             self.proofs += size_of::<Recovery>();
         }
         if let Some(code) = row.foreground() {
-            self.acquire(&code.batch);
+            self.acquire(&code.batch)?;
         }
         if let Some(rebound) = &row.rebound {
-            self.acquire(&rebound.code.batch);
+            self.acquire(&rebound.code.batch)?;
             self.proofs += size_of::<Rebound>();
         }
         self.count += usize::from(row.current.is_some() || row.rebound.is_some());
         self.rows.insert_mut(id, row);
+        Ok(())
     }
 
     fn remove(&mut self, id: BodyId) -> bool {
@@ -226,7 +251,7 @@ impl Entries {
         code: MachineCode,
         current: Option<Box<[Dependency]>>,
         omitted: &[Dependency],
-    ) {
+    ) -> Result<(), &'static str> {
         let old = self.get(body.id);
         let foreground = old
             .and_then(|row| {
@@ -256,18 +281,25 @@ impl Entries {
                 recovery,
                 rebound,
             },
-        );
+        )
     }
 
-    fn acquire(&mut self, batch: &Arc<CompileResult>) {
+    fn acquire(&mut self, batch: &Arc<CompileResult>) -> Result<(), &'static str> {
         let key = Arc::as_ptr(batch) as usize;
         if let Some(live) = self.allocations.get_mut(&key) {
             *live += 1;
         } else {
+            for pc in batch.return_pcs() {
+                if self.returns.contains_key(&pc) {
+                    return Err("ambiguous native return PC");
+                }
+                self.returns.insert_mut(pc, batch.clone());
+            }
             self.allocations.insert_mut(key, 1);
             self.bytes = self.bytes.saturating_add(batch.table_bytes());
             self.text = self.text.saturating_add(batch.text);
         }
+        Ok(())
     }
 
     fn release(&mut self, batch: &Arc<CompileResult>) {
@@ -275,6 +307,9 @@ impl Entries {
         let live = self.allocations.get_mut(&key).unwrap();
         *live -= 1;
         if *live == 0 {
+            for pc in batch.return_pcs() {
+                self.returns.remove_mut(&pc);
+            }
             self.allocations.remove_mut(&key);
             self.bytes -= batch.table_bytes();
             self.text -= batch.text;
@@ -436,8 +471,7 @@ impl JitSnapshot {
             .clone();
         self.index.remove(root.id);
         row.rebound = Some(Box::new(Rebound { code, facts }));
-        self.index.insert(root.id, row);
-        Ok(())
+        self.index.insert(root.id, row)
     }
 
     pub(super) fn invalidate(
@@ -542,7 +576,7 @@ impl JitSnapshot {
                 recovery.omitted = Some(Box::default());
             }
             self.index.remove(id);
-            self.index.insert(id, row);
+            self.index.insert(id, row)?;
         }
         for &(id, address) in &changes.retired {
             cancel.check().map_err(|_| "cancelled")?;
@@ -608,7 +642,7 @@ impl JitSnapshot {
                     Some(self.slots),
                 );
             }
-            self.index.put(body, installed, facts, omitted);
+            self.index.put(body, installed, facts, omitted)?;
             wrote = true;
         }
         Ok(wrote)

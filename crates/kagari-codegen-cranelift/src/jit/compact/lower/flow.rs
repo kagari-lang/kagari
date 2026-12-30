@@ -54,7 +54,7 @@ impl<'a> Flow<'a> {
             ..
         } = ingress
         {
-            let base = builder.block_params(block)[2];
+            let base = builder.block_params(block)[2 + usize::from(body.group_result.is_some())];
             for (index, &ty) in body.slots[..env.scalars].iter().enumerate() {
                 check_cancel(cancel)?;
                 let Some(&Home::Scalar(home)) = body.ssa.homes.get(index) else {

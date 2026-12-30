@@ -86,12 +86,12 @@ Each projected return names its own source and exact PC. The
 declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
 module. A different image, exclusion or sticky reentry failure prevents these same-image calls. A Host scope does not by itself
-change script call admission. Host operations still publish pending
-callers and use the original field or Native adapter. A private target
+change script call admission. Host operations expose the active operation
+and use the original field or Native adapter. A private target
 can attach its own literal table on first read.
 
-Only unframed cores export leaves. When a checked local call lacks
-capacity, its framed target cannot supply a leaf. Go directly to
+Only eligible noncollecting cores export leaves. When a checked local
+call misses, its stateful target cannot supply a leaf. Go directly to
 ordinary Runtime admission at the original PC with the evaluated
 arguments. Without a local route, including in a retained general
 entry, the caller can still consult the current leaf directory.
@@ -102,9 +102,8 @@ On execution recheck the actual remaining stack before entering the
 implementation. Prefer current code when eligible and its bound fits,
 otherwise use general code if it fits. The admitted image index and
 frozen publication determine eligibility. The local lease pins the
-selection across callbacks. Only a current JIT frame
-with no exclusions or sticky reentry failure receives
-active capacity. Active capacity can have zero spare storage.
+selection across callbacks. Exclusions or a sticky reentry failure
+withhold private permission independently of available storage.
 
 A body with a full or partial image expansion or a terminal call
 reserved in its stack bound has a distinct general entry. That entry keeps the original calls for retained and explicitly forced public
@@ -129,7 +128,7 @@ before publishing the next batch. The snapshot owns its executable batches. The 
 freezes the worker clock and the latest visible adopted batch together.
 A retained caller can enter the general implementation for its exact
 definition and read adopted bindings through synchronous reentry.
-Each present entry names the unframed core and adopted trap body.
+Each present entry names the noncollecting core and adopted trap body.
 No historical image pair is cached. A null table or entry leaves
 the original call intact. See
 [retained leaf calls](../../spec/jit.md#code-lifetime-and-reload).
@@ -155,9 +154,9 @@ the original storage check. Never infer transitive safety from the
 outer type. A closure with captured edges or a Buffer receiving a new
 edge needs the stronger exclusion or the full retention walk. In a
 [partial expansion](../../spec/jit.md#non-collecting-reservation),
-combine the same activation flag with frame admission before skipping
+combine the same activation flag with stack admission before skipping
 a closure. The original constructor and physical call still handle
-issued handles, capacity misses and nonempty traversals.
+issued handles, admission misses and nonempty traversals.
 
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes
@@ -180,8 +179,9 @@ The interpreter and native constructor put the same value in the
 callable header. A match selects a private target and fixes
 both capture prefixes. Each route checks its own physical requirements.
 [Terminal transfers](reload.md) may borrow captures of the same definition
-across adoptions. A pending frame additionally requires the current
-selection. Named and untagged receivers take the original call.
+across adoptions. A local arm that can transfer to Runtime additionally
+requires the actor's row to select the current image. Named and untagged
+receivers take the original call.
 
 The dispatch identity names one defining unit and local body. Successors
 and sibling drafts share a pool. Zero keeps ordinary selection and
@@ -191,7 +191,7 @@ maps a generated tag to a one-based row holding the exact body and lease.
 Zero in the index denotes absence. Only untagged generated values need
 individual weak address keys. After reload a new body at the same wire
 index cannot reuse the old tag while any actor retains its lease.
-Publication recovers the body from the suspended caller's rooted receiver.
+Ordinary dispatch recovers the selection from the rooted receiver.
 
 The first mark of a tagged instance marks its actor's row, even with no
 captures. A private header flag distinguishes closures from unrelated
@@ -247,48 +247,42 @@ a scalar path around a nested call. Only total, read-only operations may select 
 path. A miss enters the original call with its evaluated arguments.
 When the bypass only polls and the residual only calls, the caller
 can decide without spare child storage. A miss still admits the original
-call. For deferred work, check capacity and execute the original call poll
+call. For deferred work, check admission and execute the original call poll
 before the first observable operation. A checked increment before
 a depth test can run on this path when the test is independent of
 the increment. Keep its original position relative to other effects.
-When all non-capacity edges to the residual call are proven untaken
+When all paths to the residual call except admission misses are proven untaken
 after argument substitution, no physical child is needed. The final
-branch proof folds the capacity decision while keeping the successful poll.
+branch proof folds the admission decision while keeping the successful poll.
 Reject conflicting effect sequences, dependencies through a branch
 or a join, changes in binding and unrepresentable safepoints. See the
 [storage contract](../../spec/jit.md#non-collecting-reservation).
 
-After expansion, the shared [schedule](../../../crates/kagari-codegen/src/compact/physical/call.rs)
-maps each surviving call site and target to a frame requirement and
-admission cost. An unresolved target retains the Runtime call. The
-[Cranelift plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-binds admitted calls to symbols and stack reservations.
+### Private handoff and admission
 
-Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
-A surviving machine target or exported unframed leaf also has an
-internal core. The [Cranelift ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
-uses Fast. [LLVM](../../../crates/kagari-codegen-llvm/src/function/abi.rs)
-uses fastcc for its closed scalar call graphs. Both iterate the same
-ordered logical inputs and encode the same two-word reply. These
-physical functions cannot call into each other. A context precedes
-the required frame state or borrowed capture bases, receiver, explicit
-roots and typed scalar arguments. A grouped reply area comes last.
-The adapter bridges Runtime banks to this contract.
-For a scalar leaf `inc(5)` this lets a generated caller pass context
-and the value 5 directly. A child that can expose its frame also
-receives remaining capacity. The child returns one value word
-and one control word. A terminal success encodes the return PC plus
-one in the low half, with an optional root home in the high half.
-Bit 31 signals failure. Then the high half contains the signed status,
-including positive callback errors. Zero control means the frame is
-still unpublished on success. The value word can hold scalar bits, an
-opaque reference or zero for Unit. A child never publishes a PC for its
-caller. A C adapter publishes its own PC only on success and can
-write only a scalar to the output pointer.
-Each ordinary scalar input uses its Compact register type, including for
-looping bodies. The platform assigns registers and outgoing stack
-locations. Only a compatible JIT leaf signature may cross images.
-AOT calls retain their own checked boundary.
+After expansion, the shared [schedule](../../../crates/kagari-codegen/src/compact/physical/call.rs)
+separates transitive effects from stack admission. A recursive scalar search
+can need a stack check without live roots. A single allocation miss can make
+a body collecting even without recursion. The [Cranelift plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+binds surviving routes to concrete targets; unresolved calls use Runtime.
+
+Rust calls only the [platform C entry](../../../crates/kagari-exec/src/jit.rs).
+A standalone entry uses Runtime banks directly. An adapter loads the checked
+inputs and calls its core using the same [Fast convention](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+as a generated caller:
+
+```text
+Fast(ctx, [group_out], [receiver or environment], roots..., typed args...) -> (control, payload)
+```
+
+The optional caller-owned group area immediately follows the context.
+Only a noncollecting closure leaf can borrow the two capture bases. Other
+cores receive captured values before user arguments in each bank. Roots are
+opaque words. Scalars use their Compact register types. The target assigns
+registers and overflow slots. Whether a core can stop in Runtime affects its
+storage and export eligibility, not the signature order. Reloadable Cranelift
+AOT retains context calls and [LLVM AOT](../../../crates/kagari-codegen-llvm/src/function/abi.rs)
+retains its own closed scalar `fastcc` convention. Neither uses the JIT walker.
 
 The [verifier](../../../crates/kagari-bytecode/src/verify/structure/interfaces.rs)
 retains the position of the declaring view in the receiver's applied
@@ -311,37 +305,24 @@ owns its own row even if the current code has no corresponding call
 site. Only the receiver and application survive in the box.
 The adopted publication identifies the callee for fault reporting.
 
-Projection fixes the unframed method signature from the verified
+Projection fixes the private method signature from the verified
 declaration and first parameter, independently of visible applications.
 If that parameter is a scalar, pass its bits as the first i64 after
-the context. The method unpacks them to its register type. For
-`value.mix(input, scale)`, both a boxed f64 and a managed receiver
+the context and any group output pointer. The method unpacks them to its
+register type. For `value.mix(input, scale)` with a scalar result, both a
+boxed f64 and a managed receiver
 thus use `(context, receiver word, input root, f64 scale)`. The same
 core accepts a direct machine call, a stable import or the public
 adapter. The receiver word of a scalar method never enters the root
-set. A framed child still uses the regular bank and credit protocol.
+set.
 
-For example, an adopted `read(card)` can require only a field load.
-Whether a frame can become visible depends on all selected operations
-and cold exits. A managed input alone says nothing about visibility.
-An [unframed leaf](../../../crates/kagari-codegen/src/compact.rs)
-receives the context, reference words, then typed scalar arguments.
-Within each bank, captures precede user arguments. The public adapter
-loads initialized references from the caller's Scratch frame. Private
-callers use the evaluated arguments, reading already staged references
-from their window even if their original locals changed. Local root
-homes stay in SSA through the last read. A private parameter without
-a verified local write retains its incoming definition, including when
-expanded from a caller with multiple reaching definitions. Reassigned
-homes merge at joins. Collecting frames still refresh live references
-from the shadow bank after a transfer. No operation in the core can
-collect or reenter. The caller owns the next observable transition.
-On a reference return, the private caller protects the returned word
-at its destination. The public adapter instead uses the supplied
-home to store the word in the exact slot Runtime will read after
-checking the returned PC. Neither operation can collect. A fixed-array read can return an index trap directly.
-Variant checks, guarded Buffer operations and stateful helpers still
-require a recoverable frame.
+[`JitCapacity`](../../../crates/kagari-exec/src/jit.rs) expresses permission,
+not a storage budget. `CURRENT` permits current-image routes and eligible
+adopted bindings. `RETAINED` allows only ordinary stable slots in the
+adopted directory, not image-local closure dispatch. `INACTIVE` disables
+both. A reserved edge relies on the admitted variant. A checked local edge
+requires current permission; a bound leaf also requires a populated, compatible
+entry. Keep the same pinned target from check through call.
 
 Before entering code, check the final frame size including the adapter
 and reserve helper headroom on the embedding thread's stack. The
@@ -356,18 +337,13 @@ The three-register C entry is invoked directly. Cranelift's
 fixed outgoing areas keep SP stable from a private check through the call.
 Before a checked edge, compare caller SP with the segment floor and then
 compare their unsigned distance with the selected core's immutable peak.
-An unknown floor or a shortfall takes the ordinary miss before publication.
-Scratch supplies the spare
-physical frame slots and the reference and scalar bank capacities.
-A private child that can expose its frame reserves one slot for its
-pending PC and eventual publication as a complete frame. On these
-edges [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
-checks both full bank ends before subtracting the displacement to the
-child's outgoing starts. A shortfall follows the original call, which
-can grow Scratch, report a fault or enter another backend. A
-leaf that cannot publish needs only permission and machine headroom.
+[Generated checks](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+use the local target's final bound or the frozen directory's maximum export
+peak for an indirect call. A shortfall takes the ordinary call at the original
+PC with the same evaluated arguments. No private edge reserves a VM frame,
+appends a PC or subtracts a bank displacement from a shared budget.
 
-Reserve the deepest unframed call path once in both cancellation modes.
+Reserve the deepest unchecked call path once in both cancellation modes.
 [Stack evidence](../../../crates/kagari-codegen-cranelift/src/jit/compact/stack.rs)
 joins emitted call offsets with lowering tags and direct relocations. Check
 final direct destinations or transparent veneers before publishing the image.
@@ -404,77 +380,23 @@ belong to the generated frame. It needs permission to substitute even
 when it consumes no spare Scratch space. A miss uses ordinary admission
 at the original site with the evaluated arguments.
 
-Partial expansion keeps a direct call for the slow path. The
-[Cranelift plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-uses that edge's final admission for the prefix's `FrameFits` test. A
-reserved child already fits, even when its parent has a frame. A checked
-edge uses its scheduled demand and the same physical SP check as the call.
-Without a private route the original
-demand still applies. The SSA graph can retain the test even after
-branch folding makes its result unnecessary.
-Only a proven reservation lets the test succeed without reading credit.
-The successful prefix still polls and the slow path still owns its call.
-
-[`JitCapacity`](../../../crates/kagari-exec/src/jit.rs) packs these four
-amounts in unsigned 16-bit lanes. Clamp available space to 32767 per
-lane and decline demands above that limit. Subtract once. If every
-lane fits, no borrow occurs and all high bits remain clear. Otherwise
-the least significant deficient lane has no incoming borrow. Its
-negative difference sets its high bit even if a higher lane absorbs
-the borrow. Never reuse a rejected difference. A child receives only
-the verified displacement charge after its full ends have passed.
-An eligible invocation can have zero available in every lane.
-`INACTIVE` encodes a different decision. Every lane starts at 0xffff,
-so subtracting even the largest valid demand leaves every guard bit set.
-This excludes even a zero-storage substitution in a retained
-body, an excluded activation or one with a sticky reentry failure.
-With an admitted table a retained general entry can instead receive
-one machine credit. Its publication lane stays at 0xffff, so every
-current-image route still fails the packed check. Only a non-null
-binding table allows the separate machine lane test. Current children
-spend the remaining machine credit of their caller. For caller-checked
-Cranelift images this lane grants permission, not stack bytes. Indirect
-calls also check SP against the pinned directory's maximum export peak,
-without reloading the selected address. For images without caller checks
-each credit still covers the larger of the image and export peaks.
-
-```mermaid
-flowchart LR
-    I[Pinned image and admitted Scratch] --> E[C entry or adapter]
-    E --> W[Current caller windows and credit]
-    W --> A{Private route allowed and required storage fits}
-    A -->|No| B[Original call and PC]
-    A -->|Yes| F[Initialize child locals and pass scalar arguments]
-    F -->|Can expose state| P[Append parent PC to spare frame storage]
-    F -->|No publication| L[Private scalar entry]
-    L -->|Success| R
-    L -->|Fault| X[Pass child origin and parent PC]
-    X --> M
-    P --> C[Pass remaining credit, root base and private depth]
-    C -->|Unpublished success| R[Protect result and retire outgoing roots]
-    C -->|Stateful transition or failure| M[Publish frames oldest first]
-    B --> M
-    M --> S[Commit windows, copy youngest scalars and clear skipped roots]
-    S --> G[Runtime, collection or reentry]
-    G -->|Success| V[Refresh windows and complete published returns]
-```
+A partial expansion's `FrameFits` follows the residual call's admission:
+a reserved edge already fits; a checked edge needs the same permission and
+SP check as the call. The successful prefix still polls before effects.
 
 [Bounded self-recursion](../../../crates/kagari-codegen/src/compact/graph/inline.rs)
 uses the same expansion and growth limits. A call that remains after
-unfolding is an ordinary machine call with the same capacity, stack and
+unfolding is an ordinary machine call with the same permission, stack and
 fault rules. With two levels expanded, a path of three recursive
 transfers needs one new physical activation. All three polls and both
 sides of a branching recurrence retain their evaluation order.
 
-The reference bank overlaps the caller's outgoing suffix. Empty user
-windows start at that same base even with captures. Read captures before
-filling the prefix. Initialize every child local, including unused ones,
-even beyond the current vector length in admitted spare capacity.
+### Root placement and return sites
 
 The [bytecode analysis](../../../crates/kagari-bytecode/src/verify/roots.rs)
 solves local reference liveness over the sealed reachable graph.
 Start with the live continuation, including any used result. A
-pending call defines its result on success, so the dataflow mask
+call defines its result on success, so the suspended mask
 excludes that definition. Add local reads, including the receiver and
 any local array run, to obtain the input mask for the original operation.
 The [map](../../../crates/kagari-exec/src/roots.rs) describes one exact
@@ -495,16 +417,13 @@ their independent park and watch policy.
   transfer cannot collect. Before the first possible collection the
   child or Native window owns its inputs, including the unboxed
   [interface receiver](../../../crates/kagari-runtime/src/vm/interfaces.rs).
-* [Private chains](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
-  resolve each receiver, publish the same site and initialize gaps before
-  exposing the bank to Runtime. An unpublished return needs no map lookup.
 * [Active effects](../../../crates/kagari-runtime/src/vm/jit/effect.rs)
   publish their inputs. A fused concatenation consumes that mask before
   constructing its temporary array. The join can then collect even if
   the constructor did not. Reapplying the original mask could discard
   the new array.
 
-When allocation pressure requires collection, resolve each pending site
+When allocation pressure requires collection, resolve each VM root site
 through its frame's exact lease, including retained code. Clear dead
 homes once in the local prefix before tracing the initialized bank.
 Never extend this clear into an overlapping child or outgoing window.
@@ -532,18 +451,11 @@ materializes the window on both routes. Other private operations
 can use the definitions and reconstruct the window on a miss.
 
 [Physical lowering](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
-tracks the remaining prefix.
-The prefix contains initialized words, including nulls in gaps. The
-remaining suffix is null on entry from Runtime. A child can borrow
-those words while the parent is executing native code. Only a pending
-machine child may leave the suffix uninitialized. Before a sparse
-write, initialize the gap. Before
-a join, initialize up to the maximum required by its successors. Before
-a trap or possible Runtime transfer, complete the suffix **before**
-restoring any omitted inputs. A non-consuming helper preserves the
-prefix, even across a collection. A requested cancellation completes
-the suffix on the cold edge before the poll hook. A clear flag leaves
-the prefix alone. None of these facts is a mutable counter in a frame.
+gives a banked core a fixed machine-stack window. Initialize parameters
+and clear remaining root words, including the outgoing area. Track staged
+prefixes through joins. Before exposing a window, initialize any gaps
+without overwriting earlier arguments. A non-consuming operation keeps
+those arguments alive; a consuming operation retires the entire window.
 
 For instance, suppose one path writes outgoing slot 32 and a second
 path skips that move. A zero-argument call is valid on either path.
@@ -551,14 +463,8 @@ The first path needs its first 32 holes initialized and the second
 needs 33 nulls at the join. An operation that can collect before
 the call must retain the first path's staged value. The call consumes
 all 33 words even though the argument count is zero. A separate cold
-operation reserving another 200 words changes admission and publication
-size without adding 200 stores to an unrelated successful substitution.
-
-For example a child can use slots 4 and 5 as locals and reserve slots
-6 through 9. Its caller has already initialized 4 and 5. If the next
-child starts at 8, publication fills 6 and 7 without overwriting the
-descendant's arguments. A later sibling must initialize its own locals
-again. A returned child can leave live words in any part of this suffix.
+operation reserving another 200 words changes the window extent, not
+which inputs the zero-argument call consumes.
 
 A local reference has one placement at every join. Private leaves
 and expanded regions use SSA throughout. In a physical frame the
@@ -571,27 +477,20 @@ For example a loop rotating two inputs can keep both in registers,
 while objects first read after dozens of later allocations can stay
 in their homes. Placement never changes a root's lifetime.
 
-At a callback, poll, framed child entry, local fault or public return,
-publish live SSA locals that can have changed. A nested child can
-expose the entire chain. Payload writes and actual argument staging
-retain their original order. A terminal private call needs publication
-only on failure. On success its returned reference joins the miss
-result in the caller's chosen placement. A stateful callback can
-replace both the bank and its contents. Reload the base and live
-continuation values only on success. On failure never touch the
-old base. A successful poll preserves both.
-
-Prefilling child slot zero leaves parent local zero unchanged.
-A miss reconstructs deferred arguments from the caller's evaluated
-definitions. A successful expansion can omit outgoing root clears
-only when the window is known empty or private. Consuming calls
-always retire the full window logically.
+For a potentially collecting private call, [placement](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs)
+selects suspended locals and the previous root of a mixed result. Spill
+live SSA references before the call. A core maps its fixed stack homes;
+a standalone entry copies even unchanged bank inputs to stack slots because
+a younger core may reuse its VM slot. A noncollecting edge has an explicit
+empty root set. On resumption reload live references, restore any relocated
+entry bank from mapped words and clear unmapped locals. Do not let an old
+address reappear at a later stop.
 
 Scalar locals are SSA values. In any body, a scalar argument can
 outlive the local value it captured. A move of 7 followed by a write
 of 9 to the source still passes 7. Each predecessor supplies its own
 evaluated value at a join. Materialize the selected inputs for Runtime,
-including on a private capacity miss. The C adapter reads canonical
+including on a private admission miss. The C adapter reads canonical
 words before entering the core. A private edge and an expansion
 [bind the same typed definitions](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs).
 Unpack captures and any scalar method receiver at their ABI boundary.
@@ -602,15 +501,9 @@ caller can stage its second argument, allocate an array, then stage
 the first argument. The second scalar stays in SSA across collection.
 A reference in the same position must remain rooted throughout.
 
-A [private child](../../../crates/kagari-exec/src/jit.rs) borrows raw
-scalar storage from the published caller's outgoing start through the
-admitted capacity. Only the youngest needs to spill operands there.
-Every child begins at or above that start, so admission of its full
-extent covers all its offsets. A published frame spills in place.
-The [consumer](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
-packs typed values into raw words on demand. An expanded
-region owns its own values. Scalar slots still count against the
-original limits. No scalar spill can replace a GC root.
+A core spills only the declared scalar operands for a Runtime operation.
+Root-free calls can lend an explicit native-stack snapshot. Neither scalar
+storage nor an interior address is a GC root.
 A successful scalar return defines the caller's typed SSA
 variable at that exit. A reference first merges in a private pointer
 variable. Use the continuing parent root window for the result.
@@ -636,123 +529,89 @@ prefix, including arguments outside the selected range. Short clears
 use individual stores. Larger ones use a bounded loop with no transfer
 point. The expansion limit controls just the local machine sequence.
 
-The [frame exposure proof](../../../crates/kagari-codegen/src/compact.rs)
-belongs to the selected compiled body. Consider a checked add reached
-through two private calls. The middle frame can transfer to Runtime.
-Its PC is already pending. The arithmetic child accepts only scalar
-inputs and returns a value or a terminal status. On success the parent
-retains its pending count and banks. On overflow the status carries
-the exact fault and word. The otherwise unused result identifies the
-child body and the parent's call site. Only the pending ancestors need
-publication. A checked write to an admitted field or element can
-commit in an unframed child. Its effect still prevents treating the
-operation as a pure read. Neither a normal return nor a terminal trap
-can replay that write. A call with a stateful miss requires exposure
-from entry. Polls alone never require a physical activation. A cold
-[unframed poll](../../../crates/kagari-exec/src/jit/working.rs) returns
-a terminal cancellation status naming the original word and distinguishing
-a taken fused back edge. The nearest real caller publishes the failure.
-The terminal path cannot collect or resume the discarded activation.
+### Stopping a JIT segment
 
-Determine exposure after shared graph edits and before declaring
-any machine target. Start with local operations. Include the effects
-of every nested expansion. A surviving direct edge to a proven
-unframed core needs no separate admission when included in the
-caller's bound. Propagate this proof from callees to callers until
-no more qualify. Cycles and all paths to a possible admission miss
-keep their frames. This order also covers forward calls.
+Each Runtime → JIT invocation links one same-thread [NativeSegment](../../../crates/kagari-runtime/src/vm/segments.rs)
+for the duration of the C call. The stack-local record borrows the frozen
+`NativeView`, records the stack bounds, saves the ingress frame and index,
+and links the previous segment. Private calls add machine frames, not
+segments. A nested Runtime → JIT entry pushes another segment. Pop before
+releasing its code lease. Only a synchronous stop permits inspection.
 
-For example, if the middle frame calls an unframed child at word 8
-and the child expands another add at word 14, overflow in that add
-reports its own body and fault word. Replace only the low half of
-the failure result with the encoded call at 8. If the middle
-caller is also unframed and entered at word 3, propagate the same
-failure to its parent with call word 3. If the child runs through
-its public adapter, its frame is physical and the call stays at 14. A native fault has no successful output. A public exit writes
-the origin in the invocation context, leaving the return PC and
-result untouched. An expanded trap first restores the physical
-caller's root state for publication.
+The [final site inventory](../../../crates/kagari-codegen-cranelift/src/jit/compact/origins.rs)
+reconciles `UserStackMap` homes with the exact return PC of every `Private`,
+`Call`, `Effect` and `Adapter` transfer. Empty lists need explicit maps even
+when Cranelift emits no entries. A separate optional word records dynamic
+tail elision. It is never a root. [Installation](../../../crates/kagari-runtime/src/compact/jit.rs)
+checks ordering, site correspondence and aligned, disjoint homes. A poll
+is not a collecting or inspectable stop.
 
-The first observable Runtime transition
-[publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
-oldest first. Runtime reserves one word PC per spare frame at the high
-end of the same allocation. A framed call appends its PC there.
-Pass the child root base and incremented depth as private arguments.
-Each framed private core keeps the count in one native stack word
-included in its machine frame bound. The count holds no root.
-The public adapter starts at depth zero. A scalar-only public entry
-may have opaque callback state, so it borrows a root base only when
-an admitted operation needs one.
+At a `Call` or `Effect` callback, record the entry FP and its saved return
+PC plus the exit FP and return PC. Validate the boundary and youngest link;
+collection and explicit capture walk deeper on demand. The [walker](../../../crates/kagari-runtime/src/vm/segments/walk.rs)
+resolves each exact return PC in the pinned view. For these Cranelift x64
+and arm64 frames the parent FP and return PC occupy the two words at FP.
+Check alignment, thread bounds, monotone links, non-overlap and entry identity.
+Stop at the recorded `Entry` or `Adapter`, never follow its saved FP into Rust.
+A mapped word lives at `fp - span + offset`. The span locates words; it is
+not the bound used to admit the prologue.
 
-Before a stateful transfer or native fault, the youngest pending
-frame supplies its depth and root base in `JitBanks`. A successful
-poll restores the published prefix. A successful stateful callback
-resets depth to zero, including a scalar tail restart. Never write a
-suspended parent's pointer over a child's fault or a renewed bank.
-Publication consumes PCs in order and
-writes full frames from the low end. Each remaining frame has room for
-at least one word, so this cannot overwrite an unread PC.
-Each step clears skipped parent roots and records the exact logical
-frame. The image stays pinned through this walk. Resolve each child
-once and borrow its prepared body as the next caller. A closure still
-requires the rooted receiver's exact current selection. The borrow
-ends before the effect or callback.
-The transfer identifies one contiguous scalar argument range or
-up to two distinct scalar reads. Move these initialized words to the
-youngest frame in descending order before initializing new gaps. For
-example, moving slots 1 and 3 up two words must save slot 3 before
-slot 1 overwrites it. Never rely on spare words after a change of
-vector length. Older scalar locals resume from SSA.
-Commit the root and frame lengths before any
-operation can collect.
-An effect, interpreter or Host call can now use the existing precise
-scanner, type environments, guard ownership and error handling.
-Publication resets the pending count. Subsequent execution uses the renewed
-Scratch bases. A published child returns via ordinary Runtime validation.
+[Projection](../../../crates/kagari-runtime/src/vm/jit/direct.rs) makes only the
+**youngest** core visible in the ingress VM slot for this operation. An
+`Entry` already uses Scratch. For a core, the adapter's immediate child is
+the ingress even in recursive code; the body number alone cannot distinguish
+it from a private copy. Keep the ingress's exact retained selection or use
+the private descendant's adopted body as appropriate. Preserve the ingress
+return destination and image lease. Replace stale mirrors, charge the new
+extents, copy all initialized roots and read only the specified scalar inputs.
+A call can supply one range and an effect up to two separate reads.
+
+Publish the operation's checked PC and root phase. Scratch supplies its
+roots; the `Call` or `Effect` map has no roots to scan again. [Root enumeration](../../../crates/kagari-runtime/src/vm/roots.rs)
+combines VM banks with mapped ancestor homes from **all** suspended segments.
+The collector can revisit these alongside scoped roots on each pass, including
+pressure retries. On success check frame, image and bank ends, reacquire
+possibly moved vectors, copy updated windows back and restore the ingress.
+Clear stale reference mirrors and retire the old mask. On failure leave the
+projected operation or failing VM child available for location and unwind.
+
+### Replies and failures
 
 The [verifier](../../../crates/kagari-bytecode/src/verify/structure/ops.rs)
 checks each return against the signature and requires a source origin.
 The projected return names the bank and local slot. For example, a
 function returning either of two arrays reads the selected root at
 that exit. The caller knows just the destination. Only verified
-returns can succeed. A same-image closure dispatch must first
-match that exact target in the current image.
+returns can succeed. Dynamic arms share the original PC and evaluated
+arguments but check their own receiver, selection and stack requirements.
+A miss can use ordinary dispatch only before the selected child starts.
 
-At a dynamic call, candidates share the original PC, user argument
-window and result destination. Each arm loads its own captures and
-checks its target's capacity before entry. All pre-call misses
-share the same ordinary call. Machine arms that entered with a pending
-frame share a completion block. Expanded arms and unframed arms handle their own results. No return or failure
-of an actual child can retry the call.
+Every private arm returns `(control, payload)`. Check bit 31 of control
+before using any value. On success the low half encodes Return PC plus one;
+the high half can name the source root home. The payload carries scalar bits,
+a reference word or no useful value for Unit. Group words use `group_out`;
+any root travels separately in the payload. Protect the result at the caller
+before another transfer. The C adapter writes a returned reference to the
+renewed bank at the indicated home and publishes its own `return_pc` only
+on success. Runtime checks the actual Return before consuming the result.
 
-A framed child returns zero control only on unpublished success.
-No collecting or reentrant operation intervened. The parent still
-has its own base and depth and can immediately protect the returned
-word at its destination. A standalone entry clears its outgoing roots. A private core
-logically retires the suffix even when it entered from Runtime.
-An ordinary continuation in that core cannot inspect the dead words.
-Before a stateful transfer it initializes the suffix as above. Its
-[C adapter](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
-clears the whole outgoing window through the renewed bank on success.
-A child returning through a published frame gets the same protection
-from Runtime's non-collecting return and caller-window restoration.
-Decode the same control word on the completion edge and at the
-public adapter. Neither a terminal failure nor an unpublished
-success supplies a return PC.
+A [synchronous Script bridge](../../../crates/kagari-runtime/src/vm/jit/call.rs)
+owns one typed, non-copyable [BridgeSink](../../../crates/kagari-runtime/src/vm/jit/boundary.rs).
+It saves frame and image counts, the projected caller and leased operation,
+`ResultSlot` and optional `ComponentHome`. The nested drive uses the expected
+layout for `vm_reply`. `return_reply` consumes the sink, checks the child and
+destination, then commits matching components or a converted result before
+releasing the child. It does not infer the destination from a predecessor or
+advance the ingress. A nested Host drive gets its own completion. A cold
+initializer retains `ReturnTo::Static` and completes or poisons its cell.
 
-The completion callback receives the control word. Its second payload
-is scalar bits on scalar success, a [trap origin](../../../crates/kagari-exec/src/jit.rs)
-for an unframed leaf failure, or zero otherwise.
-Runtime resolves the actual return word once in the selected body's
-[instruction index](../../../crates/kagari-runtime/src/code/control.rs).
-An in-range start with the expected return opcode already has a
-mandatory verified origin. Publish that ordinal and read any reference
-from its original root in Scratch. A numerical
-trap publishes pending frames and records the failing instruction in
-the physical frame or the invocation's fault origin. Earlier writes
-are final. Each invocation
-contains failures inside Rust callbacks. A stopped chain unwinds with
-status alone and its first failure wins.
+On private failure the high half of control carries the signed status and
+the payload carries fault provenance. If A calls B at word 3 and B calls C
+at word 8, a trap in C keeps C's body and fault word as each caller rebases
+the enclosing call coordinate. The C exit records `JitVmCtx::trap_origin`,
+not a result. A callback preserves its first failure. No failure can retry a
+started child or undo a committed write. Fault attribution cannot depend on
+walking a frame after it returns.
 
 [JIT instruction lookup](../../../crates/kagari-exec/src/jit/origins.rs)
 can attribute a checked guard or its cold status code to an expanded
@@ -765,18 +624,19 @@ nearest label or turn expansion positions into captured script frames.
 ### Capturing mixed calls
 
 [Explicit capture](../../../crates/kagari-runtime/src/vm/backtrace.rs)
-reads the published script frames through the outermost caller, subject
-to the snapshot bound. The reentry floor limits cleanup. It cannot
-truncate a snapshot. Resolve each word using the frame's own lease.
-Keep only the symbols needed for lazy resolution after the call.
+walks real VM children above each ingress, then substitutes that segment's
+physical Script frames for its VM slot. Skip adapters and workers. For
+`JIT A → private B → VM C → Host → JIT D`, B temporarily occupies A's slot.
+Capture reports `D, C, B, A` exactly once. Resolve the ingress from its
+saved lease and private callers from the adopted body mapping. Keep the word,
+dynamic `tail_calls_elided` and symbols for lazy resolution. Retain up to 128
+frames and count all omitted Script frames. A reentry floor limits cleanup,
+not capture.
 
 With Runtime's `jit-dump` feature and `KAGARI_JIT_METRICS=1`, each
 explicit capture prints `JIT_STACK` and its innermost-first `JIT_FRAME`
-rows. A JIT or AOT entry marks the start of a segment. A private
-child belongs to its parent's segment. Record synchronous Rust
-reentry independently of the selected execution tier. These markers
-occupy spare bits above the verified result or linked static slot.
-They add no Rust frames to the script trace.
+rows. Record VM, JIT, private and AOT routes and synchronous Rust reentry
+independently. These markers add no Rust frames to the Script trace.
 
 ## Native call, prepared slots and mutable services
 
@@ -792,11 +652,10 @@ call and its evaluated operands. Guarded operations in a shared
 entry use the same current-image check as ordinary substitutions.
 
 An [installed Native leaf](../../../crates/kagari-runtime/src/code/compiled.rs)
-can return a root or commit a Unit operation without publishing pending
-callers. Generated code passes the initialized argument addresses and
-private depth directly. The leaf can use that depth for Guard ownership
-without inspecting unpublished frames. The linker requires a sealed adapter and a direct result without
-an interface conversion. It stores the installed slot in the JIT projection. No
+can return a root or commit a Unit operation without a stateful stop.
+Generated code lends the initialized argument addresses and supplies the
+logical Guard floor. The linker requires a sealed adapter and a direct
+result without an interface conversion. It stores the installed slot in the JIT projection. No
 function name or provider address is a proof. Like other installed
 primitives this requires the current image, no exclusions and no sticky
 reentry failure. Poll the original call before committing the operation. A move
@@ -813,11 +672,11 @@ flowchart LR
     S --> T[Retire outgoing roots once]
     A -->|No| C[Original Native call and PC]
     B -->|No| C
-    C --> P[Publish pending frames before any safepoint]
+    C --> P[Expose the youngest operation in Scratch]
 ```
 
 The [leaf](../../../crates/kagari-runtime/src/vm/jit.rs) reads the
-running frame's banks, which may be ahead of the last published frame.
+running frame's argument windows only for the duration of the call.
 For `Buffer<i16>::new(2)` the [heap](../../../crates/kagari-runtime/src/heap/arrays.rs)
 can charge an existing 16-byte slot and initialize two zeros. For
 `"aé".slice(0, 1)` the same callback can obtain the existing
@@ -843,24 +702,20 @@ signals Unit success and never becomes a result root. A committed edit
 cannot be replayed. Writes that introduce elements still require their
 own storage and retention checks.
 
-A synchronous [Guard](../runtime.md#arrays-buffers-and-guards) release
-still requires the actual owner at the current logical frame depth.
-An acquisition may stay pending only with space for both the GuardScope
-and its scoped root. A miss publishes the call chain first. Reverse
-instruction order pairs each open with a distinct later release in the
-same block. Only block zero can also use the minimum remaining releases
-over all normal returns, and only when no edge can re-enter it. Switch
-and counted-loop terminators conservatively disable this last step.
+A synchronous [Guard](../runtime.md#arrays-buffers-and-guards) acquisition
+needs both a cleanup record and a scoped root. The leaf can commit only
+when both fit. Otherwise the original operation handles admission.
+The [scope](../../../crates/kagari-runtime/src/vm/native/guard.rs) records the
+owner, scoped root and previous state. VM scopes use frame depth. Machine
+scopes use the guard count saved on logical entry: B can share A's ingress
+slot without acquiring the right to release A's Guard.
 
-The [scope](../../../crates/kagari-runtime/src/vm/native/guard.rs)
-holds the actual root, previous state and depth (published plus pending).
-A release of another owner at the same depth is valid only for a scope
-it holds. It reduces the total at this depth by one. A pending child
-starts with zero scopes, so every fast normal return has zero left.
-A failure or a stateful callback instead publishes outstanding callers
-and marks the corresponding frames from the active scope suffix. Normal
-return and unwind then use the ordinary cleanup. No duplicate scope
-stack or object address is stored in generated code.
+Bound both explicit release and reverse cleanup by that floor and the
+current drive's floor. A release searches for the actual matching receiver
+within the owned suffix and compacts scoped roots when needed. Return,
+tail replacement, fault, cancellation and panic must restore remaining
+scopes without relying on a resumable helper. [Reentry](../../../crates/kagari-runtime/src/vm/reentry.rs)
+saves and restores the previous floor independently of VM stack depth.
 
 No leaf may change bank addresses or collect. A miss leaves
 both arguments and heap ownership intact. Only the ordinary Native
@@ -896,7 +751,7 @@ conversions still validate their actual children independently.
 
 For `state = step(state)`, the checked receiver and RHS are evaluated once in
 source order. The returned value becomes visible at the assignment's commit
-point. A failure before that point releases the pending result without reversing
+point. A failure before that point releases the uncommitted result without reversing
 earlier completed effects. A later ordinary call selects the current implementation
 even when the enclosing code was retained across publication. See
 [execution](../../spec/execution.md) and [reload](reload.md).

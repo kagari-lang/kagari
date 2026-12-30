@@ -1,6 +1,6 @@
 //! Outgoing scalar moves capture SSA values. Only an actual transfer
 //! to a bank consumer materializes its verified inputs.
-use super::BodyLowering;
+use super::{BodyLowering, call::stack_words};
 use crate::{
     internal_error,
     jit::compact::{banks::offset, check_cancel},
@@ -12,7 +12,11 @@ use kagari_exec::{
     jit::{JitBanks, ScalarSnapshot, ScalarWindow},
     layout::transport::ScalarGroup,
 };
-use std::{cmp::Reverse, mem::offset_of, ops::Range};
+use std::{
+    cmp::Reverse,
+    mem::{offset_of, take},
+    ops::Range,
+};
 
 impl BodyLowering<'_> {
     pub(super) fn arguments(
@@ -47,34 +51,36 @@ impl BodyLowering<'_> {
         Ok(self.pack_scalar(ty, value))
     }
 
-    pub(super) fn scalar_stage(&mut self) -> ir::Value {
-        self.header_word(self.runtime, offset_of!(JitBanks, staged))
-    }
-
-    pub(super) fn physical_scalars(&mut self) -> ir::Value {
-        self.header_word(self.runtime, offset_of!(JitBanks, scalars))
-    }
-
-    fn scalar_bank(&mut self) -> ir::Value {
-        let physical = self.physical_scalars();
-        if self.out.is_some() {
-            return physical;
+    // Keep frame coordinates even for sparse inputs. Only the described
+    // words may be read on entry; outputs become readable on success.
+    pub(super) fn reserve_scalars(&mut self) -> Result<(), BackendCompileError> {
+        if self.out.is_none() && self.frame.scalars.is_none() {
+            let body = self.flow.body;
+            let words = body
+                .slots
+                .len()
+                .checked_add(body.outgoing_scalars)
+                .filter(|&n| n != 0 && n <= i32::MAX as usize / size_of::<u64>())
+                .ok_or_else(|| internal_error("invalid private scalar window"))?;
+            self.frame.scalars = Some(stack_words(&mut self.builder, words));
         }
-        // A private body may have entered from its external C adapter,
-        // or published its chain during an earlier stateful transfer.
-        let pending = self.pending_depth();
-        let staged = self.scalar_stage();
-        self.builder.ins().select(pending, staged, physical)
+        Ok(())
     }
 
-    /// Only a pending frame needs a map of initialized words. Standalone
-    /// entries always write directly to an already published scalar bank.
-    fn describe_inputs(&mut self, ranges: [ScalarWindow; 2]) {
+    pub(super) fn scalar_bank(&mut self) -> ir::Value {
         if self.out.is_some() {
-            return;
+            return self.header_word(self.runtime, offset_of!(JitBanks, scalars));
         }
+        let slot = self.frame.scalars.expect("reserved private scalar window");
+        self.builder.ins().stack_addr(self.pointer, slot, 0)
+    }
+
+    pub(super) fn expose_scalars(&mut self) -> ir::Value {
+        let Some(slot) = self.frame.scalars else {
+            return self.builder.ins().iconst(self.pointer, 0);
+        };
         // Private entries are selected only on little-endian 64-bit ISAs.
-        let [a, b] = ranges;
+        let [a, b] = take(&mut self.frame.inputs);
         let bits = u64::from(a.base)
             | (u64::from(a.count) << 16)
             | (u64::from(b.base) << 32)
@@ -86,6 +92,7 @@ impl BodyLowering<'_> {
             self.runtime,
             offset_of!(JitBanks, inputs) as i32,
         );
+        self.builder.ins().stack_addr(self.pointer, slot, 0)
     }
 
     pub(super) fn effect_inputs(
@@ -96,13 +103,14 @@ impl BodyLowering<'_> {
         let Some(first) = a.or(b) else { return Ok(()) };
         // A group occupies one contiguous physical range. Its component
         // definitions can be unrelated after SSA renaming. Keep ranges
-        // ordered and disjoint for overlapping pending frame publication.
+        // ordered and disjoint so each initialized word transfers once.
         let input = |ids: ScalarGroup<u32>| {
             self.flow.group_types(ids)?;
             Ok::<_, BackendCompileError>((self.flow.scalar_home(ids.as_slice()[0])?, ids))
         };
         let mut pair = [input(first)?, input(b.unwrap_or(first))?];
         pair.sort_unstable_by_key(|&(home, ids)| (home, Reverse(ids.width())));
+        self.reserve_scalars()?;
         let bank = self.scalar_bank();
         let mut ranges = [ScalarWindow::default(); 2];
         for (i, (home, ids)) in pair.into_iter().enumerate() {
@@ -130,7 +138,7 @@ impl BodyLowering<'_> {
                 count: ids.width() as u16,
             };
         }
-        self.describe_inputs(ranges);
+        self.frame.inputs = ranges;
         Ok(())
     }
 
@@ -140,6 +148,15 @@ impl BodyLowering<'_> {
         &mut self,
         snapshot: ScalarSnapshot,
     ) -> Result<ir::Value, BackendCompileError> {
+        if snapshot.count == 0 {
+            return Ok(self.builder.ins().iconst(self.pointer, 0));
+        }
+        let body = self.flow.body;
+        let end = usize::from(snapshot.base) + usize::from(snapshot.count);
+        if end > body.slots.len().saturating_add(body.outgoing_scalars) {
+            return Err(internal_error("invalid scalar snapshot window"));
+        }
+        self.reserve_scalars()?;
         let bank = self.scalar_bank();
         for (i, operand) in self.arguments(snapshot)?.enumerate() {
             check_cancel(self.cancel)?;
@@ -164,7 +181,7 @@ impl BodyLowering<'_> {
         }
         self.spill_window(snapshot)?;
         let ScalarSnapshot { base, count, .. } = snapshot;
-        self.describe_inputs([ScalarWindow { base, count }, ScalarWindow::default()]);
+        self.frame.inputs = [ScalarWindow { base, count }, ScalarWindow::default()];
         Ok(())
     }
 }

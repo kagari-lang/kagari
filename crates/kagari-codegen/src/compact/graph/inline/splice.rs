@@ -237,16 +237,13 @@ pub(super) fn apply(
     site: &DirectCall,
     from: usize,
     at: usize,
-    partial: Option<(Vec<usize>, u64)>,
+    fragment: Option<Vec<usize>>,
 ) -> Option<Range<usize>> {
+    let partial = fragment.is_some();
     let start = body.blocks.len();
     let success = start + child.blocks.len();
     let residual = success + 1;
-    let exit = if partial.is_some() {
-        residual + 1
-    } else {
-        success
-    };
+    let exit = if partial { residual + 1 } else { success };
     let first = u32::try_from(body.ssa.operands.len()).ok()?;
     first.checked_add(u32::try_from(child.ssa.operands.len()).ok()?)?;
     let base = WorkingSet::base(body.ssa.working.scopes.len().checked_add(1)?)?;
@@ -296,7 +293,7 @@ pub(super) fn apply(
             staged = 0;
         }
     }
-    if staged != 0 && partial.is_some() {
+    if staged != 0 && partial {
         return None;
     }
     if staged != 0
@@ -321,10 +318,10 @@ pub(super) fn apply(
     }
     let mut homes = mem::take(&mut body.ssa.homes).into_vec();
     let mut names = ingress(body, child, site, inputs, from, &mut homes)?;
-    if let Some((blocks, need)) = partial.as_ref() {
+    if let Some(blocks) = fragment {
         body.ssa.working.fragments.push(Fragment {
             call: site.pc,
-            blocks: blocks.clone(),
+            blocks,
             success,
             residual,
         });
@@ -333,7 +330,6 @@ pub(super) fn apply(
         entry.instructions[at] = Op::FrameFits {
             pc: site.pc,
             dst,
-            need: *need,
             check_captures: false,
         };
         entry.terminator = Term::Branch {
@@ -352,7 +348,7 @@ pub(super) fn apply(
     // path's polls. A failed admission can't expose a partial result.
     let final_ids = components(site.result);
     let mut destinations = final_ids.clone();
-    if partial.is_some() {
+    if partial {
         for dst in &mut destinations {
             let mut home = homes[*dst as usize];
             if let Home::Root(r) = home {
@@ -455,7 +451,7 @@ pub(super) fn apply(
             );
         }
     }
-    if partial.is_some() {
+    if partial {
         let mut fallback = site.clone();
         let mut fresh = |dst: u32| {
             let home = homes[dst as usize];

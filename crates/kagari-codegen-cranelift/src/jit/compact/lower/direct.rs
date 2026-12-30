@@ -1,12 +1,10 @@
-//! Private calls use machine arguments. Only a child that can expose
-//! its frame borrows the caller's outgoing Scratch area.
+//! Private calls pass typed machine arguments and return control and payload.
 
-use super::{BodyLowering, call::capacity, check_cancel};
+use super::{BodyLowering, check_cancel};
 use crate::{
     internal_error,
     jit::compact::{
         abi,
-        banks::clear_words,
         plan::{Call, Plan},
     },
 };
@@ -23,8 +21,8 @@ use kagari_exec::{
     heap,
     jit::{
         COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, Constructor,
-        DirectCall, JitBanks, JitBody, JitCapacity, JitClosureRow, JitLeafBinding, JitSlot,
-        JitTrapOrigin, JitVmCtx,
+        DirectCall, JitBanks, JitBody, JitClosureRow, JitLeafBinding, JitSlot, JitTrapOrigin,
+        JitVmCtx,
         directory::{self, DIRECT_PAGES, PAGE_SIZE, RADIX_BITS, TOP_SHIFT, WIDTH},
         origins::Transition,
         working::WorkingSet,
@@ -34,7 +32,6 @@ use std::{collections::BTreeMap, mem::offset_of};
 
 pub(super) struct DirectCalls {
     imports: BTreeMap<FuncId, ir::FuncRef>,
-    finish: Option<ir::SigRef>,
 }
 
 impl DirectCalls {
@@ -51,10 +48,7 @@ impl DirectCalls {
                 .entry(route.0.id)
                 .or_insert_with(|| module.declare_func_in_func(route.0.id, function));
         }
-        Ok(Self {
-            imports,
-            finish: None,
-        })
+        Ok(Self { imports })
     }
 }
 
@@ -64,7 +58,7 @@ struct LeafCall {
     args: CallArgs,
 }
 
-enum LeafTarget {
+enum TrapTarget {
     Local(usize),
     Bound(ir::Value),
 }
@@ -85,7 +79,15 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let replay = |this: &mut Self| this.replay(site.pc, site.args, site.result, false, cancel);
+        let replay = |this: &mut Self| {
+            this.replay(
+                WorkingSet::word(site.pc),
+                site.args,
+                site.result,
+                false,
+                cancel,
+            )
+        };
         let slot = match site.slot {
             Some(slot) if self.plan.direct_heap => slot,
             _ => return replay(self),
@@ -175,8 +177,8 @@ impl BodyLowering<'_> {
         self.recover(miss, replay)
     }
 
-    // The slot and lease directories are independent. Runtime pins each
-    // selected leaf. A nested caller spends its remaining credit.
+    // Runtime pins each selected leaf. Only ordinary slots stay stable
+    // across adoptions; closure tags belong to the current image.
     fn binding_table(
         &mut self,
         offset: usize,
@@ -189,15 +191,7 @@ impl BodyLowering<'_> {
             offset as i32,
         );
         self.require(table, miss);
-        let credit = self.calls.credit()?;
-        // Test only the machine lane after spending one credit. Both zero
-        // and INACTIVE leave its guard set; RETAINED has exactly one.
-        let balance = self.builder.ins().iadd_imm_s(credit, -(1 << 16));
-        let guard = self
-            .builder
-            .ins()
-            .band_imm_s(balance, (JitCapacity::MACHINE & JitCapacity::GUARDS) as i64);
-        let allowed = self.builder.ins().icmp_imm_u(IntCC::Equal, guard, 0);
+        let allowed = self.private_permission(offset == offset_of!(JitVmCtx, bindings));
         self.require(allowed, miss);
         Ok(table)
     }
@@ -380,12 +374,7 @@ impl BodyLowering<'_> {
         self.builder.ins().icmp_imm_u(IntCC::Equal, refused, 0)
     }
 
-    pub(super) fn child_fits(
-        &mut self,
-        target: FuncId,
-        available: ir::Value,
-        need: u64,
-    ) -> Result<ir::Value, BackendCompileError> {
+    pub(super) fn child_fits(&mut self, target: FuncId) -> Result<ir::Value, BackendCompileError> {
         let table = self
             .compilation
             .stack_table
@@ -404,7 +393,7 @@ impl BodyLowering<'_> {
                 .ins()
                 .uload32(MemFlagsData::trusted().with_readonly(true), slot, 0);
         let fits = self.stack_fits(bound);
-        let ready = capacity(&mut self.builder, available, need);
+        let ready = self.current_permission();
         Ok(self.builder.ins().band(ready, fits))
     }
 
@@ -491,26 +480,16 @@ impl BodyLowering<'_> {
             });
         }
         let signature = self.builder.import_signature(signature);
+        let pc = self.flow.body.ssa.working.physical(site.pc);
+        // Only noncollecting exports can enter the binding directories.
         let call = self
             .builder
             .ins()
             .call_indirect(signature, function, &inputs);
-        self.mark_call(call, Transition::Private(site.pc as u32));
-        let [bits, terminal] = *self
-            .builder
-            .inst_results(call)
-            .first_chunk()
-            .expect("private results");
-        if COUNT_PRIVATE_ENTRIES {
-            self.count_child();
-        }
-        self.complete_terminal(
-            site.pc,
-            site.result,
-            bits,
-            terminal,
-            LeafTarget::Bound(binding),
-        )
+        self.mark_call(call, Transition::Private(pc as u32));
+        self.private_safepoint(call, pc, false)?;
+        self.complete_terminal(pc, site.result, call, TrapTarget::Bound(binding))?;
+        self.retire_staged()
     }
 
     pub(super) fn dispatch(
@@ -533,10 +512,8 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         let done = self.builder.create_block();
-        // A live tagged receiver pins its defining unit. Local arms depend
-        // on that unit and indirect leaves use the active group's tag and
-        // signature. Neither terminal route can allocate or publish a frame,
-        // so both can borrow the original captures across adoptions.
+        // Local arms that can transfer to Runtime require the current image.
+        // Leaf arms and bound imports can borrow the retained captures.
         let receiver = self.load_root(source)?;
         // Compare every candidate against the same zero-extended tag.
         // Narrow CLIF operands can require a fresh mask at each compare.
@@ -546,7 +523,7 @@ impl BodyLowering<'_> {
             receiver,
             heap::TAG as i32,
         );
-        let mut returned = None;
+
         let mut current = None;
         for site in &group.arms {
             let Some(route) = self.plan.route(site) else {
@@ -563,9 +540,8 @@ impl BodyLowering<'_> {
             }
             let matched = self.builder.create_block();
             let next = self.builder.create_block();
-            // The first framed candidate dominates the remaining tests.
-            // Terminal routes always compare the original definition tag.
-            let tag = if route.0.framed() {
+            // The first checked candidate dominates the remaining tests.
+            let tag = if matches!(route.1, Admission::Check) {
                 *current.get_or_insert_with(|| self.current_closure_tag(actual, miss))
             } else {
                 actual
@@ -576,20 +552,8 @@ impl BodyLowering<'_> {
                     .icmp_imm_u(IntCC::Equal, tag, i64::from(captures.dispatch_tag));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.enter_local(matched);
-            if let Some(words) = self.route(site, route, miss, cancel, site.pc)? {
-                // A verified group has one original caller, argument window
-                // and result. Only ingress and the callee depend on the arm.
-                let exit = *returned.get_or_insert_with(|| {
-                    let exit = self.builder.create_block();
-                    for ty in [types::I64; 2] {
-                        self.builder.append_block_param(exit, ty);
-                    }
-                    exit
-                });
-                self.builder.ins().jump(exit, &words.map(Into::into));
-            } else {
-                self.builder.ins().jump(done, &[]);
-            }
+            self.route(site, route, miss, cancel)?;
+            self.builder.ins().jump(done, &[]);
             self.enter_local(next);
         }
         if let Some(signature) = indirect {
@@ -608,16 +572,7 @@ impl BodyLowering<'_> {
         } else {
             self.builder.ins().jump(miss, &[]);
         }
-        if let Some(exit) = returned {
-            self.enter_local(exit);
-            let words = *self
-                .builder
-                .block_params(exit)
-                .first_chunk()
-                .expect("child return");
-            self.complete_child(call.pc as usize, call.result, words)?;
-            self.builder.ins().jump(done, &[]);
-        }
+
         self.enter_local(miss);
         self.ordinary_call(call, cancel)?;
         self.builder.ins().jump(done, &[]);
@@ -630,114 +585,94 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let key = site.pc;
-        let route = self.plan.route(site);
-        // The shared graph keys different copies of a recursive call
-        // separately. Its physical frame still uses the original word.
-        let local;
-        let site = if self.flow.body.ssa.working.scope(site.pc).is_some() {
-            local = DirectCall {
-                pc: WorkingSet::word(site.pc),
-                ..site.clone()
-            };
-            &local
-        } else {
-            site
-        };
-        let Some(route) = route else {
+        let Some(route) = self.plan.route(site) else {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
         let miss = self.miss_block();
-        if let Some(words) = self.route(site, route, miss, cancel, key)? {
-            self.complete_child(site.pc, site.result, words)?;
-        }
+        self.route(site, route, miss, cancel)?;
         if matches!(route.1, Admission::Reserved) {
             return Ok(());
         }
-        // Only a framed local call can fail admission here. That core has
-        // no leaf export. Replay the evaluated arguments at the original PC.
+        // Only a pre-entry miss may replay the evaluated arguments.
         self.recover(miss, |this| {
-            this.replay(site.pc, site.args, site.result, false, cancel)
+            this.replay(
+                WorkingSet::word(site.pc),
+                site.args,
+                site.result,
+                false,
+                cancel,
+            )
         })
     }
 
-    /// No failure after a machine call can replay the original call.
-    /// Only calls with a pending frame need the shared return path.
     fn route(
         &mut self,
         site: &DirectCall,
         route: &Call,
         miss: ir::Block,
         cancel: &CancellationToken,
-        key: usize,
-    ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
-        let Call(target, demand) = *route;
-        let function = self.direct_calls.imports[&target.id];
-        let credit = if let Admission::Check { need, cost } = demand {
-            let available = self.admission_credit(site.target)?;
-            let ready = self.child_fits(target.id, available, need)?;
+    ) -> Result<(), BackendCompileError> {
+        if matches!(route.1, Admission::Check) {
+            let ready = self.child_fits(route.0.id)?;
             self.require(ready, miss);
-            Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))
-        } else {
-            None
-        };
-        if target.framed() != credit.is_some() {
-            return Err(internal_error("inconsistent private frame admission"));
         }
-        self.poll_call(key)?;
-        let inputs = self.child_inputs(site, credit, target.handoff, None, cancel)?;
+        self.poll_call(site.pc)?;
+        self.local_call(site, route, None, cancel)?;
+        self.retire_staged()
+    }
+
+    fn local_call(
+        &mut self,
+        site: &DirectCall,
+        route: &Call,
+        view: Option<(usize, Constructor)>,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let Call(target, admission) = *route;
+        let function = self.direct_calls.imports[&target.id];
+        let inputs = self.child_inputs(site, target.handoff, view, cancel)?;
+        let pc = self.flow.body.ssa.working.physical(site.pc);
         let call = self.builder.ins().call(function, &inputs);
         if let Some(maps) = self.output.maps() {
             maps.direct(
                 self.builder.func,
                 call,
-                Some(Transition::Private(site.pc as u32)),
+                Some(Transition::Private(pc as u32)),
                 target.id,
-                credit.is_some(),
+                matches!(admission, Admission::Check),
             );
         }
-        let [bits, terminal] = *self
-            .builder
-            .inst_results(call)
-            .first_chunk()
-            .expect("private results");
-        if COUNT_PRIVATE_ENTRIES {
-            self.count_child();
-        }
-        if target.framed() {
-            return Ok(Some([bits, terminal]));
-        }
-
-        self.complete_terminal(
-            site.pc,
-            site.result,
-            bits,
-            terminal,
-            LeafTarget::Local(site.target),
-        )?;
-        Ok(None)
+        // Even allocation-free recursion can miss a nested stack check.
+        // The Runtime drive then borrows and may relocate the ingress banks.
+        self.private_safepoint(call, pc, target.framed())?;
+        self.complete_terminal(pc, site.result, call, TrapTarget::Local(site.target))
     }
 
     fn complete_terminal(
         &mut self,
         pc: usize,
         result: JitSlot,
-        bits: ir::Value,
-        terminal: ir::Value,
-        target: LeafTarget,
+        call: ir::Inst,
+        target: TrapTarget,
     ) -> Result<(), BackendCompileError> {
-        // A leaf can fail only with a native trap. Preserve the actual
-        // parent for publication and send the child's origin on this exit.
-        let failed = abi::failed(&mut self.builder, terminal);
+        if COUNT_PRIVATE_ENTRIES {
+            self.count_child();
+        }
+        let [control, payload] = *self
+            .builder
+            .inst_results(call)
+            .first_chunk()
+            .expect("private results");
+        let failed = abi::failed(&mut self.builder, control);
         let fault = self.miss_block();
         let done = self.continuation();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
         self.enter_local(fault);
         let origin = JitTrapOrigin::encode(
             match target {
-                LeafTarget::Local(index) => JitBody::runtime_origin(self.bodies, index),
-                LeafTarget::Bound(_) => 0,
+                TrapTarget::Local(index) => JitBody::runtime_origin(self.bodies, index),
+                TrapTarget::Bound(_) => 0,
             },
             pc,
         )
@@ -746,7 +681,7 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .iconst(types::I64, (origin & JitTrapOrigin::CALLER_MASK) as i64);
-        let origin = if let LeafTarget::Bound(binding) = target {
+        let origin = if let TrapTarget::Bound(binding) = target {
             let body = self.builder.ins().load(
                 types::I32,
                 MemFlagsData::trusted().with_readonly(true),
@@ -759,96 +694,28 @@ impl BodyLowering<'_> {
         } else {
             self.builder.ins().iconst(types::I64, origin as i64)
         };
-        // A nested terminal expansion names its own failing body. The
-        // nearest physical caller is still at this machine call.
+        // Keep the innermost body's identity and fault word. Each unwound
+        // private caller replaces only the caller lane with its own site.
         let nested = self
             .builder
             .ins()
-            .band_imm_s(bits, !JitTrapOrigin::CALLER_MASK as i64);
+            .band_imm_s(payload, !JitTrapOrigin::CALLER_MASK as i64);
         let rebased = self.builder.ins().bor(nested, caller);
-        let origin = self.builder.ins().select(bits, rebased, origin);
-        let status = abi::high_word(&mut self.builder, terminal);
+        let origin = self.builder.ins().select(payload, rebased, origin);
+        let status = abi::high_word(&mut self.builder, control);
         self.terminal_failure(pc, status, origin)?;
         self.enter_local(done);
-        self.commit_machine_root(result, bits)?;
-        self.commit_machine_scalars(result, bits)?;
-        self.retire_staged()
-    }
-
-    // Only a private success carries a live root in the result register.
-    // A published child commits its root through Runtime instead.
-    fn commit_machine_root(
-        &mut self,
-        result: JitSlot,
-        bits: ir::Value,
-    ) -> Result<(), BackendCompileError> {
         if let JitSlot::Root(dst) | JitSlot::Group(_, Some(dst)) = result {
-            self.store_root(dst, bits)?;
+            self.store_root(dst, payload)?;
         }
-        Ok(())
-    }
-
-    // Grouped scalar words stay in the caller's disjoint stack area
-    // through both private and published returns.
-    fn commit_machine_scalars(
-        &mut self,
-        result: JitSlot,
-        bits: ir::Value,
-    ) -> Result<(), BackendCompileError> {
         match result {
             JitSlot::Empty | JitSlot::Root(_) => Ok(()),
-            JitSlot::Scalar(dst) => self.write_bits(dst, bits),
+            JitSlot::Scalar(dst) => self.write_bits(dst, payload),
             JitSlot::Group(..) => {
                 let out = self.result_address(result);
                 self.load_result(result, out)
             }
         }
-    }
-
-    fn complete_child(
-        &mut self,
-        pc: usize,
-        result: JitSlot,
-        [bits, terminal]: [ir::Value; 2],
-    ) -> Result<(), BackendCompileError> {
-        let ordinary = self.continuation();
-        let completed = self.continuation();
-        let publish = self.miss_block();
-        self.builder
-            .ins()
-            .brif(terminal, publish, &[], ordinary, &[]);
-
-        self.enter_local(publish);
-        let terminal = abi::runtime_control(&mut self.builder, terminal);
-        // Published references are read from their original rooted source.
-        // On failure all result types can carry an expanded trap origin.
-        let reply = if matches!(result, JitSlot::Scalar(_)) {
-            bits
-        } else {
-            // Private machine edges run on 64-bit targets only. finish
-            // borrows this address synchronously, on success alone.
-            let success = if matches!(result, JitSlot::Group(..)) {
-                self.result_address(result)
-            } else {
-                self.builder.ins().iconst(types::I64, 0)
-            };
-            let failed = abi::high_word(&mut self.builder, terminal);
-            self.builder.ins().select(failed, bits, success)
-        };
-        self.finish_child(pc, terminal, reply)?;
-        self.builder.ins().jump(completed, &[]);
-
-        self.enter_local(ordinary);
-        // Only this edge guarantees the caller root base is still live.
-        self.commit_machine_root(result, bits)?;
-        // A core can defer the entire suffix until a stateful transfer
-        // or its C adapter. A standalone entry has no adapter.
-        if !self.private_outgoing {
-            self.clear_outgoing()?;
-        }
-        self.builder.ins().jump(completed, &[]);
-        self.enter_local(completed);
-        self.commit_machine_scalars(result, bits)
     }
 
     fn count_child(&mut self) {
@@ -870,30 +737,18 @@ impl BodyLowering<'_> {
         view: Option<(usize, Constructor)>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let Some(Call(target, Admission::Reserved)) = self.plan.route(site) else {
+        let Some(route @ Call(_, Admission::Reserved)) = self.plan.route(site) else {
             return Err(BackendCompileError::unsupported(
                 "unavailable private decision",
             ));
         };
-        // Schedule reserves only unframed targets.
-        debug_assert!(!target.framed());
-        let function = self.direct_calls.imports[&target.id];
-        let inputs = self.child_inputs(site, None, target.handoff, view, cancel)?;
-        let call = self.builder.ins().call(function, &inputs);
-        if let Some(maps) = self.output.maps() {
-            maps.direct(self.builder.func, call, None, target.id, false);
-        }
-        if COUNT_PRIVATE_ENTRIES {
-            self.count_child();
-        }
-        let bits = self.builder.inst_results(call)[0];
-        self.commit_machine_scalars(site.result, bits)
+        // A probe borrows the window. The success or residual path retires it.
+        self.local_call(site, route, view, cancel)
     }
 
     fn child_inputs(
         &mut self,
         site: &DirectCall,
-        credit: Option<ir::Value>,
         handoff: Handoff,
         view: Option<(usize, Constructor)>,
         cancel: &CancellationToken,
@@ -915,6 +770,7 @@ impl BodyLowering<'_> {
         let operands = self.arguments(site.args.scalars)?;
         if roots + usize::from(site.args.roots) != body.ref_count
             || prefix + operands.len() != body.param_count
+            || (handoff.receiver && prefix != 0)
         {
             return Err(internal_error("inconsistent direct arity"));
         }
@@ -924,18 +780,6 @@ impl BodyLowering<'_> {
             check_cancel(cancel)?;
             inputs.push(match input {
                 Input::Context => self.vmctx,
-                Input::Credit => credit.expect("admitted frame"),
-                Input::RootBase => {
-                    self.publish_roots(site.pc)?;
-                    let base = self.roots();
-                    let top = self
-                        .builder
-                        .ins()
-                        .iadd_imm_s(base, i64::from(site.args.ref_base) * 8);
-                    self.populate_roots(site, top, body.refs.len(), &captures.refs, cancel)?;
-                    top
-                }
-                Input::Depth => self.push_child(site),
                 Input::CaptureRoots => {
                     let source = site
                         .captures
@@ -981,73 +825,5 @@ impl BodyLowering<'_> {
             });
         }
         Ok(inputs)
-    }
-
-    fn push_child(&mut self, site: &DirectCall) -> ir::Value {
-        let flags = MemFlagsData::trusted();
-        let previous = self.pending_depth();
-        let sites = self.header_word(self.runtime, offset_of!(JitBanks, sites));
-        // Publication capacity guarantees a free PC word. A verified word
-        // start fits u32, independently of the host pointer width.
-        let offset = self.builder.ins().ishl_imm_u(previous, 2);
-        let address = self.builder.ins().iadd(sites, offset);
-        let pc = self.builder.ins().iconst(types::I32, site.pc as i64);
-        self.builder.ins().store(flags, pc, address, 0);
-        self.builder.ins().iadd_imm_u(previous, 1)
-    }
-
-    fn populate_roots(
-        &mut self,
-        site: &DirectCall,
-        top: ir::Value,
-        roots: usize,
-        captures: &[ir::Value],
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let users = usize::from(site.args.roots);
-        let args = users + captures.len();
-        if args > roots {
-            return Err(internal_error("invalid direct root window"));
-        }
-        // Roots already in place need no moves. A capture prefix shifts
-        // every user argument and requires its original local source.
-        let sources = site.args.deferred_roots(&self.flow.body.ssa.operands);
-        if !captures.is_empty() && sources.len() != users {
-            return Err(internal_error("incomplete direct root sources"));
-        }
-        for (i, &word) in captures.iter().enumerate() {
-            check_cancel(cancel)?;
-            self.store_word(top, i as u32, word)?;
-        }
-        for (i, &src) in sources.iter().enumerate() {
-            check_cancel(cancel)?;
-            let word = self.load_root(src)?;
-            self.store_word(top, (captures.len() + i) as u32, word)?;
-        }
-        clear_words(&mut self.builder, top, args as u32..roots as u32)
-    }
-
-    fn finish_child(
-        &mut self,
-        pc: usize,
-        terminal: ir::Value,
-        payload: ir::Value,
-    ) -> Result<(), BackendCompileError> {
-        let signature = *self.direct_calls.finish.get_or_insert_with(|| {
-            abi::import_callback(
-                self.module,
-                &mut self.builder,
-                [self.pointer, types::I64, types::I64],
-                types::I32,
-            )
-        });
-        let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, finish));
-        let status = self.transfer(
-            Transition::Finish(pc as u32),
-            signature,
-            function,
-            &[self.runtime, terminal, payload],
-        );
-        self.resume(pc, status)
     }
 }

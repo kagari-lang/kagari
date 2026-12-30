@@ -20,16 +20,12 @@ impl JitEntry {
     /// Include linkage, saves, alignment, outgoing areas, transient probes,
     /// adapters and every unchecked descendant. Caller-owned incoming areas
     /// and the separately reserved Runtime helper margin are excluded.
-    /// Direct calls must reserve machine and publication storage before entry,
-    /// keep the selected target alive and initialize all physical root
-    /// locals before entry. Initialize arguments before use and the youngest
-    /// outgoing roots before publication. The publisher must initialize
-    /// skipped parent slots before extending the root bank. Stage scalar
-    /// operands and restore the parent only on success. Include each
-    /// unconditionally reserved child's peak in the caller's stack bound.
-    /// A pure subtree may prepay all capacity at once if it cannot exit
-    /// to Runtime before success or a terminal native trap. No pending
-    /// frame or raw address may escape the invocation.
+    /// Direct calls must admit machine space before entry and keep the
+    /// selected target alive. Initialize each mapped home before its call,
+    /// protect outgoing roots through handoff, and commit results only on
+    /// success. Include each unconditionally reserved child's peak in the
+    /// caller's stack bound. No machine frame or raw address may escape the
+    /// invocation.
     /// `code_bytes` includes private implementations and entry adapters.
     /// The general entry must permit rebinding every ordinary call.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
@@ -54,10 +50,10 @@ impl JitEntry {
     ///
     /// # Safety
     /// All [Self::new] obligations apply with the additional guarantee
-    /// that this invocation has active capacity, even if every lane is zero.
+    /// that this invocation has current-image permission.
     /// With `retained_current`, the same definition and bindings may also
-    /// execute under the original generation with zero credit, no binding
-    /// tables or active-only callbacks, and no pending child frames.
+    /// execute under the original generation with no binding
+    /// tables or active-only callbacks.
     /// The bound and text size cover this implementation independently.
     pub unsafe fn with_current(
         mut self,
@@ -180,7 +176,7 @@ impl JitImage {
     /// # Safety
     /// Every non-prepaid private edge must check caller SP against the
     /// invocation limit and the pinned target's complete post-layout bound
-    /// before entry. Machine credits are then permissions, not byte proofs.
+    /// before entry. Binding permissions are not byte proofs.
     /// The image owner pins `bytes` of immutable bound data with its code.
     pub unsafe fn with_stack_checks(mut self, bytes: usize) -> Self {
         self.checked_stack_bytes = Some(bytes);
@@ -222,8 +218,8 @@ impl JitImage {
         }
     }
 
-    /// Bytes in the owned entry, origin and stack tables, excluding shared root
-    /// maps, executable memory and backend bookkeeping.
+    /// Entry, origin and stack tables plus the frozen PC directory payload.
+    /// Excludes shared local-root maps, allocator overhead and machine code.
     pub fn table_bytes(&self) -> usize {
         let entries = match &self.entries {
             Entries::Dense(entries) => {
@@ -245,9 +241,16 @@ impl JitImage {
         let mut bytes =
             entries + size_of_val(self.functions()) + self.checked_stack_bytes.unwrap_or(0);
         for function in self.functions() {
-            bytes += size_of_val(function.returns.as_ref())
+            // One absolute key and one owning batch pointer per return PC.
+            // The tier charges this once, not once per sharing snapshot.
+            bytes += function.returns.len() * size_of::<(usize, Arc<()>)>()
+                + size_of_val(function.returns.as_ref())
+                + size_of_val(function.stack_maps.as_ref())
                 + size_of_val(function.faults.as_ref())
                 + size_of_val(function.positions.as_ref());
+            for map in &function.stack_maps {
+                bytes += size_of_val(map.roots.as_ref());
+            }
         }
         bytes
     }

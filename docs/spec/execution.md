@@ -137,17 +137,24 @@ activations keep their exact contexts.
 [Direct calls and substitutions](jit.md#runtime-abi-and-safepoints)
 preserve target selection, cancellation points and fault origins.
 The host limits actual [execution storage](security.md#execution-control)
-in bytes. There is no fixed number of Script calls. Eliminated calls
-use no additional Scratch. A pending call must have room for its PC,
-eventual frame and live bank contents. Bound machine stack separately
-before entry. Backends and optimizations can therefore reach different
-recursion depths within the same limits.
+in bytes. There is no fixed number of Script calls. Charge actual Scratch
+storage, including Runtime windows, leases and Guard records. A private
+JIT call does not reserve a VM frame. Check permission and machine stack
+headroom independently before entering the callee's prologue. Backends and
+optimizations can therefore reach different recursion depths within the
+same limits.
 
-A failed speculative check can discard only private work. Preserve
-completed effects and the evaluated call arguments.
-Publish the complete pending root and frame chain before collection,
-reentry or failure inspection. A backend choice cannot restart a
-running activation or change the selected version.
+At a synchronous Runtime operation the youngest JIT activation uses the VM
+ingress slot. Scratch exposes its roots; exact return-site maps expose live
+roots in suspended machine callers. Keep every suspended segment available
+for collection and Script stack capture through reentry. A nested drive
+owns its reply and cleanup scope, not its caller's. No machine stack survives
+suspension.
+
+A failed speculative check can discard only private work. Preserve completed
+effects and the evaluated call arguments. A backend choice cannot restart a
+running activation or change the selected version. Record the faulting
+operation before releasing its selection or unwinding its scope.
 
 ### Semantic origins
 

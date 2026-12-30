@@ -16,7 +16,10 @@ use kagari_bytecode::native::{jit::ProjectionRequest, scalar::Rejection};
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{Assumption, JitBody, JitImage, LeafExport},
+    jit::{
+        Assumption, JitBody, JitImage, LeafExport,
+        origins::{Function, StackMap, Transition},
+    },
 };
 use rpds::{HashTrieMapSync, RedBlackTreeMapSync};
 use thiserror::Error;
@@ -275,6 +278,43 @@ impl Exports {
     }
 }
 
+fn valid_homes(map: &StackMap) -> bool {
+    const WORD: u32 = size_of::<u64>() as u32;
+    let valid = |offset: u32| offset.is_multiple_of(WORD) && offset < map.span;
+    // A duplicate home would be visited twice during moving writeback.
+    map.span.is_multiple_of(WORD)
+        && map.tail.is_none_or(valid)
+        && map.roots.windows(2).all(|pair| pair[0] < pair[1])
+        && map
+            .roots
+            .iter()
+            .all(|&root| valid(root) && Some(root) != map.tail)
+}
+
+fn valid_stack_maps(function: &Function) -> bool {
+    let mut maps = function.stack_maps.iter();
+    let mut previous = 0;
+    for site in &function.returns {
+        if site.offset <= previous || site.offset > function.bytes {
+            return false;
+        }
+        previous = site.offset;
+        match site.transition {
+            Transition::Poll(_) | Transition::ForLoopBackEdge(_) => continue,
+            Transition::Adapter
+            | Transition::Private(_)
+            | Transition::Call(_)
+            | Transition::Effect(_) => {
+                let Some(map) = maps.next() else { return false };
+                if map.offset != site.offset || !valid_homes(map) {
+                    return false;
+                }
+            }
+        }
+    }
+    maps.next().is_none()
+}
+
 fn validate(
     image: &JitImage,
     bodies: &[Option<JitBody>],
@@ -286,9 +326,15 @@ fn validate(
     if image.body_count() != bodies.len() {
         return Err(invalid());
     }
+    let mut end = 0;
     for function in image.functions() {
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
-        if image.entry(function.body as usize).is_none()
+        let local = function.body as usize;
+        if function.start < end
+            || function.bytes == 0
+            || image.entry(local).is_none()
+            || function.runtime_body as usize != JitBody::runtime_origin(bodies, local)
+            || !valid_stack_maps(function)
             || function
                 .positions
                 .iter()
@@ -296,6 +342,10 @@ fn validate(
         {
             return Err(invalid());
         }
+        end = function
+            .start
+            .checked_add(function.bytes as usize)
+            .ok_or_else(invalid)?;
     }
     for (wire, body) in bodies.iter().enumerate() {
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;

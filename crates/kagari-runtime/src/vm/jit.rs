@@ -4,6 +4,8 @@ pub(super) mod boundary;
 mod call;
 mod direct;
 mod effect;
+#[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod exit;
 
 #[cfg(feature = "jit-dump")]
 use crate::{compact::jit::InvocationEntry, heap::GcHeap, jit_metrics};
@@ -59,8 +61,12 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, ExecutionView, Fault, FaultOrigin, Location, Returned, Vm,
-    aggregate::value::Components, call::Reply, valid_scalar,
+    Execution, ExecutionView, Fault, FaultOrigin, Location, Returned, TAIL_ELIDED_BIT, Vm,
+    aggregate::value::Components,
+    call::Reply,
+    native::guard::{GuardFloor, GuardOwner},
+    segments::NativeSegment,
+    valid_scalar,
 };
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
@@ -288,7 +294,7 @@ impl<'drive> Execution<'drive> {
         let entry = code.entry();
         // The frozen view already checked exact body identity and removed
         // any invalidated dependency. A retained frame still owns its original
-        // generation and cannot publish pending children under the new root.
+        // generation; private overrides require an explicit binding.
         let optimized =
             private && current && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
         let active = optimized && frame.image == 0;
@@ -353,24 +359,8 @@ impl<'drive> Execution<'drive> {
         } else {
             None
         };
-        // Freeze the outer frame before lending the Invocation to callbacks.
-        // Terminal calls already fit. Pending edges spend machine credit.
-        let capacity = if active {
-            // Only a producer that checks SP at every unreserved edge may
-            // treat this lane as permission instead of prepaid frames.
-            let machine = if checked {
-                u32::MAX
-            } else {
-                let largest = image
-                    .largest_frame()
-                    .max(bindings.map_or(0, |code| code.peak));
-                headroom
-                    .checked_div(largest)
-                    .unwrap_or(0)
-                    .min(u32::MAX as usize) as u32
-            };
-            state.outer = Some((state.execution.scratch.frames.len(), frame.body, machine));
-            state.execution.jit_capacity(frame, body, machine)
+        let capacity = if active || retained_expansion {
+            JitCapacity::CURRENT
         } else {
             JitCapacity::INACTIVE
         };
@@ -405,7 +395,7 @@ impl<'drive> Execution<'drive> {
                 context.short_text = SHORT_TEXT.as_ptr().cast();
             }
         }
-        context.finish = Some(direct::finish);
+
         if let Some(code) = bindings {
             context.binding_stack_bound = code.peak;
             context.bindings = code.leaves.as_ptr();
@@ -422,10 +412,26 @@ impl<'drive> Execution<'drive> {
                 context.capacity = JitCapacity::RETAINED;
             }
         }
-        if retained_expansion {
-            // Retained expansions cannot lend the outer physical frame.
-            context.capacity = JitCapacity::available(0, 0, [0, 0]);
-        }
+        let mut segment = if tier == NativeTier::Jit && !image.functions().is_empty() {
+            let view = state
+                .execution
+                .native
+                .as_ref()
+                .and_then(|n| n.view)
+                .ok_or(Fault::InvalidEntry)?;
+            let high = sp.ok_or(Fault::NativeStackOverflow)?;
+            let low = high.checked_sub(usable).ok_or(Fault::NativeStackOverflow)?;
+            #[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+            {
+                context.call = exit::call;
+                context.effect = exit::effect;
+            }
+            context.guard_len = state.execution.scratch.guards.len();
+            context.release_guards = Some(release_guards);
+            Some(NativeSegment::new(state.execution.scratch, view, low, high))
+        } else {
+            None
+        };
         // All payload bits may be valid. An external group entry publishes
         // its marker after the last payload word, leaving zero on failure.
         let mut result = [0; 4];
@@ -449,7 +455,18 @@ impl<'drive> Execution<'drive> {
         let previous_floor = state.execution.scratch.guard_floor;
         let guard_floor = state.execution.scratch.guard_mark();
         state.execution.scratch.guard_floor = guard_floor;
-        let status = unsafe { native.invoke(&mut context, args, result.as_mut_ptr()) };
+        let ctx = ptr::from_mut(&mut context);
+        if let Some(link) = &mut segment {
+            state.context = ctx;
+            // SAFETY: the stack-local segment and frozen view remain pinned
+            // until the matching pop. No Rust unwind crosses this ABI.
+            unsafe { link.push(state.execution.scratch) };
+        }
+        let status = unsafe { native.invoke(ctx, args, result.as_mut_ptr()) };
+        if let Some(link) = &mut segment {
+            // SAFETY: synchronous nested entries have already popped.
+            unsafe { link.pop(state.execution.scratch) };
+        }
         // No callback may unwind through the machine entry. Restore logical
         // ownership here even when a fault or panic has disabled helpers.
         state.execution.release_guards_to(guard_floor);
@@ -498,7 +515,19 @@ impl<'drive> Execution<'drive> {
             };
         }
         if let Some((trap, pc)) = JitTrap::from_status(status) {
-            return Err(self.native_trap(trap, pc, context.trap_origin, fault_origin));
+            let fault = self.native_trap(trap, pc, context.trap_origin, fault_origin);
+            if context.trap_tail_elided != 0 {
+                if let FaultOrigin::PrivateScalar { tail, .. } = fault_origin {
+                    *tail = true;
+                } else {
+                    self.scratch
+                        .frames
+                        .last_mut()
+                        .expect("native caller")
+                        .destination |= TAIL_ELIDED_BIT;
+                }
+            }
+            return Err(fault);
         }
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
@@ -610,6 +639,7 @@ impl<'drive> Execution<'drive> {
                 body,
                 offset: 0,
                 word: word as u32,
+                tail: false,
             };
             (pc, *op)
         } else {
@@ -690,19 +720,6 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
 }
 
 impl Execution<'_> {
-    // Scratch has already charged the physical allocations. One spare frame
-    // holds a pending PC and later its publication. Machine credit belongs
-    // to the invocation and cannot grow when Scratch moves.
-    fn jit_capacity(&self, frame: CallFrame, body: &PreparedFunc, machine: u32) -> JitCapacity {
-        let scratch = &self.scratch;
-        let spare = scratch.frames.capacity() - scratch.frames.len();
-        let cap = |n: usize| n.min(u32::MAX as usize);
-        let refs = cap(scratch.refs.capacity()) - (frame.ref_base as usize + body.local_refs);
-        let slots =
-            cap(scratch.scalars.capacity()) - (frame.scalar_base as usize + body.native_locals());
-        JitCapacity::available(cap(spare) as u32, machine, [refs as u32, slots as u32])
-    }
-
     fn jit_banks(&mut self) -> JitBanks {
         let mut banks = JitBanks::default();
         self.refresh_jit_banks(&mut banks);
@@ -710,31 +727,17 @@ impl Execution<'_> {
     }
 
     fn refresh_jit_banks(&mut self, banks: &mut JitBanks) {
-        debug_assert_eq!(banks.pending, 0);
         banks.literal_base = ptr::null();
         banks.static_roots = self.heap.static_root_bank().cast();
         self.heap.project_callables(banks);
         let frame = *self.scratch.frames.last().expect("admitted native frame");
-        let outgoing = frame.scalar_base as usize + self.body(frame).native_locals();
         let scratch = &mut *self.scratch;
-        // Keep one PC per spare frame at the high end of the allocation.
-        // Only Runtime needs to know the size or layout of CallFrame.
-        let spare = scratch.frames.capacity() - scratch.frames.len();
-        banks.sites = scratch
-            .frames
-            .as_mut_ptr()
-            .wrapping_add(scratch.frames.capacity())
-            .cast::<u32>()
-            .wrapping_sub(spare);
         banks.roots = scratch
             .refs
             .as_mut_ptr()
             .wrapping_add(frame.ref_base as usize)
             .cast();
-        // A pending child starts at or above this outgoing base. Its
-        // admitted extent bounds the raw stage, including spare storage.
-        // Only the child's current scalar inputs are live there.
-        banks.staged = scratch.scalars.as_mut_ptr().wrapping_add(outgoing);
+
         banks.scalars = scratch
             .scalars
             .as_mut_ptr()
@@ -750,8 +753,9 @@ impl Execution<'_> {
 struct Invocation<'run, 'vm> {
     banks: JitBanks,
     execution: &'run mut Execution<'vm>,
-    // Frozen at active entry only. A rebound entry can also have zero credit.
-    outer: Option<(usize, BodyIndex, u32)>,
+    context: *mut JitVmCtx,
+    exit_fp: usize,
+    exit_pc: usize,
     stopped: Option<Stopped>,
     #[cfg(feature = "jit-dump")]
     first_call: Option<usize>,
@@ -767,10 +771,19 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
         Self {
             banks,
             execution,
-            outer: None,
+            context: ptr::null_mut(),
+            exit_fp: 0,
+            exit_pc: 0,
             stopped: None,
             #[cfg(feature = "jit-dump")]
             first_call: None,
+        }
+    }
+
+    fn sync_guards(&mut self) {
+        // SAFETY: only an active mapped invocation supplies this pointer.
+        if let Some(ctx) = unsafe { self.context.as_mut() } {
+            ctx.guard_len = self.execution.scratch.guards.len();
         }
     }
 
@@ -784,30 +797,34 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
         let mut origin = FaultOrigin::Instruction;
         self.stopped = Some(
             match catch_unwind(AssertUnwindSafe(|| {
-                // An already published frame received its inputs in place.
-                // Neither kind of transition lends them to a later child.
                 let inputs = mem::take(&mut self.banks.inputs);
-                if self.banks.pending != 0 {
-                    let count = mem::take(&mut self.banks.pending);
-                    #[cfg(feature = "jit-dump")]
-                    jit_metrics::record(|c| {
-                        c.chains += 1;
-                        c.published += count;
-                    });
-                    // SAFETY: the executing chain initialized the pending
-                    // PCs, root locals, youngest outgoing roots and
-                    // live scalar operands. Publication clears any gaps.
-                    unsafe {
-                        direct::publish(
-                            self.banks.sites,
-                            count,
-                            self.banks.staged,
-                            inputs,
-                            self.execution,
-                        )?;
+                let exit_pc = mem::take(&mut self.exit_pc);
+                let status = if exit_pc != 0 {
+                    // SAFETY: the tail stub captured this stop before Rust's
+                    // prologue. The generated invocation is exclusively lent
+                    // to the callback until it returns.
+                    let ctx = unsafe { self.context.as_ref() }.ok_or(Fault::InvalidEntry)?;
+                    let site = unsafe {
+                        self.execution.scratch.suspend_segment(
+                            ctx.entry_fp,
+                            ctx.stop_pc,
+                            self.exit_fp,
+                            exit_pc,
+                        )?
+                    };
+                    if self.exit_fp == ctx.entry_fp {
+                        run(self.execution, &mut origin)?
+                    } else {
+                        // SAFETY: the matched core owns these stack windows.
+                        unsafe {
+                            direct::transition(self.execution, ctx, site, inputs, &mut origin, run)?
+                        }
                     }
-                }
-                let status = run(self.execution, &mut origin)?;
+                } else {
+                    // AOT, standalone test providers and noncollecting polls.
+                    run(self.execution, &mut origin)?
+                };
+                self.sync_guards();
                 // Successful self-tail restarts also reborrow the scalar
                 // window, even if its address did not change.
                 self.execution.refresh_jit_banks(&mut self.banks);
@@ -834,7 +851,7 @@ unsafe extern "C" fn remember(runtime: *mut c_void, parent: *mut u8) {
 }
 
 /// A miss leaves all initialized banks untouched. No callback, growth
-/// or collection can observe a pending chain or an uninitialized object.
+/// or collection can observe an uninitialized object.
 unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // SAFETY: the running invocation lends its allocator exclusively.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
@@ -878,20 +895,33 @@ unsafe extern "C" fn new_buffer(runtime: *mut c_void, kind: ArrayKind, count: u6
     })
 }
 
-/// A sealed same-image edit. The private window can be above the last
-/// published frame. The result records commitment, never a managed value.
+/// A logical exit cannot depend on `helper`, which is disabled after a fault.
+unsafe extern "C" fn release_guards(runtime: *mut c_void, floor: usize) {
+    // SAFETY: the exiting machine scope lends its invocation and saved mark.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+        state.execution.release_guards_to(GuardFloor(floor));
+        state.sync_guards();
+    })) && state.stopped.is_none()
+    {
+        state.stopped = Some(Stopped::Panic(payload));
+    }
+}
+
+/// A sealed same-image edit. The result records commitment, never a managed value.
 unsafe extern "C" fn unit_leaf(
     runtime: *mut c_void,
     slot: u32,
     roots: *const *mut c_void,
     args: *const u64,
-    pending: usize,
+    floor: usize,
 ) -> i32 {
     // SAFETY: as for reserve. The pinned image owns this installed slot.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.leaves += 1);
-    leaf(state, |e, _| {
+    let mapped = !state.context.is_null();
+    let result = leaf(state, |e, _| {
         let linked = e.image.native_call(slot);
         let [refs, scalars] = linked.argument_counts;
         // SAFETY: all three operations take a rooted receiver. CopyFrom
@@ -907,7 +937,10 @@ unsafe extern "C" fn unit_leaf(
         }
         match &linked.invoker {
             NativeInvoker::Guard(operation) => {
-                e.try_guard_leaf(roots[0], *operation, pending)?;
+                if !mapped {
+                    return None;
+                }
+                e.try_guard_at(roots[0], *operation, GuardOwner::Machine, GuardFloor(floor))?;
             }
             NativeInvoker::Buffer(buffer) => {
                 // SAFETY: the installed move has access only to these windows.
@@ -920,7 +953,9 @@ unsafe extern "C" fn unit_leaf(
             _ => return None,
         }
         Some(1)
-    })
+    });
+    state.sync_guards();
+    result
 }
 
 #[cfg(feature = "jit-dump")]
@@ -978,8 +1013,7 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
         return JIT_STATUS_OK;
     };
     if raw_site & PollSite::UNFRAMED != 0 {
-        // No materialization here. The nearest framed ancestor has to
-        // publish its roots and pending chain before resolving the word.
+        // The stopping core records its own origin before unwinding.
         return match site {
             PollSite::Instruction(pc) => JitTrap::Cancelled.status(pc),
             PollSite::ForLoopBackEdge(pc) => JitTrap::CancelledBackEdge.status(pc),
@@ -1017,29 +1051,18 @@ unsafe extern "C" fn native_call(
     // SAFETY: as for `native_poll`. The caller retains its own native stack
     // window and out pointer without exposing either to a nested call.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    // Reentry on this thread has a different Invocation. A published
-    // or pending private child shares this one but has separate credit.
+    // SAFETY: context is either absent (AOT) or lent by this entry.
+    let context = unsafe { state.context.as_ref() };
     #[cfg(feature = "jit-dump")]
-    if state.banks.pending == 0 && state.execution.scratch.frames.len() == 1 {
+    if context.is_none_or(|ctx| ctx.entry_fp == state.exit_fp)
+        && state.execution.scratch.frames.len() == 1
+    {
         state.first_call.get_or_insert(pc);
     }
-    let outer = state.outer;
-    let mut renewed = JitCapacity::INACTIVE;
-    let status = state.helper(|execution, origin| {
+    let floor = context.map(|ctx| GuardFloor(ctx.guard_floor));
+    state.helper(|execution, origin| {
         // SAFETY: this PC identifies the verified caller's live scalar window.
-        let reply = unsafe { execution.call_from_jit(pc, args, origin) }?;
-        // A published child shares this Invocation and has zero pending
-        // depth, but cannot pop the outer frame. Banked calls never restart.
-        if args.is_null()
-            && let Some((depth, body, machine)) = outer
-            && execution.scratch.frames.len() == depth
-            && execution.scratch.reentry_failure.is_none()
-            && let Some(&frame) = execution.scratch.frames.last()
-            && frame.image == 0
-            && frame.body == body
-        {
-            renewed = execution.jit_capacity(frame, execution.body(frame), machine);
-        }
+        let reply = unsafe { execution.call_from_jit(pc, args, origin, floor) }?;
         match reply {
             None => Ok(JIT_STATUS_TAIL),
             Some(Reply::Value(Returned::Unit | Returned::Ref(_))) => Ok(JIT_STATUS_OK),
@@ -1060,9 +1083,7 @@ unsafe extern "C" fn native_call(
                 Ok(JIT_STATUS_OK)
             }
         }
-    });
-    state.banks.renewed_capacity = renewed;
-    status
+    })
 }
 
 #[cfg(test)]
@@ -1080,31 +1101,14 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
 /// # Safety
 /// The active test frame, word PC, and both banks must satisfy the verified JIT
 /// effect contract, including the live reference bank and scalar carriers.
-/// A pending chain requires initialized root windows and current scalar inputs.
 #[cfg(test)]
 pub(super) unsafe fn invoke_effect_for_test(
     execution: &mut Execution<'_>,
     pc: usize,
-    pending: Option<(&[u32], usize)>,
     input: (u16, u64),
 ) -> i32 {
     let mut banks = execution.jit_banks();
-    let scalars = if let Some((sites, refs)) = pending {
-        let frames = &execution.scratch.frames;
-        assert!(sites.len() <= frames.capacity() - frames.len());
-        // SAFETY: each spare frame holds one PC and the input slice is
-        // disjoint from frame storage. Inputs name the deepest child.
-        unsafe {
-            banks
-                .sites
-                .copy_from_nonoverlapping(sites.as_ptr(), sites.len())
-        };
-        banks.pending = sites.len();
-        banks.roots = banks.roots.wrapping_add(refs);
-        banks.staged
-    } else {
-        banks.scalars
-    };
+    let scalars = banks.scalars;
     let (slot, value) = input;
     banks.inputs[0] = ScalarWindow {
         base: slot,
@@ -1113,7 +1117,7 @@ pub(super) unsafe fn invoke_effect_for_test(
     // SAFETY: the test admits the scalar input in the active frame.
     unsafe { scalars.add(usize::from(slot)).write(value) };
     let mut state = Invocation::new(banks, execution);
-    // SAFETY: test inputs and any pending windows stay live until publication.
+    // SAFETY: the test inputs stay live through this callback.
     let status = unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc) };
     assert_eq!(state.banks.inputs, [ScalarWindow::default(); 2]);
     status

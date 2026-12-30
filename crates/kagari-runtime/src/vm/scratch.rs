@@ -9,6 +9,7 @@ use std::{
 use super::{
     CallFrame, ExecutionError, Fault, RuntimeLimits,
     native::guard::{GuardFloor, GuardScope},
+    segments::Segments,
 };
 use crate::{code::Selection, heap::GcSlot};
 
@@ -17,6 +18,7 @@ pub(super) struct Scratch {
     pub(super) refs: Vec<GcSlot>,
     pub(super) scalars: ScalarBank,
     pub(super) frames: Vec<CallFrame>,
+    pub(super) segments: Segments,
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
     pub(super) images: Vec<Selection>,
@@ -311,6 +313,7 @@ impl Scratch {
     }
 
     pub(super) fn clear(&mut self) {
+        assert!(self.segments.is_empty(), "native entry still linked");
         debug_assert!(self.guards.is_empty());
         self.refs.clear();
         self.scalars.expose(0);

@@ -1,0 +1,20 @@
+use alloc::string::String;
+
+fn trim_edges(source: String) -> String {
+    val part = source.slice(1, 8);
+    part.slice(0, 6)
+}
+
+pub fn slice_handoff(start: u64) -> String {
+    val text = "aé🙂zbß🙃y";
+    val expected = text.slice(start + 1, start + 7);
+    val source = text.slice(start, start + 8);
+    val result = trim_edges(source);
+    if result == expected {
+        result
+    } else {
+        ""
+    }
+}
+
+fn main() {}

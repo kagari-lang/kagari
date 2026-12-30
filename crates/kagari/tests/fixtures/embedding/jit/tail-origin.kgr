@@ -1,0 +1,10 @@
+fn rotate(count: i32, left: i32, right: i32) -> i32 {
+    if count == 0 {
+        return left - right;
+    }
+    return rotate(count - 1, right, left);
+}
+
+pub fn wrap(count: i32, left: i32, right: i32) -> i32 {
+    rotate(count, left, right) + 1
+}

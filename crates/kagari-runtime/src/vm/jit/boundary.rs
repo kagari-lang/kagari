@@ -384,29 +384,6 @@ impl Execution<'_> {
         Ok(Reply::Components(components))
     }
 
-    /// A published private child finishes in the native caller's result
-    /// area without allocating a temporary managed object.
-    pub(in crate::vm) fn finish_components(
-        &mut self,
-        child: CallFrame,
-        words: Components,
-    ) -> Result<(), Fault> {
-        let caller = self.scratch.frames[self.scratch.frames.len() - 2];
-        let home = self
-            .body(caller)
-            .native_output(caller.pc)
-            .ok_or(Fault::InvalidEntry)?;
-        let ReturnTo::Caller(ResultSlot::Ref(slot)) = child.destination() else {
-            return Err(Fault::InvalidEntry);
-        };
-        if self.body(child).native_result() != Some(home.layout) {
-            return Err(Fault::InvalidEntry);
-        }
-        self.commit_components(caller, slot, home, words)?;
-        self.retire_child(child, self.call_handoff(caller, [0, 0]));
-        Ok(())
-    }
-
     pub(in crate::vm) fn commit_components(
         &mut self,
         caller: CallFrame,

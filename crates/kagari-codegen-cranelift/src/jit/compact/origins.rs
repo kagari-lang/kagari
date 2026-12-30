@@ -1,6 +1,9 @@
 //! Carry typed call origins through machine layout. Only the finalized
 //! call's post tag is a return address. Pre tags may describe argument moves.
-use super::stack::{Evidence, Reach};
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests;
+
+use super::stack::{self, Evidence, Reach, Safepoint};
 use crate::internal_error;
 use cranelift_codegen::{
     CompiledCode, MachDebugTagPos,
@@ -20,10 +23,12 @@ use std::{
 #[derive(Default)]
 pub(super) struct Maps {
     pub(super) body: u32,
+    pub(super) runtime_body: u32,
     pub(super) header: Arc<AtomicU32>,
     pub(super) label: Option<SourceLoc>,
     pub(super) stack: Evidence,
     tags: Vec<CallTag>,
+    invalid_registration: bool,
     positions: Vec<Position>,
     faults: Vec<(JitTrap, u32)>,
     functions: Vec<(FuncId, Function)>,
@@ -32,6 +37,7 @@ pub(super) struct Maps {
 struct CallTag {
     site: Option<Transition>,
     direct: Option<(FuncId, bool)>,
+    safepoint: Option<Safepoint>,
 }
 
 impl Maps {
@@ -56,25 +62,11 @@ impl Maps {
     }
 
     pub(super) fn tag(&mut self, f: &mut ir::Function, call: ir::Inst, site: Transition) {
-        self.attach(
-            f,
-            call,
-            CallTag {
-                site: Some(site),
-                direct: None,
-            },
-        );
+        self.attach(f, call, Some(site), None);
     }
 
     pub(super) fn helper(&mut self, f: &mut ir::Function, call: ir::Inst) {
-        self.attach(
-            f,
-            call,
-            CallTag {
-                site: None,
-                direct: None,
-            },
-        );
+        self.attach(f, call, None, None);
     }
 
     pub(super) fn direct(
@@ -85,20 +77,50 @@ impl Maps {
         target: FuncId,
         checked: bool,
     ) {
-        self.attach(
-            f,
-            call,
-            CallTag {
-                site,
-                direct: Some((target, checked)),
-            },
-        );
+        self.attach(f, call, site, Some((target, checked)));
+        if site == Some(Transition::Adapter) {
+            self.safepoint(f, call, &[], None);
+        }
     }
 
-    fn attach(&mut self, f: &mut ir::Function, call: ir::Inst, tag: CallTag) {
+    fn attach(
+        &mut self,
+        f: &mut ir::Function,
+        call: ir::Inst,
+        site: Option<Transition>,
+        direct: Option<(FuncId, bool)>,
+    ) {
+        if f.debug_tags.has(call) {
+            self.invalid_registration = true;
+            return;
+        }
         let index = self.tags.len() as u32;
-        self.tags.push(tag);
+        self.tags.push(CallTag {
+            site,
+            direct,
+            safepoint: None,
+        });
         f.debug_tags.set(call, [DebugTag::User(index)]);
+    }
+
+    /// Keep the requested homes independent of Cranelift's sparse, coalesced
+    /// bitsets. An intentional empty set still requires a registration.
+    pub(super) fn safepoint(
+        &mut self,
+        f: &mut ir::Function,
+        call: ir::Inst,
+        roots: &[(ir::StackSlot, u32)],
+        tail: Option<ir::StackSlot>,
+    ) {
+        if let [DebugTag::User(index)] = f.debug_tags.get(call)
+            && let Some(tag) = self.tags.get_mut(*index as usize)
+            && tag.safepoint.is_none()
+            && let Some(plan) = Safepoint::register(f, call, roots, tail)
+        {
+            tag.safepoint = Some(plan);
+        } else {
+            self.invalid_registration = true;
+        }
     }
 
     pub(super) fn position(&mut self, position: Position) -> u32 {
@@ -144,7 +166,16 @@ impl Maps {
         part: Part,
         reach: Reach,
     ) -> Result<(), BackendCompileError> {
+        if self.invalid_registration {
+            return Err(internal_error(
+                "invalid Compact call or safepoint registration",
+            ));
+        }
+        let layout = stack::checked_layout(code)?;
+        let mut emitted = code.buffer.user_stack_maps().iter();
+        let mut stack_maps = Vec::new();
         let bytes = code.code_info().total_size;
+        let mut previous = 0;
         let mut returns = Vec::new();
         let mut direct = Vec::new();
         let mut helper = false;
@@ -160,8 +191,27 @@ impl Maps {
                 .tags
                 .get(*index as usize)
                 .ok_or_else(|| internal_error("unknown Compact call origin"))?;
-            if calls.next().map(|call| call.ret_addr) != Some(item.offset) {
+            if item.offset <= previous
+                || calls.next().map(|call| call.ret_addr) != Some(item.offset)
+                || !stack::is_call(code.buffer.data(), item.offset, tag.direct.is_some())
+            {
                 return Err(internal_error("unmatched Compact machine call"));
+            }
+            previous = item.offset;
+            match (tag.site, &tag.safepoint) {
+                (Some(Transition::Poll(_) | Transition::ForLoopBackEdge(_)) | None, None) => {}
+                (
+                    Some(
+                        Transition::Adapter
+                        | Transition::Private(_)
+                        | Transition::Call(_)
+                        | Transition::Effect(_),
+                    ),
+                    Some(plan),
+                ) => {
+                    stack_maps.push(plan.reconcile(layout, item.offset, &mut emitted)?);
+                }
+                _ => return Err(internal_error("incorrect Compact safepoint inventory")),
             }
             if let Some((target, checked)) = tag.direct {
                 direct.push((item.offset, target, checked));
@@ -178,6 +228,9 @@ impl Maps {
         if calls.next().is_some() {
             return Err(internal_error("unaudited Compact machine call"));
         }
+        if emitted.next().is_some() {
+            return Err(internal_error("unexpected Compact user stack map"));
+        }
         self.stack
             .record(id, reach, code, function, helper, direct.into_iter())?;
         let faults = self.fault_ranges(code)?;
@@ -193,8 +246,10 @@ impl Maps {
                 start: 0,
                 bytes,
                 body: self.body,
+                runtime_body: self.runtime_body,
                 part,
                 returns: returns.into_boxed_slice(),
+                stack_maps: stack_maps.into_boxed_slice(),
                 faults,
                 positions: mem::take(&mut self.positions).into_boxed_slice(),
             },

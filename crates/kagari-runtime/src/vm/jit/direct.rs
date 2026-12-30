@@ -1,432 +1,432 @@
-//! Materialize a pending same-image chain before its first Runtime
-//! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::Invocation;
-#[cfg(feature = "jit-dump")]
-use crate::jit_metrics;
+//! Lend the youngest private core the VM ingress slot for one Runtime stop.
+
+use std::slice;
+
+use kagari_exec::jit::{JitVmCtx, ScalarWindow};
+
 use crate::{
     heap::GcSlot,
     vm::{
-        CallFrame, Execution, Fault,
-        call::{CallHandoff, Reply},
-        roots::RootSite,
-        scratch::ScalarBank,
+        CallFrame, Execution, Fault, FaultOrigin, NATIVE_WINDOW, TAIL_ELIDED_BIT, roots::RootSite,
+        segments::MachineSite,
     },
 };
-use kagari_bytecode::{verify::groups::Action, word::Opcode};
-use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
-    ids::FunctionRef,
-    jit::{JitTrap, ScalarWindow},
-};
-use std::{ffi::c_void, ptr, slice};
 
-const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
-
-/// Materialize parked calls before collecting or growing either bank.
+/// The callback publishes the exact operation and its root mask. On failure
+/// leave that site (or its failing VM child) live for location and unwind.
 ///
 /// # Safety
-/// The admitted private chain belongs to the adopted image. One PC per
-/// call occupies the high end of spare frame storage in entry order.
-/// All child root locals and the youngest outgoing window are initialized.
-/// Clear skipped ancestor suffixes before growing root lengths. At the
-/// published frame's outgoing base `staged`, the executing instruction
-/// initialized exactly the nonempty `inputs`. They are sorted, disjoint and
-/// in bounds for the youngest frame. No allocation may move until commit.
-pub(super) unsafe fn publish(
-    sites: *const u32,
-    count: usize,
-    staged: *const u64,
+/// The stopped core is the ingress itself or the adopted descendant. Its disjoint
+/// stack windows remain writable through this stop, independent of Scratch.
+/// All root words, including outgoing slots, are initialized. Only `inputs`
+/// are readable in the optional full-size scalar window. Suspended machine
+/// callers own their live roots independently of the ingress mirrors.
+pub(super) unsafe fn transition(
+    execution: &mut Execution<'_>,
+    ctx: &JitVmCtx,
+    site: MachineSite,
     inputs: [ScalarWindow; 2],
-    e: &mut Execution<'_>,
-) -> Result<(), Fault> {
-    let scratch = &mut *e.scratch;
+    origin: &mut FaultOrigin,
+    run: impl FnOnce(&mut Execution<'_>, &mut FaultOrigin) -> Result<i32, Fault>,
+) -> Result<i32, Fault> {
+    let mut saved = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+    // An earlier Entry operation's mask must never retire restored homes.
+    saved.publish(saved.pc, RootSite::All);
+    let r = saved.ref_base as usize;
+    let s = saved.scalar_base as usize;
+    let (mut frame, function) = if let Some(index) = site.descendant {
+        let function = execution
+            .image
+            .code
+            .body(index)
+            .ok_or(Fault::InvalidEntry)?;
+        let frame = CallFrame::new(index, function.entry_pc, 0, [r, s], saved.destination())?;
+        (frame, function)
+    } else {
+        (saved, execution.body(saved))
+    };
+    // Window admission itself may fail before the operation installs its mask.
+    frame.publish(function.exec_pc(site.word as usize), RootSite::All);
+    if site.tail {
+        frame.destination |= TAIL_ELIDED_BIT;
+    }
+    frame.destination |= NATIVE_WINDOW;
+    let ends = frame.bank_ends(function)?;
+    let scratch = &mut *execution.scratch;
     let depth = scratch.frames.len();
-    let mut caller = *scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-    let mut ends = [scratch.refs.len(), scratch.scalars.len()];
-    if count == 0 || caller.image != 0 || !scratch.fits_active(ends, count) {
+    let images = scratch.images.len();
+    let original = [scratch.refs.len(), scratch.scalars.len()];
+    scratch.frames[depth - 1] = frame;
+    scratch.refs.truncate(r);
+    scratch.reserve_chain(ends, depth, images, execution.limits)?;
+    let roots = ctx.frame_roots.cast::<GcSlot>();
+    if ends[0] != r {
+        if roots.is_null() {
+            return Err(Fault::InvalidEntry);
+        }
+        // SAFETY: the core lends the entire initialized native root window.
+        let source = unsafe { slice::from_raw_parts(roots, ends[0] - r) };
+        scratch.refs.extend_from_slice(source);
+    }
+    scratch.scalars.expose(ends[1]);
+    let scalars = ctx.frame_scalars;
+    let words = &mut scratch.scalars[s..];
+    for input in inputs.into_iter().filter(|input| input.count != 0) {
+        let start = usize::from(input.base);
+        let count = usize::from(input.count);
+        if scalars.is_null() || start + count > words.len() {
+            return Err(Fault::InvalidEntry);
+        }
+        // SAFETY: no slice spans an uninitialized hole in the stack slot.
+        let source = unsafe { slice::from_raw_parts(scalars.add(start), count) };
+        words[start..start + count].copy_from_slice(source);
+    }
+
+    let status = run(execution, origin)?;
+
+    // A nested drive can relocate every vector. Only the stack destinations
+    // and the saved indices survive; never copy a child's banks to the core.
+    let scratch = &mut *execution.scratch;
+    if scratch.frames.len() != depth
+        || scratch.images.len() != images
+        || [scratch.refs.len(), scratch.scalars.len()] != ends
+    {
         return Err(Fault::InvalidEntry);
     }
-    let slots = scratch.frames.as_mut_ptr().wrapping_add(depth - 1);
-    let owner = &e.image.code;
-    // Publication cannot adopt another image. Each resolved child is
-    // also the caller for the next PC in this chain.
-    let mut from = owner.body(caller.body).ok_or(Fault::InvalidEntry)?;
-    for i in 0..count {
-        // SAFETY: the top frame is already live. Each additional frame
-        // written at the low end leaves at least one word at the high
-        // end per remaining spare slot, preserving all unread PCs.
-        let pc = unsafe { sites.add(i).read() };
-        caller.publish(from.exec_pc(pc as usize), RootSite::Suspended);
-        let (op, site) = from.native_site(caller.pc);
-        let (target, bases, result) = match op.opcode() {
-            Opcode::CallDirect => {
-                let target = FunctionRef::new(op.script_target() as usize);
-                (
-                    owner.direct_target(target),
-                    [
-                        op.a(),
-                        match site {
-                            Some(Action::Call {
-                                base: Some(base), ..
-                            }) => u32::from(base),
-                            _ => op.b(),
-                        },
-                    ],
-                    op.direct_result(),
-                )
-            }
-            Opcode::CallClosure => {
-                // The suspended caller retains the exact receiver. No
-                // collection or adoption can intervene before publication.
-                let index = caller.ref_base as usize + op.a() as usize;
-                if index >= ends[0] {
-                    return Err(Fault::InvalidEntry);
-                }
-                // SAFETY: the active caller or its admitted native parent
-                // initialized this local. It may still be in spare capacity.
-                let slot = unsafe { scratch.refs.as_ptr().add(index).read() };
-                (
-                    // SAFETY: the parked caller still roots its live receiver.
-                    unsafe { e.heap.generated_target(slot, e.image.image_id()) }.and_then(|unit| {
-                        let body = unit.body.function();
-                        Some((body.native_index?, body))
-                    }),
-                    [op.b(), op.c()],
-                    op.extension().closure_result(),
-                )
-            }
-            _ => return Err(Fault::InvalidEntry),
-        };
-        let (index, body) = target.ok_or(Fault::InvalidEntry)?;
-        let result = result.ok_or(Fault::InvalidEntry)?;
-        let handoff = CallHandoff::new(from, caller, bases);
-        let (frame, next, skipped) = handoff
-            .direct_frame(scratch, index, body, result, true)
-            .ok_or(Fault::InvalidEntry)?;
-        // A child tail may already contain its running descendant's inputs.
-        for slot in skipped {
-            // SAFETY: admission bounds the base and all preceding slots.
-            unsafe { scratch.refs.as_mut_ptr().add(slot).write(GcSlot::NULL) };
-        }
-        // SAFETY: this pointer starts at the existing top. Physical admission
-        // reserves count additional frames without any reallocation.
-        unsafe { slots.add(i).write(caller) };
-        from = body;
-        caller = frame;
-        #[cfg(feature = "jit-dump")]
-        caller.mark_private();
-        ends = next;
-    }
-    // Only this operation's inputs need physical storage. Any partial
-    // outgoing arguments survive a non-consuming effect in native SSA.
-    // SAFETY: direct_frame admitted the youngest extent. The original
-    // outgoing base never exceeds the youngest scalar base.
+    // SAFETY: the admitted extents are unchanged and each nonempty destination
+    // is disjoint from the freshly borrowed, fully initialized Runtime banks.
     unsafe {
-        publish_scalars(
-            &mut scratch.scalars,
-            staged,
-            inputs,
-            caller.scalar_base as usize,
-            ends[1],
-        );
-    }
-    // SAFETY: every local prefix, intervening gap and the youngest
-    // outgoing suffix are initialized. A wider descendant can extend
-    // beyond the ends of all its ancestors.
-    unsafe {
-        slots.add(count).write(caller);
-        scratch.frames.set_len(depth + count);
-        scratch.refs.set_len(ends[0]);
-    }
-    e.publish_guards(depth);
-    Ok(())
-}
-
-/// # Safety
-/// `base..end` is admitted in this allocation. The stage starts no later
-/// than `base`. Its nonempty input ranges are initialized, ordered,
-/// disjoint and fit the admitted extent at both origins.
-unsafe fn publish_scalars(
-    scalars: &mut ScalarBank,
-    staged: *const u64,
-    inputs: [ScalarWindow; 2],
-    base: usize,
-    end: usize,
-) {
-    let ranges = inputs.into_iter().filter(|input| input.count != 0);
-    let words = scalars.as_mut_ptr();
-    // Moving a lower range first could overwrite the higher source.
-    // Even the gap preceding the child may still contain an input.
-    for input in ranges.clone().rev() {
-        let offset = usize::from(input.base);
-        // SAFETY: both ranges are admitted. copy permits overlap.
-        unsafe {
-            words
-                .add(base + offset)
-                .copy_from(staged.add(offset), usize::from(input.count));
+        if ends[0] != r {
+            roots.copy_from_nonoverlapping(scratch.refs[r..].as_ptr(), ends[0] - r);
+        }
+        if !scalars.is_null() {
+            scalars.copy_from_nonoverlapping(scratch.scalars[s..].as_ptr(), ends[1] - s);
         }
     }
-    let len = scalars.len();
-    scalars.expose(end);
-    let added = &mut scalars[len.min(end)..];
-    let mut cursor = 0;
-    for input in ranges {
-        let start = base + usize::from(input.base);
-        added[cursor..start.saturating_sub(len)].fill(0);
-        cursor = (start + usize::from(input.count)).saturating_sub(len);
-    }
-    added[cursor..].fill(0);
-}
-
-/// Complete a previously materialized child or record an exact trap.
-///
-/// # Safety
-/// The caller passes its active invocation and the exact child control
-/// word. A trap without a child frame names the selected adopted body
-/// and its caller's word. Only for a successful group, `result` is the
-/// address of the initialized payload in the caller's private stack area,
-/// readable through this callback. Pending ancestors are ready for publication.
-pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
-    // SAFETY: generated code releases the invocation for this callback.
-    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    #[cfg(feature = "jit-dump")]
-    jit_metrics::record(|c| c.finishes += 1);
-    state.helper(|e, origin| {
-        let status = (control >> 32) as i32;
-        if let Some((trap, word)) = JitTrap::from_status(status) {
-            return Err(e.native_trap(trap, word, result, origin));
-        }
-        if status != JIT_STATUS_OK {
-            return Err(Fault::InvalidEntry);
-        }
-        let Some(&child) = e.scratch.frames.last() else {
-            return Err(Fault::InvalidEntry);
-        };
-        if child.image != 0 || e.scratch.frames.len() < 2 {
-            return Err(Fault::InvalidEntry);
-        }
-        let Some(body) = e.image.code.body(child.body) else {
-            return Err(Fault::InvalidEntry);
-        };
-        let words = if let Some(shape) = body.native_result() {
-            let address = usize::try_from(result).map_err(|_| Fault::InvalidEntry)?;
-            let payload = ptr::with_exposed_provenance::<u64>(address);
-            if payload.is_null() || !payload.is_aligned() {
-                return Err(Fault::InvalidEntry);
-            }
-            // SAFETY: the private ABI lends an aligned, disjoint area with
-            // every word initialized on success for the materialized child.
-            // No callback or collection intervenes before copying the words.
-            unsafe { slice::from_raw_parts(payload, shape.width()) }
-        } else {
-            slice::from_ref(&result)
-        };
-        let value = e.finish_native_return(body, control as u32 as usize, words)?;
-        match value {
-            Reply::Value(returned) => {
-                e.return_to_caller(child, returned)?;
-            }
-            Reply::Components(words) => e.finish_components(child, words)?,
-        }
-        Ok(JIT_STATUS_OK)
-    })
+    scratch.reset_ref_tail(r, original[0]);
+    scratch.scalars.expose(original[1]);
+    scratch.frames[depth - 1] = saved;
+    Ok(status)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::ptr;
+    use std::{mem::MaybeUninit, ptr};
 
     use kagari_base::cancellation::CancellationToken;
-    use kagari_bytecode::{
-        program::{ConstantOperand, TypedConstant},
-        word::{Opcode, Operands, ResultSlot, encode},
-    };
-    use kagari_exec::{
-        abi::{
-            native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-            representation::SlotType,
-        },
-        jit::{JitCapacity, JitTrapOrigin},
-    };
+    use kagari_bytecode::word::{Opcode, Operands, encode};
+    use kagari_exec::abi::{native_call::JIT_STATUS_OK, representation::SlotType};
+    use kagari_source::source::SourceFile;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-    use super::{JitTrap, ScalarBank, ScalarWindow, finish, publish_scalars};
+    use super::*;
     use crate::{
-        code::tests::{
-            calling_product, emit, i32_constant, patch, projection::link_projected, verify,
-            wire_draft,
+        api::compact_fixture::compile_fixture,
+        code::{
+            BodyIndex,
+            tests::{
+                calling_product, i32_constant, patch, projection::link_projected, verify,
+                wire_draft,
+            },
         },
         vm::{
-            Fault, RuntimeLimits, Vm,
-            jit::{Invocation, Stopped, effect::native_effect, native_call},
+            ReturnTo, RuntimeLimits, Vm,
+            jit::{
+                effect::native_effect, invoke_effect_for_test, native_call, native_poll, remember,
+            },
+            tests::function,
         },
     };
 
+    fn site(descendant: Option<BodyIndex>, word: u32) -> MachineSite {
+        MachineSite {
+            descendant,
+            word,
+            tail: false,
+        }
+    }
+
+    fn context() -> JitVmCtx {
+        JitVmCtx::new(
+            ptr::null_mut(),
+            native_poll,
+            native_call,
+            native_effect,
+            remember,
+        )
+    }
+
+    impl Execution<'_> {
+        /// # Safety
+        /// `pc` is a verified effect in the adopted body with one scalar input
+        /// at `slot`. The core owns all live same-heap operands in `roots`.
+        pub(in crate::vm) unsafe fn invoke_core_effect_for_test(
+            &mut self,
+            body: BodyIndex,
+            pc: usize,
+            roots: &mut [GcSlot],
+            scalars: &mut [u64],
+            slot: u16,
+        ) -> Result<i32, Fault> {
+            let function = self.image.code.body(body).unwrap();
+            assert_eq!(function.frame_extent(true), [roots.len(), scalars.len()]);
+            let mut ctx = context();
+            ctx.frame_roots = roots.as_mut_ptr().cast();
+            ctx.frame_scalars = scalars.as_mut_ptr();
+            let inputs = [
+                ScalarWindow {
+                    base: slot,
+                    count: 1,
+                },
+                ScalarWindow::default(),
+            ];
+            let depth = self.scratch.frames.len();
+            // SAFETY: both checked windows are disjoint from Scratch and live
+            // until transition returns. Use only the projected operand below.
+            unsafe {
+                transition(
+                    self,
+                    &ctx,
+                    site(Some(body), pc as u32),
+                    inputs,
+                    &mut FaultOrigin::Instruction,
+                    |e, _| {
+                        assert_eq!(e.scratch.frames.len(), depth);
+                        let frame = e.scratch.frames[depth - 1];
+                        assert_eq!(frame.body, body);
+                        assert!(frame.native_window());
+                        let bits =
+                            e.scratch.scalars[frame.scalar_base as usize + usize::from(slot)];
+                        let status = invoke_effect_for_test(e, pc, (slot, bits));
+                        assert_eq!(status, JIT_STATUS_OK);
+                        assert_eq!(e.scratch.frames[depth - 1].pc, function.exec_pc(pc));
+                        Ok(status)
+                    },
+                )
+            }
+        }
+    }
+
     #[test]
-    fn a_published_recursive_child_cannot_renew_the_outer_budget() {
+    fn core_window_replaces_only_ingress_mirrors_across_growth_and_collection() {
         let cancel = CancellationToken::default();
         let mut product = calling_product(i32_constant(7), false);
-        product.modules[0].constants.push(TypedConstant {
-            ty: BuiltinType::String,
-            value: ConstantOperand::Str("published".into()),
-        });
-        let body = &mut product.functions[0];
-        body.refs
-            .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
-        body.words.clear();
-        emit(
-            body,
-            Opcode::LoadString,
-            Operands::Index { reg: 0, index: 1 },
-        );
-        let helper = body.words.len();
-        emit(
-            body,
-            Opcode::CallDirect,
-            Operands::CallDirect {
-                ref_base: 0,
-                scalar_base: 0,
-                result: ResultSlot::Scalar(0),
-                target: 1,
-            },
-        );
-        let recurse = body.words.len();
-        emit(
-            body,
-            Opcode::CallDirect,
-            Operands::CallDirect {
-                ref_base: 0,
-                scalar_base: 0,
-                result: ResultSlot::Unit,
-                target: 0,
-            },
-        );
-        emit(body, Opcode::ReturnUnit, Operands::None);
+        for (body, outgoing) in product.functions.iter_mut().zip([3, 1]) {
+            body.refs
+                .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
+            body.max_out_refs = outgoing;
+        }
+        product.functions[1].max_out_scalars = 40;
         let linked = link_projected(verify(product), &cancel).unwrap();
         let entry = linked.revision.entry().unwrap();
         let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
-        vm.with_execution([1, 1], &cancel, |execution| {
-            execution.enter(entry, &[]).unwrap();
-            execution
-                .scratch
-                .reserve_chain([2, 2], 2, 0, execution.limits)
-                .unwrap();
-            let outer = execution.scratch.frames[0];
-            let mut state = Invocation::new(execution.jit_banks(), execution);
-            state.outer = Some((1, outer.body, 1));
-            // Drive two levels of the same body. The literal publishes the
-            // child before its call, leaving both pending counts at zero.
-            for depth in [1, 2] {
-                if depth == 2 {
-                    // SAFETY: capacity for the child was reserved above.
-                    unsafe {
-                        state.banks.sites.write(recurse as u32);
-                        state.banks.roots.add(1).write(ptr::null_mut());
-                    }
-                    state.banks.pending = 1;
-                }
-                let mut out = 0;
-                // SAFETY: both PCs belong to this frame. The helper takes
-                // no arguments and writes one scalar to the local output.
-                unsafe {
-                    assert_eq!(
-                        native_effect(ptr::from_mut(&mut state).cast(), 0),
-                        JIT_STATUS_OK
-                    );
-                    assert_eq!(state.banks.pending, 0);
-                    assert!(!state.banks.literal_base.is_null());
-                    assert_eq!(
-                        native_call(
-                            ptr::from_mut(&mut state).cast(),
-                            helper,
-                            ptr::null(),
-                            &mut out
-                        ),
-                        JIT_STATUS_OK
-                    );
-                }
-                assert_eq!(out, 7);
-                assert_eq!(state.execution.scratch.frames.len(), depth);
-                let expected = if depth == 1 {
-                    state
-                        .execution
-                        .jit_capacity(outer, state.execution.body(outer), 1)
-                } else {
-                    JitCapacity::INACTIVE
-                };
-                assert_eq!(state.banks.renewed_capacity, expected);
-            }
+        vm.with_execution([4, 1], &cancel, |e| {
+            e.enter(entry, &[]).unwrap();
+            let parent = e.scratch.frames[0];
+            e.enter_body(parent.body, None, None, None, &[]).unwrap();
+            let saved = e.scratch.frames[1];
+            e.publish_site(saved.pc, RootSite::Suspended);
+            let prefix = e.heap.alloc_leaf(0, &[11]).unwrap();
+            let retained = e.heap.live_bytes();
+            let input = e.heap.alloc_leaf(0, &[13]).unwrap();
+            let outgoing = e.heap.alloc_leaf(0, &[17]).unwrap();
+            let live = e.heap.live_bytes();
+            let stale = e.heap.alloc_leaf(0, &[19]).unwrap();
+            e.scratch.refs[0] = prefix;
+            e.scratch.refs[4..].fill(stale);
+            e.scratch.scalars[0] = 71;
+
+            let mut roots = [input, outgoing];
+            let mut words = [MaybeUninit::<u64>::uninit(); 41];
+            words[0].write(73);
+            words[40].write(79);
+            let mut ctx = context();
+            ctx.frame_roots = roots.as_mut_ptr().cast();
+            ctx.frame_scalars = words.as_mut_ptr().cast();
+            let inputs = [0, 40].map(|base| ScalarWindow { base, count: 1 });
+            let mut origin = FaultOrigin::Instruction;
+            // SAFETY: both roots and only the two named words are initialized.
+            let result = unsafe {
+                transition(
+                    e,
+                    &ctx,
+                    site(Some(BodyIndex::new(1)), 0),
+                    inputs,
+                    &mut origin,
+                    |e, _| {
+                        let frame = e.scratch.frames[1];
+                        assert_eq!(e.scratch.frames.len(), 2);
+                        assert_eq!(frame.body, BodyIndex::new(1));
+                        assert!(frame.native_window());
+                        assert_eq!(
+                            e.scratch.refs,
+                            [
+                                prefix,
+                                GcSlot::NULL,
+                                GcSlot::NULL,
+                                GcSlot::NULL,
+                                input,
+                                outgoing
+                            ]
+                        );
+                        assert_eq!(e.scratch.scalars.len(), 42);
+                        assert_eq!(&e.scratch.scalars[..2], &[71, 73]);
+                        assert_eq!(e.scratch.scalars[41], 79);
+                        // Only Scratch owns this stop's roots. The stale suffix
+                        // must already be unreachable at the first collection.
+                        e.heap.collect(&e.scratch.refs).unwrap();
+                        assert_eq!(e.heap.live_bytes(), live);
+                        e.scratch.reserve_chain([512, 512], 128, 0, e.limits)?;
+                        e.scratch.refs[4..].copy_from_slice(&[outgoing, GcSlot::NULL]);
+                        e.scratch.scalars[21] = 83;
+                        e.publish_site(frame.pc, RootSite::Inputs);
+                        Ok(JIT_STATUS_OK)
+                    },
+                )
+            };
+            assert_eq!(result.unwrap(), JIT_STATUS_OK);
+            assert_eq!(roots, [outgoing, GcSlot::NULL]);
+            // SAFETY: successful copy-out initialized the entire output area.
+            assert_eq!(unsafe { words[20].assume_init() }, 83);
+            assert_eq!(e.scratch.frames, [parent, saved]);
+            assert_eq!(e.scratch.scalars.len(), 2);
+            assert_eq!(e.scratch.scalars[0], 71);
+            assert_eq!(e.scratch.refs.len(), 8);
+            assert_eq!(e.scratch.refs[0], prefix);
+            assert!(e.scratch.refs[1..].iter().all(|slot| slot.is_null()));
+            // SAFETY: the core has relinquished its result and no stack
+            // window is registered after the callback.
+            unsafe { e.heap.collect(&e.scratch.refs) }.unwrap();
+            assert_eq!(e.heap.live_bytes(), retained);
         });
     }
 
     #[test]
-    fn private_trap_uses_the_renumbered_body_and_keeps_the_caller_live() {
+    fn bridge_quota_failure_preserves_the_initializer_destination() {
         let cancel = CancellationToken::default();
-        let first = calling_product(i32_constant(0), false);
-        let first = link_projected(verify(first), &cancel).unwrap();
-        // The helper moves from body 1 to 0, retaining slot 1. Its trap
-        // follows two wide instructions and is beyond the caller's end.
+        let file = SourceFile::new(
+            "static.kgr",
+            include_str!("../../../tests/fixtures/compact-kernel-static-reload.kgr"),
+        );
+        let mut draft = compile_fixture(file, None, &[], &cancel);
+        let seed = draft
+            .functions
+            .iter_mut()
+            .find(|f| f.identity.declaration.name() == Some("seed"))
+            .unwrap();
+        seed.max_out_scalars = 1024;
+        let product = verify(draft);
+        let (wire, reader) = function(&product, "read_count");
+        let (_, seed) = function(&product, "seed");
+        let pc = product
+            .instructions(wire)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::LoadStaticRef)
+            .unwrap()
+            .start_pc;
+        let linked = link_projected(product, &cancel).unwrap();
+        let reader = linked.function_ref(&reader).unwrap();
+        let seed = linked
+            .revision
+            .body_index(linked.function_ref(&seed).unwrap())
+            .unwrap();
+        let banks = linked.revision.function(reader).unwrap().bank_extents;
+        let limits = RuntimeLimits {
+            max_stack_bytes: 4096,
+            ..RuntimeLimits::default()
+        };
+        let mut vm = Vm::dedicated(linked.revision, limits);
+        vm.adopt().unwrap();
+        vm.with_execution(banks, &cancel, |e| {
+            e.enter(reader, &[]).unwrap();
+            let body = e.image.function(reader).unwrap();
+            let frame = e.publish_pc(body.exec_pc(pc));
+            assert!(
+                !e.access_static(frame, &body.instruction(pc), Some(body))
+                    .unwrap()
+            );
+            let mut origin = FaultOrigin::Instruction;
+            // SAFETY: seed has no roots or scalar inputs at entry.
+            let result = unsafe {
+                transition(
+                    e,
+                    &context(),
+                    site(Some(seed), 0),
+                    [ScalarWindow::default(); 2],
+                    &mut origin,
+                    |_, _| panic!("bridge must be charged before the callback"),
+                )
+            };
+            assert!(matches!(result, Err(Fault::StackOverflow)));
+            assert_eq!(e.scratch.frames.len(), 2);
+            assert_eq!(e.scratch.frames[1].body, seed);
+            assert!(matches!(
+                e.scratch.frames[1].destination(),
+                ReturnTo::Static(0)
+            ));
+        });
+        assert!(
+            matches!(vm.run(reader, &[], &cancel), Err(error) if matches!(error.fault, Fault::StaticFailed { slot: 0, .. }))
+        );
+    }
+
+    #[test]
+    fn retained_ingress_and_renumbered_descendant_share_one_slot_until_fault() {
+        let cancel = CancellationToken::default();
+        let first =
+            link_projected(verify(calling_product(i32_constant(0), false)), &cancel).unwrap();
+        let old = first.revision.code.resolved(BodyIndex::new(0)).capture();
         let mut next = calling_product(i32_constant(1), true);
         let helper = next.functions[0].identity.clone();
         next.functions[0].words[4] = encode(Opcode::Trap, Operands::None).unwrap().as_words()[0];
         let draft = patch::bodies(&first, wire_draft(next));
         let next = patch::prepare(&first, &draft, &cancel).unwrap();
         assert_eq!(next.next.function_ref(&helper).unwrap().index(), 1);
-        let entry = next.next.revision.entry().unwrap();
         let mut vm = Vm::dedicated(next.next.revision, RuntimeLimits::default());
-        vm.with_execution([0, 1], &cancel, |execution| {
-            execution.enter(entry, &[]).unwrap();
-            let caller = execution.scratch.frames[0];
-            let mut state = Invocation::new(execution.jit_banks(), execution);
-            let control = (JitTrap::Trap.status(4).unwrap() as u64) << 32;
-            let site = JitTrapOrigin::encode(0, 0).unwrap();
-            // SAFETY: the exact active caller is published and the helper
-            // traps at its verified word without borrowing any storage.
-            let status = unsafe { finish(ptr::from_mut(&mut state).cast(), control, site) };
-            assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
-            let Some(Stopped::Fault(Fault::Trap, origin)) = state.stopped else {
-                panic!("expected the private child's trap");
+        vm.with_execution([0, 1], &cancel, |e| {
+            e.enter_body(old.body.local, None, Some(old), None, &[])
+                .unwrap();
+            let saved = e.scratch.frames[0];
+            let ctx = context();
+            let empty = [ScalarWindow::default(); 2];
+            let mut origin = FaultOrigin::Instruction;
+            // SAFETY: neither operation has any root or scalar operands.
+            unsafe {
+                transition(e, &ctx, site(None, 0), empty, &mut origin, |e, _| {
+                    assert_eq!(
+                        e.location(FaultOrigin::Instruction).unwrap().image_id,
+                        first.revision.image_id()
+                    );
+                    Ok(JIT_STATUS_OK)
+                })
+                .unwrap();
+            }
+            assert_eq!(e.scratch.frames, [saved]);
+            let result = unsafe {
+                transition(
+                    e,
+                    &ctx,
+                    MachineSite {
+                        tail: true,
+                        ..site(Some(BodyIndex::new(0)), 4)
+                    },
+                    empty,
+                    &mut origin,
+                    |e, _| {
+                        assert_eq!(e.location(FaultOrigin::Instruction).unwrap().pc, 4);
+                        Err(Fault::Trap)
+                    },
+                )
             };
-            let location = execution.location(origin).unwrap();
+            assert!(matches!(result, Err(Fault::Trap)));
+            let location = e.location(origin).unwrap();
+            assert!(location.tail_calls_elided);
             assert_eq!(*location.function, helper);
-            assert_eq!(
-                (location.image_id, location.pc),
-                (execution.image.image_id(), 4)
-            );
-            assert_eq!(execution.scratch.frames, [caller]);
-            assert_eq!(execution.scratch.scalars.len(), 1);
+            assert_eq!((location.image_id, location.pc), (e.image.image_id(), 4));
+            assert_eq!(e.scratch.frames.len(), 1);
+            assert_eq!(e.scratch.frames[0].image, 0);
+            assert_eq!(e.scratch.images.len(), 1);
         });
-    }
-
-    #[test]
-    fn publication_moves_overlapping_inputs_before_initializing_gaps() {
-        let mut scalars = ScalarBank::default();
-        scalars.reserve_for_test(46);
-        scalars.expose(46);
-        scalars.fill(99);
-        scalars.expose(2);
-        scalars.copy_from_slice(&[71, 73]);
-        let stage = scalars.as_mut_ptr().wrapping_add(1);
-        // The first destination is the second source. Neither the high
-        // local inputs nor holes around them are in the visible prefix.
-        let inputs = [37, 39].map(|base| ScalarWindow { base, count: 1 });
-        // SAFETY: both initialized inputs fit at origins 1 and 3.
-        unsafe {
-            stage.add(37).write(101);
-            stage.add(39).write(103);
-            publish_scalars(&mut scalars, stage, inputs, 3, 46);
-        }
-        assert_eq!(&scalars[..2], [71, 73]);
-        assert_eq!(&scalars[2..40], [0; 38]);
-        assert_eq!(&scalars[40..], [101, 0, 103, 0, 0, 0]);
-
-        // A single consuming window can also overlap itself and shrink
-        // the visible bank. The original caller's locals stay untouched.
-        scalars[1..5].copy_from_slice(&[11, 13, 17, 19]);
-        let stage = scalars.as_mut_ptr().wrapping_add(1);
-        let inputs = [ScalarWindow::default(), ScalarWindow { base: 0, count: 4 }];
-        // SAFETY: all four input words are initialized and admitted.
-        unsafe { publish_scalars(&mut scalars, stage, inputs, 3, 7) };
-        assert_eq!(scalars[..], [71, 11, 13, 11, 13, 17, 19]);
     }
 }

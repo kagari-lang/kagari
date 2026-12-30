@@ -223,6 +223,15 @@ impl Drop for Reentry<'_, '_> {
         self.execution
             .fail_initializers_from(self.frames, abandoned_initializer);
         let scratch = &mut self.execution.scratch;
+        // Each nested machine invocation must unlink before its VM suffix
+        // (including retained ingress leases) can be released.
+        assert!(
+            scratch
+                .segments
+                .iter()
+                .next()
+                .is_none_or(|s| s.index < self.frames)
+        );
         scratch.guard_floor = self.previous_guard_floor;
         scratch.reentry_floor = self.previous_floor;
         scratch.frames.truncate(self.frames);

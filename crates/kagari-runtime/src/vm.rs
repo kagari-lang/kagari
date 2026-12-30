@@ -22,6 +22,7 @@ pub(super) mod publication;
 mod reentry;
 mod roots;
 mod scratch;
+mod segments;
 pub(crate) mod statics;
 mod strings;
 mod text;
@@ -698,6 +699,7 @@ enum FaultOrigin {
         body: BodyIndex,
         offset: u32,
         word: u32,
+        tail: bool,
     },
 }
 
@@ -1083,11 +1085,16 @@ impl<'a> Execution<'a> {
                 let origin_pc = body.record(frame.pc).next_pc(pc) - 1;
                 Location::at(image, pc, origin_pc, frame.tail_calls_elided())
             }
-            FaultOrigin::PrivateScalar { body, word, offset } => Location::at(
+            FaultOrigin::PrivateScalar {
+                body,
+                word,
+                offset,
+                tail,
+            } => Location::at(
                 self.image.code.resolved(body),
                 word as usize,
                 (word + offset) as usize,
-                false,
+                tail,
             ),
         })
     }

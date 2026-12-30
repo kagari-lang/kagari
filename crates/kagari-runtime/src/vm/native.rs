@@ -53,9 +53,9 @@ use crate::{
     task::{PendingFuture, ProducerOwner},
 };
 
+use self::guard::{GuardFloor, GuardOwner};
 use super::{
-    Argument, CallFrame, Execution, ExecutionError, Fault, Location, Returned, TypedRoot, Value,
-    Vm,
+    Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
     aggregate::value::Components,
     backtrace::ErrorTrace,
     call::{CallHandoff, Reply},
@@ -153,18 +153,7 @@ pub struct NativeCtx<'call, 'vm> {
 impl<'call, 'vm> NativeCtx<'call, 'vm> {
     /// Attribute explicit failures to the requesting frame while it is still live.
     pub(crate) fn script_failure(&self, fault: Fault) -> NativeFault {
-        let execution = &self.execution;
-        let location = execution
-            .scratch
-            .frames
-            .iter()
-            .rev()
-            .copied()
-            .find_map(|frame| {
-                let function = &execution.body(frame).symbols.function;
-                (function.declaration.module().package().as_str() != "kagari-core")
-                    .then(|| Location::frame(execution.resolved(frame), frame))
-            });
+        let location = self.execution.script_requester();
         NativeFault::Execution(Arc::new(ExecutionError { fault, location }))
     }
 
@@ -594,6 +583,18 @@ impl Execution<'_> {
         linked: &PreparedNativeCall,
         handoff: CallHandoff,
     ) -> Result<Reply, Fault> {
+        self.call_linked_native_at(frame, result, linked, handoff, None)
+    }
+
+    #[inline]
+    pub(super) fn call_linked_native_at(
+        &mut self,
+        frame: CallFrame,
+        result: ResultSlot,
+        linked: &PreparedNativeCall,
+        handoff: CallHandoff,
+        guard_floor: Option<GuardFloor>,
+    ) -> Result<Reply, Fault> {
         let bases = handoff.argument_bases();
         if frame.native_window()
             && let NativeInvoker::IntegerPair(contract) = linked.invoker
@@ -610,9 +611,13 @@ impl Execution<'_> {
             self.commit_components(frame, slot, home, parts)?;
             return Ok(Reply::Components(parts));
         }
-        self.invoke_native(linked, bases, Some(handoff), |execution, returned| {
-            execution.publish_native_return(frame, result, returned)
-        })
+        self.invoke_native(
+            linked,
+            bases,
+            Some(handoff),
+            guard_floor,
+            |execution, returned| execution.publish_native_return(frame, result, returned),
+        )
     }
 
     fn publish_native_return(
@@ -635,6 +640,7 @@ impl Execution<'_> {
         linked: &PreparedNativeCall,
         bases: [usize; 2],
         handoff: Option<CallHandoff>,
+        guard_floor: Option<GuardFloor>,
         publish: impl FnOnce(&mut Self, Returned) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
         let cx = NativeCtx {
@@ -687,7 +693,10 @@ impl Execution<'_> {
             }
             NativeInvoker::Guard(operation) => {
                 let owner = self.scratch.refs[bases[0]];
-                let result = self.guard_operation(owner, *operation);
+                let result = match guard_floor {
+                    Some(floor) => self.guard_at(owner, *operation, GuardOwner::Machine, floor),
+                    None => self.guard_operation(owner, *operation),
+                };
                 self.finish_native(handoff)?;
                 result?;
                 return publish(self, Returned::Unit);
@@ -740,7 +749,7 @@ impl Execution<'_> {
             scratch.refs.resize(refs, GcSlot::NULL);
             scratch.scalars.expose(scalars);
             execution.write_arguments(&linked.signature.params, arguments, bases)?;
-            execution.invoke_native(linked, bases, None, |execution, returned| {
+            execution.invoke_native(linked, bases, None, None, |execution, returned| {
                 let slot = match returned {
                     Returned::Unit => return Ok(Value::Unit),
                     Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),

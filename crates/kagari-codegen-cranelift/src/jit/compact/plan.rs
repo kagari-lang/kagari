@@ -33,10 +33,6 @@ pub(super) struct Call(pub(super) Target, pub(super) Admission);
 pub(super) struct Plan {
     pub(super) emit: bool,
     pub(super) has_polls: bool,
-    /// At least one outgoing edge can spend pending frame capacity.
-    pub(super) checks_capacity: bool,
-    /// One eligible loop justifies a single updated budget in this caller.
-    pub(super) renews: bool,
     pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
     pub(super) direct_heap: bool,
@@ -62,8 +58,6 @@ impl Plan {
         Self {
             emit: true,
             has_polls,
-            checks_capacity: false,
-            renews: false,
             direct_heap,
             guards,
             folded_switches: BTreeSet::new(),
@@ -85,7 +79,7 @@ impl Plan {
 
     /// A partial expansion retains one direct call at this PC, never a
     /// multi-target dispatch. Its prefix uses the same admission as that
-    /// call. Without a private route the original frame demand still applies.
+    /// call. Without a private route there is no machine edge to admit.
     pub(super) fn prefix_route(&self, pc: usize) -> Option<(usize, Target, Admission)> {
         let index = self
             .calls
@@ -131,11 +125,11 @@ impl Plan {
                     return None;
                 }
                 let expansion = expansions.get(&pc).copied().unwrap_or(Some("none"))?;
-                let (route, demand) = match self.route(site) {
-                    Some(Call(_, Admission::Reserved)) => ("reserved", None),
-                    Some(Call(_, Admission::Check { need, .. })) => ("checked", Some(*need)),
-                    None if expansion == "full" => ("eliminated", None),
-                    None => ("no-local-route", None),
+                let route = match self.route(site) {
+                    Some(Call(_, Admission::Reserved)) => "reserved",
+                    Some(Call(_, Admission::Check)) => "checked",
+                    None if expansion == "full" => "eliminated",
+                    None => "no-local-route",
                 };
                 Some(DirectDecision {
                     pc,
@@ -144,7 +138,6 @@ impl Plan {
                         .map(|_| JitBody::runtime_origin(input, site.target)),
                     expansion,
                     route,
-                    demand,
                 })
             })
             .collect()
@@ -256,25 +249,23 @@ pub(super) fn prepare<'a>(
             stack_table: None,
         });
     };
-    let mut stack_table = None;
     for (i, f) in schedule.functions.iter().enumerate() {
         check_cancel(cancel)?;
         if !plans[i].emit {
             continue;
         }
-        plans[i].checks_capacity = f.checks_capacity;
-        if f.checks_capacity && stack_table.is_none() {
-            stack_table = Some(
-                module
-                    .declare_anonymous_data(false, false)
-                    .map_err(|e| internal_error(format!("declare private stack table: {e}")))?,
-            );
-        }
         if let Some(handoff) = f.handoff {
             let body = bodies[i].as_ref().expect("declared body");
-            plans[i].core = Some(abi::declare_core(module, body, handoff, cancel)?);
+            plans[i].core = Some(abi::declare_core(
+                module,
+                body,
+                handoff,
+                f.effects.may_collect,
+                cancel,
+            )?);
         }
     }
+    let mut stack_table = None;
     for (i, f) in schedule.functions.into_iter().enumerate() {
         check_cancel(cancel)?;
         if !plans[i].emit {
@@ -283,13 +274,13 @@ pub(super) fn prepare<'a>(
         plans[i].installed = f.installed;
         for edge in f.calls {
             check_cancel(cancel)?;
-            let target = plans[edge.target].core.expect("scheduled core");
-            if edge.repeated
-                && matches!(edge.admission, Admission::Check { .. })
-                && !plans[edge.target].checks_capacity
-            {
-                plans[i].renews = true;
+            if stack_table.is_none() && matches!(edge.admission, Admission::Check) {
+                stack_table =
+                    Some(module.declare_anonymous_data(false, false).map_err(|e| {
+                        internal_error(format!("declare private stack table: {e}"))
+                    })?);
             }
+            let target = plans[edge.target].core.expect("scheduled core");
             plans[i]
                 .calls
                 .push(((edge.pc, edge.target), Call(target, edge.admission)));

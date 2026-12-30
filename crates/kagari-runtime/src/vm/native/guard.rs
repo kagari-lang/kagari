@@ -62,7 +62,7 @@ impl GuardOperation {
 
 /// An index, not a borrow: the guard vector can move across a callback.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub(in crate::vm) struct GuardFloor(usize);
+pub(in crate::vm) struct GuardFloor(pub(in crate::vm) usize);
 
 impl Scratch {
     pub(in crate::vm) fn guard_mark(&self) -> GuardFloor {
@@ -72,7 +72,6 @@ impl Scratch {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::vm) enum GuardOwner {
-    // Current pending calls already have a unique eventual VM depth.
     Vm(NonZeroUsize),
     Machine,
 }
@@ -98,23 +97,6 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let depth = NonZeroUsize::new(self.scratch.frames.len()).ok_or(Fault::InvalidEntry)?;
         self.guard_at(
-            owner,
-            operation,
-            GuardOwner::Vm(depth),
-            self.scratch.guard_floor,
-        )
-    }
-
-    /// Pending calls in the current ABI materialize as distinct VM frames.
-    /// A private scope without that guarantee must use its own entry mark.
-    pub(in crate::vm) fn try_guard_leaf(
-        &mut self,
-        owner: GcSlot,
-        operation: GuardOperation,
-        pending: usize,
-    ) -> Option<()> {
-        let depth = NonZeroUsize::new(self.scratch.frames.len().checked_add(pending)?)?;
-        self.try_guard_at(
             owner,
             operation,
             GuardOwner::Vm(depth),
@@ -152,6 +134,7 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let scratch = &self.scratch;
         if scratch.frames.len() <= scratch.reentry_floor
+            || matches!(scope, GuardOwner::Vm(depth) if depth.get() != scratch.frames.len())
             || floor < scratch.guard_floor.0
             || floor > scratch.guards.len()
         {
@@ -193,10 +176,8 @@ impl Execution<'_> {
             root,
             previous,
         });
-        if let GuardOwner::Vm(depth) = scope
-            && let Some(frame) = self.scratch.frames.get_mut(depth.get() - 1)
-        {
-            frame.set_guarded(true);
+        if let GuardOwner::Vm(depth) = scope {
+            self.scratch.frames[depth.get() - 1].set_guarded(true);
         }
         Ok(())
     }
@@ -239,28 +220,10 @@ impl Execution<'_> {
             && guards[floor..]
                 .last()
                 .is_none_or(|last| last.owner != scope)
-            && let Some(frame) = self.scratch.frames.get_mut(depth.get() - 1)
         {
-            frame.set_guarded(false);
+            self.scratch.frames[depth.get() - 1].set_guarded(false);
         }
         Ok(())
-    }
-
-    /// A collecting call, reentry or fault materializes every pending frame.
-    /// Active scopes already own their roots and logical frame depths.
-    pub(in crate::vm) fn publish_guards(&mut self, published: usize) {
-        for scope in self.scratch.guards[self.scratch.guard_floor.0..]
-            .iter()
-            .rev()
-        {
-            let GuardOwner::Vm(depth) = scope.owner else {
-                break;
-            };
-            if depth.get() <= published {
-                break;
-            }
-            self.scratch.frames[depth.get() - 1].set_guarded(true);
-        }
     }
 
     pub(in crate::vm) fn release_frame_guards(&mut self) {

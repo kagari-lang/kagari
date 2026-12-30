@@ -18,10 +18,14 @@ use crate::{
     },
     heap::{GcHeap, GcSlot},
     vm::{
-        Argument, Returned, RuntimeLimits, Vm,
+        Argument, CallFrame, Execution, FaultOrigin, Returned, RuntimeLimits, Scratch, TypedRoot,
+        Vm,
         call::{Reply, ScriptCall},
         jit::{invoke_effect_for_test, invoke_poll_for_test},
-        native::guard::GuardOperation::{Leave, Probe},
+        native::guard::{
+            GuardOperation::{Leave, Probe},
+            GuardOwner::Machine,
+        },
         tests::{assert_idle, interpolation::root_string, parameter},
     },
 };
@@ -31,7 +35,7 @@ const REPEAT: usize = 1;
 const OUTER: usize = 2;
 const COUNT: u64 = 3;
 
-fn fixture() -> (CompactProgram, [u32; 2], usize) {
+fn fixture() -> (CompactProgram, [usize; 2], usize) {
     let mut program = empty_product("jit-root-window");
     program.modules[0].constants.push(TypedConstant {
         ty: BuiltinType::String,
@@ -81,7 +85,7 @@ fn fixture() -> (CompactProgram, [u32; 2], usize) {
             // A staged root preceding the actual user window must die at handoff.
             emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
         }
-        let pc = body.words.len() as u32;
+        let pc = body.words.len();
         emit(
             body,
             Opcode::CallDirect,
@@ -129,10 +133,102 @@ fn make_collection_due(heap: &mut GcHeap) {
     assert!(heap.collection_due());
 }
 
+// Only the interpreter has three VM frames. Observe actual admissions and
+// returns, not a reconstruction from the native call sites.
+fn interpreted_repeat(
+    vm: &mut Vm,
+    input: &TypedRoot,
+    [outer_pc, call_pc]: [usize; 2],
+    cancel: &CancellationToken,
+) -> Vec<GcSlot> {
+    let image = &vm.view.revision;
+    let outer_ref = FunctionRef::new(OUTER);
+    let outer = image.function(outer_ref).unwrap();
+    let caller = image.function(FunctionRef::new(CALLER)).unwrap();
+    let source = vm.heap.root_slot(&input.root).unwrap();
+    let replacement = caller.load_literal(&mut vm.heap, 0).unwrap().0;
+    let null = GcSlot::NULL;
+    let mut returns = Vec::new();
+    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
+        if op == Opcode::ArrayRepeatRef {
+            let [first, middle, last] = scratch.frames.as_slice() else {
+                panic!("expected both interpreted calls");
+            };
+            assert_eq!(outer.word_pc(first.pc), outer_pc);
+            assert_eq!(caller.word_pc(middle.pc), call_pc);
+            assert_eq!((middle.ref_base, middle.scalar_base), (2, 1));
+            assert_eq!((last.ref_base, last.scalar_base), (5, 3));
+            assert_eq!(scratch.scalars[43], COUNT);
+            make_collection_due(heap);
+        }
+        if op == Opcode::ReturnRef {
+            let array = scratch.refs[frame.ref_base as usize + 1];
+            match scratch.frames.len() {
+                3 => {
+                    assert!(!heap.collection_due());
+                    assert_eq!(
+                        scratch.refs,
+                        [null, null, replacement, null, null, source, array]
+                    );
+                    assert_eq!(scratch.scalars[43], COUNT);
+                }
+                2 => assert_eq!(
+                    scratch.refs,
+                    [null, null, replacement, array, replacement, null]
+                ),
+                1 => assert_eq!(
+                    scratch.refs,
+                    [null, array, null, null, null, null, null, null]
+                ),
+                _ => panic!("unexpected interpreter depth"),
+            }
+            returns.push(array);
+        }
+    };
+    let mut execution = Execution {
+        actor_data: &mut vm.actor_data,
+        image,
+        scratch: vm.dedicated.as_deref_mut().unwrap(),
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        conversion_limits: vm.conversion_limits,
+        cancel,
+        host: None,
+        tasks: None,
+        native: None,
+        observation: None,
+        before_instruction: Some(&mut observe),
+    };
+    execution
+        .enter(outer_ref, &[Argument::Ref(input), Argument::Scalar(COUNT)])
+        .unwrap();
+    let Returned::Ref(array) = execution
+        .run_sync(0, &mut FaultOrigin::Instruction, None)
+        .unwrap()
+    else {
+        panic!("expected the interpreted array");
+    };
+    let [frame] = execution.scratch.frames.as_slice() else {
+        panic!("both VM children must have returned");
+    };
+    assert_eq!(
+        outer.word_pc(frame.pc),
+        outer.instruction(outer_pc).next_pc(outer_pc)
+    );
+    assert_eq!(execution.scratch.scalars[..], [COUNT, COUNT]);
+    // SAFETY: the returning VM frame still roots the complete array.
+    let edges = unsafe { execution.heap.refs(array) }.unwrap().to_vec();
+    assert_eq!(edges, [source; COUNT as usize]);
+    drop(execution);
+    assert_eq!(returns, [array; 3]);
+    edges
+}
+
 #[test]
 fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let cancel = CancellationToken::default();
-    let (program, sites @ [outer_pc, call_pc], effect_pc) = fixture();
+    let (program, [outer_pc, call_pc], effect_pc) = fixture();
     assert_ne!(outer_pc, call_pc);
     let verified = verify(program);
     let [outer_ref, caller_ref, repeat_ref] = [OUTER, CALLER, REPEAT].map(FunctionRef::new);
@@ -144,94 +240,67 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let scoped_base = vm.heap.scoped_base();
     let baseline = vm.heap.live_bytes();
     let null = GcSlot::NULL;
-    let input = root_string(&mut vm, "pending 🦀");
+    let input = root_string(&mut vm, "projected 🦀");
     let input_slot = vm.heap.root_slot(&input.root).unwrap();
+    let expected = interpreted_repeat(&mut vm, &input, [outer_pc, call_pc], &cancel);
+    // SAFETY: only the external input survives the oracle. Do not let its
+    // result array retain the input during the projected core's collection.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
     vm.with_execution([8, 2], &cancel, |execution| {
         execution
             .enter(outer_ref, &[Argument::Ref(&input), Argument::Scalar(COUNT)])
             .unwrap();
         drop(input);
-        let replacement = execution
-            .image
-            .function(outer_ref)
-            .unwrap()
-            .load_literal(execution.heap, 0)
-            .unwrap()
-            .0;
-        let scratch = &mut execution.scratch;
-        scratch
-            .reserve_chain([8, 44], 3, 0, execution.limits)
-            .unwrap();
-        // Simulate two admitted native children. Only the innermost
-        // argument still roots the string. The effect reads one scalar
-        // staged at offset 1 and published at offset 3. The unrelated
-        // outgoing argument at child slot 40 is not a helper input.
-        assert_eq!([scratch.refs.len(), scratch.scalars.len()], [8, 2]);
-        scratch.refs[0] = replacement;
-        scratch.refs[2] = replacement;
-        scratch.refs[4] = replacement;
-        scratch.refs[5] = input_slot;
-
-        // Open a scope in the pending middle frame. Its nested child
-        // cannot release it, even though neither frame is published yet.
-        scratch
-            .reserve_guard(execution.limits.max_stack_bytes)
-            .unwrap();
-        let scope = execution.heap.scoped_reserve(1).unwrap();
-        execution.heap.scoped_truncate(scope);
+        let ingress = execution.scratch.frames[0];
+        let body = execution.image.body_index(repeat_ref).unwrap();
+        let mut roots = [input_slot, null];
+        let mut scalars = [u64::MAX; 41];
+        scalars[0] = COUNT;
+        // Only the core owns the input. Neither ingress bank can accidentally
+        // supply the operands if the projected transfer is missing.
+        execution.scratch.refs[0] = null;
+        execution.scratch.scalars.fill(0);
+        let scope = execution.heap.scoped_base();
         let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();
-        execution.try_guard_leaf(owner, Probe, 1).unwrap();
-        assert!(execution.try_guard_leaf(owner, Leave, 2).is_none());
+        let parent = execution.scratch.guard_mark();
+        execution.guard_at(owner, Probe, Machine, parent).unwrap();
+        let child = execution.scratch.guard_mark();
+        assert!(
+            execution
+                .try_guard_at(owner, Leave, Machine, child)
+                .is_none()
+        );
         make_collection_due(execution.heap);
         let before = execution.heap.live_bytes();
-        // SAFETY: the pending root windows and the one initialized
-        // scalar match the verified collecting operation.
-        let status =
-            unsafe { invoke_effect_for_test(execution, effect_pc, Some((&sites, 5)), (0, COUNT)) };
+        // SAFETY: the verified repeat reads the live string and scalar zero.
+        // The two full native windows are disjoint from the VM ingress.
+        let status = unsafe {
+            execution.invoke_core_effect_for_test(body, effect_pc, &mut roots, &mut scalars, 0)
+        }
+        .unwrap();
         assert_eq!(status, JIT_STATUS_OK);
         assert!(execution.heap.live_bytes() < before);
-        let [outer, caller, repeat] = execution.scratch.frames.as_slice() else {
-            panic!("expected both pending calls to be published");
-        };
-        let (outer, caller, repeat) = (*outer, *caller, *repeat);
-        assert_eq!(execution.body(outer).word_pc(outer.pc), outer_pc as usize);
-        assert_eq!(execution.body(caller).word_pc(caller.pc), call_pc as usize);
-        assert_eq!((caller.ref_base, caller.scalar_base), (2, 1));
-        assert_eq!((repeat.ref_base, repeat.scalar_base), (5, 3));
-        let array = execution.scratch.refs[6];
+        assert_eq!(execution.scratch.frames, [ingress]);
+        assert_eq!(execution.scratch.refs, [null; 8]);
+        assert_eq!(execution.scratch.scalars.len(), 2);
+        assert_eq!(scalars[0], COUNT);
+        let [source, array] = roots;
+        assert_eq!(source, input_slot);
+        assert!(!array.is_null());
+        // SAFETY: the core owns these results and no poll has intervened.
+        let edges = unsafe { execution.heap.refs(array) }.unwrap();
+        assert_eq!(edges, expected);
         assert_eq!(
-            execution.scratch.refs,
-            [null, null, replacement, null, null, input_slot, array]
+            unsafe { execution.heap.string(edges[0]) }.unwrap(),
+            "projected 🦀"
         );
-        let scalars = &execution.scratch.scalars;
-        assert_eq!(&scalars[..4], [COUNT, COUNT, 0, COUNT]);
-        assert_eq!(&scalars[4..], [0; 40]);
-        // SAFETY: the materialized child roots the allocated array.
-        assert_eq!(
-            unsafe { execution.heap.refs(array) }.unwrap(),
-            [input_slot; COUNT as usize]
-        );
-        execution
-            .return_to_caller(repeat, Returned::Ref(array))
-            .unwrap();
-        let resumed = *execution.scratch.frames.last().unwrap();
-        assert_eq!(
-            execution.scratch.refs,
-            [null, null, replacement, array, null, null]
-        );
+        execution.release_guards_to(child);
         assert_eq!(execution.heap.scoped_base(), scope + 1);
         assert_eq!(execution.heap.scoped_slot(scope), owner);
-        execution
-            .return_to_caller(resumed, Returned::Ref(array))
-            .unwrap();
+        execution.release_guards_to(parent);
         assert_eq!(execution.heap.scoped_base(), scope);
         // SAFETY: no collection since the last live Guard root was dropped.
         assert_eq!(unsafe { execution.heap.scalars(owner) }.unwrap(), [0]);
-        assert_eq!(
-            execution.scratch.refs,
-            [null, array, null, null, null, null, null, null]
-        );
-        assert_eq!(execution.scratch.scalars[..], [COUNT, COUNT]);
     });
 
     let input = root_string(&mut vm, "dynamic 🦀");
@@ -254,9 +323,9 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         execution.scratch.refs[3] = input_slot;
         execution.scratch.scalars[2] = COUNT;
         let caller = execution.scratch.frames.last_mut().unwrap();
-        caller.pc = body.exec_pc(call_pc as usize);
+        caller.pc = body.exec_pc(call_pc);
         let caller = *caller;
-        let call = body.instruction(call_pc as usize);
+        let call = body.instruction(call_pc);
         execution
             .admit_script_call(
                 execution.call_handoff(caller, [call.a(), call.b()]),
@@ -272,7 +341,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let callee_body = execution.body(callee);
         let callee_word = effect_pc;
         let callee_return = callee_body.instruction(callee_word).next_pc(callee_word);
-        let return_pc = call.next_pc(call_pc as usize);
+        let return_pc = call.next_pc(call_pc);
         assert_eq!((callee.ref_base, callee.scalar_base), (3, 2));
         assert_eq!(
             execution.scratch.refs,
@@ -288,7 +357,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let before_effect = execution.heap.live_bytes();
         // SAFETY: the admitted RepeatRef site reads the protected value and
         // the callee holds its canonical u64 count in scalar local zero.
-        let status = unsafe { invoke_effect_for_test(execution, callee_word, None, (0, COUNT)) };
+        let status = unsafe { invoke_effect_for_test(execution, callee_word, (0, COUNT)) };
         assert_eq!(status, JIT_STATUS_OK);
         assert_eq!(execution.scratch.scalars[42], COUNT);
         let retained_bytes = execution.heap.live_bytes();

@@ -107,7 +107,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 // rebound entry must also drop checked private edges.
                 let fallback = graph.fallback(i);
                 let general = fallback.is_some() || plan.installed || !plan.calls.is_empty();
-                maps.body = i as u32;
+                maps.body =
+                    u32::try_from(i).map_err(|_| internal_error("JIT body index overflow"))?;
+                maps.runtime_body = u32::try_from(JitBody::runtime_origin(bodies, i))
+                    .map_err(|_| internal_error("JIT runtime body index overflow"))?;
                 let current = lower::define_linked(
                     module,
                     Output::Image(&mut maps),
@@ -321,6 +324,22 @@ fn compact_isa(isa: &Arc<dyn TargetIsa>) -> Result<Arc<dyn TargetIsa>, BackendCo
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         return Err(BackendCompileError::unsupported(
             "Compact JIT requires x86-64 or AArch64",
+        ));
+    }
+    if !isa.flags().preserve_frame_pointers() {
+        return Err(BackendCompileError::unsupported(
+            "Compact JIT requires preserved frame pointers",
+        ));
+    }
+    // A signed LR is not a return PC. Never silently disable target signing.
+    if cfg!(target_arch = "aarch64")
+        && isa
+            .isa_flags()
+            .iter()
+            .any(|flag| flag.name == "sign_return_address" && flag.as_bool() == Some(true))
+    {
+        return Err(BackendCompileError::unsupported(
+            "Compact JIT stack maps require unsigned return addresses",
         ));
     }
     if !cfg!(windows) {

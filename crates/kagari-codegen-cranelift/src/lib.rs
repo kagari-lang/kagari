@@ -146,6 +146,10 @@ fn host_isa(jit: bool) -> Result<Arc<dyn TargetIsa>, CraneliftBackendError> {
     for (name, value) in [
         ("use_colocated_libcalls", "false"),
         ("is_pic", pic),
+        (
+            "preserve_frame_pointers",
+            if jit { "true" } else { "false" },
+        ),
         ("enable_verifier", diagnostics),
     ] {
         flags

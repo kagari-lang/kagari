@@ -4,15 +4,17 @@
 use std::io::{self, Write};
 use std::{
     fmt,
+    ops::ControlFlow,
     sync::{Arc, OnceLock},
 };
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
-#[cfg(feature = "jit-dump")]
-use super::CallFrame;
-use super::{Execution, Fault};
-use crate::code::symbols::{ErrorSource, MethodSymbols};
+use super::{CallFrame, Execution, Fault, Location};
+use crate::code::{
+    Resolved,
+    symbols::{ErrorSource, MethodSymbols},
+};
 #[cfg(feature = "jit-dump")]
 use crate::{code::compiled::NativeTier, jit_metrics};
 
@@ -53,6 +55,12 @@ struct CapturedFrame {
     symbols: Arc<MethodSymbols>,
     pc: u32,
     tail_calls_elided: bool,
+    #[cfg(feature = "jit-dump")]
+    route: &'static str,
+    #[cfg(feature = "jit-dump")]
+    reentered: bool,
+    #[cfg(feature = "jit-dump")]
+    local: u32,
 }
 
 impl CapturedFrame {
@@ -80,30 +88,112 @@ pub struct ErrorFrame {
 }
 
 impl Execution<'_> {
+    /// Visit youngest first. Count frames beyond the limit without resolving
+    /// them; a visitor that breaks needs no count of the remaining stack.
+    fn visit_script_frames(
+        &self,
+        mut remaining: usize,
+        mut visit: impl FnMut(Resolved<'_>, Option<CallFrame>, usize, bool) -> ControlFlow<()>,
+    ) -> Result<usize, Fault> {
+        let mut stack = self.scratch.frames.as_slice();
+        let mut segments = self.scratch.segments.iter();
+        let mut omitted = 0;
+        loop {
+            let segment = segments.next();
+            // The VM ingress is a projection of this segment, not a second
+            // Script frame. Real VM children (including reentry) precede it.
+            let children = if let Some(segment) = segment {
+                let (older, suffix) = stack
+                    .split_at_checked(segment.index)
+                    .ok_or(Fault::InvalidEntry)?;
+                stack = older;
+                suffix.get(1..).ok_or(Fault::InvalidEntry)?
+            } else {
+                stack
+            };
+            let count = children.len().min(remaining);
+            omitted += children.len() - count;
+            remaining -= count;
+            for &frame in children.iter().rev().take(count) {
+                let lease = self.resolved(frame);
+                let pc = lease.function().word_pc(frame.pc);
+                if visit(lease, Some(frame), pc, frame.tail_calls_elided()).is_break() {
+                    return Ok(omitted);
+                }
+            }
+            let Some(segment) = segment else {
+                return Ok(omitted);
+            };
+            let mut done = false;
+            segment.visit_scripts(|ingress, body, word, tail| {
+                // The segment walker reserves None for invalid mappings.
+                if done {
+                    return Some(());
+                }
+                if remaining == 0 {
+                    omitted += 1;
+                    return Some(());
+                }
+                remaining -= 1;
+                let lease = match ingress {
+                    Some(frame) => self.resolved(frame),
+                    None => self.image.code.native_target(body)?,
+                };
+                let pc = word as usize;
+                lease.function().checked_instruction(pc)?;
+                let elided = tail || ingress.is_some_and(CallFrame::tail_calls_elided);
+                done = visit(lease, ingress, pc, elided).is_break();
+                Some(())
+            })?;
+            if done {
+                return Ok(omitted);
+            }
+        }
+    }
+
+    pub(super) fn script_requester(&self) -> Option<Location> {
+        let mut location = None;
+        self.visit_script_frames(usize::MAX, |lease, _, pc, tail| {
+            let function = &lease.function().symbols.function;
+            if function.declaration.module().package().as_str() == "kagari-core" {
+                return ControlFlow::Continue(());
+            }
+            location = Some(Location::at(lease, pc, pc, tail));
+            ControlFlow::Break(())
+        })
+        .ok()?;
+        location
+    }
+
     pub(super) fn capture_backtrace(&self) -> Result<ErrorTrace, Fault> {
-        let stack = &self.scratch.frames;
-        let count = stack.len().min(MAX_TRACE_FRAMES);
+        let count = if self.scratch.segments.is_empty() {
+            self.scratch.frames.len().min(MAX_TRACE_FRAMES)
+        } else {
+            MAX_TRACE_FRAMES
+        };
         let mut frames = Vec::new();
         frames
             .try_reserve_exact(count)
             .map_err(|_| Fault::AllocationFailure)?;
-        for &frame in stack.iter().rev().take(count) {
-            let body = self.body(frame);
-            let pc = body.word_pc(frame.pc);
+        let omitted = self.visit_script_frames(MAX_TRACE_FRAMES, |lease, _frame, pc, tail| {
             frames.push(CapturedFrame {
-                symbols: Arc::clone(&body.symbols),
+                symbols: Arc::clone(&lease.function().symbols),
                 pc: pc as u32,
-                tail_calls_elided: frame.tail_calls_elided(),
+                tail_calls_elided: tail,
+                #[cfg(feature = "jit-dump")]
+                route: _frame.map_or("private", CallFrame::route),
+                #[cfg(feature = "jit-dump")]
+                reentered: _frame.is_some_and(CallFrame::reentered),
+                #[cfg(feature = "jit-dump")]
+                local: lease.body.local.index(),
             });
-        }
+            ControlFlow::Continue(())
+        })?;
         #[cfg(feature = "jit-dump")]
         if jit_metrics::enabled() {
-            dump_snapshot(self, stack, &frames);
+            dump_snapshot(&frames, omitted);
         }
-        Ok(ErrorTrace::new(
-            frames.into_boxed_slice(),
-            stack.len() - count,
-        ))
+        Ok(ErrorTrace::new(frames.into_boxed_slice(), omitted))
     }
 }
 
@@ -114,7 +204,7 @@ impl Execution<'_> {
 impl CallFrame {
     const JIT: u32 = 1 << 26;
     const AOT: u32 = 2 << 26;
-    const PRIVATE: u32 = 3 << 26;
+    const TIER: u32 = Self::JIT | Self::AOT;
     const REENTERED: u32 = 1 << 25;
 
     pub(super) fn mark_native(&mut self, tier: NativeTier) {
@@ -124,19 +214,14 @@ impl CallFrame {
         };
     }
 
-    pub(super) fn mark_private(&mut self) {
-        self.destination |= Self::PRIVATE;
-    }
-
     pub(super) fn mark_reentry(&mut self) {
         self.destination |= Self::REENTERED;
     }
 
     fn route(self) -> &'static str {
-        match self.destination & Self::PRIVATE {
+        match self.destination & Self::TIER {
             Self::JIT => "jit",
             Self::AOT => "aot",
-            Self::PRIVATE => "private",
             _ => "interpreted",
         }
     }
@@ -149,20 +234,19 @@ impl CallFrame {
 /// Explicit captures may originate in observed or interpreted code
 /// outside a private JIT metrics scope. Keep a snapshot contiguous.
 #[cfg(feature = "jit-dump")]
-fn dump_snapshot(execution: &Execution<'_>, stack: &[CallFrame], frames: &[CapturedFrame]) {
+fn dump_snapshot(frames: &[CapturedFrame], omitted: usize) {
     let mut out = io::stderr().lock();
-    let omitted = stack.len() - frames.len();
     let _ = writeln!(out, "JIT_STACK,frames={},omitted={omitted}", frames.len());
-    for (&frame, captured) in stack.iter().rev().zip(frames) {
+    for captured in frames {
         let version = &captured.symbols.image;
         let _ = writeln!(
             out,
             "JIT_FRAME,{},reentry={},image={},epoch={},body={},word={},elided={}",
-            frame.route(),
-            frame.reentered(),
+            captured.route,
+            captured.reentered,
             version.image_id,
             version.epoch,
-            execution.resolved(frame).body.local.index(),
+            captured.local,
             captured.pc,
             captured.tail_calls_elided
         );

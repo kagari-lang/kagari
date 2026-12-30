@@ -25,6 +25,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     assert_eq!(target.triple, "x86_64-pc-windows-msvc");
     assert_eq!(target.features, ["sse2"]);
     assert!(backend.isa.flags().enable_probestack());
+    assert!(!backend.isa.flags().preserve_frame_pointers());
     assert_eq!(
         backend.isa.flags().probestack_strategy(),
         ProbestackStrategy::Inline
@@ -117,7 +118,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     // Just over five pages forces a loop probe into the sixth page
     // after saving the return address and frame pointer.
     assert!(large.stack_bytes >= 6 * 4096 + 16);
-    assert!(small.stack_bytes < 4096);
+    assert_eq!(small.stack_bytes, 16); // Only the return address and saved RBP.
     assert!(large.code_bytes > small.code_bytes && small.code_bytes > 0);
     for (name, body) in [(b"kagari_compact_0", large), (b"kagari_compact_2", small)] {
         let symbol = object.object.symbol(object.object.symbol_id(name).unwrap());
@@ -137,9 +138,11 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     assert_eq!(parallel, serial.bytes);
     assert_eq!(metadata, serial.bodies);
 
-    // Compile with the same baseline ISA but anonymous JIT entries. The whole
-    // image sums body text, not page allocation or COFF headers and section padding.
-    let jit = backend.compile_jit(&bodies, bodies.len(), &cancel).unwrap();
+    // Only JIT entries record the segment FP and stop PC. Measure their text
+    // against the emitted function ranges, not the standalone COFF symbols.
+    let host = CraneliftBackend::for_host().unwrap();
+    assert!(host.isa.flags().preserve_frame_pointers());
+    let jit = host.compile_jit(&bodies, bodies.len(), &cancel).unwrap();
     assert_eq!(jit.body_count(), 3);
     assert_eq!(jit.entry_count(), 2);
     assert!(jit.entry(1).is_none());
@@ -147,13 +150,15 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         jit.entry(0).unwrap().select(true).stack_bytes(),
         large.stack_bytes as usize
     );
-    assert_eq!(
-        jit.entry(2).unwrap().select(true).stack_bytes(),
-        small.stack_bytes as usize
-    );
+    // Cranelift 0.139 saves RSI and RDI for the Win64 segment stores.
+    assert_eq!(jit.entry(2).unwrap().select(true).stack_bytes(), 32);
+    assert_eq!(jit.functions().len(), 2);
     assert_eq!(
         jit.code_bytes(),
-        (large.code_bytes + small.code_bytes) as usize
+        jit.functions()
+            .iter()
+            .map(|f| f.bytes as usize)
+            .sum::<usize>()
     );
 
     // Without the large probe, the x64 helper's return address is the
@@ -165,7 +170,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     };
     site.args.scalars.base = 2;
     let bodies = [Some(caller)];
-    let jit = backend.compile_jit(&bodies, 1, &cancel).unwrap();
+    let jit = host.compile_jit(&bodies, 1, &cancel).unwrap();
     let (_, metadata) = backend
         .compile_object(bodies.into(), NonZeroUsize::MIN, &[], &cancel)
         .unwrap();

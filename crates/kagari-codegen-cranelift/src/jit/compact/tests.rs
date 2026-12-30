@@ -130,10 +130,6 @@ unsafe extern "C" fn trace_poll(runtime: *mut c_void, site: usize) -> i32 {
     unsafe { &mut *runtime.cast::<PollTrace>() }.record(site)
 }
 
-unsafe extern "C" fn finish(_: *mut c_void, terminal: u64, _: u64) -> i32 {
-    (terminal >> 32) as i32
-}
-
 unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _: *mut u64) -> i32 {
     JIT_STATUS_ENGINE_FAULT
 }
@@ -261,15 +257,15 @@ fn invoke_call(
     reply: CallReply,
     stop_at: Option<usize>,
 ) -> ((i32, u64), CallTrace) {
-    invoke_with_capacity(entry, args, reply, stop_at, JitCapacity::INACTIVE)
+    invoke_with_permission(entry, args, reply, stop_at, JitCapacity::INACTIVE)
 }
 
-fn invoke_with_capacity(
+fn invoke_with_permission(
     entry: JitEntryFn,
     args: &[u64],
     reply: CallReply,
     stop_at: Option<usize>,
-    capacity: JitCapacity,
+    permission: JitCapacity,
 ) -> ((i32, u64), CallTrace) {
     let mut trace = CallTrace {
         polls: PollTrace {
@@ -287,7 +283,7 @@ fn invoke_with_capacity(
         unexpected_remember,
     );
     context.cancel_flag = &REQUESTED;
-    context.capacity = capacity;
+    context.capacity = permission;
     (invoke_native(entry, args, context), trace)
 }
 

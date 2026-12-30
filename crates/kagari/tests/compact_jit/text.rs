@@ -1,7 +1,7 @@
 //! Installed text operations and flat UTF-8 comparison on compiled entries.
-use super::{compile, instructions, link_jit, opcode_pc};
+use super::{compile, core_engine, counted_entries, instructions, link_jit, opcode_pc};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_exec::heap::TEXT_BATCH_BYTES;
 use kagari_runtime::{
     compact::{RuntimeLimits, StringRoot, gc_stress::Schedule},
@@ -132,6 +132,60 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     tight.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
     assert_eq!(tight.call(edges, ()).unwrap(), 13);
     assert!(tight.gc_stress_statistics().unwrap().completed >= 2);
+}
+
+#[test]
+fn last_use_string_survives_slice_admission_but_not_the_next_allocation() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/slice-handoff.kgr");
+    let product = compile("memory:///slice-handoff.kgr", source, &cancel);
+    let admission = opcode_pc(&product, "trim_edges", Opcode::CallNative);
+    let reference = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
+    let vm = core_engine(&cancel)
+        .unwrap()
+        .link(reference, &cancel)
+        .unwrap();
+    for (program, jit) in [(vm, false), (link_jit(product, &cancel), true)] {
+        let slice = program.bind::<(u64,), StringRoot>("slice_handoff").unwrap();
+        // Each 6–8 byte String costs 16 bytes. The caller's expected value
+        // and the child's last-use source must both survive admission of part.
+        for max_heap_bytes in [47, 48] {
+            let mut actor = program.runtime(RuntimeLimits {
+                max_heap_bytes,
+                ..Default::default()
+            });
+            for (start, expected) in [(0, "é🙂"), (8, "ß🙃")] {
+                actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+                actor.start_backend_observation();
+                let before = actor.jit_entries();
+                let result = actor.call(slice, (start,));
+                let counts = actor.take_backend_observation().unwrap();
+                if jit {
+                    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+                    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
+                } else {
+                    assert_eq!((counts.interpreted, counts.jit, counts.aot), (2, 0, 0));
+                }
+                let gc = actor.gc_stress_statistics().unwrap();
+                if max_heap_bytes == 47 {
+                    let Err(error) = result else {
+                        panic!("slice admission lost a live String");
+                    };
+                    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+                    let site = error.location().unwrap();
+                    assert_eq!(site.function().declaration.name(), Some("trim_edges"));
+                    assert_eq!(site.word_pc(), admission);
+                    assert!(gc.completed >= 3, "{gc:?}");
+                } else {
+                    // Still inside trim_edges, only the source can make room
+                    // for the fourth String. No Host root can keep it alive.
+                    let result = result.unwrap();
+                    assert_eq!(actor.string(&result).unwrap(), expected);
+                    assert!(gc.completed >= 4, "{gc:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

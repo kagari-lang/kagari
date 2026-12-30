@@ -26,9 +26,7 @@ pub(crate) struct Counters {
     direct_site: Option<CallDecision>,
     pub(crate) entered: u64,
     pub(crate) direct: u64,
-    pub(crate) published: usize,
-    pub(crate) chains: usize,
-    pub(crate) finishes: usize,
+
     pub(crate) polls: usize,
     pub(crate) reserves: usize,
     pub(crate) misses: usize,
@@ -258,8 +256,8 @@ impl Drop for Scope {
         let _ = writeln!(out, "JIT_INLINE,{:?}", c.hits);
         let _ = writeln!(
             out,
-            "JIT_ENTRIES,outer={},direct={},chains={},published={},finishes={},polls={}",
-            c.entered, c.direct, c.chains, c.published, c.finishes, c.polls
+            "JIT_ENTRIES,outer={},direct={},polls={}",
+            c.entered, c.direct, c.polls
         );
         let _ = writeln!(
             out,

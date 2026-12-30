@@ -66,20 +66,93 @@ fn body(outgoing: u16, target: Option<usize>) -> Option<JitBody> {
 #[derive(Default)]
 struct Trace {
     banks: JitBanks,
-    visits: Vec<(usize, u64, usize)>,
+    visits: Vec<(usize, u64)>,
 }
 
 unsafe extern "C" fn stop(runtime: *mut c_void, pc: usize, args: *const u64, _: *mut u64) -> i32 {
     // SAFETY: both routes lend one evaluated scalar and the same trace.
     let trace = unsafe { &mut *runtime.cast::<Trace>() };
-    trace
-        .visits
-        .push((pc, unsafe { args.read() }, trace.banks.pending));
+    trace.visits.push((pc, unsafe { args.read() }));
     JIT_STATUS_CANCELLED
 }
 
 #[test]
-fn a_large_cold_frame_is_refused_before_publication_without_blocking_a_small_sibling() {
+fn noncollecting_nested_fallback_restores_the_relocated_ingress() {
+    #[repr(C)]
+    struct Window {
+        banks: JitBanks,
+        fresh: *mut *mut c_void,
+        seen: Option<(usize, u64)>,
+    }
+
+    unsafe extern "C" fn resume(
+        runtime: *mut c_void,
+        pc: usize,
+        args: *const u64,
+        _: *mut u64,
+    ) -> i32 {
+        // SAFETY: the private middle frame supplies an evaluated scalar. Model
+        // a Runtime stop that reuses the ingress, then renews its root bank.
+        let window = unsafe { &mut *runtime.cast::<Window>() };
+        if args.is_null() || window.seen.is_some() {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        unsafe {
+            window.seen = Some((pc, args.read()));
+            window.banks.roots.write(ptr::null_mut());
+        }
+        window.banks.roots = window.fresh;
+        JIT_STATUS_OK
+    }
+
+    let mut outer = body(1, Some(1)).unwrap();
+    outer.ref_count = 1;
+    outer.refs = tag_slots(1);
+    outer.ssa.homes = Box::new([Scalar(0), Root(0)]);
+    outer.blocks[0].terminator = Return {
+        pc: 10,
+        value: JitSlot::Root(1),
+    };
+    let mut backend = CraneliftBackend::for_host().unwrap();
+    backend.optimize_jit = false;
+    // Recursive but allocation-free: the cold frame cannot be prepaid.
+    let image = backend
+        .compile_jit(
+            &[body(LARGE, Some(0)), body(1, Some(0)), Some(outer)],
+            3,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    let tag = ptr::without_provenance_mut(3);
+    let mut old = [tag];
+    let mut fresh = [ptr::null_mut()];
+    let mut scalars = [37, 0];
+    let mut window = Window {
+        banks: JitBanks {
+            roots: old.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+            ..Default::default()
+        },
+        fresh: fresh.as_mut_ptr(),
+        seen: None,
+    };
+    let mut ctx = isolated_context(ptr::from_mut(&mut window).cast());
+    ctx.call = resume;
+    ctx.capacity = JitCapacity::CURRENT;
+    ctx.stack_limit = ptr::from_ref(&ctx).addr() - 64 * 1024;
+    let entry = image.entry(2).unwrap().select(true);
+    let mut out = UNWRITTEN;
+    // SAFETY: both banks and the scalar arguments remain live through return.
+    let status = unsafe { entry.invoke(&mut ctx, scalars.as_ptr(), &mut out) };
+    assert_eq!(status, JIT_STATUS_OK);
+    assert_eq!(ctx.direct_entries, counted_private(1));
+    assert_eq!(window.seen, Some((4, 37)));
+    assert_eq!(old, [ptr::null_mut()]);
+    assert_eq!(fresh, [tag]);
+}
+
+#[test]
+fn a_large_cold_frame_is_refused_before_entry_without_blocking_a_small_sibling() {
     let mut backend = CraneliftBackend::for_host().unwrap();
     backend.optimize_jit = false;
     let image = backend
@@ -96,31 +169,42 @@ fn a_large_cold_frame_is_refused_before_publication_without_blocking_a_small_sib
         .unwrap();
     assert!(image.checks_stack());
     assert!(image.entry(0).unwrap().select(true).stack_bytes() >= usize::from(LARGE) * 8);
+    // Positive control on the test thread: the same edge must really enter
+    // the large prologue and reach the far end of its cold argument area.
+    let mut trace = Trace::default();
+    let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
+    ctx.call = stop;
+    ctx.capacity = JitCapacity::CURRENT;
+    ctx.stack_limit = ptr::from_ref(&ctx).addr() - 512 * 1024;
+    let mut out = UNWRITTEN;
+    let entry = image.entry(2).unwrap().select(true);
+    // SAFETY: the ordinary test thread has space for the 192 KiB frame,
+    // its probes and the callback. The only input is the scalar below.
+    let status = unsafe { entry.invoke(&mut ctx, [37].as_ptr(), &mut out) };
+    assert_eq!((status, out), (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!(ctx.direct_entries, counted_private(1));
+    assert_eq!(trace.visits, [(9, 37)]);
+
     thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            let mut storage = vec![0; usize::from(LARGE) + 2];
-            storage[0] = 37;
-            for (caller, expected, site) in [(2, (4, 37, 0), u32::MAX), (3, (9, 37, 1), 4)] {
+            let input = [37];
+            for (caller, expected, children) in [(2, (4, 37), 0), (3, (9, 37), 1)] {
                 let entry = image.entry(caller).unwrap().select(true);
                 assert!(entry.stack_bytes() < 4096);
-                let mut pc = u32::MAX;
                 let mut trace = Trace::default();
-                trace.banks.sites = &mut pc;
-                trace.banks.scalars = storage.as_mut_ptr();
-                trace.banks.staged = storage.as_mut_ptr().wrapping_add(1);
                 let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
                 ctx.call = stop;
-                ctx.finish = Some(finish);
-                ctx.capacity = JitCapacity::available(1, 1, [0, u32::from(LARGE) + 1]);
+                ctx.capacity = JitCapacity::CURRENT;
                 // Model 64 KiB usable after the embedding and helper reserves.
-                // Both children fit the packed lanes; only the small one fits SP.
-                ctx.stack_limit = ptr::from_ref(&pc).addr() - 64 * 1024;
+                ctx.stack_limit = ptr::from_ref(&ctx).addr() - 64 * 1024;
                 let mut out = UNWRITTEN;
-                // SAFETY: the small public callers fit the thread, and the banks
-                // and pending slot cover either child. The callback stops once.
-                let status = unsafe { entry.invoke(&mut ctx, storage.as_ptr(), &mut out) };
-                assert_eq!((status, out, pc), (JIT_STATUS_CANCELLED, UNWRITTEN, site));
+                // SAFETY: both small callers fit. Each route lends the callback
+                // one stack word; no scalar or root bank is installed.
+                let status = unsafe { entry.invoke(&mut ctx, input.as_ptr(), &mut out) };
+                assert_eq!((status, out), (JIT_STATUS_CANCELLED, UNWRITTEN));
+                assert_eq!(ctx.return_pc, usize::MAX);
+                assert_eq!(ctx.direct_entries, counted_private(children));
                 assert_eq!(trace.visits, [expected]);
             }
         })

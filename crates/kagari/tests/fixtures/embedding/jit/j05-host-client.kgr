@@ -129,3 +129,11 @@ fn trace_parent(seed: i32) -> i32 {
 pub fn trace_entry() -> i32 {
     trace_parent(1)
 }
+
+pub fn deep(n: i32) -> i32 {
+    if n == 0 {
+        caller_pc()
+    } else {
+        deep(n - 1) + 1
+    }
+}

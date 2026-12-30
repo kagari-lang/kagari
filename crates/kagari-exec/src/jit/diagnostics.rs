@@ -9,36 +9,33 @@ pub struct DirectDecision {
     pub target: Option<usize>,
     pub expansion: &'static str,
     pub route: &'static str,
-    pub demand: Option<u64>,
 }
 
 impl DirectDecision {
-    /// The lowest failed lane is authoritative. Higher lanes can borrow.
-    pub fn miss(&self, capacity: JitCapacity) -> Option<&'static str> {
-        if let Some(need) = self.demand {
-            let failed = capacity.0.wrapping_sub(need) & JitCapacity::GUARDS;
-            if failed != 0 {
-                let lane = failed.trailing_zeros() as usize / 16;
-                return Some(["frames", "machine", "references", "scalars"][lane]);
-            }
-        }
-        None
+    /// Only for an observed bridge at this site. A checked direct call
+    /// falls back before entry on missing permission or insufficient stack.
+    pub fn miss(&self, permission: JitCapacity) -> Option<&'static str> {
+        (self.route == "checked").then_some(if permission == JitCapacity::CURRENT {
+            "machine"
+        } else {
+            "permission"
+        })
     }
 }
 
 #[test]
-fn capacity_borrows_do_not_mask_the_first_miss() {
-    let site = DirectDecision {
+fn only_checked_bridges_distinguish_permission_from_stack_misses() {
+    let mut site = DirectDecision {
         pc: 0,
         target: Some(1),
         expansion: "none",
         route: "checked",
-        demand: JitCapacity::demand(1, 1, [2, 3]),
     };
-    let check = |f, m, banks| site.miss(JitCapacity::available(f, m, banks));
-    assert_eq!(check(0, 1, [2, 3]), Some("frames"));
-    assert_eq!(check(1, 0, [2, 3]), Some("machine"));
-    assert_eq!(check(1, 1, [1, 3]), Some("references"));
-    assert_eq!(check(1, 1, [2, 2]), Some("scalars"));
-    assert_eq!(check(1, 1, [2, 3]), None);
+    assert_eq!(site.miss(JitCapacity::CURRENT), Some("machine"));
+    assert_eq!(site.miss(JitCapacity::RETAINED), Some("permission"));
+    assert_eq!(site.miss(JitCapacity::INACTIVE), Some("permission"));
+    for route in ["reserved", "eliminated", "no-local-route"] {
+        site.route = route;
+        assert_eq!(site.miss(JitCapacity::CURRENT), None);
+    }
 }

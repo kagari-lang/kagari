@@ -403,8 +403,8 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(delayed.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = queued.outcome().unwrap();
     assert_eq!(outcome.result().unwrap().scalar::<i32>(), Some(3));
-    // The queued entry uses its general call to the v4 expansion.
-    assert_eq!(delayed.jit_entries(), 2);
+    // The pinned v2 entry can reach the v4 body without a second Runtime entry.
+    assert_eq!(delayed.jit_entries(), counted_entries(1, 2));
     assert_eq!(
         delayed.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(7280)
@@ -510,6 +510,34 @@ fn certified_self_tail_call_reuses_one_native_frame() {
         assert_eq!(location.tail_calls_elided(), elided);
     }
     assert_eq!(actor.jit_entries(), 3);
+}
+
+#[test]
+fn private_tail_fault_records_only_the_failing_activations_restarts() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///tail-origin.kgr",
+        include_str!("../fixtures/embedding/jit/tail-origin.kgr"),
+        &cancel,
+    );
+    let subtract = opcode_pc(&product, "rotate", Opcode::SubI32);
+    let program = link_jit(product, &cancel);
+    let wrap = program.bind::<(i32, i32, i32), i32>("wrap").unwrap();
+    let mut actor = program.runtime(Default::default());
+    for (count, elided) in [(4, true), (0, false)] {
+        let before = actor.jit_entries();
+        actor.start_backend_observation();
+        let error = actor.call(wrap, (count, i32::MAX, -1)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("rotate"));
+        assert_eq!(at.word_pc(), subtract);
+        assert_eq!(at.tail_calls_elided(), elided);
+        assert_eq!(actor.take_backend_observation().unwrap().jit, 1);
+        // The zero-count return is an expanded prefix, with no private restart.
+        let physical = if count == 0 { 1 } else { 2 };
+        assert_eq!(actor.jit_entries() - before, counted_entries(1, physical));
+    }
 }
 
 #[test]
@@ -620,8 +648,7 @@ fn stripped_recursive_cutoffs_ignore_encoding_but_preserve_entry_effects() {
             1_600_000_000,
             "cut={cut}, left={left}"
         );
-        // The first recursive call grows scratch. Subsequent calls
-        // to the same body can enter privately.
+        // Private recursion stays in the ingress segment on repeated calls.
         let before = actor.jit_entries();
         assert_eq!(actor.call(tree, (cut + 3,)).unwrap(), 1_600_000_000);
         assert_eq!(actor.jit_entries() - before, counted_entries(1, 9));
@@ -647,7 +674,7 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     let program = link_jit(product, &cancel);
     let tree = program.bind::<(i32,), i32>("amplify").unwrap();
 
-    // Observation materializes each visit. The sixth frame is needed
+    // Public entries materialize each visit. The sixth frame is needed
     // before the outer addition can overflow.
     let mut tight = program.runtime(five);
     tight.set_public_jit_entries(true);
@@ -664,13 +691,24 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     tight.set_public_jit_entries(false);
     assert_eq!(tight.take_backend_observation().unwrap().jit, 31 + 5);
 
-    // The same inliner expands two levels. Visits at depth three still
-    // need an ordinary admitted frame even when all arithmetic is safe.
+    // The first public child cannot fit. With two levels expanded, the
+    // eight physical children at depth three share the ingress slot.
     let mut single = program.runtime(entry_only);
-    assert_eq!(single.call(tree, (2,)).unwrap(), 400_000_000);
+    single.set_public_jit_entries(true);
     let error = single.call(tree, (3,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(error.to_string(), "compact stack budget exceeded");
     assert_eq!(error.location().unwrap().word_pc(), call_pc);
+    assert_eq!(single.jit_entries(), 1);
+    single.set_public_jit_entries(false);
+    assert_eq!(single.call(tree, (2,)).unwrap(), 400_000_000);
+    assert_eq!(single.jit_entries(), 2);
+    single.start_backend_observation();
+    let before = single.jit_entries();
+    assert_eq!(single.call(tree, (3,)).unwrap(), 800_000_000);
+    let counts = single.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+    assert_eq!(single.jit_entries() - before, counted_entries(1, 9));
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
@@ -702,6 +740,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     let product = compile("memory:///jit-machine-stack.kgr", MIXED, &cancel);
     let function = function_ref(&product, "non_tail");
     let call_pc = opcode_pc(&product, "non_tail", Opcode::CallDirect);
+    let entry_only = scratch_for(&product, &["non_tail"]);
     let limits = scratch_for(&product, &["non_tail"; 16]);
     assert!(product.self_tail_calls(function).unwrap().is_empty());
     let program = with_jit(core_engine(&cancel).unwrap())
@@ -710,15 +749,31 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
         .unwrap()
         .into_shared();
     let recur = program.bind::<(i32,), i32>("non_tail").unwrap();
-    // Two expanded levels per admission. The 49th visit has to publish
-    // the full chain before reporting denial at the original call.
+    // Only public calls consume a VM frame per visit.
     let mut tight = program.runtime(limits);
-    assert_eq!(tight.call_with_cancel(recur, (47,), &cancel).unwrap(), 49);
+    tight.set_public_jit_entries(true);
+    assert_eq!(tight.call_with_cancel(recur, (15,), &cancel).unwrap(), 17);
+    assert_eq!(tight.jit_entries(), 16);
     let before = tight.jit_entries();
-    let denied = tight.call_with_cancel(recur, (48,), &cancel).unwrap_err();
+    let denied = tight.call_with_cancel(recur, (16,), &cancel).unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(denied.to_string(), "compact stack budget exceeded");
     assert_eq!(denied.location().unwrap().word_pc(), call_pc);
-    assert_eq!(tight.jit_entries() - before, counted_entries(1, 16));
+    assert_eq!(tight.jit_entries() - before, 16);
+    tight.set_public_jit_entries(false);
+    // Two expanded levels per machine entry. The seventeenth entry
+    // needs machine stack, not a seventeenth Scratch frame.
+    for (depth, entries) in [(47, 16), (48, 17)] {
+        tight.start_backend_observation();
+        let before = tight.jit_entries();
+        assert_eq!(
+            tight.call_with_cancel(recur, (depth,), &cancel).unwrap(),
+            depth + 2
+        );
+        let counts = tight.take_backend_observation().unwrap();
+        assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+        assert_eq!(tight.jit_entries() - before, counted_entries(1, entries));
+    }
     assert_eq!(tight.call_with_cancel(recur, (1,), &cancel).unwrap(), 3);
 
     let scheduled = program
@@ -727,14 +782,26 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
+            // A private stack miss falls back to the original call. Runtime
+            // reserves Scratch before checking the nested drive's headroom.
+            let mut single = program.runtime(entry_only);
             let mut actor = program.runtime(RuntimeLimits::default());
-            let error = actor
-                .call_with_cancel(recur, (100_000,), &cancel)
-                .unwrap_err();
-            assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
-            assert_eq!(error.to_string(), "Native/Rust stack admission exhausted");
-            assert!(actor.jit_entries() > 1);
-            assert_eq!(actor.call_with_cancel(recur, (3,), &cancel).unwrap(), 5);
+            for (runtime, message) in [
+                (&mut single, "compact stack budget exceeded"),
+                (&mut actor, "Native/Rust stack admission exhausted"),
+            ] {
+                runtime.start_backend_observation();
+                let error = runtime
+                    .call_with_cancel(recur, (100_000,), &cancel)
+                    .unwrap_err();
+                assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+                assert_eq!(error.to_string(), message);
+                assert_eq!(error.location().unwrap().word_pc(), call_pc);
+                let counts = runtime.take_backend_observation().unwrap();
+                assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+                assert!(runtime.jit_entries() >= counted_entries(1, 17));
+                assert_eq!(runtime.call_with_cancel(recur, (3,), &cancel).unwrap(), 5);
+            }
 
             let before = actor.jit_entries();
             let failed = actor
@@ -750,7 +817,8 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             let error = outcome.result().unwrap_err();
             assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
             assert_eq!(error.to_string(), "Native/Rust stack admission exhausted");
-            assert!(actor.jit_entries() > before + 1);
+            assert_eq!(error.location().unwrap().word_pc(), call_pc);
+            assert!(actor.jit_entries() - before >= counted_entries(2, 18));
 
             let before = actor.jit_entries();
             let cancelled = actor
@@ -764,9 +832,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             );
             assert_eq!(actor.jit_entries(), before + 1, "cancelled before resume");
 
-            // A failed deep chain can leave an oversized allocation outside
-            // the Scratch pool. Establish the four frames before checking
-            // the warm private route independently of that storage history.
+            // Check recovery through both public and private calls.
             actor.set_public_jit_entries(true);
             actor.start_backend_observation();
             for observed in [true, false] {
@@ -798,6 +864,7 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
         include_str!("../fixtures/embedding/jit/guarded-scalar.kgr"),
         &cancel,
     );
+    let literal_pc = opcode_pc(&product, "bounded", Opcode::LoadString);
     let panic_pc = opcode_pc(&product, "bounded", Opcode::CallNative);
     let call_pc = opcode_pc(&product, "dynamic", Opcode::CallDirect);
     let fixed_only = scratch_for(&product, &["fixed"]);
@@ -805,6 +872,7 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
     let message_pc = opcode_pc(&product, "require_order", Opcode::CallNative);
     let range_pc = opcode_pc(&product, "guarded_range", Opcode::CallNative);
     let dynamic_only = scratch_for(&product, &["dynamic"]);
+
     let program = link_jit(product, &cancel);
     let fixed = program.bind::<(i32,), i32>("fixed").unwrap();
     let nested = program.bind::<(i32,), i32>("nested").unwrap();
@@ -873,10 +941,28 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
 
     let mut shallow = program.runtime(dynamic_only);
     let state = shallow.call(make, ()).unwrap();
-    let denied = shallow.call(dynamic, (&state, 9, 2)).unwrap_err();
-    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
-    assert_eq!(denied.location().unwrap().word_pc(), call_pc);
-    assert_eq!(shallow.call(read, (&state,)).unwrap(), 1);
+    // Public admission fails before bounded starts. The private cold path
+    // enters bounded but cannot project its larger root window into Scratch.
+    for (public, function, writes) in [(true, "dynamic", 1), (false, "bounded", 2)] {
+        shallow.set_public_jit_entries(public);
+        shallow.start_backend_observation();
+        let before = shallow.jit_entries();
+        let denied = shallow.call(dynamic, (&state, 9, 2)).unwrap_err();
+        assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+        assert_eq!(denied.to_string(), "compact stack budget exceeded");
+        let at = denied.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some(function));
+        assert_eq!(at.word_pc(), if public { call_pc } else { literal_pc });
+        let counts = shallow.take_backend_observation().unwrap();
+        assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+        let entries = if public { 1 } else { counted_entries(1, 2) };
+        assert_eq!(shallow.jit_entries() - before, entries);
+        assert_eq!(shallow.call(read, (&state,)).unwrap(), writes);
+    }
+    let before = shallow.jit_entries();
+    assert_eq!(shallow.call(dynamic, (&state, 4, 7)).unwrap(), 7);
+    assert_eq!(shallow.jit_entries() - before, 1);
+    assert_eq!(shallow.call(read, (&state,)).unwrap(), 3);
 
     let mut actor = program.runtime(Default::default());
     let state = actor.call(make, ()).unwrap();

@@ -181,15 +181,12 @@ fn lower_context(
     builder.append_block_params_for_function_params(prologue);
     builder.switch_to_block(prologue);
     let vmctx = builder.block_params(prologue)[0];
-    // For a public entry the last parameter is always the caller's out
-    // address. Private signatures append it only for grouped results.
-    let group_out = body.group_result.is_some().then(|| {
-        *builder
-            .block_params(prologue)
-            .last()
-            .expect("group result address")
-    });
-    let (ingress, out, credit) = if let Some(core) = declared {
+    let jit = output.maps().is_some();
+    let group_out = body
+        .group_result
+        .is_some()
+        .then(|| builder.block_params(prologue)[if declared.is_some() { 1 } else { 2 }]);
+    let (ingress, out, framed) = if let Some(core) = declared {
         (
             Ingress::Core {
                 block: prologue,
@@ -197,15 +194,27 @@ fn lower_context(
                 environment: core.handoff.environment,
             },
             None,
-            core.framed().then(|| builder.block_params(prologue)[1]),
+            core.framed(),
         )
     } else {
+        if jit {
+            let fp = builder.ins().get_frame_pointer(pointer);
+            let stop = builder.ins().get_return_address(pointer);
+            builder.ins().store(
+                MemFlagsData::trusted(),
+                fp,
+                vmctx,
+                offset_of!(JitVmCtx, entry_fp) as i32,
+            );
+            builder.ins().store(
+                MemFlagsData::trusted(),
+                stop,
+                vmctx,
+                offset_of!(JitVmCtx, stop_pc) as i32,
+            );
+        }
         let params = builder.block_params(prologue);
-        (
-            Ingress::Bank(params[1]),
-            Some(params[2]),
-            Some(abi::credit(&mut builder, vmctx)),
-        )
+        (Ingress::Bank(params[1]), Some(params[2]), true)
     };
     let error = builder.create_block();
     builder.append_block_param(error, types::I32);
@@ -217,16 +226,40 @@ fn lower_context(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, credit, body, plan.renews);
-
-    let root_base = credit.map(|_| builder.declare_var(pointer));
-    let pending = declared.filter(|core| core.framed()).map(|_| {
-        let depth = call::stack_words(&mut builder, 1);
-        let params = builder.block_params(prologue);
-        let (base, count) = (params[2], params[3]);
-        builder.def_var(root_base.expect("framed entry"), base);
-        builder.ins().stack_store(pointer, count, depth, 0);
-        depth
+    let calls = CallLowering::new(&mut builder, body);
+    let root_base = framed.then(|| builder.declare_var(pointer));
+    let mut tail = false;
+    let mut guards = false;
+    if jit && framed {
+        for block in &body.blocks {
+            check_cancel(cancel)?;
+            for op in &block.instructions {
+                match op {
+                    JitInstruction::Call(site) => {
+                        tail |= site.self_tail;
+                        guards |= site.args.roots != 0;
+                    }
+                    JitInstruction::Primitive { .. } => guards = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let zero = builder.ins().iconst(pointer, 0);
+    let guard_floor = if guards {
+        builder.ins().load(
+            pointer,
+            MemFlagsData::trusted(),
+            vmctx,
+            offset_of!(JitVmCtx, guard_len) as i32,
+        )
+    } else {
+        zero
+    };
+    let tail_slot = tail.then(|| {
+        let slot = call::stack_words(&mut builder, 1);
+        builder.ins().stack_store(pointer, zero, slot, 0);
+        slot
     });
     let cancel_flag = plan.has_polls.then(|| {
         builder.ins().load(
@@ -240,7 +273,10 @@ fn lower_context(
         header: None,
         attached: None,
         cancel_flag,
-        pending,
+        guard_floor,
+        guards,
+        tail_slot,
+        frame: Default::default(),
         output: match output {
             Output::Standalone => Output::Standalone,
             Output::Image(maps) => Output::Image(maps),
@@ -319,9 +355,10 @@ struct BodyLowering<'a> {
     // Only the current physical frame may spend a successful literal attachment.
     attached: Option<Variable>,
     root_base: Option<Variable>,
-    // Private frame metadata. Only ingress and publication change the
-    // depth. Keeping it in SSA threads it through every recovery join.
-    pending: Option<ir::StackSlot>,
+    frame: roots::Frame,
+    tail_slot: Option<ir::StackSlot>,
+    guard_floor: ir::Value,
+    guards: bool,
     root_bindings: Vec<Root>,
     sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
@@ -387,12 +424,13 @@ impl<'a> BodyLowering<'a> {
                     receiver: true,
                     ..
                 } if index == 0 => {
-                    let bits = self.builder.block_params(block)[1];
+                    let bits =
+                        self.builder.block_params(block)[1 + usize::from(self.group_out.is_some())];
                     abi::unpack_scalar(&mut self.builder, ty, bits)?
                 }
                 Ingress::Core { block, .. } => {
                     let params = self.builder.block_params(block);
-                    let end = params.len() - usize::from(self.group_out.is_some());
+                    let end = params.len();
                     params[end - (body.param_count - index)]
                 }
                 Ingress::Bank(args) => abi::load_parameter(
@@ -430,6 +468,21 @@ impl<'a> BodyLowering<'a> {
         }
         self.enter_local(self.error);
         let status = self.builder.block_params(self.error)[0];
+        // A relayed failure bypasses this block: only the innermost local
+        // fault may transfer its restart flag to the invocation.
+        if let Some(slot) = self.tail_slot {
+            let tail = self
+                .builder
+                .ins()
+                .stack_load(self.pointer, self.pointer, slot, 0);
+            let tail = self.builder.ins().ireduce(types::I8, tail);
+            self.builder.ins().store(
+                MemFlagsData::trusted(),
+                tail,
+                self.vmctx,
+                offset_of!(JitVmCtx, trap_tail_elided) as i32,
+            );
+        }
         if self.out.is_some() {
             self.builder.ins().return_(&[status]);
         } else {
@@ -441,18 +494,14 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    // Neither an expanded trap nor a failing leaf has a child frame
-    // to resume. Expose the physical caller and propagate the exact
-    // origin to its adapter or the parent's existing finish edge.
+    // Preserve the innermost origin while each caller is still live. Do not
+    // republish any references from the failing continuation.
     fn terminal_failure(
         &mut self,
-        pc: usize,
+        _pc: usize,
         status: ir::Value,
         origin: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        self.publish_roots(pc)?;
-        self.prepare_outgoing()?;
-        self.expose_frame();
         self.return_failure(status, origin);
         Ok(())
     }
@@ -473,7 +522,7 @@ impl<'a> BodyLowering<'a> {
                 .builder
                 .ins()
                 .bor_imm_u(failure, handoff::FAILURE as i64);
-            self.builder.ins().return_(&[origin, failure]);
+            self.builder.ins().return_(&[failure, origin]);
         }
     }
 
@@ -572,16 +621,12 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::FrameFits {
                 pc,
                 dst,
-                need,
                 check_captures,
             } => {
                 let ready = match self.plan.prefix_route(pc) {
                     Some((_, _, Admission::Reserved)) => self.builder.ins().iconst(types::I8, 1),
-                    Some((child, target, Admission::Check { need, .. })) => {
-                        let available = self.admission_credit(child)?;
-                        self.child_fits(target.id, available, need)?
-                    }
-                    None => call::capacity(&mut self.builder, self.calls.credit()?, need),
+                    Some((_, target, Admission::Check)) => self.child_fits(target.id)?,
+                    None => self.current_permission(),
                 };
                 let ready = if check_captures {
                     let free = self.no_host_handles();
@@ -898,9 +943,6 @@ impl<'a> BodyLowering<'a> {
             let origin = self.builder.ins().iconst(types::I64, raw as i64);
             self.terminal_failure(caller, status, origin)?;
         } else {
-            self.publish_roots(pc)?;
-            self.prepare_outgoing()?;
-            self.expose_frame();
             self.builder.ins().jump(self.error, &[status.into()]);
         }
         self.builder.set_srcloc(SourceLoc::default());
@@ -928,13 +970,22 @@ impl<'a> BodyLowering<'a> {
         target: ir::Value,
         args: &[ir::Value],
     ) -> ir::Value {
-        // Finish observes the child, even on failure. Never overwrite
-        // its publication with the suspended caller's old addresses.
         if matches!(site, Transition::Call(_) | Transition::Effect(_)) {
             self.expose_frame();
+            if self.guards {
+                self.builder.ins().store(
+                    MemFlagsData::trusted(),
+                    self.guard_floor,
+                    self.vmctx,
+                    offset_of!(JitVmCtx, guard_floor) as i32,
+                );
+            }
         }
         let call = self.builder.ins().call_indirect(signature, target, args);
         self.mark_call(call, site);
+        if let Transition::Call(pc) | Transition::Effect(pc) = site {
+            self.runtime_safepoint(call, pc as usize);
+        }
         self.builder.inst_results(call)[0]
     }
 
@@ -985,13 +1036,12 @@ impl<'a> BodyLowering<'a> {
         self.enter_local(slow);
         let (PollSite::Instruction(pc) | PollSite::ForLoopBackEdge(pc)) = site;
         let working = &self.flow.body.ssa.working;
-        self.publish_roots(working.physical(pc))?;
-        self.prepare_outgoing()?;
+
         let (site, mut encoded) = site
             .in_frame(working, self.bodies)
             .ok_or_else(|| internal_error("invalid inlined poll origin"))?;
         let mut nested = None;
-        if self.root_base.is_none() {
+        if self.out.is_none() {
             encoded |= PollSite::UNFRAMED;
             if let Some(scope) = working.scope(pc) {
                 nested = Some(
@@ -1010,7 +1060,7 @@ impl<'a> BodyLowering<'a> {
             PollSite::ForLoopBackEdge(pc) => Transition::ForLoopBackEdge(pc as u32),
         };
         let encoded = self.builder.ins().iconst(self.pointer, encoded as i64);
-        let saved = self.expose_poll();
+
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         if let Some(raw) = nested {
             let exit = self.miss_block();
@@ -1022,7 +1072,7 @@ impl<'a> BodyLowering<'a> {
             return Ok(());
         }
         self.check_status(status);
-        self.restore_poll(saved);
+
         self.builder.ins().jump(resume, &[]);
         self.enter_local(resume);
         Ok(())
@@ -1062,8 +1112,43 @@ impl<'a> BodyLowering<'a> {
         self.refresh_roots(pc)
     }
 
+    fn mark_tail(&mut self) {
+        if let Some(slot) = self.tail_slot {
+            let one = self.builder.ins().iconst(self.pointer, 1);
+            self.builder.ins().stack_store(self.pointer, one, slot, 0);
+        }
+    }
+
+    fn release_guards(&mut self) {
+        if !self.guards {
+            return;
+        }
+        let length = self.header_word(self.vmctx, offset_of!(JitVmCtx, guard_len));
+        let clean = self
+            .builder
+            .ins()
+            .icmp(IntCC::Equal, length, self.guard_floor);
+        let done = self.continuation();
+        let release = self.miss_block();
+        self.builder.ins().brif(clean, done, &[], release, &[]);
+        self.enter_local(release);
+        let target = self.header_word(self.vmctx, offset_of!(JitVmCtx, release_guards));
+        let signature =
+            abi::import_callback(self.module, &mut self.builder, [self.pointer; 2], None);
+        let call =
+            self.builder
+                .ins()
+                .call_indirect(signature, target, &[self.runtime, self.guard_floor]);
+        if let Some(maps) = self.output.maps() {
+            maps.helper(self.builder.func, call);
+        }
+        self.builder.ins().jump(done, &[]);
+        self.enter_local(done);
+    }
+
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
         self.flow.check_group(slot, self.flow.body.group_result)?;
+        self.release_guards();
         if let JitSlot::Root(id) | JitSlot::Group(_, Some(id)) = slot {
             self.publish_result(self.flow.root(id)?)?;
         }
@@ -1101,10 +1186,7 @@ impl<'a> BodyLowering<'a> {
                 JitSlot::Scalar(src) => self.read_bits(src)?,
                 JitSlot::Root(src) | JitSlot::Group(_, Some(src)) => {
                     let home = self.flow.root(src)?;
-                    if self.root_base.is_none() {
-                        // The C adapter alone needs the physical destination.
-                        source = Some(home);
-                    }
+                    source = Some(home);
                     self.load_root_at(home)?
                 }
             };
@@ -1112,17 +1194,7 @@ impl<'a> BodyLowering<'a> {
                 .builder
                 .ins()
                 .iconst(types::I64, handoff::success(pc, source) as i64);
-            let code = if self.pending.is_some() {
-                let pending = self.pending_depth();
-                let private = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, handoff::PENDING as i64);
-                self.builder.ins().select(pending, private, code)
-            } else {
-                code
-            };
-            self.builder.ins().return_(&[bits, code]);
+            self.builder.ins().return_(&[code, bits]);
         }
         Ok(())
     }

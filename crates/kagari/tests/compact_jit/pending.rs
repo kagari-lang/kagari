@@ -1,4 +1,4 @@
-//! Physical handoff and cleanup when a private caller has pending children.
+//! Root handoff and cleanup across private JIT frames and VM transitions.
 use super::{
     MIXED, MIXED_URI, compile, core_engine, counted_entries, function_ref, instructions, link_jit,
     mixed_engine, opcode_pc,
@@ -12,10 +12,45 @@ use kagari_bytecode::{
     word::{Opcode, Operands, encode},
 };
 use kagari_runtime::{
-    compact::{ArrayRoot, ExecutionError, RuntimeLimits},
+    compact::{ArrayRoot, ExecutionError, RuntimeLimits, gc_stress::Schedule},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
+use std::num::NonZeroU64;
+
+#[test]
+fn collecting_recursion_keeps_one_distinct_array_per_suspended_caller() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///recursive-roots.kgr",
+        include_str!("../fixtures/embedding/jit/recursive-roots.kgr"),
+        &cancel,
+    );
+    let reference = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
+    let vm = core_engine(&cancel)
+        .unwrap()
+        .link(reference, &cancel)
+        .unwrap();
+    for (program, jit) in [(vm, false), (link_jit(product, &cancel), true)] {
+        let descend = program.bind::<(i32,), i32>("descend").unwrap();
+        let mut actor = program.runtime(RuntimeLimits::default());
+        for depth in [32, 3] {
+            actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+            actor.start_backend_observation();
+            let before = actor.jit_entries();
+            assert_eq!(actor.call(descend, (depth,)).unwrap(), (depth + 1).pow(2));
+            let counts = actor.take_backend_observation().unwrap();
+            let visits = depth as u64 + 1;
+            if jit {
+                assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+                assert_eq!(actor.jit_entries() - before, counted_entries(1, visits));
+            } else {
+                assert_eq!((counts.interpreted, counts.jit, counts.aot), (visits, 0, 0));
+            }
+            assert!(actor.gc_stress_statistics().unwrap().completed >= visits);
+        }
+    }
+}
 
 #[test]
 fn array_bulk_operations_keep_partial_construction_private_across_collection() {
@@ -77,7 +112,7 @@ fn array_bulk_operations_keep_partial_construction_private_across_collection() {
 }
 
 #[test]
-fn pending_callers_preserve_temporaries_and_publish_before_collection() {
+fn private_callers_preserve_temporaries_across_collection() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
@@ -93,12 +128,15 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
         ..RuntimeLimits::default()
     });
     let spare = actor.call_with_cancel(make, (10,), &cancel).unwrap();
+    let before = actor.jit_entries();
     actor.start_backend_observation();
     let first = actor
         .call_with_cancel(handoff, (&spare, 5), &cancel)
         .unwrap();
     let counts = actor.take_backend_observation().unwrap();
-    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 5, 0));
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 1, 0));
+    // Both make calls, retain and consume stay private even on first use.
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 5));
     assert_eq!(
         actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
         20
@@ -196,7 +234,7 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
 }
 
 #[test]
-fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
+fn private_root_and_scalar_arguments_survive_a_collecting_effect() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     // Compact permits interleaving argument moves with non-consuming
@@ -218,8 +256,8 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
     let code = instructions(&product, name).to_vec();
     let mut draft = product.into_parts().program;
     let body = &mut draft.functions[child.index()];
-    // The pending child has room for many more roots than these two.
-    // Publication must preserve the earlier argument and initialize the rest.
+    // The widened output window must keep the staged argument live without
+    // treating unused slots as roots.
     body.max_out_refs = 41;
     // Move the scalar window above the local inputs to the collecting
     // effect. Its second value must survive without occupying a root.
@@ -261,12 +299,10 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
         let result = actor
             .call_with_cancel(call, (&spare, bump, 2048), &cancel)
             .unwrap();
-        // Only repeat_then_call needs Runtime to grow the widened banks
-        // on first use. Its terminal leaf already has private admission.
-        // Warm calls enter both children directly.
+        // The widened private frame needs no VM bank growth on first use.
         assert_eq!(
             actor.jit_entries() - before,
-            counted_entries(if i == 0 { 2 } else { 1 }, 3),
+            counted_entries(1, 3),
             "iteration {i}"
         );
         assert_eq!(
@@ -281,7 +317,7 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
 }
 
 #[test]
-fn pending_caller_releases_dead_locals_before_child_collection() {
+fn private_caller_releases_dead_locals_before_child_collection() {
     let cancel = CancellationToken::default();
     let original = MIXED.replace("leaf([0; count], spare, divisor, bump)", "spare");
     let program = link_jit(compile(MIXED_URI, &original, &cancel), &cancel).into_shared();
@@ -407,7 +443,7 @@ fn assert_guard_fault(error: &ExecutionError, kind: RuntimeErrorKind, pc: usize,
 }
 
 #[test]
-fn pending_bridge_returns_to_its_private_caller_and_preserves_guard_ownership() {
+fn bridge_returns_to_its_private_caller_and_preserves_guard_ownership() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     let faults = guard_faults(&product);
@@ -450,14 +486,14 @@ fn pending_bridge_returns_to_its_private_caller_and_preserves_guard_ownership() 
 }
 
 #[test]
-fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
+fn private_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     let faults = guard_faults(&product);
     let program = link_jit(product, &cancel);
     let call = program.bind::<(i32,), i32>("guard_call").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    // First reserve two scopes. Only one is explicitly closed. A pending
+    // First reserve two scopes. Only one is explicitly closed. The private
     // child must restore the other on return before the caller checks it.
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);

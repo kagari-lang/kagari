@@ -184,6 +184,7 @@ impl Scratch {
             refs,
             images,
             scalars,
+            segments,
             ..
         } = self;
         let roots = PollRoots {
@@ -193,8 +194,7 @@ impl Scratch {
                 active,
                 retained: images,
             },
-            // Current native calls already publish into VM windows.
-            suspended: None,
+            suspended: (!segments.is_empty()).then_some(segments),
         };
         (roots, scalars)
     }

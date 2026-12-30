@@ -348,6 +348,7 @@ fn check_scalar_publication(
         };
         let first = usize::from(home.first);
         execution.scratch.scalars[first..first + width].fill(99);
+        let sink = BridgeSink::new(execution.scratch, caller, parent, result);
         let target = ScriptCall::direct(execution.image, callee).unwrap();
         let body = target.body;
         let child = execution
@@ -372,10 +373,12 @@ fn check_scalar_publication(
         let returned = execution.return_from_jit(body, return_pc, valid).unwrap();
         let completed = *execution.scratch.frames.last().unwrap();
         assert_eq!(body.word_pc(completed.pc), return_pc);
-        let Reply::Components(parts) = returned else {
-            panic!("expected a complete native result")
-        };
-        execution.finish_components(completed, parts).unwrap();
+        assert!(matches!(returned, Reply::Components(_)));
+        assert!(matches!(
+            execution.return_reply(sink, returned).unwrap(),
+            Reply::Components(parts) if parts.words.as_slice() == &valid[..width]
+        ));
+        assert_eq!(execution.scratch.frames.as_slice(), &[caller]);
         assert_eq!(
             &execution.scratch.scalars[first..first + width],
             &valid[..width]

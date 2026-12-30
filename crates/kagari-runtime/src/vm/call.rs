@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
@@ -361,50 +361,6 @@ impl CallHandoff {
         ([base(0), base(1)], users)
     }
 
-    /// Direct calls share one placement and admission proof. Captures
-    /// are prepended at the user-window base by the native caller.
-    #[inline(always)]
-    pub(super) fn direct_frame(
-        &self,
-        scratch: &Scratch,
-        index: BodyIndex,
-        body: &PreparedFunc,
-        result: ResultSlot,
-        native: bool,
-    ) -> Option<(CallFrame, [usize; 2], Range<usize>)> {
-        let ([mut refs, mut scalars], _) = self.placement(body, &CallPrefix::None);
-        let [extent_refs, extent] = body.frame_extent(native);
-        if native {
-            if let Some(layout) = &body.boundary {
-                if layout.words != 0 {
-                    scalars = self.arguments[1];
-                }
-                if !layout.inputs.is_empty()
-                    && !layout.inputs[0].has_root()
-                    && body.ref_param_count == layout.inputs.len()
-                {
-                    refs = self.outgoing[0];
-                }
-            }
-        } else if self.mapped {
-            [refs, scalars] = self.caller_ends;
-        }
-        let ends = [refs + extent_refs, scalars + extent];
-        if !scratch.fits_active(ends, 1) {
-            return None;
-        }
-        // Admission bounds the ends, and hence both bases, by u32::MAX.
-        let frame = CallFrame {
-            body: index,
-            pc: body.entry_pc,
-            ref_base: refs as u32,
-            scalar_base: scalars as u32,
-            image: 0,
-            destination: CallFrame::to_caller(result) | if native { NATIVE_WINDOW } else { 0 },
-        };
-        Some((frame, ends, self.outgoing[0]..refs))
-    }
-
     /// The VM has staged only the arguments. Initialize the remaining slots.
     #[inline(always)]
     pub(super) fn try_enter_direct(
@@ -415,12 +371,21 @@ impl CallHandoff {
         result: ResultSlot,
         active: &ProgramImage,
     ) -> Option<CallFrame> {
-        let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, false)?;
+        let (mut bases, users) = self.placement(body, &CallPrefix::None);
+        if self.mapped {
+            bases = self.caller_ends;
+        }
+        let frame =
+            CallFrame::new(index, body.entry_pc, 0, bases, ReturnTo::Caller(result)).ok()?;
+        let ends = frame.checked_bank_ends(body)?;
+        if !scratch.fits_active(ends, 1) {
+            return None;
+        }
         let call = ReservedCall {
             frame,
             ends,
-            ref_outgoing: skipped.start,
-            users: [body.ref_param_count, body.scalar_param_count],
+            ref_outgoing: self.outgoing[0],
+            users,
             prefix: CallPrefix::None,
             retained: None,
             source: self.mapped.then_some(self.arguments),
