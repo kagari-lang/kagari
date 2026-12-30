@@ -521,9 +521,19 @@ fn private_tail_fault_records_only_the_failing_activations_restarts() {
         &cancel,
     );
     let subtract = opcode_pc(&product, "rotate", Opcode::SubI32);
+    let child_pc = opcode_pc(&product, "difference", Opcode::SubI32);
     let program = link_jit(product, &cancel);
+    let restart = program.bind::<(i32, i32, i32), i32>("restart").unwrap();
     let wrap = program.bind::<(i32, i32, i32), i32>("wrap").unwrap();
     let mut actor = program.runtime(Default::default());
+    let before = actor.jit_entries();
+    let error = actor.call(restart, (4, i32::MAX, -1)).unwrap_err();
+    let at = error.location().unwrap();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(at.function().declaration.name(), Some("difference"));
+    assert_eq!(at.word_pc(), child_pc);
+    assert!(!at.tail_calls_elided());
+    assert_eq!(actor.jit_entries() - before, 1, "child must be inlined");
     for (count, elided) in [(4, true), (0, false)] {
         let before = actor.jit_entries();
         actor.start_backend_observation();

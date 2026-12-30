@@ -156,12 +156,16 @@ impl<'image> Execution<'image> {
         body: &PreparedFunc,
         target: BodyIndex,
         outgoing: u32,
+        projected_descendant: bool,
     ) -> Option<ExecPc> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
             return None;
         }
-        if caller.image != 0 || target != caller.body || !caller.plain_caller_return() {
+        if caller.image != 0
+            || target != caller.body
+            || (!projected_descendant && !caller.plain_caller_return())
+        {
             return None;
         }
         debug_assert_eq!(body.bank_extents[0], 0);

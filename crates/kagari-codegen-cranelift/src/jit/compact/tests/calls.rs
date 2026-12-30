@@ -1120,120 +1120,120 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     }
 }
 
+pub(super) fn tail_body() -> JitBody {
+    let (call_pc, fallback_pc, back_pc, base_pc) = (47usize, 50, 53, 54);
+    let (parameters, joins) = loop_inputs(3, 3, [6, 2]);
+    JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),
+            joins,
+            operands: Box::new([1, 0, 4]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![F64, F64, I32],
+        param_count: 3,
+        ref_count: 0,
+        refs: Box::new([]),
+        outgoing_refs: 0,
+        outgoing_scalars: 3,
+        blocks: vec![
+            JitBlock {
+                parameters,
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: Branch {
+                    condition: LessI32 {
+                        lhs: 3,
+                        rhs: Immediate(1),
+                    },
+                    yes: 2,
+                    no: 1,
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![
+                    Numeric {
+                        fits: false,
+                        pc: 42,
+                        op: ScalarOperation::Integer {
+                            domain: IntegerType::I32,
+                            op: IntegerBinaryOp::Add,
+                        },
+                        dst: 4,
+                        lhs: Slot(3),
+                        rhs: Some(Immediate(-1)),
+                    },
+                    Call(CallSite {
+                        pc: call_pc as u32,
+                        target: CallTarget::Current(0),
+                        args: CallArgs {
+                            deferred: false,
+                            ref_base: 0,
+                            roots: 0,
+                            scalars: ScalarSnapshot {
+                                base: 3,
+                                first: 0,
+                                count: 3,
+                            },
+                        },
+                        self_tail: true,
+                        result: JitSlot::Scalar(5),
+                    }),
+                ],
+                terminator: Return {
+                    pc: fallback_pc,
+                    value: JitSlot::Scalar(5),
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: Branch {
+                    condition: LessI32 {
+                        lhs: 3,
+                        rhs: Immediate(0),
+                    },
+                    yes: 3,
+                    no: 4,
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![Constant { dst: 6, bits: 1 }],
+                terminator: Jump {
+                    target: 0,
+                    kind: JumpKind::BackEdge(back_pc),
+                },
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: Return {
+                    pc: base_pc,
+                    value: JitSlot::Scalar(0),
+                },
+            },
+        ],
+    }
+}
+
 #[test]
 fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_poll() {
     let mut owner = host_module();
     let call_pc = 47;
-    let fallback_pc = 50;
     let back_pc = 53;
-    let base_pc = 54;
     // Both the prologue and each restart must feed the new
     // counter into the same parameter as the ordinary back edge.
-    let (parameters, joins) = loop_inputs(3, 3, [6, 2]);
-    let [entry] = compile(
-        &mut owner,
-        [JitBody {
-            group_result: None,
-            scalar_receiver: false,
-            export_leaf: None,
-            ssa: NativeSsa {
-                homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),
-                joins,
-                operands: Box::new([1, 0, 4]),
-                ..NativeSsa::default()
-            },
-            overflow: Default::default(),
-            slots: vec![F64, F64, I32],
-            param_count: 3,
-            ref_count: 0,
-            refs: Box::new([]),
-            outgoing_refs: 0,
-            outgoing_scalars: 3,
-            blocks: vec![
-                JitBlock {
-                    parameters,
-                    staged_entry: 0,
-                    instructions: vec![],
-                    terminator: Branch {
-                        condition: LessI32 {
-                            lhs: 3,
-                            rhs: Immediate(1),
-                        },
-                        yes: 2,
-                        no: 1,
-                    },
-                },
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![
-                        Numeric {
-                            fits: false,
-                            pc: 42,
-                            op: ScalarOperation::Integer {
-                                domain: IntegerType::I32,
-                                op: IntegerBinaryOp::Add,
-                            },
-                            dst: 4,
-                            lhs: Slot(3),
-                            rhs: Some(Immediate(-1)),
-                        },
-                        Call(CallSite {
-                            pc: call_pc as u32,
-                            target: CallTarget::Current(0),
-                            args: CallArgs {
-                                deferred: false,
-                                ref_base: 0,
-                                roots: 0,
-                                scalars: ScalarSnapshot {
-                                    base: 3,
-                                    first: 0,
-                                    count: 3,
-                                },
-                            },
-                            self_tail: true,
-                            result: JitSlot::Scalar(5),
-                        }),
-                    ],
-                    terminator: Return {
-                        pc: fallback_pc,
-                        value: JitSlot::Scalar(5),
-                    },
-                },
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![],
-                    terminator: Branch {
-                        condition: LessI32 {
-                            lhs: 3,
-                            rhs: Immediate(0),
-                        },
-                        yes: 3,
-                        no: 4,
-                    },
-                },
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![Constant { dst: 6, bits: 1 }],
-                    terminator: Jump {
-                        target: 0,
-                        kind: JumpKind::BackEdge(back_pc),
-                    },
-                },
-                JitBlock {
-                    parameters: Default::default(),
-                    staged_entry: 0,
-                    instructions: vec![],
-                    terminator: Return {
-                        pc: base_pc,
-                        value: JitSlot::Scalar(0),
-                    },
-                },
-            ],
-        }],
-    );
+    let [entry] = compile(&mut owner, [tail_body()]);
     let (a, b) = (6.25f64.to_bits(), (-0.0f64).to_bits());
     let args = [a, b, 3];
     let called = instruction(call_pc);

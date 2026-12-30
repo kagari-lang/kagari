@@ -41,6 +41,7 @@ impl Execution<'_> {
         args: *const u64,
         origin: &mut FaultOrigin,
         guard_floor: Option<GuardFloor>,
+        descendant: bool,
     ) -> Result<Option<Reply>, Fault> {
         let caller = *self.scratch.frames.last().expect("native caller");
         // Only retained callers need a separate owner across reentry.
@@ -127,7 +128,7 @@ impl Execution<'_> {
                 return Err(Fault::InvalidEntry);
             }
             return self
-                .call_dynamic_from_jit(caller, caller_body, instruction, origin)
+                .call_dynamic_from_jit(caller, caller_body, instruction, origin, guard_floor)
                 .map(Some);
         }
         self.check_cancel()?;
@@ -184,7 +185,7 @@ impl Execution<'_> {
             && instruction.opcode() == Opcode::CallDirect
             && instruction.is_self_tail()
             && self
-                .restart_self_tail(caller, caller_body, target.index, bases[1])
+                .restart_self_tail(caller, caller_body, target.index, bases[1], descendant)
                 .is_some()
         {
             return Ok(None);
@@ -228,6 +229,7 @@ impl Execution<'_> {
         caller_body: &PreparedFunc,
         instruction: PreparedInstruction,
         origin: &mut FaultOrigin,
+        guard_floor: Option<GuardFloor>,
     ) -> Result<Reply, Fault> {
         match instruction.opcode() {
             Opcode::CallClosure => {
@@ -246,7 +248,11 @@ impl Execution<'_> {
                     .interface_result()
                     .ok_or(Fault::InvalidEntry)?;
                 let sink = BridgeSink::new(self.scratch, caller, caller_body, result);
-                match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
+                match self.call_interface(
+                    caller,
+                    &instruction,
+                    InterfaceMode::Native(guard_floor),
+                )? {
                     InterfaceDispatch::CompletedNative(reply) => Ok(reply),
                     InterfaceDispatch::Script => self.finish_jit_child(sink, origin),
                     InterfaceDispatch::InBatch => {

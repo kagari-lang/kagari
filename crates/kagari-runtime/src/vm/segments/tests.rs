@@ -178,14 +178,39 @@ fn only_the_entry_or_the_adapters_own_core_is_ingress() {
         ] {
             linked(e, view, &mut records(pcs), |e, entry, exit| {
                 // SAFETY: the exact FP and home records are live in linked.
-                let site = unsafe { e.scratch.suspend_segment(entry, STOP, exit, pcs[0]) };
-                let site = site.unwrap();
+                let site = unsafe {
+                    e.scratch.suspend_segment(
+                        entry,
+                        STOP,
+                        exit,
+                        pcs[0],
+                        if pcs[0] == CHILD {
+                            Transition::Effect(2)
+                        } else {
+                            Transition::Call(0)
+                        },
+                    )
+                };
+                let (site, _stop) = site.unwrap();
                 assert_eq!(
                     site.descendant,
                     (!expected.0).then(|| BodyIndex::new(expected.1))
                 );
                 assert_eq!(site.word, if pcs[0] == CHILD { 2 } else { 0 });
                 assert!(!site.tail);
+                drop(_stop);
+                assert_eq!(
+                    e.scratch.segments.visit(&mut |_| Ok(())),
+                    Err(GcError::InvalidSlot)
+                );
+                for mismatch in [Transition::Call(2), Transition::Effect(0)] {
+                    // SAFETY: same live stack, but the request disagrees with the site.
+                    let result = unsafe {
+                        e.scratch
+                            .suspend_segment(entry, STOP, exit, pcs[0], mismatch)
+                    };
+                    assert!(matches!(result, Err(Fault::InvalidEntry)));
+                }
             });
         }
     });
@@ -209,11 +234,18 @@ fn suspension_checks_both_ends_and_one_link_but_defers_deeper_failures() {
             ] {
                 // SAFETY: malformed coordinates are rejected before access;
                 // all in-range words are initialized by records().
-                let stop = unsafe { e.scratch.suspend_segment(top, stop, fp, pc) };
+                let stop = unsafe {
+                    e.scratch
+                        .suspend_segment(top, stop, fp, pc, Transition::Effect(2))
+                };
                 assert!(matches!(stop, Err(Fault::InvalidEntry)));
             }
             // SAFETY: only the older caller's link is invalid.
-            unsafe { e.scratch.suspend_segment(entry, STOP, exit, CHILD) }.unwrap();
+            let _stop = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, exit, CHILD, Transition::Effect(2))
+            }
+            .unwrap();
             assert_eq!(
                 e.scratch.segments.visit(&mut |_| Ok(())),
                 Err(GcError::InvalidSlot)
@@ -227,14 +259,20 @@ fn suspension_checks_both_ends_and_one_link_but_defers_deeper_failures() {
             linked(e, view, &mut stack, |e, entry, exit| {
                 // SAFETY: the bad link must be rejected before it can be
                 // followed: cycle, overlapping homes, or outside this segment.
-                let stop = unsafe { e.scratch.suspend_segment(entry, STOP, exit, CHILD) };
+                let stop = unsafe {
+                    e.scratch
+                        .suspend_segment(entry, STOP, exit, CHILD, Transition::Effect(2))
+                };
                 assert!(matches!(stop, Err(Fault::InvalidEntry)));
             });
         }
         for pc in [ADAPTER, CORE, PRIVATE, ENTRY_PRIVATE + 1] {
             linked(e, view, &mut records(&[CHILD, pc]), |e, entry, exit| {
                 // SAFETY: only the caller's site/part or body is mismatched.
-                let stop = unsafe { e.scratch.suspend_segment(entry, STOP, exit, CHILD) };
+                let stop = unsafe {
+                    e.scratch
+                        .suspend_segment(entry, STOP, exit, CHILD, Transition::Effect(2))
+                };
                 assert!(matches!(stop, Err(Fault::InvalidEntry)));
             });
         }
@@ -257,7 +295,11 @@ fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
         let saved = e.scratch.frames[0];
         linked(e, view, &mut a, |e, entry, exit| {
             // SAFETY: all mapped words remain initialized through both stops.
-            let site = unsafe { e.scratch.suspend_segment(entry, STOP, exit, CHILD) }.unwrap();
+            let (site, stop) = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, exit, CHILD, Transition::Effect(2))
+            }
+            .unwrap();
             assert!(site.tail);
             e.scratch.frames[0].body = BodyIndex::new(1);
             e.with_native_suffix(|e| {
@@ -270,7 +312,11 @@ fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
                 let address = ptr::addr_of!(b[1].root).addr();
                 linked(e, view, &mut b, |e, entry, exit| {
                     // SAFETY: the outer stop survives the entire nested drive.
-                    unsafe { e.scratch.suspend_segment(entry, STOP, exit, CORE) }.unwrap();
+                    let _stop = unsafe {
+                        e.scratch
+                            .suspend_segment(entry, STOP, exit, CORE, Transition::Call(0))
+                    }
+                    .unwrap();
                     e.enter_body(BodyIndex::new(1), None, None, None, &[])
                         .unwrap();
                     e.scratch
@@ -332,11 +378,15 @@ fn nested_roots_replay_exact_homes_and_merge_with_real_vm_suffixes() {
                 .unwrap();
             assert_eq!(remaining, expected);
             e.scratch.frames[0] = saved;
+            drop(stop);
             // SAFETY: the same adapter now calls out from the ingress core.
             // The private child and worker must vanish from the next replay.
             let core = entry - size_of::<Record>();
-            let site = unsafe { e.scratch.suspend_segment(entry, STOP, core, CORE) };
-            let site = site.unwrap();
+            let site = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, core, CORE, Transition::Call(0))
+            };
+            let (site, _stop) = site.unwrap();
             assert_eq!((site.descendant, site.word, site.tail), (None, 0, false));
             e.scratch
                 .segments
@@ -362,7 +412,11 @@ fn bounded_trace_counts_script_frames_not_adapters_or_projected_ingresses() {
         stack[127].tail = 1;
         let trace = linked(e, view, &mut stack, |e, entry, exit| {
             // SAFETY: all physical callers have initialized maps and links.
-            unsafe { e.scratch.suspend_segment(entry, STOP, exit, CORE) }.unwrap();
+            let _stop = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, exit, CORE, Transition::Call(0))
+            }
+            .unwrap();
             e.capture_backtrace().unwrap()
         });
         assert_eq!(trace.resolve().len(), 128);
@@ -385,7 +439,11 @@ fn projected_descendant_and_retained_ingress_resolve_recycled_addresses_independ
         let mut stack = records(&[REBOUND, PRIVATE, ADAPTER]);
         let trace = linked(e, &view(), &mut stack, |e, entry, exit| {
             // SAFETY: both definitions use address zero in distinct leases.
-            unsafe { e.scratch.suspend_segment(entry, STOP, exit, REBOUND) }.unwrap();
+            let _stop = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, exit, REBOUND, Transition::Effect(2))
+            }
+            .unwrap();
             e.scratch.frames[0].image = 0;
             e.capture_backtrace().unwrap()
         });

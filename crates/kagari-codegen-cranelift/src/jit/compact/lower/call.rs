@@ -311,11 +311,16 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .icmp_imm_s(IntCC::Equal, status, i64::from(JIT_STATUS_TAIL));
-        self.builder.ins().brif(tail, restart, &[], ordinary, &[]);
+        // Only the first restart goes through Runtime. Later iterations
+        // branch directly to restart and leave the walker's word untouched.
+        let first = self.builder.create_block();
+        self.builder.ins().brif(tail, first, &[], ordinary, &[]);
+        self.enter_local(first);
+        self.mark_tail();
+        self.builder.ins().jump(restart, &[]);
         self.enter_local(restart);
         let yes = self.builder.ins().iconst(types::I8, 1);
         self.builder.def_var(self.calls.restarted, yes);
-        self.mark_tail();
         // Only the scalar SSA homes are live on restart. Each later
         // effect stages its own inputs before exposing them to Runtime.
         for index in 0..self.calls.param_count {

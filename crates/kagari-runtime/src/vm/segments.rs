@@ -3,6 +3,8 @@
 
 use std::{iter, ptr::NonNull};
 
+use kagari_exec::jit::origins::Transition;
+
 use super::{CallFrame, Fault, Scratch};
 use crate::{
     code::BodyIndex,
@@ -64,7 +66,8 @@ pub(super) struct NativeSegment<'view> {
     // image index still selects the pinned lease if either VM vector moves.
     ingress: CallFrame,
     runtime_body: BodyIndex,
-    stop: Option<Stop>,
+    entry_identity: Option<(usize, usize)>,
+    active_stop: Option<Stop>,
 }
 
 impl<'view> NativeSegment<'view> {
@@ -86,7 +89,8 @@ impl<'view> NativeSegment<'view> {
             index: scratch.frames.len() - 1,
             ingress,
             runtime_body,
-            stop: None,
+            entry_identity: None,
+            active_stop: None,
         }
     }
 
@@ -106,7 +110,18 @@ impl<'view> NativeSegment<'view> {
     pub(super) unsafe fn pop(&mut self, scratch: &mut Scratch) {
         assert_eq!(scratch.segments.0, Some(NonNull::from(&*self).cast()));
         scratch.segments.0 = self.previous;
-        self.stop = None;
+        assert!(self.active_stop.is_none());
+    }
+}
+
+/// The stop is armed only for the dynamic extent of one callback.
+pub(super) struct Suspension(NonNull<()>);
+
+impl Drop for Suspension {
+    fn drop(&mut self) {
+        // SAFETY: suspend_segment requires this guard to drop before pop,
+        // after all nested invocations and loans of this stop have ended.
+        unsafe { self.0.cast::<NativeSegment<'_>>().as_mut() }.active_stop = None;
     }
 }
 
@@ -117,29 +132,35 @@ impl Scratch {
     /// Called by the top linked entry before any inspection or safepoint on
     /// every callback. FP records and mapped homes must obey the Cranelift JIT
     /// ABI, be initialized and stable until resumption, and lie in the supplied
-    /// thread bounds. No observer may run between resumption and the next stop.
+    /// thread bounds. Drop the guard before resumption or pop, with no
+    /// outstanding segment loans.
     pub(super) unsafe fn suspend_segment(
         &mut self,
         entry_fp: usize,
         stop_pc: usize,
         exit_fp: usize,
         exit_pc: usize,
-    ) -> Result<MachineSite, Fault> {
+        expected: Transition,
+    ) -> Result<(MachineSite, Suspension), Fault> {
         let link = self.segments.0.ok_or(Fault::InvalidEntry)?;
         // SAFETY: push pins this record. Exclusive Scratch access precludes
         // simultaneous walks and only the innermost record is republished.
         let segment = unsafe { link.cast::<NativeSegment<'_>>().as_mut() };
-        let previous = segment.stop.take();
+        let identity = (entry_fp, stop_pc);
         // SAFETY: the caller supplies the live machine stop described above.
         let stop = unsafe { Stop::new(entry_fp, stop_pc, exit_fp, exit_pc) };
         if self.frames.len() != segment.index + 1
-            || previous.is_some_and(|old| !old.same_entry(stop))
+            || segment.active_stop.is_some()
+            || segment.entry_identity.is_some_and(|old| old != identity)
         {
             return Err(Fault::InvalidEntry);
         }
-        let result = segment.validate(stop).map_err(|_| Fault::InvalidEntry)?;
-        segment.stop = Some(stop);
-        Ok(result)
+        let result = segment
+            .validate(stop, expected)
+            .map_err(|_| Fault::InvalidEntry)?;
+        segment.entry_identity = Some(identity);
+        segment.active_stop = Some(stop);
+        Ok((result, Suspension(link)))
     }
 }
 

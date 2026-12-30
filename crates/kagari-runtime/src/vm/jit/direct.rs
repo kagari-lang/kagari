@@ -115,7 +115,13 @@ mod tests {
 
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::word::{Opcode, Operands, encode};
-    use kagari_exec::abi::{native_call::JIT_STATUS_OK, representation::SlotType};
+    use kagari_exec::{
+        abi::{
+            native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
+            representation::SlotType,
+        },
+        jit::JIT_STATUS_TAIL,
+    };
     use kagari_source::source::SourceFile;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -299,6 +305,111 @@ mod tests {
             unsafe { e.heap.collect(&e.scratch.refs) }.unwrap();
             assert_eq!(e.heap.live_bytes(), retained);
         });
+    }
+
+    #[test]
+    fn projected_tail_restarts_keep_the_static_destination_through_cancellation() {
+        let cancel = CancellationToken::default();
+        let file = SourceFile::new(
+            "tail.kgr",
+            include_str!("../../../tests/fixtures/jit-static-tail.kgr"),
+        );
+        let product = verify(compile_fixture(file, None, &[], &cancel));
+        let (wire, reader) = function(&product, "read_count");
+        let (child, descend) = function(&product, "descend");
+        let pc = product
+            .instructions(wire)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::LoadStaticRef)
+            .unwrap()
+            .start_pc;
+        let call = product
+            .instructions(child)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::CallDirect)
+            .unwrap()
+            .start_pc;
+        let linked = link_projected(product, &cancel).unwrap();
+        let reader = linked.function_ref(&reader).unwrap();
+        let child = linked
+            .revision
+            .body_index(linked.function_ref(&descend).unwrap())
+            .unwrap();
+        let banks = linked.revision.function(reader).unwrap().bank_extents;
+        let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+        vm.adopt().unwrap();
+        vm.with_execution(banks, &cancel, |e| {
+            e.enter(reader, &[]).unwrap();
+            let body = e.image.function(reader).unwrap();
+            let frame = e.publish_pc(body.exec_pc(pc));
+            assert!(
+                !e.access_static(frame, &body.instruction(pc), Some(body))
+                    .unwrap()
+            );
+            let mut words = vec![0; e.image.code.body(child).unwrap().frame_extent(true)[1]];
+            let mut ctx = context();
+            ctx.frame_scalars = words.as_mut_ptr();
+            let mut origin = FaultOrigin::Instruction;
+            let mut site = site(Some(child), call as u32);
+            let descendant = site.descendant.is_some();
+            // SAFETY: the verified self-call takes one scalar snapshot and no roots.
+            let result = unsafe {
+                transition(
+                    e,
+                    &ctx,
+                    site,
+                    [ScalarWindow::default(); 2],
+                    &mut origin,
+                    |e, origin| {
+                        assert!(
+                            e.call_from_jit(call, [1].as_ptr(), origin, None, descendant)?
+                                .is_none()
+                        );
+                        let frame = e.scratch.frames[1];
+                        assert!(frame.tail_calls_elided());
+                        assert!(matches!(frame.destination(), ReturnTo::Static(0)));
+                        Ok(JIT_STATUS_TAIL)
+                    },
+                )
+            };
+            assert_eq!(result.unwrap(), JIT_STATUS_TAIL);
+            assert_eq!(words[0], 1);
+            assert!(!e.scratch.frames[1].tail_calls_elided());
+            cancel.cancel();
+            site = MachineSite {
+                descendant: Some(child),
+                word: call as u32,
+                tail: true,
+            };
+            // SAFETY: same frame and snapshot, now after one successful restart.
+            let result = unsafe {
+                transition(
+                    e,
+                    &ctx,
+                    site,
+                    [ScalarWindow::default(); 2],
+                    &mut origin,
+                    |e, origin| {
+                        e.call_from_jit(call, [0].as_ptr(), origin, None, descendant)?;
+                        Err(Fault::InvalidEntry)
+                    },
+                )
+            };
+            assert!(matches!(
+                (EXECUTION_CANCELLATION, result),
+                (true, Err(Fault::Cancelled)) | (false, Err(Fault::InvalidEntry))
+            ));
+            assert!(matches!(
+                e.scratch.frames[1].destination(),
+                ReturnTo::Static(0)
+            ));
+            assert!(e.location(origin).unwrap().tail_calls_elided);
+        });
+        assert!(
+            matches!(vm.run(reader, &[], &CancellationToken::default()),Err(error) if matches!(error.fault,Fault::StaticFailed {slot:0,..}))
+        );
     }
 
     #[test]

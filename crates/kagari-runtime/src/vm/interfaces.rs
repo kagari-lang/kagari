@@ -12,6 +12,7 @@ use crate::{
 use super::{
     CallFrame, Execution, Fault,
     call::{CallPrefix, Reply, ScriptCall},
+    native::guard::GuardFloor,
 };
 
 pub(super) enum InterfaceDispatch {
@@ -28,7 +29,7 @@ pub(super) enum InterfaceMode {
         native_enabled: bool,
     },
     Interpreter,
-    Native,
+    Native(Option<GuardFloor>),
 }
 
 impl Execution<'_> {
@@ -189,7 +190,16 @@ impl Execution<'_> {
                     self.limits,
                 )?;
                 return self
-                    .call_linked_native(caller, result, linked, handoff)
+                    .call_linked_native_at(
+                        caller,
+                        result,
+                        linked,
+                        handoff,
+                        match mode {
+                            InterfaceMode::Native(floor) => floor,
+                            _ => None,
+                        },
+                    )
                     .map(InterfaceDispatch::CompletedNative);
             }
         };
@@ -218,7 +228,7 @@ impl Execution<'_> {
                 self.call_handoff(caller, bases),
                 script(),
                 result,
-                matches!(mode, InterfaceMode::Native),
+                matches!(mode, InterfaceMode::Native(_)),
             )?;
         }
         Ok(if batch {

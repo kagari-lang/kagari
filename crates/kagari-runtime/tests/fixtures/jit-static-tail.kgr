@@ -1,0 +1,16 @@
+fn descend(n: i32) -> i32 {
+    if n == 0 {
+        return 42;
+    }
+    return descend(n - 1);
+}
+
+struct Counter {
+    val value: i32,
+}
+
+static val COUNT: Counter = Counter { value: descend(2) };
+
+pub fn read_count() -> i32 {
+    COUNT.value
+}

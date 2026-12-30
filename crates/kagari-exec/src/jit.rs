@@ -1544,7 +1544,7 @@ pub struct JitVmCtx {
     /// Logical scope watermark, independent of the number of physical frames.
     pub guard_floor: usize,
     pub guard_len: usize,
-    pub release_guards: Option<unsafe extern "C" fn(*mut c_void, usize)>,
+    pub release_guards: Option<unsafe extern "C" fn(*mut c_void, usize) -> i32>,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,

@@ -210,6 +210,12 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         Transition::Call(2),
         Transition::Effect(3),
     ] {
+        if !matches!(transition, Transition::Private(_)) {
+            assert_eq!(
+                check(site(transition)),
+                Err(JitPreparationError::InvalidImage)
+            );
+        }
         let mut missing = site(transition);
         missing.stack_maps = Box::default();
         assert_eq!(check(missing), Err(JitPreparationError::InvalidImage));
@@ -224,7 +230,7 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         poll.stack_maps = Box::default();
         assert_eq!(check(poll), Ok(()));
     }
-    let call = || site(Transition::Call(0));
+    let call = || site(Transition::Private(0));
     let mut mixed = call();
     mixed.bytes = 12;
     mixed.returns = Box::new([
@@ -235,7 +241,7 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         },
         ReturnSite {
             offset: 12,
-            transition: Transition::Effect(2),
+            transition: Transition::Private(2),
         },
     ]);
     let first = mixed.stack_maps.into_iter().next().unwrap();

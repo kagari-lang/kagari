@@ -367,12 +367,13 @@ fn check_moving(level: OptLevel) {
             skip,
             frames: Vec::with_capacity(FRAMES.len()),
         };
-        let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
+        let mut ctx = isolated_context(ptr::null_mut());
         ctx.capacity = JitCapacity::CURRENT;
         ctx.stack_limit = 0;
         ctx.effect = effect;
         let ctx_ptr = ptr::from_mut(&mut ctx);
         trace.ctx = ctx_ptr;
+        unsafe { (*ctx_ptr).runtime = ptr::from_mut(&mut trace).cast() };
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap().select(true);
         // SAFETY: the pinned code, buffers, context and both complete public

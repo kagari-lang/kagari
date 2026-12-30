@@ -306,7 +306,10 @@ fn valid_stack_maps(function: &Function) -> bool {
             | Transition::Call(_)
             | Transition::Effect(_) => {
                 let Some(map) = maps.next() else { return false };
-                if map.offset != site.offset || !valid_homes(map) {
+                if map.offset != site.offset
+                    || !valid_homes(map)
+                    || (!matches!(site.transition, Transition::Private(_)) && !map.roots.is_empty())
+                {
                     return false;
                 }
             }

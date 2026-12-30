@@ -60,10 +60,6 @@ impl Stop {
             exit_pc,
         }
     }
-
-    pub(super) fn same_entry(self, other: Self) -> bool {
-        (self.entry_fp, self.stop_pc) == (other.entry_fp, other.stop_pc)
-    }
 }
 
 pub(super) struct Frame<'a> {
@@ -102,7 +98,7 @@ impl Frame<'_> {
         };
         let address = self.home(offset)?;
         // SAFETY: this separately mapped initialized scalar is never a GC root.
-        Ok(unsafe { ptr::with_exposed_provenance::<u64>(address).read() } != 0)
+        Ok(unsafe { ptr::with_exposed_provenance::<u64>(address).read_volatile() } != 0)
     }
 }
 
@@ -172,8 +168,15 @@ impl NativeSegment<'_> {
         Ok(Some(parent))
     }
 
-    pub(super) fn validate(&self, stop: Stop) -> Result<MachineSite, GcError> {
+    pub(super) fn validate(
+        &self,
+        stop: Stop,
+        expected: Transition,
+    ) -> Result<MachineSite, GcError> {
         let frame = self.youngest(stop)?;
+        if frame.site != expected {
+            return Err(INVALID);
+        }
         let caller = self.caller(stop, &frame)?;
         let (Transition::Call(word) | Transition::Effect(word)) = frame.site else {
             return Err(INVALID);
@@ -190,7 +193,7 @@ impl NativeSegment<'_> {
         &self,
         mut visit: impl FnMut(&Frame<'_>, bool) -> Result<(), GcError>,
     ) -> Result<(), GcError> {
-        let stop = self.stop.ok_or(INVALID)?;
+        let stop = self.active_stop.ok_or(INVALID)?;
         let mut frame = self.youngest(stop)?;
         loop {
             let caller = self.caller(stop, &frame)?;

@@ -435,6 +435,7 @@ fn assert_guard_fault(error: &ExecutionError, kind: RuntimeErrorKind, pc: usize,
     }
     let site = error.location().unwrap();
     assert_eq!(site.function().declaration.name(), Some("guarded_child"));
+    assert!(!site.tail_calls_elided());
     assert_eq!(site.word_pc(), pc);
     let source = site.source().unwrap();
     assert_eq!(source.uri(), MIXED_URI);

@@ -1,3 +1,5 @@
+mod tail;
+
 use super::*;
 use kagari_codegen::compact::graph::OptConfig;
 use kagari_exec::{

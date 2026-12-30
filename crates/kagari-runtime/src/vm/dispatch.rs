@@ -485,7 +485,7 @@ impl Execution<'_> {
                         if instruction.is_self_tail()
                             && debug.is_none()
                             && let Some(entry) =
-                                self.restart_self_tail(caller, body, target.index, bases[1])
+                                self.restart_self_tail(caller, body, target.index, bases[1], false)
                         {
                             registers = self.scratch.registers(frame);
                             suffix = body.suffix(entry);

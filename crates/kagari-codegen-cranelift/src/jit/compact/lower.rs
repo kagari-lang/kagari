@@ -258,7 +258,13 @@ fn lower_context(
     };
     let tail_slot = tail.then(|| {
         let slot = call::stack_words(&mut builder, 1);
-        builder.ins().stack_store(pointer, zero, slot, 0);
+        let address = builder.ins().stack_addr(pointer, slot, 0);
+        builder.ins().store(
+            MemFlagsData::trusted().with_volatile(true),
+            zero,
+            address,
+            0,
+        );
         slot
     });
     let cancel_flag = plan.has_polls.then(|| {
@@ -471,10 +477,13 @@ impl<'a> BodyLowering<'a> {
         // A relayed failure bypasses this block: only the innermost local
         // fault may transfer its restart flag to the invocation.
         if let Some(slot) = self.tail_slot {
-            let tail = self
-                .builder
-                .ins()
-                .stack_load(self.pointer, self.pointer, slot, 0);
+            let address = self.builder.ins().stack_addr(self.pointer, slot, 0);
+            let tail = self.builder.ins().load(
+                self.pointer,
+                MemFlagsData::trusted().with_volatile(true),
+                address,
+                0,
+            );
             let tail = self.builder.ins().ireduce(types::I8, tail);
             self.builder.ins().store(
                 MemFlagsData::trusted(),
@@ -1114,8 +1123,10 @@ impl<'a> BodyLowering<'a> {
 
     fn mark_tail(&mut self) {
         if let Some(slot) = self.tail_slot {
+            let address = self.builder.ins().stack_addr(self.pointer, slot, 0);
+            let flags = MemFlagsData::trusted().with_volatile(true);
             let one = self.builder.ins().iconst(self.pointer, 1);
-            self.builder.ins().stack_store(self.pointer, one, slot, 0);
+            self.builder.ins().store(flags, one, address, 0);
         }
     }
 
@@ -1133,8 +1144,12 @@ impl<'a> BodyLowering<'a> {
         self.builder.ins().brif(clean, done, &[], release, &[]);
         self.enter_local(release);
         let target = self.header_word(self.vmctx, offset_of!(JitVmCtx, release_guards));
-        let signature =
-            abi::import_callback(self.module, &mut self.builder, [self.pointer; 2], None);
+        let signature = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer; 2],
+            types::I32,
+        );
         let call =
             self.builder
                 .ins()
@@ -1142,7 +1157,10 @@ impl<'a> BodyLowering<'a> {
         if let Some(maps) = self.output.maps() {
             maps.helper(self.builder.func, call);
         }
-        self.builder.ins().jump(done, &[]);
+        let status = self.builder.inst_results(call)[0];
+        self.builder
+            .ins()
+            .brif(status, self.error, &[status.into()], done, &[]);
         self.enter_local(done);
     }
 

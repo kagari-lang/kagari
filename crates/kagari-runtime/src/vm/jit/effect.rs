@@ -9,8 +9,13 @@ use crate::{
     vm::aggregate::{TailAllocation, require_variant},
 };
 use kagari_bytecode::{verify::groups::Action, word::Opcode};
-use kagari_exec::abi::native_call::JIT_STATUS_OK;
-use kagari_exec::abi::representation::SlotBank;
+use kagari_exec::{
+    abi::{
+        native_call::{JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+        representation::SlotBank,
+    },
+    jit::origins::Transition,
+};
 
 use crate::vm::{
     Execution, Fault, FaultOrigin, ReturnTo, arrays::Element, dispatch::FrameEffect,
@@ -22,7 +27,10 @@ pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -
     // all input slots and released borrowed addresses before the callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     let mut base = ptr::null();
-    let status = state.helper(|execution, origin| {
+    let Ok(word) = u32::try_from(pc) else {
+        return JIT_STATUS_INVALID_RUNTIME;
+    };
+    let status = state.helper(Some(Transition::Effect(word)), |execution, origin, _| {
         execution.run_jit_effect(pc, origin, &mut base)?;
         Ok(JIT_STATUS_OK)
     });

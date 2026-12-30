@@ -785,7 +785,7 @@ impl CallFrame {
     }
 
     fn tail_calls_elided(self) -> bool {
-        self.destination >> DESTINATION_BITS != 3 && self.destination & TAIL_ELIDED_BIT != 0
+        self.destination & TAIL_ELIDED_BIT != 0
     }
 
     fn bank_ends(self, body: &PreparedFunc) -> Result<[usize; 2], Fault> {

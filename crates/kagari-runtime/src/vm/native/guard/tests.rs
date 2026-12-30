@@ -22,7 +22,7 @@ use crate::{
     native::binding::{NativeInvoker, PreparedNativeCall, PreparedNativeResult},
     vm::{
         CallFrame, Execution, ExecutionError, Fault, FaultOrigin, RuntimeLimits, Value, Vm,
-        call::ScriptCall,
+        call::ScriptCall, jit::check_failed_release,
     },
 };
 
@@ -251,6 +251,7 @@ fn temporary_above_a_guard_blocks_edits_until_the_nested_drive_exits() {
             let temp = execution.heap.scoped_reserve(1).unwrap();
             // SAFETY: this freshly allocated object is live in the same heap.
             unsafe { execution.heap.scoped_set(temp, result) };
+            check_failed_release(execution, machine);
             for operation in [Leave, Probe] {
                 assert!(matches!(
                     execution.guard_at(owner, operation, Machine, machine),
@@ -420,7 +421,7 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
         let body = execution.image.function(main).unwrap();
         assert!(
             execution
-                .restart_self_tail(frame, body, frame.body, 0)
+                .restart_self_tail(frame, body, frame.body, 0, false)
                 .is_none()
         );
         assert!(matches!(

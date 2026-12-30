@@ -8,3 +8,14 @@ fn rotate(count: i32, left: i32, right: i32) -> i32 {
 pub fn wrap(count: i32, left: i32, right: i32) -> i32 {
     rotate(count, left, right) + 1
 }
+
+fn difference(a: i32, b: i32) -> i32 {
+    a - b
+}
+
+pub fn restart(n: i32, a: i32, b: i32) -> i32 {
+    if n == 0 {
+        return difference(a, b);
+    }
+    return restart(n - 1, b, a);
+}
