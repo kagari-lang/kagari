@@ -362,7 +362,7 @@ impl BodyLowering<'_> {
     // Fast and platform calls have fixed, already allocated outgoing areas.
     // No SP adjustment occurs between this test and the call instruction.
     fn stack_fits(&mut self, bound: ir::Value) -> ir::Value {
-        let limit = self.header_word(self.vmctx, offset_of!(JitVmCtx, stack_limit));
+        let limit = self.invariant_word(offset_of!(JitVmCtx, stack_limit));
         let sp = self.builder.ins().get_stack_pointer(self.pointer);
         let below = self.builder.ins().icmp(IntCC::UnsignedLessThan, sp, limit);
         let available = self.builder.ins().isub(sp, limit);
@@ -412,7 +412,7 @@ impl BodyLowering<'_> {
         );
         self.require(function, miss);
         if self.output.maps().is_some() {
-            let peak = self.header_word(self.vmctx, offset_of!(JitVmCtx, binding_stack_bound));
+            let peak = self.invariant_word(offset_of!(JitVmCtx, binding_stack_bound));
             self.require(peak, miss);
             let fits = self.stack_fits(peak);
             self.require(fits, miss);
@@ -487,8 +487,7 @@ impl BodyLowering<'_> {
             .ins()
             .call_indirect(signature, function, &inputs);
         self.mark_call(call, Transition::Private(pc as u32));
-        self.private_safepoint(call, pc, false)?;
-        self.complete_terminal(pc, site.result, call, TrapTarget::Bound(binding))?;
+        self.complete_terminal(pc, site.result, call, TrapTarget::Bound(binding), false)?;
         self.retire_staged()
     }
 
@@ -645,8 +644,13 @@ impl BodyLowering<'_> {
         }
         // Even allocation-free recursion can miss a nested stack check.
         // The Runtime drive then borrows and may relocate the ingress banks.
-        self.private_safepoint(call, pc, target.framed())?;
-        self.complete_terminal(pc, site.result, call, TrapTarget::Local(site.target))
+        self.complete_terminal(
+            pc,
+            site.result,
+            call,
+            TrapTarget::Local(site.target),
+            target.framed(),
+        )
     }
 
     fn complete_terminal(
@@ -655,7 +659,9 @@ impl BodyLowering<'_> {
         result: JitSlot,
         call: ir::Inst,
         target: TrapTarget,
+        can_stop: bool,
     ) -> Result<(), BackendCompileError> {
+        let suspended = self.private_safepoint(call, pc, can_stop)?;
         if COUNT_PRIVATE_ENTRIES {
             self.count_child();
         }
@@ -705,6 +711,9 @@ impl BodyLowering<'_> {
         let status = abi::high_word(&mut self.builder, control);
         self.terminal_failure(pc, status, origin)?;
         self.enter_local(done);
+        if let Some(frame) = suspended {
+            self.restore_suspended(frame)?;
+        }
         if let JitSlot::Root(dst) | JitSlot::Group(_, Some(dst)) = result {
             self.store_root(dst, payload)?;
         }

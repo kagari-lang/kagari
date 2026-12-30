@@ -188,6 +188,8 @@ pub struct NativeSsa {
     pub origin: Option<u32>,
     /// One defining table for all ordinary literal reads in this physical frame.
     pub literal_owner: Option<u64>,
+    /// The installed frame can acquire or release a logical Guard.
+    pub may_guard: bool,
     /// Empty in the immutable projection. Owned by the compilation unit.
     pub working: WorkingSet,
     /// Exact component paths and case demands, even when all current
@@ -1541,6 +1543,8 @@ pub struct JitVmCtx {
     /// described by `JitBanks::inputs` until this stateful callback returns.
     pub frame_roots: *mut *mut c_void,
     pub frame_scalars: *mut u64,
+    /// Set only by effects producing scalar words. Runtime consumes it on return.
+    pub frame_output: u8,
     /// Logical scope watermark, independent of the number of physical frames.
     pub guard_floor: usize,
     pub guard_len: usize,

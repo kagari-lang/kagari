@@ -233,6 +233,7 @@ impl Definitions {
         Ok(NativeSsa {
             origin: None,
             literal_owner: None,
+            may_guard: false,
             working: Default::default(),
             applications: Default::default(),
             local_roots: None,

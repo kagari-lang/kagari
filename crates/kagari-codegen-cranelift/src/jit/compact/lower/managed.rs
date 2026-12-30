@@ -104,8 +104,15 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         self.publish_roots(pc)?;
         self.effect_inputs(inputs)?;
-        if output.is_some() {
+        if output.is_some() && self.out.is_none() {
             self.reserve_scalars()?;
+            let yes = self.builder.ins().iconst(types::I8, 1);
+            self.builder.ins().store(
+                MemFlagsData::trusted(),
+                yes,
+                self.vmctx,
+                offset_of!(JitVmCtx, frame_output) as i32,
+            );
         }
         let signature = self.site_callback();
         let origin = Transition::Effect(pc as u32);

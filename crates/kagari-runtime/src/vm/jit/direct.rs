@@ -70,6 +70,9 @@ pub(super) unsafe fn transition(
     }
     scratch.scalars.expose(ends[1]);
     let scalars = ctx.frame_scalars;
+    if ctx.frame_output != 0 && scalars.is_null() {
+        return Err(Fault::InvalidEntry);
+    }
     let words = &mut scratch.scalars[s..];
     for input in inputs.into_iter().filter(|input| input.count != 0) {
         let start = usize::from(input.base);
@@ -99,7 +102,7 @@ pub(super) unsafe fn transition(
         if ends[0] != r {
             roots.copy_from_nonoverlapping(scratch.refs[r..].as_ptr(), ends[0] - r);
         }
-        if !scalars.is_null() {
+        if ctx.frame_output != 0 {
             scalars.copy_from_nonoverlapping(scratch.scalars[s..].as_ptr(), ends[1] - s);
         }
     }
@@ -249,6 +252,7 @@ mod tests {
             let mut ctx = context();
             ctx.frame_roots = roots.as_mut_ptr().cast();
             ctx.frame_scalars = words.as_mut_ptr().cast();
+            ctx.frame_output = 1;
             let inputs = [0, 40].map(|base| ScalarWindow { base, count: 1 });
             let mut origin = FaultOrigin::Instruction;
             // SAFETY: both roots and only the two named words are initialized.
@@ -369,13 +373,15 @@ mod tests {
                         );
                         let frame = e.scratch.frames[1];
                         assert!(frame.tail_calls_elided());
+                        assert_eq!(e.scratch.scalars[frame.scalar_base as usize], 1);
                         assert!(matches!(frame.destination(), ReturnTo::Static(0)));
                         Ok(JIT_STATUS_TAIL)
                     },
                 )
             };
             assert_eq!(result.unwrap(), JIT_STATUS_TAIL);
-            assert_eq!(words[0], 1);
+            // Tail restarts consume the snapshot directly, without a scalar result.
+            assert_eq!(words[0], 0);
             assert!(!e.scratch.frames[1].tail_calls_elided());
             cancel.cancel();
             site = MachineSite {

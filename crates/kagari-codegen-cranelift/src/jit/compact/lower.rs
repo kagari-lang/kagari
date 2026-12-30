@@ -229,20 +229,14 @@ fn lower_context(
     let calls = CallLowering::new(&mut builder, body);
     let root_base = framed.then(|| builder.declare_var(pointer));
     let mut tail = false;
-    let mut guards = false;
+    let guards = jit && framed && body.ssa.may_guard;
     if jit && framed {
         for block in &body.blocks {
             check_cancel(cancel)?;
-            for op in &block.instructions {
-                match op {
-                    JitInstruction::Call(site) => {
-                        tail |= site.self_tail;
-                        guards |= site.args.roots != 0;
-                    }
-                    JitInstruction::Primitive { .. } => guards = true,
-                    _ => {}
-                }
-            }
+            tail |= block
+                .instructions
+                .iter()
+                .any(|op| matches!(op, JitInstruction::Call(site) if site.self_tail));
         }
     }
     let zero = builder.ins().iconst(pointer, 0);
@@ -958,7 +952,16 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    // Pointer-sized context fields and linked heap words on 64-bit targets.
+    // These bounds and selection permissions are fixed for the invocation.
+    fn invariant_word(&mut self, offset: usize) -> ir::Value {
+        self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted().with_readonly(true),
+            self.vmctx,
+            offset as i32,
+        )
+    }
+
     // Reload at the point of use. Stateful calls can relocate the banks.
     fn header_word(&mut self, base: ir::Value, offset: usize) -> ir::Value {
         self.builder

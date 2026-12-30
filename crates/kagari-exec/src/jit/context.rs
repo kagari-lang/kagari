@@ -59,6 +59,7 @@ impl JitVmCtx {
             stop_pc: 0,
             frame_roots: ptr::null_mut(),
             frame_scalars: ptr::null_mut(),
+            frame_output: 0,
             guard_floor: 0,
             guard_len: 0,
             release_guards: None,

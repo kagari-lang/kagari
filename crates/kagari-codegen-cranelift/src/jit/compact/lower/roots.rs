@@ -2,7 +2,7 @@
 //! banks and spill suspended callers to a separate reusable stack slot.
 mod placement;
 
-use super::{BodyLowering, Ingress, abi, call::stack_words, check_cancel};
+use super::{BodyLowering, Ingress, call::stack_words, check_cancel};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, clear_words, offset},
@@ -26,6 +26,11 @@ pub(super) struct Frame {
     groups: BTreeMap<u32, u32>,
     pub(super) scalars: Option<ir::StackSlot>,
     pub(super) inputs: [ScalarWindow; 2],
+}
+
+pub(super) struct Suspended {
+    homes: Vec<u32>,
+    roots: Vec<(ir::StackSlot, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,11 +111,10 @@ impl BodyLowering<'_> {
                         let value = self.builder.block_params(block)[start + i];
                         self.store_word(base, i as u32, value)?;
                     }
-                    clear_words(
-                        &mut self.builder,
-                        base,
-                        body.ref_count as u32..self.outgoing_refs.end,
-                    )?;
+                    // A backedge can contribute a staged prefix to block zero.
+                    // Every other outgoing word is initialized at its use.
+                    let end = self.staged_limit(body.blocks[0].staged_entry)?;
+                    clear_words(&mut self.builder, base, body.ref_count as u32..end)?;
                 }
             } else {
                 self.renew_base();
@@ -173,6 +177,21 @@ impl BodyLowering<'_> {
             return Ok(());
         }
 
+        if let Ingress::Core {
+            block, receiver, ..
+        } = *ingress
+        {
+            let start = first + usize::from(receiver);
+            return self.live_roots(Point::before(0), |this, home, var, _| {
+                let value = if (home as usize) < body.ref_count {
+                    this.builder.block_params(block)[start + home as usize]
+                } else {
+                    this.builder.ins().iconst(this.pointer, 0)
+                };
+                this.builder.def_var(var, value);
+                Ok(())
+            });
+        }
         self.reload_roots(Point::before(0))
     }
 
@@ -278,10 +297,10 @@ impl BodyLowering<'_> {
         call: ir::Inst,
         pc: usize,
         can_stop: bool,
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<Option<Suspended>, BackendCompileError> {
         if !can_stop || !self.flow.body.banked() {
             self.register_safepoint(call, &[]);
-            return Ok(());
+            return Ok(None);
         }
         if self.root_base.is_none() {
             return Err(internal_error("collecting call in an unframed leaf"));
@@ -314,6 +333,17 @@ impl BodyLowering<'_> {
                     at
                 };
                 roots.push((slot, spill as u32));
+                let body = self.flow.body;
+                if self.out.is_none()
+                    && (home as usize) < body.ref_count
+                    && body
+                        .ssa
+                        .local_roots
+                        .as_ref()
+                        .is_some_and(|facts| facts.usage[home as usize].writes == 0)
+                {
+                    continue;
+                }
                 let local = match self.root_bindings[home as usize] {
                     Root::Local(var) => Some(self.builder.use_var(var)),
                     Root::Bank if self.out.is_none() => continue,
@@ -333,29 +363,14 @@ impl BodyLowering<'_> {
             }
         }
         self.register_safepoint(call, &roots);
-        // A failed child need not restore the public bank. Leave its
-        // terminal status and fault origin to the ordinary call epilogue.
-        if self.out.is_some() {
-            let control = self.builder.inst_results(call)[0];
-            let failed = abi::failed(&mut self.builder, control);
-            let restore = self.continuation();
-            let done = self.continuation();
-            self.builder.ins().brif(failed, done, &[], restore, &[]);
-            self.enter_local(restore);
-            self.renew_base();
-            self.restore_suspended(homes, roots)?;
-            self.builder.ins().jump(done, &[]);
-            self.enter_local(done);
-            return Ok(());
-        }
-        self.restore_suspended(homes, roots)
+        Ok(Some(Suspended { homes, roots }))
     }
 
-    fn restore_suspended(
+    pub(super) fn restore_suspended(
         &mut self,
-        homes: Vec<u32>,
-        roots: Vec<(ir::StackSlot, u32)>,
+        Suspended { homes, roots }: Suspended,
     ) -> Result<(), BackendCompileError> {
+        self.renew_base();
         let base = self.roots();
         let mut next = 0;
         for (home, (slot, spill)) in homes.into_iter().zip(roots) {

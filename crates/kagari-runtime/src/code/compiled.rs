@@ -378,8 +378,9 @@ impl NativeDispatch {
                     .map(|slot| LeafExport::Slot(slot.index() as u32));
             }
             body.ssa.literal_owner = prepared.literal_owner();
+            let mut may_guard = false;
             let mut lengths = Extents::new(&body.ssa, body.ref_count);
-            // A pending child can return without visiting Runtime. Match
+            // A private child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed
             // by every normal exit. Block zero is processed last.
@@ -438,6 +439,13 @@ impl NativeDispatch {
                                 }
                             }
                         }
+                        // The interface receiver selects the Native at run time.
+                        JitInstruction::Call(CallSite {
+                            target: CallTarget::Interface { .. },
+                            ..
+                        }) => {
+                            may_guard = true;
+                        }
                         // Installed operations retain the original call poll.
                         JitInstruction::Call(
                             site @ CallSite {
@@ -452,6 +460,7 @@ impl NativeDispatch {
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
                             let linked = self.get(slot);
+                            may_guard |= matches!(linked.invoker, NativeInvoker::Guard(_));
                             if offset == 0
                                 && let ScalarTerminator::Trap { pc: trap_pc } = block.terminator
                                 && matches!(linked.invoker, NativeInvoker::Failure(_))
@@ -489,6 +498,7 @@ impl NativeDispatch {
                 }
             }
             lengths.apply(&mut body.blocks, cancel)?;
+            body.ssa.may_guard = may_guard;
         }
         Ok(())
     }

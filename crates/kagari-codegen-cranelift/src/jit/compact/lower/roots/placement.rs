@@ -3,7 +3,7 @@
 
 use super::{BodyLowering, check_cancel};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::physical::call::Admission, diagnostic::BackendCompileError};
 use kagari_exec::{
     jit::{JitBody, JitInstruction, JitSlot},
     roots::{LocalRoots, Point},
@@ -33,6 +33,13 @@ pub(super) fn prepare(
             }
         }
         let site = match op {
+            JitInstruction::Direct(site)
+                if lower.plan.route(site).is_some_and(|route| {
+                    matches!(route.1, Admission::Reserved) && !route.0.framed()
+                }) =>
+            {
+                None
+            }
             // General entries replay even sealed operations.
             JitInstruction::Primitive { pc, .. } if !lower.plan.installed => Some(*pc as u32),
             _ => lower.plan.guards.transfer_pc(op),

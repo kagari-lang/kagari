@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
     pub(super) fn private_permission(&mut self, stable_slot: bool) -> ir::Value {
         let permission = self.builder.ins().load(
             types::I64,
-            MemFlagsData::trusted(),
+            MemFlagsData::trusted().with_readonly(true),
             self.vmctx,
             offset_of!(JitVmCtx, capacity) as i32,
         );

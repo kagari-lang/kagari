@@ -819,7 +819,7 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
                     // SAFETY: the tail stub captured this stop before Rust's
                     // prologue. The generated invocation is exclusively lent
                     // to the callback until it returns.
-                    let ctx = unsafe { self.context.as_ref() }.ok_or(Fault::InvalidEntry)?;
+                    let ctx = unsafe { self.context.as_mut() }.ok_or(Fault::InvalidEntry)?;
                     let (site, _stop) = unsafe {
                         self.execution.scratch.suspend_segment(
                             ctx.entry_fp,
@@ -842,7 +842,7 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
                     } else {
                         let descendant = site.descendant.is_some();
                         // SAFETY: the matched core owns these stack windows.
-                        unsafe {
+                        let status = unsafe {
                             direct::transition(
                                 self.execution,
                                 ctx,
@@ -851,7 +851,9 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
                                 &mut origin,
                                 |e, origin| run(e, origin, descendant),
                             )?
-                        }
+                        };
+                        ctx.frame_output = 0;
+                        status
                     }
                 } else {
                     // AOT, standalone test providers and noncollecting polls.
