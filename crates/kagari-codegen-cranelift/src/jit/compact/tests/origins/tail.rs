@@ -48,13 +48,14 @@ fn walker_observes_production_tail_word_only_after_successful_restart() {
         .iter()
         .find(|f| f.part == Part::Entry)
         .unwrap();
-    let map = &function.stack_maps[0];
-    let distance = (map.span - map.tail.unwrap()) as usize;
+    let distance = (function.frame_span - function.tail_slot.unwrap()) as usize;
+    assert!(function.valid_stack_maps());
     assert!(
         function
-            .stack_maps
+            .returns
             .iter()
-            .all(|m| m.roots.is_empty() && m.tail == map.tail)
+            .filter_map(|s| s.map.offsets(&function.wide_roots))
+            .all(|mut roots| roots.next().is_none())
     );
     let mut ctx = isolated_context(ptr::null_mut());
     ctx.call = observe;

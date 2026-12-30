@@ -120,12 +120,12 @@ fn check_active_frame(speed: bool, platform: CallConv, callee: CallConv) {
         b.ins().store(flags, initial, base, 16);
         b.ins().store(flags, initial, flag, 0);
         for (i, site) in [
-            Transition::Adapter,
+            Transition::Call(0),
             Transition::Private(3),
             Transition::Poll(5),
             Transition::Call(7),
             Transition::ForLoopBackEdge(9),
-            Transition::Effect(11),
+            Transition::Private(11),
         ]
         .into_iter()
         .enumerate()
@@ -144,7 +144,7 @@ fn check_active_frame(speed: bool, platform: CallConv, callee: CallConv) {
                 call
             };
             match site {
-                Transition::Private(_) | Transition::Effect(_) => {
+                Transition::Private(_) => {
                     maps.safepoint(b.func, call, &[(bank, 16), (bank, 0)], Some(tail));
                 }
                 Transition::Call(_) => maps.safepoint(b.func, call, &[], Some(tail)),
@@ -176,21 +176,23 @@ fn check_active_frame(speed: bool, platform: CallConv, callee: CallConv) {
     assert!(fp - sp >= 24 * 1024);
     assert!(peaks[caller.as_u32() as usize] as usize > fp - sp + 16);
     assert_eq!(owner.returns.len(), pcs.len());
-    assert_eq!(owner.stack_maps.len(), 4);
+    assert_eq!(owner.frame_span as usize, fp - sp);
+    assert_eq!(owner.tail_slot, Some((tail - sp) as u32));
+    assert!(owner.valid_stack_maps());
     for (i, pc) in pcs.into_iter().enumerate() {
-        assert_eq!(owner.start + owner.returns[i].offset as usize, pc);
-        assert!(owner.stack_map(pc - 1).is_none());
+        let site = &owner.returns[i];
+        assert_eq!(owner.start + site.offset as usize, pc);
+        let roots = site.map.offsets(&owner.wide_roots);
         if matches!(i, 2 | 4) {
-            assert!(owner.stack_map(pc).is_none());
-            continue;
-        }
-        let map = owner.stack_map(pc).unwrap();
-        assert_eq!(map.span as usize, fp - sp);
-        assert_eq!(map.tail, (i != 0).then_some((tail - sp) as u32));
-        if matches!(i, 1 | 5) {
-            assert_eq!(&*map.roots, &[(bank - sp) as u32, (bank + 16 - sp) as u32]);
+            assert!(roots.is_none());
+        } else if matches!(i, 1 | 5) {
+            assert!(
+                roots
+                    .unwrap()
+                    .eq([(bank - sp) as u32, (bank + 16 - sp) as u32])
+            );
         } else {
-            assert!(map.roots.is_empty());
+            assert_eq!(site.map, StackMap::EMPTY);
         }
     }
     // SAFETY: neither function is invoked again.
@@ -347,9 +349,8 @@ fn optimized_away_calls_do_not_require_phantom_return_pcs() {
         let function = &maps.functions[0].1;
         assert_eq!(function.returns.len(), 1);
         assert_eq!(function.returns[0].transition, Transition::Call(3));
-        assert_eq!(function.stack_maps.len(), 1);
-        assert_eq!(function.stack_maps[0].offset, function.returns[0].offset);
-        assert!(function.stack_maps[0].roots.is_empty());
+        assert_eq!(function.returns[0].map, StackMap::EMPTY);
+        assert!(function.wide_roots.is_empty());
         // SAFETY: no executable pointers escape this emission-only test.
         unsafe { module.free_memory() };
     }
@@ -369,10 +370,13 @@ fn an_empty_inventory_still_requires_a_real_frame_and_call() {
     let reach = abi::bounds(&code, module.isa().flags(), None).unwrap();
     maps.record(FuncId::from_u32(0), &code, &ctx.func, Part::Entry, reach)
         .unwrap();
-    let published = &maps.functions[0].1.stack_maps[0];
-    assert_eq!((published.offset, published.span), (pc, span));
-    assert!(published.roots.is_empty());
-    assert!(published.tail.is_some());
+    let published = &maps.functions[0].1;
+    assert_eq!(
+        (published.returns[0].offset, published.frame_span),
+        (pc, span)
+    );
+    assert_eq!(published.returns[0].map, StackMap::EMPTY);
+    assert!(published.tail_slot.is_some());
 
     // Keep all metadata intact, corrupt only the emitted instruction bytes.
     code.buffer.data_mut()[pc as usize - 1] = 0;

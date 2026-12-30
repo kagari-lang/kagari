@@ -62,18 +62,24 @@ impl Stop {
     }
 }
 
+pub(super) struct ActiveStop<'image> {
+    stop: Stop,
+    youngest: Frame<'image>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Frame<'a> {
     fp: usize,
     base: usize,
     function: &'a Function,
     site: Transition,
-    map: &'a StackMap,
+    pub(super) map: StackMap,
 }
 
 impl Frame<'_> {
     fn home(&self, offset: u32) -> Result<usize, GcError> {
         let offset = offset as usize;
-        if !offset.is_multiple_of(WORD) || offset >= self.map.span as usize {
+        if !offset.is_multiple_of(WORD) || offset >= self.function.frame_span as usize {
             return Err(INVALID);
         }
         // Both span and offset are word multiples, so the whole word fits
@@ -81,19 +87,38 @@ impl Frame<'_> {
         Ok(self.base + offset)
     }
 
-    pub(super) fn visit_roots(&self, visitor: &mut RootVisitor<'_>) -> Result<(), GcError> {
-        for &offset in &self.map.roots {
-            let address = self.home(offset)?;
-            // SAFETY: suspension guarantees initialized GcSlots in these exact
-            // homes. Borrow the actual word, not a copy or an intervening spill.
-            let slot = unsafe { &*ptr::with_exposed_provenance::<GcSlot>(address) };
-            visitor(slice::from_ref(slot))?;
+    pub(super) fn visit_roots(&self, visitor: &mut RootVisitor<'_>) -> Result<usize, GcError> {
+        if self.map == StackMap::EMPTY {
+            return Ok(0);
         }
-        Ok(())
+        let mut roots = self
+            .map
+            .offsets(&self.function.wide_roots)
+            .ok_or(INVALID)?
+            .peekable();
+        let mut runs = 0;
+        while let Some(first) = roots.next() {
+            let mut last = first;
+            while let Some(next) =
+                roots.next_if(|&next| last.checked_add(WORD as u32) == Some(next))
+            {
+                last = next;
+            }
+            let address = self.home(first)?;
+            let count = (self.home(last)? - address) / WORD + 1;
+            // SAFETY: every intervening word is a consecutive initialized
+            // GcSlot in this live machine frame. Borrow the actual homes.
+            let slots = unsafe {
+                slice::from_raw_parts(ptr::with_exposed_provenance::<GcSlot>(address), count)
+            };
+            visitor(slots)?;
+            runs += 1;
+        }
+        Ok(runs)
     }
 
     fn elided(&self) -> Result<bool, GcError> {
-        let Some(offset) = self.map.tail else {
+        let Some(offset) = self.function.tail_slot else {
             return Ok(false);
         };
         let address = self.home(offset)?;
@@ -102,13 +127,20 @@ impl Frame<'_> {
     }
 }
 
-impl NativeSegment<'_> {
-    fn frame(&self, stop: Stop, fp: usize, pc: usize, floor: usize) -> Result<Frame<'_>, GcError> {
+impl<'image> NativeSegment<'image> {
+    fn frame(
+        &self,
+        stop: Stop,
+        fp: usize,
+        pc: usize,
+        floor: usize,
+    ) -> Result<Frame<'image>, GcError> {
         self.bounds.check_fp(fp)?;
         if fp > stop.entry_fp || fp < floor || pc == stop.stop_pc {
             return Err(INVALID);
         }
         let (function, site) = self.image.return_site(pc).ok_or(INVALID)?;
+        let (site, map) = (site.transition, site.map);
         let boundary = fp == stop.entry_fp;
         if boundary != matches!(function.part, Part::Entry | Part::Adapter)
             || (boundary && function.runtime_body != self.runtime_body.index())
@@ -116,8 +148,12 @@ impl NativeSegment<'_> {
         {
             return Err(INVALID);
         }
-        let map = function.stack_map(pc).ok_or(INVALID)?;
-        let base = fp.checked_sub(map.span as usize).ok_or(INVALID)?;
+        if map == StackMap::NONE {
+            return Err(INVALID);
+        }
+        let base = fp
+            .checked_sub(function.frame_span as usize)
+            .ok_or(INVALID)?;
         if base == 0 || base < floor || !base.is_multiple_of(WORD) {
             return Err(INVALID);
         }
@@ -130,7 +166,7 @@ impl NativeSegment<'_> {
         })
     }
 
-    fn youngest(&self, stop: Stop) -> Result<Frame<'_>, GcError> {
+    fn youngest(&self, stop: Stop) -> Result<Frame<'image>, GcError> {
         self.bounds.check_fp(stop.entry_fp)?;
         if stop.stop_pc == 0 {
             return Err(INVALID);
@@ -143,14 +179,14 @@ impl NativeSegment<'_> {
         }
         let frame = self.frame(stop, stop.exit_fp, stop.exit_pc, self.bounds.low)?;
         if !matches!(frame.site, Transition::Call(_) | Transition::Effect(_))
-            || !frame.map.roots.is_empty()
+            || frame.map != StackMap::EMPTY
         {
             return Err(INVALID);
         }
         Ok(frame)
     }
 
-    fn caller(&self, stop: Stop, frame: &Frame<'_>) -> Result<Option<Frame<'_>>, GcError> {
+    fn caller(&self, stop: Stop, frame: &Frame<'_>) -> Result<Option<Frame<'image>>, GcError> {
         if frame.fp == stop.entry_fp {
             return Ok(None);
         }
@@ -172,7 +208,7 @@ impl NativeSegment<'_> {
         &self,
         stop: Stop,
         expected: Transition,
-    ) -> Result<MachineSite, GcError> {
+    ) -> Result<(MachineSite, ActiveStop<'image>), GcError> {
         let frame = self.youngest(stop)?;
         if frame.site != expected {
             return Err(INVALID);
@@ -181,20 +217,29 @@ impl NativeSegment<'_> {
         let (Transition::Call(word) | Transition::Effect(word)) = frame.site else {
             return Err(INVALID);
         };
-        Ok(MachineSite {
-            descendant: (!is_ingress(caller.as_ref()))
-                .then(|| BodyIndex::new(frame.function.runtime_body)),
-            word,
-            tail: frame.elided()?,
-        })
+        Ok((
+            MachineSite {
+                descendant: (!is_ingress(caller.as_ref()))
+                    .then(|| BodyIndex::new(frame.function.runtime_body)),
+                word,
+                tail: frame.elided()?,
+            },
+            ActiveStop {
+                stop,
+                youngest: frame,
+            },
+        ))
     }
 
     pub(super) fn walk(
         &self,
         mut visit: impl FnMut(&Frame<'_>, bool) -> Result<(), GcError>,
     ) -> Result<(), GcError> {
-        let stop = self.active_stop.ok_or(INVALID)?;
-        let mut frame = self.youngest(stop)?;
+        // The immutable youngest metadata and live linkage were checked
+        // on suspension. Re-read all mutable homes on each collector pass.
+        let active = self.active_stop.as_ref().ok_or(INVALID)?;
+        let stop = active.stop;
+        let mut frame = active.youngest;
         loop {
             let caller = self.caller(stop, &frame)?;
             visit(&frame, is_ingress(caller.as_ref()))?;

@@ -30,6 +30,7 @@ const ADAPTER: usize = 504;
 const ENTRY_PRIVATE: usize = 604;
 const WORKER: usize = 704;
 const REBOUND: usize = 804;
+const RUNS: usize = 844;
 const STOP: usize = 900;
 
 #[derive(Debug)]
@@ -50,6 +51,7 @@ fn image() -> JitImage {
         (ADAPTER, Part::Adapter, 0, Transition::Adapter),
         (ENTRY_PRIVATE, Part::Entry, 0, Transition::Private(0)),
         (WORKER, Part::Worker, 0, Transition::Private(0)),
+        (RUNS, Part::Core, 0, Transition::Private(0)),
         (REBOUND, Part::Core, 0, Transition::Effect(2)),
     ]
     .into_iter()
@@ -62,17 +64,16 @@ fn image() -> JitImage {
         returns: Box::new([ReturnSite {
             offset: 4,
             transition,
-        }]),
-        stack_maps: Box::new([StackMap {
-            offset: 4,
-            span: 16,
-            roots: if matches!(transition, Transition::Private(_)) {
-                Box::new([0])
+            map: if matches!(transition, Transition::Private(_)) {
+                StackMap::encode(if pc == RUNS { &[0, 8, 24] } else { &[0] }, &mut Vec::new())
+                    .unwrap()
             } else {
-                Box::default()
+                StackMap::EMPTY
             },
-            tail: (part != Part::Adapter).then_some(8),
         }]),
+        frame_span: 48,
+        tail_slot: (part != Part::Adapter).then_some(40),
+        wide_roots: Box::default(),
         faults: Box::default(),
         positions: Box::default(),
     })
@@ -91,6 +92,7 @@ fn image() -> JitImage {
 #[repr(C, align(16))]
 struct Record {
     root: GcSlot,
+    extra: [GcSlot; 4],
     tail: u64,
     parent: usize,
     pc: usize,
@@ -100,6 +102,7 @@ fn records(pcs: &[usize]) -> Vec<Record> {
     let mut records = vec![
         Record {
             root: GcSlot::NULL,
+            extra: [GcSlot::NULL; 4],
             tail: 0,
             parent: usize::MAX,
             pc: STOP
@@ -125,7 +128,7 @@ fn linked<T>(
     // SAFETY: synchronous, stable stack local. Even a failing test unlinks
     // before unwinding through the VM's Scratch cleanup.
     unsafe { segment.push(e.scratch) };
-    let result = catch_unwind(AssertUnwindSafe(|| run(e, high - 16, low + 16)));
+    let result = catch_unwind(AssertUnwindSafe(|| run(e, high - 16, low + 48)));
     // SAFETY: nested links are already gone and the records still live.
     unsafe { segment.pop(e.scratch) };
     result.unwrap_or_else(|panic| resume_unwind(panic))
@@ -430,5 +433,36 @@ fn projected_descendant_and_retained_ingress_resolve_recycled_addresses_independ
         assert_eq!((child.image_id, child.pc), (e.image.image_id(), 2));
         assert_eq!((parent.image_id, parent.pc), (first.revision.image_id(), 0));
         assert_ne!(child.function, parent.function);
+    });
+}
+
+#[test]
+fn root_runs_borrow_adjacent_slots_and_exclude_the_gap() {
+    execute(|e, image| {
+        let mut stack = records(&[CHILD, RUNS, ADAPTER]);
+        let first = ptr::addr_of!(stack[1].root).addr();
+        let third = ptr::addr_of!(stack[1].extra[2]).addr();
+        linked(e, image, &mut stack, |e, entry, exit| {
+            // SAFETY: the synthetic records initialize all six frame words.
+            let (_, guard) = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, exit, CHILD, Transition::Effect(2))
+            }
+            .unwrap();
+            let mut runs = vec![];
+            e.scratch
+                .segments
+                .visit(&mut |slots| {
+                    runs.push((slots.as_ptr().addr(), slots.len()));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(runs, [(first, 2), (third, 1)]);
+            drop(guard);
+            assert_eq!(
+                e.scratch.segments.visit(&mut |_| Ok(())),
+                Err(GcError::InvalidSlot)
+            );
+        });
     });
 }

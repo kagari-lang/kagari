@@ -13,7 +13,9 @@ use crate::{
         roots::{RootProvider, RootVisitor},
     },
 };
-use walk::{Bounds, Stop};
+use walk::{ActiveStop, Bounds, Stop};
+#[cfg(feature = "gc-stats")]
+use {crate::heap::roots::MachineWalk, kagari_exec::jit::origins::StackMap, std::time::Instant};
 
 mod walk;
 
@@ -66,7 +68,7 @@ pub(super) struct NativeSegment<'view> {
     ingress: CallFrame,
     runtime_body: BodyIndex,
     entry_identity: Option<(usize, usize)>,
-    active_stop: Option<Stop>,
+    active_stop: Option<ActiveStop<'view>>,
 }
 
 impl<'view> NativeSegment<'view> {
@@ -154,20 +156,39 @@ impl Scratch {
         {
             return Err(Fault::InvalidEntry);
         }
-        let result = segment
+        let (result, active) = segment
             .validate(stop, expected)
             .map_err(|_| Fault::InvalidEntry)?;
         segment.entry_identity = Some(identity);
-        segment.active_stop = Some(stop);
+        segment.active_stop = Some(active);
         Ok((result, Suspension(link)))
     }
 }
 
 impl RootProvider for Segments {
     fn visit(&self, visitor: &mut RootVisitor<'_>) -> Result<(), GcError> {
+        #[cfg(feature = "gc-stats")]
+        let start = Instant::now();
+        #[cfg(feature = "gc-stats")]
+        let mut stats = MachineWalk::default();
         for segment in self.iter() {
-            segment.walk(|frame, _| frame.visit_roots(visitor))?;
+            #[cfg(feature = "gc-stats")]
+            {
+                stats.segments += 1;
+            }
+            segment.walk(|frame, _| {
+                let _runs = frame.visit_roots(visitor)?;
+                #[cfg(feature = "gc-stats")]
+                {
+                    stats.frames += 1;
+                    stats.empty += usize::from(frame.map == StackMap::EMPTY);
+                    stats.runs += _runs;
+                }
+                Ok(())
+            })?;
         }
+        #[cfg(feature = "gc-stats")]
+        stats.finish(start.elapsed());
         Ok(())
     }
 }

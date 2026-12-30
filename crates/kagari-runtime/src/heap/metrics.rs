@@ -9,6 +9,7 @@ use std::{
 use super::{
     GcHeap,
     collection::{Collection, Stop},
+    roots::MachineWalk,
 };
 
 #[derive(Default)]
@@ -111,6 +112,20 @@ impl GcHeap {
         commit: Option<(Instant, Instant)>,
     ) {
         let end = Instant::now();
+        let walk = MachineWalk::take();
+        if walk.segments != 0 {
+            // The already validated youngest needs no second lookup.
+            let _ = writeln!(
+                io::stderr().lock(),
+                "WALK,{},{},{},{},{},{}",
+                walk.elapsed.as_nanos(),
+                walk.segments,
+                walk.frames,
+                walk.empty,
+                walk.frames - walk.segments,
+                walk.runs
+            );
+        }
         let (mark, sweep) = commit.unwrap_or((end, end));
         let phase = match stop {
             Stop::Trace(Collection::Full) => "full",

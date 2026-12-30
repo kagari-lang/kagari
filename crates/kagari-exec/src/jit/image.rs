@@ -242,12 +242,9 @@ impl JitImage {
             entries + size_of_val(self.functions()) + self.checked_stack_bytes.unwrap_or(0);
         for function in self.functions() {
             bytes += size_of_val(function.returns.as_ref())
-                + size_of_val(function.stack_maps.as_ref())
+                + size_of_val(function.wide_roots.as_ref())
                 + size_of_val(function.faults.as_ref())
                 + size_of_val(function.positions.as_ref());
-            for map in &function.stack_maps {
-                bytes += size_of_val(map.roots.as_ref());
-            }
         }
         bytes
     }

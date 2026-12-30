@@ -13,7 +13,7 @@ use cranelift_module::FuncId;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::jit::{
     JitTrap,
-    origins::{FaultRange, Function, Part, Position, ReturnSite, Transition},
+    origins::{FaultRange, Function, Part, Position, ReturnSite, StackMap, Transition},
 };
 use std::{
     mem,
@@ -173,7 +173,8 @@ impl Maps {
         }
         let layout = stack::checked_layout(code)?;
         let mut emitted = code.buffer.user_stack_maps().iter();
-        let mut stack_maps = Vec::new();
+        let mut wide_roots = Vec::new();
+        let mut tail = None;
         let bytes = code.code_info().total_size;
         let mut previous = 0;
         let mut returns = Vec::new();
@@ -198,8 +199,10 @@ impl Maps {
                 return Err(internal_error("unmatched Compact machine call"));
             }
             previous = item.offset;
-            match (tag.site, &tag.safepoint) {
-                (Some(Transition::Poll(_) | Transition::ForLoopBackEdge(_)) | None, None) => {}
+            let map = match (tag.site, &tag.safepoint) {
+                (Some(Transition::Poll(_) | Transition::ForLoopBackEdge(_)) | None, None) => {
+                    StackMap::NONE
+                }
                 (
                     Some(
                         Transition::Adapter
@@ -209,10 +212,19 @@ impl Maps {
                     ),
                     Some(plan),
                 ) => {
-                    stack_maps.push(plan.reconcile(layout, item.offset, &mut emitted)?);
+                    let homes = plan.reconcile(layout, item.offset, &mut emitted)?;
+                    if tail
+                        .replace(homes.tail)
+                        .is_some_and(|old| old != homes.tail)
+                    {
+                        return Err(internal_error("inconsistent Compact tail home"));
+                    }
+                    StackMap::encode(&homes.roots, &mut wide_roots).ok_or_else(|| {
+                        internal_error("invalid Compact root offsets or wide pool")
+                    })?
                 }
                 _ => return Err(internal_error("incorrect Compact safepoint inventory")),
-            }
+            };
             if let Some((target, checked)) = tag.direct {
                 direct.push((item.offset, target, checked));
             } else if !matches!(tag.site, Some(Transition::Private(_))) {
@@ -222,6 +234,7 @@ impl Maps {
                 returns.push(ReturnSite {
                     offset: item.offset,
                     transition,
+                    map,
                 });
             }
         }
@@ -249,7 +262,9 @@ impl Maps {
                 runtime_body: self.runtime_body,
                 part,
                 returns: returns.into_boxed_slice(),
-                stack_maps: stack_maps.into_boxed_slice(),
+                frame_span: layout.frame_to_fp_offset,
+                tail_slot: tail.flatten(),
+                wide_roots: wide_roots.into_boxed_slice(),
                 faults,
                 positions: mem::take(&mut self.positions).into_boxed_slice(),
             },

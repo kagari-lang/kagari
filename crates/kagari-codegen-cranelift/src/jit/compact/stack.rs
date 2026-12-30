@@ -9,7 +9,6 @@ use cranelift_codegen::{
 use cranelift_module::{DataDescription, DataId, FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::origins::StackMap;
 use std::slice;
 
 /// Cranelift 0.139 sets FP before probing or saving clobbers, including on
@@ -57,6 +56,11 @@ pub(super) fn is_call(text: &[u8], ret: u32, direct: bool) -> bool {
 
 const WORD: u32 = size_of::<u64>() as u32;
 
+pub(super) struct Homes {
+    pub(super) roots: Box<[u32]>,
+    pub(super) tail: Option<u32>,
+}
+
 pub(super) struct Safepoint {
     roots: Box<[(StackSlot, u32)]>,
     tail: Option<StackSlot>,
@@ -103,7 +107,7 @@ impl Safepoint {
         layout: &MachBufferFrameLayout,
         offset: u32,
         emitted: &mut slice::Iter<'_, (u32, u32, ir::UserStackMap)>,
-    ) -> Result<StackMap, BackendCompileError> {
+    ) -> Result<Homes, BackendCompileError> {
         // Both frame_slot_metadata and UserStackMap use the active SP below
         // outgoing arguments, slots, spills and saved registers. Neither the
         // linkage record nor transient probe reach is part of this span.
@@ -142,12 +146,7 @@ impl Safepoint {
                 return Err(internal_error("mismatched Compact user stack map"));
             }
         }
-        Ok(StackMap {
-            offset,
-            span,
-            roots,
-            tail,
-        })
+        Ok(Homes { roots, tail })
     }
 }
 

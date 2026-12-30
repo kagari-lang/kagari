@@ -7,6 +7,41 @@ use std::{
 };
 
 use super::{GcError, GcSlot};
+#[cfg(feature = "gc-stats")]
+use std::{cell::Cell, time::Duration};
+
+#[cfg(feature = "gc-stats")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MachineWalk {
+    pub(crate) segments: usize,
+    pub(crate) frames: usize,
+    pub(crate) empty: usize,
+    pub(crate) runs: usize,
+    pub(super) elapsed: Duration,
+}
+
+#[cfg(feature = "gc-stats")]
+thread_local! {
+    // Aggregate repeated passes on this thread. Flush outside the GC timer.
+    static WALK: Cell<MachineWalk> = Cell::default();
+}
+
+#[cfg(feature = "gc-stats")]
+impl MachineWalk {
+    pub(crate) fn finish(self, elapsed: Duration) {
+        let mut total = WALK.get();
+        total.segments += self.segments;
+        total.frames += self.frames;
+        total.empty += self.empty;
+        total.runs += self.runs;
+        total.elapsed += elapsed;
+        WALK.set(total);
+    }
+
+    pub(super) fn take() -> Self {
+        WALK.take()
+    }
+}
 
 pub(crate) type RootVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
 

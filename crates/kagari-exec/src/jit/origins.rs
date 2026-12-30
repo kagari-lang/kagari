@@ -30,20 +30,71 @@ pub enum Transition {
 pub struct ReturnSite {
     pub offset: u32,
     pub transition: Transition,
+    pub map: StackMap,
 }
 
-/// Physical homes at one exact return PC. An empty root list is explicit
-/// evidence, not an absent map. `span` locates homes, not the admission bound.
-#[derive(Debug)]
-pub struct StackMap {
-    /// Same function-relative byte offset as the corresponding `ReturnSite`.
-    pub offset: u32,
-    /// Bytes from the frame pointer down to the base of this map.
-    pub span: u32,
-    /// Strictly increasing byte offsets of aligned managed words from `fp - span`.
-    pub roots: Box<[u32]>,
-    /// Byte offset of a separate aligned tail-elision word from `fp - span`.
-    pub tail: Option<u32>,
+/// A 31-bit word mask or an index into the owning function's wide pool.
+/// Missing evidence (polls only) is distinct from an explicit empty map.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StackMap(u32);
+
+const WORD: u32 = size_of::<u64>() as u32;
+const WIDE: u32 = 1 << 31;
+
+impl StackMap {
+    pub const NONE: Self = Self(u32::MAX);
+    pub const EMPTY: Self = Self(0);
+
+    /// Append a checked list only when it cannot fit in the inline mask.
+    pub fn encode(offsets: &[u32], pool: &mut Vec<u32>) -> Option<Self> {
+        if offsets.windows(2).any(|p| p[0] >= p[1])
+            || offsets.iter().any(|n| !n.is_multiple_of(WORD))
+        {
+            return None;
+        }
+        if offsets.last().is_none_or(|&n| n < 31 * WORD) {
+            return Some(Self(
+                offsets.iter().fold(0, |mask, n| mask | (1 << (n / WORD))),
+            ));
+        }
+        let index = u32::try_from(pool.len()).ok()?;
+        let count = u32::try_from(offsets.len()).ok()?;
+        if index >= WIDE - 1 {
+            return None;
+        }
+        pool.try_reserve(offsets.len().checked_add(1)?).ok()?;
+        pool.push(count);
+        pool.extend_from_slice(offsets);
+        Some(Self(WIDE | index))
+    }
+
+    /// Decode physical byte offsets. The loader additionally checks the
+    /// complete pool, frame extent, order and disjointness before use.
+    pub fn offsets(self, pool: &[u32]) -> Option<impl Iterator<Item = u32> + Clone + '_> {
+        if self == Self::NONE {
+            return None;
+        }
+        let (mut bits, wide) = if self.0 & WIDE == 0 {
+            (self.0, &[][..])
+        } else {
+            let index = (self.0 & !WIDE) as usize;
+            let (&count, rest) = pool.get(index..)?.split_first()?;
+            let offsets = rest.get(..count as usize)?;
+            if offsets.last().is_none_or(|&n| n < 31 * WORD) {
+                return None;
+            }
+            (0, offsets)
+        };
+        let inline = iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let offset = bits.trailing_zeros() * WORD;
+            bits &= bits - 1;
+            Some(offset)
+        });
+        Some(inline.chain(wide.iter().copied()))
+    }
 }
 
 /// A verified instruction start in the defining image. An inline caller
@@ -76,20 +127,63 @@ pub struct Function {
     pub runtime_body: u32,
     pub part: Part,
     pub returns: Box<[ReturnSite]>,
-    pub stack_maps: Box<[StackMap]>,
+    /// Distances in bytes. The span locates homes, not the admission bound.
+    pub frame_span: u32,
+    pub tail_slot: Option<u32>,
+    /// Count-prefixed lists of byte offsets for maps beyond word 30.
+    pub wide_roots: Box<[u32]>,
     pub faults: Box<[FaultRange]>,
     pub positions: Box<[Position]>,
 }
 
 impl Function {
-    /// Resolve an absolute return PC, including one just past the last byte.
-    pub fn stack_map(&self, pc: usize) -> Option<&StackMap> {
-        let offset = u32::try_from(pc.checked_sub(self.start)?).ok()?;
-        let index = self
-            .stack_maps
-            .binary_search_by_key(&offset, |map| map.offset)
-            .ok()?;
-        Some(&self.stack_maps[index])
+    /// Verify all home coordinates once at the image boundary. Consume
+    /// each wide record in site order so no site can point inside another.
+    pub fn valid_stack_maps(&self) -> bool {
+        let valid = |n: u32| n.is_multiple_of(WORD) && n < self.frame_span;
+        if !self.frame_span.is_multiple_of(WORD) || self.tail_slot.is_some_and(|n| !valid(n)) {
+            return false;
+        }
+        let mut previous = 0;
+        let mut cursor = 0;
+        for site in &self.returns {
+            if site.offset <= previous || site.offset > self.bytes {
+                return false;
+            }
+            previous = site.offset;
+            match site.transition {
+                Transition::Poll(_) | Transition::ForLoopBackEdge(_) => {
+                    if site.map != StackMap::NONE {
+                        return false;
+                    }
+                    continue;
+                }
+                Transition::Call(_) | Transition::Effect(_) | Transition::Adapter
+                    if site.map != StackMap::EMPTY =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            let Some(roots) = site.map.offsets(&self.wide_roots) else {
+                return false;
+            };
+            if site.map.0 & WIDE != 0 {
+                if (site.map.0 & !WIDE) as usize != cursor {
+                    return false;
+                }
+                // offsets checked that the complete record fits the slice.
+                cursor += 1 + self.wide_roots[cursor] as usize;
+            }
+            let mut last = None;
+            for root in roots {
+                if !valid(root) || Some(root) == self.tail_slot || last.is_some_and(|n| n >= root) {
+                    return false;
+                }
+                last = Some(root);
+            }
+        }
+        cursor == self.wide_roots.len()
     }
 }
 
@@ -141,13 +235,13 @@ impl JitImage {
     /// Look up an exact return address. The preceding byte identifies
     /// the caller even when the next function starts at the return PC.
     /// Neither x86-64 nor AArch64 needs a guessed instruction length.
-    pub fn return_site(&self, pc: usize) -> Option<(&Function, Transition)> {
+    pub fn return_site(&self, pc: usize) -> Option<(&Function, &ReturnSite)> {
         let owner = self.instruction_owner(pc.checked_sub(1)?)?;
         let offset = (pc - owner.start) as u32;
         let index = owner
             .returns
             .binary_search_by_key(&offset, |s| s.offset)
             .ok()?;
-        Some((owner, owner.returns[index].transition))
+        Some((owner, &owner.returns[index]))
     }
 }

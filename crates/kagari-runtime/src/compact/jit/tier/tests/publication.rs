@@ -174,13 +174,15 @@ fn machine_function(start: usize, body: u32, transition: Transition) -> MachineF
         returns: Box::new([ReturnSite {
             offset: 4,
             transition,
+            map: if matches!(transition, Transition::Private(_)) {
+                StackMap::encode(&[0, 8], &mut Vec::new()).unwrap()
+            } else {
+                StackMap::EMPTY
+            },
         }]),
-        stack_maps: Box::new([StackMap {
-            offset: 4,
-            span: 32,
-            roots: Box::new([0, 8]),
-            tail: Some(16),
-        }]),
+        frame_span: 32,
+        tail_slot: Some(16),
+        wide_roots: Box::default(),
         faults: Box::default(),
         positions: Box::default(),
     }
@@ -211,70 +213,93 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         Transition::Effect(3),
     ] {
         if !matches!(transition, Transition::Private(_)) {
-            assert_eq!(
-                check(site(transition)),
-                Err(JitPreparationError::InvalidImage)
-            );
+            let mut duplicate = site(transition);
+            duplicate.returns[0].map = StackMap::encode(&[0], &mut vec![]).unwrap();
+            assert_eq!(check(duplicate), Err(JitPreparationError::InvalidImage));
         }
         let mut missing = site(transition);
-        missing.stack_maps = Box::default();
+        missing.returns[0].map = StackMap::NONE;
         assert_eq!(check(missing), Err(JitPreparationError::InvalidImage));
         let mut empty = site(transition);
-        empty.stack_maps[0].roots = Box::default();
-        empty.stack_maps[0].tail = None;
-        empty.stack_maps[0].span = 0;
+        empty.returns[0].map = StackMap::EMPTY;
+        empty.tail_slot = None;
+        empty.frame_span = 0;
         assert_eq!(check(empty), Ok(()));
     }
     for transition in [Transition::Poll(4), Transition::ForLoopBackEdge(5)] {
+        assert_eq!(
+            check(site(transition)),
+            Err(JitPreparationError::InvalidImage)
+        );
         let mut poll = site(transition);
-        poll.stack_maps = Box::default();
+        poll.returns[0].map = StackMap::NONE;
         assert_eq!(check(poll), Ok(()));
     }
-    let call = || site(Transition::Private(0));
-    let mut mixed = call();
-    mixed.bytes = 12;
-    mixed.returns = Box::new([
-        mixed.returns[0],
-        ReturnSite {
-            offset: 8,
-            transition: Transition::Poll(1),
-        },
-        ReturnSite {
-            offset: 12,
-            transition: Transition::Private(2),
-        },
-    ]);
-    let first = mixed.stack_maps.into_iter().next().unwrap();
-    mixed.stack_maps = Box::new([
-        first,
-        StackMap {
-            offset: 12,
-            span: 32,
-            roots: Box::new([24]),
-            tail: None,
-        },
-    ]);
-    assert!(mixed.stack_map(108).is_none());
-    assert_eq!(mixed.stack_map(112).unwrap().roots.as_ref(), &[24]);
+    let private = || site(Transition::Private(0));
+    let wide = || {
+        let mut mixed = private();
+        mixed.bytes = 12;
+        mixed.frame_span = 600 * 1024;
+        let mut pool = vec![];
+        let big = StackMap::encode(&[0, 8, 550 * 1024], &mut pool).unwrap();
+        mixed.returns = Box::new([
+            mixed.returns[0],
+            ReturnSite {
+                offset: 8,
+                transition: Transition::Poll(1),
+                map: StackMap::NONE,
+            },
+            ReturnSite {
+                offset: 12,
+                transition: Transition::Private(2),
+                map: big,
+            },
+        ]);
+        mixed.wide_roots = pool.into_boxed_slice();
+        mixed
+    };
+    let mixed = wide();
+    assert_eq!(mixed.wide_roots.as_ref(), [3, 0, 8, 550 * 1024]);
+    assert!(
+        mixed.returns[2]
+            .map
+            .offsets(&mixed.wide_roots)
+            .unwrap()
+            .eq([0, 8, 550 * 1024])
+    );
     assert_eq!(check(mixed), Ok(()));
     let invalid = |edit: fn(&mut MachineFunction)| {
-        let mut function = call();
+        let mut function = wide();
         edit(&mut function);
         assert_eq!(check(function), Err(JitPreparationError::InvalidImage));
     };
     invalid(|f| f.runtime_body = f.body);
     invalid(|f| f.start = usize::MAX - 2);
-    invalid(|f| f.stack_maps[0].offset = 3);
-    invalid(|f| f.stack_maps[0].roots = Box::new([8, 8]));
-    invalid(|f| f.stack_maps[0].roots = Box::new([8, 0]));
-    invalid(|f| f.stack_maps[0].span = 31);
-    invalid(|f| f.stack_maps[0].roots[0] = 1);
-    invalid(|f| f.stack_maps[0].roots[0] = 32);
-    invalid(|f| f.stack_maps[0].tail = Some(8));
-    invalid(|f| f.stack_maps[0].tail = Some(31));
-    invalid(|f| f.stack_maps[0].tail = Some(32));
-    invalid(|f| f.returns = Box::new([f.returns[0]; 2]));
+    invalid(|f| f.returns[0].offset = 0);
+    invalid(|f| f.returns[2].offset = 13);
+    invalid(|f| f.wide_roots[0] = u32::MAX);
+    invalid(|f| f.wide_roots[1] = 8);
+    invalid(|f| f.wide_roots[1] = 24);
+    invalid(|f| f.frame_span = 31);
+    invalid(|f| f.wide_roots[1] = 1);
+    invalid(|f| f.wide_roots[3] = f.frame_span);
+    invalid(|f| f.tail_slot = Some(8));
+    invalid(|f| f.tail_slot = Some(31));
+    invalid(|f| f.tail_slot = Some(f.frame_span));
+    invalid(|f| f.returns[1].offset = f.returns[0].offset);
     invalid(|f| f.returns = Box::default());
+    invalid(|f| f.wide_roots = Box::default());
+    invalid(|f| f.returns[0].map = f.returns[2].map);
+    assert_eq!(size_of::<StackMap>(), 4);
+    let mut pool = vec![];
+    let small = StackMap::encode(&[0, 30 * 8], &mut pool).unwrap();
+    assert!(pool.is_empty());
+    assert!(small.offsets(&pool).unwrap().eq([0, 240]));
+    assert!(StackMap::encode(&[31 * 8], &mut pool).is_some());
+    assert_eq!(pool, [1, 248]);
+    for bad in [&[8, 8], &[8, 0], &[0, 1]] {
+        assert!(StackMap::encode(bad, &mut pool).is_none());
+    }
 }
 
 #[test]
@@ -335,14 +360,14 @@ fn frozen_return_sites_distinguish_rebound_and_recycled_body_addresses() {
             let (function, transition) = image.return_site(pc).unwrap();
             assert_eq!(function.start, start);
             assert_eq!(
-                transition,
+                transition.transition,
                 if start == starts[0] {
                     Transition::Adapter
                 } else {
                     Transition::Private(7)
                 }
             );
-            assert_eq!(function.stack_map(pc).unwrap().tail, Some(16));
+            assert_eq!(function.tail_slot, Some(16));
             assert!(image.return_site(pc - 1).is_none());
             assert!(image.return_site(0).is_none());
             for other in [104, 108, 204, 304, 404, 504] {
@@ -359,8 +384,14 @@ fn frozen_return_sites_distinguish_rebound_and_recycled_body_addresses() {
     // Even an identical numerical PC in two synthetic images is local to
     // its selected owner. Nested selection cannot change the outer lookup.
     let nested = image([500, 700]);
-    assert_eq!(nested.return_site(504).unwrap().1, Transition::Adapter);
-    assert_eq!(retained.return_site(504).unwrap().1, Transition::Private(7));
+    assert_eq!(
+        nested.return_site(504).unwrap().1.transition,
+        Transition::Adapter
+    );
+    assert_eq!(
+        retained.return_site(504).unwrap().1.transition,
+        Transition::Private(7)
+    );
 }
 
 #[derive(Debug)]
@@ -390,14 +421,10 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
     let image = unsafe {
         image.with_stack_checks(stack_bytes).with_functions(vec![
             machine_function(100, 0, Transition::Call(0)),
-            machine_function(300, 1, Transition::Effect(0)),
+            machine_function(300, 1, Transition::Private(0)),
         ])
     };
-    let metadata = 2
-        * (size_of::<MachineFunction>()
-            + size_of::<ReturnSite>()
-            + size_of::<StackMap>()
-            + size_of::<[u32; 2]>());
+    let metadata = 2 * (size_of::<MachineFunction>() + size_of::<ReturnSite>());
     assert_eq!(image.table_bytes(), baseline + stack_bytes + metadata);
     let tables = image.table_bytes() + size_of::<CompileResult>() + size_of::<[u32; 2]>();
     let mut batch = CompileResult::new(image, Box::new([0, 1]), 1);
@@ -446,7 +473,8 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
             .image
             .return_site(104)
             .unwrap()
-            .1,
+            .1
+            .transition,
         Transition::Call(0)
     );
     drop(old);
@@ -458,8 +486,8 @@ fn shared_stack_table_is_charged_until_both_siblings_and_views_release_it() {
         .image
         .return_site(304)
         .unwrap();
-    assert_eq!(site, Transition::Effect(0));
-    assert_eq!(&*function.stack_map(304).unwrap().roots, &[0, 8]);
+    assert_eq!(site.transition, Transition::Private(0));
+    assert!(site.map.offsets(&function.wide_roots).unwrap().eq([0, 8]));
     assert_eq!(live.tables.load(Ordering::Relaxed), tables);
     assert_eq!(live.text.load(Ordering::Relaxed), 8);
     assert!(weak_owner.upgrade().is_some());

@@ -712,11 +712,12 @@ fn private_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
             assert!(ptr::eq(owner, f));
             assert!(ptr::eq(image.instruction_owner(address - 1).unwrap(), f));
             assert!(image.return_site(address - 1).is_none());
-            if !matches!(origin, Transition::Poll(_) | Transition::ForLoopBackEdge(_)) {
-                let map = owner.stack_map(address).unwrap();
-                assert_eq!(map.offset, site.offset);
-                assert!(owner.stack_map(address - 1).is_none());
-            }
+            assert!(ptr::eq(origin, site));
+            let origin = site.transition;
+            assert_eq!(
+                site.map.offsets(&owner.wide_roots).is_none(),
+                matches!(origin, Transition::Poll(_) | Transition::ForLoopBackEdge(_))
+            );
             mapped.push((owner.body, owner.part, origin));
         }
     }

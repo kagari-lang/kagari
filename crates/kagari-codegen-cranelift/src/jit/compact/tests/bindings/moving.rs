@@ -215,26 +215,27 @@ unsafe extern "C" fn collect(runtime: *mut c_void, pc: usize, mut child: usize) 
         // SAFETY: the callback and these three JIT frames preserve the two
         // linkage words. No Rust frame is part of the walk.
         let [fp, ret] = unsafe { (child as *const [usize; 2]).read() };
-        let Some((owner, transition)) = trace.image.return_site(ret) else {
+        let Some((owner, site)) = trace.image.return_site(ret) else {
             return JIT_STATUS_ENGINE_FAULT;
         };
-        let Some(map) = owner.stack_map(ret) else {
+        let transition = site.transition;
+        let Some(roots) = site.map.offsets(&owner.wide_roots) else {
             return JIT_STATUS_ENGINE_FAULT;
         };
         trace
             .frames
-            .push((owner.body, owner.part, transition, map.roots.len()));
+            .push((owner.body, owner.part, transition, roots.clone().count()));
         let sp = child + 16;
-        if (owner.body, owner.part, transition, map.roots.len()) != expected
+        if (owner.body, owner.part, transition, roots.clone().count()) != expected
             || !fp.is_multiple_of(16)
             || fp > ctx.entry_fp
-            || fp.checked_sub(sp) != Some(map.span as usize)
+            || fp.checked_sub(sp) != Some(owner.frame_span as usize)
             || (owner.part == CodePart::Entry) != (fp == ctx.entry_fp)
         {
             return JIT_STATUS_ENGINE_FAULT;
         }
-        for (index, &offset) in map.roots.iter().enumerate() {
-            if !offset.is_multiple_of(8) || offset >= map.span {
+        for (index, offset) in roots.enumerate() {
+            if !offset.is_multiple_of(8) || offset >= owner.frame_span {
                 return JIT_STATUS_ENGINE_FAULT;
             }
             // SAFETY: this aligned slot is inside the suspended caller's
