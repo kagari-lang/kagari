@@ -2,26 +2,20 @@
 
 ## Status and links
 
-**Candidate against `abde5a652`, not an implementation or a change of priority.**
+**Candidate, not a change of priority.** [Installed Std evidence at `5400d80c9`](../../../performance/architecture/consumers.md#std-controls--proposal-14).
 [Architecture review](../architecture-overview.md) · [07 · execution](execution-engine.md) ·
 [08 · values](object-and-value-model.md) · [09 · GC](managed-memory.md) ·
 [13 · Host and SDK](host-and-sdk.md). The [declaration](../../../spec/standard-declarations.md),
 [collection](../../../spec/collection-access.md) and [execution](../../../spec/execution.md)
 contracts govern. The [Std queue](../../stdlib.md) and [SC performance work](../../../implementation-roadmap.md#script-collections-and-concrete-native-bindings)
-remain open. Below, source and test observations, historical measurements and
-standalone model (`collection_storage.rs`) assertions are different evidence.
+remain open. The standalone model counts index work, not execution time.
 
 ## Goal and non-goals
 
-Parse JSON, group records and traverse a custom index without a compiler at
-run time, ambient directory access or a second collection API for fast paths.
-
-**Keep** policy in Script, managed rows, dense traversal and a separate Guard.
-**Move** one piece of bundled identity out of the SDK. **Compare** the existing
-bulk fill with the Script reset loop before changing indices. No new crate,
-container opcode, layout in Compact, public iteration order, service grant or
-collector change. Reject the bundled [Stage 2A](../gc-heap-and-collections.md)
-cutover; its allocation, storage, Guard and workload claims need separate tests.
+Keep Script policy, managed rows, dense traversal and a separate Guard. Move
+bundled map naming out of the SDK. Compare clearing one proven position with
+clearing the index. No new opcode, public order, service grant or heap change.
+Test [Stage 2A](../gc-heap-and-collections.md) claims independently.
 
 ## Key decisions and invariants
 
@@ -36,9 +30,7 @@ cutover; its allocation, storage, Guard and workload claims need separate tests.
 | [`kagari-stdlib`](../../../../crates/kagari-stdlib/src/selection.rs) | Own exact group owners, Std pairs, closed bindings, service choices and bundled namespace facts. [`collections.rs`](../../../../crates/kagari-stdlib/src/collections.rs) binds a length-contract trap, not a Rust table. | Do not move collection algorithms into adapters. A portable codec does not imply mounted I/O, a clock or a network endpoint. |
 | `kagari` SDK and clients | Compose the same resolved groups for source and execution where both are requested. Install actual providers and policy per Engine. | Compare resolved sets, not profile names. Keep the defaults-off artifact host and independently gated dependencies. |
 
-Borrow [Rust's allocation boundary](https://doc.rust-lang.org/alloc/), not its
-placement of Vec. Keep Vec dependencies optional; no language feature requires
-it. Select resources separately per [application policy](../../stdlib.md#where-code-and-authority-live).
+Keep Vec optional; select resources per [application policy](../../stdlib.md#where-code-and-authority-live).
 
 - **Source:** Sema checks canonical roles and selects ordinary implementations;
   lowering consumes them. [SDK capture](../../../../crates/kagari/src/engine/source_providers/compact.rs)
@@ -59,13 +51,11 @@ it. Select resources separately per [application policy](../../stdlib.md#where-c
   not a live grant. Delete the SDK constructor, not those independent checks.
   Keep [`CollectionDemand`](../../../../crates/kagari-exec/src/declarations/collection.rs) in Exec;
   no layout registry or optional Std dependency in Runtime.
-- **Why:** a default [Rust map](../../../spec/embedding-api.md#value-collections) crosses as
-  `[(K,V)]` with Core alone. An annotated field requires both exact public
-  `from_entries` and `to_entries` applications even when absent from caller code.
-  Root the array across the ordinary Script call or subsequent visit, outside
-  loans; charge both levels. Construction uses Script replacement; a duplicate
-  under Rust destination rules on decode fails at its second index. Preserve
-  the field path, prior effects and shallow snapshot; no partial Rust result.
+- A [Rust map](../../../spec/embedding-api.md#value-collections) defaults to
+  `[(K,V)]` with Core alone. An annotated field needs both exact `from_entries`
+  and `to_entries` applications. Root outside loans and charge both levels.
+  Script construction replaces; Rust decode fails at the second duplicate,
+  retaining path and prior effects but no partial Rust result.
 
 ### 2. Preserve the protocol at the actual commit point
 
@@ -96,12 +86,10 @@ it. Select resources separately per [application policy](../../stdlib.md#where-c
   before mutation in either overflow mode. [Lazy adapters](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/library_mapping.rs)
   share progress; callback failure does not undo a pull. Retained closures
   keep selected bodies and captures; ordinary inner calls select current code.
-- **Two failure sites:** [`HashMapIter.next`](../../../../library/std/std/collections/hash/map.kgr)
-  constructs `Some((key,value))` before incrementing. In the [quota witness](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
-  the wide pair fits but its managed Option fails: retry yields the same row.
-  With `(i32,String)` the frame result completes; a later DTO failure leaves one
-  of two entries. Never move advance to Host delivery or equate a VM position
-  count with a machine call budget or a stored element stride.
+- [`HashMapIter.next`](../../../../library/std/std/collections/hash/map.kgr)
+  advances after `Some((key,value))` succeeds, not after Host delivery. The
+  [quota witness](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
+  retries the same row after a failed Option but not after a later DTO failure.
 
 ### 3. Keep Guard a rooted synchronous scope, not a field optimization
 
@@ -125,10 +113,8 @@ probe are legal, same-table writes conflict; exclusive excludes alias reads too.
    Preserve [07 cleanup](execution-engine.md#5-completion-failure-and-cleanup) without
    requiring a physical VM frame for every future private machine call.
 
-**Reject** a Boolean, backing lock or arbitrary offset write. Inlining needs
-sealed owner/field evidence, installed layout agreement, rooted restoration and
-alias parity. It would not retire public Guard. Price leaf hits, scope growth,
-conflicts and nested cleanup first. No backing borrow spans user code.
+No backing borrow spans user code. Inlining needs sealed owner/field evidence,
+installed layout agreement, rooted restoration and alias parity, not a Boolean.
 
 ### 4. Split hash membership, traversal and storage
 
@@ -175,77 +161,105 @@ borrow the deleted/empty distinction, not a SIMD assumption or a new hash law.
 
 ### 5. Target the reset, not the cursor
 
-`clear` releases the whole row extent and sets `n=0`; last erase releases one
-row. Both can leave `u>0`. Empty lookup still calls Hash but skips positions.
-The next insert under write admission zeros **all m positions before hashing**.
-Moving that loop to clear misses last erase. Separate three costs: edge release,
-index reset and [GC scanning of physical capacity](../../../architecture/runtime.md#arrays-buffers-and-guards).
+**A · baseline.** [Last erase](../../../../library/std/std/collections/hash.kgr#L279-L296)
+releases one row and leaves a tombstone; `clear` releases **m** row slots, even
+when empty. Both can leave `n=0,u>0`. The next [insert](../../../../library/std/std/collections/hash.kgr#L177-L205)
+zeros **m positions** after `check_write`, before `guard.probe` and Hash. Empty
+lookup still probes the Guard and calls Hash but ignores positions. Moving the
+loop to clear misses erase-last. Neither reset nor dense traversal shrinks the
+[GC scan extent](../../../architecture/runtime.md#arrays-buffers-and-guards).
 
-**First comparison A′:** author `positions.fill(0u32)` at the same point using
-[array fill](../../../../crates/kagari-runtime/src/vm/native/array_access.rs). Same m stores; isolate
-Script dispatch. Only a source edit can replace these back-edges with a finite
-call. Reject on worse cancellation latency or changed admission failures.
+At m=32,768 the [installed map](../../../../benchmarks/tools/architecture_cases/table.kgr)
+paid 2,097,152 reset writes per 64 steady erase-last cycles. The paired median
+was 139.09× keeping a live anchor, despite 64 allocations and 2,048 charged
+bytes on **each** path. At m=8 it was 1.03×. The anchor changes probes too.
+Replacement stays cheap; repeated empty clear pays release without an insert.
+This identifies work, not its frequency in applications or a new row layout.
 
-**B and C:** reuse slots as live `[0,n)`, deleted `[n,u)` and unused `[u,L)`.
-Store `p = index + 1` in positions. Zero is empty. Among current entries,
-`p ≤ n` means live; larger means deleted. No epoch, wrap reset or extra array.
+**S · first candidate.** Change only the shared Script Map/Set `insert` reset.
+No new fields, Native calls or changes to erase, clear or nonempty operations.
 
-1. Erase moves the live tail to the hole and the victim to the new boundary.
-   On fresh insert move the first dead bucket, if any, to old `u` and increment
-   `u`; on reuse move it to the reused index instead. Skip self-moves. Bind at
-   old `n`, repair both inverses and advance `n`. Stage checks before row mutation;
-   only infallible built-in stores follow. No helper, poll or allocation mid-repair.
-2. **B · Touched:** before reusing an empty table zero `positions[slots[i]]`
-   for `i < u`, then drop `u`. Reads ignore the partial reset; retry from zero
-   using the intact list. This costs u scattered writes, not n. A nearly empty
-   table after heavy deletion can still have `u=L`.
-3. **C · Backlink:** drop `u` without zeroing. As in a [sparse set](https://research.swtch.com/sparse),
-   require `0 < p ≤ u` **and** `slots[p-1] == b` before treating bucket b as
-   current, including for insert accounting. Use initialized arrays. After
-   clearing bucket 2 and inserting bucket 5, both positions can say 1. Omitting
-   the reverse check reads a vacancy. Stale positions cannot revive because
-   every write adding a bucket to the prefix also repairs its inverse.
+```text
+after check_write, only if n == 0 and u != 0:
+    if u == 1: positions[slots[0]] = 0
+    else:      zero positions[0..m] with the current Script loop
+    u = 0
+then probe, hash, find, leave and perform the ordinary edit
+```
 
-Model assertions (`collection_storage.rs`), not throughput or heap data:
+- **Why `slots[0]` is valid here.** Fresh and rebuilt empty tables have `u=0`.
+  With one used bucket and one live key, the sole dense slot names it. Last
+  erase copies the tail onto itself; clear leaves indices alone. Further empty
+  clears, missed removals, no-op reserves and interrupted resets never change
+  that slot. A successful rebuilding reserve starts clean. Thus at `n=0,u=1`
+  only that position can still be nonzero, whether deleted or formerly live.
+  Treat this as a private invariant of **all** index writers, not an iterator
+  right to read beyond length. If erase starts scrubbing slots, S is invalid.
+- **Not `n == 1` before erase.** At m=8 insert keys in buckets 0 and 1, erase
+  both. Clearing only 1 and dropping `u` leaves an uncounted tombstone at 0.
+  Reinserting there reports capacity **7 instead of 6**. After clear, stale
+  live positions can even direct a probe to a released row. Require the full
+  reset for `u>1`, including a single survivor after heavy deletion.
 
-| Controlled work | A | B | C |
-| --- | ---: | ---: | ---: |
-| m=4096, one survivor: dense slots before projection / sparse buckets before filtering | 1 / 4096 | 1 / 4096 | 1 / 4096 |
-| m=8, insert 0,1, remove 0: rebuilds during inserts 2–6 with / without `reserve(5)` | 0 / 1 | 0 / 1 | 0 / 1 |
-| Last erase then insert, u=8 / 3072: reset stores | 4096 / 4096 | 8 / 3072 | 0 / 0 |
-| 64 direct hits after reuse: extra reverse reads | 0 | 0 | 64 |
-| Keep one key, insert/erase 64 fresh buckets: displaced dead buckets on insert | 0 | 63 | 63 |
+**A′ · independent control.** Replace only A's loop with `positions.fill(0u32)`
+using [existing array fill](../../../../crates/kagari-runtime/src/vm/native/array_access.rs#L180-L192).
+Still m writes. [Separate arrays](../../../performance/architecture/consumers.md#could-the-same-stores-be-cheaper)
+gave fill/loop 12.199 at m=8 and 0.191 at 32,768. Not a modified table or a
+cutoff. Test A, A′ and S separately before considering fill for S's residual
+high-u branch. No reset on lookup, failed write admission or ordinary reserve.
 
-Reserve compacts once at the same size; count actual rebuilds, not just growth.
-**Prefer A.** B adds suffix maintenance, C a dependent hit read. Neither cuts
-release or scan extent. Try B if A′ loses on frequent sparse reuse; defer C
-unless high-u resets dominate whole jobs.
+**Interruption and invalidation.** Only a Script source change may remove
+Script back-edges. Preserve [checks](../../../spec/execution.md#opt-in-execution-cancellation)
+on calls and taken back-edges when enabled. S's single built-in store has no
+loop; A′ adds a call whose finite Native fill can finish without a mid-fill
+poll. Neither grants a compiler license to erase checks from A. Distinguish
+request time from observed cancellation; test both feature settings.
+
+| Stop or observation | Required state and retry |
+| --- | --- |
+| Before reset, any loop prefix, or all zeros before `u=0` | No new membership or revision. While `u>0` retry reset from zero; no Hash for that interrupted insert. Empty reads and capacity L remain valid. |
+| After `u=0`, before append commits | All positions zero. Probe/Hash trap, row allocation failure or rejected write leaves the empty cursor valid; unwind Guard, retain callback effects. Retry skips reset but hashes anew. |
+| After first row write | Finish in-range inverse, dense slot, counts and revision without interruption. Later cancellation or export failure cannot undo the new key. |
+
+Erase-last invalidates immediately, not on reuse. Create an empty cursor, read
+`None`, clear the empty table, then require the next read to trap: both
+[Map](../../../../library/std/std/collections/hash/map.kgr#L268-L275) and
+[Set](../../../../library/std/std/collections/hash/set.kgr#L186-L193) check revision
+before exhaustion. Repeat with a new insertion instead of clear. Reject revision
+exhaustion before the edit. [OpenJDK `HashMap.clear`](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/java.base/share/classes/java/util/HashMap.java#L856-L864)
+separates incrementing `modCount` from clearing nonempty buckets; do not import
+best-effort detection or skip Kagari's Guard, release or revision.
+
+**Defer index changes.** B and C split slots into live `[0,n)`, deleted `[n,u)`
+and unused `[u,L)`; store index+1, zero empty. Erase swaps the victim to the
+boundary. Insert moves the first dead bucket to the reused index or old u,
+repairs inverses and appends at n. No fallible work mid-repair. B clears all
+u listed positions before reuse; retry with the intact list. C drops u but
+requires `0 < p ≤ u && slots[p-1] == b` even for insertion accounting, as in a
+[sparse set](https://research.swtch.com/sparse). Stale positions may say 1 for
+both the old and new bucket. At m=4,096 and u=3,072, A/S, B and C need 4,096,
+3,072 and zero reset writes. C adds 64 reverse reads on 64 hits; both move 63
+dead buckets in the model's anchored churn. Reopen only for measured residual
+cost after S and A′. Neither reduces release or scan extent.
 
 ### 6. Apply 08 separately to allocation and fast paths
 
-- **Count physical owners.** Vec constructs Buffer, Guard and wrapper. Map adds
-  a private HashTable and two index arrays to that pattern. `HashRow` is an
-  ordinary struct, not a Product for scalar K,V. Rebuild reuses rows; overwrite
-  constructs a replacement through Buffer admission; duplicate Set need not.
-  [Literal totals](../../../performance/collections.md#typed-collection-literals-on-windows-x64)
-  of 3 objects for 10,000 Vec elements and 4,102 for 4,096 map pairs fit this
-  model, not universal empty costs. [Replacement controls](../../stdlib.md#local-foundation-measurements)
-  found 23/71/263 allocations for 16/64/256 updates with or without observing
-  the result. A 32-byte slope identifies neither the site nor retained bytes.
+- **Count owners.** Vec constructs Buffer, Guard and wrapper. Map adds a table
+  and two index arrays. `HashRow` is an ordinary struct even for scalar K,V.
+  Rebuild reuses rows; overwrite constructs a replacement through Buffer
+  admission; duplicate Set need not. [Allocation slopes](../../stdlib.md#local-foundation-measurements)
+  alone identify neither the site nor retained bytes.
 - **Defer lazy and split storage.** A private absent backing shifts quota and
   first-use failure; preserve fresh `Buffer::new(0)` identity and real reserve.
   Mutating a row in place must not bypass incoming Host checks or change a saved
   snapshot. Reject split hash/key/value buffers without one proven commit across
   fallible writes, consistent vacancy and tracing, and net gains over managed
   rows including growth peaks at sparse and full occupancy.
-- **[08a storage](value-storage.md):** ordinary fields retain word tails. Scalar
-  Product offsets do not authorize mixed pointers, grouped calls or repeat.
+- **[08a storage](value-storage.md#2-mixed-elements-are-a-separate-gc-decision):**
   `to_array` checks count for all types but prefix vacancy only for logically
   managed elements, including zero-stride products, before allocation. Scalar
-  slots start at zero; `None` is not vacant. Allow later holes; poll validation
-  and copy. Preserve overlap and vacancy, retire duplicate tails, dirty both
-  swap destinations and remember new backing on the owner. Mixed backing needs
-  scanner, barrier, Host walk and independent edge oracle agreement.
+  slots start at zero; `None` is not vacant. Preserve overlap, later holes,
+  polls, edge retirement and barriers. Product offsets do not admit mixed rows.
 - **Host:** [Buffer linking](../../../../crates/kagari-runtime/src/code/native/storage.rs) rejects Host
   recursively through tuples, arrays, nested Buffers, stored fields and enum
   payloads, not phantom arguments. Fixed arrays reject direct or tuple-wrapped
@@ -265,31 +279,33 @@ unless high-u resets dominate whole jobs.
 
 ## Remaining steps and acceptance
 
-1. **Independent check:** `rustc --edition 2024 --test -D warnings benchmarks/tools/collection_storage.rs -o target/collection_storage_tests.exe`
-   then `target/collection_storage_tests.exe`. Nine tests include three 4,096-step
-   BTreeMap/order histories, immediate array and metadata comparisons after every
-   failed rebuild/reserve, and A/B retry even between final reset store and `used=0`.
-   Synthetic budgets do not test allocation, callbacks, GC or VM polls.
-2. **Cut over independently.** Move the descriptor with both callers; test Core,
-   Math, Collections, JSON, standard and Log in isolated source and stripped hosts.
-   Reject missing exporter, stale maps, self-authorized dependencies, bad sinks
-   and incomplete bindings even warm. Replace reset alone or all index users
-   together; remove old paths and switches. Invalidate affected images, maps,
-   products and specializations. Require a [new installation](../../../spec/module-activation.md#reload-scope),
-   not live reinterpretation or a wire ABI bump.
+1. `uv run python benchmarks/tools/architecture_models.py 14` runs S through
+   insert for every bucket at m=8, u=1…6, after clear and last erase. Require
+   one reset store for u=1, m otherwise, including on injected Hash failure:
+   no probe or revision change, then zero reset stores on retry. Compare with
+   direct success, interrupted full resets and the two-tombstone counterexample.
+   Synthetic stops do not exercise VM polls or real callbacks.
+   Extend [Std tests](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
+   for Map and Set: exhausted empty cursor, erase-last vs clear, failing first
+   Hash, nested reads, write conflict, expensive collision Eq, revision overflow,
+   exact growth fault and retry. Check released key/value edges after dropping
+   saved results. Inject stops only at real checks; compare request-to-stop
+   tails, effects and admission faults including the extra A′ call.
+2. Move the descriptor with both callers independently of reset. Check isolated
+   group selections, missing exporters, stale maps, bad sinks and incomplete
+   bindings even warm. Invalidate affected images, maps and specializations;
+   require a [new installation](../../../spec/module-activation.md#reload-scope), not a wire bump.
 3. **Reject any semantic drift.** Replay direct, generic, dynamic and custom cases
    on VM, confirmed JIT/AOT and forced general paths, source and stripped. Inject
    callback trap, GC, reentry, quota, cancellation and reload at each boundary;
    assert exact effects, next read, root release and guard reuse. Resolve [GC stress gaps](../../../review/gc.md#high-priority)
    before relying on stress. Preserve both overflow profiles and target bounds.
-4. **Price one change at a time** with [paired Release controls](../../native-workloads.md#research-protocol-for-the-next-machine).
-   Match app inputs; record toolchain, host, features, parallelism, caches and
-   artifact hashes. Rotate order; verify routes outside timing. Separate binary
-   and stripped size, verification, linking and warm execution.
-   [SC06](../../stdlib.md#collection-execution-work) saw 3.593× reserved Vec and 3.759× map hits
-   versus Native; [wrapped access](../../../performance/values.md#value-transfer-consolidation-results)
-   removed 2,050 helpers with zero allocations either way. Count frames, helpers,
-   probes, charges, post-GC retention, scanned slots and tail latency separately.
+4. [Pair Release builds](../../native-workloads.md#research-protocol-for-the-next-machine)
+   at m=8, 256, 4,096 and 32,768. Count resets, position writes, probes, row
+   release extent, calls, charge, retained edges and pauses outside timing.
+   S predicts 64 reset writes, not 64m, on steady singleton reuse; no reduction
+   at `u=L`, no avoided release on sparse/empty clear. Verify the 2,016 sum,
+   capacity, callbacks, dense traversal and actual backend. Time setup separately.
 5. **Require repeatable end-to-end gain** on a reused index over A and the simplest
    eligible control, without regressions beyond paired noise on fresh, reserved,
    dense, collision, steady-hit, churn and [Std JSON](../../../../library/std/std/json.kgr) jobs.

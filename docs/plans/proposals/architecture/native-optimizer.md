@@ -2,9 +2,9 @@
 
 ## Status and links
 
-Architecture review of `abde5a652`. **Choose one checked commit for native rewrites; keep full
-analysis as the baseline.** Trial affected-region repair first for fixed-shape root liveness,
-not general incremental SSA. This is a proposal, not a change to execution or an approved rollout.
+**Keep full analysis for the publication trial.** Test a single checked rewrite commit and
+fixed-shape liveness repair separately. Neither incremental SSA nor new inlining policy is a
+prerequisite. This is a proposal, not a change to execution or an approved rollout.
 
 [Overview](../architecture-overview.md) · [Current implementation](../../../architecture/native.md) ·
 [Verified handoff](../../../spec/codegen-backend.md#verified-handoff) · [Patch rules](../../../spec/jit.md#optimization-dependencies-across-patches) ·
@@ -12,11 +12,9 @@ not general incremental SSA. This is a proposal, not a change to execution or an
 
 ## Goal and non-goals
 
-A query groups rows by a captured key function; a document transform walks variants and returns
-`Result`; a short-lived CLI may never invoke the same function twice. Remove redundant calls,
-reads and checks from the first two without charging the third for a permanent analysis graph.
-Keep the interpreter independently useful and testable. No source requirement, new portable IR,
-mandatory profiling, general deoptimizer, target-specific legality or promise of zero allocations.
+Remove redundant calls, reads and checks without retaining an analysis graph for one-shot code.
+Keep the VM independent. No source requirement, new portable IR, mandatory profiling, general
+deoptimizer, target-specific legality or promise of zero allocations.
 
 ## Key decisions and invariants
 
@@ -154,12 +152,36 @@ paths. Checked arithmetic narrows only normal completion; wrapping can cross bot
 independent division and shift faults. Separate branch placement from proof, not by deleting a
 consumer before measuring generated code.
 
-**Precedents.** LLVM 19's [MergeBlockIntoPredecessor](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Transforms/Utils/BasicBlockUtils.cpp)
-repairs PHIs, updates supplied dominance, loop and MemorySSA state and invalidates predecessor caches.
-Borrow explicit edit ownership; do not build all those indexes for one bounded search. OpenJDK 21
-[C2 IGVN](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/phaseX.cpp) queues more than
-immediate users: a changed receiver can revisit control after a dynamic call. Borrow the targeted
-worklist, not its use as a correctness certificate. Neither tracks Kagari's leased patch assumptions.
+[LLVM](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Transforms/Utils/BasicBlockUtils.cpp)
+repairs PHIs and invalidates affected caches. [C2 IGVN](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/phaseX.cpp)
+revisits indirect users too. Neither worklist certifies leased patch assumptions.
+
+### Slice exit proof
+
+[Disabling expansion](../../../performance/architecture/native.md#does-expansion-buy-execution-time) left JSON at
+1.000× but added 825,493 objects in CD. Freeze expansion, scalar replacement and scheduling for
+[12's trial](native-backends.md#trial-design); do not credit publication for changing escape.
+
+1. Runtime [recognizes](../../../../crates/kagari-runtime/src/code/compiled.rs) the installed `StringSlice`
+   invoker and direct root result. [Exec](../../../../crates/kagari-exec/src/jit.rs) still says `Runtime`.
+   Keep the short hit distinct from the allocating, trapping miss. Require explicit installed
+   evidence excluding inspection and reentry on the latter, never infer it from a signature.
+2. After final placement choices, derive per-copy maps from checked SSA. For each suspended
+   ancestor include continuation, partial windows, cleanup and derived bases. At the exit add
+   last-use receiver, deferred operands and old destination if live; separate normal result,
+   fault and resume uses. Reject unresolved joins, overlapping owners and live `Home::Local`
+   without recovery. Give 12 ordered homes, origins and **every affected return edge**.
+   [Ordinary private returns](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs#L778-L789)
+   bypass `finish_child` and `refresh_roots`. Propagate possible stops through callers; on
+   each such return reload all surviving aliases from updated homes before first use, including
+   saved SSA copies, and rebuild derived addresses. Preserve the fresh result. Exclude chains
+   without that proof; updating banks or the youngest caller alone is insufficient.
+3. Change a residual target or add a callback: recompute effects through recursive callers,
+   redo liveness, [recoverability](../../../../crates/kagari-codegen/src/compact/graph/flow.rs), maps, bounds and
+   consumed dependencies. Force a lost guard after a splice; compare full derivation and VM
+   uses. Reject stale maps even if PC and width match. [06](linking-and-code-management.md) revokes
+   consumers including private and folded uses, not pinned readers. A different installation
+   must prove its own adapter; a Script patch cannot silently exchange the Core provider.
 
 ### 4. Order transformations so removed operations stay justified
 
@@ -251,25 +273,9 @@ consumer; do not retain candidate witnesses or solver queues in code images.
 
 ## Remaining steps and acceptance
 
-1. **Independent evidence.** Standalone Rust model (`optimizer_commit.rs`):
-   `rustc --edition 2024 --test -D warnings benchmarks/tools/optimizer_commit.rs -o target/optimizer_commit_tests.exe`,
-   then `target/optimizer_commit_tests.exe --nocapture`. Two array parameters, diamond, loop, exit
-   and cold arm. Five argument rows on four edges × four reads × four home masks = 10,000 edits:
-   **2,500 accepted, 7,500 refused without mutation.** Block 3 passes both roots on its unchanged
-   outgoing row; only one mask covers both. Enumerate concrete length pairs and independently search
-   forward for local reads, outgoing arguments and reachable external roots. Compare entry and site
-   sets. Remove the last read, retain the column and refuse an unrooted source; replacing that source
-   releases it. Demand-sensitive tracing is a negative control only. Test sequential swaps, lost old
-   destinations, forward-only repair, stale cycles, invalid edits and exhaustion. Cancel mid-solve
-   and immediately before a homes-only commit with zero equations; require unchanged revisions.
-
-   | Blocks | Local backedge: affected/full equation evaluations | Global change: affected/full |
-   | --- | --- | --- |
-   | 8 / 32 / 128 | 24/45 · 24/189 · 24/765 | 30/30 · 126/126 · 510/510 |
-
-   Same sweep solver, excluding fixed entry input. Both still scan snapshots and clone facts. No
-   timings, production widening, semantic rewrite proof, real GC, machine placement or reload test.
-   Keep full repair for broad edits; smaller solver work alone cannot justify retained indexes.
+1. **Independent evidence.** [Topic 11](../../../../benchmarks/tools/optimizer_commit.rs) checks 10,000
+   edits by concrete lengths and forward reachability: 2,500 accepted, 7,500 refused without
+   mutation. Fewer equations do not price cloning, retained indexes, placement or GC.
 2. **First production comparison if selected:** keep projection and pass order fixed. Route memory
    and expansion through one full-check commit; remove separate publish paths and post-commit
    evidence insertion only after parity. Compare refusal then success against success alone with

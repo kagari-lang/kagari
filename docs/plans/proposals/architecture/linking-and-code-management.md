@@ -2,25 +2,21 @@
 
 ## Status and links
 
-**Candidate design, not a new contract.** Source and test audit at `abde5a652`.
+**Candidate design, not a new contract.** [Lifecycle evidence](../../../performance/architecture/lifecycle.md#old-units-current-routes-and-native-allocations).
 [Overview](../architecture-overview.md) · [04: admission](bytecode-and-verification.md) ·
 [Current ownership](../../../architecture/runtime/reload.md) · [07: activation](execution-engine.md) ·
 [07a: storage](execution-data-model.md) · [11: optimizer](native-optimizer.md).
 [Activation](../../../spec/module-activation.md), [patches](../../../spec/bytecode/patches.md),
 [JIT](../../../spec/jit.md) and [AOT](../../../spec/aot.md) govern behavior.
 
-**Recommend** one checked initial numbering rule, keep immutable actor views
-and exact computation leases, and test the existing metadata boundary before
-changing ownership. Invalidate the implementation that spent a proof, not the
-whole allocation. The standalone model (`code_retirement.rs`)
-tests these distinctions, not Kagari performance or concurrent correctness.
+Keep immutable views and exact leases. Share initial numbering independently.
+Invalidate the implementation that spent a proof, not the whole allocation.
+Test delayed cleanup under pressure before changing metadata ownership.
 
 ## Goal and non-goals
 
-A command may finish before compilation pays off. An editor can hold a cold
-callback through hundreds of edits. A service can keep unrelated kernels hot.
-Give all three the same answer to “which body?” without requiring the same
-backend, a program copy per actor or a scan of old editions on every edit.
+Let editors retain a callback across hundreds of edits and services keep
+unrelated kernels hot without copying a program per actor or scanning history.
 No wire or public SDK change, new loader, state migration, actor rendezvous,
 forced purge, on-stack replacement or general deoptimizer.
 
@@ -172,9 +168,7 @@ an uninstalled root, invalid evidence may not. No actor loans on the worker.
 | Unrelated installation advances the clock | Refresh visibility if needed. Never reject a semantic draft on that clock. |
 
 Keep link-time projection: [individual projection](../../../performance/runtime.md#projection-and-emission-controls)
-lost the sole closure candidate at PC 6. Separately, forced dynamic dispatch
-raised the managed handler from 163 to 429 ns. Neither control establishes
-minimum retained bytes. Price projected inputs separately from emitted text.
+lost the sole closure candidate at PC 6. Price inputs separately from text.
 
 **Proof boundary.** Today [Graph::assumptions](../../../../crates/kagari-codegen/src/compact/graph.rs)
 collects absorbed scopes and memory uses; [Cranelift's plan](../../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
@@ -196,6 +190,10 @@ all dependencies from surviving calls.
   uniqueness, including affected ancestors; an exact constructor needs no such
   assumption. Recompute affected recursive effects to stability. A newly
   collecting callee invalidates elided root protection, not just its address.
+  For [11's slice proof](native-optimizer.md#slice-exit-proof), replace a Script helper with
+  one calling an installed reentrant adapter. Remove affected shortcuts and maps
+  together from the successor. Keep old sites through cleanup; reentry sees the
+  pinned turn. Never infer provider compatibility from a reused tag or signature.
 - Keep [one reverse index](../../../../crates/kagari-runtime/src/compact/jit/tier/index.rs) from key
   to consuming IDs. Visit changed memberships, retired definitions and isolated
   retries. Test current and rebound proofs independently. Omitted-input hints
@@ -239,33 +237,30 @@ fallback keeps unchanged and exact mounted code, never starts a JIT.
   reconstruct admission from readable type data. An object containing a real
   callable is **not** a metadata-only control. Separate heap reachability,
   side-table sweep and provider lifetime from the object's nominal identity.
-- A detached projection has a weak unit. Only an exact lease can use detached
-  code. Rotate through expired rows on edits (up to `2 × retired + 64` probes)
-  and under budget pressure without another edit; recheck state and snapshot
-  before publishing cleanup. Remove rows, leaves and reverse memberships, not
-  other readers' pins. Charge worker text and tables once per allocation until
-  last release, including private siblings. Count directory pages and proofs
-  separately. AOT pins the actual library through the last mounted use.
 
-[Erlang/OTP](https://www.erlang.org/doc/system/code_loading.html) distinguishes local
-and qualified calls. Kagari selects even same-module ordinary recursion anew;
-never purge an old task to admit version three. [HotSpot 25 DependencyContext](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/code/dependencyContext.cpp)
-checks dependent nmethods for deoptimization and can defer freeing unlinked
-buckets. Borrow selective discovery, not active-frame deoptimization or a GC
-epoch as proof of code death. Here a new view denies future shortcuts while
-old views finish; index storage and executable allocations have different owners.
+### Last reader versus delayed cleanup
+
+[Real eager Cranelift](../../../performance/architecture/lifecycle.md#old-units-current-routes-and-native-allocations)
+kept 128 sampled helper batches after fixed actors or closures were released,
+full GC and 256 more entries. Further edits left just the shared initial batch
+by edit 9 or 2 respectively. A snapshot alone kept code without its Unit;
+parked work kept Units without comparable native growth. Do not split metadata,
+purge after N epochs or promise idle reclamation on that evidence.
+
+| Event | Owner and observable consequence |
+| --- | --- |
+| Last computation releases its selection | [10](async-and-scheduling.md#4-order-cancellation-by-the-decision-it-can-still-affect) owns terminal retirement; a cancellation request or wake is insufficient. A dropped closure root can still need GC. A detached projection has a weak Unit; expiry denies entry, not necessarily storage. |
+| Sweep removes an expired row | [Index](../../../../crates/kagari-runtime/src/compact/jit/tier/index.rs) rotates through at most `2 × retired + 64` on edits or 64 per worker reclaim. Recheck exact State and snapshot under the cursor; discard stale work. Remove leaves and reverse memberships too. Only the last indexed sibling removes that batch from directory totals. |
+| Final strong batch owner drops | [CompileResult](../../../../crates/kagari-runtime/src/compact/jit/tier.rs) refunds charged worker text and tables once, including reader-only retention. Eager foreground batches are not worker charges. Track directory growth separately. AOT keeps the DLL pinned through final use. |
+
+Like [HotSpot non-entry versus flush](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/code/nmethod.cpp#L1321-L1453),
+separate denying new routes from freeing storage. Use exact owners, not stack
+scanning or deoptimization. Weak expiry does not establish OS page release.
 
 ## Remaining steps and acceptance
 
-1. **Independent control.** Build `benchmarks/tools/code_retirement.rs` with
-   `rustc --edition 2024 --test -D warnings` and run the test binary. Six tests:
-   11/42/100, cancelled/foreign/sibling drafts and both worker orders. Under v3,
-   v1 code captured in v2 stamps 42 with v2; the wrong-environment mutant also
-   returns 42 but stamps v3. Metadata plus bindings retain zero replaced units;
-   a strong edge retains 1/16/128 until release. Fields outlive teardown; bindings
-   fail on a fresh link. Zero rows can still mean eight bytes until reader drop.
-   Serial Arc/Weak model, one unit per body, scanned rows, synthetic charge;
-   no lock scheduling, verifier, native execution, GC, RSS or speed evidence.
+1. **Control.** [Topic 06](../../../../benchmarks/tools/code_retirement.rs) checks both worker orders
+   and 11/42/100. Check the v2 stamp too: a wrong v3 environment also returns 42.
 2. **Land numbering alone.** Compare both views against stripped mixed-role
    vectors, fixed and patchable links, reordered replacements, narrow operands in large
    graphs, cancellation across skipped roles and failure before visibility.
@@ -273,28 +268,33 @@ old views finish; index storage and executable allocations have different owners
    [reserve failure](../../../../crates/kagari-runtime/src/vm/publication.rs), [queue](../../../../crates/kagari-runtime/tests/compact_facade/reload.rs),
    [interface](../../../../crates/kagari-runtime/src/vm/tests/interfaces.rs) and [AOT](../../../../crates/kagari-runtime/src/vm/tests/jit/aot.rs)
    oracles. Check replay, trap words, roots, effects and actual entry routes.
-3. **Prove ownership before splitting.** The [Result test](../../../../crates/kagari-runtime/src/vm/tests/result.rs)
-   observes revision expiry, not every unit. Repeat [R13](../../../review.md#r13--type-and-layout-provenance-retains-retired-code)
-   at those depths with no holder, descriptor, binding, retained report and DTO
-   separately versus idle/fixed actor, parked work, live callable and native
-   reader. Measure weak units, metadata reads, stale admission and bytes after
-   adoption, GC, pressure and teardown. If a metadata path pins code, replace
-   only that edge with its immutable facts; otherwise add no registry or split.
-4. **Gate native changes independently.** Extend [proof controls](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/facts.rs),
+3. **Pressure without edits.** Repeat 1/16/128 replacements with real eager
+   batches and separately charged Tiered batches. Compare holder drop + GC,
+   warm calls alone, then repeated unrelated optional worker demand at text
+   and table limits separately. Prove actual reclaim attempts past a live
+   prefix; compare an extra edit separately. Hold a sibling row, then only a
+   saved snapshot across unlink, then drop it and retry demand. Record weak
+   revision/Unit/batch witnesses, cursor progress, invalidations, active and
+   detached rows, unique indexed versus reader-only bytes, worker debits and
+   first successful retry. Never add overlapping sampled and indexed totals.
+   Reject premature refund, lost neighbor, stale reinstall or stalled progress
+   under repeated eligible pressure after final release. Isolate [R13](../../../review.md#r13--type-and-layout-provenance-retains-retired-code)
+   DTO/provider holders and mounted libraries separately through teardown.
+4. **Rolling backlog.** Keep the [alternating-reader gate](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs#L456-L488):
+   replace 512 cold projections across 23 images, rotating two Unit readers.
+   After each edit require at most `4 × 512` detached projections and **zero**
+   indexed batches. This fixture bounds backlog, not program size or live text.
+   Repeat with worker code and alternating snapshots: measure detached rows,
+   indexed batches and charged reader-only batches independently. Reject a sweep
+   that chases new arrivals forever or refunds code a reader can still reach.
+5. **Gate native changes independently.** Extend [proof controls](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/facts.rs),
    [shared refunds](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs) and the
    [two-order race](../../../../crates/kagari/tests/compact_jit/tiered.rs) with receiver-only edits,
    tag reuse and cancellation. Require `tick` 11 → 42 without stale reinstall,
    `heal` native at 17, exact old loops and progress after the last reader.
-5. **Price the whole path.** Alternate matched release pairs and A/A controls.
-   At fixed live data vary same-slot versus rotating edits, staggered actors,
-   shared proof fan-out and independent roots. Count touched 64-row pages and
-   radix paths, affected edges, backlog, unique live bytes and peak staging.
-   Hold changes and fan-out fixed while growing unrelated slots: neither page
-   copies nor proof visits should grow linearly with the installed program.
-   Reject [A4](../compiler-optimization.md)'s extra flat pointer per slot per revision
-   without a repeatable VM win; singletons already skip binary search. Separate
-   link, first result, patch, adoption, queue delay, recovery, warm and teardown.
-   [Prior reclamation](../../../performance/runtime.md#native-compilation-targets) cost
-   23.45 → 46.95 µs first use despite 157.5 → 158 ns warm. Reject hidden full
-   scans, unbounded dead history or shifted regressions. Use [1M/10M targets](../../../implementation-roadmap.md#proposed-operating-targets)
-   (resident leaf publication P95 ≤200/500 ms), not size ceilings.
+6. **Price the whole path.** Alternate Release pairs and A/A. Vary rotating
+   edits, staggered actors and proof fan-out. At fixed changes and fan-out,
+   growing unrelated slots must not cause linear page copies or proof visits.
+   Separate link, first result, patch, adoption, queue delay, recovery, warm
+   and teardown. [Reclamation](../../../performance/runtime.md#native-compilation-targets) doubled first use
+   despite similar warm results. Use [1M/10M targets](../../../implementation-roadmap.md#proposed-operating-targets), not ceilings.

@@ -8,7 +8,7 @@ use std::{
     num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Wake, Waker},
@@ -456,14 +456,17 @@ fn displaced_hint_cannot_skip_owned_cancellation_or_ready_notification() {
             let mut queue = Queue::default();
             let cleanup = catch_unwind(AssertUnwindSafe(|| {
                 let previous = slot.take();
+                if protected && owned_call {
+                    queue.step(Event::CancelRequest, Rule::Candidate);
+                }
                 if protected {
                     contain(|| drop(previous));
                 } else {
                     drop(previous);
                 }
-                if owned_call {
+                if !protected && owned_call {
                     queue.step(Event::CancelRequest, Rule::Candidate);
-                } else {
+                } else if !owned_call {
                     // Replacement found work already queued: notify the new hint.
                     queue.visible.hints += 1;
                 }
@@ -477,6 +480,108 @@ fn displaced_hint_cannot_skip_owned_cancellation_or_ready_notification() {
             assert_eq!(queue.cancelled, protected && owned_call);
             assert_eq!(queue.visible.hints, usize::from(protected && !owned_call));
         }
+    }
+}
+
+// Only the detached snapshot and its last owners are modeled here. The queue
+// history above independently checks coalescing, FIFO and stale notifications.
+struct Subscription(Option<Waker>);
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let hint = self.0.take();
+        contain(|| drop(hint));
+    }
+}
+
+struct TicketHint(Weak<Mutex<Queue>>);
+
+impl Wake for TicketHint {
+    fn wake(self: Arc<Self>) {
+        if let Some(queue) = self.0.upgrade() {
+            queue
+                .lock()
+                .unwrap()
+                .step(Event::CancelWake, Rule::Candidate);
+        }
+    }
+}
+
+#[test]
+fn retained_token_after_park_needs_a_live_route_and_isolated_fanout() {
+    for subscribed in [false, true] {
+        for isolate_each in [false, true] {
+            for release_first in [false, true] {
+                let queue = Arc::new(Mutex::new(Queue::default()));
+                let disposals = Arc::new(AtomicUsize::new(0));
+                let mut owners = vec![Arc::new(Subscription(Some(BrokenHint::waker(
+                    false, &disposals,
+                ))))];
+                if subscribed {
+                    let hint = Waker::from(Arc::new(TicketHint(Arc::downgrade(&queue))));
+                    owners.push(Arc::new(Subscription(Some(hint))));
+                }
+                let weak: Vec<_> = owners.iter().map(Arc::downgrade).collect();
+                for event in [
+                    Event::Register,
+                    Event::Park,
+                    Event::Check,
+                    Event::Arm,
+                    Event::CancelRequest,
+                ] {
+                    queue.lock().unwrap().step(event, Rule::Candidate);
+                }
+                let batch: Vec<_> = weak.iter().filter_map(Weak::upgrade).collect();
+                if release_first {
+                    owners.clear();
+                }
+                // A catch around the entire batch can suppress the error but
+                // still lose the final ticket. No producer reply rescues it.
+                contain(|| {
+                    for sub in batch {
+                        let notify = || sub.0.as_ref().unwrap().wake_by_ref();
+                        if isolate_each {
+                            contain(notify);
+                        } else {
+                            notify();
+                        }
+                    }
+                });
+                drop(owners);
+                assert!(weak.iter().all(|w| w.upgrade().is_none()));
+                assert_eq!(disposals.load(Ordering::Relaxed), 1);
+                let mut q = queue.lock().unwrap();
+                let delivered = subscribed && isolate_each;
+                assert!(q.cancelled);
+                assert_eq!(q.visible.hints, usize::from(delivered));
+                assert_eq!(q.visible.armed, !delivered);
+                assert_eq!(q.visible.fifo.pop_front(), delivered.then_some(Ticket::Old));
+                assert!(q.visible.fifo.is_empty());
+                if delivered {
+                    q.step(Event::Retire, Rule::Candidate);
+                    assert!(!q.registered);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn last_registration_release_is_isolated_on_either_owner() {
+    for release_first in [false, true] {
+        let disposals = Arc::new(AtomicUsize::new(0));
+        let owner = Arc::new(Subscription(Some(BrokenHint::waker(true, &disposals))));
+        let captured = Arc::downgrade(&owner).upgrade().unwrap();
+        captured.0.as_ref().unwrap().wake_by_ref();
+        let (first, last) = if release_first {
+            (owner, captured)
+        } else {
+            (captured, owner)
+        };
+        drop(first);
+        assert_eq!(disposals.load(Ordering::Relaxed), 0);
+        drop(last);
+        assert_eq!(disposals.load(Ordering::Relaxed), 1);
     }
 }
 

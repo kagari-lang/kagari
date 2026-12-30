@@ -2,27 +2,25 @@
 
 ## Status and links
 
-**Candidate design, not shipped layout.** Source baseline `abde5a652`.
+**Candidate design, not shipped layout.** Integrated evidence at `5400d80c9`.
 [Architecture overview](../architecture-overview.md) · [Managed memory](managed-memory.md) ·
 [Value semantics](../../../spec/value-semantics.md) · [Compact witnesses](../../../spec/bytecode/conformance.md#value-products) ·
 [Steps 24–26](../../value-layout.md) · [Native call design](../native-call-abi.md)
 
-**Decision to test:** choose storage per installed owner and transport per use.
-Prioritize removing temporary wrappers; independently compare field order for
-surviving scalar arrays. Do not activate ordinary object packing, change W6 or
-widen all calls on [standalone results](../../../performance/values.md#independent-scalar-layout-controls).
-[08a](value-storage.md) owns field order and mixed-array geometry.
+**Three independent decisions.** Change how an existing array is constructed,
+where its elements live, or how a consumer carries a snapshot. [08a](value-storage.md)
+owns the reference-run experiment and scalar placement; [09](managed-memory.md)
+owns reservation, GC eligibility and retirement. Here test the VM cost of
+transient four-field values. None requires a different heap or wider native ABI.
 [07a](execution-data-model.md) owns execution storage, [01](identity-and-types.md)
 identity, [14](standard-library.md) collection policy. The existing VL plan
 owns sequencing and integrated gates; this proposal adds no release steps.
 
 ## Goal and non-goals
 
-A parser should be able to return `Result<Span, Error>`, a spreadsheet to retain
-millions of coordinates and an editor to suspend a closure over a document without
-requiring users to know which values fit in registers. The parser cares about
-transient wrappers, the sheet about stride, the editor about retained edges. A
-single word-count rule cannot optimize all three. Include interpreter-only hosts.
+A parser returning `Result<Span, Error>` pays for transient wrappers, a sheet
+of coordinates for stride and a suspended editor for retained edges. A single
+word-count rule cannot optimize all three. Include interpreter-only hosts.
 
 Keep ordinary structs and arrays shared, even empty or all-`val` objects. A
 `value struct` has no identity even when boxed. Copying `(span, document)` saves
@@ -35,14 +33,7 @@ portable representation, public ABI or collection implementation is proposed.
 
 ### 1. One semantic value, several representations
 
-```text
-exact applied type + case + ordinal path               (immutable facts)
-               ├── owning storage: fields, element, capture, parked state
-               ├── VM positions: roots, scalar words, staging
-               └── machine uses: private computation, calls, exits
-                  actual producer → checked handoff → actual destination
-```
-
+Bind each representation to the exact applied type, case and ordinal path.
 For `old = rows[i]` followed by `rows[i] = replace(old)`, capture a logical
 snapshot, not a pointer into mutable backing. A later call can change or grow
 `rows`. Keep only a projection if every later use, including failure, observation
@@ -82,45 +73,14 @@ before filtering hidden fields. Do not grow a second layout graph or attach a
 descriptor to every object. Walk shared children in dependency order, bounding
 expansion, depth and arithmetic; recursive or unsupported storage stays indirect.
 
-Use the existing dependency-ordered graph, not a parallel type universe.
-Conceptual Rust shapes below replace the relevant placement decisions, not
-all containers. Names denote private roles, not new portable records.
-
-```rust,ignore
-// Existing Applications row: logical fields stay in declaration order.
-struct Component { ty: Ty, kind: Kind, first: Demand, demand: Demand }
-
-// Candidate, stored once per applicable physical owner, never per instance.
-struct Placement {
-    refs: usize,
-    scalar_extent: usize,
-    alignment: usize,
-    fields: Box<[Home]>, // indexed by logical ordinal, including hidden fields
-}
-
-enum Home {
-    Edge { slot: usize },
-    Scalar { byte: usize, kind: ArrayKind },
-    Child { byte: usize, recipe: Arc<Product> },
-    InlineWords { first: usize, width: InlineField },
-}
-```
-
-`scalar_extent` counts padded bytes relative to a separate scalar origin;
-`Edge` counts slots and `InlineWords` counts machine words in the existing
-word tail only. Only root-free children get `Child`. `Scalar` here denotes
-actual scalar kinds, never `Ref` or `Product`. Keep existing compact Product
-fields for arrays and `StoredField` for word owners. Resolve ordinals through
-`Case.fields` and `Component.first`, never index `Product.fields` by ordinal:
-a zero-word child can be omitted, while Unit has a word but zero bytes.
-The sketch is a union of
-roles, **not** a new array of fat enums alongside both. Preserve sparse tables
-when default placement suffices. Share pure placement calculation in Exec,
-not the verifier's visibility checks. Plain Point needs no `StructStorage` just
-for the default proof. Bind hot offsets at preparation, never
-look up a field name per operation. Runtime keeps installed recipes while
-used, not compiler trees or borrowed graph nodes. Measure table bytes and
-load costs before retaining any additional projection.
+Keep `StoredField` for edges (slot index) and inline tails (word spans);
+Product fields use byte offsets relative to the scalar origin, a scalar kind
+or a shared root-free child recipe. Resolve ordinals via `Case.fields` and
+`Component.first`, never by indexing `Product.fields`: a zero-word child may
+be omitted, while Unit has one word but zero bytes. Bind offsets at preparation,
+including hidden fields. Preserve sparse defaults; plain Point needs no extra
+`StructStorage`. Runtime retains installed recipes, not compiler trees. Price
+metadata and loading before retaining another projection.
 
 **Binding and reload.** Generate deterministically from checked applications,
 owner kind, exact installation evidence, target layout and fixed policy.
@@ -139,6 +99,25 @@ fails admission. An old closure uses its own descriptors and capture layout;
 ordinary calls use adopted slots. Linker selection, not bytes, chooses types.
 
 ### 3. Storage, transport and GC are independent
+
+**Repeat is a constructor, not a representation.** `dst = [seed(); count()]`
+evaluates seed then count exactly once. Root the snapshot across `count()`:
+it can allocate, reenter, replace the source or mutate its referent. A seed
+trap suppresses count; a count trap retains seed effects but no result.
+Even zero needs a fresh fixed array and retention checks. Two constructions
+have distinct identities. Copy the saved value into every slot: mutating a
+shared Cell is visible through all copies; replacing slot zero changes only
+that slot. A tuple or enum snapshot shares its contained edges too. Neither
+cloning, interning empty arrays nor calling `from_fn` implements [repeat](../../../spec/value-semantics.md#repeat-arrays-and-bulk-replacement).
+
+[08a's short run](value-storage.md#dynamic-reference-runs-construction-not-a-new-array-kind)
+changes only initialization of physical Ref tails. A successful constructor
+publishes a complete root, **not** an enclosing store. In `parent[i] = [x; n]`
+the saved receiver survives allocation; a failing final index check preserves
+prior effects and leaves the slot untouched. On success barrier the actual
+parent, even if it aged during construction. A fresh child grants no exemption
+for an existing parent. No generated reservation policy or partially visible
+array. Scalar Product arrays and VM homes are independent of this experiment.
 
 - **Storage.** For `Point { x: i32, y: i32 }` the [Product recipe](../../../../crates/kagari-exec/src/layout/storage/product.rs)
   gives an 8-byte element stride. A standalone compact [Fields object](../../../../crates/kagari-runtime/src/heap/storage.rs)
@@ -173,17 +152,12 @@ Keep target-width fallback. A present `PlayerId` can use every `u64` pattern.
 
 ### 4. Pay for an actual consumer
 
-[VM `prepare_arguments`](../../../../crates/kagari-runtime/src/vm/frame/boundary.rs)
-compares each mapped argument after selection. In contrast, on a declined
-[native entry](../../../../crates/kagari-runtime/src/vm/jit/call.rs),
-[`matching_inputs`](../../../../crates/kagari-runtime/src/vm/jit/boundary.rs) uses
-`all`: one incompatible home makes `adapt_arguments` materialize the entire
-grouped suffix. This buys one overlapping `copy_within` on a match. It does
-**not** establish how often partial matches occur. Try a retained caller with
-two groups, one matching Point and one incompatible home; first demonstrate a
-reachable mismatch. Count packs and charges versus all-match and all-miss.
-Only split profitable runs if staging survives overlap, stack growth, GC on
-the second conversion and cancellation. Otherwise keep the contiguous path.
+[VM](../../../../crates/kagari-runtime/src/vm/frame/boundary.rs) compares each
+mapped argument. At a declined native entry, [one mismatch](../../../../crates/kagari-runtime/src/vm/jit/boundary.rs)
+can materialize the entire grouped suffix instead of one overlapping copy.
+First demonstrate a reachable partial match from a retained caller. Count packs
+versus all-match and all-miss. Split only profitable runs that survive overlap,
+stack growth, GC on the second conversion and cancellation.
 
 [`Value::charge` and `pack`](../../../../crates/kagari-runtime/src/vm/frame/value.rs)
 walk only the selected case. A nested scalar product is already one tail;
@@ -195,17 +169,23 @@ without an intervening poll and publish once. A child-only quota must fail
 before allocating it. A later allocator failure must not publish a partial
 result; do not promise rollback of completed effects or committed collections.
 
-[Root retirement](../../../../crates/kagari-runtime/src/vm/roots.rs) consumes a
-publication once and spares the output. [Parking](../../../../crates/kagari-runtime/src/vm/parking.rs)
-keeps indexed `ParkedRef` copies for restore and a rooted aggregate for tracing;
-`root_refs` orders program edges before watch-only edges, unlike the saved index
-order. Dropping either copy is not a deduplication. Compare indices into one
-traced owner against current restore cost, including omitted Host-ineligible
-watches, repeated aliases, scalar prefix bytes and failed resume. No machine
+[Retirement](../../../../crates/kagari-runtime/src/vm/roots.rs) spares the output.
+[Parking](../../../../crates/kagari-runtime/src/vm/parking.rs) restores by index
+but traces program edges before watch-only edges. Do not drop either mapping.
+Test aliases, omitted Host-ineligible watches and failed resume. No machine
 address survives suspension. Preserve selected bodies and environments while
 ordinary inner calls [select current code](../../../spec/module-activation.md#live-installations-and-call-selection).
 
 ### 5. Wide snapshots and escaping uses
+
+[Installed row evidence](../../../performance/architecture/consumers.md#verify-the-representation-before-interpreting-cost):
+for 1,048,576 four-field value structs the VM charged 48 MiB on a read pass
+and 192 MiB on update (two reads and two replacements per row), at **both**
+24- and 16-byte strides. Three-field controls and JIT traversals at either
+width allocated nothing warm. These are invocation totals, not retained bytes
+or proof of each site. Tuples used Ref arrays: one shared seed can suffice on
+repeat while two replacements per row still allocate in both engines. Exclude
+them from the Product experiment. Missing `ArrayGroup` does not imply a box.
 
 **First execution experiment:** separate a complete scalar projection from
 `GroupLayout::Product`. Derive once per eligible application from already
@@ -220,18 +200,27 @@ any transport proof, validate physical leaf kinds and offsets independently in
 reject `[2,8]` before commit. Constructor slots do not identify flattened leaves.
 
 **Deferred per [roadmap](../../../implementation-roadmap.md#value-layout-and-allocation).**
-For a root-free wide `Particle`, try a verified VM scalar range `(base, width)`
-in charged frame storage instead of constructing a managed object at each read.
-Keep one canonical VM layout per application/environment. Reserve all live
-ranges and maximum outgoing extents before entry. Store indices across growth;
-copy from the installed element codec into the snapshot, not a borrowed heap
-slice. `old = data[i]; mutate(data); use(old)` must read the saved words. No
-lazy reread after an unknown call. A later optimization can keep just `x,vx`
-for a proven private update only if all other fields come from the correct
-snapshot and no alias can observe partial replacement. Replacing in place is
-not a field mutation permission. Measure copies and frame pressure against
-current managed storage, including `identity` in both directions. Keep managed
-fallback for unsupported shapes; a real post-entry limit fault is not a miss.
+Start with flat root-free four-scalar Products, not arbitrary wide values.
+Hold declaration, installed stride and native eligibility fixed.
+
+1. **Exec** derives a complete ordered scalar projection for the exact application
+   and environment. **Bytecode** assigns checked `(base, 4)` scalar ranges to
+   locals and stages, no root bits or new group. Reserve live ranges, overlap
+   scratch and maximum outgoing spans in charged execution storage before entry.
+   Use indices across growth. Keep unsupported applications managed throughout.
+2. **Runtime** currently [checks occupancy then prices and boxes a read](../../../../crates/kagari-runtime/src/vm/arrays.rs#L477-L493).
+   Instead check receiver, index, bounds and occupancy at that PC, decode all
+   four words through the installed codec into a private range, then commit
+   to the home. `old = data[i]; mutate(data); use(old)` returns saved words;
+   never keep a heap slice or reload unchanged fields from the edited row.
+3. Construct replacements in logical order, staging through overlap and all RHS
+   effects. Check the actual destination at the store PC, then encode one full
+   row without interruption. No right to mutate a field in place. A failed store
+   leaves the old row, not half the new row; a later trap retains a completed edit.
+4. Copy matching ranges directly; at a real managed consumer validate and pack
+   once at its boundary. Never defer a required construction across an effect.
+   Check transfers through `identity` in both directions. A post-entry execution
+   limit is a fault, not permission to restart using managed storage.
 
 Eligibility requires all of the following **before** any wide home is selected:
 
@@ -244,16 +233,23 @@ Eligibility requires all of the following **before** any wide home is selected:
   domains, coordinates and cases, not optional native transport equality.
 - Require range-aware construction, import, export, charging, packing, statics,
   Host results, running and [parked Watch](../../../../crates/kagari-runtime/src/vm/parking.rs).
-  Never slice fixed `Value` arrays at seven. [Cancellable Buffer reads](../../../../crates/kagari-runtime/src/vm/native/buffer.rs)
+  Never index fixed `Value` arrays past three. [Cancellable Buffer reads](../../../../crates/kagari-runtime/src/vm/native/buffer.rs)
   need charged private staging through exit checks or a prepared general path;
   cancellation after decode must not overwrite a destination. Cross grouped
-  Point and ungrouped Particle in both directions, including retained/declined
+  Point and ungrouped four-word rows both ways, including retained/declined
   entries. A VM range cannot be returned into a retired child's storage.
-- For `p=data[i]; log=1; publish(p)` test low quotas. Preserve required
-  construction at its operation; eliminated temporaries incur no synthetic
-  charge. If the first real allocation is now at publication, its failure
-  leaves `log=1`. Assert actual fault sites and prior effects separately from
-  the change in allocation slope. Do not move a required failure across effects.
+- For `p=data[i]; log=1; publish(p)` [charge actual storage](../../../spec/runtime.md#L109-L118).
+  If the first real allocation is now at publication, its failure leaves `log=1`.
+  Assert the fault PC and prior effects; do not move any required allocation.
+
+**Falsifier.** First attribute allocations by PC outside timing. Compare the
+same stripped traversal with managed and range homes at each fixed stride,
+then cross placement independently. Predict zero per-row managed allocations
+for private read **and** update, no change to retained array charge, and no
+new boxes on the three-field or JIT controls. Report frame peak, dispatch,
+copies, materializations and actual fault sites with a forced escape and tight
+stack. Keep managed homes if the slope persists or the extra execution storage
+and conversions erase the application win. A smaller repeat is not evidence.
 
 **Durable uses.**
 
@@ -271,31 +267,29 @@ Eligibility requires all of the following **before** any wide home is selected:
 
 ### 6. What the evidence rules out
 
-**Reject** retiring VM spans on JIT scalar replacement parity alone, as in
-[A4](../compiler-optimization.md). [Historical Windows work counts](../../../performance/values.md#value-transfer-consolidation-results)
-show `nested(1024)` falling from 1,025 objects to zero on both engines, but
-`advance(1024)` still at 2,053 VM versus four JIT. Conversely, unpacking an
-already stored value across `identity` [raised 30,000 objects to 40,000](../../../performance/values.md#real-calls).
-These are controls, not current speed estimates. A managed handoff when both
-ends already need it requires explicit retention before VM import clears the
-cell. Measure dispatch and frame bytes even at zero boxes.
+**Reject** retiring VM spans on JIT parity alone [as in A4](../compiler-optimization.md).
+[Earlier `advance(1024)`](../../../performance/values.md#value-transfer-consolidation-results)
+still allocated 2,053 VM objects versus four JIT. Conversely, unpacking across
+[`identity` raised 30,000 to 40,000](../../../performance/values.md#real-calls).
+If both sides need a managed value, retain it before VM import clears its cell.
 
 **Defer** blanket [scalar packing](../gc-heap-and-collections.md). On x64
 [SomVector](../../../../benchmarks/suites/awfy/som/vector.kgr) has a reference and
-two `i32`s: 32 → 24 raw bytes still costs 32. Compare an intervening size class
-and a long-lived many-field case first. [HotSpot's field builder](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/classfile/fieldLayoutBuilder.cpp)
-groups fields with reference maps; Kagari already splits traced tails. Borrow
-[Swift's size/stride and spare-state distinction](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst),
-not its ABI: vacancy, exact roots and installed layout continuity still apply.
+two `i32`s: 32 → 24 raw bytes still costs 32. Compare a class transition first.
+Like [Swift](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst),
+distinguish size, stride and spare states; retain Kagari's vacancy and root rules.
 
 ## Remaining steps and acceptance
 
-1. Run the independent model (`value_layout.rs`) with
-   `rustc --edition 2024 --test -D warnings benchmarks/tools/value_layout.rs -o target/value_layout_tests.exe`
-   then `target/value_layout_tests.exe`. Check offsets, aligned extents, nested
-   copy and mixed slot ownership. This is not an implementation of GC, type
-   checks, codegen or hot reload. [Measurements](../../../performance/values.md#independent-scalar-layout-controls)
-   separate layout-only evidence from actual engine work.
+1. `uv run python benchmarks/tools/architecture_models.py 08` checks slot
+   coverage, layout, nested copy and mixed IDs, not execution or GC. Extend
+   [repeat tests](../../../../crates/kagari-runtime/src/vm/tests/mutations.rs#L142-L275)
+   from scalar failure to physical Ref: expect log `12` even at zero, on a
+   collecting miss, `ArrayTooLong` at 2³², quota refusal and injected allocation
+   failure. Check the exact PC, old destination, staged roots and retry. Cross
+   [Host rejection](../../../../crates/kagari-runtime/src/vm/tests/host.rs#L637-L674)
+   with zero and overflow; prove first-fault order, no duplicate effects and
+   no new root on failure. Test fresh empties and shared mutable identity.
 2. Preserve [snapshot and commit order](../../../spec/value-semantics.md#value-struct-snapshots):
    a receiver is saved before arguments; a projected destination is resolved at
    commit. Check [shared edges and failed stores](../../../../crates/kagari-runtime/src/vm/tests/products.rs)

@@ -18,8 +18,8 @@ must survive. Do not demand equivalence to the old call, compiler provenance or
 source expressibility. The same rule covers interface dispatch, closures,
 products and suspension. Offline inspection needs no engine or installed service.
 
-**Decide now:** keep one whole-graph admission and the existing flow solvers;
-consume the proof into a separate, installation-specific preparation step.
+**Decide now:** admit independent graphs in full. Keep the flow solvers;
+consume owned evidence into a separate, installation-specific preparation step.
 **Experiment separately:** move shared suspension maps to the body. Do not add
 an IR, persistent proof cache, wire certificate, lazy admission or trust tier.
 
@@ -139,18 +139,10 @@ scalar prefix, root registration and restoration separate from this analysis.
 
 ### 4. Test one owner per suspending body
 
-Today each `ParkLiveness` stores `pc`, `ordinal` and two optional `Arc<Maps>`;
-the maps themselves are already shared. [Projection::link](../../../../crates/kagari-runtime/src/code/control.rs)
-relocates the Await record **at ordinal** to the site's array index. No individual
-site needs to outlive its body. Candidate private shapes, not serialized records:
-
-```rust,ignore
-struct Site { pc: u32, ordinal: u32 }
-struct Run { first: u32, end: u32, bits: u64 }
-struct Maps(Vec<(usize, Vec<Run>)>);
-struct ParkTable { sites: Box<[Site]>, program: Maps, watches: Maps }
-// One Option<Box<ParkTable>> per body; None iff no Await.
-```
+Today `ParkLiveness` repeats two optional `Arc<Maps>` per site; the maps are
+already shared. [Projection::link](../../../../crates/kagari-runtime/src/code/control.rs) relocates Await **at ordinal** to a site
+index. Trial one private `Option<Box<ParkTable>>` per body, absent without Await.
+Store a boxed slice of `(pc, ordinal)` pairs and both maps of word → runs.
 
 Build the same ordered sites and runs. Publish each map once after its solve;
 clear the optional map once per affected body on downgrade. Move the table with
@@ -160,28 +152,20 @@ word then containing run using **that site's ordinal**, subtract overlap at read
 No table ID in the wire or global side table. A saved frame borrows through its
 retained selection, never through a new occupant of the same ordinary slot.
 
-Standalone model (`verified_facts.rs`): compare a
-word-wise backward worklist and run queries with independent **forward** searches
-from each reachable suspension for a use before replacement. Enumerate all 1,024
-pairs of successor subsets at two nodes of a five-node graph. Independently check
-product Watch eligibility by entry closure. A [dead Watch](../../../../crates/kagari-bytecode/src/verify/origins.rs)
+`verified_facts.rs` compares backward demand with independent forward searches
+for use before replacement across 1,024 graph variants. A [dead Watch](../../../../crates/kagari-bytecode/src/verify/origins.rs)
 even in a later body without Await drops earlier watch-only bits, not program
-roots. Assume initialized slots and well-formed single-step watches. Cover dead
-gaps, destination kills, 63→64 remap, omitted bit, PC/ordinal confusion and 16,384
-repeated awaits (one run, last site dead). No decoding, production block summaries,
-interval validation, allocation failure, actual GC or publication in the model.
+roots. Cover gaps, kills, 63→64 remap, PC/ordinal confusion and 16,384 awaits
+(one run, last site dead). Initialized slots and single-step watches; no decoder,
+production block summaries, allocation failure, actual GC or publication.
 
 **64-bit header model:** `16 + 24S + 40M` → `8 + (S > 0 ? 64 + 8S : 0)` bytes
 for `S` sites and `M` nonempty maps. Count two word-sized Arc counters; exclude
 common buffers, slack, rounding and enclosing padding. Not a heap measurement.
 
-| S / M | Current → candidate bytes | Control |
-| --- | ---: | --- |
-| 0 / 0 | 16 → 8 | No table allocation |
-| 1 / 0 | 40 → 80 | Extra allocation, worse |
-| 1 / 1 | 80 → 80 | Tie before indirection |
-| 1 / 2 | 120 → 80 | Both maps present |
-| 16,384 / 1 | 393,272 → 131,144 | Same single run |
+No sites: 16 → 8. One site: 40/80/120 → 80 with zero/one/two maps, **worse**
+for empty and a tie before indirection for one. At 16,384 sites with one map:
+393,272 → 131,144.
 
 Do **not** assume fewer headers speed up lookup. [Historical controls](../../../performance/scale/verification.md#forward-state-suspension-and-watch-replay)
 put the repeated case at 4,994,276 additional peak requested bytes, but dense
@@ -246,15 +230,31 @@ without borrowing a seal during preparation or exposing rewritten flow to captur
 
 ### 6. Invalidate at the transformation, not by a universal cache key
 
-- **Independent input:** always verify, including prior-process cache hits. Only a
-  fresh [verify_export](../../../../crates/kagari-bytecode/src/artifact.rs) round trip
-  can carry this proof by reopening actual suppliers and comparing the entire
-  resolved graph, optional records and float bits included. A different valid graph
-  gets full verification and `same = false`, not association with the compiler.
+**Distinguish three entries.** [100k split](../../../performance/architecture/projection.md#100k) reported 8,562 full
+verification slots for both a one-body patch and a forced 7,429-body emission.
+The former includes the **old** application, the latter the **new** one; both
+include 1,133 provider slots. Sibling retry paid 15,991. These directory counts
+measure neither dirty rechecks nor export bytes. [05](build-and-incremental.md) could avoid one old
+pass on an ineligible edit, not the following independent admission.
+
+- **Fresh input:** [verify_delivery](../../../../crates/kagari-bytecode/src/artifact.rs) decodes and resolves the actual set
+  and runs whole-program verification, including on a prior-process exact hit.
+  A record bound to ordered bytes only nominates an optional base. After edit
+  eligibility require admission, preserved diagnostics, manifest and compatible
+  overflow before deriving contracts. An unusable optional base can miss; never
+  run defective required input or convert cancellation into a miss.
+- **In-process export:** `verify_export` reopens the actual encoded set. Compare
+  root, entry, overflow, modules, bodies (including float bits), source manifest,
+  reflection and reload. Check delivery kind separately. Only exact resolved
+  equality carries the proof. A different graph requires full verification; even
+  success returns `same = false`. Only equality with preserved diagnostics lets
+  [PackageProduct](../../../../crates/kagari/src/engine/source/driver/incremental.rs) bind a pending record once. This proves neither
+  byte-for-byte reproducibility nor permission to install.
 - **Offline [rebuild](../../../../crates/kagari-bytecode/src/verify/rebuild.rs):** consume
   a checked base under fixed demand, directory, incoming contracts and captures.
   Limit local replacement to ordinary bodies with unchanged ref banks. Remap
-  literals in emission order, relocate origins, recheck catalog and sections and
+  literals in emission order per changed owner, append its exported suffix and
+  rebase all referring exports. Relocate origins, recheck catalog and sections and
   replace **all** body facts in affected pool owners and shifted diagnostic users,
   including unchanged words. Rebuild sorted candidate indexes. Changed width,
   unsupported references or uncertain locality require normal assembly or full
@@ -276,25 +276,28 @@ without borrowing a seal during preparation or exposing rewritten flow to captur
 
 ## Remaining steps and acceptance
 
-1. Run `rustc --edition 2024 --test -D warnings benchmarks/tools/verified_facts.rs -o target/verified_facts_tests.exe`
-   then `target/verified_facts_tests.exe`. For integration retain the independent
+1. Run `uv run python benchmarks/tools/architecture_models.py 04`. Retain the independent
    [dense cyclic and window tests](../../../../crates/kagari-bytecode/src/verify/tests/async_cases.rs),
    [chapter 14](../../../spec/bytecode/conformance.md), raw rewrites and patch-only
    references. Require identical rule, record, PC, F6 disposition and cancellation
    under one/many workers; compare forced-GC results, effects, watches and cleanup.
-2. Move iteration/group/frame policy first; switch initial, patch and offline
+2. Extend [artifact controls](../../../../crates/kagari-bytecode/src/artifact/tests.rs): compare rebuilt facts with full admission,
+   replace words under equal signatures, shift only debug sites, swap companions
+   and reopen a different valid graph. Assert fresh rejection vs no association;
+   change installed providers under identical bytes and require fresh B2. Count
+   old/new full passes, directory visits, remapped operands, `compact.rechecked_slots`,
+   reopened bytes and `delivery.recheck` separately from link and first use.
+3. Move iteration/group/frame policy first; switch initial, patch and offline
    consumers together. Remove bound fields from the seal, implicit flow selection
    and old entrypoints. No duplicate lifter. Preserve [F7](../../../spec/bytecode/encoding.md#limits-and-invalidation):
    checked growth, per-body amplified work, separate Watch work and fresh allowances
    per required placement. Optional native decline before entry still owes VM roots.
    Required exhaustion fails before publication. No project-wide count gate.
-3. Measure matched cold/reused tiny CLI and [broad](../../../performance/scale.md#clean-build-and-source-free-vm)
+4. Measure matched cold/reused tiny CLI and [broad](../../../performance/scale.md#clean-build-and-source-free-vm)
    deliveries, stripped/debug/reloadable, VM and native. Separate SDK handoff,
    decode, admission, provider install, placement, first result and warm parking.
-   [Historical CLI](../../../performance/startup.md#cli-stage-isolation) medians were
-   16.91 ms app verification, 42.32 ms provider setup including platform checks,
-   4.32 ms link, not a removable 347 ms verifier tax. [BL06](../../../implementation-roadmap.md#modular-bytecode-and-applications)
-   stays open. Require lower aggregate retention on real site distributions and
+   Keep [provider setup](../../../performance/startup.md#cli-stage-isolation) separate from application verification.
+   [BL06](../../../implementation-roadmap.md#modular-bytecode-and-applications) stays open. Require lower retention and
    no peak, first-use or park regression beyond paired noise, including one-site
    empty bodies and dense changing masks. Only then remove per-site Arcs and
    downgrade walks; keep both analyses.

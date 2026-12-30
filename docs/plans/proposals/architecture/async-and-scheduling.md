@@ -2,298 +2,318 @@
 
 ## Status and links
 
-**Decision proposal, not a shipped budget or fairness guarantee.** Source baseline
-`abde5a652`. [Overview](../architecture-overview.md) · [07 · Engine](execution-engine.md) ·
-[07a · Storage](execution-data-model.md) · [Current driver](../../../architecture/runtime.md#owned-task-driving) ·
+**Proposal, not shipped behavior.** [Lifecycle witnesses](../../../performance/architecture/lifecycle.md)
+and [handoff controls](../../../performance/architecture/handoff.md) exercised `5400d80c9`.
+[Overview](../architecture-overview.md) · [07 · Engine](execution-engine.md) ·
+[07a · Storage](execution-data-model.md) · [13 · Host](host-and-sdk.md) ·
+[Current driver](../../../architecture/runtime.md#owned-task-driving) ·
 [Execution](../../../spec/execution.md#owned-interpreter-driving) · [Host API](../../../spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
 
-**Recommend one opt-in, dispatch-counted outer drive.** Retain drain semantics,
-actor-local execution, durable tickets and registered roots independently of JIT.
+**P0: repair the drain.** Connect each owner's token to its tickets through
+retirement, recheck at park, isolate notification failures and preserve owned
+cancellation on disarm. External subscriber isolation needs an explicit contract.
 
 ## Goal and non-goals
 
-Let editors check input between jobs and services retire one request without
-cancelling shared work. Rust owns IO, deadlines, inbox pressure and shutdown.
-`Runtime` is `Send`, not `Sync`: transfer only outside active loans. No concurrent
-heap access, preemption, durable snapshots or rollback of external IO.
+A cancelled waiter must retire without its producer's help. A broken Host wake
+must not strand other waiters or let a later reply run a cancelled continuation.
+Rust owns IO, admission pressure, deadlines and scheduling the next drive.
+`Runtime` is `Send`, not `Sync`; one driver owns the heap. No rollback of IO,
+preemption, fairness promise, new executor, format change or larger task cap.
 
 ## Key decisions and invariants
 
 ### 1. Define the turn at the outer driver, not in dispatch
 
-Today [`await_call`](../../../../crates/kagari-runtime/src/api/runtime/driving.rs) calls
-`drive_ready()` **before** reading its own outcome. In FIFO `[A, B]`, A can
-publish an answer and B then loop forever in the same Rust poll. An alias can
-see A's success; the caller has not returned. A [Rust Waker](https://doc.rust-lang.org/std/task/struct.Waker.html)
-requests another poll, not an interrupt. A budget of two still loses here.
+Keep one [`Vm::drive`](../../../../crates/kagari-runtime/src/vm/driver.rs). Check the
+one-activation watchdog even on an empty drive. If runnable, adopt once before
+pop; failure leaves work queued. Keep the revision and native cutoff through
+conversion and reentry. Fixed actors do not follow patches. Observation disables
+JIT throughout; instruction events cover only Host Script invocation roots.
+Drain FIFO to quiescence. Finish each dispatch, including expiry arbitration,
+park or retirement and publication, before another pop. Task faults are outcomes.
 
-**Candidate SDK:** `Runtime::drive_turn(&mut self, limit: NonZeroUsize)` returns
-`Result<DriveStatus, ExecutionError>`. Manual, unobserved, no target handle or
-stored credit. Route it and both drains through one [`Vm::drive`](../../../../crates/kagari-runtime/src/vm/driver.rs)
-with a local `Drain | AtMost(NonZeroUsize)` stop policy. No change to
-`drive_ready`, `drive_observed`, `drive_async`, `call_async` or their drop rules.
-
-1. Take the [one-activation watchdog](../../../../crates/kagari-runtime/src/api/runtime.rs)
-   even on an empty drive. Reject expiry; return Idle/Waiting without adoption
-   if nothing is ready. Otherwise [adopt](../../../../crates/kagari-runtime/src/vm.rs)
-   **once before pop**. Failure leaves work queued. Keep that revision and
-   native publication cutoff through all slices, conversions and reentry.
-   Fixed actors do not follow patches. An observed drain withholds JIT even
-   from branches and callbacks; only Host Script roots get instruction events.
-2. Check expiry before each pop. One successful FIFO pop costs one dispatch,
-   including a cancelled item, branch, frameless parent or requeued ticket.
-   Run to actual wait or terminal result. No charge for admission, ready await,
-   inline Future entry, call, reentry, wake, GC or synchronous sibling cleanup.
-   E.g. queued `join` with two immediately completing children can cost **four**:
-   parent parks, left completes, right closes group, parent packs the result.
-3. Sample expiry after the slice. If expired, interrupt it, finish cleanup and
-   return drive error even at the limit. Otherwise commit the wait (§4) or
-   retire and publish **before** stopping. Task faults are outcomes, not drive
-   errors. Never cut through conversion, group closure or a mutation commit.
-4. On limit or empty pop resample status: nonempty FIFO → `Runnable`, no active
-   tasks → `Idle`, else `Waiting`. Not a promise about the next instant. Inspect
-   outcomes independently, service inbox/shutdown, schedule another turn on
-   `Runnable`; arm on `Waiting`. Even limit one cannot preempt B if it runs first.
-
-**Observable difference.** A's Host callback publishes v2 during a v1 drive. B
-already owns v1 `10 + helper()`. Draining gives 11 with helper v1 = 1. Splitting
-after A permits [adoption](../../../spec/module-activation.md#live-installations-and-call-selection):
-B gets 42 with helper v2 = 32, **not** its replacement body `return 100`.
-`read_outcome_with_cancel` on success also calls `vm.admit`; decoding can fail
-independently of the cached reply. Do not hide new turns inside a poll.
-Reject target-priority dequeue and automatic yields at calls, backward edges,
-allocation or repeated ready awaits. A voluntary Script yield needs a separate
-verified suspension contract. A hard stop needs isolation.
+[`await_call`](../../../../crates/kagari-runtime/src/api/runtime/driving.rs) drains before
+reading its target. In `[A, B]`, A can publish and B spin forever in one poll.
+No hidden yield: if A publishes v2, splitting permits [adoption](../../../spec/module-activation.md#live-installations-and-call-selection).
+B's retained v1 `10 + helper()` gives 42 with v2 helper 32, not the drain's 11
+with v1 helper 1, nor the replacement body's 100.
 
 ### 2. Keep the scheduling graph private and admission transactional
 
-Keep the lazy boxed `TaskRuntime` on `Vm`, not in the SDK or installation.
-[`task`](../../../../crates/kagari-runtime/src/task.rs) owns cross-thread controls,
-not phases. No actor pointer in a wake, Script policy in generic
-[cancellation](../../../../crates/kagari-base/src/cancellation.rs) or new portable records.
+`kagari-runtime` owns the lazy boxed `TaskRuntime` on `Vm`, not on an SDK
+handle or installation. [`task`](../../../../crates/kagari-runtime/src/task.rs) owns
+cross-thread controls, not phases. No actor pointer in a wake or Script policy
+in `kagari-base`.
 
 | Actor-local owner | Contents and last use |
 | --- | --- |
 | `TaskRuntime` | Ready queue, scope authority, checked monotone IDs, task and group maps, bounded events. Count active tickets including provisional and running work, not map length. |
-| `Task` | `Arc<Ticket>`, `TaskOwner`, transferable phase. Host: handle, optional membership, exact successful Return site through arbitration. Script: scope subscription, rooted Task, state and origin. Branch: group ID, input index, depth and group token. |
-| `Phase` | `Entry(Selection)`, `Cold(slot, root)`, [Endpoint](../../../../crates/kagari-runtime/src/vm/driver/endpoint.rs) with optional registration, [Pair](../../../../crates/kagari-runtime/src/vm/driver/join/owned.rs) cold or waiting, or `Waiting(ParkedChain, ParkedWait)`. Only the last has inspectable suspended frames. |
-| `JoinGroup` | Two branch IDs, two optional rooted outputs, policy, control, parent cancellation subscription. Group key is the first branch ID in a separate map, not ownership of that branch's result lifetime. |
+| `Task` | `Arc<Ticket>`, owner and phase. Host: handle, optional membership and successful Return site through arbitration. Script: scope subscription, rooted Task, state and origin. Branch: group ID, input index, depth and group token. |
+| `Phase` | Selected entry, rooted cold input, [Endpoint](../../../../crates/kagari-runtime/src/vm/driver/endpoint.rs), [Pair](../../../../crates/kagari-runtime/src/vm/driver/join/owned.rs) or `Waiting(ParkedChain, ParkedWait)`. Only the last has suspended frames. |
+| `JoinGroup` | Two branch IDs, optional rooted outputs, policy, control and parent cancellation subscription. First branch ID keys a separate map; that branch need not stay alive. |
 
-**Reserve before claim.** `create_future` captures now; `submit` runs the factory
-once; `start_entry` queues the selected entry itself. Receiver/argument effects
-survive rejection. Authenticate actor, scope and exact output; validate cold
-single-use inputs and retention. Host scope/submit reject direct Endpoints;
-[Script spawn](../../../../crates/kagari-runtime/src/vm/driver/script.rs) accepts them,
-prepares Task and `Ok` together and distinguishes `SpawnError` from faults.
-One layer only. No body runs at admission. After success even a handler trap
-or discarded handle leaves work with its scope, not the spawning task.
+**Reserve before claim.** Check actor, scope, output, single use and retention.
+Host scope/submit reject direct Endpoints; [Script spawn](../../../../crates/kagari-runtime/src/vm/driver/script.rs)
+accepts them, prepares Task and `Ok` together and separates `SpawnError` from
+faults. Rejection preserves argument effects; admission runs no queued body.
 
-- Factor the existing `admit_with`, `admit_script` and [pair admission](../../../../crates/kagari-runtime/src/vm/driver/join.rs)
-  rollback into a private `Reservation<N>` owning provisional tickets until
-  commit. Preserve queue placement, including parent before branches; no pop
-  during preparation. Reserve IDs, map/deque room, result roots, registrations
-  and subscriptions; recheck applicable caller and scope cancellation. Drop on
-  failure retires reservations, not cold inputs. Keep owner-specific error mapping.
-- A queued pair needs parent **plus two** immediate tickets. Validate distinct
-  operands and reserve both before either transfer. Register the parent before
-  claims. Commit without allocation, collection or callbacks between transfers.
-  A running await already has a ticket; a nested pair branch claims its outer
-  layer now but expands only when driven. Failure then is not admission rollback.
-- Today `drive` removes the running record. A callback can spawn into the freed
-  capacity before reinsertion. For a no-allocation park commit, try
-  `HashMap<TaskId, Option<Task>>`: take to `None`, release the map borrow, run
-  locally, refill by ID or erase on terminal/unwind. No pointer across rehash.
-  Keep the dispatch cleanup guard and running owner **outside** the map. Treat
-  the marker as running, not a second wait or a missing producer. Require a
-  spawn-at-capacity witness before changing storage; a marker is not a GC root.
+**Durable cancellation route (proposed).** In `admit_with`, `admit_script` and
+[`admit_join`](../../../../crates/kagari-runtime/src/vm/driver/join.rs#L279-L351), reserve IDs,
+map/deque room, roots and tickets. Before exposing the owner, forwarding into
+it or claiming inputs, subscribe each ticket to its **original owner token**:
+Host `TaskControl.token`, Script `ScriptTask.cancel`, both branches to their
+shared `JoinControl.cancel` (repeat for nested groups). Keep one strong
+`CancellationSubscription` per `Task` across dispatch, every park and resume,
+not on the handle or in a phase. Base holds a weak registration; its waker
+holds only `Weak<Ticket>` and upgrades to notify. No actor, heap, strong cycle
+or reverse cancellation. Retain scope/parent forwarding and cause recording;
+use this route instead of map lookup or duplicate explicit ticket wakes.
 
-**Two graphs.** For `try_join(fetch(), observe(shared))` cancel the sibling
-before publishing the first observed business `Err`, not `shared`. `join` keeps
-`Err` as data; both preserve input order on paired success. On execution failure
-or parent cancellation recursively retire owned descendants, release unused
-outputs and unsubscribe before group publication. Forward cancellation to a
-running branch via its token, not by waiting for a parent dispatch. For cycles
-walk **both** owning children and nonterminal Task waits; compare the running
-waiter ID before map lookup. Reject self/back paths as `TaskWaitCycle`, not a
-diamond, an already terminal dependency or an invalid initial producer.
+Register then recheck (§4); cancellation during setup can only coalesce on a
+provisional Queued ticket. Check caller and scope admission separately. On
+failure retire all provisional tickets, release subscriptions, registrations
+and roots, preserve errors and leave cold inputs unclaimed. On normal retirement
+mark Retired before releasing the subscription; an in-flight wake is harmless.
+A queued pair needs parent **plus two** immediate tickets. Validate distinct
+operands and register the parent before claims; no allocation, collection or
+callbacks between transfers. A running await already has a ticket. Failure to
+expand a nested pair later is not admission rollback.
+
+**Two graphs.** `try_join` closes the sibling before publishing the first observed
+`Err`; `join` keeps it as data. Preserve input order. On fault or parent cancel
+retire owned descendants, not independent Tasks they await. Release unused outputs
+and subscriptions before group publication. Detect `TaskWaitCycle` across both
+graphs, comparing the running ID before lookup; allow diamonds and terminal waits.
 
 ### 3. Linearize wake, park and host sleep separately
 
-Keep [`FutureWait`](../../../../crates/kagari-runtime/src/task.rs) as a one-shot latch
-`Mutex<{ready, waiters: HashMap<identity, Weak<Ticket>>}>`. Register under the
-same lock that sets ready and takes the waiters. Already signalled? Wake after
-unlock. Otherwise own removal through `Registration`. A taken weak notification
-can outlive detach. Use allocation identity retained by the weak reference, not
-actor-local numeric IDs across actors. A shared signal has **no** registration
-order guarantee: FIFO orders actual enqueues, not two waiters appending A and B.
+**P0 · Running → waiting.** [A cancels itself](../../../performance/architecture/lifecycle.md#1-a-cancelled-script-task-can-remain-parked-until-its-producer-replies)
+then awaits independent B. `cancel_script_task` records Explicit and sets A's
+bit, but the map lookup cannot wake the removed task. With automatic checks
+off, reaching 11 is legal; keeping two tickets and three external roots after
+GC until B replies is not. B's reply did release them: not a permanent leak.
 
-[ReadyQueue](../../../../crates/kagari-runtime/src/task/ready.rs) owns `Mutex<Queue>`:
-`VecDeque<Arc<Ticket>>`, active count, closed bit, one optional Host waker.
-Ticket carries ID, weak queue and mutex state. Queue lock **then** ticket lock;
-reserve one possible entry per active ticket at admission. No allocation on
-requeue. No wait, publication or token lock around delivery.
+**Counterexample to recheck alone (source, not D).** An unarmed callback can
+clone [`NativeCtx::cancel()`](../../../../crates/kagari-runtime/src/vm/native.rs#L227-L231),
+return and cancel the original token **after** park without a handle, scope,
+map lookup or producer reply. No earlier sample can see that request. With a
+[watchdog](../../../../crates/kagari-runtime/src/vm/watchdog.rs#L37-L67), the exposed link is
+execution-local; forwarding goes into it, never back to the durable owner.
+
+1. Keep the ticket and owner local through wait preparation (§5). Preserve
+   determined faults. Arbitrate watchdog expiry first (§4). Only a successful
+   `SliceOutcome::Parked` proceeds, including frameless Endpoint/Pair and branches.
+2. Reinstall the complete phase by ID. Before `park`, check `Task::cancel_token()`
+   in both builds. If set, notify the running ticket locally even if subscription
+   delivery is delayed. A concurrent wake marks Notified before park or queues
+   from Idle after it. The subscription spans both sides; never subscribe per wait.
+3. `Ticket::park` coalesces running notices into **one FIFO cleanup dispatch**.
+   Check before resume, endpoint consumption or pair processing; retire at the
+   saved Await when present. Group closure may retire a queued branch first.
+
+[`FutureWait`](../../../../crates/kagari-runtime/src/task.rs) publishes readiness and takes
+its weak waiter map under the same lock as registration. Already ready? Notify
+after unlock. Otherwise `Registration` owns removal. A taken weak reference can
+outlive detach: use allocation identity, not actor-local numbers across actors.
+Deliver every surviving ticket; FIFO orders enqueues, not map iteration.
+
+[`ReadyQueue`](../../../../crates/kagari-runtime/src/task/ready.rs) locks queue then ticket.
+Reserve one possible entry per active ticket at admission. Never hold latch,
+publication, subscriber, queue or ticket locks across external wake or release.
 
 | Event | Transition and responsibility |
 | --- | --- |
-| Admit / pop | Fresh → Queued at tail; pop head → Running. One exclusive actor owns the phase. |
-| Wake | Idle → Queued at tail, take Host hint. Running → Notified only. Queued, Notified, Retired or closed → no new work. |
-| Park | Reinstall complete phase and check lifecycle cancellation (§4). Running → Idle only without notice; Notified → Queued once behind intervening peers. Terminal instead discards the notification. |
-| Retire | Unlink if queued, mark Retired, release one active credit exactly once. Old wake cannot target a later occupant. Never recycle a bare ID. |
-| Arm / clear | Under queue lock recheck after Waiting; install/replace if empty, otherwise arrange immediate wake. Take before clearing. Invoke **and drop** displaced wakers outside locks. |
+| Admit / pop | Fresh → Queued at tail; pop head → Running. One actor owns the phase. |
+| Wake | Idle → Queued, take Host hint. Running → Notified only. Queued, Notified, Retired or closed → no new work. |
+| Park | Running → Idle only without notice; Notified → Queued once behind intervening peers. No allocation to requeue. |
+| Retire | Discard notice or unlink queued entry, mark Retired, return one credit once. Late delivery cannot target a new occupant. |
+| Arm after Waiting | Under queue lock recheck FIFO. If empty replace the hint; if runnable take the old hint and notify the incoming one immediately after unlock. On closed queue dispose of the incoming hint. |
 
-`Drive::schedule` self-wakes on Runnable; Waiting owns one hint until taken,
-replaced or cleared. A [destructor can complete the producer](../../../../crates/kagari-runtime/src/api/tests/wake.rs).
-[FFI](../ffi.md): post, never drive inline; retain userdata through delivery.
-Coalesce only with a guaranteed turn; handle disconnection independently.
+[Tokio 1.49](https://github.com/tokio-rs/tokio/blob/tokio-1.49.0/tokio/src/runtime/task/state.rs#L140-L165)
+distinguishes cancellation, notification and idle on leaving Running. Take
+that decision, not its atomic refcount or multi-worker ownership model.
 
-**Source question, not reproduced in Runtime.** `notify_host` catches wake but
-implicitly drops the panic payload. If its destructor panics, `FutureWait::signal`
-may skip a peer after taking the whole waiter set. Require separate unwind
-boundaries for wake and displaced/cleared/closed hint destruction after unlock.
-Use [`discard_panic`](../../../../crates/kagari-runtime/src/task.rs) on each failure:
-catch payload disposal too, reclaim secondary strings, forget unknown secondary
-payloads rather than risk another unwind. Continue fan-out, replacement delivery
-and `Drive::drop` owned cancellation even if clearing fails. No abort recovery.
+**P0 · Notification cannot abandon a batch.** [Completion and abandonment](../../../performance/architecture/handoff.md#when-notification-fails)
+each stranded 63 of 64 consumers. `notify_host` catches wake, then implicitly
+drops its error. A second unwind exits `signal` after the whole map was taken;
+neither another drain nor a duplicate completion can reconstruct it.
 
-Borrow [Tokio 1.48's running/notified handshake](https://github.com/tokio-rs/tokio/blob/tokio-1.48.0/tokio/src/runtime/task/state.rs):
-`transition_to_running` clears notification, a wake during poll records it,
-`transition_to_idle` can return `OkNotified`. Do **not** import its packed
-atomic refcount, multi-worker ownership or abort semantics. One actor installs
-heap-bearing phases; the queue lock already orders removal and host registration.
+- Commit transport or terminal state before signaling; enqueue before taking
+  the one-shot hint. Invoke by reference and release the owned hint in **separate**
+  unwind boundaries. Apply the release rule to replacement, clear, rejected
+  registration (including no scheduler) and shutdown. A [last destructor](../../../../crates/kagari-runtime/src/api/tests/wake.rs)
+  can complete a producer. Finish immediate delivery even if old release fails.
+- [Rust warns that dropping `Err` can panic](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html).
+  Use the [existing disposal rule](../../../../crates/kagari-runtime/src/task.rs#L430-L440):
+  catch primary payload destruction, drop a secondary string safely, forget
+  an opaque secondary rather than recurse. This can leak that payload. Put the
+  shared disposal primitive in Base, not a Base → Runtime dependency. Do not
+  wrap a whole loop or turn a scheduling panic into a Script fault.
+- A failed hint cannot guarantee a poll. Preserve durable work for an independent
+  drive. Distinguish the poller's own `Drive::schedule`: clone before claiming
+  the slot. Let clone or direct Runnable self-wake failure escape the poll rather
+  than silently return Pending without a wake. Dropping the future still follows
+  §4. Hosts must detect disconnection; [FFI](../ffi.md) posts, never drives inline.
 
 ### 4. Order cancellation by the decision it can still affect
 
-**Source question, not reproduced in Runtime.** During `drive` the running Task
-is absent. [`cancel_script_task`](../../../../crates/kagari-runtime/src/vm/driver/script.rs)
-can set its own token without finding a ticket. With [automatic polls off](../../../../crates/kagari-runtime/src/vm.rs),
-could self-cancel followed by an unresolved Task await leave it Idle forever?
-**Require a lifecycle check** on every successfully prepared wait, not an
-execution poll. After reinstall, before `ticket.park()`, check the task token
-in both builds; if cancelled, notify the local running ticket. Next pop retires
-before consuming a reply. Later requests still need durable ticket delivery;
-a running map marker alone cannot wake anything. Never replace a determined fault.
+**P0 · External subscribers: isolate, continue, do not rethrow.** Today
+[`kagari-base::CancellationToken`](../../../../crates/kagari-base/src/cancellation.rs)
+sets its bit, snapshots live registrations and clears the list. A preceding
+subscriber panic skipped `CancelTask`; retry saw the bit and returned. A later
+37 committed even though [decoding](../../../../crates/kagari-runtime/src/api/runtime.rs#L250-L267)
+reported Cancelled. Reversing subscriber order prevented the write. The token
+bit, forwarding to the invocation and a cancelled read are different facts.
 
-| Boundary | Winner and cleanup |
+- The first `cancel` sets the bit by atomic swap, then upgrades live weak
+  entries and clears the list under the subscriber mutex. Unlock and attempt
+  every captured wake, even after an earlier callback unwinds. Apply §3 to each
+  `wake_by_ref` and to **final** `WakeRegistration` waker disposal, whether
+  the snapshot or subscription releases it last. A drop before capture can
+  retire a subscription; a drop after capture cannot revoke the in-flight wake.
+- Register under that mutex then recheck the bit; protect immediate late wake
+  identically. Racing registration may duplicate a hint. No order guarantee,
+  retry queue or waiting in recursive/concurrent losing `cancel` calls. The
+  winner finishes its snapshot before returning, not actor retirement. A losing
+  caller can return before forwarding. While delivery is in flight, order each
+  invocation by its own cancellation and consumption, not the external bit.
+- Like [.NET `Cancel(false)`](https://learn.microsoft.com/en-us/dotnet/api/system.threading.cancellationtokensource.cancel?view=net-9.0),
+  continue past a failing subscriber. Unlike its aggregate exception, suppress
+  these unwinds: rethrow can still skip a caller's ticket wake, endpoint signal
+  or scope walk, including in Drop. This changes public panic visibility; specify
+  it in Base Rustdoc and Embedding before implementation. Require nonblocking
+  callbacks. No recovery from abort, double panic during unwind or stalled code.
+
+**P0 · Ownership determines teardown.** [Final hint Drop](../../../performance/architecture/lifecycle.md#3-dropping-an-owned-async-call-can-lose-cancellation)
+currently precedes owned cancellation. Both owned APIs allowed a late +37;
++37 is **correct** for the borrowed drive. Do not make queue clear cancel tasks.
+
+| Owner | Required action |
 | --- | --- |
-| Detached transport | [Native producers](../../../spec/embedding-api.md#registering-asynchronous-native-functions) snapshot owned inputs. First drive takes `Start` under lock and invokes unlocked. During `Starting`, explicit publication beats later startup failure; endpoint drop marks abandonment until startup error or success decides. Publish before signal. Taking an owned reply leaves `Published(None)`, never an open slot. |
-| Queued / waiting | Record request before notifying; no remote acknowledgement. Check before starting or consuming. A queued Host failure **can lose** to cancellation. Detach registration before retiring the last exclusive wait; Host string producers may still have cold peers, unlike worker strings. Task waiters never retire the producer. |
-| Active | Keep [effective feature policy](../../../spec/execution.md#opt-in-execution-cancellation), including enabled call and taken-backedge checks, explicit provider and lifecycle checks in both builds. Neither Return nor GC adds an automatic poll. A blocked provider must cooperate. No interruption inside commit. |
-| Watch expiry | [Link](../../../../crates/kagari-runtime/src/vm/watchdog.rs) only for this execution; durable groups follow the original task token. `interrupt` restores a parked phase for retirement, discards success at the saved site when available, preserves a determined error. Finish this dispatch, leave unrelated work queued. Late timer cannot poison the next turn. |
-| Host / group publication | Under the publication mutex order cancel request against commit. Cancel may discard unpublished success, **not** a determined trap. Host uses selected Return, not entry; signal after unlock. Group output transfers once; Host aliases share a cached rooted outcome. |
-| Script publication | Actor checks scope/token on success, stores the traced result edge before [`OnceLock` publication](../../../../crates/kagari-runtime/src/task/script.rs), then signals. Two waiters and a later reader see the same object. Keep original fault and cancellation cause, independent [32-site histories](../../../architecture/async.md#failure-and-cancellation), bounded [failure events](../../../../crates/kagari-runtime/src/vm/driver/events.rs) even if awaited, then suppressed count. Business `Err` is not a fault. |
+| [`Drive`](../../../../crates/kagari-runtime/src/api/runtime/driving.rs) for `call_async` / `call_async_with_cancel` | Take the armed hint under lock without dropping it. Unlock, request cancellation on the owned handle even if unarmed, then dispose of the detached hint under §3. A hint already taken by a wake is that delivery's responsibility. Keep forwarding through the wait for the token variant. Subsequent driving retires; Drop never drives. |
+| `drive_async` / ordinary `Task` | Borrowed drive only detaches and disposes its own hint. Dropping an ordinary handle does neither. `submit_with_cancel` covers admission only; [`EntryTask`](../../../../crates/kagari-runtime/src/api/runtime/entry.rs) owns cancellation. |
+| [Scope](../../../spec/embedding-api.md#host-task-scopes) | Remote Drop closes admission and forwards to every live member (`CancelTask` or `ScopeWake`); drive or destroy for cleanup. Explicit close authenticates first, closes, then synchronously finishes all remaining members even if already closed. Repeat is harmless; keep completed results. |
+| Actor | Mark queue closed, detach FIFO and hint, isolate hint release, drop task owners and abandon remaining groups before actor data. Settle outstanding handles; stale notifications do nothing. |
 
-`complete(99) → true` settles transport only. The receiver owns descriptors,
-limits and rooted conversion. Later cancellation cannot rewrite a determined
-conversion trap or revoke a published result.
+[Interrupted close and remote Drop](../../../performance/architecture/handoff.md#when-notification-fails)
+allowed 255 late writes at 256 members. Close did **not** report success. Retry
+worked at eight; remote Drop has no retry owner. Full actor shutdown settled
+eight despite an escaping unwind. Neither control excuses losing the first walk.
 
-`submit_with_cancel` covers admission, not the returned task. `call_async_with_cancel`
-forwards throughout. Dropping a pending call or `EntryTask` requests cancellation;
-dropping `drive_async` disarms only, dropping an ordinary handle does neither.
-Scope drop requests cancellation; authenticated close blocks admission and retires
-members synchronously, not cached results. On actor destruction close the queue,
-detach tasks, abandon remaining groups and release task owners before actor data.
-Share precedence tests, **not** one result type or a lock spanning heap cleanup.
+**Preserve [execution precedence](../../../spec/execution.md#task-results-and-cancellation).**
+
+- Detached publication settles transport only. During startup explicit publication
+  beats later startup error; abandonment waits for startup's decision. A taken
+  owned reply stays consumed. Cancellation can beat a queued success **or failure**
+  before consumption. Detach registration before last exclusive endpoint retirement;
+  keep shared Host string producers available even for unseen cold peers.
+- Active execution follows [feature policy](../../../spec/execution.md#opt-in-execution-cancellation).
+  No new Return or GC poll. On post-slice watchdog expiry `interrupt` restores
+  a parked phase for retirement or discards success at the saved site. Preserve
+  a determined trap. Finish that dispatch, then return a Cancelled **drive**
+  error with unrelated work queued; late expiry cannot affect the next drive.
+- **Terminal is not published.** Host/group requests set `cancel_requested`
+  under the publication mutex, unlock, then cancel the token. For success only,
+  arbitrate under that mutex against the request and (proposed) a final original
+  token sample: a retained clone bypasses the request flag. That sample decides
+  a racing raw cancellation, not delivery of its wake. Preserve determined errors,
+  selected Return provenance and committed rooted aliases. Transfer group output
+  once. Signal after unlock; no heap cleanup under the lock.
+- Script records cause before token, checks scope/token on success and stores
+  the traced edge before [publication](../../../../crates/kagari-runtime/src/task/script.rs).
+  Preserve identity, [failure histories](../../../architecture/async.md#failure-and-cancellation)
+  and [bounded events](../../../../crates/kagari-runtime/src/vm/driver/events.rs) even if awaited;
+  overflow follows buffered failures. Business `Err` is not a fault.
 
 ### 5. Park a verified continuation, never a synchronous activation
 
 1. [Await](../../../../crates/kagari-runtime/src/vm/futures.rs) rejects a guard or active
-   initializer **before** claiming even ready inputs. A Script Future enters a
-   child leaving its parent at Await; ready Tasks/Endpoints commit inline. Only
-   unfinished work needs a wait. Scheduled Endpoints and pairs can park without
-   frames: [DAP threads](../debugger.md) cannot infer a stack from a ticket.
-   The [initializer construction check](../../../spec/module-activation.md#async-activation)
-   remains outstanding; rejecting Await does not prove cold creation safe.
-2. [Synchronous reentry](../../../../crates/kagari-runtime/src/vm/reentry.rs) is never a
-   nested scheduler. Keep outer roots and loan reservations, check depth and Rust
-   headroom, save VM ends, frames, images, floor and scoped roots. Under 07a also
-   mark segment, shadow, capture and guard counts. Give the suffix its own sink;
-   a wait crossing it fails `SuspensionUnavailable`. On return, trap or panic
-   protect reply or origin, release suffix guards, fail abandoned initializers,
-   restore marks and refresh bases. Never restore stale addresses. Sticky nested
-   termination beats applicable cancellation then provider outcome. No callback,
-   machine segment, prepared write, scoped loan or initializer crosses a park.
+   initializer before claiming even ready inputs. Only unfinished work parks.
+   **Separate outstanding [construction gate](../../../spec/module-activation.md#async-activation):**
+   rejecting Await and spawn does not guard `make_future`. While any initializer
+   frame is active, reject cold Script/Native Futures (including pairs) and new
+   async scopes before their effects. Test direct blocks, indirect factories,
+   [providers](host-and-sdk.md#7-keep-other-routes-and-products-independent) and synchronous reentry on stripped input.
+   Require no claim, launch, scope or parked cell; an escaping fault leaves the
+   started cell [Failed](../../../spec/failure-semantics.md#static-initialization-failures).
+   Storing an async closure without invoking it remains legal.
+2. [Synchronous reentry](../../../../crates/kagari-runtime/src/vm/reentry.rs) is not a scheduler.
+   Protect outer roots and reservations, check depth and headroom, mark banks,
+   frames, images, floor, scoped roots and any machine suffix. A wait crossing
+   the suffix fails `SuspensionUnavailable`. Restore marks and refresh bases on
+   return, trap or unwind. Sticky termination beats applicable cancellation then
+   provider outcome. No callback, machine segment, prepared write, scoped loan
+   or initializer crosses a park.
 3. Check dependencies, then [capture](../../../../crates/kagari-runtime/src/vm/parking.rs)
    with running banks intact. Use final-CFG [C5](../../../spec/bytecode.md#async-execution-contract)
-   per selected Await PC; reused destination ≠ same site. Kill old result for
-   continuation, not pre-instruction Watch. Save exact `CallFrame + Selection`
-   per frame, sparse `(absolute index, slot, watch_only)` including component
-   homes, dense scalar prefix (full mapped extents), maximum and top bank ends.
-   Root operand independently. Walk mandatory edges together; filter optional
-   watches individually. Recheck [actual Host graphs](../../../../crates/kagari-runtime/src/vm/host.rs)
-   after alias mutation. A forbidden live edge cannot become an unavailable watch.
-4. Root a heap aggregate **only** for remaining edges. Register a simple wait or
-   transfer the pair with parent registration. Keep slot, typed result and kind
-   in `PendingAwait`; detach before retirement. On failure retain running
-   origin, unwind provisional roots/waits and owned claims; no replay. On success
-   the local phase owns all edges before Scratch release and map insertion.
-5. Restore into empty Scratch after actor/authority checks. Reserve **maximum**
-   ends, frame and lease counts under current limits; expose top ends, restore
-   indexed refs, scalars and image indices. Keep parked protection through
-   cancellation check, actor-side conversion and complete destination commit.
-   Advance once, drop old phase before more instructions. Failure stays at Await;
-   retain producer cause, output conversion stage and earlier effects. Use old
-   body, literals, providers and types; ordinary calls use this turn's slots.
+   per selected Await PC. Kill old result for continuation, not pre-instruction
+   Watch. Save `CallFrame + Selection`, indexed refs including component homes,
+   dense scalar prefix, maximum and top ends. Root operand independently. Recheck
+   [actual Host graphs](../../../../crates/kagari-runtime/src/vm/host.rs) after alias mutation.
+   Filter optional watches individually; never omit a forbidden mandatory edge.
+4. Root remaining edges, register a simple wait or transfer the pair with parent
+   registration. Keep slot, typed result and kind in `PendingAwait`. On failure
+   unwind provisional roots/waits and owned claims without replay. The local
+   phase owns all edges before Scratch release and map insertion. Keep registered
+   roots during transfer: neither map scanning nor empty running banks suffice.
+5. Restore into empty Scratch after authority checks. Reserve maximum ends, frames
+   and leases under current limits; expose top ends. Protect through cancellation,
+   actor-side conversion and full destination commit. Advance once, drop old phase
+   before more instructions. Failure stays at Await with producer cause, conversion
+   stage and earlier effects. Keep old body, literals, providers and types; ordinary
+   calls use this turn's slots.
 
-**Reject [H1/H2](../host-interop-and-async.md) as sufficient proofs.** During
-capture and restore the task map lacks the chain. Adoption and `watch_parked`
-can collect with empty running banks. A future direct tracer must visit queued,
-parked **and in-transfer** owners on every collecting path. [Motion](managed-memory.md)
-also needs writable indexed copies, cold slots and `PendingAwait.slot`, not just
-a relocated aggregate. Keep registrations; no blanket type-only Host clearance.
-
-**07 handoff for NA08.** Use a real VM boundary for a suspendable body, not
-an ordinary private machine call. Index optional targets by retained binding,
-Await ordinal and entry kind. A ready path can continue directly. For a pending
-exit materialize the verified homes at Await and transfer the already evaluated
-operand and wait state under protection before retiring the segment. No raw
-return address. Runtime restores and commits once; select a post-commit block
-at the successor or continue there in the VM on a pre-entry eligibility miss.
-Never replay Await, reinterpret native exhaustion as a miss, or add a scheduler
-field to every synchronous frame. No new `.kbc` spill map.
+**Separate [NA08](../../native-execution.md#async-native-lowering) gate.** Transfer verified
+homes and operand before retiring the segment. Never save a raw return address
+or replay Await. Require two stripped resume PCs, not factory/helper counts,
+plus GC, reload, cancellation and [failed restore](../../../../crates/kagari-runtime/src/vm/tests/async_execution.rs)
+(99 delivered, 17 unchanged).
 
 ## Remaining steps and acceptance
 
-1. **Independent model (`scheduler_turn.rs`).** Run
-   `rustc --edition 2024 --test -D warnings benchmarks/tools/scheduler_turn.rs -o target/scheduler_turn_tests.exe`
-   then `target/scheduler_turn_tests.exe --nocapture`. All 23,760 merges of seven
-   actor steps, signal → delivery, cancel request → wake and peer wake agree at
-   every prefix with the release-time and sleep oracle. Pre-park requests make
-   cleanup eligible at park. Divergent schedules: missed wait check 5,544, lost
-   latch 2,520, lost running wake 12,672, early enqueue 11,592, duplicate 11,256,
-   blind arm 2,190, leaked hint 2,790, bare slot reuse 6,420. Separate witnesses:
-   no-wake self-cancel with polls off/on, delayed cancellation wake, unwinding
-   wake payload and displaced waker. Counts are not probabilities; spin is a
-   sentinel. No Runtime, memory-order, GC, latency or general liveness proof.
-2. **Before SDK change**, specify the opt-in boundary in Execution and Embedding.
-   Extract one dispatch from the drain, not another loop in the SDK. Replay the
-   model's split/drain, isolated spin, pair, cancellation and panic cases on Runtime.
-   Force [capacity/Return races](../../../../crates/kagari-runtime/src/vm/driver/tests.rs),
-   [shared waits/cycles](../../../../crates/kagari-runtime/src/vm/tests/async_execution/tasks.rs),
-   [pair failure](../../../../crates/kagari/tests/async_facade/scheduling.rs), late replies,
-   [nested growth and unwind](../../../../crates/kagari-runtime/src/vm/tests/native/reentry.rs).
-   Require unchanged valid drain traces, peer delivery, exact faults, retirement
-   and actor reuse. Resolve [reentry failures](../../../implementation-roadmap.md#known-failures-to-reconcile)
-   first. Remove duplicate rollback branches only after fault injection.
-3. **Scale separately.** At [C25](../../../review/runtime.md#scheduler-costs-c25) test
-   255/256/257 admissions, two free for three tickets, pair depth 32/33. At 256
-   queued members repeated `retain` visits 32,896 entries. Compare marking members
-   Retired under queue → ticket locks then one stable filter, releasing locks before
-   cleanup. Preserve survivor order and unwind fallback; count redundant Drop locks,
-   token insertion (32,640 prior entries) and linear seen probes separately. No cap
-   increase without replacing fixed scratch. Compare wake-to-run and publish-to-host
-   p50/p99, throughput and adoption cost at 1/8/64/drain; reject regressions on drains.
-   Charge parked capacity separately from Scratch: frame leases, indexed refs plus
-   aggregate, `8 × scalar words`, registrations and retained units across actors.
-   Measure running/parked overlap, alias visits and post-close release. [H7](../../../performance/runtime.md#ten-thousand-corrections)
-   held one Future across 10,000 same-slot edits without pinning every image;
-   not evidence for many chains. Defer sparse scalars unless copy savings beat
-   new liveness, Watch and scatter costs.
-4. **Independent [NA08](../../native-execution.md#async-native-lowering) gate.**
-   [Projection](../../../../crates/kagari-bytecode/src/native/jit.rs) excludes Resume;
-   [entry](../../../../crates/kagari-runtime/src/vm/jit.rs) excludes async/non-entry PCs.
-   [Three entries](../../../../crates/kagari/tests/compact_jit/effect_calls.rs) count factory,
-   helper and reentry, not resume. Shared codegen derives blocks from verified facts.
-   Interpret observed and AOT scheduling; reject required AOT scheduler entry.
-   Require stripped Cranelift entry and two actual resume PCs versus VM under GC,
-   trap, cancel, reload, old Watch and [failed restore](../../../../crates/kagari-runtime/src/vm/tests/async_execution.rs)
-   (99 delivered, 17 unchanged). Check final lease release and sync-only controls.
+Use [D](../../../../benchmarks/architecture.md#integrated-witnesses) as a frozen baseline,
+not a post-fix pass list. Run revised assertions on stripped unwind builds,
+VM checks off/on and JIT enabled. JIT counters alone do not identify resume.
+The [model](../../../../benchmarks/tools/scheduler_turn.rs) crosses post-park
+cancellation with missing subscription, batch-only catch and either final
+owner. A caught panic can still skip the last ticket. This tests finite
+schedules, not general liveness or concurrent registration.
+
+1. **Park.** Before B replies require one Explicit event, effect 11 off / 1 on,
+   one ticket and one external root after GC, 255 fresh admissions. B still
+   completes once; no continuation write or second event, all 256 credits return.
+   Keep queued cancel (0) and uncancelled (11 → 42). Force signal before register,
+   cancel without wake, delayed wake either side of park, simultaneous peer,
+   stale wake, expiry and failed capture. Assert FIFO, exact origin and no replay.
+   **Both policies:** retain only the unarmed Native token as cancellation route,
+   drive to Waiting, arm, cancel the clone off-thread, give no reply. Require a
+   hint, Cancelled on drain, zero continuation writes and full credit recovery
+   for Host, Script and branch cases, including a second park. Force rollback
+   after subscription; no retained lease, stale wake or cancellation of new work.
+   As a control, cancelling a retained watch link after park leaves the original live.
+2. **Delivery.** Complete and abandon shared waits at 2 and 64, including retired
+   peers. Ordinary, throwing wake, throwing payload with string/opaque secondary,
+   final Drop, replacement and reentrant completion must leave every live peer
+   queued or terminal. No escaping hint unwind, duplicate effect or stranded root.
+   Test first/middle/last, dead, late and racing subscribers, recursive cancel
+   and last release on either thread. Require forwarding and zero writes when
+   the winning cancel finishes before the next poll, not just a Cancelled read.
+3. **Owners.** Drop both owned calls and borrowed drive; require 0 versus +37,
+   unrelated peer +9. Close twice, remote Drop then drain, and destroy actors at
+   2/8/256 with Host, Script and owned branches within capacity. Assert one
+   outcome each, closed admission, no late exclusive reply after retirement,
+   unchanged cached results, recovered roots/credits and reuse where applicable.
+   Use [13's panic oracle](host-and-sdk.md#remaining-steps-and-acceptance), not historical escape expectations.
+4. **Publication.** Pause after Terminal, before `finish`. Keep [handle cancellation](../../../../crates/kagari-runtime/src/vm/driver/tests.rs#L397),
+   [remote scope Drop](../../../../crates/kagari-runtime/src/vm/driver/tests.rs#L408) and [native Return shim](../../../../crates/kagari-runtime/src/vm/driver/tests.rs#L724):
+   no outcome yet; cancel discards success, preserving the selected image, function
+   and Return where present (shim `ReturnUnit` word 1, not entry). Published
+   sibling stays pointer-identical; retry succeeds. Also cancel by retained token.
+   Substitute a determined trap: preserve fault and origin. [Watchdog](../../../../crates/kagari-runtime/src/api/tests/watchdog.rs#L110-L157)
+   drive fails in both builds; task retains provider error off, Cancelled on,
+   queued peer later returns 42. Direct `task.run` omits driver expiry arbitration.
+5. **Controls.** Preserve [reply orders, join retry and depth 32/33](../../../performance/architecture/handoff.md#normal-order-capacity-and-depth).
+   Require selected image/body/PC, sticky cause and sibling 119 in the enabled
+   [initializer oracle](../../../performance/architecture/lifecycle.md#repeatability-resource-checks-and-the-test-oracle), not dispatch slot 98.
+   Defer [C25](../../../review/runtime.md#scheduler-costs-c25) and optional turns.

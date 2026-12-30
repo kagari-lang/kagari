@@ -1,4 +1,4 @@
-//! Isolate slot selection from placement, tracing and age. No Kagari dependency.
+//! Isolate slot selection and preflight ordering. No Kagari dependency or real GC.
 use std::{hint::black_box, time::Instant};
 
 const PAGE: usize = 4096;
@@ -292,6 +292,92 @@ mod tests {
             assert_eq!(denied.live, live);
             assert_eq!(small.publish(16), 0b1110);
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Resume {
+        Before,
+        RepollMiss,
+        AfterOnly,
+        AlwaysSlow,
+    }
+
+    #[derive(Default, Debug, PartialEq)]
+    struct Observed {
+        opportunities: usize,
+        traces: Vec<usize>,
+        children: Vec<Option<usize>>,
+        fast_after_trace: usize,
+        charged: usize,
+    }
+
+    impl Observed {
+        fn every_second(&mut self, request: usize) -> bool {
+            self.opportunities += 1;
+            let selected = self.opportunities.is_multiple_of(2);
+            if selected {
+                self.traces.push(request);
+            }
+            selected
+        }
+    }
+
+    // Each seed dies at the instruction and shares its home with the result.
+    // Poison the saved bank index on a trace, not the nonmoving object identity.
+    fn split_preflight(free: u8, resume: Resume) -> Observed {
+        let mut log = Observed::default();
+        for request in 1..=4 {
+            let mut homes = [Some(request), None];
+            let traced = log.every_second(request);
+            let mut source = 0;
+            if traced {
+                homes.swap(0, 1);
+                if resume != Resume::AfterOnly {
+                    source = 1;
+                }
+            }
+            let available = free >> (request - 1) & 1;
+            let mut bits = Bits::open(u64::from(available), STRIDE);
+            let mut credit = Credit {
+                live: log.charged,
+                ceiling: 4 * STRIDE,
+            };
+            if resume != Resume::AlwaysSlow && credit.claim(&mut bits, STRIDE).is_some() {
+                log.fast_after_trace += usize::from(traced);
+                log.charged = credit.live;
+            } else {
+                // The attached page can always satisfy this small control.
+                if resume == Resume::RepollMiss {
+                    log.every_second(request);
+                }
+                log.charged += STRIDE;
+            }
+            log.children.push(homes[source]);
+        }
+        log
+    }
+
+    #[test]
+    fn a_preflight_is_not_a_completed_instruction_or_a_license_to_poll_twice() {
+        for mask in 0u8..16 {
+            let expected = Observed {
+                opportunities: 4,
+                traces: vec![2, 4],
+                children: vec![Some(1), Some(2), Some(3), Some(4)],
+                fast_after_trace: (mask & 0b1010).count_ones() as usize,
+                charged: 4 * STRIDE,
+            };
+            assert_eq!(split_preflight(mask, Resume::Before), expected);
+            assert_ne!(split_preflight(mask, Resume::AfterOnly), expected);
+            if mask != 15 {
+                assert_ne!(split_preflight(mask, Resume::RepollMiss), expected);
+            }
+            let slow = split_preflight(mask, Resume::AlwaysSlow);
+            assert_eq!(slow.children, expected.children);
+            assert_eq!(slow.traces, expected.traces);
+            assert_eq!(slow == expected, expected.fast_after_trace == 0);
+        }
+        assert_eq!(split_preflight(0b1110, Resume::RepollMiss).traces, [1, 3]);
     }
 
     // Each owner here models one word. Only the active owner has a cursor.

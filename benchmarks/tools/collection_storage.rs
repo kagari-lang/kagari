@@ -8,11 +8,23 @@ use std::{collections::BTreeMap, mem};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Policy {
     Current,
+    Singleton,
     Touched,
     Backlink,
 }
 
-const POLICIES: [Policy; 3] = [Policy::Current, Policy::Touched, Policy::Backlink];
+impl Policy {
+    fn tracks_deleted(self) -> bool {
+        matches!(self, Self::Touched | Self::Backlink)
+    }
+}
+
+const POLICIES: [Policy; 4] = [
+    Policy::Current,
+    Policy::Singleton,
+    Policy::Touched,
+    Policy::Backlink,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Row {
@@ -85,7 +97,7 @@ impl Table {
         if p == 0 {
             return State::Empty;
         }
-        if self.policy == Policy::Current {
+        if !self.policy.tracks_deleted() {
             return if p == 1 {
                 State::Deleted
             } else {
@@ -156,17 +168,14 @@ impl Table {
         if self.used == 0 {
             return true;
         }
-        let count = match self.policy {
-            Policy::Current => self.positions.len(),
-            Policy::Touched => self.used,
-            Policy::Backlink => 0,
+        let (count, by_slot) = match self.policy {
+            Policy::Singleton if self.used == 1 => (1, true),
+            Policy::Current | Policy::Singleton => (self.positions.len(), false),
+            Policy::Touched => (self.used, true),
+            Policy::Backlink => (0, false),
         };
         for i in 0..count.min(budget) {
-            let b = if self.policy == Policy::Current {
-                i
-            } else {
-                self.slots[i] as usize
-            };
+            let b = if by_slot { self.slots[i] as usize } else { i };
             self.positions[b] = 0;
             work.reset_stores += 1;
         }
@@ -179,14 +188,14 @@ impl Table {
 
     fn bind(&mut self, index: usize, bucket: usize) {
         self.slots[index] = u32::try_from(bucket).unwrap();
-        let base = if self.policy == Policy::Current { 2 } else { 1 };
+        let base = if self.policy.tracks_deleted() { 1 } else { 2 };
         self.positions[bucket] = u32::try_from(index + base).unwrap();
     }
 
     fn append(&mut self, b: usize, state: State, row: Row, work: &mut Work) {
         // The first dead bucket loses its place to the new live bucket.
         // Move it to the new end or to the reused tombstone's former place.
-        if self.policy != Policy::Current && self.len < self.used {
+        if self.policy.tracks_deleted() && self.len < self.used {
             let dest = if state == State::Empty {
                 self.used
             } else {
@@ -250,8 +259,20 @@ impl Table {
     }
 
     fn insert(&mut self, row: Row, work: &mut Work) -> Option<u32> {
+        self.try_insert(row, work, false).unwrap()
+    }
+
+    fn try_insert(
+        &mut self,
+        row: Row,
+        work: &mut Work,
+        fail_hash: bool,
+    ) -> Result<Option<u32>, ()> {
         if self.len == 0 {
             assert!(self.reset(usize::MAX, work));
+        }
+        if fail_hash {
+            return Err(());
         }
         let (b, state) = self.probe(row.key, row.hash, work);
         if let State::Live(_) = state {
@@ -260,7 +281,7 @@ impl Table {
                 value: row.value,
                 ..old
             });
-            return Some(old.value);
+            return Ok(Some(old.value));
         }
         if state == State::Empty && self.used == self.slots.len() {
             let size = self.rows.len();
@@ -275,7 +296,7 @@ impl Table {
             self.append(b, state, row, work);
             self.revision += 1;
         }
-        None
+        Ok(None)
     }
 
     fn erase(&mut self, key: u32, hash: u64) -> Option<u32> {
@@ -283,7 +304,7 @@ impl Table {
         let old = self.rows[b].take().unwrap();
         self.len -= 1;
         self.bind(index, self.slots[self.len] as usize);
-        if self.policy == Policy::Current {
+        if !self.policy.tracks_deleted() {
             self.positions[b] = 1;
         } else {
             self.bind(self.len, b);
@@ -364,7 +385,7 @@ impl Oracle {
             }
             assert_eq!(nonempty, table.used);
         }
-        if table.policy != Policy::Current {
+        if table.policy.tracks_deleted() {
             for i in 0..table.used {
                 assert_eq!(table.positions[table.slots[i] as usize] as usize, i + 1);
             }
@@ -471,7 +492,7 @@ fn clear_or_last_erase_reset_can_restart_at_every_prefix() {
                 initial.erase(5, 5);
             }
             let count = match p {
-                Policy::Current => 8,
+                Policy::Current | Policy::Singleton => 8,
                 Policy::Touched => 3,
                 Policy::Backlink => 0,
             };
@@ -498,6 +519,78 @@ fn clear_or_last_erase_reset_can_restart_at_every_prefix() {
             }
         }
     }
+}
+
+#[test]
+fn singleton_insert_counts_reset_once_even_when_hash_fails() {
+    for clear in [false, true] {
+        for bucket in 0..8 {
+            for used in 1..=6 {
+                let mut t = Table::new(Policy::Singleton, 8);
+                let mut setup = Work::default();
+                for i in 0..used {
+                    t.insert(row((bucket + i) % 8, i), &mut setup);
+                }
+                for i in 1..used {
+                    let key = (bucket + i) % 8;
+                    assert_eq!(t.erase(key, key.into()), Some(100 + i));
+                }
+                let before = t.revision;
+                if clear {
+                    t.clear();
+                } else {
+                    assert_eq!(t.erase(bucket, bucket.into()), Some(100));
+                }
+                assert_eq!((t.len, t.used, t.revision), (0, used as usize, before + 1));
+                assert!(t.rows.iter().all(Option::is_none));
+                let mut empty = t.clone();
+                empty.clear();
+                assert_eq!(empty.revision, t.revision + 1);
+
+                let next = row(bucket, 42);
+                let stores = if used == 1 { 1 } else { 8 };
+                let mut direct = t.clone();
+                let mut work = Work::default();
+                assert_eq!(direct.insert(next, &mut work), None);
+                assert_eq!(work.reset_stores, stores);
+                assert_eq!(direct.revision, before + 2);
+                assert!(direct.iter().eq([next]));
+
+                let mut failed = Work::default();
+                assert_eq!(t.try_insert(next, &mut failed, true), Err(()));
+                assert_eq!((failed.reset_stores, failed.probes), (stores, 0));
+                assert_eq!(
+                    (t.len, t.used, t.capacity(), t.revision),
+                    (0, 0, 6, before + 1)
+                );
+                assert!(t.positions.iter().all(|&p| p == 0));
+                assert!(t.rows.iter().all(Option::is_none));
+                let mut retry = Work::default();
+                assert_eq!(t.insert(next, &mut retry), None);
+                assert_eq!((retry.reset_stores, retry.probes), (0, 1));
+                assert_eq!(t, direct);
+            }
+        }
+    }
+}
+
+#[test]
+fn clearing_only_the_last_bucket_can_overpromise_capacity() {
+    let mut t = Table::new(Policy::Singleton, 8);
+    let mut w = Work::default();
+    t.insert(row(0, 0), &mut w);
+    t.insert(row(1, 1), &mut w);
+    t.erase(0, 0);
+    t.erase(1, 1);
+    assert_eq!((t.len, t.used), (0, 2));
+    let mut broken = t.clone();
+    broken.positions[broken.slots[0] as usize] = 0;
+    broken.used = 0;
+    // Reusing the uncounted tombstone understates used and overpromises capacity.
+    broken.insert(row(0, 2), &mut w);
+    t.insert(row(0, 2), &mut w);
+    assert_eq!((broken.used, broken.capacity()), (0, 7));
+    assert_eq!((t.used, t.capacity()), (1, 6));
 }
 
 #[test]
@@ -631,7 +724,7 @@ fn sparse_iteration_and_reset_are_different_costs() {
             assert_eq!(
                 reset.reset_stores,
                 match p {
-                    Policy::Current => 4096,
+                    Policy::Current | Policy::Singleton => 4096,
                     Policy::Touched => used as usize,
                     Policy::Backlink => 0,
                 }
@@ -661,6 +754,6 @@ fn nonempty_churn_pays_for_the_deleted_suffix_without_saving_a_reset() {
         }
         assert_eq!((t.len, t.used), (1, 65));
         assert_eq!(work.reset_stores, 0);
-        assert_eq!(work.dead_moves, if p == Policy::Current { 0 } else { 63 });
+        assert_eq!(work.dead_moves, if p.tracks_deleted() { 63 } else { 0 });
     }
 }

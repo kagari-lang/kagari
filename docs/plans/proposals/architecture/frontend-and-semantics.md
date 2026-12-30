@@ -7,11 +7,9 @@
 [Traits](../../../spec/traits.md) · [Recovery](../../../spec/error-reporting.md#diagnostic-recovery-and-collection) ·
 [Editor](../../../architecture/lsp.md#progressive-editing) · [Incremental compilation](../../incremental-compilation.md).
 
-**Decide separately:** share method classification in Sema; trial one additional
-receiver dependency for resident module checks; prune provably disjoint inference
-rows only after checking the consequences for search limits. None needs a new
-query engine. Reject the [earlier proposal's](../frontend-sema-lsp.md) combined
-solver, declaration, edit and cache replacement.
+**First delivery question:** can a checked answer outlive a failed executable
+projection? Test this separately from resident receiver invalidation, method
+classification and inference pruning. No combined [solver or cache replacement](../frontend-sema-lsp.md).
 
 ## Goal and non-goals
 
@@ -114,7 +112,39 @@ Choice            = absent | blocked | ambiguous | needs call | unique signature
 
 ### 3. Record the question even if the answer is empty
 
-**First reuse experiment:** keep the index and change what the reader records.
+**Build retry.** [100k observations](../../../performance/architecture/delivery.md#same-edit-three-different-amounts-of-reuse): single and split
+private edits both emitted one function per client but checked 5,312 vs 924 bodies.
+[Sibling retry](../../../performance/architecture/projection.md#100k) checked 3,336 then 5,312. The counts do not
+identify which calls have reusable answers. Test [05's frozen retry input](build-and-incremental.md#2-who-owns-a-key-and-what-invalidates-its-answer)
+with the existing [body checker](../../../../crates/kagari-sema/src/typeck/check.rs), **not** a new query graph.
+
+1. Build the full view's membership, lexical resolution, shared signatures,
+   constants, coherence and eligibility. A completed clean body from a failed
+   attempt is only a candidate. Require the same semantic domain, definition,
+   enclosing content and effective contract including parameter order. Keep
+   [direct_key](../../../../crates/kagari-sema/src/typeck/check/body_memo.rs) restricted to its simple subset. Even an unused
+   binding can now collide with a constructor. Retain the wider workspace and
+   constant key for incomplete families; a discarded recording is not empty.
+2. For encoded candidates use `DiskBody::restore`: [validate](../../../../crates/kagari-sema/src/typeck/queries.rs) distinct reads
+   in first-use order **before** decoding facts. Include [absent definitions and
+   whole inherent buckets](../../../../crates/kagari-sema/src/typeck/queries/tests.rs), not just the selected method. Stop at the
+   first difference; never force the obsolete suffix. Require valid, diagnostic-free
+   facts, current names, owners and successful binding. Promote the exact validated
+   payload, never a second lookup by key. If no candidate passes, recompute with
+   new reads even on equal results. Cancellation is not a miss.
+3. Never replay projected errors. Exclude diagnostic-bearing bodies from retry
+   frames. Resident hits require matching owner bytes and relative geometry;
+   reproject primary and related sites or miss. Checking suppresses dependent
+   conclusions, not independent conflicts. [Module analysis](../../../../crates/kagari-sema/src/db/full.rs) removes duplicate
+   parser-gap errors, caps semantic diagnostics per module, marks overflow, then
+   attaches parser diagnostics. Validity precedes truncation, even at limit zero.
+4. [Program checking](../../../../crates/kagari-sema/src/program.rs) collects errors in logical module order, physical
+   errors once per origin/revision before that member's semantic errors, not worker
+   completion order. [CLI build](../../../../crates/kagari-cli/src/project.rs) classifies primary error owners before display
+   limits: only dependency errors → incomplete + `KG_BLOCKED`; any root or unknown
+   owner → failed, even with supplier errors. Related labels do not decide this.
+
+**Separate resident experiment:** change what the reader records.
 [CatalogView](../../../../crates/kagari-sema/src/aggregates/candidates.rs) already merges
 exact and wildcard receiver rows across traits. But `receiver_implementations`
 calls `require_all_candidates`, discarding the entire module trace. The
@@ -166,21 +196,13 @@ an empty complete trace. A head is an outer constructor, not an applied type.
    edit. Current comparison still visits both catalogs and consumer modules;
    fewer body checks do not make the whole edit proportional to changed headers.
 
-**Reject** deleting the text fence in favor of just an impl header diff. In the
-[glob regression](../../../../crates/kagari-sema/src/program/root/tests.rs), removing an
-impl joins `pub fn pick` to a preceding line comment. Structural replacement
-must also establish unchanged non-impl inventory, token ownership, attributes,
-imports, associated items, source extents and recovery. Until then fall back for
-unsupported edits, including inline/copied sources. Reproject diagnostics and
-related sites against current documents or recompute.
+Keep the text fence. In the [glob regression](../../../../crates/kagari-sema/src/program/root/tests.rs), removing an
+impl joins `pub fn pick` to a line comment. A header diff cannot prove unchanged
+non-impl inventory, token ownership, attributes, imports, extents or recovery.
+Fall back on unsupported edits, including inline/copied sources.
 
-**Not disk replay.** [Reads::validate](../../../../crates/kagari-sema/src/typeck/queries.rs)
-compares ordered answers including [absence and whole inherent buckets](../../../../crates/kagari-sema/src/typeck/queries/tests.rs).
-[DiskBody](../../../../crates/kagari-sema/src/typeck/check/body_memo.rs) still needs the wider
-workspace and constant keys for incomplete families and fresh binding on restore.
-[05](build-and-incremental.md) owns scheduling, persistence policy and delivery;
-this trace cannot justify the [scale proposal's](../ten-million-loc-build-scale.md)
-universal body cache or skipping independent supplier admission.
+This module trace cannot narrow disk keys, validate a projected program or
+replace independent supplier admission. Keep its cost out of the retry trial.
 
 ### 4. Narrow inference without changing the meaning of proof
 
@@ -245,28 +267,12 @@ contexts. Never pool recovery coordinates by text or publish a superseded job.
 
 ## Remaining steps and acceptance
 
-**Independent control.** Build `semantic_reads.rs`
-with `rustc --edition 2024 --test -D warnings benchmarks/tools/semantic_reads.rs -o target/semantic_reads_tests.exe`
-then run `target/semantic_reads_tests.exe`. The indexed model matches a separate
-full scan on 48 × 48 catalog pairs × (18 method + 2 named bound queries):
-46,080 transitions. Direct expectations distinguish a universal `Mark` proof on
-`H<_>` from a concrete-only impl. Recovery retains at most a template, no trace.
-A negative `Named(Mark,Job)` with **no** `AnyTrait` read turns positive on adding
-universal `Mark`. Suppressing only its named wildcard event reuses the stale miss
-although the cross-trait event remains. Dropping empty, cross-trait, wildcard,
-old-head, target-only or nested changes also fails. A second edit distinguishes
-identical misses with different reads.
-
-| Edit, one lookup per modeled consumer | No trace: rechecks | Receiver trace: rechecks |
-| --- | ---: | ---: |
-| Add one exact impl, 4,096 different heads | 4,096 | 1 |
-| Same edit, all 4,096 share that head | 4,096 | 4,096 |
-| Add a competing blanket, either distribution | 4,096 | 4,096 |
-
-These are deterministic counts, **not** compiler timings or observed coverage.
-The model assumes coherent inputs, an unconstrained owner parameter, two method
-traits, one marker and unconditional blankets. It does not test general inference,
-inherent precedence, source maps, cancellation or multiple bodies per module.
+`uv run python benchmarks/tools/architecture_models.py 02` compares `semantic_reads.rs`
+with a full scan over 46,080 transitions. A negative `Named(Mark,Job)` without
+`AnyTrait` becomes positive on adding universal `Mark`; dropping just the named
+wildcard event misses it. With 4,096 distinct heads, one exact addition rechecks
+one reader; with a shared head or a competing blanket, all 4,096. Synthetic coherent
+catalogs, not measured coverage, inference, multiple bodies per module or timing.
 
 1. **Classification:** compare named and surface groups against existing calls,
    completion and signature help, including competing partial applications,
@@ -287,7 +293,12 @@ inherent precedence, source maps, cancellation or multiple bodies per module.
    must recover `String`; two `Accept` inputs cannot choose by order. Constrain
    callbacks before defaults; never infer [factory `Self`](../../../../crates/kagari-sema/src/tests/typeck/traits.rs)
    by inventory. Reject changed selections, types, effects or unreviewed errors.
-4. **Cost:** vary [source lines, modules and functions](../../native-execution.md#large-project-acceptance)
+4. **Retry:** per supplier and client separate resident, frozen and disk hits,
+   read probes, mismatches, failed rebinds and actual checks. With history off,
+   require a projected clean scalar reused on fallback and an invalid reader
+   recomputed. Compare forced reports, flags, excerpts and counts on shifted sites,
+   competing impls, mixed errors, zero limits, repair and a second edit.
+5. **Cost:** vary [source lines, modules and functions](../../native-execution.md#large-project-acceptance)
    independently and repeat edits with old views pinned then dropped. Compare
    paired release cold checks, warm edits and p95 hover versus diagnostics.
    Separate catalog diff, `sema.candidate_reused` / `sema.candidate_invalidations`,

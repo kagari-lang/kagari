@@ -2,17 +2,13 @@
 
 ## Status and links
 
-**Candidate, not the current ABI.** Source baseline `abde5a652`. Part of
-[07 · Engine](execution-engine.md), not a separate migration. That document
-owns execution order, [private calls](../native-call-abi.md) own machine
-obligations and [today's call path](../../../architecture/runtime/calls.md)
-owns current behavior. Keep full pending publication until coordinated cutover.
+**Candidate, not the current ABI.** [07](execution-engine.md) owns execution order;
+[private calls](../native-call-abi.md) own machine obligations. Keep [today's full
+publication](../../../architecture/runtime/calls.md) until coordinated cutover.
 
 ## Goal and non-goals
 
-One owner for each mutable fact. A VM call needs an interpreter continuation;
-a private machine call does not need an interpreter mirror. Make each extra
-byte attributable to a live boundary, reference, inspection or cleanup need.
+Charge each byte to a live boundary, reference, inspection or cleanup need.
 No new crate, universal `Activation`, per-call `Arc`, general deoptimization,
 heap redesign, public API change or suspension of Rust or machine stacks.
 
@@ -31,11 +27,8 @@ Immutable code can span actors. A callback cannot retain an execution loan.
 | Admitted computation | Ordinary calls use the adopted slots. Retained closures, queued work and restored frames keep the exact selection and necessary environments. | Even a current-image closure can have a unit-local index. Do not replace `(index, retained)` by a slot or a raw address. |
 | Waiting: [`ParkedChain`](../../../../crates/kagari-runtime/src/vm/parking.rs) | Keep frame + selection per saved frame, indexed references, scalar prefix, maximum and top ends, operand and root registrations. | Scheduler owns parked data, not Scratch. Restore into empty banks, reacquire indices and commit before releasing roots. See [10](async-and-scheduling.md) for waits without frames. |
 
-Example: an admitted v1 `10 + helper()` first driven under v2 still starts
-v1; its ordinary call selects v2's `32`, giving **42**, not the new entry's
-`100`. A synchronous Host callback publishing v3 cannot change that turn.
-This requires two distinct facts (selected body and adopted view), not two
-copies of either. Validate authority, liveness and generation independently.
+The selected body and adopted view can differ. Publishing v3 during synchronous
+reentry changes neither. Validate authority, liveness and generation independently.
 
 ### 2. Keep one storage owner, not one stack format
 
@@ -144,22 +137,38 @@ machine code pushes another one. No segment crosses a wait.
   [trace limit and symbol ownership](../../../../crates/kagari-runtime/src/vm/backtrace.rs).
   Inline failures use logical sites, not made-up physical frames. No roots does
   not mean no trace; no trace does not mean no fault origin.
-- At a collecting stop validate live ingress order, partition starts from zero,
-  initialized ends, site contracts and ownership before heap mutation. Retire
-  VM masks once, then expose VM and machine slices alongside scoped and other
-  roots for **each** pass, even when scalars are borrowed. The dense machine
-  prefix is scanned once per pass, not once per segment. At no-stop transfer
-  null only relinquished ingress mirrors, never temporarily hide a bank range:
-  an excluded stale pointer could resurface after collection. Preserve owned
-  aliases; refill verified Return homes before releasing machine protection.
-  Retire a stale mask before storing
-  an excluded temporary even if the first allocation skipped collection.
 
-This uses [Lua-style window reuse](../../../architecture/runtime.md#execution-design-choices)
-where VM placement permits, and separates root locations from physical callers
-as motivated by [HotSpot sites and the dense-bank control](../../../performance/native-workloads.md#hotspot-call-sites-and-roots).
-Reject linked records on every private call. The storage experiment does not
-prove dense roots faster than machine maps; it avoids target-specific walking.
+### Token stop
+
+[Arm C](native-backends.md#trial-design) needs a separate collector root provider.
+Today's [poll_with](../../../../crates/kagari-runtime/src/vm.rs#L1121) obtains a single prepared
+VM slice, not pending storage. In the isolated harness route every collecting
+path of the actual builder through a scoped provider or exclude the exit.
+
+- Check leased maps, ingress order, disjoint ownership, initialized runs and
+  bounds before transfer. Reserve charged stop-local storage without a stop.
+  Gather only proved homes, e.g. `[ancestors, parser, alias, old result | source]`.
+  Keep independent aliases. Null relinquished ingress mirrors; never mask stale
+  pointers. Preserve the last-use receiver through fill even if the suspended
+  mask omits it. Null empty results and protect intermediates before another stop.
+- Consume [VM masks](../../../../crates/kagari-runtime/src/vm/roots.rs) once, retiring stale ones
+  before installing excluded temporaries even after a skipped poll. Supply the
+  [collector](../../../../crates/kagari-runtime/src/heap/collection.rs) replayable, allocation-free
+  VM and dense slices alongside scoped and other roots, once per pass including
+  borrowed scalars, Minor then Start and pressure retry. Scatter refreshed values
+  back before fault or resume, truncate last. [Private caller reloads](native-optimizer.md#slice-exit-proof)
+  are separate from scatter.
+- JSON can retain input through its parser. Also slice a dynamically built,
+  nonliteral multi-byte String with **only** the last-use argument keeping it
+  alive. In the real [builder](../../../../crates/kagari-runtime/src/vm/native.rs#L954-L990), require a
+  completed trace visiting that slot during admission, before fresh loan and
+  copy. Verify output bytes and later death. A stress request, poll, trace
+  elsewhere or live parser alias is not evidence. Keep quota failure separate.
+Like [HotSpot OopMaps](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/compiler/oopMap.cpp#L436-L548),
+distinguish live locations from saved registers; no machine walker here. Compare
+with VM uses, not bank offsets. Force a dead sentinel, aliases and writeback.
+Follow 09 for [reservation](managed-memory.md#reservation-experiment-keep-placement-constant)
+and [stress](managed-memory.md#p0--h2-schedule-an-operation-then-exercise-its-real-claim); verify real stops.
 
 ### 4. One destination per drive, not per frame
 
@@ -271,23 +280,14 @@ combined trace  D, C, B, A
 | `kagari-codegen` + Cranelift/LLVM | Derive effects, live homes, sites and scope exits; prove placement, stack bounds, initialization and backend aliasing after transformations. Never own live Runtime memory. |
 | `kagari-runtime` | `code` binds sites and pins executable owners; `vm` owns admission, Scratch, transitions and return; `heap` traces slots; driver owns parked work. Remove `Invocation.outer` credit bookkeeping, pending publish/finish and depth synthesis together, not eligibility, guard cleanup or failure attribution. |
 
-For `F` VM frames, `S` machine entries still open, `R` published machine
-slots and `T` capture entries, compare **live payload** `24F + sizeof(start)S
-+ sizeof(slot)R + sizeof(capture)T` separately from VM banks, leases, guards,
-headers, slack and machine stack. Not total RSS. A private zero-root recursive
-edge needs no extra start or root and no capture on non-inspectable paths;
-it still owes stack checks and enabled polls. The cost of the three extra
-headers even for VM-only actors and the first segment allocation is real.
-Compare inline vs lazy storage only if cold-entry or idle retention warrants it.
+Price live frame, segment, slot and capture bytes separately from banks, leases,
+guards, stack, headers and slack. Include cold allocation and VM-only idle costs.
 
 ## Remaining steps and acceptance
 
-1. Compile the independent model (`execution_storage.rs`)
-   with `rustc --edition 2024 --test -D warnings benchmarks/tools/execution_storage.rs -o target/execution_storage.exe`
-   and run `target/execution_storage.exe --nocapture`. Inspect target layout;
-   IDs model storage, not a GC, machine publication, real leases or performance.
-   The model assumes a proven site base and a scoped sink. It cannot prove
-   compiler liveness or prevent an escaped token from aliasing reused indices.
+1. [Topic 07](../../../../benchmarks/tools/execution_storage.rs) separates saved caller copies
+   from bank writeback. Detect stale aliases, test growth, fault words, prefix
+   restoration and a zero-input successor. IDs do not prove GC or machine paths.
 2. Before migration, force nested fit/grow/refuse, stale layouts, direct and
    converted replies, repeated scans, mixed trace order and failure cleanup in
    [Runtime](../../../../crates/kagari-runtime/src/vm/tests/jit/groups.rs) and

@@ -2,13 +2,15 @@
 
 ## Status and links
 
-**Fourteen candidate decisions against `abde5a652`.** Share behavior and
-checked facts, not one execution frame, physical layout, optimizer or cache.
-Each fact needs an owner, a validity boundary and an explicit last reader.
-Start with [09](architecture/managed-memory.md): with [07's calls](architecture/execution-engine.md)
-and [08's layouts](architecture/object-and-value-model.md), when must a fast
-allocation stop, and what must be visible before GC? Do not start by moving
-objects or packages.
+**Seven decisions across fourteen subsystems.** Start with [task retirement](architecture/async-and-scheduling.md)
+and [Host installation](architecture/host-and-sdk.md), then establish which optimized
+allocations the collector can actually test. Keep existing execution and W6 as
+controls. Each fact needs an owner, a validity boundary and an explicit last reader.
+
+[Integrated measurements](../../performance/architecture.md) used `5400d80c9`;
+`1659996be` supplies [replayable witnesses](../../../benchmarks/architecture.md#integrated-witnesses).
+The earlier `abde5a652` source references describe the same production code.
+No candidate below was benchmarked as a replacement in those runs.
 
 The fourteen reviews below recommend boundaries, not fourteen new packages or
 an approved migration. [Goals](../../project_goal.md), [current ownership](../../architecture.md),
@@ -35,38 +37,40 @@ client to install Std, use JIT, carry a source compiler or run a game loop.
 | Can a data job run efficiently? | Parse, transform and return a batch; separate strings, collection representation and Host conversion | UTF-8, aliasing, quota behavior and partial effects |
 | Can a service run for months? | Persistent graph and transient churn, many actors, reload with an old closure or pending task | Pause tails, memory after last release, first call after change and warm throughput |
 
-Use [AWFY](../../performance/native-workloads.md#windows-awfy-and-the-redesign-decision) as a comparative control, not a proxy for all five.
-The recorded Windows wrapping run had 56 full-native probes yet five repeat misses.
-That rules out simply enabling JIT as the remedy; it does not identify the slow operations.
+[AWFY](../../performance/architecture/native.md) is a comparative control, not a proxy for all five.
+Full-native execution does not price object initialization, preserving live state
+at calls or tracing retained objects. Test these costs separately.
 
 ## Key decisions and invariants
 
 ### Discussion order and subsystem conclusions
 
-Read across a row before approving a change. Numbers identify subjects, not implementation steps.
+Choose a **question** first. The first column is discussion order, not a new
+roadmap. Two-digit links name enduring subsystem owners. Open a row independently;
+only the safety conditions below constrain when an experiment can become a product.
 
 | Order | Design | Recommendation and discriminating control | Standalone model |
 | --- | --- | --- | --- |
-| 1 | [09 · Heap and GC](architecture/managed-memory.md) · [Pacing](architecture/collection-pacing.md) | Keep W6, bitmap slots and current age. Fewer polls may hide debt; a smaller class can pin an extra page per actor. | [`allocation_runs.rs`](../../../benchmarks/tools/allocation_runs.rs) · [`gc_pacing.rs`](../../../benchmarks/tools/gc_pacing.rs) |
-| 1 | [07 · Engine and VM](architecture/execution-engine.md) · [Data model](architecture/execution-data-model.md) | Use independent frames. A machine → VM call returns to an explicit destination. A capacity miss must not reselect or replay. | [`activation_handoff.py`](../../../benchmarks/tools/activation_handoff.py) · [`execution_storage.rs`](../../../benchmarks/tools/execution_storage.rs) |
-| 1 | [12 · ABI and backends](architecture/native-backends.md) | Share obligations, not emitters. Equal stack bounds can hide exchanged targets. Prove the [private ABI](native-call-abi.md) on final routes. | [`backend_admission.rs`](../../../benchmarks/tools/backend_admission.rs) |
-| 1 | [11 · Native optimizer](architecture/native-optimizer.md) | Commit rewritten body, facts, assumptions and recovery together. Retain all remaining join arguments even after a use disappears. | [`optimizer_commit.rs`](../../../benchmarks/tools/optimizer_commit.rs) |
-| 2 | [01 · Identity and types](architecture/identity-and-types.md) | Trial structural `Ty` for Runtime aggregate lookup. Equal stride proves neither application membership nor live authority. | [`type_identity.rs`](../../../benchmarks/tools/type_identity.rs) |
-| 2 | [08 · Object and value model](architecture/object-and-value-model.md) · [Storage](architecture/value-storage.md) | Separate storage from transport. Compare scalar array ordering first; a whole-child copy can overwrite a field in its padding. | [`value_layout.rs`](../../../benchmarks/tools/value_layout.rs) |
-| 2 | [04 · Compact and verification](architecture/bytecode-and-verification.md) | Consume the immutable seal into preparation. Never reuse a post-transfer root map to cover the transfer's inputs. | [`verified_facts.rs`](../../../benchmarks/tools/verified_facts.rs) |
-| 2 | [06 · Linking and code management](architecture/linking-and-code-management.md) | Share initial numbering through 04's directory view. Distinguish defining code, saved descriptors and current ordinary calls. | [`code_retirement.rs`](../../../benchmarks/tools/code_retirement.rs) |
-| 3 | [10 · Async and scheduling](architecture/async-and-scheduling.md) | Consider an explicit dispatch-counted turn, not an implicit yield. Splitting a drain changes adoption and can change 11 to 42. | [`scheduler_turn.rs`](../../../benchmarks/tools/scheduler_turn.rs) |
-| 3 | [13 · Host and SDK](architecture/host-and-sdk.md) | Derive rights from the installed adapter and recheck loans. A callback can complete while its returned alias must still be refused. | [`host_adapter.rs`](../../../benchmarks/tools/host_adapter.rs) |
-| 3 | [14 · Core, Alloc and Std](architecture/standard-library.md) | Move bundled map naming to Std; keep algorithms in Script. Preserve dense iteration across reserve; compare reset before replacing rows. | [`collection_storage.rs`](../../../benchmarks/tools/collection_storage.rs) |
-| 4 | [02 · Frontend and tools](architecture/frontend-and-semantics.md) | Let Sema classify, Analyzer present. A new blanket implementation can invalidate a previously negative lookup. | [`semantic_reads.rs`](../../../benchmarks/tools/semantic_reads.rs) |
-| 4 | [03 · Compiler and MIR](architecture/compiler-and-mir.md) | Process sorted per-batch supplier deltas; parallelize only independent expansion families. Preserve first origins and order. | [`mir_demand.rs`](../../../benchmarks/tools/mir_demand.rs) |
-| 4 | [05 · Build and incremental](architecture/build-and-incremental.md) | Defer old graph admission until projected edit eligibility. One changed body still need not imply one visited directory row. | [`build_reuse.rs`](../../../benchmarks/tools/build_reuse.rs) |
+| **1 · Who must finish a cancelled call?** | [10 · Async and scheduling](architecture/async-and-scheduling.md) | Keep a weak wake route for the lifetime of each ticket. Recheck at park. A retained token can cancel **after** park; a broken subscriber must not strand its peers. | [`scheduler_turn.rs`](../../../benchmarks/tools/scheduler_turn.rs) |
+| 1 | [13 · Host and SDK](architecture/host-and-sdk.md) | Generated adapters determine Rust arity; installation matches exact ordered parameters and policy. Remove the conflicting total count, not the receiver or loan checks. | [`host_adapter.rs`](../../../benchmarks/tools/host_adapter.rs) |
+| 1 | [06 · Linking and code management](architecture/linking-and-code-management.md) | Retire the task before releasing its selection. Separate route removal, detached-row sweep and last batch reader. Test both rolling edits and pressure without edits. | [`code_retirement.rs`](../../../benchmarks/tools/code_retirement.rs) |
+| **2 · Can we test a fast claim safely?** | [09 · Heap and GC](architecture/managed-memory.md) | Check the last valid borrow and final machine stores. After stress tracing, reload **inputs** at the same PC. A slow-only pass or a second poll on a miss fails the experiment. | [`allocation_runs.rs`](../../../benchmarks/tools/allocation_runs.rs) |
+| **3 · Who completes a new object?** | [08 · Object and value model](architecture/object-and-value-model.md) · [Storage](architecture/value-storage.md) | Compare exact short fills inside Runtime before lending an unpublished tail to generated code. Keep admission, identity and pressure fixed. Test packing separately from VM temporaries. | [`value_layout.rs`](../../../benchmarks/tools/value_layout.rs) |
+| **4 · What must a Native call expose?** | [07 · Engine and VM](architecture/execution-engine.md) · [Data model](architecture/execution-data-model.md) | Keep independent frames. For two allocating string slices compare full publication with a stop-local root list. Preserve the last-use receiver, each caller alias and exact fault site. | [`activation_handoff.py`](../../../benchmarks/tools/activation_handoff.py) · [`execution_storage.rs`](../../../benchmarks/tools/execution_storage.rs) |
+| 4 | [11 · Native optimizer](architecture/native-optimizer.md) | Derive call maps from the final graph. Freeze expansion during comparison; invalidate affected callers on changed assumptions. A stale register can survive correct bank writeback. | [`optimizer_commit.rs`](../../../benchmarks/tools/optimizer_commit.rs) |
+| 4 | [12 · ABI and backends](architecture/native-backends.md) | Prove the [private ABI](native-call-abi.md) on final routes. Isolate adapter cost from publication cost. No collection with unpublished frames through production entry. | [`backend_admission.rs`](../../../benchmarks/tools/backend_admission.rs) |
+| **5 · When does memory work get paid?** | [09a · Pacing](architecture/collection-pacing.md) · [Idle capacity](architecture/managed-memory.md#p1--release-capacity-at-the-right-owner) | Keep W6 as control. Measure service through cycle completion, not only the first call. Separate object reachability, page occupancy and retained registration capacity. | [`gc_pacing.rs`](../../../benchmarks/tools/gc_pacing.rs) |
+| **6 · Which checks survive an edit?** | [05 · Build and incremental](architecture/build-and-incremental.md) | Decide edit eligibility before old graph admission. On fallback, separately test read-only reuse of completed answers. A cache miss must not change publication arbitration. | [`build_reuse.rs`](../../../benchmarks/tools/build_reuse.rs) |
+| 6 | [02 · Frontend and tools](architecture/frontend-and-semantics.md) | Validate reads including absence against the full view. Promote the actual validated answer, not another payload under the same key. Rebuild diagnostic order. | [`semantic_reads.rs`](../../../benchmarks/tools/semantic_reads.rs) |
+| 6 | [03 · Compiler and MIR](architecture/compiler-and-mir.md) | Share checked supplier facts, not consumer demand. Preserve pre-optimization demand even when a call disappears. | [`mir_demand.rs`](../../../benchmarks/tools/mir_demand.rs) |
+| 6 | [04 · Compact and verification](architecture/bytecode-and-verification.md) | Reuse an immutable seal only in scope. A fresh process still admits independent bytes and actual suppliers. Do not bypass verification to improve startup. | [`verified_facts.rs`](../../../benchmarks/tools/verified_facts.rs) |
+| 6 | [01 · Identity and types](architecture/identity-and-types.md) | Keep structural equality separate from current installation, origin and authority. No representation migration on timing evidence alone. | [`type_identity.rs`](../../../benchmarks/tools/type_identity.rs) |
+| **7 · What belongs in the library?** | [14 · Core, Alloc and Std](architecture/standard-library.md) | Keep map policy in Script. Reset one position only when empty with exactly one used bucket. Erasing the last key can leave older tombstones. | [`collection_storage.rs`](../../../benchmarks/tools/collection_storage.rs) |
 
-Correctness questions take precedence regardless of order. In particular, resolve
-[GC H1–H2](../../review/gc.md#high-priority) before using stress coverage as proof,
-check [wait handoff and cleanup](../../review/runtime.md#wait-handoff-and-cleanup-source-questions)
-and reproduce the [Host method arity discrepancy](../../review.md#embedding-and-tooling-gaps).
-None requires accepting a subsystem rewrite.
+The [wait and wake failures](../../review/runtime.md#wait-handoff-and-cleanup-source-questions)
+and [Host count mismatch](../../review.md#embedding-and-tooling-gaps) are reproduced.
+[GC H2](../../review/gc.md#high-priority) is a coverage gap, not observed corruption.
+H1 remains open: the Rust sequences do not prove generated accesses safe.
 
 Run [the model suite](../../../benchmarks/tools/architecture_models.py) from the root:
 `uv run python benchmarks/tools/architecture_models.py 09 12` for selected topics
@@ -248,43 +252,31 @@ witness or implementation to extend; a row does not assert integrated coverage.
 | [Source-free delivery](../../spec/bytecode/conformance.md) | Independent rewrites need verification, actual suppliers and installed authority; source is not a repair path. | Same bytes with different provider rights; reject bad maps or contracts at the owning boundary, not by provenance. |
 | [Large single edit](architecture/build-and-incremental.md) | Reuse follows actual answers, including negative dependencies. Program demand survives optimization. | Compare leaf hit, late miss and changed impl; count old admission, rechecks, emission, reopen and peak simultaneous ownership. |
 
-### First long validation run: production W6, no design changes
+### Decisions that need explicit approval
 
-Use the [machine assignments](../../../benchmarks/architecture.md) for independent runs.
+| Boundary | Proposed choice | If declined or unproved |
+| --- | --- | --- |
+| [External cancellation](architecture/async-and-scheduling.md#4-order-cancellation-by-the-decision-it-can-still-affect) | In unwind builds isolate each wake and final release, continue the snapshot and suppress the failure. This changes what a Rust subscriber can observe. Specify the policy before shipping. | Keep the external guarantee open. Still protect internal delivery and owned cancellation. Never report an interrupted close as successful. |
+| [Array construction](architecture/value-storage.md#dynamic-reference-runs-construction-not-a-new-array-kind) | Runtime grants only an exclusive, infallibly finishable tail. Bind the obligation to a distinct callback and final lowering. | Return a fully initialized object from Runtime. Never expose partially initialized slots through the existing callback. |
+| [Native publication](architecture/native-backends.md#trial-design) | Only an isolated experimental entry with its own collector contract can try partial publication. Require improvement over both the equivalent adapter and the shipped path. | Keep full publication. An adapter-only gain is not a reason to change the ABI. |
+| [Memory service](architecture/collection-pacing.md#split-candidate) | Permit bounded new allocation against outstanding sweep work only if progress holds. | Keep W6. Near the limit retain complete recovery when it determines whether a request fits. |
+| [Build retry](architecture/build-and-incremental.md#2-who-owns-a-key-and-what-invalidates-its-answer) | Freeze completed records within the same capture and memory allowance. Validate again against the full view. | Keep the cold retry. Deferring old verification can be evaluated without sharing a single new semantic answer. |
 
-Use only checked-in drivers. Freeze one revision, host, toolchains, features,
-parallelism and cache conditions. Smoke-test each route before scaling. Run timed
-workers serially on an otherwise idle host, separate from builds and profiling.
-Keep raw logs and worker identities under `target/`. Stop a case on incorrect
-output, unexpected fallback or a missing trace; do not score incomplete suites.
-
-1. **Locate the gaps.** Follow [HotSpot acceptance](../../../benchmarks/suites/awfy/README.md#hotspot-acceptance)
-   with the ordinary release JIT and wrapping arithmetic. Require 112 verified
-   process results, including 56 full-native Kagari rows. Report each case and
-   paired spread alongside micro, macro and overall. Do not reuse historical ratios.
-2. **Isolate heap pressure.** Follow [GC frames](../../../benchmarks/README.md#gc-frames).
-   Save ordinary and `gc-stats` release workers separately. Run `jit graph` at
-   0 / 150 MiB with identical ring and churn, then repeat 150 MiB with a 151 MiB
-   limit. Include `buffer` replacements, `vm roots` churn and `arena` reload.
-   Compare checksums for identical inputs. Report ordinary throughput separately
-   from instrumented whole-poll and frame tails, maxima, emergency full counts,
-   outstanding debt and charge. Report sample counts; never infer a missing P99.9.
-3. **Explain before optimizing.** On the largest repeatable misses use separate
-   [diagnostic runs](../../../benchmarks/README.md#jit-isolation-controls). Distinguish calls,
-   allocation and fill, barriers and GC. Do not feed intrusive census logs to
-   the timing driver. List missing counters as unknowns. Return a ranked table
-   with evidence paths, counterexamples and the next single-variable experiment.
-
-This run measures the control, not the projected benefit of any proposal. The
-[coverage questions](../../review/gc.md#high-priority) need separate focused checks;
-benchmark success alone cannot close them.
+The [replay guide](../../../benchmarks/architecture.md) owns commands and worker controls.
+Compare candidate and control on the same host. Use [D](../../performance/architecture/lifecycle.md)
+for effects and cleanup, [A](../../performance/architecture/native.md) for paired workloads,
+[B](../../performance/architecture/memory.md) for survival and tails, and
+[C](../../performance/architecture/delivery.md) for work counts and output equality.
+A failing historical assertion is not a permanent target: distinguish a corrected
+oracle from a production fix. Do not extrapolate synthetic savings to AWFY.
 
 ### How to choose the next change
 
-1. Settle the 09 handoff against 07 and 12 on W6. Use 11 to force a rewritten
-   call and 06 to force a change of implementation. Keep the existing path as
-   the comparison until there is a working replacement. A faster path that
-   weakens safety is ineligible.
+1. Start with one failing lifecycle witness and one passing neighbor. Retiring
+   a cancelled waiter must not cancel its independent producer. Check terminal
+   state, effects, roots and credits, not just the error. Require 09's lifetime
+   and stress evidence before expanding optimized allocation. These are not
+   prerequisites for independently studying compiler work or Script collections.
 2. **Attribute before redesigning.** [JSON](../../../benchmarks/suites/awfy/macro/json.kgr)
    uses `SomVector` and an index array; [Havlak](../../../benchmarks/suites/awfy/macro/havlak.kgr)
    uses SOM containers, not Std `HashMap`. [Storage](../../../benchmarks/suites/awfy/micro/storage.kgr)

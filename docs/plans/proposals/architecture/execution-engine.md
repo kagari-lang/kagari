@@ -2,7 +2,7 @@
 
 ## Status and links
 
-**Candidate design, not shipped behavior.** Baseline `abde5a652`.
+**Candidate design, not shipped behavior.** [Measured priorities](../../../performance/architecture/native.md#ranked-experiments).
 [Overview](../architecture-overview.md) · [Execution contract](../../../spec/execution.md) ·
 [One call today](../../../architecture/runtime/calls.md) · [Selection](linking-and-code-management.md) ·
 [Value model](object-and-value-model.md) · [GC](managed-memory.md) · [Scheduling](async-and-scheduling.md).
@@ -12,20 +12,16 @@ This proposal owns the meaning of entry, transfer and completion. The
 [private call ABI](../native-call-abi.md) owns cursors, physical stack bounds and
 site layouts; [backends](native-backends.md) own the evidence in emitted code.
 Until coordinated cutover, [full pending publication](../../../spec/execution.md#optimized-synchronous-calls)
-is mandatory. The first VM change below does not require that cutover.
+is mandatory. Price one Native exit in an isolated experiment, not an ABI rollout.
 
 ## Goal and non-goals
 
-Keep small calls affordable in tools, browsers and services. Keep one iterative
-interpreter for compiler-free stripped execution. Let compiled Script make
-private calls without building a second interpreter stack.
+Keep one iterative VM for stripped execution and avoid mirroring every
+private machine call on an interpreter stack.
 
-For `out = transform(next())`, suppose `next` consumes a record, `transform`
-is an old closure and a callback installs a patch. A capacity miss must not
-consume a second record. A failed capture conversion must not invoke the body
-at all. A failed result conversion must not overwrite `out`. The next **outer**
-drive may see the patch; a nested call still uses this turn's view. These are
-independent requirements, not reasons to allocate a common frame object.
+For `out = transform(next())`, a capacity miss must not consume a second
+record. A failed capture conversion must not start `transform`; failed output
+conversion must not overwrite `out`. A callback patch waits for outer adoption.
 
 No new public API, bytecode, GC algorithm, scheduler policy, universal virtual
 call interface, general deoptimizer or second debug VM. Here *machine* means
@@ -145,34 +141,23 @@ Park and advance the body-local `ExecPc` **ordinal**; translate through the
 selected body for word attribution. Adding one to a Wide word PC can land on
 an extension. Do not apply VM placement to a private machine stack.
 
-**First implementation candidate: one closure selection on a capacity miss.**
+**Independent VM candidate: one closure selection on a capacity miss.**
 Today [`try_call_active_closure`](../../../../crates/kagari-runtime/src/vm/closures.rs)
 returns `false` both before resolution and after `try_enter_active` fails. The
 outer path can resolve the same receiver and read its prefix again.
 [Interface calls](../../../../crates/kagari-runtime/src/vm/interfaces.rs) already retain selection.
 
-1. Keep the original call poll and batch eligibility. Restrict the experiment
-   to already validated active VM closures, no selected machine entry, stored
-   capture conversion or layout transfer. Unknown, old or unsupported cases
-   take existing full resolution. Genuine invalid inputs still receive its fault.
-2. Preserve the exact `(index, retained)` from `active_closure`. Even a
-   [current-image closure](../../../../crates/kagari-runtime/src/heap/callables.rs) can have a
-   unit-local index requiring its selection. Only translated or named targets
-   without that owner use the active directory. Check image capacity separately
-   from banks and frames. Feed one checked placement to fit or cold reserve
-   inside the closure helper; keep precise overflow and resource errors.
-3. On a fit, enter directly. On a miss, reserve using the same selection without
-   another call poll or receiver lookup. Do not consume `ScriptCall` or clone a
-   retained lease twice to probe. Keep indices across growth, never bank slices.
-   A prefix borrowed from the heap is valid only across disjoint noncollecting
-   Scratch work. Otherwise retain the rooted receiver and reacquire its prefix.
-   Split borrows: reserve Scratch, check stack, then enter. Only before entry
-   restore the caller ordinal with `RootSite::All` on error. After entry, import
-   once through the child's owner; on failure keep the child current. Retained
-   children continue via the frame loop, not a directory lookup.
-4. If the slow route cannot prove the same caller state and import behavior, keep
-   the current retry. Do not cache receivers between calls. Measure hot-path
-   register pressure, not just removed lookups on rare misses.
+Keep the original poll and batch eligibility. Try only validated active VM
+closures without machine selection, capture conversion or layout transfer.
+Preserve `(index, retained)`: even a [current-image closure](../../../../crates/kagari-runtime/src/heap/callables.rs)
+can need a unit-local index. Check image, frame and bank capacity separately.
+Feed one placement to fit or cold reserve; no duplicate poll, lookup or lease.
+Keep indices across growth. Borrow the prefix only over disjoint noncollecting
+work; otherwise reacquire from the rooted receiver. Reserve Scratch, check
+stack, enter. Restore the caller ordinal with `RootSite::All` on pre-entry
+failure only; import once under the child owner and leave it current on error.
+Keep full resolution and existing faults elsewhere. Reject hot-path spills
+that outweigh rare savings; never cache a receiver between calls.
 
 Keep mapped VM homes to avoid boxing. Test [arm64 segment eligibility](../../../../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
 separately from admission. Neither [combined VM changes](../../../performance/interpreter.md#dispatch-and-calls)
@@ -199,18 +184,37 @@ On failure preserve B's site and C's fault through unwind. Check Rust driver
 headroom even when C is interpreted; check each later machine entry separately.
 A wait crossing a synchronous drive fails with `SuspensionUnavailable`.
 
-**Do not equate a stop with a frame.** Before a collecting transfer protect
-last-use inputs, caller continuation, partial windows, cleanup uses and derived
-address bases. The child protects consumed inputs before it can collect.
-[VM retirement](../../../../crates/kagari-runtime/src/vm/roots.rs) consumes a publication
-mask once; the collector may scan the resulting live storage repeatedly. A
-second allocation may need the first output, absent from the old mask. Retire
-or replace the mask **before** installing such a temporary, even if the first
-poll skipped collection ([`StrConcatN`](../../../../crates/kagari-runtime/src/vm/dispatch/effects.rs)). A
-suspended mask that omits a needed receiver is not valid for collection until
-handoff or separate protection. There must be no stop in that gap. Explicit
-inspection needs physical callers even with zero roots; a divide fault needs a
-logical word even without inspection. A stack check alone implies neither.
+### Trial: JSON token exits
+
+[JSON](../../../../benchmarks/suites/awfy/macro/json.kgr)'s `read_string` word 82 and
+`read_number` word 74 accounted for [173,900 and 66,900 general Native calls](../../../performance/architecture/native.md#a-third-unobserved-call-after-two-calls).
+These counts identify neither stops nor eligibility. Match each verified call
+and installed `StringSlice` per build. Preserve short hits; compare [12's arms](native-backends.md#trial-design)
+only on the general exit. Non-reentrant does **not** mean noncollecting.
+
+1. At the original call check, keep the evaluated receiver and two `u64` offsets.
+   `read_number` has advanced the parser; no retry may consume another digit.
+   Use the [same range check and copy](../../../../crates/kagari-runtime/src/native/bundled/string/text.rs).
+   Release the string loan before output admission, retain the byte range and
+   [07a's rooted source](execution-data-model.md#token-stop), then reborrow for fill.
+2. Preserve [provider exit](../../../../crates/kagari-runtime/src/vm/native.rs) order: release
+   inputs after last use, check termination and cancellation, materialize the
+   private output, check reference publication and commit once. Protect `tail`
+   across the next `self.read()` and number text across wrapper construction.
+   On denial drop unpublished storage, retain prior writes and old destination.
+3. **Fault before inspection.** Keep the checked youngest `CallNative` word
+   separately from ancestor PCs. Restore refreshed homes without a stop and
+   [materialize](../../../../crates/kagari-runtime/src/vm/jit/direct.rs) any pending children oldest first.
+   [Publish the youngest site](../../../../crates/kagari-runtime/src/vm/jit/call.rs) at `caller_body.exec_pc(word)`
+   with `RootSite::Suspended` **even at depth zero**, not the entry PC. Preserve
+   selection, inline origin, ancestor words and first fault. No adapter replay.
+4. Force [UTF-8 interior 2..3, valid 1..7 and zero-quota 0..1](../../../../crates/kagari-runtime/src/native/bundled/string/tests.rs).
+   Require original offsets and call word, `é🙂`, and heap denial respectively.
+   Compare VM and machine fault sites at zero and positive depth, including
+   cancellation, then reuse the actor. Bounded heaps cannot assume sharing.
+   Separately substitute a callback-capable test operation, **not** a reentrant
+   slice. Require full publication before it runs, nested growth, GC, capture,
+   patch during reentry, caught trap, sticky exhaustion and panic cleanup.
 
 ### 5. Completion, failure and cleanup
 
@@ -267,24 +271,16 @@ Share obligations and differential oracles, not necessarily a Rust helper.
 
 ## Remaining steps and acceptance
 
-1. **Independent model.** Run `uv run python benchmarks/tools/activation_handoff.py`.
-   The standalone model (`activation_handoff.py`) checks a mutable
-   reference window against a value-level oracle: 0–4 users × 0–3 captures ×
-   overlapping/disjoint × fit/grow/refuse × six outcomes × tight/padded windows ×
-   current/old image = 2,880 combinations, not distinct traces. Earlier refusal
-   masks later outcomes. Require each of 16 mutations to fail its designated
-   invariant. This models reference transfers and observed cancellation, not the
-   optimized branch, real selection, exact GC, Rust lifetimes, stack or speed.
+1. **Models.** `uv run python benchmarks/tools/architecture_models.py 07` checks
+   2,880 window combinations, 16 mutations and storage, not real GC or routing.
 2. **VM-only slice.** Extend [closure staging](../../../../crates/kagari-runtime/src/vm/tests/closures.rs),
    [renumbered interfaces](../../../../crates/kagari-runtime/src/vm/tests/interfaces.rs) and
    [reentry](../../../../crates/kagari-runtime/src/vm/tests/native/reentry.rs) with forced fit,
    partial growth, refusal and post-entry failure. Compare fast and forced general
    execution, both banks, exact fault words, physical routes, releases and actor reuse.
-   The current staging test's `before_instruction` disables batching. Instead use
-   non-stepping test hooks at selection and reservation, without backend counting.
-   Prove the eligible route, one selection, original poll when enabled and zero or
-   one admission. Force image-only exhaustion, bank growth then frame denial,
-   and import failure after admission. Keep older images and observation as controls.
+   Use non-stepping hooks (`before_instruction` disables batching). Require one
+   selection, original enabled poll and at most one admission. Force image-only
+   exhaustion, growth then frame denial and child import failure.
 3. **Mixed engines.** Extend [pending coverage](../../../../crates/kagari/tests/compact_jit/pending.rs)
    with VM → machine → Host → VM → machine, stack denial before and after admission,
    alternating Rust-stack pressure, both B sinks, skipped first collection and

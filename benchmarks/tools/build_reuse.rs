@@ -1,15 +1,17 @@
 //! Decision probe for 05. Run with rustc --edition 2024 --test -D warnings.
 //! Starts after binding a trusted predecessor, on a dependency edit. One physical
 //! document and module per supplier; the consumer checks them in reverse order.
+//! Sites are stable within these edits. A lookup reads one supplier bucket;
+//! a successful retry publishes checked history alongside the new graph.
 //! Pools contain body literals only, not exported constants or their relocations.
 //! Counts work, not time or bytes. This is not a Compact verifier or cache format.
 
 use std::{collections::BTreeMap, mem};
 
-use Block::{Erased, Invalid, Leaf};
+use Block::{Erased, Invalid, Leaf, Lookup};
 
 // Top-level declarations with a single type parameter; no lexical parents.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Application {
     declaration: &'static str,
     argument: &'static str,
@@ -24,9 +26,10 @@ const PICK_BOOL: Application = Application {
     ..PICK_I64
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Block {
     Leaf(u16),
+    Lookup(usize, u16), // Supplier and label. Empty selects zero; multiple matches conflict.
     Erased(u16, Application), // Folded literal plus a pre-optimization demand.
     Invalid,
 }
@@ -36,13 +39,14 @@ impl Block {
         match self {
             Self::Leaf(n) => n.to_string().len(),
             Self::Erased(n, _) => n.to_string().len() + 8,
-            Self::Invalid => 1,
+            Self::Invalid | Self::Lookup(..) => 1,
         }
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Supplier {
+    methods: Vec<(u16, u16)>, // (label, result) in declaration order
     incompatible_signature: bool,
     blocks: Vec<Block>,
 }
@@ -68,44 +72,86 @@ struct Graph {
     instances: Vec<Application>,
 }
 
+// One bucket read per lookup. Its contents are evidence, not part of the key.
+type History = BTreeMap<(Site, Block), Answer>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Answer {
+    bucket: Vec<u16>,
+    value: u16,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Generation {
     inputs: Inputs,
     graph: Graph,
+    history: History,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum Failure {
     Body(Site),
+    Ambiguous(Vec<(Site, usize)>),
     Consumer(usize),
     Cancelled,
 }
 
-// Independent full compiler: no old graph, edit classification, relocation or
-// remap tables. Diagnostic order is not the order in which edits are found.
-fn clean(
-    inputs: &[Supplier],
-    mut poll: impl FnMut() -> Result<(), Failure>,
-) -> Result<Graph, Failure> {
+// Independent cold check: scan declarations directly, without consulting the
+// candidate's read validator, projected results, or previous generation.
+fn clean(inputs: &[Supplier]) -> Result<Generation, Failure> {
+    let mut history = History::new();
+    let mut errors = Vec::new();
     for (owner, doc) in inputs.iter().enumerate().rev() {
-        for (slot, block) in doc.blocks.iter().enumerate() {
-            poll()?;
-            if *block == Block::Invalid {
-                return Err(Failure::Body((owner, slot)));
-            }
+        let mut offset = 0;
+        for (slot, &block) in doc.blocks.iter().enumerate() {
+            let site = (owner, slot);
+            let mut bucket = Vec::new();
+            let value = match block {
+                Invalid => return Err(Failure::Body(site)),
+                Leaf(n) | Erased(n, _) => n,
+                Lookup(target, name) => {
+                    for &(label, result) in &inputs[target].methods {
+                        if label == name {
+                            bucket.push(result);
+                        }
+                    }
+                    if bucket.len() > 1 {
+                        errors.push((site, offset));
+                    }
+                    bucket.first().copied().unwrap_or(0)
+                }
+            };
+            history.insert((site, block), Answer { bucket, value });
+            offset += block.width();
         }
         if doc.incompatible_signature {
             return Err(Failure::Consumer(owner));
         }
     }
+    if !errors.is_empty() {
+        return Err(Failure::Ambiguous(errors));
+    }
+    Ok(Generation {
+        inputs: inputs.to_vec(),
+        graph: emit(inputs, &history, || Ok(()))?,
+        history,
+    })
+}
+
+// Full emission consumes checked answers; no patch, relocation or remap tables.
+fn emit(
+    inputs: &[Supplier],
+    history: &History,
+    mut poll: impl FnMut() -> Result<(), Failure>,
+) -> Result<Graph, Failure> {
     let mut output = Graph::default();
-    for doc in inputs {
+    for (owner, doc) in inputs.iter().enumerate() {
         let mut module = Module::default();
         let mut end = 0;
-        for block in &doc.blocks {
+        for (slot, &block) in doc.blocks.iter().enumerate() {
             poll()?;
-            let value = match *block {
-                Block::Leaf(n) => n,
+            let value = match block {
+                Leaf(_) | Lookup(..) => history[&((owner, slot), block)].value,
                 Block::Erased(n, key) => {
                     if !output.instances.contains(&key) {
                         output.instances.push(key);
@@ -131,8 +177,7 @@ fn clean(
 }
 
 fn prime(inputs: Inputs) -> Generation {
-    let graph = clean(&inputs, || Ok(())).unwrap();
-    Generation { inputs, graph }
+    clean(&inputs).unwrap()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +194,8 @@ enum Mutation {
     IgnoreNewDemand,
     SameSiteIsSameDemand,
     IgnoreOtherPackages,
+    IgnoreEmptyRead,
+    RefetchPrevious,
     FreezeOrigins,
 }
 
@@ -158,6 +205,10 @@ struct Trial {
     cancel_at: Option<usize>,
     polls: usize,
     projected: usize,
+    frozen: History,
+    frozen_hits: usize,
+    prior_hits: usize,
+    rechecked: Vec<Site>,
     admissions: usize,
     inspected: usize,
     directory_visits: usize,
@@ -207,15 +258,18 @@ impl Trial {
         owner: usize,
     ) -> Result<Option<Edits>, Failure> {
         let doc = &new[owner];
-        for block in &doc.blocks {
+        for (slot, &block) in doc.blocks.iter().enumerate() {
             self.poll()?;
             self.projected += 1;
-            if *block == Block::Invalid {
+            let bucket = self.read(new, block)?;
+            let Some(answer) = solve(block, bucket) else {
                 return Ok(None);
-            }
+            };
+            self.frozen.insert(((owner, slot), block), answer);
         }
         let before = &old[owner];
-        if before.incompatible_signature != doc.incompatible_signature
+        if before.methods != doc.methods
+            || before.incompatible_signature != doc.incompatible_signature
             || before.blocks.len() != doc.blocks.len()
         {
             return Ok(None);
@@ -326,24 +380,118 @@ impl Trial {
         Ok(None)
     }
 
+    fn read(&mut self, inputs: &[Supplier], block: Block) -> Result<Vec<u16>, Failure> {
+        let mut bucket = Vec::new();
+        if let Lookup(target, name) = block {
+            for &(label, value) in &inputs[target].methods {
+                self.poll()?;
+                if label == name {
+                    bucket.push(value);
+                }
+            }
+        }
+        Ok(bucket)
+    }
+
+    fn retry(
+        &mut self,
+        inputs: &[Supplier],
+        frozen: &History,
+        previous: &History,
+    ) -> Result<(Graph, History), Failure> {
+        let mut checked = History::new();
+        let mut next = History::new();
+        let mut errors = Vec::new();
+        for (owner, doc) in inputs.iter().enumerate().rev() {
+            for (slot, &block) in doc.blocks.iter().enumerate() {
+                self.poll()?;
+                let site = (owner, slot);
+                let key = (site, block);
+                let bucket = self.read(inputs, block)?;
+                let valid = |answer: &&Answer| {
+                    answer.bucket == bucket
+                        || (self.mutation == Mutation::IgnoreEmptyRead && answer.bucket.is_empty())
+                };
+                let projected = frozen.get(&key).filter(valid);
+                let answer = if let Some(hit) = projected {
+                    self.frozen_hits += 1;
+                    hit.clone()
+                } else if let Some(hit) = previous.get(&key).filter(valid) {
+                    self.prior_hits += 1;
+                    hit.clone()
+                } else {
+                    self.rechecked.push(site);
+                    let Some(fresh) = solve(block, bucket) else {
+                        if block == Invalid {
+                            return Err(Failure::Body(site));
+                        }
+                        let offset = doc.blocks[..slot].iter().map(|b| b.width()).sum();
+                        errors.push((site, offset));
+                        continue;
+                    };
+                    fresh
+                };
+                self.poll()?;
+                // Emission uses the bound answer even if a broken promotion
+                // independently loses it or publishes a different payload.
+                let promoted = if projected.is_some() && self.mutation == Mutation::RefetchPrevious
+                {
+                    previous.get(&key)
+                } else {
+                    Some(&answer)
+                };
+                if let Some(record) = promoted {
+                    next.insert(key, record.clone());
+                }
+                checked.insert(key, answer);
+            }
+            if doc.incompatible_signature {
+                return Err(Failure::Consumer(owner));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(Failure::Ambiguous(errors));
+        }
+        Ok((emit(inputs, &checked, || self.poll())?, next))
+    }
+
     fn build(
         &mut self,
         prior: &mut Generation,
         inputs: Inputs,
         order: Order,
     ) -> Result<(), Failure> {
-        let graph = match self.project(prior, &inputs, order)? {
-            Some(graph) => graph,
+        let attempt = self.project(prior, &inputs, order);
+        let frozen = mem::take(&mut self.frozen);
+        let (graph, history) = match attempt? {
+            Some(graph) => (graph, frozen),
             None => {
                 self.poll()?;
                 self.retries += 1;
-                clean(&inputs, || self.poll())?
+                self.retry(&inputs, &frozen, &prior.history)?
             }
         };
         self.poll()?;
-        *prior = Generation { inputs, graph };
+        *prior = Generation {
+            inputs,
+            graph,
+            history,
+        };
         Ok(())
     }
+}
+
+fn solve(block: Block, bucket: Vec<u16>) -> Option<Answer> {
+    let value = match block {
+        Leaf(n) | Erased(n, _) => n,
+        Lookup(..) => match bucket.as_slice() {
+            [] => 0,
+            [n] => *n,
+            _ => return None,
+        },
+        Invalid => return None,
+    };
+    Some(Answer { bucket, value })
 }
 
 struct Edits {
@@ -353,6 +501,7 @@ struct Edits {
 
 fn supplier(blocks: Vec<Block>) -> Supplier {
     Supplier {
+        methods: Vec::new(),
         incompatible_signature: false,
         blocks,
     }
@@ -366,15 +515,18 @@ fn check(old: &Generation, next: &Inputs, order: Order) -> Trial {
     let mut candidate = old.clone();
     let mut trial = Trial::default();
     let result = trial.build(&mut candidate, next.clone(), order);
-    match clean(next, || Ok(())) {
-        Ok(graph) => {
+    match clean(next) {
+        Ok(cold) => {
             assert_eq!(result, Ok(()));
             assert_eq!(
-                candidate.graph, graph,
+                candidate.graph, cold.graph,
                 "{order:?}: {:?} -> {next:?}",
                 old.inputs
             );
             assert_eq!(candidate.inputs, *next);
+            if trial.retries != 0 {
+                assert_eq!(candidate.history, cold.history);
+            }
         }
         Err(error) => {
             assert_eq!(result, Err(error));
@@ -422,7 +574,7 @@ fn all_three_block_edits_match_clean_and_take_the_expected_routes() {
 fn same_site_and_literal_can_replace_a_concrete_application() {
     let old = prime(inputs([Erased(7, PICK_I64), Leaf(7), Leaf(7)]));
     let next = inputs([Erased(7, PICK_BOOL), Leaf(7), Leaf(7)]);
-    let expected = clean(&next, || Ok(())).unwrap();
+    let expected = clean(&next).unwrap().graph;
     assert_eq!(old.graph.modules, expected.modules);
     assert_eq!(old.graph.instances, [PICK_I64]);
     assert_eq!(expected.instances, [PICK_BOOL]);
@@ -453,7 +605,7 @@ fn duplicate_specializations_share_one_instance_in_first_demand_order() {
     let old = prime(inputs([repeated, Erased(111, other), repeated]));
     assert_eq!(old.graph.instances, [PICK_I64, other]);
     let reduced = inputs([repeated, Erased(111, other), Leaf(7)]);
-    let expected = clean(&reduced, || Ok(())).unwrap();
+    let expected = clean(&reduced).unwrap().graph;
     assert_eq!(expected.instances, [PICK_I64, other]);
     // Removing one use is still not a proven independent leaf edit.
     assert_eq!(check(&old, &reduced, Order::Deferred).retries, 1);
@@ -483,7 +635,7 @@ fn pool_splits_remap_only_rows_in_the_edited_module() {
         let mut current = old.clone();
         let mut trial = Trial::default();
         trial.build(&mut current, next.clone(), order).unwrap();
-        assert_eq!(current.graph, clean(&next, || Ok(())).unwrap());
+        assert_eq!(current.graph, clean(&next).unwrap().graph);
         assert_eq!(
             (trial.directory_visits, trial.remapped, trial.patched),
             (3, 2, 1)
@@ -539,20 +691,103 @@ fn consumer_only_and_earlier_root_errors_require_retry() {
         (changed, Failure::Consumer(0)),
         (inputs([Invalid, Leaf(7), Invalid]), Failure::Body((1, 0))),
     ] {
-        assert_eq!(clean(&next, || Ok(())), Err(expected));
+        assert_eq!(clean(&next), Err(expected));
         let trial = check(&old, &next, Order::Deferred);
         assert_eq!((trial.admissions, trial.retries), (0, 1));
     }
 }
 
 #[test]
+fn sibling_retry_keeps_checked_values_but_revalidates_empty_client_lookups() {
+    let mut base = inputs([Leaf(7); 3]);
+    base.push(supplier(vec![Leaf(7), Lookup(1, 1), Lookup(1, 2)]));
+    let old = prime(base);
+    let mut next = old.inputs.clone();
+    next[0].blocks[0] = Leaf(111);
+    next[1].methods.push((2, 42));
+    let hit = check(&old, &next, Order::Deferred);
+    assert_eq!((hit.admissions, hit.retries, hit.frozen_hits), (0, 1, 2));
+    assert_eq!(hit.prior_hits, 3);
+    assert_eq!(hit.rechecked, [(2, 2)]);
+
+    // The new declarations conflict in reverse call order. The unchanged
+    // calls move when the client's preceding literal grows from one to three.
+    next[1].methods.extend([(2, 43), (1, 8), (1, 9)]);
+    for (prefix, first) in [(7, 1), (111, 3)] {
+        next[2].blocks[0] = Leaf(prefix);
+        assert_eq!(
+            clean(&next),
+            Err(Failure::Ambiguous(vec![
+                ((2, 1), first),
+                ((2, 2), first + 1)
+            ]))
+        );
+        let miss = check(&old, &next, Order::Deferred);
+        assert_eq!((miss.admissions, miss.retries, miss.frozen_hits), (0, 1, 2));
+
+        let mut stale = old.clone();
+        let mut broken = Trial {
+            mutation: Mutation::IgnoreEmptyRead,
+            ..Trial::default()
+        };
+        broken
+            .build(&mut stale, next.clone(), Order::Deferred)
+            .unwrap();
+        assert_ne!(stale, old, "ignoring absence published a rejected edit");
+    }
+}
+
+#[test]
+fn promotion_keeps_the_validated_payload_not_the_previous_same_key() {
+    let call = Lookup(0, 5);
+    let key = ((0, 0), call);
+    let mut old = prime(inputs([call, Leaf(7), Leaf(7)]));
+    assert!(old.history[&key].bucket.is_empty());
+    let frozen_only = ((0, 1), Leaf(7));
+    old.history.remove(&frozen_only); // Optional eviction, not a source edit.
+    for value in [0, 42] {
+        let mut next = old.inputs.clone();
+        next[0].methods.push((5, value));
+        let cold = clean(&next).unwrap();
+        assert_eq!(cold.history[&key].bucket, [value]);
+        assert_eq!(cold.graph == old.graph, value == 0);
+        assert!(cold.history.contains_key(&frozen_only));
+        let trial = check(&old, &next, Order::Deferred);
+        assert_eq!(
+            (trial.retries, trial.frozen_hits, trial.prior_hits),
+            (1, 2, 1)
+        );
+        assert!(trial.rechecked.is_empty());
+
+        let mut stale = old.clone();
+        let mut broken = Trial {
+            mutation: Mutation::RefetchPrevious,
+            ..Trial::default()
+        };
+        broken.build(&mut stale, next, Order::Deferred).unwrap();
+        assert_eq!(stale.graph, cold.graph);
+        assert_eq!(stale.history[&key], old.history[&key]);
+        assert!(!stale.history.contains_key(&frozen_only));
+        assert_ne!(stale.history, cold.history);
+    }
+}
+
+#[test]
 fn every_poll_can_abort_without_replacing_the_generation_or_retrying_after_cancel() {
-    let old = prime(inputs([Leaf(7); 3]));
-    for next in [
-        inputs([Leaf(111), Leaf(7), Leaf(7)]),
-        inputs([Erased(7, PICK_I64); 3]),
-        inputs([Invalid; 3]),
+    let base = inputs([Leaf(7); 3]);
+    let calls = inputs([Lookup(0, 5), Leaf(7), Lookup(0, 5)]);
+    let mut added = calls.clone();
+    added[0].methods.push((5, 42));
+    let mut conflict = added.clone();
+    conflict[0].methods.push((5, 43));
+    for (before, next) in [
+        (base.clone(), inputs([Leaf(111), Leaf(7), Leaf(7)])),
+        (base.clone(), inputs([Erased(7, PICK_I64); 3])),
+        (base, inputs([Invalid; 3])),
+        (calls.clone(), added),
+        (calls, conflict),
     ] {
+        let old = prime(before);
         for order in [Order::Eager, Order::Deferred] {
             let reference = check(&old, &next, order);
             for at in 1..=reference.polls {
@@ -590,7 +825,7 @@ fn unsound_shortcuts_are_detected_by_the_oracle() {
         let mut old = prime(inputs(before));
         let next = inputs(after);
         check(&old, &next, Order::Deferred);
-        let expected = clean(&next, || Ok(())).unwrap();
+        let expected = clean(&next).unwrap().graph;
         let mut broken = Trial {
             mutation,
             ..Trial::default()
@@ -610,7 +845,10 @@ fn unsound_shortcuts_are_detected_by_the_oracle() {
                     expected.modules[0].rows[1].end
                 )
             }
-            Mutation::None | Mutation::SameSiteIsSameDemand => unreachable!(),
+            Mutation::None
+            | Mutation::SameSiteIsSameDemand
+            | Mutation::IgnoreEmptyRead
+            | Mutation::RefetchPrevious => unreachable!(),
         }
     }
 }

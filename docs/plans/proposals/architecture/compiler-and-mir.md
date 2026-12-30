@@ -10,8 +10,8 @@ Keep portable rewrites independent of the installation that happens to build the
 [Overview](../architecture-overview.md) · [Current compiler](../../../architecture/compiler.md) ·
 [Open checks](../../../review/compiler.md) · [Generic bounds](../../../spec/traits.md#generic-bounds) ·
 [Retained demand](../../../spec/module-activation.md#retained-demand-coverage-and-bounds) ·
-[Compact](../../../spec/bytecode.md). Only the standalone model (`mir_demand.rs`)
-was exercised here. Repository tests below are oracles to extend, timings are historical.
+[Compact](../../../spec/bytecode.md). [Delivery](../../../performance/architecture/delivery.md) exercises the current
+compiler, not the proposed scheduler. `mir_demand.rs` models ordering, not throughput.
 
 ## Goal and non-goals
 
@@ -59,9 +59,25 @@ reload obligations against exact specialization, including on the small interpre
 
 ### 2. Close one program without replaying it
 
-1. [05 · Driver](build-and-incremental.md) chooses checked inputs, reuse attempt, cancellation and
-   jobs. Compiler owns the fixed point, not the package graph. Full builds initialize the checked
-   modules; distinguish this cost from activating executable owners. For edits [select](../../../../crates/kagari-compiler/src/source/lower/changes.rs)
+**Offline edit or new closure?** [05](build-and-incremental.md#4-change-one-ordering-on-the-executable-miss-path) schedules the view.
+Compiler [classifies](../../../../crates/kagari-compiler/src/source/reuse/inputs.rs) every changed block **before old admission**
+on the proposed projection route. Require the bound prior independent bit and current
+checked leaf: ordinary non-generic synchronous function, builtin signature and expression
+types, only supported syntax, bindings and intrinsic operations, no implicit conversion
+that requests a callable or interface. Even `false < true` can require layouts. This is
+positive evidence of unchanged demand, not a comparison of emitted instructions.
+
+At [100k](../../../performance/architecture/projection.md#100k) adding `apply::<bool>` under `if false` matched the private
+edit's observed results but emitted 7,430 functions instead of patching one of 7,429.
+Removing it also needs closure; swapping arguments can change the set without changing
+its size. On either failed classification discard the edit plan. Reuse [validated bodies](frontend-and-semantics.md#3-record-the-question-even-if-the-answer-is-empty)
+if available, **not** projected instances, origins, queue cursors or a prefix of MIR.
+On success still require verified contracts and exactly the requested replacements;
+[04](bytecode-and-verification.md) checks the rewritten graph. This is not an installed edit.
+
+1. Driver supplies checked inputs, cancellation and jobs. Compiler owns the fixed point,
+   not the package graph. Full builds initialize checked modules; distinguish this cost
+   from activating executable owners. For **live** edits [select](../../../../crates/kagari-compiler/src/source/lower/changes.rs)
    changed declarations and seed their installed applications in sorted argument order against
    the exact predecessor, including remapped names. Stop ordinary traversal at installed targets;
    include new ones. Deleting the last visible call cannot strand an old closure calling `parse<Row>`.
@@ -85,6 +101,14 @@ reload obligations against exact specialization, including on the small interpre
    missing on revisit is an error, not a duplicate to ignore. Reopen for new export owners on edits.
    [Assembly](../../../../crates/kagari-compiler/src/source/program/candidate.rs) attaches dependencies back to
    caller declarations. Freeze once. No pass can reopen discovery or invent an unscheduled layout.
+
+**Per-client gate.** [Two SDK consumers](../../../../crates/kagari/src/engine/source/standalone.rs) share checked units but
+request `calculate` and private `adjust` at `i32` vs `f64`. Compare each to independent
+compilation in both orders, including a second use of the same application and a late
+foreign bridge. Assert exact ordered identities, first requesting spans, layouts, exports
+and absence of the other client's instances. Count supplier checks separately from
+per-root queued, newly materialized, optimized and emitted bodies. Full [pairs emission](../../../performance/architecture/observations.md#1m-pairs)
+does not identify duplicate instances inside a client or justify a cross-client cache.
 
 **Remove one conditional rescan.** The [chain-8 control](../../../performance/frontend.md#program-owned-instance-scheduling)
 cut body generations 45 → 9 and initializations 423 → 47. It does not bound all rounds.
@@ -242,15 +266,12 @@ Reject unconditional integer `for` lowering and recognizer deletion from A2 and 
 
 ## Remaining steps and acceptance
 
-1. **Standalone discriminator.** Run `rustc --edition 2024 --test -D warnings benchmarks/tools/mir_demand.rs -o target/mir_demand_tests.exe`
-   then `target/mir_demand_tests.exe --nocapture`. Seven tests compare scheduled foreign edges to a
-   stable serial frontier with explicit call paths and check supplier visits and activation order.
+1. `uv run python benchmarks/tools/architecture_models.py 03` compares `mir_demand.rs` to
+   a serial frontier with explicit call paths and checks supplier visits and activation order.
    All 24 four-owner orderings × jobs 1–4 preserve first origin across convergence, cycle and
-   installed stop. 50,000 independent roots plus children fit a per-scope limit of two, windows
-   `[1,4]`. At splits 17/1006 a duplicate is free; application 1,025 fails on the right. Omitting
-   the fence or tracking only the newest scope blames the left. Other controls expose first-family
-   only, duplicate charging, completion-order routing, racing errors, prefix publication and sorted
-   prefix skipping. All 40 cancellation cuts on a small fork preserve prior output and retry cleanly.
+   installed stop. At splits 17/1006 a duplicate is free; application 1,025 fails on the right.
+   Omitting the fence or tracking only the newest scope blames the left. All 40 cancellation
+   cuts on a small fork preserve prior output and retry cleanly.
    Descending 1,024 suppliers plus a repeated maximum: 524,800 vs 2,047 visits, same first activations.
    Separately, after popping `5`, batch `[8,5,2]` activates `[2,8]` and pops `[8,2]`. Reversing
    the sorted drain fails both order checks even though the activated set is unchanged.
@@ -259,7 +280,9 @@ Reject unconditional integer `for` lowering and recognizer deletion from A2 and 
    [foreign fork](../../../../crates/kagari-compiler/src/tests/lower.rs), [importers](../../../../crates/kagari-compiler/src/source/program/scheduler/tests.rs)
    and [retained demands](../../../../crates/kagari-compiler/src/tests/source_programs/update_demands.rs). Compare
    current serial order with delayed real workers, mixed origins, late bridges/layouts, missing
-   providers, unchanged proof floods and expanding types. Require one generation and scan per
+   providers, unchanged proof floods and expanding types. Add/remove erased demand, swap
+   equal-count applications and split pools with shifted spans. Compare ordinary vs projected
+   retry to a clean root before changing scheduling. Require one generation and scan per
    emitted body, one closed candidate, identical same-layout bytes, commitments, first error and
    authored span. Cancel during lowering, registration, recheck and handoff; join, retry, preserve
    prior output. Replace the blanket later-round clamp only on proven paths; no second scheduler.

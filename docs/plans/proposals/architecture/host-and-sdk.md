@@ -2,18 +2,16 @@
 
 ## Status and links
 
-**Candidate design, not shipped behavior.** Baseline `abde5a652`.
+**Proposal, not shipped behavior.** [Integrated evidence](../../../performance/architecture/lifecycle.md#4-external-host-methods-reject-supported-arities) at `5400d80c9`.
 [Overview](../architecture-overview.md) · [Host interop](../../../spec/host-interop.md) ·
 [Embedding API](../../../spec/embedding-api.md) · [Native declarations](../../../spec/standard-declarations.md) ·
 [Selection](linking-and-code-management.md) · [Calls](execution-engine.md) ·
 [Scheduling](async-and-scheduling.md) · [Library](standard-library.md).
 
-**Decide separately:** reproduce and remove a conflicting adapter limit; keep
-current declaration capture and distinct installed call routes; experiment with
-one inline reservation **only for explicit Host calls**. Do not authorize the
-[earlier combined redesign](../host-interop-and-async.md). Evidence below is
-source/test inspection, an independent protocol model and cited historical
-measurements, not a new Kagari run or a latency estimate.
+**P0: remove the second Host method arity limit (§3).** Preserve independent
+installation and live authority checks. Adopt [10's notification guarantee](async-and-scheduling.md#4-order-cancellation-by-the-decision-it-can-still-affect)
+at the SDK boundary (§7). Neither correction requires the [combined redesign](../host-interop-and-async.md),
+a new executor or the optional reservation experiment. D measured behavior, not latency.
 
 ## Goal and non-goals
 
@@ -81,47 +79,56 @@ not when its name stops selecting it. No actor pointer in a reusable thunk plan.
   printable [editor exports](../../../../crates/kagari/src/declaration_export.rs), [independent evidence](../../../../crates/kagari-hir/src/host_declarations.rs)
   and authored documents. Neither HIR nor Sema should load Runtime or Exec.
 
-**First cost experiment if binding dominates:** count render bytes, parses,
-supplier checks, root-specific checks and overlapping snapshots separately.
-Repeated requests are not proof of repeated work. Try sharing immutable captured
-inputs inside one prospective session, keyed by physical revision and exact
-provider environment (including aliases, Core/Std selection and demands). Never
-reuse a root's admission for another root. Discard on change, cancellation or
-failed publication. Only consider SDK-to-HIR generated headers if reuse loses to
-parsing, with a prior spec decision on origins, overlays and AST parity. Replace
-only generated compilation capture on success; no permanent parallel frontend.
+Measure rendering, parsing and root checks separately before sharing immutable
+capture within a revision and provider environment. Never share admission across
+roots. Generated headers would first need an origins, overlay and AST contract.
 
 ### 3. Correct the count at the Rust boundary
 
-[SDK contract](../../../spec/embedding-api.md#synchronous-callbacks-and-typed-calls):
-zero through sixteen **user** arguments. [`call_arities!`](../../../../crates/kagari-runtime/src/call_arities.rs)
-emits prefixes 1–16; [`adapters!`](../../../../crates/kagari-runtime/src/native/binding/callback.rs)
-adds zero. `host_method!` prepends `self` to both parameters and passing styles.
-A leading cancellation token consumes neither a position nor a bank slot.
-`HostPackage::bind_callback` checks exact types, policies and storage, then for
-Host methods calls [`host_value_method`](../../../../crates/kagari-exec/src/declarations/host.rs)
-before the Host payload check. Its `signature.params.len() <= 7` includes `self`.
+**Reproduced at installation, not registration or invocation.** The [SDK contract](../../../spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
+counts 0–16 **user** arguments. [D's full sweep](../../../performance/architecture/lifecycle.md#boundary-extensions-and-negative-controls)
+used real external `&Report` with `i32` users and `&mut Report` with an injected
+cancellation token and mixed text/`i32` users. Per VM and JIT configuration:
 
-| `&Report` plus `i32` users | Declared positions | Generated Rust shape | This length predicate only |
-| ---: | ---: | --- | --- |
-| 6 | 7 | yes | true |
-| 7 | 8 | yes | false |
-| 16 | 17 | yes | false |
-| 17 | 18 | no | not needed to reject a Rust adapter |
+| Users per method | Declared positions including `self` | Observed boundary |
+| --- | --- | --- |
+| 0–6 | 1–7 | 14 registered and installed; contract round-trip and 28 stripped invocations passed. |
+| 7–16 | 8–17 | 20 registered; all failed engine build with `Installation(Native, Method score, Mismatch)` before export. |
+| 17 | No generated shape | Separate Rust rejection `E0277` at `IntoCallback<Method, _>`; a 17-input dynamic Script call returned 1,785. |
 
-**Source prediction, not a reproduction:** otherwise matching seven- and
-sixteen-user bindings should hit `NativeLinkFault::Mismatch`. The existing
-[wide callback case](../../../../crates/kagari/tests/sdk_values.rs) uses a **NativeType**
-`GameCounter`, not an external Host receiver. [Exec tests](../../../../crates/kagari-exec/src/declarations/host/tests.rs)
-challenge loan and carrier legality, not this end-to-end boundary.
+A wide [NativeType method](../../../../crates/kagari/tests/sdk_values.rs) bypasses this Host
+check. Two receiver families locate the discontinuity, not all carrier combinations.
 
-After reproducing, remove that conjunct, **not** replace 7 with 17. The Rust
-implementations determine constructible adapters. Preserve wire limits, exact
-local method and immutable `self` parameter shape, [closed obligations](../../../spec/standard-declarations.md#closed-provider-declarations),
-policy length and effects, receiver borrow, shared text only for borrowed user
-inputs, recursive carrier and registered snapshot checks, payload and schema.
-Do not widen tuple codecs, cap Script signatures or reinterpret a dynamic entry
-as a generated Rust callback. No ABI bump or compatibility shim.
+**Single authority: construct the typed adapter, then match it exactly.**
+
+1. `kagari-runtime` generates user prefixes 1–16 with [`call_arities!`](../../../../crates/kagari-runtime/src/call_arities.rs)
+   plus [zero](../../../../crates/kagari-runtime/src/native/binding/callback.rs#L494-L558).
+   `host_method!` prepares the exact thunk, storage, signature and passing vector.
+   `self` precedes the users in both vectors and occupies reference slot zero
+   relative to the call. The optional leading Rust token occupies neither vector
+   nor bank. Sixteen users therefore require **17** declared parameters, not 16
+   or 18. [Wasmtime 36 `IntoFunc`](https://github.com/bytecodealliance/wasmtime/blob/v36.0.2/crates/wasmtime/src/runtime/func.rs#L1917-L1950)
+   similarly generates forms with and without an injected `Caller`. Borrow the
+   distinction, not its argument types; Kagari's receiver is a real operand.
+2. `kagari`'s [`ModuleBuilder::method`](../../../../crates/kagari/src/module.rs#L192-L228)
+   accepts a typed builder, not a grant. [Resolution](../../../../crates/kagari/src/module/resolve.rs#L385-L425)
+   prepares against the provider index, verifies the local receiver and types,
+   derives declaration facts and retains that same [callback](../../../../crates/kagari-runtime/src/native/provider.rs#L59-L95)
+   for installation. No second Rust arity ceiling in SDK, derive or import data.
+3. `kagari-exec`'s [`host_value_method`](../../../../crates/kagari-exec/src/declarations/host.rs#L258-L307)
+   currently rejects `self + 7` via `signature.params.len() <= 7`. **Delete only
+   that conjunct.** Replacing 7 with 17 still duplicates Rust generation. Keep
+   exact method/impl and local Host identity, immutable `self` binding even for
+   a unique payload loan, [closed obligations](../../../spec/standard-declarations.md#closed-provider-declarations),
+   policy length, effects and receiver mode, immutable users, borrowed text only,
+   recursive input/result carriers, wire limits and registered snapshots.
+4. Runtime's [`HostPackage::bind_callback`](../../../../crates/kagari-runtime/src/api/engine/registration.rs#L112-L150)
+   still requires an authorized ID, admissible storage, **ordered equality** of
+   all parameter types (including length), result, receiver access and Host policy.
+   Then check the Exec predicate, [schema and Rust payload](../../../../crates/kagari-runtime/src/host/binding.rs#L133-L147)
+   before binding. Never zip a shorter list, truncate, retry dynamically or
+   publish an incomplete package. A legal declaration alone constructs no thunk.
+   No change to Script widths, tuple codecs, wire format or ABI.
 
 ### 4. Prepare the adapter, not a signature-derived effect class
 
@@ -209,28 +216,44 @@ A still-rooted revoked receiver must fail before the callback.
 
 ### 6. Change only the reservation log if it earns its cost
 
-[`HostLoans`](../../../../crates/kagari-runtime/src/host/store/loans.rs) requests exact
-`Vec` capacity for `plan.loans`; zero needs no buffer. Only `with_host_call`
-here constructs it. Try `Inline(Option<(HostHandle, HostBorrow)>) | Many(Vec<…>)`
-chosen **before** acquisition from the installed count, not reference count.
-Use inline for zero/one; retain fallible exact reservation for larger plans.
-Keep membership checks and reverse release on the same recorded slice. No
-mid-call spill, arena shared across recursion, raw pointers or second log. This
-saves at most one buffer per single-loan invocation and may enlarge every guard.
+[`HostLoans`](../../../../crates/kagari-runtime/src/host/store/loans.rs) reserves `plan.loans`;
+zero needs no buffer. For explicit `HostFn` only, trial one inline entry chosen
+before acquisition by loan count, not reference count. Keep fallible reservation
+for larger plans, membership checks and reverse release. No mid-call spill or
+shared recursion arena. Saving one buffer may enlarge every guard.
 
-Standalone Rust model (`host_adapter.rs`): eight tests, including
-8 admissible outer arguments × 9 × 9 ordered inner pairs. An independent pairwise
-oracle over two identities, a readonly alias and three modes checks first error;
-every child must restore the exact parent state. Additional cases cover stale
-and foreign ingress, capacity rejection, unwind, cancellation swallowed by a
-callback or either codec, and clean reuse on the next outer call. With A uniquely
-reserved and reply `[B, readonly(A)]`, deliberately releasing early accepts both;
-writing each valid leaf changes `[C,C]` to `[B,C]` before failure. Correct result:
-conflict, `[C,C]` and one completed edit. This injects a candidate reply, not a
-claim that `forward` constructs it. Fixed durable slots, one schema, simulated
-terminal state; no SDK registration, arity, real GC, scope, reload or timing proof.
+[Standalone model](../../../../benchmarks/tools/host_adapter.rs): with A uniquely reserved
+and candidate reply `[B, readonly(A)]`, releasing early accepts both; publishing
+leaf by leaf changes `[C,C]` to `[B,C]` before failure. Require conflict, `[C,C]`
+and one completed edit. This injects a candidate reply, not a claim that `forward`
+constructs it. It tests neither SDK arity nor real GC, reload or performance.
 
 ### 7. Keep other routes and products independent
+
+**Cancellation is not result filtering.** [In D](../../../performance/architecture/handoff.md#when-notification-fails)
+a subscriber panic skipped forwarding; +37 committed despite a Cancelled
+[read](../../../../crates/kagari-runtime/src/api/runtime.rs#L250-L267). A read preserves a cached
+error but may reject decoding success. Specify 10's proposed Base rule for
+public tokens: attempt all captured wakes, isolate late wake and last release,
+no rethrow. [`call_async_with_cancel`](../../../../crates/kagari-runtime/src/api/runtime/driving.rs)
+forwards throughout; `submit_with_cancel` stops at admission. Pending calls
+own cancellation on Drop; `drive_async` and ordinary handles do not.
+
+**Borrowed context, cloneable signal.** [`NativeCtx::cancel`](../../../../crates/kagari-runtime/src/vm/native.rs#L227-L231)
+returns a reference, but a provider can keep a token clone. In an unarmed task
+it aliases the owner token; cancelling after Waiting bypasses `TaskHandle::cancel`.
+[10's admission subscription](async-and-scheduling.md#2-keep-the-scheduling-graph-private-and-admission-transactional)
+must wake the ticket without another poll or reply. Neither a watchdog's
+one-way execution link nor the separate producer token in `try_pending` grants
+that durable authority. Never retain the context, receiver or loan with a token.
+
+**Outstanding [initializer prohibition](../../../spec/module-activation.md#async-activation).**
+Check the active initializer chain before generating cold Native work, including
+[generated snapshots](../../../../crates/kagari-runtime/src/native/binding/callback/asynchronous.rs#L115-L124)
+which precede `try_pending`. Guard [direct `pending` and pair construction](../../../../crates/kagari-runtime/src/vm/native.rs#L180-L282)
+too. Exercise indirect calls and provider reentry: no input conversion effects,
+endpoint, startup or new async scope. Preserve earlier argument effects. Neither
+an Await rejection nor a check only at first drive establishes this.
 
 - [Fields](../../../../crates/kagari-runtime/src/vm/host.rs) use store access directly:
   prepare a write, observe applicable cancellation, revalidate and commit once
@@ -243,53 +266,53 @@ terminal state; no SDK registration, arity, real GC, scope, reload or timing pro
   follows reachable captures, cells and interfaces at Future creation/entry and
   parking; revoked durable proxies may remain, scoped or reserved ones may not.
   Only optional watches may be omitted. Transfer still requires live authority.
-- [Detached work](../../../spec/host-interop.md#native-async-producers) snapshots owned
-  inputs, starts on first drive with endpoint installed, bounds outstanding work
-  and reply bytes before publication, publishes before wake. Only the driver
-  claims and converts under the retained contract. Retire a cancelled wait once,
-  not necessarily its producer. Cancelling the last current [Host string waiter](../../../../crates/kagari-runtime/src/vm/tests/async_execution.rs)
-  leaves the Host-owned producer live: later publication and new waiters are legal.
-  Reject duplicate sends and sends after endpoint retirement. Reacquire authority
-  after waits; no context, reservation or borrowed view travels.
-- [SDK features](../../../../crates/kagari/Cargo.toml): defaults `source,native`, not Std
-  or JIT. Keep defaults-off Core/Alloc interpreter and `aot-load` without compiler
-  or backend. `native` can pull compiler/MIR without source; `jit` can use
-  Cranelift without the compiler. `aot-build`, `derive`, `serde`, Std groups and
-  [automatic cancellation](../../../spec/execution.md#opt-in-execution-cancellation) remain explicit choices.
-- [CLI](../../../../crates/kagari-cli/Cargo.toml) defaults to JIT; `full-stdlib` adds
-  logging. [Contracts](../../../../crates/kagari-cli/src/contracts.rs) inform package check,
-  lint and build, not run grants. [Web](../../../../crates/kagari-web/Cargo.toml) keeps
-  source optional, bounded transport and one active entry. Actor readiness does
-  not determine entry completion. Replace a blocked Worker for Stop/Reset;
-  queued cancellation cannot preempt it. Neither edge gets a second linker.
+- [Detached work](../../../spec/host-interop.md#native-async-producers) snapshots owned inputs,
+  starts on first drive and publishes a bounded reply before wake. Only the
+  driver converts it. Reject duplicate sends and sends after retirement, but
+  [Host string producers](../../../../crates/kagari-runtime/src/vm/tests/async_execution.rs) can outlive all current
+  waiters. Reacquire authority after waits; no borrowed view travels.
+- Keep [SDK features](../../../../crates/kagari/Cargo.toml) independent: defaults `source,native`,
+  not Std or JIT. Preserve compiler-free defaults-off interpretation and `aot-load`.
+  [CLI contracts](../../../../crates/kagari-cli/src/contracts.rs) inform check, lint and build,
+  not run grants. [Web](../../../../crates/kagari-web/Cargo.toml) must distinguish actor
+  readiness from entry completion; queued cancellation cannot preempt a blocked
+  Worker. Neither edge gets a second linker.
 
 ## Remaining steps and acceptance
 
-1. **Correctness first.** Extend the wide SDK fixture with actual shared/unique
-   Host receivers, 0/6/7/16 users, token and mixed banks with distinct sentinels.
-   Isolate registration before contract round-trip, detached build and stripped
-   VM/confirmed JIT execution. Check 17-user Rust rejection separately from a
-   wider dynamic Script call. Forge wrong owner, policy, payload and snapshot;
-   require exact failures. Retire the [review finding](../../../review.md#embedding-and-tooling-gaps) only then.
-2. **Protocol gate.** Run `rustc --edition 2024 --test -D warnings benchmarks/tools/host_adapter.rs -o target/host_adapter_tests.exe`
-   then `target/host_adapter_tests.exe`. Port the counterexamples to real adapters;
-   add forced GC in decode/tuple construction, nested depth failure, scoped expiry,
-   revoke/reuse, cancellation on/off and reload. Assert fault origin, effects,
-   root/loan balance and next-call reuse. No weakened checks on any route.
-3. **Cost gate.** Compare current vector and candidate on matched release builds,
-   same workload and grants. Separate cold assembly/link from warm VM and observed
-   machine entries. Count loans 0/1/2/many, allocations, guard/stack bytes, roots
-   and transitions outside timing. Include nested calls, fields, SDK methods,
-   DTOs and packed BX01 with real consumption. [IP20](../../../performance/records.md)
-   records/words at 10,001 nodes were 1.1635× VM and 1.0050× JIT **excluding**
-   consumption. Require repeatable end-to-end gain outside paired noise without
-   control or stack regressions; replace the old log or delete the experiment.
-   No inferred 5–15 ns target. Defer [leaf transfer](../../../../crates/kagari-runtime/src/vm/native/transfer.rs)
-   to a measured sealed scalar invoker with full exit semantics; keep required
-   [pending publication](../../../spec/execution.md#optimized-synchronous-calls) until coordinated ABI cutover.
-4. **Product gate.** Compare reordered, renamed, missing and cancelled providers
-   across local, detached and editor views; require identical identities and
-   diagnostics and unchanged old selection on failure. Exercise [CLI watch](../../../../crates/kagari-cli/tests/contracts.rs),
-   [isolated feature graphs](../../../../scripts/check_features.py) outside dev unification
-   and [Web cases](../../../../crates/kagari-web/src/session/tests.rs) including missing providers,
-   waiting siblings and reset. Reject any dependency leak or authority expansion.
+1. **P0 positive.** Replay [all 34 shapes](../../../../benchmarks/tools/architecture_cases/arity.rs)
+   per backend with `derive`. Require registration, installation, canonical
+   contract round-trip, export without source attachment, reload, scoped binding
+   and two calls each. Assert every sentinel and token, shared 501 twice with
+   state 500, unique 501 then 502 with matching state. Require VM zero and JIT
+   two entries per case, not merely a feature flag. Separately build against a
+   detached contract. Keep 17-user Rust `E0277` and dynamic 17 success / 16 refusal.
+2. **P0 negative.** Extend [Exec tests](../../../../crates/kagari-exec/src/declarations/host/tests.rs)
+   at 7/16 with illegal final carrier, missing snapshot, forged receiver, policy
+   length/mode and effects. At the owning boundary assert SDK configuration
+   failure for wrong local receiver, `Undeclared` for absent ID, Native `Mismatch`
+   for callback disagreement and Host `MissingSchema`/`WrongRustType` at payload
+   check. No partial installation. Force bad last input, output failure after
+   mutation, readonly receiver and a nested method conflicting with an outer
+   `HostFn` reservation. Check fault/stage, unchanged destination, completed
+   effects, balanced loans/roots and successful reacquisition. Retire
+   the [finding](../../../review.md#embedding-and-tooling-gaps) only after both gates.
+3. **P0 SDK cross-check.** Use [10's owner and notification cases](async-and-scheduling.md#remaining-steps-and-acceptance).
+   Finish the winning cancel before the next poll with a failing subscriber on
+   either side of forwarding; require retirement without a reply, no +37 and rejection
+   after retirement. Retain borrowed +37 and already committed writes as controls.
+   Keep frozen D intact: [borrowed Drop](../../../../benchmarks/tools/architecture_cases/owners.rs#L354)
+   and [replacement](../../../../benchmarks/tools/architecture_cases/owners.rs#L479) explicitly expect mode 3
+   to unwind. Post-fix assert **no escape** instead, still Waiting then +37
+   for borrowed, owned +0 and peer +9 for replacement. Require `catch_unwind`
+   to return `Ok` for both owned Drops and [scope probes](../../../../benchmarks/tools/architecture_cases/scope.rs).
+   Keep fan-out and ordinary close/remote Drop assertions; add explicit checks
+   for the first close on retry, external cancel and actor destruction where
+   the old probes tolerate or only log escape. Do not weaken effect assertions.
+4. **Independent experiments.** Port §6's alias controls to real adapters under
+   GC, nested failure, expiry, revoke/reuse, cancellation and reload. Compare
+   0/1/2/many loans, allocations and stack bytes on paired release builds;
+   separate cold link from warm execution. Drop the optimization absent a
+   repeatable end-to-end win without regressions. Keep [pending publication](../../../spec/execution.md#optimized-synchronous-calls).
+   Require provider/diagnostic parity across local, detached and editor views,
+   unchanged old selection on failure and [isolated features](../../../../scripts/check_features.py).

@@ -8,10 +8,10 @@
 [Current sessions](../../../architecture.md#local-compiler-sessions) · [Incremental target](../../incremental-compilation.md) ·
 [Step 20](../../../implementation-roadmap.md#large-project-roadmap).
 
-**Decide first:** on a projected dependency build, prove the edit before admitting
-an entire old executable. Keep the current full-root route and one-shot admission.
-Test shortening the CLI byte lifetime separately. Neither needs a new store,
-artifact, worker pool or crate. Scale measurements are historical, not predictions.
+**Trial A:** move old admission after projected eligibility. **Trial B:** independently
+reuse checked answers when the executable attempt fails. Keep exact hits, fresh
+builds and required admission intact. [Delivery](../../../performance/architecture/delivery.md)
+measured existing routes at `5400d80c9`, not these changes or their frequency.
 
 ## Goal and non-goals
 
@@ -52,11 +52,8 @@ attempt, not a bag of optional products. Keep a small set of reasons for counter
 Keep `CompileObserver` notifications once per stage across retries; preserve
 [the captured analysis inputs](../../../../crates/kagari/src/engine/source/driver.rs) across observer reentry.
 
-**Reject** the [earlier proposal's](../ten-million-loc-build-scale.md) facade-size and
-cache-count targets. Extract `kagari-driver` only if multiple clients actually
-need this boundary without live Engine dependencies, callback ownership, reverse
-edges or duplicate admission. Do not give Analyzer a build dependency to share
-Sema. Keep CLI path/lock/export policy and SDK installation separate even then.
+No new driver crate for [facade-size targets](../ten-million-loc-build-scale.md). Keep CLI path, lock and
+export policy separate from SDK installation; Analyzer needs Sema, not a build dependency.
 
 ### 2. Who owns a key, and what invalidates its answer?
 
@@ -74,28 +71,36 @@ identity, result equality, physical placement and publication generation distinc
 | CLI or SDK store / product | Match current request, target, layout, options, provider environment, compiler and product kind. CLI output evidence binds the length-framed root and ordered companion bytes. | Swapping companions, changing retained origins or replaying a different generation invalidates the evidence. Jobs are not a key. |
 | `kagari-bytecode` / verified graph | Decode and link actual suppliers. Only equality to the verified in-process graph carries verification across fresh export. | A digest is neither a verification seal nor installed provider rights. |
 
-[BodyMemo and DiskBody](../../../../crates/kagari-sema/src/typeck/check/body_memo.rs) prefer resident
-facts. On disk restore, validate reads **before** decoding typed facts; require
-clean, eligible facts and successful binding into today's table before promotion.
-Keep the wider comparison for incomplete reads. Do not persist every solver goal.
+**B · Retry input, not another store.** [Driver::build_package](../../../../crates/kagari/src/engine/source/driver/incremental.rs)
+uses one body session for both views. But [Layer::candidate](../../../../crates/kagari-sema/src/db/persistence.rs)
+reads `previous`, not the `next` receiving newly checked bodies. `Generation::insert`
+keeps the first record per key. Sharing the session alone neither exposes a new
+answer for retry nor replaces its obsolete reads under an equal key.
 
-For finer reuse, let Sema own `(reader, ordered distinct reads, result)` and a
-resident reverse index from answer to readers. Replace affected contributions as
-a batch before resolving against the new catalog. Include absence, visibility,
-whole candidate sets, constants and options. Visit readers once per settled change;
-validate old reads in first-read order, stop at the first mismatch and recompute
-against current prerequisites. Do not force an obsolete suffix after a changed
-lookup. Resolve cycles together or fall back to the wider owner. Remove deleted
-edges. If an alias switches from `A` to `B` with today's same value, stop at equal
-**observable** results but replace the reads: tomorrow's edit to `B` must propagate.
-Keep locations independently anchored; refresh ambiguous spans or recheck.
+1. After projected workers finish and cancellation is checked, let Sema **move**
+   the selected clean body records out of `next` into a read-only retry input.
+   Never read a live writer. Drop projected verdict, diagnostics, selection ceiling
+   and draft; keep work counters. Start empty output selection for the full root.
+   On a patch hit finish normally without freezing or reading another history.
+2. Prefer resident hits, then frozen candidates, then prior frames. For encoded
+   hits carry `(owner, scoped key, Arc<[u8]>)` through [validation and binding](frontend-and-semantics.md#3-record-the-question-even-if-the-answer-is-empty).
+   Promote **that payload**, including reads. Today's `Layer::promote` refetches
+   `previous[key]`: it could lose a frozen-only hit or save stale A after validating
+   frozen B under the same key. Insert the validated handle or the recomputation's
+   own record, never a key-only lookup or bulk merge. Reserve a deterministic
+   frozen prefix within the body allowance, select fresh records in the remainder
+   and release leftovers at retry end. Measure displaced hits.
+3. Separately trial one lazy CLI history read before the root snapshot if initially
+   suppressed. Under the ticket's read lock check cancellation, owner, clean epoch
+   and revision. **On predecessor drift alone, skip hints**: do not use [require_current](../../../../crates/kagari-cli/src/project/store/snapshot.rs)
+   for this optional read, retarget the ticket or take the winner's history. Keep
+   acquisition unchanged. Validate claims and paths on reads; use original domains
+   and remaining root-first budget. Unlock before analysis. Poll even on a skip;
+   cancellation, unsafe ownership and clean-epoch invalidation remain fatal.
 
-This follows [rustc 1.90's dep graph](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_query_system/src/dep_graph/graph.rs):
-`try_mark_previous_green` promotes after ordered dependencies succeed;
-`alloc_and_color_node` can color a rerun green while recording **new** edges.
-Its `WorkProduct` discussion separately checks partition membership. Likewise
-[Go distinguishes action from content](https://github.com/golang/go/blob/go1.25.5/src/cmd/go/internal/work/buildid.go#L26-L68).
-Neither design licenses replaying Kagari view IDs or skipping independent admission.
+Borrow [rustc's ordered validation and fresh edges](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+and [Go's action vs content distinction](https://github.com/golang/go/blob/go1.25.5/src/cmd/go/internal/work/buildid.go#L26-L68),
+not a persistent query graph. A rebound answer is neither a work product nor a seal.
 
 ### 3. Share suppliers, close demand per consumer
 
@@ -108,12 +113,29 @@ and cancellation via request drop. Last use removes the slot. Each consumer
 still rebuilds its catalog, visibility, coherence, diagnostics and concrete queue.
 Cancelling one reader must not poison another. No general cross-root pointer key.
 
-[External units](../../../spec/artifacts.md#checked-library-admission) require both members every time.
-On compilation miss, check pairing, physical grammar, complete declared membership,
-provider and dependency scopes in [LibraryInputs](../../../../crates/kagari/src/engine/source/units.rs),
-check semantics and [compare reprojection](../../../../crates/kagari-compiler/src/source/unit/receiving.rs).
-An [ordinary body edit](../../../../crates/kagari-compiler/src/source/unit.rs) can preserve metadata and
-interface while changing implementation; a template edit can change both.
+**Do not conflate SDK sharing with separate CLI processes.** At [1M private](../../../performance/architecture/observations.md#1m-pairs)
+the three warm pair producers checked 1,317 / 27,027 / 22,586 bodies; **each**
+client checked 48,304 and emitted 71,507. Split source checked 1,317 and emitted
+one per root. These are calls, not unique bodies. The [two-root saving](../../../performance/architecture/delivery.md#what-a-dependency-edit-saved)
+was 90.0% split vs −1.3% pairs (one sample, not a regression estimate).
+
+[Standalone compile](../../../../crates/kagari-cli/src/standalone.rs) assembles the selected closure **before**
+exact lookup. Reject stale middle units, mixed members or provider/selection
+mismatches there. On a miss [LibraryInputs::verify](../../../../crates/kagari/src/engine/source/units.rs) can skip
+an already rebound in-process supplier, not an [external pair](../../../spec/artifacts.md#checked-library-admission).
+For files check grammar, coverage and semantics and [compare reprojection](../../../../crates/kagari-compiler/src/source/unit/receiving.rs).
+
+Compare `LibraryOutput::InProcess` against file receives first. For a shared SDK
+batch only, trial detaching `CheckedSupplier` after successful receive and exact
+reprojection; reuse only through `snapshot_with_suppliers` on the same documents,
+settings and dependency selection. Reject conflicting inputs; recheck on evidence
+miss. Serialization loses that proof. Count `pairs.checks` vs `pairs.admitted`;
+`pairs.verify` includes checking, not just I/O. This cannot help separate processes.
+An [ordinary body edit](../../../../crates/kagari-compiler/src/source/unit.rs) can preserve the declaration projection
+(`Projection.metadata`) and interface digest, **not** the pair when implementation
+bytes change. [Wire encoding](../../../../crates/kagari/src/engine/source/units/wire.rs) hashes symbolic dependencies and grammar
+into `.kmeta`; the complete metadata digest keys `.kimpl`. Reject mixed halves
+and stale dependents even at equal interface. Templates can change the interface.
 After source removal only the [consumer](../../../../crates/kagari-cli/tests/libraries.rs) knows `Player`,
 yet it needs private `Claim<Player>::grant` and derived `Award<Player>` methods.
 Keep implementation access for specialization, not general private visibility.
@@ -137,8 +159,14 @@ and `Projection::rebuild`. A miss can buy old verification, projected checking
 and full checking without histories. The full-root `reuse::rebuild` already
 classifies edits before admission. Do not reorder it or the exact-hit path.
 
-**Candidate algorithm.** Keep `Layout`, `Edits`, `Record` and `try_edit`. Change
-what `Projection` owns, not how independence or verification is defined.
+**Measured ceiling for A.** [100k split, per root](../../../performance/architecture/projection.md#100k):
+sibling edits checked 8,648 bodies (3,336 + 5,312), a trailing gap 6,236
+(924 + 5,312). Both presented 15,991 vs 8,562 forced verification slots.
+A can avoid one old 7,429-slot admission, **not** the second check. At 1M
+siblings that difference was 71,507 slots. Removing the old KAPP also enables
+history reads and loses valid patches; it is not a timing control for A.
+
+**A · Keep `Layout`, `Edits`, `Record` and `try_edit`.**
 
 1. Require normal inputs, bound record, body session, no source attachment and
    `can_project()`. Follow all dependency aliases and preludes from the selected
@@ -147,15 +175,14 @@ what `Projection` owns, not how independence or verification is defined.
    a decline leaves the full-root comparison available, including for root edits.
    Preserve `export_package`'s library exclusion and source-retaining route.
 2. At the existing consumption point **take** the record from the request. Move
-   a private, non-copyable admission opportunity borrowing the same ordered bytes
-   into `Projection` with the job count, replacing its `admitted` pair.
-   Keep the selected source unit, layout cursor, old record and lowering options.
-   No second path to that record on retry. A budget for writing fresh evidence
-   survives even when the old record is spent.
+   the sole bound candidate (record, borrowed ordered bytes, jobs) into `Projection`
+   instead of `admitted`. Remove `Copy`/`Clone` from `Previous`; borrow for budget
+   calculations. Keep layout cursor, selected unit and options. Retry keeps only
+   the fresh record allowance, never a second route to admission.
 3. Check the projected program and admit current providers. Match its logical
    root, finish `Layout::capture(projected = true)` and frame the next record.
-   For each remaining document restore old text, compare module identities,
-   edges, ordered block ownership and every gap/trailer. Require matching evidence
+   Restore remaining texts; copy identical rows. For changed rows compare module
+   identities, edges, ordered block ownership and every gap/trailer. Require evidence
    for every changed file; an edit outside the view fails. Reject unmatched rows,
    missing owners or empty change sets. Never publish a partially copied prefix.
 4. Collect changed definitions and per-document length, fingerprint and ordered
@@ -166,24 +193,17 @@ what `Projection` owns, not how independence or verification is defined.
 5. Only now consume the opportunity. Independently verify the previous delivery;
    require preserved diagnostics, source manifest and compatible overflow. Derive
    rebuild contracts, pin current facts, lower and emit exactly the changed set.
-   [Bytecode rebuild](../../../../crates/kagari-bytecode/src/verify/rebuild.rs) walks the fixed directory;
-   remap literal operands only for changed module owners, in emission order.
-   Append each owner's exported constant suffix and rebase all exports referring
-   to it. Relocate origins; recheck affected bodies and global contracts. Use full
-   verification where required; miss on unrepresentable rewrites. Check entry.
+   [04 owns offline rebuild](bytecode-and-verification.md#6-invalidate-at-the-transformation-not-by-a-universal-cache-key),
+   including full verification where required. Miss on unrepresentable rewrites.
+   Check entry; do not mistake verification for successful delivery.
 6. On a projected build miss drop the draft, check cancellation, retry the original
-   capture once. Do not seed a root from a partial program or report its first error.
+   capture once. B may offer individual hints, never a partial program or verdict.
    A supplier signature can pass there but fail only at the consumer. By contrast,
    `reuse::check` can report dependency diagnostics after its **own** complete
    comparison; root-sensitive export errors still require the original root.
 
-Remove eager admission from `project` at cutover; no permanent two-mode switch.
-Keep the independent clean route. Do **not** defer initial reads or byte binding:
-this trades old admission on rejected edits for projected work on bad old graphs
-and possibly higher overlap on hits. If retry dominates, separately compare no
-hints with one bounded lazy read under the same ticket, epoch and predecessor.
-Recheck ownership, release the lock before analysis, never reacquire source or
-merge a newer generation. Reject a second history budget or duplicate capture.
+Remove eager admission at cutover. Keep initial reads and byte binding. A bad
+bound image can now waste a projected check; a hit can raise the live peak.
 
 ### 5. Failure and publication are part of reuse
 
@@ -198,8 +218,9 @@ merge a newer generation. Reject a second history budget or duplicate capture.
   order, truncation, blocked roots and completed effects. No partial clean verdict.
 - [CLI export](../../../../crates/kagari-cli/src/delivery.rs) reopens the complete encoded set before
   commit. Only equal graph plus preserved diagnostics consumes the record once.
-  Under the writer lock check owner, clean epoch and predecessor. A different
-  winner rejects the writer; an identical winner keeps its history. Stage owned
+  [Commit](../../../../crates/kagari-cli/src/project/store.rs) still checks cancellation, ownership and clean epoch under
+  the writer lock. Compare against the **original** predecessor: on drift accept
+  only an identical candidate generation and keep the winner's history. Stage owned
   objects, commit manifest **before** replacing histories. Before commit preserve
   the prior usable generation; after commit report managed paths even on history
   or convenience-copy failure. Do not claim rollback across that boundary.
@@ -225,14 +246,10 @@ from requested Rust bytes, mappings and GC. Do not sum independent stage maxima.
   both crests. In [project.rs](../../../../crates/kagari-cli/src/project.rs) end the borrowed companion
   slice scope and drop `prior` after `build_package`, before `Delivery::project`.
   This cannot save admission memory. Measure retry, encode and reopen separately.
-- **Cold build.** One-shot non-retaining export already drops compilation and
-  checked ownership after `prepare_mir`; [emit](../../../../crates/kagari/src/engine/source/driver.rs) drops MIR
-  before Compact verification. Borrowed `Lowered`, retained source and resident
-  replay have different last readers. [Compact emission](../../../../crates/kagari-compiler/src/bytecode/compact_emit.rs)
-  still borrows all MIR while accumulating output. Only if this overlap matters,
-  freeze slots, wrapper owners, origins and foreign references; consume disjoint
-  bodies after last use, join in order and fix edges once. Remove the borrowed
-  full-image path then, not the distinct patch path. No second full directory.
+- **Cold build.** One-shot non-retaining export releases checked ownership after
+  `prepare_mir` and [MIR before verification](../../../../crates/kagari/src/engine/source/driver.rs). [Compact emission](../../../../crates/kagari-compiler/src/bytecode/compact_emit.rs)
+  still borrows all MIR while accumulating output. Measure this overlap separately
+  from retained source, borrowed `Lowered` and resident replay.
 - **Concurrency.** Preserve scoped jobs including caller, nested serial fallback
   and one unpublished result per worker. At the scratch owner reserve checked
   bytes for work **and** queued result before dispatch, transfer result charges
@@ -246,41 +263,38 @@ from requested Rust bytes, mappings and GC. Do not sum independent stage maxima.
   source-relative limits. Evict deterministically with eligibility. Release batch
   references at last use; measure replay, retained executions and store generations
   after failed drafts, eviction, supersession and final reader release.
-- **Cost floor.** Fresh discovery and comparison still read the selected inputs.
-  An eligible edit can lower only the changed definitions yet traverse all slots
-  and write the complete output. Profile bounded streaming comparison at reopen
-  only against the same linked-graph equality test. Resident edits should scale
-  with affected readers and required publication, not that disk traversal.
+- **Cost floor.** Fresh discovery and comparison read the selected inputs. A patch
+  can lower one definition yet traverse all slots and write a complete delivery.
+  Resident work should follow affected readers and publication, not disk traversal.
 
 ## Remaining steps and acceptance
 
-1. **Independent control.** Run `rustc --edition 2024 --test -D warnings benchmarks/tools/build_reuse.rs -o target/build_reuse_tests.exe`
-   then `target/build_reuse_tests.exe`. The probe (`build_reuse.rs`) compares both
-   orders to clean module pools, positions, first-demand inventory and errors.
-   Two suppliers, three blocks: `4³ × (5³ − 1)` = 7,936 edits, 112 hits per order;
-   deferral saves 23,472 admission row inspections. Not a hit-rate estimate.
-   Deduplicate by declaration and type argument across sites. Same-site `i64` →
-   `bool` changes the key despite identical folded rows. Both modules start with
-   `7` at slot zero; splitting A's pool leaves B's pool and operand unchanged.
-   At 4,096 suppliers a hit inspects 8,192 rows, visits 8,192 directory entries,
-   remaps two rows and patches one. Mixed miss: 8,192 → zero admission inspections;
-   bad last reference: both inspect 8,192, deferred adds two checks. Reject five
-   mutants; cancel at every modeled poll on hit, retry and error. No exported
-   suffix, wire encoding, Sema, real verification, concurrency or cost measurements.
+1. **Independent control.** `uv run python benchmarks/tools/architecture_models.py 05`
+   compares `build_reuse.rs` to clean pools, positions, demand and errors. Across
+   7,936 edits, 112 hits per order; deferral saves 23,472 admission row inspections.
+   At 4,096 suppliers a hit visits 8,192 directory entries, remaps two rows and
+   patches one. Mixed miss: 8,192 → zero admission inspections; bad last reference:
+   deferred adds two checks. Compare retry with cold diagnostics and publication;
+   expose ignored empty reads and stale same-key promotion even with equal code.
+   Synthetic controls, not Sema, wire verification, timings or a hit-rate estimate.
 2. **Production gate.** Extend [driver](../../../../crates/kagari/src/engine/source/driver/incremental/tests.rs),
-   [worklist](../../../../crates/kagari-compiler/src/tests/source_programs/worklist.rs), [writer races](../../../../crates/kagari-cli/src/project/store/tests.rs)
-   and [SDK cache](../../../../crates/kagari/tests/sdk.rs) controls. Require zero old admissions on
-   proof misses, one on eligible attempts, none repeated on retry. Force bad bytes,
-   changed callbacks vs signatures, stale middle pairs, cancellation through commit
-   and retry after cleanup. Compare ordered diagnostics, same-layout forced bytes,
+   [worklist](../../../../crates/kagari-compiler/src/tests/source_programs/worklist.rs), [writer races](../../../../crates/kagari-cli/src/project/store/tests.rs) and [SDK cache](../../../../crates/kagari/tests/sdk.rs) controls. Require zero old admissions on
+   siblings, gap, demand and supplier errors; one on private, leaf and mixed hits
+   (emit 1/1/2), never two on bad bound bytes or failed assembly. Require identical
+   ordered JSON; [CLI](../../../../crates/kagari-cli/src/project.rs) reports incomplete + `KG_BLOCKED` only for nonempty
+   dependency-only primary errors, failed for mixed root/dependency or unknown
+   owners. Preserve manifests and runnable prior outputs. Race lazy reads against
+   identical/different winners, clean and cancellation; assert history ownership.
+   Reject stale pairs before cache use; keep both clients' products unchanged.
+   Compare repaired pairs, changed callbacks vs signatures, fixed-path forced bytes,
    stripped execution and [edit deltas](../../../performance/edits.md#what-the-edit-controls-distinguish)
    (+16 private, +650 generic; viewer changes instance, game bytes unchanged).
-3. **Price separately.** Compare joint, reversed, independent, exact-hit-first and
-   next viewer-only builds. The [129 vs 1 checks](../../../performance/scale/regression-cases.md#the-next-build-of-the-second-application)
-   are historical; the scalar driver test expects one check and one reuse either way.
-   [10M controls](../../../performance/edits.md#isolating-cli-cache-limits-at-10m) needed 956 vs 481,573 checks
-   when root evidence fit vs missed. Reject blanket quota increases and restoring
-   [scalar MIR replay](../../../performance/scale/incremental-builds.md#isolating-scalar-replay) on hit counts alone.
+3. **Isolate effects.** Cross eager/deferred with retry hints off/frozen, then
+   add lazy histories alone and together. Hold predecessor and bytes fixed; use
+   forced and exact controls. Count by owner and attempt: capture costs, validation,
+   successful rebinds, solver calls, admissions, dirty rows and bytes reopened.
+   Compare joint, reversed, independent, exact-hit-first and next viewer-only builds.
+   Require one check and one reuse in the [next-root scalar control](../../../performance/scale/regression-cases.md#the-next-build-of-the-second-application).
 4. **Reject displaced cost.** Alternate matched baseline/candidate and A/A, same
    machine, toolchain, profile, features, providers, paths, jobs and cache state.
    Report wall, CPU, bytes, route counts, cancellation-to-join and live peaks.
@@ -288,13 +302,6 @@ from requested Rust bytes, mappings and GC. Do not sum independent stage maxima.
    declared edit mix, repeatable >5% hit or peak regression, or growth after
    [10,000 edits](../../native-execution.md#large-project-acceptance) drain. Keep changes independent.
 5. **Not scale acceptance.** [Two 10M edits](../../../performance/edits.md#closed-output-rebuild-at-1m-and-10m)
-   retained 727,606 bodies yet took 18.732 s midpoint (acquire 3.739, admit 4.855,
-   assemble 0.843, encode 2.768, reopen 3.294). Even free assembly misses 5 s.
-   [Cold split](../../../performance/scale.md#windows-split-build-through-10m-lines) peaked at 38.02 GiB;
-   check alone reached 17.33. [Smaller handoff](../../../performance/scale/build-memory.md#one-shot-handoff)
-   shifted peak requested heap to final MIR linking. Reject six simultaneous
-   generations or package-sized peak as assumptions. Run the [roadmap matrix](../../../implementation-roadmap.md#proposed-operating-targets)
-   at 1M/10M, single, split and source-removed pairs, per root, combined and
-   prebuilt separately. ≥5 cold, ≥20 primed fresh, ≥100 resident; keep median,
-   nearest-rank P95 and maximum distinct. At 10M require ≤12 GiB build peak,
-   ≤5 s fresh leaf and ≤500 ms resident publication. A full retry is not reuse.
+   retained 727,606 bodies yet took 18.732 s midpoint. Even free assembly misses
+   5 s. Keep the [roadmap matrix](../../../implementation-roadmap.md#proposed-operating-targets): single, split and source-removed
+   pairs, per root, combined and prebuilt separately. A full retry is not reuse.

@@ -2,19 +2,131 @@
 
 ## Status and links
 
-Candidate for [08](object-and-value-model.md) against `abde5a652`. See the
-[layout controls](../../../performance/values.md#independent-scalar-layout-controls),
+Candidate for [08](object-and-value-model.md). Evidence at `5400d80c9`:
+[dynamic construction](../../../performance/architecture/native.md#controlled-construction-and-fill),
+[installed scalar rows](../../../performance/architecture/consumers.md#verify-the-representation-before-interpreting-cost),
+[standalone controls](../../../performance/values.md#independent-scalar-layout-controls),
 [GC review](managed-memory.md) and [VL4 gates](../../value-layout.md#vl4-persistent-storage-and-compositional-niches).
 No change to installed layouts or current priorities.
 
 ## Goal and non-goals
 
-Keep source order a semantic choice, not a memory tuning API. Separate
-ordinary word tails (A), declared natural-width elements (B), grouped elements
-(C) and child flattening (D). No bit packing, allocator redesign, published
-ABI, raw Rust layout exposure or change to Host authority.
+Change how a private reference run is initialized **without changing storage**.
+Independently test scalar placement **without changing transport**: ordinary
+word tails (A), declared natural-width elements (B), grouped elements (C) and
+child flattening (D). No bit packing, allocator redesign, published ABI, raw
+Rust layout exposure or change to Host authority.
 
 ## Key decisions and invariants
+
+### Dynamic reference runs: construction, not a new array kind
+
+[Storage](../../../../benchmarks/suites/awfy/micro/storage.kgr) has two different
+sites. Per tree, 4,096 leaves repeat `Tree::Empty` with a runtime count 1–10;
+1,365 internal nodes construct a **literal** of length four and later install
+recursive results. [At full size](../../../performance/architecture/native.md#L215-L225)
+only 18,992 of 4,096,000 repeats reached the slow effect. No individual blocks.
+The [41.7% sampled group](../../../performance/architecture/native.md#independent-stacks-on-the-ordinary-worker)
+includes reservation and return, not just writes. In the escaping ring, width
+four literal/repeat time was 0.612 at equal charge, but the literal also changed
+supply path, code and misses. Neither number predicts a fill-only speedup.
+
+**Current split.** [Cranelift](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L76-L101)
+uses locals, not a literal window. A physical `Ref` can enter the
+[Runtime leaf](../../../../crates/kagari-runtime/src/vm/jit.rs#L827-L837):
+[`try_repeat_ref`](../../../../crates/kagari-runtime/src/heap/arrays.rs#L103-L141)
+checks count and non-vacancy, derives layout, claims existing storage and
+returns a **finished** array. [Page fill](../../../../crates/kagari-runtime/src/heap/storage/arrays.rs#L161-L237)
+already writes whole slots: first/middle/last for 1–3 and overlapping groups
+of four otherwise. Length five can issue eight logical slot writes. Large
+arrays use slice fill and a cleared card tail. Count actual emitted stores
+separately from required bytes. A literal's fixed reservation is not this leaf.
+
+**Private experiment.** [Exec's `JitVmCtx::repeat_ref`](../../../../crates/kagari-exec/src/jit.rs#L1679-L1682)
+returns a finished object. Never reinterpret its success as permission to fill.
+Give the trial a distinct private `reserve_repeat_ref` callback: same evaluated
+seed and length, but success grants an exclusive header-ready object whose
+**tail is uninitialized**. Runtime owns the claim; the generated caller owes
+exactly one non-interruptible fill and root store. No public API or Compact hint.
+
+**Lowering obligation.** Shared codegen binds callback identity, signature,
+context offset, pre-point homes, miss successors and the mandatory finish to
+this final site. [12](native-backends.md#4-close-the-evidence-after-layout)
+must prove that obligation survives target lowering, clobbers and fixups on
+all successors. Without proof select the finished leaf or ordinary effect
+before entry. Invalidate incompatible prepared, JIT and AOT products on any
+context or callback-contract change; reject mismatches at admission even if
+pointer signatures agree. Never rebind a live caller to the other contract.
+
+```text
+clean miss before canonical preflight → ordinary repeat, including its poll
+clean miss after preflight consumed   → same request's post-poll continuation
+short claim → header ready → initialize exactly n slots → install root → end scope
+stopped → Runtime cleanup, never a retry
+```
+
+1. **Before admission.** [08](object-and-value-model.md#3-storage-transport-and-gc-are-independent)
+   owns the snapshot. Bytecode proves the local types; shared codegen binds
+   the exact installed physical kind, live inputs and result home after rewrites.
+   Require one storable non-vacant `GcSlot`, current Host exclusion, supported
+   target and a prevalidated, infallible finish. Tagged immediates count; a
+   logical `ArrayRepeatRef` with Product, packed or Wide backing does not.
+   Test the short bound on the full `u64` **before** requesting a claim.
+   No count speculation before its effects, truncation, stale bank address,
+   or cutover from `from_fn`, an explicit literal or a published `fill`.
+2. **Reserve.** [09 Runtime](managed-memory.md) alone owns reservation, GC
+   eligibility, revocation and retirement. Keep `ArrayLayout`, exact class,
+   live charge, pressure, quota and bitmap supply identical. Use the existing
+   noncollecting decision with checked extent and current ceiling, not a
+   cached bound. No page attachment, new size classes, lease across repeats
+   or assumed nursery. Unavailable proof, revoked permission, class miss or
+   an individual allocation cannot yield a writable tail. A clean miss consumes
+   neither slot nor charge. On a hit Runtime charges once, writes the ordinary
+   header and lends only the initialization scope for that fresh object.
+   Keep the object base for the result and derive the tail from the checked
+   [Exec geometry](../../../../crates/kagari-exec/src/heap.rs); no second lookup
+   or fallible register-to-root conversion may follow the claim.
+3. **Initialize.** Compare a generated straight-line sequence for `0 ≤ n < 16`
+   (four guarded groups, not a validity limit). For widths 8, 4, 2, 1 in order,
+   if the bit is set, write that many copies of the saved slot at the cursor
+   and advance. The prefix equals the sum of processed bits, never exceeds n,
+   and ends at n. Five writes for five, none for zero. Preserve provenance and
+   tags; no byte splat, integer reconstruction or overrun into class slack.
+   Lengths outside the experiment keep today's leaf or general operation.
+4. **Publish.** From successful claim through the destination root store:
+   no call out, poll, allocation, unwind, reentry, deopt, trap or fallback.
+   Include the leaf return in that proof; renew writable access **last** after
+   conflicting projections. Check emitted control flow and clobbers, not just
+   source annotations. No escaped address or partial object in a root map.
+   If this cannot be guaranteed, keep initialization inside Runtime. Freshness
+   ends at a possible collection; subsequent writes into an old ring or parent
+   use ordinary barriers. Do not fuse them with construction.
+5. **Clean misses.** Before preflight use the original [repeat effect](../../../../crates/kagari-runtime/src/vm/arrays.rs#L354-L439):
+   narrow `u64` before Host rejection, check even zero, preserve the [poll](../../../../crates/kagari-runtime/src/heap/arrays.rs#L227-L246)
+   before target layout failure and price large tails including cards. Under
+   [09 H2](managed-memory.md#p0--h2-schedule-an-operation-then-exercise-its-real-claim),
+   **even an unselected probe that advances the ordinal consumes preflight**.
+   A preview without advance does not: complete rooted preflight first. After
+   either consumption, a miss goes only to the same invocation/PC/request's
+   post-poll path. Still check actual charge, storage and binding; never poll
+   or advance twice. Carry this fact on the immediate edge only. If the split
+   cannot be lowered, use the unsplit effect before probing. A [stopped leaf](../../../../crates/kagari-runtime/src/vm/jit.rs#L906-L921)
+   can return null; [check stopped state](../../../../crates/kagari-runtime/src/vm/jit.rs#L749-L752)
+   before recovery. No retry after failure or claim.
+6. **Pre-point restoration.** Before a rooted transfer publish pending callers,
+   staged windows, live old destination and **last-use seed** at the repeat PC,
+   even if absent from the continuation map. Save the count too. After preflight
+   [restore from updated homes](execution-data-model.md#token-stop), including
+   every alias and the seed, reload bases and recheck dynamic guards before the
+   actual claim. No stale register, derived address or reevaluation. Preserve
+   the seed through fill or post-poll construction, consume no argument window,
+   and retire last uses only after final consumption. On fault restore surviving
+   homes for cleanup without overwriting the old result.
+
+[HotSpot's array initializer](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/memAllocator.cpp#L383-L421)
+sets length before publishing a parsable class to concurrent GC. Borrow the
+visibility invariant, not the release store or zeroing policy. Kagari can
+write a header first only because no observer can enter the private interval.
 
 ### 1. Physical order is not declaration order
 
@@ -30,9 +142,14 @@ are a storage control, **not** proof of three-word grouped calls. Include
 paths. Check [repeat separately](../../../../crates/kagari-bytecode/src/verify/groups/analysis.rs):
 `Wrap<Point>` can share flat get/set offsets without admitting grouped repeat.
 
-1. Resolve children first. Keep aligned child layouts intact, skip zero-byte
-   storage without deleting logical members, preserve current zero-stride and
-   indirect fallbacks. For scalar widths/alignments 8,4,2,1 use stable buckets
+[Rust's field layout](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L1298-L1383)
+separates a placement permutation from field identity. Exec needs offsets
+in logical traversal order, not a second map or one entry per source field.
+
+1. Resolve children first. Keep aligned child layouts intact. Omit zero-word
+   children but retain logical members; Unit consumes a word, not bytes. Keep
+   single-child sharing and the indirect fallback for other nested nonempty
+   word spans of stride zero. For widths/alignments 8,4,2,1 use stable buckets
    by decreasing **alignment**, ties by ordinal. For each bucket compute its
    checked starting offset then assign in ordinal order. Pad to the required
    owner alignment, with checked size, array multiplication and metadata.
@@ -116,16 +233,74 @@ TextSpan:      slot[i] = document, scalar[i] = (start, end), R=1, S=8
 
 ## Remaining steps and acceptance
 
-1. Run the standalone model (`value_layout.rs`)
-   per [08](object-and-value-model.md#remaining-steps-and-acceptance). It uses
-   stable sorting instead of buckets, opens exactly one prefix in D and models
-   only IDs and payload sizes for mixed slots. It does not pick D over C in
-   production or prove GC. Compare B/C first in independent installations.
-2. Check `(Empty,Unit,u32)` (three ordinals, two words, four payload bytes),
-   multiple widths and orders, wrapper get/set vs repeat, stride ties, same
-   stride with changed offsets, checked overflow and source-free reload. Include
-   both VM and real native consumers. Retain B absent net application benefit.
-3. Before mixed admission, test R=3, row 21 spanning slots 63–65; put the only
+### Construction controls
+
+1. Compare three builds on identical dynamic inputs and the same Runtime
+   admission: current leaf; same leaf with the exact binary fill; same binary
+   fill generated after the scoped handoff. The second isolates store policy,
+   the third changes placement and return bookkeeping, **not** the number of
+   claims. Keep the cheaper safe helper if generated code adds no net benefit.
+   Separately run both fill kernels on preexisting private scratch with checked
+   canaries and consumed results, no claim, publication or live heap writes.
+   This prices stores only. Never subtract that time as an allocator estimate.
+2. Replay the [escaping ring](../../../../benchmarks/tools/architecture_cases/fill.kgr)
+   with 131,072 replacements and 1,024 retained arrays. Keep literals as shape
+   controls. Add opaque varying lengths, 0–16, both sides of class boundaries
+   including 7/8, the last page size and first individual case, and 1,025.
+   Cross immediate and shared mutable seeds, old retained parents and tight
+   quota. Verify each length, edge and alias, not only the sum. Force an empty
+   class, last bit, revoked ceiling, collecting miss, full recovery and a failed
+   replacement. Check [heap witnesses](../../../../crates/kagari-runtime/src/heap/arrays/tests.rs#L544-L589),
+   [staged JIT roots](../../../../crates/kagari-runtime/src/vm/tests/jit_roots.rs)
+   and the [08 failure cases](object-and-value-model.md#remaining-steps-and-acceptance).
+3. Return to **unchanged** Storage: same RNG sequence, recursion, body expansion,
+   literal parents, child writes, 5,461 nodes per tree and full result. Check
+   site counts and machine route; a separate diagnostic escape may verify tree
+   contents but is not the score. [Java's lower-byte loop](../../../performance/architecture/native.md#storage-falsification-on-the-reference-side)
+   lost and recursive inlining moved the two variants in opposite directions.
+   Do not attribute a changed call graph to fill. Include a held-out non-tree
+   application retaining shared rows. Count attempts by length/class, hits,
+   class exhaustion vs ceiling misses, slow effects, emitted stores, charge,
+   polls, collections and code bytes separately from paired warm runs. Require
+   matching object counts, charge and admission under controlled pressure,
+   repeatable gains beyond A/A noise on real jobs and no setup or tail loss.
+   Reject scratch-only gains, helper disappearance in samples or shifted GC.
+4. Force a pre-probe miss, an unselected consumed miss and a selected rooted
+   return with both a hit and a frozen-page miss. Require one ordinal per
+   reached H2 preflight, one charge on success, exact sole-seed and staged-alias
+   writeback, unchanged destination on refusal and release after the last root.
+   Check actual post-return writes. Swap callback identities or omit a fill arm
+   in a negative control: reject before execution, never inspect an unfinished tail.
+
+### Placement controls
+
+1. Run `value_layout.rs` per [08](object-and-value-model.md#remaining-steps-and-acceptance).
+   It checks bounded fill coverage, stable sorting rather than buckets, one
+   opened prefix in D and IDs for mixed slots, not GC or generated code.
+2. **Exec** replaces only Product offset selection. **Bytecode** binds the
+   unchanged ordinal and group proofs; **Runtime and codegen** consume those
+   offsets for literal, repeat, get/set, Buffer, bulk copy and direct access.
+   Use the same stripped bytes and source in separate B/C installations. Do
+   not toggle under existing owners. Compare predecessor mappings on reload,
+   including equal stride with different offsets. Reject stale native products.
+   Check `(Empty,Unit,u32)` (three ordinals, two words, four bytes), wrappers,
+   signed leaves, NaN payloads, ties, overflow and 32-bit fallback. Use an
+   independent per-field byte oracle and guards on adjacent rows: two wrong
+   codecs can round-trip. Preserve [failed store effects](../../../../crates/kagari-runtime/src/vm/tests/products.rs#L84-L132).
+3. [Source-order controls](../../../performance/architecture/consumers.md#what-changed-in-real-warm-jit-execution)
+   changed operands and code too. Predict 8 MiB less payload per 1,048,576
+   interleaved rows, unchanged transport and no change on dense/tie rows.
+   Measure repeat, sequential read, permutation and alias update separately at
+   4,096 and 1,048,576 on VM and confirmed native routes. The large scatter
+   win did not extend to small three-field scatter or large updates. Keep B
+   without repeatable application gain; never credit VM box removal to C.
+4. [Quota control](../../../performance/architecture/consumers.md#does-this-affect-what-a-program-can-admit):
+   replace 786,432 live rows by 1,048,576. At 40 MiB, predict B fails (18+24
+   MiB payload alone), C fits (12+16) under the measured conditions. At 20 MiB
+   both replacements fail but C fits cold; at 52 both fit. Check exact charge
+   with overhead, repeat PC, `ResourceLimitExceeded`, every old row via aliases
+   on failure and a smaller retry. Do not free the old owner to meet a limit.
+5. Before mixed admission, test R=3, row 21 spanning slots 63–65; put the only
    young edge at 64, old parent already queued for card 0. Require survival at
    Minor then reclamation after release and a successful full trace without
    remaining roots. Repeat with promotion in `from_fn` and both overlap directions.

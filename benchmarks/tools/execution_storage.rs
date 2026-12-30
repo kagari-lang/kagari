@@ -1,6 +1,9 @@
 //! Standalone synchronous storage model. IDs stand for roots, not addresses.
 //! Run as a rustc test binary; see the execution data model for scope.
-use std::mem::size_of;
+use std::{
+    mem::{size_of, take},
+    ptr,
+};
 
 type Slot = usize;
 
@@ -326,6 +329,161 @@ fn temporary_input_end_is_not_the_reserved_return_end() {
         BridgeSink::at_exit(&s, B, 1, 0),
         Err(Fault::Invalid)
     ));
+}
+
+// Model writeback by slot identity, not by value. End the read loan before
+// updating anything; a snapshot or a deduplicated visit is insufficient.
+fn relocate(s: &mut Storage, frames: usize) {
+    let mut homes = Vec::new();
+    s.visit(frames, |slot| {
+        homes.push(s.roots.iter().position(|x| ptr::eq(x, slot)).unwrap());
+    })
+    .unwrap();
+    for home in homes {
+        if s.roots[home] != 0 {
+            s.roots[home] += 100;
+        }
+    }
+}
+
+#[test]
+fn allocating_exit_refreshes_each_alias_before_commit_or_failure() {
+    for fail in [false, true] {
+        let mut s = Storage::default();
+        s.enter(0, usize::MAX).unwrap();
+        // Ancestor and staged alias, old destination, last-use source.
+        s.publish(&[11, 11, 12, 77], &[], usize::MAX).unwrap();
+        let sink = BridgeSink::at_exit(&s, B, 2, 1).unwrap();
+        relocate(&mut s, 1);
+        assert_eq!(s.roots, [111, 111, 112, 177]);
+
+        // A separate reentrant control grows the bank during admission.
+        s.enter(2, usize::MAX).unwrap();
+        let (extra, _) = force_growth(&s);
+        s.reserve(extra, 0, usize::MAX, false).unwrap();
+        s.publish(&[31, 0], &[], usize::MAX).unwrap();
+        relocate(&mut s, 3);
+        assert_eq!(s.roots, [211, 211, 212, 277, 131, 0]);
+        s.leave();
+        assert_eq!(s.roots.pop(), Some(277));
+        let output = Reply::Managed((!fail).then_some((21, 51)));
+        let result = sink.complete(&mut s, B, output);
+        if fail {
+            assert_eq!(result, Err(Fault::Conversion));
+            expect_roots(&s, 1, &[211, 211, 212]);
+        } else {
+            assert_eq!(result, Ok(21));
+            expect_roots(&s, 1, &[211, 211, 51]);
+        }
+        s.leave();
+        expect_roots(&s, 0, &[]);
+    }
+}
+
+#[test]
+fn private_return_needs_caller_reload_even_after_bank_writeback() {
+    // Two suspended callers each retain a machine copy of the same reference.
+    // The ordinary return skips Runtime finish, so bank writeback alone loses.
+    let saved = [11, 11];
+    let mut bank = saved;
+    let mut s = Storage::default();
+    s.enter(0, usize::MAX).unwrap();
+    s.publish(&bank, &[], usize::MAX).unwrap();
+    s.publish(&[77], &[], usize::MAX).unwrap();
+    relocate(&mut s, 1);
+    assert_eq!(s.roots.pop(), Some(177));
+    bank.copy_from_slice(&s.roots);
+    s.leave();
+
+    // Only the relocated ID resolves. Suppress each caller reload in turn.
+    let resume = |skip: Option<usize>| {
+        let mut registers = saved;
+        for caller in (0..registers.len()).rev() {
+            if Some(caller) != skip {
+                registers[caller] = bank[caller];
+            }
+            if registers[caller] != 111 {
+                return Err(caller);
+            }
+        }
+        Ok(())
+    };
+    assert_eq!(resume(None), Ok(()));
+    assert_eq!(resume(Some(0)), Err(0));
+    assert_eq!(resume(Some(1)), Err(1));
+}
+
+// The exposed callback prefix is not the child's private depth or root base.
+#[derive(Clone)]
+struct TokenBanks {
+    pending: usize,
+    root_base: usize,
+    inputs: [usize; 2],
+    outgoing: [Slot; 3],
+    renewed_credit: Option<usize>,
+}
+
+impl TokenBanks {
+    fn expose(&mut self, depth: usize, base: usize) {
+        self.pending = depth;
+        self.root_base = base;
+    }
+
+    fn consume(&mut self) -> [usize; 2] {
+        self.outgoing.fill(0);
+        take(&mut self.inputs)
+    }
+
+    fn resume_private(&mut self, published_base: usize) {
+        self.expose(0, published_base);
+        self.renewed_credit = None;
+    }
+
+    fn materialize(&mut self, sites: &[usize], word: usize) -> Vec<usize> {
+        let mut frames = sites[..take(&mut self.pending)].to_vec();
+        // Ancestor PCs stop at the call into the youngest, not its operation.
+        frames.push(word);
+        frames
+    }
+}
+
+#[test]
+fn token_exit_restores_prefix_before_zero_input_call_and_return() {
+    let sites = [17, 41];
+    for depth in 0..=sites.len() {
+        for word in [74, 82] {
+            let mut banks = TokenBanks {
+                pending: 0,
+                root_base: 3,
+                inputs: [2, 0],
+                outgoing: [77, 0, 99],
+                renewed_credit: Some(8),
+            };
+            let base = 3 + depth * 4;
+            banks.expose(depth, base);
+            let mut failed = banks.clone();
+            let mut fault = failed.materialize(&sites, word);
+            assert_eq!(fault.pop(), Some(word));
+            assert_eq!(fault, sites[..depth]);
+
+            assert_eq!(banks.consume(), [2, 0]);
+            banks.resume_private(3);
+            assert_eq!((banks.pending, banks.root_base), (0, 3));
+            assert_eq!(banks.renewed_credit, None);
+            assert_eq!(banks.outgoing, [0; 3]);
+
+            // A zero-input consumer writes no descriptor before exposure.
+            banks.expose(depth, base);
+            assert_eq!(banks.consume(), [0; 2]);
+            let mut frames = banks.materialize(&sites, 93);
+            assert_eq!(frames.pop(), Some(93));
+            for caller in sites[..depth].iter().rev() {
+                assert_eq!(frames.pop(), Some(*caller));
+            }
+            assert!(frames.is_empty());
+            assert_eq!(banks.pending, 0);
+        }
+    }
 }
 
 #[test]

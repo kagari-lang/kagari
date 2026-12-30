@@ -340,6 +340,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_repeat_covers_exactly_the_admitted_slots() {
+        // Model whole slots, not bytes, allocation or the collector. Distinct
+        // sentinels catch both a missing tail and stores outside the claim.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Slot {
+            Guard,
+            Unwritten,
+            Immediate(u8),
+            Shared(usize),
+        }
+
+        for seed in [Slot::Immediate(0), Slot::Shared(42)] {
+            for count in 0..16 {
+                let mut slots = [Slot::Guard; 17];
+                slots[1..1 + count].fill(Slot::Unwritten);
+                let mut next = 1;
+                for width in [8, 4, 2, 1] {
+                    if count & width != 0 {
+                        for slot in &mut slots[next..next + width] {
+                            assert_eq!(*slot, Slot::Unwritten);
+                            *slot = seed;
+                        }
+                        next += width;
+                    }
+                }
+                assert_eq!(next, count + 1);
+                for (i, slot) in slots.into_iter().enumerate() {
+                    assert_eq!(
+                        slot,
+                        if (1..=count).contains(&i) {
+                            seed
+                        } else {
+                            Slot::Guard
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stride_and_class_are_independent() {
         for (widths, prefix, strides) in [
             (EXAMPLE, 0, [32, 24, 16, 16]),

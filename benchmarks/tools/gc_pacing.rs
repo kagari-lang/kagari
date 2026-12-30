@@ -461,6 +461,148 @@ fn tiny_tail_distinguishes_mark_sweep_and_the_crossing_poll() {
     );
 }
 
+// Use the ordinary split work budget. Under a second shock, revoke the
+// discretionary window rather than extending this poll until it is paid.
+fn progress_window(previous: Pace, live: u64, young: u64, debt: u64, work: Work) -> Pace {
+    let next = Pace::publish(Policy::NoGuard, live, young, debt, work);
+    if previous.due_at_wake >= GUARD && next.due_at_wake >= previous.due_at_wake {
+        Pace {
+            wake: live,
+            due_at_wake: debt.saturating_sub(work.credit),
+        }
+    } else {
+        next
+    }
+}
+
+#[test]
+fn a_second_shock_can_revoke_the_loan_without_an_unbounded_sweep() {
+    let mut live = 256 * MIB;
+    let mut cycle = Cycle {
+        slots: 0,
+        owners: 2 * FROZEN_OWNERS,
+        stride: 16,
+        first: None,
+    };
+    let mut pace = Pace::paid(live + 8 * KIB);
+    for shock in 1..=2 {
+        live += 8 * MIB;
+        let debt = pace.debt(live);
+        let work = cycle.poll(Policy::NoGuard, debt, pace.due_at_wake);
+        let open = Pace::publish(Policy::NoGuard, live, u64::MAX, debt, work);
+        pace = progress_window(pace, live, u64::MAX, debt, work);
+        assert_eq!(work.owners, shock * 11 * OWNERS);
+        assert_eq!(open.wake, live + LOAN);
+        assert_eq!(pace.debt(live), open.debt(live));
+        if shock == 1 {
+            assert_eq!(pace.wake, open.wake);
+        } else {
+            assert_eq!((pace.wake, pace.due_at_wake), (live, 16_112 * KIB));
+        }
+    }
+    // The next small preflight must stop. With no third shock, the
+    // ordinary slice pays more than the loan and restores a positive gap.
+    let debt = pace.debt(live);
+    let work = cycle.poll(Policy::NoGuard, debt, pace.due_at_wake);
+    let next = progress_window(pace, live, u64::MAX, debt, work);
+    assert!(!cycle.done());
+    assert_eq!(next.wake, live + LOAN);
+    assert_eq!(next.due_at_wake, debt - work.credit + LOAN);
+    assert!(next.due_at_wake < pace.due_at_wake);
+}
+
+// Sweep only, no new frozen owners, young constraint or deaths. Price a
+// page as backing examined, not as released charge. Cross the wake policy
+// with taking one page per slice instead of waiting for the last block.
+#[derive(Debug, Default)]
+struct FiniteSweep {
+    tail_polls: u64,
+    tail_blocks: u64,
+    tail_pages: u64,
+    tail_debt: u64,
+    first_page_at: u64,
+    drained_at: u64,
+    polls: u64,
+}
+
+fn finite_sweep(policy: Policy, page_share: bool, excess: u64) -> FiniteSweep {
+    assert!(matches!(policy, Policy::W6 | Policy::NoGuard));
+    const BLOCKS: u64 = 4_190_210;
+    const PAGES: u64 = 3_346;
+    let (mut blocks, mut pages) = (BLOCKS, PAGES);
+    let mut live = 256 * MIB;
+    let mut pace = Pace::paid(live - excess);
+    let mut examined = 0;
+    let mut result = FiniteSweep::default();
+    for request in 1..=4096 + 96 * 16_384 {
+        if live + TINY >= pace.wake {
+            let debt = pace.debt(live);
+            let steps = 1 + debt / CATCH;
+            let reserved = if page_share { pages.min(steps) } else { 0 };
+            let b = blocks.min(steps * OWNERS - reserved);
+            let p = pages.min(steps * OWNERS - b);
+            assert!(b + p > 0);
+            if p > 0 && pages == PAGES {
+                result.first_page_at = request;
+            }
+            blocks -= b;
+            pages -= p;
+            let mut work = Work {
+                owners: b + p,
+                examined: b * 20 + p * 4096,
+                ..Work::default()
+            };
+            examined += work.examined;
+            result.polls += 1;
+            if blocks + pages == 0 {
+                result.drained_at = request;
+                break;
+            }
+            work.credit = budget(steps).min(work.sweep_allowance());
+            let next = Pace::publish(policy, live, u64::MAX, debt, work);
+            if policy == Policy::NoGuard {
+                let checked = progress_window(pace, live, u64::MAX, debt, work);
+                assert_eq!(checked.wake, next.wake);
+                assert_eq!(checked.due_at_wake, next.due_at_wake);
+            }
+            pace = next;
+        }
+        live += TINY;
+        if request == 4096 {
+            result.tail_polls = result.polls;
+            result.tail_blocks = BLOCKS - blocks;
+            result.tail_pages = PAGES - pages;
+            result.tail_debt = pace.debt(live);
+        }
+    }
+    assert_eq!((blocks, pages), (0, 0));
+    assert_eq!(examined, BLOCKS * 20 + PAGES * 4096);
+    result
+}
+
+#[test]
+fn early_page_service_and_a_positive_window_can_both_delay_completion() {
+    for (kib, polls, blocks, loans, unpaid) in [
+        (640, 71, 145_408, 13, 587_776),
+        (8320, 236, 1_718_272, 9, 7_591_936),
+    ] {
+        let w6 = finite_sweep(Policy::W6, false, kib * KIB);
+        let split = finite_sweep(Policy::NoGuard, false, kib * KIB);
+        assert_eq!((w6.tail_polls, w6.tail_blocks), (polls, blocks));
+        assert_eq!((split.tail_polls, split.tail_debt), (loans, unpaid));
+        assert_eq!((w6.tail_debt, w6.tail_pages, split.tail_pages), (0, 0, 0));
+        assert!(split.tail_blocks < w6.tail_blocks && split.drained_at > w6.drained_at);
+        for (policy, base) in [(Policy::W6, w6), (Policy::NoGuard, split)] {
+            let share = finite_sweep(policy, true, kib * KIB);
+            println!("{kib} KiB {policy:?}: block first {base:?}, page share {share:?}");
+            assert_eq!(share.first_page_at, 1);
+            assert!(base.first_page_at > 4096 && share.tail_pages > 0);
+            assert!(share.tail_blocks < base.tail_blocks);
+            assert!(share.drained_at > base.drained_at && share.polls >= base.polls);
+        }
+    }
+}
+
 #[test]
 fn sustained_sweep_pressure_can_concentrate_work_in_one_poll() {
     // No small allocation between the two large commits. A first shock

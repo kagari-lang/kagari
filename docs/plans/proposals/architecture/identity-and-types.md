@@ -13,7 +13,7 @@ one verified graph, representation in one layout environment and authority
 at the operation that needs it. Do not introduce a global interner, a type
 registry shared by installations or a general Host-reachability flag.
 
-[02](frontend-and-semantics.md) owns source reuse, [03](compiler-and-mir.md)
+[05](build-and-incremental.md) owns capture and retry, [02](frontend-and-semantics.md) semantic answers, [03](compiler-and-mir.md)
 specialization, [04](bytecode-and-verification.md) admission, [06](linking-and-code-management.md)
 publication, [08](object-and-value-model.md) representation and [13](host-and-sdk.md)
 adapters. This review specifies which answers can cross those boundaries.
@@ -81,6 +81,22 @@ share that uniqueness domain. [HotSpot 21 `Dictionary`](https://github.com/openj
 belongs to loader data and distinguishes class lookup from protection-domain
 validation. Borrow the owner boundary, not Java class identity or a persistent
 permission cache. Keep Kagari term equality independent of installation.
+
+**Capture test, not a new type key.** In the [5k A → B → A control](../../../performance/architecture/delivery.md#where-reuse-must-stop),
+moving identical source alone changed all six application digests and six unit
+members at B. A reproduced the originals; VM answers stayed equal. [Named roots](../../../../crates/kagari/src/engine/source/standalone.rs)
+include normalized origin and name. Stripping text does not erase that choice.
+Require forced byte equality **at the same origin**; across origins compare
+selected identities, recorded sites and behavior separately. Do not normalize
+paths away to increase hits. This says nothing about `Ty` lookup cost.
+
+For a retry, [QueryInputs::start](../../../../crates/kagari/src/engine/source/driver/incremental.rs) scopes supplier candidates by
+selection, alias targets and compiler/provider environment; the root domain adds
+its own selection and package domains. Neither binds a lexical answer alone.
+If `x` now resolves to B instead of A with the same signature, rebind the target,
+record B's dependencies and test another edit to B. Equal local ordinals cannot
+carry A's visibility, negative reads or diagnostic coordinates. A different
+consumer may reuse a supplier but gets its own closed applications and verdict.
 
 ### 2. Close once at source; admit the delivered graph independently
 
@@ -179,7 +195,7 @@ enumeration(&self, ty: &Ty) -> Result<&EnumContract, NativeLinkFault>
 | Change | Retain | Recompute or reject |
 | --- | --- | --- |
 | Edit a supplier, bound or import | Equal terms and unaffected checked answers | Invalidate reads of changed candidate sets, projections and exports. Reclose affected installed applications even after the last fresh caller disappears. Reject changed installed contracts. |
-| Load identical bytes independently | Portable names and immutable verified evidence for the exact input | New lineage, provider/ABI checks and live bindings. An equal `Ty` can denote a different field contract in a different graph. |
+| Load identical bytes independently | Portable names, not a prior process's verification | Admit the actual graph and suppliers; establish new lineage, provider/ABI checks and bindings. Sharing an owned seal in process is different. |
 | Prepare a compatible change | Installed categories, layouts, slots, introductions, relationships, aliases and grants | Check exact predecessor, writable owners, new references and independent authorizations. Reject conflicting additions; cancellation or failure exposes no suffix. |
 | Publish then adopt | Existing named binding and exact computations | Recheck predecessor at commit. An outer turn adopts after reservation; failed adoption keeps the old view. Fixed actors and synchronous reentry do not switch. Invalidate affected optimized assumptions separately. |
 
@@ -262,7 +278,9 @@ Conversely a function type says nothing about captured cells. Distinguish:
 2. **Cutover gate.** Clarify the evidence wording first. Compare old and new
    lookup results and error kinds in tests, including [unused rows](../../../../crates/kagari-bytecode/src/verify/tests/value_products.rs),
    public aliases, private fields, foreign enums, reordered dictionaries and
-   stripped patches. Accept coherent independent rewrites; reject wrong views,
+   stripped patches. Exchange equal-typed parameters, reorder type arguments,
+   switch aliases and change only debug origins. Check fresh sites and selections
+   independently of structural lookup. Accept coherent rewrites; reject wrong views,
    diamonds, category conflicts, missing edges and unauthorized additions.
    Require unchanged VM/native results, trap sites, completed effects, roots
    and cleanup after failure, reload and cancellation. Replace `LayoutKey` and

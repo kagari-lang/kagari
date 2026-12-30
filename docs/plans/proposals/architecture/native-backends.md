@@ -2,31 +2,21 @@
 
 ## Status and links
 
-**Candidate design, not a change to the shipped ABI.** Source baseline `abde5a652`.
+**Candidate design, not a change to the shipped ABI.** [Measurement A](../../../performance/architecture/native.md#ranked-experiments).
 [Overview](../architecture-overview.md) · [Current native execution](../../../architecture/native.md) ·
 [Backend contract](../../../spec/codegen-backend.md) · [JIT](../../../spec/jit.md) · [AOT](../../../spec/aot.md)
 
-**Decision to test:** share a per-use physical contract, not a machine builder.
-Require the producer to reconcile that contract with the code it actually delivers.
-Runtime admits a small immutable result, not the producer's analysis or linker.
+Test a per-use contract against actual emitted code, not a shared builder.
 [11](native-optimizer.md) owns transformations; [native calls](../native-call-abi.md)
-own the selected but deferred transfer protocol. [07](execution-engine.md) and
-[07a](execution-data-model.md) own execution order and live storage. Until joint
-cutover, [complete pending publication](../../../spec/execution.md#optimized-synchronous-calls)
-remains mandatory. No change to the Native or LLVM work order.
+own the deferred protocol. [07](execution-engine.md) and [07a](execution-data-model.md)
+own execution order and storage. [Full pending publication](../../../spec/execution.md#optimized-synchronous-calls)
+remains mandatory until joint cutover. No change to Native or LLVM work order.
 
 ## Goal and non-goals
 
-A parser keeps `parse()` alive across `plugin()` in `emit(parse(), plugin())`.
-A missing private target can turn `plugin` into an interpreted call that grows
-both banks, collects, commits a write and fails. Changing only the call opcode
-loses the first result's protection. Restarting the parser repeats input and the
-write. Plan the real exit before placement; preserve the write, report the fault
-and skip `emit`. A tool deploying the same program should need no compiler.
-
-Scope: synchronous Cranelift JIT, Reloadable Cranelift AOT and Static LLVM AOT.
-No portable native IR, public C interface, native sandbox, mandatory compilation,
-deoptimization, suspended machine stacks or assumption of equal coverage.
+Preserve roots, effects and fault order across synchronous Cranelift JIT,
+Reloadable Cranelift AOT and Static LLVM AOT. No portable native IR, public
+ABI, sandbox, deoptimization, suspended stacks or assumed coverage parity.
 
 ## Key decisions and invariants
 
@@ -187,9 +177,11 @@ Count each linkage once. Fold audited helper reach into local cost, excluding
 only the separately reserved Runtime margin. A checked edge cuts the recurrence
 only with [pre-prologue proof](../native-call-abi.md#2-private-calls-and-physical-stack-admission)
 including SP drift and the refusal path. Resolve its endpoint and bound after
-layout. Reject remaining cycles by iterative leaf removal, counting repeated
-edges. Checked arithmetic throughout. A conservative `local` in place of `held`
-is safe if it covers the whole adjustment; a transient probe need not stay live.
+layout. Reject residual cycles by iterative leaf removal, counting repeated
+edges with checked arithmetic. After indexing, bound stack solving work and
+scratch to **O(fragments + edges)**. Measure sorting and linking time and peak
+scratch separately. Conservative `local` may replace `held` if it covers the
+whole adjustment; a transient probe need not stay live.
 [Cranelift](https://github.com/bytecodealliance/wasmtime/blob/f2806c6e85233af950703a0b7df4a804458563ed/cranelift/codegen/src/machinst/abi.rs#L2424-L2445)
 also accounts for setup before the next check. An IR entry test can be too late.
 
@@ -224,48 +216,55 @@ pointers only under lease. Correspondence does not establish producer trust:
 unsafe loading still requires trusted code, bounds, dependencies and immutable
 paths through release. No compiler or machine reconciler in the host.
 
-**Miss versus fault.** A private miss may pass evaluated inputs to normal
-admission. A fitting general implementation can replace an oversized current
-one before entry. Missing optional code permits VM import only for compatible
-inputs. If selected machine alternatives all fail headroom, report native
-exhaustion, not VM fallback. No replay after entry. Static rejects all updates;
-`RequireEntry` rejects scheduler entry and bytecode successors, not interpreted
-internal callees. Reloadable fallback preserves exact old bodies and current
-ordinary calls without starting a JIT.
+**Miss versus fault.** Follow [07](execution-engine.md): retry only before entry with
+compatible evaluated inputs. All selected machine routes failing headroom means
+native exhaustion. Static rejects updates; `RequireEntry` rejects scheduler entry
+and bytecode successors, not interpreted callees. Reloadable fallback keeps
+exact old bodies and current ordinary calls without starting a JIT.
 
 **Invalidation is not release.** Like [HotSpot registration](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/ci/ciEnv.cpp#L1038-L1046),
-check dependencies again at installation. Follow [06](linking-and-code-management.md)
-for races: discard predecessor work if the patch wins. If publication wins,
-include its consumers in invalidation. Follow private evidence in that image,
-not the public row for the same body. Adding inspection under `A → B → C`
-can revoke A even with identical types and zero roots. Pin code, site slices,
-layouts and providers through last cleanup. Remove stale selectors immediately
-from the successor; refund shared text/tables once after the last reader,
-including sibling views and retained DLL bodies. No per-call ownership graph.
+recheck dependencies at installation. Follow [06](linking-and-code-management.md) for
+publication races and last-reader refunds. Adding inspection under `A → B → C`
+can revoke A even with identical types and zero roots. Remove stale selectors
+from the successor; pin code, sites, layouts and providers through cleanup.
+
+### Trial design
+
+Compare [both JSON sites](execution-engine.md#trial-json-token-exits) in Cranelift JIT. The
+[32.6% publication and 28.7% Native groups](../../../performance/architecture/native.md#independent-stacks-on-the-ordinary-worker) are samples, not savings.
+Fix signatures, stack checks, staging and [short hits](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs).
+
+**C is forbidden through production invocation.** [Execution](../../../spec/execution.md#optimized-synchronous-calls)
+and [Exec's unsafe entry contract](../../../../crates/kagari-exec/src/jit.rs#L1835-L1852) require full
+publication. Use a non-deployable harness with a distinct unsafe entry, callback
+contract and [collector root provider](execution-data-model.md#token-stop), never a flag on
+`JitCode::invoke` or a production image. Without those proofs run A/B only.
+
+| Arm | Same evaluated slice and allocating miss |
+| --- | --- |
+| A · shipped | [Invocation::helper](../../../../crates/kagari-runtime/src/vm/jit.rs) materializes any pending chain, then [call_from_jit](../../../../crates/kagari-runtime/src/vm/jit/call.rs) uses the linked operation and ordinary banks. |
+| B · adapter control | Keep full publication. Use a bounded Runtime view (leased site, receiver home, two offsets, result home) over published storage. Share the installed checks, range, builder, copy and exit logic with C. Price B−A separately. |
+| C · publication only | Before consuming pending state, resolve [11's final maps](native-optimizer.md#slice-exit-proof) along the actual PC chain. Use the same view over [07a's dense roots](execution-data-model.md#token-stop). Compare C−B within matched routes. |
+
+C excludes inspection, reentry, implicit top-frame access, pending Guard cleanup,
+original bank growth and unproved [return reloads](native-optimizer.md#slice-exit-proof).
+Unsupported chain or optional reserve miss: choose full before transfer. Reject
+malformed evidence. [Faults](execution-engine.md#trial-json-token-exits) restore exact sites without replay.
+
+**Private success.** Take and reset both `inputs` descriptors; retire the whole
+outgoing window including surplus roots and staging. Preserve private depth,
+root offset and initialized ancestor PCs. Restore the [shared prefix](../../../../crates/kagari-exec/src/jit.rs#L1436-L1495)
+to the last published frame (`JitBanks.pending = 0`, renewed bases and heap
+access). Children always report `renewed_capacity = INACTIVE`, even if Scratch
+still looks like the outer frame. Never reset private depth or finish an
+unpublished child. Test immediate private return and a [zero-input call](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs#L158-L169)
+that writes no descriptor, publishes the right chain once, then returns.
 
 ### 6. Independent control and its limits
 
-Standalone Rust model (`backend_admission.rs`):
-
-```text
-rustc --edition 2024 --test -D warnings benchmarks/tools/backend_admission.rs -o target/backend_admission_tests.exe
-target/backend_admission_tests.exe
-```
-
-A separate byte interpreter follows `E8 rel32`, simulates SP and returns without
-plan, reports or peak solver. All 1,024 forward graphs × two layouts × five
-entries agree at exact fit and refuse one byte short. A 40-byte caller probing
-4,096 and calling an 8,232-byte child peaks at **8,288** including linkage.
-Swapping calls preserves the peak. Swapping the directory rows too can make
-both displacements agree; check a non-relocated `mov` immediate against the
-frozen fragment ordinal independently. Real emitters need comparable identity
-from trusted placement through fixups, not literal markers in deployed code.
-
-Same-shape builds returning **41** and **42** each match their producer tuple;
-neither mixed bytecode/image pair does. This models exact equality only, not
-how the trusted association is conveyed. Synthetic sites and a closed grammar:
-no native execution, PE parsing, real probes, branches, checked recursion,
-helper margin calibration, GC, ABI or performance proof.
+[Topic 12](../../../../benchmarks/tools/backend_admission.rs) independently interprets synthetic `E8 rel32`.
+Swapping calls **and** rows can preserve displacements and peak; require frozen
+identity and reject mixed 41/42 products. No GC, machine probe or deployment proof.
 
 ## Remaining steps and acceptance
 
@@ -286,15 +285,16 @@ helper margin calibration, GC, ABI or performance proof.
    compiler-free Windows DLL runs, nested GC, both entry policies, retained
    closures and [last-reader refund](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs).
    Ignored LLVM tests, IR and cross-link alone do not close deployment.
-3. **Price optional changes separately.** Hold stripped input, checks, collector
-   and inlining fixed. Vary guarded walk vs wrong receiver, cold sibling coverage
-   and retained-loop recovery independently. Count final checks, actual routes,
-   spills, stack refusal, publication traffic and text/site bytes per variant.
-   Keep general/rebound recovery: [reclamation](../../../performance/runtime.md#native-compilation-targets)
-   moved first use from 23.45 to 46.95 µs despite similar warm times; that was
-   not a deletion trial. [Offline release](../../../performance/scale/backend-startup.md#offline-handoff)
-   freed 3.94 MiB immediately, not at process peak. Bound stack solving to linear
-   work and scratch in emitted fragments plus edges after indexing; measure
-   sorting, link, load, first call, warm, edit tails and residual bytes separately.
-   Reject shifted cost or individual cliffs under the [Native scorecard](../../native-execution.md#scorecard)
-   and [scale gates](../../native-execution.md#large-project-acceptance).
+3. **Price before cutover.** Same KBC, wrapper, inputs, inlining, checks, heap
+   and allocation policy. Alternate fresh Release pairs plus A/A. Separate
+   build, verify, eager link, first unobserved result, warm 30+11 and post-edit
+   recovery. [JSON went from 1,019 Runtime entries to 2](../../../performance/architecture/native.md#a-third-unobserved-call-after-two-calls).
+   In separate diagnostics scope the requested invocation even without a private
+   wrapper proof. Split by actual variant, depth (including zero), hit/miss and
+   site. Count lookup/argument work, publishes/finishes, saved registers, slots
+   copied/reloaded/scanned, construction bytes, polls and collections. Check
+   later route changes, stack peak, text/maps, scratch and tails. Require actual
+   C exits at **positive pending depth at both sites**, not just wrapper entries
+   or depth-zero hits. Reject attribution if provider work or routing differs.
+   C must beat **both B and A** repeatedly beyond A/A noise. Require parity on held-out
+   string clients, Richards and CD; reject [scorecard](../../native-execution.md#scorecard) cost shifts.

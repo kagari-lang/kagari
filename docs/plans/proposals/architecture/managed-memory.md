@@ -2,280 +2,315 @@
 
 ## Status and links
 
-**Candidate, not a collector change.** Source baseline `abde5a652`. [Architecture overview](../architecture-overview.md) ·
-[Object and value model](object-and-value-model.md) · [Heap contract](../../../spec/runtime.md#gc-heap) ·
-[Collector invariants](../../../architecture/gc.md) · [W6](../../native-workloads.md#w6-generational-and-incremental-gc) ·
-[Open review](../../../review/gc.md)
+**Proposal, not shipped behavior.** [Review priorities](../../../performance/architecture.md#decisions-across-all-fourteen-proposals) ·
+[09a · pacing and quota](collection-pacing.md) · [Collector ownership](../../../architecture/gc.md) ·
+[Heap contract](../../../spec/runtime.md#gc-heap) · [Open findings](../../../review/gc.md).
+Source reviewed at `1659996be`; [B](../../../performance/architecture/memory.md)
+measured `5400d80c9`. Neither is an implementation of these changes.
 
-**Keep W6, bitmap slots and one-survival promotion.** Separate the right to
-reserve from storage and [how much GC work is due](collection-pacing.md).
-[Word-drain controls](../../../performance/native-workloads.md#independent-reservation-controls)
-do not support replacing every bitmap word with a bump cursor. Measure actual
-miss causes before choosing a refill experiment. No new GC crate or call ABI.
+**Keep [W6](../../native-workloads.md#w6-generational-and-incremental-gc), bitmap
+slots, nonmoving pages and one-survival promotion as the control.** P0 with
+[12](native-backends.md): prove the lifetime of generated accesses and make
+stress exercise fast allocations. P1: measure vacant-root work and idle
+capacity independently of 09a. Do not change the collector to fix a test mode.
 
 ## Goal and non-goals
 
-A batch transformer cares about throughput and peak memory; an editor about a
-single stalled interaction and retained old text; a service about aggregate
-slack across thousands of mostly idle actors. Compare all three. A low median
-on one continuously allocating actor says little about an idle actor with a
-frozen sweep backlog. No hard real-time guarantee, global heap, concurrent
-marker, collection-library redesign or user-visible lifetime annotations.
+An allocation must see one current budget, finish exactly once and expose
+its result before any further collection. A stopped actor must be able to
+find every live edge, including those held outside the running frame. Reduce
+work on vacant storage without changing identity, selection, quota or final
+release. No new heap crate, portable allocator ABI, concurrent progress,
+background idle deadline or blanket collection at calls and loop edges.
 
 ## Key decisions and invariants
 
 ### What the measurements establish
 
-[W6 controls](../../../performance/native-workloads.md#collector-controls) are local
-checked Release runs on M1 Max, not a new measurement of this revision. At
-150 MiB, matched synchronous Major → G6 (same Minor) **reduced maximum frame
-GC from 22.92 to 1.787 ms but raised P99.9 from 0.012 to 0.146 ms**; elapsed
-+0.24%. More frames pay a little work. The 6.65× mixed P99 improvement uses
-G0, not that control. A 151 MiB quota produced 54.742 ms, the large ring cost
-~96 MiB extra peak and mass lease replacement lost 12.17% throughput. The
-[lease driver](../../../../benchmarks/src/gc.rs) drops and roots Host strings without
-entering Script: optimizing JIT allocation cannot by itself fix that control.
-
-**Reject the causal attribution**, not the questions, in the [earlier heap proposal](../gc-heap-and-collections.md).
-
-- Checked G0 → G6 Havlak +17.13% and DeltaBlue +4.36% change more than promotion.
-  The [Windows wrapping ratios](../../../performance/native-workloads.md#windows-awfy-and-the-redesign-decision)
-  compare entire systems. Neither isolates age, barriers or allocation. Count
-  bytes surviving exactly one interval and subsequent writes by allocation site.
-  [`major_due`](../../../../crates/kagari-runtime/src/heap/collection.rs) has a volume
-  trigger even with zero survival; [young intervals](../../../../crates/kagari-runtime/src/heap.rs)
-  can triple. Fewer promotions need not mean fewer Majors.
-- [JSON `JsonObject::add`](../../../../benchmarks/suites/awfy/macro/json.kgr) uses two
-  `SomVector`s and an index array; [Havlak](../../../../benchmarks/suites/awfy/macro/havlak.kgr)
-  uses [SomDictionary with chained entries](../../../../benchmarks/suites/awfy/som/dictionary.kgr).
-  Std `HashRow` counts cannot explain these paths. [Storage](../../../../benchmarks/suites/awfy/micro/storage.kgr)
-  builds four-child arrays and leaves of length 1–10. Those arrays never cross
-  the 512-byte cutoff. Vary calls, reservation and fill separately on that tree.
-- On x64, [ArrayLayout::allocation](../../../../crates/kagari-runtime/src/heap/storage/arrays.rs)
-  selects storage **before** cards. 63 references cost 512 bytes; 64 need 520
-  before one card and **528** after padding. Compare a 520-byte non-reference
-  block too. [`Block::new`](../../../../crates/kagari-runtime/src/heap/storage.rs) calls
-  the Rust allocator, not necessarily the OS. A class miss is not a system call.
+- [Fixed churn](../../../performance/architecture/memory.md#fixed-churn-graphs):
+  at 150 MiB the same 16,384 escaping nodes per frame cost 51.085 µs with a
+  1,024-entry ring and 147.226 µs with 524,288. Timer frame GC P99.9 was
+  144.374 vs 1,565.541 µs. No fresh Full or positive measured debt. Survival,
+  revisited edges and backing changed together. A quicker bit claim cannot
+  remove this tracing work. Nor does this compare promotion ages.
+- [Native controls](../../../performance/architecture.md#a--the-native-gap-has-multiple-causes):
+  Storage made 5,462,001 objects with no individual blocks. Dynamic repeat
+  accounted for 41.7% of sampled execution; equal-charge escaping literals
+  took 0.583–0.739× the time. Isolate checks, transfer, fill and publication
+  with [07](execution-engine.md) before changing page supply. Retest the
+  [reload cliff](../../../performance/architecture/memory.md#reload-produced-a-second-kind-of-tail)
+  with both related and unrelated edits. A fresh object cannot become a
+  reused singleton simply because the returned scalar agrees.
+- [Stress witness](../../../performance/architecture/memory.md#interpreted-raw-writes-and-actual-generated-entries):
+  32 warm calls under `Every(1)` offered **zero** opportunities on either
+  optimized route. At 1,024, fixed offered 4, dynamic 13; VM and public-only
+  JIT offered 1,024 each. All requested stops completed. This confirms H2's
+  coverage gap, **not** a wrong ordinary result. H1 is a separate proof.
 
 ### A single writer for each heap fact
 
-Keep `GcHeap` inside the exclusively driven actor. Split decisions at existing
-ownership boundaries, not via a generic collector trait or a new layer around
-every allocation. A class owns addresses, **not** spending power. A trace
-establishes liveness, **not** immediate availability. Example: a 48 B slot
-on a frozen page cannot satisfy a 48 B request even if dead and below quota.
-After sweep it can; if the quota was spent elsewhere it still cannot.
-
-```text
-actor / GcHeap
-  physical: Classes[one Class per stride] + individual blocks, old/young cuts
-  charge:   live_bytes, max_live_bytes           (including unswept garbage)
-  policy:   young baseline, Major retained and volume, next_threshold
-  cycle:    Idle | Mark {work, external range, reopened} | Sweep {frozen cuts}
-  edges:    scoped + static roots, RootSlab, Remembered {parents, full_required}
-  leases:   callable / Future / origin tables, literals, Native registrations
-  borrowed by active machine entry: writable projection + revocable ceiling
-```
-
-These are responsibility groups, not additional copies. Keep page partitions
-in each class, block partitions in their existing owner and only the selected
-phase's scratch. The marker may hold `(old owner, next physical slot)` between
-steps, never a slice. [Trace](../../../../crates/kagari-runtime/src/heap/collection/trace.rs)
-reacquires the current extent; cleared Future captures need not remain present.
-Keep the 8 B header: no age bit, permanent object ID or code pointer per object.
-Use layout facts from [08](object-and-value-model.md), not the current source or
-installed successor, to find the object's actual edges and allocation extent.
-
-| Change | Authority and publication | Invalidate or release |
+| Owner | Authority | Last use or invalidation |
 | --- | --- | --- |
-| New object | Operation supplies checked extent, layout, initialization and any binding. Class supplies storage; actor owns one charge. | No address escapes until initialized. Discard uncommitted work on failure. |
-| Existing reference update | Storage owner performs the checked store and records the actual parent before control leaves. | A missing record revokes fast allocation; not a reason to replay a store. |
-| Collecting transition | [07](execution-data-model.md) supplies live execution roots. Runtime adds registered roots and publishes active occupancy. | Close raw projections before borrow, growth or collection. Renew after all conflicting borrows, including unsuccessful helpers. |
-| Liveness decision | Marker plus a stopped final closure. [Retirement](../../../../crates/kagari-runtime/src/heap/weak.rs) reserves before commit. | Prune dead weak keys and detach victims before destruction. Keep resources pinned until mandatory cleanup finishes. |
-| Reuse | Sweep alone reopens a frozen hole, subtracting reclaimed charge consistently from all baselines. | Preserve the newer active word and young suffix. Release idle pages by actual spare policy, not by subtracting RSS. |
+| [Exec](../../../../crates/kagari-exec/src/heap.rs) and [08](object-and-value-model.md) | Process-local verified layout, edges, offsets and flags. Runtime checks actual layout. | Never persist a pointer, displacement or collector policy in Compact. Use the defining layout, not a successor's. |
+| [GcHeap](../../../../crates/kagari-runtime/src/heap.rs) | Exclusive actor, `live_bytes`, limit, next threshold, phase and logs. | Frozen garbage remains charged. Only committed reclamation subtracts bytes. Only rooted refresh can raise machine credit. |
+| [Classes](../../../../crates/kagari-runtime/src/heap/page.rs) and individual storage | Physical partition, active word, old prefix, writable slot. | Publish the active mask before inspecting occupancy. Freeze closes supply; sweep alone reopens a frozen hole. Protect newer allocations. |
+| [Invocation](../../../../crates/kagari-runtime/src/vm/jit.rs) and [07](execution-data-model.md) | Machine loan, pending PCs, current banks, staged inputs and exact continuation. | End the loan on transfer. Reentry has separate banks. Never borrow across collection, vector growth or return. |
+| [RootSlab](../../../../crates/kagari-runtime/src/heap/roots.rs), scopes, statics, parked owners | Actor-local reachability, not Host authority. | Only actor drain removes a lease. Roots cannot extend an expired capability. Retain queued and in-transfer roots as well as parked ones. |
+| [Weak owners](../../../../crates/kagari-runtime/src/heap/weak.rs) and Native registrations | Selected code, literals, origins, Futures and payloads. | Reserve retirement before commit, detach dead keys before reuse, pin through destruction. Never undo a detached release. |
 
 ### One allocation protocol, several implementations
 
-| Owner today | Decision for discussion |
+Shared lowering identifies the operation, checked extent, live operands,
+pre-effect exit and destination. The backend owns actual offsets, clobbers
+and stores. Runtime owns validation, pressure, weak registration and failure.
+Neither a helper call nor a JIT entry proves a collection. Keep three distinct
+lifetimes, including below a pending private caller:
+
+1. **Projection.** A machine segment borrows the active word and charge
+   through `JitBanks.heap`. No independent per-frame/class balance. Compare
+   checked `live + stride` to `min(limit, next_threshold.saturating_sub(1))`.
+   Zero revokes all positive claims. With 64 B left, 16 then 48 in different
+   classes exhaust the same budget. A new 16 must miss without clearing a bit.
+2. **Claim.** [Cranelift `take_bit`](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+   takes a non-last bit; empty/last words go to `reserve`. Dynamic repeat
+   and new Buffer use [existing storage](../../../../crates/kagari-runtime/src/heap/arrays.rs).
+   Check Host exclusions, layout, epoch/tag/image, side capacity and charge
+   before consumption. A clean miss owns neither storage nor binding. The
+   original effect can publish, collect and attach. No GC inside a leaf.
+3. **Exclusive initialization.** From bit/charge commitment through header,
+   complete tails, binding and result root, allow no collecting exit, reentry,
+   cancellation point or replay. `reserve_native` returns a slot to its
+   immediate generated initializer; repeat fills inside Runtime. Read the
+   last aliased input before replacing the destination. A committed claim
+   grants no right to the next bit. [Fallible string fill](../../../../crates/kagari-runtime/src/heap/strings.rs)
+   instead delays bit consumption until success. Publish no partial result.
+
+For `parent[i] = build(next_length())`, keep the evaluated length, parent,
+index and live intermediates, not an interior pointer. A miss must not run
+`next_length` again. A failed construction leaves the destination unchanged;
+a failed dirty append **after** assignment leaves the new edge installed.
+
+#### P0 · H1: prove the last borrow, not address stability
+
+Today `refresh_jit_banks` projects callables before forming the writable
+heap pointer. `reserve` calls `leaf` (which runs `renew_leaf`) **then**
+[`project_callables`](../../../../crates/kagari-runtime/src/heap/callables.rs).
+The shared access reads a separate index. [Six Rust sequences](../../../performance/architecture/memory.md#what-the-stress-and-lifetime-probes-actually-exercised)
+passed strict-provenance Stacked and Tree Borrows, including a real cold
+512 B miss, two projected rows and a subsequent raw 16 B claim. This argues
+against an unconditional conflict; Miri did not execute the generated code.
+
+**Proposed exit rule.** Suspend generated access before every Rust borrow.
+Finish mutations, reads, accounting and any index projection first. End
+conflicting references. Form the fresh writable projection **last** on every
+resumable exit, then reload bases in generated code; no later whole-heap
+borrow before use. Make `reserve`'s projection part of leaf completion, not
+a second callback after renewal. Keep the row pointer read-only and bounded
+by the projected length. No borrow of an entry spans a table mutation.
+
+| Exit | What must be true at the next machine access |
 | --- | --- |
-| `kagari-exec` publishes [process-local offsets and flags](../../../../crates/kagari-exec/src/heap.rs); Runtime checks its physical layout. | **Keep** Exec as the shared contract, not a page allocator. No allocator choice, mark bits or displacement in Compact. |
-| `kagari-runtime` owns the exclusive actor, `GcHeap`, roots, weak state, pressure and publication. | **Simplify** around one revocable reservation ceiling. Keep charge, available storage and collector work debt distinct. Only a rooted transition may raise the ceiling. |
-| Cranelift emits [bitmap reservation](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs); shared codegen already emits [post-store work](../../../../crates/kagari-codegen/src/compact/physical/access.rs). | **Move** the proof of which exits may collect, which operands survive and when a miss is replayable into shared lowering. Keep address selection, clobbers and emission target-specific; do not require LLVM to inline allocation. |
-| Runtime VM, Host adapters and Native providers know the operation and its live inputs. | **Keep** them responsible for publication, loan exclusion, peak growth and result handoff. The heap cannot discover a live Rust temporary by tracing the actor. |
+| Initial entry, rooted effect, reentry return, self-tail restart | Pending chain published where required. Rebuild banks, static and callable views, current limit and heap projection. Discard cached word/base/tag proofs. |
+| Leaf hit **or miss**, repeat, Buffer, unit leaf, `remember` | End Rust access, refresh affected views, preserve or reduce the ceiling. A lost record forces zero even under pending frames. Never renew a revoked allowance here. |
+| Fault, panic, cancellation, invalid publication | No resumed write through the old projection. Propagate stopped status, not a replayable miss. An unwind after [closure claim](../../../../crates/kagari-runtime/src/heap/storage.rs) must leave a traceable header and consistent weak ownership; test the empty-header guard separately. |
 
-1. **Try without collecting.** `take_bit` leaves a last-bit word to its owner;
-   [`try_repeat_ref` → `reserve_existing`](../../../../crates/kagari-runtime/src/heap/arrays.rs)
-   can use existing storage too. A helper call need not be a collecting miss.
-   Check overflow, actual charge, quota, pressure and side-table capacity before
-   committing. Initialize before transfer. Never retry an already committed effect.
-2. **On a clean miss**, expose active and pending callers, staged inputs and
-   intermediates; end conflicting loans. [`poll_with`](../../../../crates/kagari-runtime/src/vm.rs)
-   requests roots when due and checks admission. Unlimited tail estimates may
-   be zero, not permission to skip pacing; large arrays still report pressure.
-   Preserve [allocation-driven stops](../../../spec/execution.md#allocation-driven-collection),
-   not GC on every call, back edge or cancellation poll. Use today's banks until
-   [precise shadow slots](../native-call-abi.md#3-runtime-transitions-and-root-ownership) are proven.
-3. **Commit once.** Reserve and fill without reentry, then root the complete
-   result before another poll. [String fill](../../../../crates/kagari-runtime/src/heap/strings.rs)
-   can fail before `consume_slot`; bounded heaps use pages only for exact class
-   charges. A cursor comparison alone cannot establish valid UTF-8, rollback,
-   callable metadata, card space or quota shared with another allocation path.
-   A cached end must be revoked or debited when another path spends its credit.
+**Proof pair.** Runtime replays actual callback → row lookup → layout-derived
+mask/base/charge accesses → header/tails → root → Full under both Miri modes.
+Keep original order and extra-renewal controls. Exercise tagged insert with
+space, same tag/different image, miss, forced rooted index relocation and
+pruning with row repair. `has_space` cannot grow the index in a leaf. Force
+real relocation, not merely a capacity request. Include zero ceiling, failed
+registration and unwind; a deliberately stale projection must be detected
+by the test oracle before use. Never dereference freed storage to test it.
 
-**Worked handoff.** In `parent[i] = build(next_length())`, `next_length` has
-already advanced the input. Carry its result, the checked destination facts and
-all live references to a collecting exit, not a borrowed field address. Failure
-before the store leaves the old field intact; a barrier failure after it leaves
-the new field intact. If Rust creates a new object, expose its root before the
-next possible collection. Keep the required order of checks on either route.
+12 independently checks final target code and observed execution: record
+projection generation at handoff, actual row read, bitmap stores, slot fill
+and next root publication. Compare offsets, widths, bounds, call clobbers,
+alias assumptions and reload order against Runtime; force a second claim
+after each resumable path. Assert exact bytes, occupancy, selected body and
+survival after collection. A diagnostic generation is not production pointer
+authority. No H1 clearance from equal addresses, IR alone or Miri alone.
 
-- Split `try_existing` (no reentry, no collection, no page attachment) from
-  rooted `admit` (can collect, attach, grow tables or report the exact fault).
-  This is a semantic split, not two mandatory calls. Inline fixed-size claims
-  where profitable. A dynamic repeat can still enter a leaf, initialize and
-  return without exposing the stack. Compare these misses separately.
-- An active word's actual free mask and the actor's `live_bytes` are the
-  authoritative mutable pair. Cache only an **absolute** bound, never one
-  allowance per class, frame or provider. If two classes each see 64 bytes
-  left, a 16-byte claim then a 48-byte claim exhaust the same budget. Another
-  16 must miss without consuming a bit. Keep checked addition and the current
-  `min(limit, next_threshold.saturating_sub(1))` even when polling estimates
-  differ. A zero bound is a revocation, not a request to collect in a leaf.
-- Candidate `leaf` exit: finish any projection of callable metadata, then
-  renew raw writable access **last** on every path that can resume. A panic
-  may instead exit stopped without executing a machine store. Test this with
-  [H1](../../../review/gc.md#h1-write-provenance-after-jit-reservation), not pointer
-  equality. For H2 compare disabling **both** noncollecting claim paths while a
-  stress schedule is active. Verify actual eligible polls and traces, not just
-  a feature flag. Do not change ordinary dispatch to pay for stress plumbing.
+#### P0 · H2: schedule an operation, then exercise its real claim
+
+Define one opportunity **per reached canonical allocation preflight**, not
+per source expression, helper, successful object or GC transaction. Elided
+objects have none; multiple real preflights remain distinct. Preserve the
+operation's order of checks, including polls with estimate zero and faults
+after polling. `native_poll` is a cancellation check, not this boundary.
+
+**Trial a stress-only preflight before the first possible claim**, shared by
+inline → `reserve` → effect and dynamic leaf → effect. Start with the two
+[fixture shapes](../../../../benchmarks/tools/architecture_cases/stress.rs),
+then Buffer and closure. Runtime derives the estimate from `upcoming_tail_bytes`
+or array pressure, not the inline stride: a small unlimited tail can poll
+with zero; a large array still contributes pressure. Preserve layout faults
+that follow a zero-estimate poll. If pre-poll checks or estimate cannot be
+matched, enter the canonical effect untouched and count the optimized route
+as uncovered. Never move an observable check across a poll.
+
+1. At a proven site with an active schedule, a noncollecting probe previews
+   the next ordinal using [Stress](../../../../crates/kagari-runtime/src/compact/gc_stress.rs),
+   including pending work. If admissible, unselected and ordinary pressure
+   is absent, consume that ordinal once, renew per H1 and continue even under
+   unpublished callers. Otherwise **do not advance** in the probe. Transfer
+   to a preflight-only rooted continuation, not to a constructor.
+2. On that rooted edge, [stage deferred sources](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L218-L233)
+   and scalar inputs, publish the [pending chain](../../../../crates/kagari-runtime/src/vm/jit/direct.rs),
+   pre-instruction roots and partially staged arguments. End loans.
+   [poll_with](../../../../crates/kagari-runtime/src/vm.rs) consumes the ordinal,
+   runs recovery and checks admission. Complete pending stress only after
+   successful requested tracing, not sweep alone. Keep oversize/quarantine
+   deferral and coalescing. A stopped invocation cannot claim or retry.
+3. **Restore `Point::before(pc)`** at the same instruction. Ordinary
+   [`resume`](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L1057-L1062)
+   calls [`refresh_roots`](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs#L286-L324)
+   with `Point::after(pc)`: it can omit a last-use input and expect a result
+   that does not exist yet. Check status, reset pending depth, renew bank
+   bases and H1 projections, then reload the **before** set. Read deferred
+   operands from their published argument homes, not old SSA definitions or
+   cached addresses: the original moves precede the live mask. Reload the
+   saved repeat seed and count from their published locals. Do not retire
+   staging, overwrite an aliased input or advance the PC at preflight.
+4. Both successful edges now own **one completed preflight**. Recheck dynamic
+   guards and attempt the actual `take_bit` or `try_repeat_ref` with fresh
+   supply and credit. No bit, tag proof or allowance survives collection.
+   On a clean miss **even after an unselected probe**, publish any pending
+   callers and inputs and enter a separate private post-preflight callback.
+   Check stopped status first; resume construction from saved operands with
+   actual admission, attachment and binding checks, **no second poll or
+   ordinal**. The ordinary effect is only for paths not yet preflighted.
+   Apply this split to [08's scoped repeat](value-storage.md#dynamic-reference-runs-construction-not-a-new-array-kind)
+   too; its private claim callback lends a tail, not a finished-array result.
+   Only a completed instruction can use after-state restoration.
+
+Keep this permission on the immediate edge for one invocation, PC and request;
+consume on commit or failure. No skip-next flag, reentry, suspension or reuse
+by another operation. If unsupported, choose the unsplit effect **up front**.
+Under `Every(2)`, force an empty class on unselected request one: attach
+without polling again. Request two must still trace, then hit or miss once.
+The [preflight model](../../../../benchmarks/tools/allocation_runs.rs) varies all 16
+supply patterns for four admissible requests. Repolling a first miss moves
+traces from 2/4 to 1/3. An after-only reload reads a poisoned bank index;
+forcing every claim slow preserves values and ordinals but misses fast hits.
+This checks ordering, not a collector, target stores or pointer provenance.
+
+Keep ordinary emission unchanged without the feature. A schedule installed
+after warmup must apply to existing code; test inactive, active and reset
+actors sharing one image. Never bake one actor's decision into shared code.
+
+**Reject slow-only success.** Force zero ceiling on both routes as a control,
+not the solution. Check VM, public-only and normal JIT, schedule off, every,
+spaced and seed 42, 32 and 1,024 calls. Require 1,024 opportunities and
+1,024 / 240 completions for every / seed on each long admissible fixture,
+matching ordinal digest, no deferrals. Independently count selected returns,
+renewals, inline writes, leaf successes, clean misses, rooted effects and
+commits. Require positive **post-trace optimized hits** on prepared eligible
+pages for both shapes, plus unselected pending-frame hits; force a frozen
+miss separately. Check physical tier, per-call 16/32 B charge, distinct ring
+identities, values, staged aliases and final reachability.
+
+Extend [JIT root windows](../../../../crates/kagari-runtime/src/vm/tests/jit_roots.rs):
+make a deferred constructor operand the sole edge to a child and its last-use
+home alias the destination. Force rooted preflight with bank relocation, then
+both a fast hit and a post-preflight miss. Require the original child in the
+result after Full, unrelated staging intact, one charge and one ordinal. On
+failure require the original destination and fault PC. Repeat with a local
+seed and count; reject after-only reloads and duplicate operand evaluation.
 
 ### Reservation experiment: keep placement constant
 
-[HotSpot's local allocation buffer](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/gc/shared/threadLocalAllocBuffer.inline.hpp)
-advances a top within a private extent. Here an actor already has exclusive
-access; the question is contiguous supply and refill cost, not lock removal.
-[Go's allocation cache](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go)
-also exploits cheap bit selection within a size class. Compare those mechanisms,
-not their host schedulers or full collectors.
-
-```text
-common: stride, word base within one non-frozen page, physical valid mask
-Bits:   free                         -> clear lowest set bit
-Runs:   next, end, later_free         -> bump by stride in [next, end)
-close:  later_free | mask(next / stride .. end / stride)
-```
-
-The alternative partitions **one word** into the lowest consecutive free
-extent and all later holes. `next` and `end` are byte offsets from the word
-base. Refresh only when exhausted. At each stop or handback reconstruct the
-unused mask including later holes; record occupied as `valid & !unused`.
-Do not shift a word by 64 or expose alignment padding as a slot. Never keep a
-writable mask and a separate live cursor over it. The class owner still must
-advance words and pages, including the generated last-bit handoff. Freeze
-withdraws access even to old holes. On failure before commit publish neither
-a consumed bit nor an increased charge. A scratch copy is valid only with no
-intervening observer or competing claim. No extra region per idle actor.
-
-**Reject this replacement as a default.** [Synthetic measurements](../../../performance/native-workloads.md#independent-reservation-controls)
-show no robust dense win and worse isolated holes. The kernels include different
-compiler checks and neither models the machine-to-owner transfer. A fresh-only
-extent across words could amortize that transfer but is a different candidate:
-prove object-start recovery, partial publication, refill and spare cost first.
-Only try it if real profiles isolate that cost. No per-site shape predictor.
-
-**Do not tune classes solely to one tree.** The same controls save 15.1% of
-array charge with 80/96 B classes on one tree yet double the minimum pages of
-a sparse actor. Even with fixed classes, 124 live 32 B objects occupy one
-packed page or pin 124 pages after a burst. Both charge 3,968 B. Count retained
-vector capacity, warmed actors and unswept work separately. Compare 08's field
-packing on both sides of a class boundary. A 32 → 24 B rewrite can save zero.
-Test bounded short strings separately: changing rounding can change exact fits.
+[HotSpot 21 `ThreadLocalAllocBuffer::allocate`](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/gc/shared/threadLocalAllocBuffer.inline.hpp)
+checks remaining extent before advancing `top`. That proves local supply,
+not actor-wide admission or publication. Kagari already has exclusive access.
+[Word drains](../../../performance/native-workloads.md#independent-reservation-controls)
+do not justify replacing a bitmap with a bump cursor. Keep `allocation_runs.rs`
+as the placement oracle: every prefix, partial word, revocation and rollback;
+reconstruct all unused bits at handback. Neither kernel pays the generated
+last-bit transfer. Count that transfer separately before considering refill.
+Extra classes can save tree bytes and still pin an extra page per idle actor.
 
 ### Why promotion and barriers are one decision
 
-[Remembered::store](../../../../crates/kagari-runtime/src/heap/barrier.rs) records the
-old parent after the write, before a trap or transfer. Dirty every affected
-physical card even on a queued parent. If append fails, the write stands;
-`full_required` revokes leaf allocation and requires fresh full tracing before
-another liveness decision. Reset even unqueued dirty cards. A [Native edit](../../../../crates/kagari-runtime/src/heap/storage/native.rs)
-must protect a displaced live edge and record the owner before releasing control.
+Keep [post-store recording](../../../architecture/gc.md#one-write-barrier)
+before any transfer. Dirty every destination card even on a queued parent.
+During Mark, Minor discovers old targets before consuming writes. Moving the
+sole old edge from 128 to scanned slot 1 defeats a young-only filter; a white
+old parent can still be the sole owner of a young child. Close again after
+mutator work. A missing log entry forces fresh Full, including unqueued cards.
 
-[Interleaving tests](../../../../crates/kagari-runtime/src/heap/collection/tests.rs)
-move the only old edge from slot 128 into already scanned slot 1 and install a
-young child under a white old parent. Filtering by child age during Mark loses
-the former; filtering by parent mark loses the latter. [Minor discovery](../../../../crates/kagari-runtime/src/heap/collection/trace.rs)
-submits old targets during Mark. Close after mutator work even below young
-pressure. Freeze liveness before incremental reclamation; unswept bytes stay
-charged and unavailable. A stop budget is not a bound on the whole poll.
+At age two, a surviving young parent can receive a new child and promote
+alone without any old-parent store. Clearing the log and young lease range
+then loses the child. Reject age changes without promotion edges, young weak
+keys and a new closure proof. For [08a](value-storage.md#2-mixed-elements-are-a-separate-gc-decision),
+row 21 spans slots 63–65: card 0 cannot cover the sole edge at 64. Verify
+physical card bases, moves, vacancy and both backends independently. Defer
+[motion](../jit-and-nursery.md#moving-root-gate): parked copies, Native loans
+and derived addresses need repair, not simply a reachability walk.
 
-**Keep one-survival promotion.** [Page sweep](../../../../crates/kagari-runtime/src/heap/page.rs)
-sets old equal to occupied. [Storage commit](../../../../crates/kagari-runtime/src/heap/collection/sweep.rs)
-advances the individual old prefix, consumes the log and resets the insertion range;
-[weak pruning](../../../../crates/kagari-runtime/src/heap/weak.rs) drains young keys.
-These are consequences of having no remaining young survivor, not independent
-optimizations. At K=2 a young parent survives, receives a new child, then ages
-out alone. **No old-parent store occurred.** Record the edge at promotion or
-lose the child next Minor. Also retain young weak keys and leases, cover young
-→ old discovery, direct Start → Finish, failed Remark and frozen Sweep. This
-changes the [specified age rule](../../../spec/runtime.md#collection-pressure-and-failure).
+### P1 · Skip vacant spans without moving a handle
 
-**Mixed backing is not scalar Product.** For [08a](value-storage.md#2-mixed-elements-are-a-separate-gc-decision)
-row 21 with three references spans physical slots 63–65. A store to slot 64
-can install the sole live edge on card 1 while card 0 already queued the owner.
-Compute cards from full physical geometry, not visible length or row index.
-Require full, young, incremental and Host walks to agree with an independent
-slot oracle; null vacant slots even when occupancy is separate. Preserve
-managed fallback until every store, bulk move, scan and generated exit agrees.
+[One live root](../../../performance/architecture/idle.md#one-live-slot-two-different-scan-patterns)
+after 4,194,304 registrations: a fresh Full refusal cost 0.083 µs at the
+front vs 1,651.313 at the back. Successful churn still cost 55.320 µs at the
+front vs 43.665 rolling. Full can stop after the last emitted lease; sliced
+Mark budgets the historical range. Trimming a suffix misses a live tail.
 
-[`RootSlab::insert`](../../../../crates/kagari-runtime/src/heap/roots.rs) widens one
-range. Reusing slots 0 and 65,535 between Minors exposes 65,536 positions,
-not two. Compare adjacent reuse at equal live handles; count holes separately
-from edges before proposing a sparse log. Preserve actor and generation checks,
-actor-side draining of off-thread drops and insertion behind the Major cursor.
+Trial an actor-owned live count per 256 physical entries. Reserve before
+extending the slab; if optional metadata cannot grow, discard it and scan
+linearly. Increment on publication including reuse; decrement only on a
+validated drain, never on concurrent Drop. Skip only zero spans. Bound each
+[Mark slice](../../../../crates/kagari-runtime/src/heap/collection/trace.rs)
+by charging one unit per summary probe and one per inspected position, not
+per emitted root. Ensure progress even at budget one: in an occupied span
+inspect a position instead of spending the last unit probing it. Save only
+the physical cursor and initial end. Reacquire counts and entries on resume.
 
-**Defer motion separately.** [Parked copies](../../../../crates/kagari-runtime/src/vm/parking.rs)
-and Native `trace` over borrowed slots illustrate why reachability is not
-writability. Require the [moving-root gate](../jit-and-nursery.md#moving-root-gate),
-rekeying, derived-address repair and worst-case evacuation space before forwarding.
-Borrow [Lua's modified-parent idea](https://www.lua.org/source/5.4/lgc.c.html)
-and [Go's sweep-before-reuse distinction](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcsweep.go),
-not their schedules. [Immix](https://doi.org/10.1145/1375581.1375586) motivates
-line reuse, not a guaranteed three-instruction allocation. Price sparse lines,
-refills, object starts and idle-actor block retention against existing holes.
+Keep Minor/Remark's independent recent insertion range, including reuse
+behind the cursor and growth past the end. Clear only on consuming commit.
+Abort loses tentative cursors, not recent edges. Full covers every live slot.
+Compare linear, suffix-only and span scans with dense growth, empty, front,
+middle, tail, separated reinsertions, failed Mark and racing drops. Compare
+against an unfiltered slab walk, count probes, positions and emitted roots,
+and charge insertion, memory and closing costs. Reject stale skips or dense
+regressions; never compact live IDs or raise the global slice to mask holes.
+
+### P1 · Release capacity at the right owner
+
+[Idle observations](../../../performance/architecture/idle.md#what-survives-the-burst)
+separate three experiments. Run each against no action at the same quiescent
+boundary, not as automatic work on every return or Full.
+
+- **Pages:** 32 actors at 8 KiB live each held 384 KiB packed vs 64 MiB
+  sparse after Full. Minor alone could leave 62 MiB empty but refill without
+  attachments. Compare a requested idle Full with no further allocation and
+  same-actor, different-class and fresh-peer refill. No shared pool or moving
+  survivors. Only detach proven empty, published, non-frozen pages.
+- **Registrations:** after batch peaks, zero pages still left 160 MiB in two
+  vectors. First trial whole-slab reset only at stopped Idle after draining,
+  zero leases, empty recent range and no cursor. Retire the queue identity
+  with the entries; mint a fresh owner on reuse. Otherwise preserve indices,
+  generations, overflow retirement and pre-reserved capacity for every live
+  **and reusable** slot. No shrink-on-Full or generation reset in place.
+- **Last reader:** one stale handle per retired actor kept 64 MiB of queues,
+  not heaps. Separately trial closing the queue under its lock only at final
+  slab destruction. Discard pending storage there; racing last Drop either
+  enqueues before close or sees closed and does nothing, never allocates or
+  touches a dead actor. Keep identity rejection at identical numeric IDs.
+  Verify clones, off-thread final drop, weak expiry, repeated bursts, teardown
+  and lock cost. Do not infer an RSS leak from retained vector capacity.
 
 ## Remaining steps and acceptance
 
-1. **Adjudicate [open findings](../../../review/gc.md) before trusting coverage.**
-   H1: [`reserve`](../../../../crates/kagari-runtime/src/vm/jit.rs) projects callables
-   after `leaf` renews writable access. Test provenance and real subsequent
-   writes separately. H2: [stress counts](../../../../crates/kagari-runtime/src/compact/gc_stress.rs)
-   count polls, not hits. Compare warm inline and helper routes with ceiling
-   zero under stress. Neither observation by itself proves memory corruption.
-2. H3: compare literal growth since sweep with interval versus absolute threshold
-   on a retained graph and reload-only traffic. For [H4–H6](collection-pacing.md)
-   reject a fixed single-step limit and unmeasured catch-up guard: a shorter
-   run of consecutive polls can hide unfinished work. Follow a large allocation
-   with tiny ones; record debt, ceiling misses, phase changes and whole stops.
-   Sweep credits at most examined bytes / 4 and takes blocks before pages.
-   Compare interleaving and bounded retries, including M1–M2 and M9. Reject
-   deferred debt growth; keep fresh full recovery before declaring exhaustion.
-3. M4–M8: prove scalar-only bulk admission, physical card base, recorder ABI,
-   helper behavior and [independent oracle](../../../../crates/kagari-runtime/src/heap/verify.rs)
-   sensitivity to lost records and incomplete drains. M3 has a [Watch witness](../../../../crates/kagari-runtime/src/vm/tests/async_execution/debugger.rs),
-   not blanket clearance. Inject [retirement and quota failures](../../../../crates/kagari-runtime/src/heap/tests/generations.rs);
-   require rollback before commit, generation-safe release, once-only destruction,
-   panic cleanup and quarantine. Test both backend stores and reentrant callbacks.
-4. Slot model (`allocation_runs.rs`): compare every prefix of
-   all 16-bit masks at both ends of a word, physical page tails, revocation,
-   rollback and one reopened word behind an active word. This does not prove
-   Rust aliasing, production synchronization or allocator failure behavior.
-   [Pacing model](collection-pacing.md#accounting-controls): compare arrivals,
-   service, charge and debt; no timing inference from work units.
-5. After Steps 24–25, compare W6, one class/refill change, then nonmoving line
-   reuse separately at equal roots. Run [matched controls](../../native-workloads.md#research-protocol-for-the-next-machine)
-   and held-out applications. Separate diagnostic counts from paired release
-   timings, cold load from warm throughput, charged bytes from pages and RSS.
-   Retain ordinary W6 gates (Minor/Major P99 <2/3 ms, frame GC P99.9 <2 ms,
-   throughput cost <8%) **and** report maxima, emergency stops, debt, lease
-   churn and teardown. Require repeatable net gains without moving costs to
-   another route. Local W6 results do not establish cross-platform acceptance.
+1. Gate new fast paths on H1 and H2 independently. Extend [reservation tests](../../../../crates/kagari-runtime/src/heap/tests.rs),
+   [log-failure renewal](../../../../crates/kagari-runtime/src/vm/jit.rs) and
+   [integrated witnesses](../../../../benchmarks/architecture.md#integrated-witnesses).
+   Reopen proofs on layout, helper ABI, borrow order, root map, scheduler,
+   optimization or backend changes. An unsupported route remains unqualified.
+2. Replay [interleavings](../../../../crates/kagari-runtime/src/heap/collection/tests.rs),
+   pending/parked Watch, reentry and M4–M8. Inject lost records and incomplete
+   drains against the [independent oracle](../../../../crates/kagari-runtime/src/heap/verify.rs).
+   Do not let summary-assisted traversal verify itself.
+3. With P0 intact, isolate each P1 intervention. Match actual live identities,
+   quota decisions, completed work, idle and refill as in [09a](collection-pacing.md#runtime-gates).
+   Keep W6 if the gain moves to a later pause, another actor or another owner.
