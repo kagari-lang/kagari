@@ -194,6 +194,8 @@ final state/pixel hashes and separate media transfer from emulation/dispatch.
 
 See [interpreter evidence](performance/interpreter.md) and [records](performance/records.md):
 
+- **Windows VM regression:** [isolate dispatch and indexing](performance/vm-regression.md)
+  before attributing the remaining call, closure and string costs.
 - **IP12 (blocked):** post-retirement collection missed the 1.05 limit both
   unrestricted and pinned (1.0513×); isolate trace/sweep work vs scheduler noise
   before changing code.
