@@ -6,6 +6,14 @@ snapshot of the current script stack.
 
 ## Origin ownership and propagation
 
+On an execution-only image, the first trap or backtrace requesting source
+materializes the [checked map](bytecode/encoding.md#optional-sections) for
+that exact image, not its latest replacement. Share the complete result
+safely across threads, including permanent absence due to malformed content.
+Cancellation must not publish a partial or negative result; later requests
+can retry. Neither missing origins nor interrupted lookup replaces the
+original fault, its logical PC or completed effects.
+
 Neither variant of [Core Result](../../library/core/core/result.kgr) carries
 an implicit construction site or backtrace. This holds for script, Native,
 host conversion and async results. There is no hidden state to transfer on

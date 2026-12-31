@@ -3,6 +3,7 @@
 
 use super::{Budget, VerifyError, allocate};
 use crate::word::DecodedInstruction;
+use std::sync::Arc;
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Block {
@@ -12,9 +13,10 @@ struct Block {
 
 /// One bit per word and the rank of each block's first instruction.
 /// A sequence of single-word instructions needs no heap allocation.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InstructionStarts {
-    blocks: Box<[Block]>,
+    // Shared with deferred F6 validation until the first diagnostic lookup.
+    blocks: Option<Arc<[Block]>>,
     words: u32,
     count: u32,
 }
@@ -27,10 +29,11 @@ impl InstructionStarts {
     ) -> Result<Self, VerifyError> {
         // Both the P3 and complete decoders enforce MAX_FUNCTION_WORDS.
         let count = decoded.len() as u32;
-        let mut blocks = Vec::new();
-        if decoded.len() != words {
+        let blocks = if decoded.len() == words {
+            None
+        } else {
             let len = words.div_ceil(32);
-            blocks = allocate(len, "instruction starting positions")?;
+            let mut blocks = allocate(len, "instruction starting positions")?;
             blocks.resize(len, Block::default());
             for (index, op) in decoded.iter().enumerate() {
                 budget.check()?;
@@ -46,9 +49,10 @@ impl InstructionStarts {
             {
                 last.first = count;
             }
-        }
+            Some(blocks.into())
+        };
         Ok(Self {
-            blocks: blocks.into_boxed_slice(),
+            blocks,
             words: words as u32,
             count,
         })
@@ -60,10 +64,10 @@ impl InstructionStarts {
         if word >= self.words as usize {
             return None;
         }
-        if self.blocks.is_empty() {
+        let Some(blocks) = &self.blocks else {
             return Some(word as u32);
-        }
-        let block = self.blocks[word / 32];
+        };
+        let block = blocks[word / 32];
         let bit = 1 << (word % 32);
         (block.starts & bit != 0).then(|| block.first + (block.starts & (bit - 1)).count_ones())
     }
@@ -73,10 +77,10 @@ impl InstructionStarts {
         if word >= self.words as usize {
             return None;
         }
-        if self.blocks.is_empty() {
+        let Some(blocks) = &self.blocks else {
             return Some(word as u32);
-        }
-        let block = self.blocks[word / 32];
+        };
+        let block = blocks[word / 32];
         let through = block.starts & (u32::MAX >> (31 - word % 32));
         Some(block.first + through.count_ones() - 1)
     }
@@ -86,11 +90,11 @@ impl InstructionStarts {
         if ordinal >= self.count {
             return None;
         }
-        if self.blocks.is_empty() {
+        let Some(blocks) = &self.blocks else {
             return Some(ordinal as usize);
-        }
-        let index = self.blocks.partition_point(|block| block.first <= ordinal) - 1;
-        let Block { first, mut starts } = self.blocks[index];
+        };
+        let index = blocks.partition_point(|block| block.first <= ordinal) - 1;
+        let Block { first, mut starts } = blocks[index];
         for _ in first..ordinal {
             starts &= starts - 1;
         }

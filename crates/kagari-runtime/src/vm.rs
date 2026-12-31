@@ -31,7 +31,12 @@ pub(crate) mod watchdog;
 #[cfg(test)]
 mod tests;
 
-use std::{any::Any, ops::ControlFlow, sync::Arc};
+use std::{
+    any::Any,
+    fmt,
+    ops::ControlFlow,
+    sync::{Arc, OnceLock},
+};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::ResultSlot;
@@ -65,7 +70,7 @@ use super::{
     api::runtime::{diagnostics::ConversionStage, dynamic::ValType},
     code::{
         BodyIndex, ExecPc, NamedEntry, PreparedFunc, Resolved, Revision, Selection,
-        symbols::ErrorSource,
+        symbols::{ErrorSource, MethodSymbols},
     },
     compact::jit::{BackendCounts, tier::NativeView},
     heap::{GcError, GcHeap, GcSlot, roots::Root},
@@ -279,32 +284,75 @@ pub struct Location {
     #[cfg(test)]
     pub(super) origin: Option<Origin>,
     pub(super) source: Option<Box<ErrorSource>>,
+    deferred: Option<Arc<DeferredSource>>,
+}
+
+// A spawn site or parked frame may be saved without a failure. Do not
+// materialize its image or retain the drive's cancellation scope at capture.
+struct DeferredSource {
+    symbols: Arc<MethodSymbols>,
+    source: OnceLock<Option<ErrorSource>>,
+}
+
+impl fmt::Debug for DeferredSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.source.fmt(f)
+    }
 }
 
 impl Location {
     fn entry(lease: Resolved<'_>) -> Self {
         let body = lease.function();
         let pc = body.word_pc(body.entry_pc);
-        Self::at(lease, pc, pc, false)
+        Self::at(lease, pc, pc, false, None)
     }
 
     fn frame(lease: Resolved<'_>, frame: CallFrame) -> Self {
         let pc = lease.function().word_pc(frame.pc);
-        Self::at(lease, pc, pc, frame.tail_calls_elided())
+        Self::at(lease, pc, pc, frame.tail_calls_elided(), None)
     }
 
-    fn at(lease: Resolved<'_>, pc: usize, origin_pc: usize, tail: bool) -> Self {
+    pub(crate) fn resolved_source(&self) -> Option<&ErrorSource> {
+        let Some(deferred) = &self.deferred else {
+            return self.source.as_deref();
+        };
+        deferred
+            .source
+            .get_or_init(|| deferred.symbols.detached_source(self.pc))
+            .as_ref()
+    }
+
+    fn at(
+        lease: Resolved<'_>,
+        pc: usize,
+        origin_pc: usize,
+        tail: bool,
+        cancel: Option<&CancellationToken>,
+    ) -> Self {
         let body = lease.function();
+        let symbols = &body.symbols;
+        let origin = match cancel {
+            Some(cancel) => symbols.diagnostic_origin(origin_pc, cancel),
+            None => symbols.origin(origin_pc),
+        };
         Self {
-            image_id: body.symbols.image.image_id,
-            epoch: body.symbols.image.epoch,
-            function: body.symbols.function.clone(),
+            image_id: symbols.image.image_id,
+            epoch: symbols.image.epoch,
+            function: Arc::clone(&symbols.function),
             body: lease.body.local(),
             pc,
             tail_calls_elided: tail,
             #[cfg(test)]
-            origin: body.symbols.origin(origin_pc).cloned(),
-            source: body.symbols.source(origin_pc).map(Box::new),
+            origin: origin.cloned(),
+            source: origin
+                .and_then(|origin| symbols.source(origin))
+                .map(Box::new),
+            deferred: (cancel.is_none() && symbols.image.lazy_diagnostics.is_some()).then(|| {
+                Arc::new(DeferredSource {
+                    symbols: Arc::clone(symbols),
+                    source: OnceLock::new(),
+                })
+            }),
         }
     }
 }
@@ -1078,13 +1126,22 @@ impl<'a> Execution<'a> {
         let frame = *self.scratch.frames.last()?;
         let image = self.resolved(frame);
         Some(match fault_origin {
-            FaultOrigin::Instruction => Location::frame(image, frame),
-            FaultOrigin::ForLoopBackEdge => {
-                let body = self.body(frame);
+            FaultOrigin::Instruction | FaultOrigin::ForLoopBackEdge => {
+                let body = image.function();
                 let pc = body.word_pc(frame.pc);
-                // The offset word carries the original JumpBack poll's origin.
-                let origin_pc = body.record(frame.pc).next_pc(pc) - 1;
-                Location::at(image, pc, origin_pc, frame.tail_calls_elided())
+                let origin_pc = if matches!(fault_origin, FaultOrigin::ForLoopBackEdge) {
+                    // The offset word carries the original JumpBack poll's origin.
+                    body.record(frame.pc).next_pc(pc) - 1
+                } else {
+                    pc
+                };
+                Location::at(
+                    image,
+                    pc,
+                    origin_pc,
+                    frame.tail_calls_elided(),
+                    Some(self.cancel),
+                )
             }
             FaultOrigin::PrivateScalar {
                 body,
@@ -1096,6 +1153,7 @@ impl<'a> Execution<'a> {
                 word as usize,
                 (word + offset) as usize,
                 tail,
+                Some(self.cancel),
             ),
         })
     }

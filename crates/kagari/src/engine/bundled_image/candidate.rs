@@ -79,6 +79,20 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
     for image in &images {
         let artifact = CompactArtifact::from_bytes(&image.bytes, &cancel).unwrap();
         assert!(artifact.source_package().is_none());
+        let program = artifact.program().program();
+        assert!(
+            program.source_manifest.is_some(),
+            "{} Debug documents",
+            image.stem
+        );
+        assert!(
+            program
+                .functions
+                .iter()
+                .any(|body| !body.debug.origins.is_empty()),
+            "{} Debug origins",
+            image.stem
+        );
         assert_eq!(
             image.map.lines().nth(1).unwrap(),
             format!(
@@ -423,8 +437,9 @@ fn compact_installation_rejects_wrong_pair_and_swapped_selectors() {
 fn dependency_layout_agreement_is_per_closed_application() {
     let cancel = CancellationToken::default();
     let map = |group| {
-        portable::verified(group, &cancel)
+        portable::source_image(group, &cancel)
             .unwrap()
+            .artifact
             .program()
             .program()
             .modules

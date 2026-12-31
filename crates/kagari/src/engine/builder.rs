@@ -305,6 +305,19 @@ impl EngineBuilder {
                 "an output sink requires Std I/O".into(),
             ));
         }
+        // A source-capable engine needs the checked anchors. Let installation
+        // reuse that admission instead of opening each provider twice.
+        #[cfg(feature = "source")]
+        let source_providers = {
+            #[cfg(feature = "std-modules")]
+            if !self.selection.is_empty() {
+                SourceProviders::load_selected(self.selection, cancel)
+            } else {
+                SourceProviders::load_core(cancel)
+            }
+            #[cfg(not(feature = "std-modules"))]
+            SourceProviders::load_core(cancel)
+        }?;
         #[cfg(feature = "std-modules")]
         let providers = if self.selection.is_empty() {
             CompactProviders::core(cancel)
@@ -335,20 +348,9 @@ impl EngineBuilder {
             installed.engine
         };
         #[cfg(feature = "source")]
-        let providers = {
-            #[cfg(feature = "std-modules")]
-            if !self.selection.is_empty() {
-                SourceProviders::load_selected(self.selection, cancel)
-            } else {
-                SourceProviders::load_core(cancel)
-            }
-            #[cfg(not(feature = "std-modules"))]
-            SourceProviders::load_core(cancel)
-        }?;
-        #[cfg(feature = "source")]
         let (providers, registered_modules) = if let Some(source) = installed.source {
             (
-                providers.install(
+                source_providers.install(
                     source.snapshot,
                     source.evidence,
                     source.demands,
@@ -358,7 +360,7 @@ impl EngineBuilder {
                 source.contract,
             )
         } else {
-            (providers, None)
+            (source_providers, None)
         };
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         let engine = match self.execution {

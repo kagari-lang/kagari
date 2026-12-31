@@ -37,6 +37,16 @@ pub fn verified(
     checked_image(cancel, || group.embedded().0.verified(cancel))
 }
 
+/// Read the selected group's checked Debug documents for source projection.
+#[cfg(feature = "source")]
+#[doc(hidden)]
+pub fn source_image(
+    group: StdModule,
+    cancel: &CancellationToken,
+) -> NativeResult<core_image::SourceImage<'static>> {
+    checked_image(cancel, || group.embedded().0.source(cancel))
+}
+
 /// Callback-free evidence for compilers using all available Std groups.
 pub fn evidence(cancel: &CancellationToken) -> NativeResult<&'static [ExecutableModule]> {
     static EVIDENCE: LazyLock<NativeResult<Vec<ExecutableModule>>> = LazyLock::new(|| {
@@ -191,6 +201,7 @@ mod tests {
     };
     use crate::identity::trait_id;
     use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+    use kagari_bytecode::artifact::CompactArtifact;
     use kagari_runtime::{error::RuntimeErrorKind, native::bundled::Target};
     use kagari_types::{language::operation::NativeCallableRequirement, ty::NominalTy};
 
@@ -296,6 +307,25 @@ mod tests {
 
         let core = core_image::verified(&cancel).unwrap();
         let (bytes, map) = pair(StdModule::Math);
+        let math = verified(StdModule::Math, &cancel).unwrap();
+        for artifact in [core, math] {
+            let program = artifact.program();
+            assert!(program.lazy_diagnostics().is_none());
+            assert!(program.program().source_manifest.is_none());
+            assert!(
+                program
+                    .program()
+                    .functions
+                    .iter()
+                    .all(|body| body.debug.origins.is_empty() && body.debug.locals.is_empty())
+            );
+        }
+        let full = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
+        assert!(full.program().program().source_manifest.is_some());
+        assert_eq!(
+            math.executable_fingerprint(&cancel).unwrap(),
+            full.executable_fingerprint(&cancel).unwrap()
+        );
         let error = compact::install((core, map), None, &cancel)
             .err()
             .expect("embedded Core with Std map");

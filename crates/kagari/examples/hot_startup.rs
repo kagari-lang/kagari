@@ -6,7 +6,7 @@ use kagari::engine::{
     with_tiered_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::verify_executable;
+use kagari_bytecode::artifact::{AdmissionMode, admit};
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::jit::{JitBody, JitImage};
@@ -111,7 +111,7 @@ fn vm_entry(path: &Path) {
     let cancel = CancellationToken::default();
     let engine = core_engine(&cancel).unwrap();
     let bytes = fs::read(path).unwrap();
-    let verified = verify_executable(&bytes, &[], &cancel).unwrap();
+    let verified = admit(&bytes, &[], AdmissionMode::Execution, &cancel).unwrap();
     let program = engine.link(verified, &cancel).unwrap();
     let leaf = program.bind::<(), i32>("f000000").unwrap();
     let wrapper = program.bind::<(), i32>("low").unwrap();
@@ -172,7 +172,7 @@ fn measure(mode: &str, path: &Path) {
     let setup = Instant::now();
     let bytes = fs::read(path).unwrap();
     let read = Instant::now();
-    let verified = verify_executable(&bytes, &[], &cancel).unwrap();
+    let verified = admit(&bytes, &[], AdmissionMode::Execution, &cancel).unwrap();
     drop(bytes);
     let bodies = verified.program().functions.len();
     let checked = Instant::now();

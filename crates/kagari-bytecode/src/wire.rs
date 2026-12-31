@@ -2,7 +2,7 @@
 //! installation images. Decoding a graph confers no execution authority.
 
 pub(crate) mod archive;
-mod decode;
+pub(crate) mod decode;
 mod encode;
 pub(crate) mod io;
 pub(crate) mod names;

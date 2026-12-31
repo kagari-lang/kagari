@@ -100,8 +100,14 @@ impl VerifiedCompactProgram {
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Option<Self> {
+        // F6: an origin-only view cannot relocate or reproduce the original watches.
+        if !self.diagnostics_preserved() {
+            return None;
+        }
         let Some(dirty) = assemble(&mut self.program, patch, edits, cancel)? else {
-            return Self::with_jobs(self.program, jobs, cancel).ok();
+            return Self::with_jobs(self.program, jobs, cancel)
+                .ok()
+                .filter(Self::diagnostics_preserved);
         };
         // Layout applications depend on reference banks and return types.
         // Signatures, roles, incoming captures, and module visibility are fixed.

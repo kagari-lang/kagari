@@ -16,10 +16,14 @@ live-update comparisons.
 | [27–30 · Execution and integration](#execution-performance-and-integration) | Measure VM and synchronous JIT, prove compiled async resumption, then repeat scale and reload checks. |
 
 Correctness, Host safety and reload failures take precedence at their owner.
-Active cross-cutting contract cleanups (slot-charged quotas, controlled
-same-process export, CLI demand-driven Std, concrete Host diagnostics/proofs
-and lazy Debug admission) are tracked in
-[contract simplification](plans/contract-simplification.md).
+
+Deferred contract simplifications require measurements and separate approval:
+
+- **Phase 8:** consider sealed build-time metadata only if official Core/Std startup
+  remains material. Verify external pairs independently.
+- **Phase 9:** consider a build-only offline base only if prior-process `target/kagari`
+  admission remains a bottleneck. Never forge a `VerifiedCompactProgram`.
+
 Listing a proposal does not authorize it. [Architecture](architecture.md) and
 the [specifications](README.md) own current behavior; [review](review.md) owns
 individual findings; [performance](performance-baseline.md) owns recorded

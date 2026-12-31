@@ -1166,6 +1166,8 @@ For an external dependency set, pass `engine.load(input)` with
 package bytes as `&[&[u8]]` in any order, excluding the root. The loader
 borrows these inputs for this request only. It never searches adjacent files
 or reuses a previous selection. Applications reject external package inputs.
+Loads default to execution-only diagnostics. For [local inspection](debugger.md),
+pass `input.debuggable()` to `engine.load` before any code is prepared.
 
 These binary export and load operations accept a final cancellation token
 through their `_with_cancel` variants. For a file root this covers acquisition,

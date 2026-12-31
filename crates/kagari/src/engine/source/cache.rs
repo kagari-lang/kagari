@@ -9,7 +9,7 @@ use crate::{Result, engine::packages::PackageBuildInput};
 use identity::Identity;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{CompactArtifact, PackageBytes, verify_executable},
+    artifact::{AdmissionMode, CompactArtifact, PackageBytes, admit},
     verify::VerifiedCompactProgram,
 };
 use kagari_sema::db::persistence::BodySession;
@@ -108,7 +108,7 @@ impl Request {
             input = tail;
         }
         let (root, deps) = packages.split_first()?;
-        verify_executable(root, deps, cancel).ok()
+        admit(root, deps, AdmissionMode::Tooling, cancel).ok()
     }
 
     pub(super) fn needs_refresh(&self) -> bool {

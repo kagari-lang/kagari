@@ -18,12 +18,20 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Debug)]
 pub(in crate::verify) struct Starts {
     pub(super) positions: InstructionStarts,
     entry_pc: usize,
 }
 
 impl Starts {
+    pub(in crate::verify) fn new(positions: InstructionStarts, entry_pc: usize) -> Self {
+        Self {
+            positions,
+            entry_pc,
+        }
+    }
+
     fn instruction(&self, pc: usize) -> Option<usize> {
         self.positions.instruction(pc).map(|i| i as usize)
     }
@@ -58,10 +66,10 @@ pub(super) fn scan(
     entry_pc: usize,
     budget: &Budget<'_>,
 ) -> Result<Starts, VerifyError> {
-    Ok(Starts {
-        positions: InstructionStarts::scan(function.words.len(), decoded, budget)?,
+    Ok(Starts::new(
+        InstructionStarts::scan(function.words.len(), decoded, budget)?,
         entry_pc,
-    })
+    ))
 }
 
 pub(super) fn switch_tables(

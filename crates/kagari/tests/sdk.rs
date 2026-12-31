@@ -969,6 +969,11 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     let selected = ArtifactInput::file(&package_file).with_dependencies(&deps);
     let loaded = engine.load(selected)?;
     let cancel = CancellationToken::default();
+    let inspected = engine.load(selected.debuggable())?;
+    assert_eq!(
+        inspected.actor().run_entry(&cancel)?.scalar::<i32>(),
+        Some(42)
+    );
     assert_eq!(loaded.actor().run_entry(&cancel)?.scalar::<i32>(), Some(42));
     assert_eq!(
         engine

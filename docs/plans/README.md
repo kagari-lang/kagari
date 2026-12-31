@@ -18,7 +18,6 @@ shipped behavior; [architecture](../architecture.md) and the
 | [Native providers](native-providers.md) | Provider preparation boundaries and bundled-image workflows. |
 | [Host bulk exchange](host-bulk-exchange.md) | BX01 packed UI baseline and paused BX02–BX04 exchange options. |
 | [Continuous verification](continuous-verification.md) | Differential fuzzing, soak and automated regression harness (CV01–CV06). |
-| [Contract simplification](contract-simplification.md) | Slot-charged quotas, same-process export binding, demand-driven CLI Std, Host diagnostics/proofs and lazy Debug admission (Phases 1–7). |
 
 ## Deferred and unstarted proposals (`proposals/`)
 

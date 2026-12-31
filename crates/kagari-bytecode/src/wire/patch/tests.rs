@@ -1,14 +1,14 @@
 use super::*;
 use crate::{
     program::{
-        PcOrigin,
+        DebugLocal, PcOrigin,
         sections::{Diagnostics, Document, Item, Reload, Subject},
     },
     verify::{Rule, Site},
     wire::{self, chapter_14::standalone},
     word::Operands,
 };
-use kagari_exec::source::text_fingerprint;
+use kagari_exec::{abi::representation::SlotBank, source::text_fingerprint};
 use kagari_types::visibility::Visibility;
 
 fn vector() -> Vec<u8> {
@@ -192,6 +192,12 @@ fn tools_use_separate_strings_and_never_change_core() {
             span: 0..3,
         },
     });
+    body.debug.locals.push(DebugLocal {
+        name: "value".into(),
+        bank: SlotBank::Scalar,
+        slot: 0,
+        pcs: 1..2,
+    });
     patch.source_manifest = Some(Diagnostics {
         documents: vec![Document {
             uri: "offset.kgr".into(),
@@ -210,6 +216,10 @@ fn tools_use_separate_strings_and_never_change_core() {
     check_source(&mut actual, &cancel).unwrap();
     assert_eq!(id, next);
     assert_eq!(actual.source_manifest, patch.source_manifest);
+    assert_eq!(
+        actual.functions[0].body().unwrap().debug,
+        patch.functions[0].body().unwrap().debug
+    );
     assert_eq!(actual.source_text, patch.source_text);
     assert_eq!(actual.reflection, patch.reflection);
     actual.source_text = Some(vec!["bad".to_owned()]);

@@ -1,7 +1,7 @@
 //! Consume exactly the supplied graph. No package discovery or source lookup.
 
 use super::{
-    Catalog, Linked, Platform,
+    Catalog, DebugPolicy, Linked, Platform,
     approval::Records,
     check_application,
     directory::{Directory, Role},
@@ -180,6 +180,7 @@ pub(super) fn decode(
     bytes: &[u8],
     deps: &[&[u8]],
     catalog: &Catalog<'_>,
+    policy: DebugPolicy,
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
     check_cancel(cancel)?;
@@ -298,12 +299,13 @@ pub(super) fn decode(
         reload: None,
         reflection: None,
     };
-    Reader::new(extras, &header.tables, Relocation::global()).sections(&mut program)?;
+    let debug = header.tables.sections(extras, &mut program, policy)?;
     if root.role == Role::Application {
         check_application(&program)?;
     }
     Ok(Linked {
         program,
+        debug,
         summary,
         kind: root.role.kind(),
         provider: (root.role == Role::Platform).then(|| root.id.as_str().to_owned()),

@@ -1,16 +1,16 @@
 use super::{
     CompactCodecError as Error,
-    archive::{self, Catalog, Delivery},
+    archive::{self, Catalog, DebugPolicy, Delivery},
     chapter_14::standalone,
     decode,
-    decode::{Reader, Tables},
+    decode::{DebugSection, Reader, Tables},
     encode,
     io::{Budget, Input, Output, reserve},
     relocation::{Maps, Relocation},
     types::{Pool, RawTypes},
 };
 use crate::{
-    artifact::{CompactArtifact, CompactArtifactError, framing, verify_executable},
+    artifact::{AdmissionMode, CompactArtifact, CompactArtifactError, admit, framing},
     disassembly::PreparedDisassembly,
     program::{
         CompactProgram, ConstantOperand, ModuleRef, TypedConstant,
@@ -24,7 +24,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    ids::FunctionRef,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -214,7 +217,7 @@ fn instruction_boundaries_distinguish_tags_from_extension_data() {
     program.entry = None;
     let load = |program: &CompactProgram| {
         let bytes = encode(program, &cancel).unwrap();
-        verify_executable(&bytes, &[], &cancel).unwrap()
+        admit(&bytes, &[], AdmissionMode::Tooling, &cancel).unwrap()
     };
     for divisor in [0x5f, 0x60] {
         program.functions[0].words = [0x00bf_0001, 0x69, divisor, 0x1b].map(CompactOp).into();
@@ -348,7 +351,7 @@ fn stripped_range_operands_preserve_nominal_identity_and_final_slots() {
 
     let load = |program: &CompactProgram| {
         let [root, library] = split_product(program, &cancel);
-        let verified = verify_executable(&root, &[&library], &cancel).unwrap();
+        let verified = admit(&root, &[&library], AdmissionMode::Tooling, &cancel).unwrap();
         let linked = verified.program();
         assert!(
             linked.reload.is_none()
@@ -407,7 +410,7 @@ fn stripped_range_operands_preserve_nominal_identity_and_final_slots() {
     });
     let [root, library] = split_product(&program, &cancel);
     assert!(matches!(
-        verify_executable(&root, &[&library], &cancel),
+        admit(&root, &[&library], AdmissionMode::Tooling, &cancel),
         Err(CompactArtifactError::Verification(
             VerifyError::InvalidProduct {
                 rule: Rule::Type,
@@ -424,7 +427,7 @@ fn stripped_range_rejects_invalid_fields_at_the_consuming_instruction() {
     let original = range_product(&cancel);
     let reject = |program: &CompactProgram, rule, pc, reason| {
         let [root, library] = split_product(program, &cancel);
-        let error = verify_executable(&root, &[&library], &cancel).unwrap_err();
+        let error = admit(&root, &[&library], AdmissionMode::Tooling, &cancel).unwrap_err();
         let CompactArtifactError::Verification(error) = error else {
             panic!("expected verifier rejection, got {error}");
         };
@@ -546,6 +549,163 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     assert_eq!(admitted.program().reload, Some(Reload::default()));
 }
 
+fn with_sections(sections: &[u8], policy: DebugPolicy) -> Result<archive::Linked, Error> {
+    // Replace chapter 14's zero section count. Only the four enclosing
+    // lengths grow (delivery, graph, expanded manifest and raw block).
+    let mut bytes = standalone();
+    bytes.splice(0x58..0x59, sections.iter().copied());
+    for offset in [4, 0x19, 0x23, 0x27] {
+        bytes[offset] += u8::try_from(sections.len() - 1).unwrap();
+    }
+    archive::decode_with_debug(
+        framing::decode(&bytes)?.0,
+        &[],
+        archive::installed(),
+        policy,
+        &CancellationToken::default(),
+    )
+}
+
+#[test]
+fn all_debug_policies_require_complete_outer_framing() {
+    for policy in [DebugPolicy::Eager, DebugPolicy::Defer, DebugPolicy::Discard] {
+        for (sections, expected) in [
+            (
+                &[2, 1, 0, 1, 0][..],
+                Error::Invalid("optional section order or kind"),
+            ),
+            (
+                &[2, 1, 0, 4, 0],
+                Error::Invalid("optional section order or kind"),
+            ),
+            (
+                &[2, 2, 0, 1, 0],
+                Error::Invalid("optional section order or kind"),
+            ),
+            (&[1, 1, 2, 0], Error::Invalid("truncated field")),
+            (
+                &[1, 1, 128, 0],
+                Error::Invalid("nonminimal unsigned LEB128"),
+            ),
+            (&[1, 1, 0, 0], Error::TrailingBytes),
+        ] {
+            assert_eq!(with_sections(sections, policy).err(), Some(expected));
+        }
+        assert!(matches!(
+            with_sections(&[0], policy).unwrap().debug,
+            DebugSection::Complete
+        ));
+    }
+}
+
+#[test]
+fn deferred_debug_outlives_delivery_and_retries_without_watch_names() {
+    let cancel = CancellationToken::default();
+    // Document "p", one location and a scalar Watch named "main". Follow
+    // Debug with an independent reflection item and an empty reload record.
+    let mut sections = vec![3, 1, 48, 1, 0, 4];
+    sections.extend([42; 32]);
+    sections.extend([1, 0, 1, 1, 0, 2, 4, 1, 1, 1, 0, 1, 2]);
+    sections.extend([2, 5, 1, 1, 0, 1, 0, 3, 2, 0, 0]);
+    let eager = with_sections(&sections, DebugPolicy::Eager).unwrap();
+    assert!(matches!(eager.debug, DebugSection::Complete));
+    let mut expected = eager.program.functions[0].debug.clone();
+    assert_eq!(expected.origins[0].pc, 1);
+    assert_eq!(expected.locals[0].name, "main");
+    assert_eq!(expected.locals[0].bank, SlotBank::Scalar);
+    assert_eq!(expected.locals[0].pcs, 1..2);
+    expected.locals[0].name.clear();
+    let lazy = with_sections(&sections, DebugPolicy::Defer).unwrap();
+    let discarded = with_sections(&sections, DebugPolicy::Discard).unwrap();
+    assert!(matches!(discarded.debug, DebugSection::Discarded));
+    for program in [&lazy.program, &discarded.program] {
+        assert!(program.source_manifest.is_none());
+        assert_eq!(program.functions[0].debug, Default::default());
+        assert_eq!(program.reflection, eager.program.reflection);
+        assert_eq!(program.reload, Some(Reload::default()));
+    }
+    let DebugSection::Deferred(debug) = lazy.debug else {
+        panic!("missing deferred map")
+    };
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert_eq!(debug.decode(&cancelled), Err(Error::Cancelled));
+    let (manifest, maps) = debug.decode(&cancel).unwrap();
+    assert_eq!(manifest.documents[0].uri, "p");
+    assert_eq!(Some(manifest), eager.program.source_manifest);
+    assert_eq!(maps, [(FunctionRef::new(0), expected)]);
+}
+
+#[test]
+fn malformed_debug_is_local_and_only_decoded_on_demand() {
+    let cancel = CancellationToken::default();
+    for (bytes, expected) in [
+        (&[0, 1, 1, 0, 0][..], Error::Invalid("function index")),
+        (
+            &[0, 1, 0, 0, 1, 2, 1, 0, 0, 2],
+            Error::Invalid("string index"),
+        ),
+        (
+            &[0, 1, 0, 0, 1, 1, 2, 0, 0, 2],
+            Error::Invalid("invalid flag"),
+        ),
+        (&[0, 0, 0], Error::TrailingBytes),
+    ] {
+        let mut sections = vec![2, 1, bytes.len() as u8];
+        sections.extend(bytes);
+        sections.extend([3, 2, 0, 0]);
+        for policy in [DebugPolicy::Eager, DebugPolicy::Defer, DebugPolicy::Discard] {
+            let linked = with_sections(&sections, policy).unwrap();
+            assert_eq!(linked.program.reload, Some(Reload::default()));
+            assert!(linked.program.source_manifest.is_none());
+            if matches!(policy, DebugPolicy::Defer) {
+                let DebugSection::Deferred(debug) = linked.debug else {
+                    panic!("missing deferred map")
+                };
+                assert_eq!(debug.decode(&cancel).unwrap_err(), expected);
+            } else {
+                assert!(matches!(linked.debug, DebugSection::Discarded));
+            }
+        }
+    }
+}
+
+#[test]
+fn deferred_watch_names_charge_the_original_independent_allowance_per_attempt() {
+    let cancel = CancellationToken::default();
+    let mut program = decode(&standalone(), &cancel).unwrap();
+    let sections = [1, 1, 15, 0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 1, 0, 1, 2];
+    for size in [128, 129] {
+        let budget = Budget::new(0);
+        budget.credit(1);
+        budget.owned(256).unwrap();
+        let tables = Tables {
+            strings: vec!["x".repeat(size).into()],
+            functions: 1,
+            modules: vec![],
+            types: vec![],
+        };
+        let DebugSection::Deferred(debug) = tables
+            .sections(
+                Input::new(&sections, &cancel, &budget),
+                &mut program,
+                DebugPolicy::Defer,
+            )
+            .unwrap()
+        else {
+            panic!("missing deferred map")
+        };
+        for _ in 0..2 {
+            let result = debug.decode(&cancel);
+            if size == 128 {
+                assert_eq!(result.unwrap().1[0].1.locals.len(), 2);
+            } else {
+                assert_eq!(result, Err(Error::Limit("dictionary reference expansion")));
+            }
+        }
+    }
+}
+
 #[test]
 fn invalid_debug_cannot_spend_reflections_dictionary_allowance() {
     let cancel = CancellationToken::default();
@@ -562,16 +722,18 @@ fn invalid_debug_cannot_spend_reflections_dictionary_allowance() {
     sections.extend([0; 32]);
     sections.extend([1, 2, 5, 1, 1, 0, 0, 0]);
     let budget = Budget::new(1);
-    Reader::new(
-        Input::new(&sections, &cancel, &budget),
-        &tables,
-        Relocation::global(),
-    )
-    .sections(&mut program)
-    .unwrap();
+    let name = tables.strings[0].clone();
+    let deferred = tables
+        .sections(
+            Input::new(&sections, &cancel, &budget),
+            &mut program,
+            DebugPolicy::Eager,
+        )
+        .unwrap();
+    assert!(matches!(deferred, DebugSection::Discarded));
     assert!(program.source_manifest.is_none());
     let rows = program.reflection.unwrap();
-    assert_eq!(rows[0].name.as_str(), tables.strings[0].as_ref());
+    assert_eq!(rows[0].name.as_str(), name.as_ref());
 }
 
 #[test]

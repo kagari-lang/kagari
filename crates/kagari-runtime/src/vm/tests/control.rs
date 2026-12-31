@@ -1,7 +1,10 @@
 use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
-use kagari_bytecode::program::{Origin, PcOrigin, SwitchCase, SwitchTable};
+use kagari_bytecode::{
+    artifact::{AdmissionMode, admit},
+    program::{Origin, PcOrigin, SwitchCase, SwitchTable},
+};
 use kagari_core_source::include_foundation;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_mir::passes::OptLevel;
@@ -568,8 +571,15 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
     let cancel = CancellationToken::default();
     let mut original_spans = Vec::new();
     let mut edge_spans = Vec::new();
-    for level in [OptLevel::None, OptLevel::Release] {
-        let product = compile(level);
+    let optimized = compile(OptLevel::Release);
+    let bytes = wire::encode(optimized.program(), &cancel).unwrap();
+    let lazy = admit(&bytes, &[], AdmissionMode::Execution, &cancel).unwrap();
+    assert!(!lazy.lazy_diagnostics().unwrap().is_materialized());
+    for (level, product) in [
+        (OptLevel::None, compile(OptLevel::None)),
+        (OptLevel::Release, optimized),
+        (OptLevel::Release, lazy),
+    ] {
         let loops = [
             (
                 "counted",

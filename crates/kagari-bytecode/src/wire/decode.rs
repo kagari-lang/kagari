@@ -41,6 +41,23 @@ use kagari_types::{
 };
 use std::sync::Arc;
 
+/// Absence on the wire is lossless; dropping a supplied map is not.
+pub(crate) enum DebugSection {
+    Complete,
+    Discarded,
+    Deferred(DeferredDebug),
+}
+
+/// Immutable F6 inputs in the original graph's index space. No executable
+/// tables, source text or mutable expansion balance survive in the attachment.
+#[derive(Debug)]
+pub(crate) struct DeferredDebug {
+    payload: Vec<u8>,
+    strings: Vec<Arc<str>>,
+    functions: usize,
+    allowance: usize,
+}
+
 pub(super) struct Tables {
     pub(super) strings: Vec<Arc<str>>,
     pub(super) modules: Vec<ModuleIdentity>,

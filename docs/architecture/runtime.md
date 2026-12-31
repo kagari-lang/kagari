@@ -647,6 +647,12 @@ admission, independently of quota. A newly built empty string takes a 16-byte
 slot. An individual Native result beyond inline capacity retains its aligned
 block rather than copying into a page.
 
+Execution-only artifact symbols share an immutable, image-local diagnostic
+attachment. Keep the original function index through slot relocation and body
+retention. Resolve exact PCs against verified boundaries, not reconstructed
+instructions or a newer publication. Debuggable preparation consumes the full
+Watch maps before iteration specialization and parked-frame projection.
+
 Backward propagation from possible Host carriers over verified applied
 layouts distinguishes transitive Host freedom from ordinary storage safety.
 Bind the resulting capture and parking facts to the selected body, not a

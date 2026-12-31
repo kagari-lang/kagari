@@ -14,7 +14,8 @@ use crate::{
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
         self, CompactCodecError,
-        archive::{self, Catalog, Delivery, Input},
+        archive::{self, Catalog, DebugPolicy, Delivery, Input},
+        decode::DebugSection,
         io::reserve,
     },
 };
@@ -80,35 +81,56 @@ pub fn encode_unverified(
     Ok(framing::encode(files.remove(0).bytes, None, cancel)?)
 }
 
-/// Independently verify exactly this delivery and its explicit companions.
-/// Consumers of an executable alone do not materialize its source attachment
-/// or compute a delivery fingerprint.
-pub fn verify_executable(
+/// Diagnostic information needed by the consumer before preparation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdmissionMode {
+    /// Keep checked executable facts and defer F6 origins. No Watch liveness.
+    Execution,
+    /// Check origins, local intervals and Watch liveness before projection.
+    Debuggable,
+    /// Materialize checked optional records for inspection, export or rebuild.
+    Tooling,
+}
+
+impl AdmissionMode {
+    fn policy(self) -> DebugPolicy {
+        match self {
+            Self::Execution => DebugPolicy::Defer,
+            Self::Debuggable | Self::Tooling => DebugPolicy::Eager,
+        }
+    }
+}
+
+/// Independently verify a delivery without retaining source text. Use
+/// `CompactArtifact::from_bytes_with_dependencies` for source inspection.
+pub fn admit(
     bytes: &[u8],
     deps: &[&[u8]],
+    mode: AdmissionMode,
     cancel: &CancellationToken,
 ) -> Result<VerifiedCompactProgram, CompactArtifactError> {
-    verify_delivery(bytes, deps, NonZeroUsize::MIN, cancel).map(|(_, verified)| verified)
+    verify_delivery(bytes, deps, mode, NonZeroUsize::MIN, cancel).map(|(_, verified)| verified)
 }
 
 /// Admit an independent executable delivery with the caller's worker budget.
 pub fn verify_delivery(
     bytes: &[u8],
     deps: &[&[u8]],
+    mode: AdmissionMode,
     jobs: NonZeroUsize,
     cancel: &CancellationToken,
 ) -> Result<(ArtifactKind, VerifiedCompactProgram), CompactArtifactError> {
-    let (linked, _) = read_delivery(bytes, deps, archive::installed(), cancel)?;
-    Ok((
-        linked.kind,
-        VerifiedCompactProgram::with_jobs(linked.program, jobs, cancel)?,
-    ))
+    let (linked, _) = read_delivery(bytes, deps, archive::installed(), mode.policy(), cancel)?;
+    let mut verified = VerifiedCompactProgram::with_jobs(linked.program, jobs, cancel)?;
+    verified.attach_debug(linked.debug, cancel)?;
+    Ok((linked.kind, verified))
 }
 
 fn read_delivery<'a>(
     bytes: &'a [u8],
     deps: &[&[u8]],
     catalog: &Catalog<'_>,
+    policy: DebugPolicy,
     cancel: &CancellationToken,
 ) -> Result<(archive::Linked, Option<&'a [u8]>), CompactArtifactError> {
     check_cancel(cancel)?;
@@ -120,7 +142,7 @@ fn read_delivery<'a>(
         payloads.push(payload(dep)?);
     }
     Ok((
-        archive::decode(executable, &payloads, catalog, cancel)?,
+        archive::decode_with_debug(executable, &payloads, catalog, policy, cancel)?,
         source,
     ))
 }
@@ -368,11 +390,18 @@ impl CompactArtifact {
         deps: &[&[u8]],
         cancel: &CancellationToken,
     ) -> Result<(ArtifactKind, bool), CompactArtifactError> {
-        let (linked, _) = read_delivery(bytes, deps, archive::installed(), cancel)?;
+        let (linked, _) = read_delivery(
+            bytes,
+            deps,
+            archive::installed(),
+            AdmissionMode::Tooling.policy(),
+            cancel,
+        )?;
         let expected = self.program.program();
         let same = {
             let _stage = observe::span("delivery.compare");
-            same_graph(expected, &linked.program, cancel)?
+            matches!(linked.debug, DebugSection::Complete)
+                && same_graph(expected, &linked.program, cancel)?
         };
         check_cancel(cancel)?;
         if !same {
@@ -399,14 +428,49 @@ impl CompactArtifact {
         Self::load(bytes, deps, archive::installed(), cancel)
     }
 
+    /// Verify an independent source-free provider. Only a source projection
+    /// needs Debug anchors; framing and all executable checks remain mandatory.
+    #[doc(hidden)]
+    pub fn provider_from_bytes(
+        bytes: &[u8],
+        with_anchors: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Self, CompactArtifactError> {
+        let policy = if with_anchors {
+            DebugPolicy::Eager
+        } else {
+            DebugPolicy::Discard
+        };
+        let (linked, source) = read_delivery(bytes, &[], archive::installed(), policy, cancel)?;
+        if source.is_some() {
+            return Err(CompactCodecError::Invalid("unexpected provider source").into());
+        }
+        Self::from_linked(linked, None, cancel)
+    }
+
     fn load(
         bytes: &[u8],
         deps: &[&[u8]],
         catalog: &Catalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        let (linked, source) = read_delivery(bytes, deps, catalog, cancel)?;
-        let program = VerifiedCompactProgram::new(linked.program, cancel)?;
+        let (linked, source) = read_delivery(
+            bytes,
+            deps,
+            catalog,
+            AdmissionMode::Tooling.policy(),
+            cancel,
+        )?;
+        Self::from_linked(linked, source, cancel)
+    }
+
+    fn from_linked(
+        linked: archive::Linked,
+        source: Option<&[u8]>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, CompactArtifactError> {
+        let mut program = VerifiedCompactProgram::new(linked.program, cancel)?;
+        program.attach_debug(linked.debug, cancel)?;
         let mut artifact = Self {
             program,
             fingerprint: OnceLock::new(),

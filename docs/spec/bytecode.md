@@ -360,6 +360,14 @@ executable records and the host.
 
 ### Executable origins and final PCs
 
+Choose the diagnostic purpose before preparing execution. `Execution` uses
+[lazy checked origins](bytecode/encoding.md#optional-sections), with no Watch
+analysis. `Debuggable` verifies origins, locals and Watch liveness before
+projection. `Tooling` (including export and rebuild) materializes checked
+optional content before use. These choices never relax independent executable
+verification or alter formats. A deferred or discarded map is not evidence for
+a lossless export, edit or rebuild.
+
 The selected image and epoch, function instance and logical PC are
 always available. A suspended caller reports its call or Await PC.
 Apply [diagnostic limits](error-reporting.md) to all reported data.

@@ -20,8 +20,8 @@ use crate::{
         script::{ScriptTask, TaskResult},
     },
     vm::{
-        Execution, Fault, FaultOrigin, Location, TypedRoot, Value, Vm,
-        async_failure::TaskCancellation, poll_heap, valid_scalar,
+        Execution, Fault, Location, TypedRoot, Value, Vm, async_failure::TaskCancellation,
+        poll_heap, valid_scalar,
     },
 };
 
@@ -101,7 +101,11 @@ impl Execution<'_> {
             // SAFETY: validation authenticated the live Future in this heap.
             self.check_parkable(unsafe { self.heap.refs(slot) }?, false)?;
         }
-        let site = self.location(FaultOrigin::Instruction);
+        let site = self
+            .scratch
+            .frames
+            .last()
+            .map(|&frame| Location::frame(self.resolved(frame), frame));
         let runtime = self.tasks.as_deref().expect("validated scope runtime");
         if runtime.ready.is_closed() {
             return Ok(Err(SpawnError::DispatchUnavailable));
