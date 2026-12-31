@@ -478,3 +478,61 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout)["findings"][0]["path"], filename)
             (root / "Cargo.toml").write_text("[invalid", encoding="utf-8")
             self.assertEqual(run().returncode, 2)
+
+    def test_incremental_cache_matches_cold_scan_and_invalidates_cross_file_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet", directory], check=True)
+            (root / ".gitignore").write_text("target/\n", encoding="utf-8")
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            src = root / "src"
+            src.mkdir()
+            (src / "lib.rs").write_text("#[cfg(test)]\nmod child;\n", encoding="utf-8")
+            (src / "child.rs").write_text("use super::*;\n", encoding="utf-8")
+
+            def run(*extra):
+                return subprocess.run(
+                    [sys.executable, str(SCRIPT), "--root", directory, "--json", *extra],
+                    capture_output=True, text=True, encoding="utf-8",
+                )
+
+            first = run()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            cache = root / "target" / "structure-check-cache.json"
+            self.assertTrue(cache.is_file())
+            self.assertEqual(json.loads(first.stdout), json.loads(run().stdout))
+
+            # Flipping #[cfg(test)] on the parent must re-evaluate child.rs even
+            # though child.rs itself did not change.
+            (src / "lib.rs").write_text("mod child;\n", encoding="utf-8")
+            promoted = run()
+            self.assertEqual(promoted.returncode, 1, promoted.stderr)
+            self.assertEqual(
+                [f["rule"] for f in json.loads(promoted.stdout)["findings"]],
+                ["wildcard-import"],
+            )
+            self.assertEqual(json.loads(promoted.stdout), json.loads(run("--no-cache").stdout))
+
+            # Adding a Cargo.toml dependency must invalidate qualified-path checks.
+            (src / "child.rs").write_text("fn f() { foo::bar(); }\n", encoding="utf-8")
+            self.assertEqual(run().returncode, 0)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[dependencies]\nfoo = "1"\n',
+                encoding="utf-8",
+            )
+            with_dep = run()
+            self.assertEqual(with_dep.returncode, 1, with_dep.stderr)
+            self.assertEqual(
+                [f["rule"] for f in json.loads(with_dep.stdout)["findings"]],
+                ["qualified-path"],
+            )
+
+            # Corrupt cache falls back cleanly.
+            cache.write_text("{corrupt", encoding="utf-8")
+            recovered = run()
+            self.assertEqual(recovered.returncode, 1, recovered.stderr)
+            self.assertEqual(json.loads(recovered.stdout), json.loads(with_dep.stdout))

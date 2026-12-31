@@ -331,3 +331,22 @@ kagari-runtime v0.0.0|default
                     patch.object(check_features.subprocess, "check_output", side_effect=graphs), \
                     self.assertRaisesRegex(AssertionError, message):
                 check_features.check_web_cancellation_boundaries(self.output)
+
+    def test_cli_defaults_to_boundaries_and_requires_full_matrix_flag(self):
+        parser = check_features.build_parser()
+        self.assertEqual(parser.parse_args([]).mode, "boundaries")
+        self.assertEqual(parser.parse_args(["--boundaries-only"]).mode, "boundaries")
+        self.assertEqual(parser.parse_args(["--full-matrix"]).mode, "matrix")
+        self.assertEqual(parser.parse_args(["-j", "4"]).jobs, 4)
+
+    def test_run_parallel_preserves_order_and_propagates_errors(self):
+        self.assertEqual(
+            check_features.run_parallel([lambda i=i: i * 2 for i in range(6)], jobs=3),
+            [0, 2, 4, 6, 8, 10],
+        )
+
+        def fail():
+            raise AssertionError("boom")
+
+        with self.assertRaisesRegex(AssertionError, "boom"):
+            check_features.run_parallel([lambda: 1, fail, lambda: 3], jobs=3)

@@ -23,6 +23,15 @@ def run(
         raise
 
 
+def write_if_changed(path: Path, data: str | bytes) -> bool:
+    payload = data.encode("utf-8") if isinstance(data, str) else data
+    if path.is_file() and path.read_bytes() == payload:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return True
+
+
 def write_consumer_manifest(output: Path) -> None:
     manifest = ["[workspace]", "[package]", 'name = "kagari-aot-consumer"',
                 'version = "0.0.0"', 'edition = "2024"', "[dependencies]"]
@@ -31,7 +40,7 @@ def write_consumer_manifest(output: Path) -> None:
     manifest += ['[[bin]]', 'name = "kagari-aot-consumer"',
                  f'path = {json.dumps(str(ROOT / "crates/kagari/examples/aot_host.rs"))}',
                  "[profile.dev]", "opt-level = 1"]
-    (output / "Cargo.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8")
+    write_if_changed(output / "Cargo.toml", "\n".join(manifest) + "\n")
 
 
 def write_wide_call_source(output: Path) -> None:
@@ -76,7 +85,7 @@ def main() -> None:
     output = ROOT / "target" / "aot-consumer"
     output.mkdir(parents=True, exist_ok=True)
     write_consumer_manifest(output)
-    (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
+    write_if_changed(output / "Cargo.lock", (ROOT / "Cargo.lock").read_bytes())
     args = ["--manifest-path", str(output / "Cargo.toml")]
     graph = run("cargo", "tree", "--offline", *args, "--edges", "normal,build", "--prefix", "none", capture_output=True, timeout=120).stdout
     names = {line.split()[0] for line in graph.splitlines() if line}

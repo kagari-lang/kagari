@@ -1,17 +1,16 @@
-"""Exercise SDK features in a standalone consumer, outside workspace dev unification.
+"""Check workspace crate/feature boundaries, or run standalone SDK consumer tests.
 
-Run with `uv run python scripts/check_features.py`. Generated manifests and logs
-live under target/; Cargo uses the repository's normal target directory and O1.
-Use --core-only for the Core-only Point comparison, --numeric-only for the
-numeric workload, --standard-only for Std method and installed-binding
-contracts, or --jit-only for source-free Cranelift execution with cancellation
-both disabled and enabled. The full CI invocation also runs these source-free
-checks once. Web source/artifact cancellation graphs are checked by --jit-only
-and --boundaries-only; the latter does not compile anything.
+Run with `uv run python scripts/check_features.py` for fast parallel workspace
+dependency-boundary checks without compiling Rust code (the default).
+Pass `--full-matrix` (used by CI) to build and run the full standalone consumer
+feature matrix under `target/`. Use `--core-only`, `--numeric-only`,
+`--standard-only`, `--jit-only`, `--derive-only`, `--std-modules-only`, or
+`--async-only` to run one focused consumer slice locally.
 """
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -23,6 +22,33 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target" / "architecture-features"
 
 
+def write_if_changed(path: Path, data: str | bytes) -> bool:
+    payload = data.encode("utf-8") if isinstance(data, str) else data
+    if path.is_file() and path.read_bytes() == payload:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return True
+
+
+def default_jobs() -> int:
+    return max(1, min(4, os.cpu_count() or 1))
+
+
+def quiet_cargo_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.setdefault("CARGO_TERM_QUIET", "true")
+    return env
+
+
+def run_parallel(tasks, *, jobs: int = 1):
+    if jobs <= 1 or len(tasks) <= 1:
+        return [task() for task in tasks]
+    with ThreadPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
+        futures = [pool.submit(task) for task in tasks]
+        return [future.result() for future in futures]
+
+
 def read_workspace_graph(
     output: Path, label: str, package: str, *, edges: str = "normal",
     features: tuple[str, ...] = ("--no-default-features",),
@@ -32,14 +58,14 @@ def read_workspace_graph(
         "cargo", "tree", "--locked", *(["--offline"] if offline else []), "-p", package,
         "--edges", edges, "--prefix", "none", *features,
         *(["--target", "all"] if all_targets else []),
-    ], cwd=ROOT, text=True)
+    ], cwd=ROOT, env=quiet_cargo_env(), text=True)
     (output / f"{label}-graph.log").write_text(graph)
     packages = {line.split()[0] for line in graph.splitlines() if line.strip()}
     assert package in packages, (label, f"missing graph root {package}")
     return packages
 
 
-def check_library_source_boundaries(output: Path) -> None:
+def check_library_source_boundaries(output: Path, *, jobs: int = 1) -> None:
     cases = {
         "package": ([], set(), {"kagari-core-source", "kagari-std-source"}),
         "core-source": (["--all-features"], {"kagari-source"}, {"kagari-package", "kagari-std-source"}),
@@ -50,15 +76,19 @@ def check_library_source_boundaries(output: Path) -> None:
         "sdk-source": (["--features", "source"], {"kagari-core-source"}, {"kagari-std-source", "kagari-stdlib"}),
         "sdk-artifact": ([], {"kagari-runtime", "kagari-core-image"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
     }
-    for name, (features, required, forbidden) in cases.items():
+
+    def check_case(name: str, spec):
+        features, required, forbidden = spec
         package = "kagari" if name.startswith("sdk-") else f"kagari-{name}"
         feature_args = tuple(features) if "--all-features" in features else ("--no-default-features", *features)
         packages = read_workspace_graph(output, f"{name}-library-source", package, features=feature_args)
         assert required <= packages and not forbidden & packages, (name, required - packages, forbidden & packages)
+
+    run_parallel([lambda n=n, s=s: check_case(n, s) for n, s in cases.items()], jobs=jobs)
     print("Library source, project acquisition and source-free dependency graphs pass", flush=True)
 
 
-def check_shared_layer_boundaries(output: Path, workspace: dict[str, dict]) -> None:
+def check_shared_layer_boundaries(output: Path, workspace: dict[str, dict], *, jobs: int = 1) -> None:
     base_tools = {"syntax", "source", "package", "format", "core-source", "std-source", "syntax-fuzz"}
     base_layer = base_tools | {"base"}
     hir_layer = {"base", "types", "syntax", "source", "hir"}
@@ -80,7 +110,8 @@ def check_shared_layer_boundaries(output: Path, workspace: dict[str, dict]) -> N
         "analyzer": frontend_layer | {"std-profile"},
         "lint": frontend_layer - {"format"},
     }
-    for crate, allowed_crates in allowed.items():
+
+    def check_crate(crate: str, allowed_crates: set[str]):
         label = f"{crate}-production"
         # Optional or non-host dependencies may not be cached by host-only builds.
         features = ("--no-default-features", "--features", "fuzzing") if crate == "syntax-fuzz" else ("--all-features",)
@@ -99,17 +130,23 @@ def check_shared_layer_boundaries(output: Path, workspace: dict[str, dict]) -> N
         unexpected = restricted - {f"kagari-{name}" for name in allowed_crates}
         if unexpected:
             raise SystemExit(f"{label}: forbidden dependencies: {', '.join(sorted(unexpected))}")
-    compact = read_workspace_graph(
-        output, "compact-fuzz-production", "kagari-syntax-fuzz", edges="normal,build",
-        features=("--no-default-features", "--features", "compact,fuzzing"), all_targets=True, offline=False,
-    )
-    permitted = {f"kagari-{name}" for name in base_layer | {"bytecode", "types", "exec", "image-data"}}
-    unexpected = {name for name in compact if name.startswith("kagari-")} - permitted
-    assert "kagari-bytecode" in compact and not unexpected, ("compact-fuzz", unexpected)
+
+    def check_compact_fuzz():
+        compact = read_workspace_graph(
+            output, "compact-fuzz-production", "kagari-syntax-fuzz", edges="normal,build",
+            features=("--no-default-features", "--features", "compact,fuzzing"), all_targets=True, offline=False,
+        )
+        permitted = {f"kagari-{name}" for name in base_layer | {"bytecode", "types", "exec", "image-data"}}
+        unexpected = {name for name in compact if name.startswith("kagari-")} - permitted
+        assert "kagari-bytecode" in compact and not unexpected, ("compact-fuzz", unexpected)
+
+    tasks = [lambda c=c, a=a: check_crate(c, a) for c, a in allowed.items()]
+    tasks.append(check_compact_fuzz)
+    run_parallel(tasks, jobs=jobs)
     print(f"{len(allowed) + 1} base, frontend, fuzz and Exec normal/build dependency graphs pass", flush=True)
 
 
-def check_semantic_feature_boundaries(output: Path) -> None:
+def check_semantic_feature_boundaries(output: Path, *, jobs: int = 1) -> None:
     semantic = {"kagari-hir", "kagari-sema"}
     cases = [
         ("hir-tests", "kagari-hir", ("--all-features",), "normal,build,dev",
@@ -132,12 +169,16 @@ def check_semantic_feature_boundaries(output: Path) -> None:
         ("sdk-source-stdlib", "kagari", ("--no-default-features", "--features", "source,stdlib"), "normal,build",
          semantic | {"kagari-stdlib", "kagari-std-source"}, set()),
     ]
-    for label, package, features, edges, required, forbidden in cases:
+
+    def check_case(case):
+        label, package, features, edges, required, forbidden = case
         packages = read_workspace_graph(
             output, f"{label}-semantic-features", package, edges=edges, features=features,
             all_targets=True, offline=False,
         )
         assert required <= packages and not forbidden & packages, (label, required - packages, forbidden & packages)
+
+    run_parallel([lambda c=c: check_case(c) for c in cases], jobs=jobs)
     print(f"{len(cases)} semantic feature and test dependency graphs pass", flush=True)
 
 
@@ -150,7 +191,7 @@ def read_feature_graph(
     graph = subprocess.check_output([
         "cargo", "tree", "--locked", "--offline", *selection, *features, "--target", target,
         "--edges", edges, "--prefix", "none", "--format", "{p}|{f}",
-    ], cwd=ROOT, text=True, timeout=120)
+    ], cwd=ROOT, env=quiet_cargo_env(), text=True, timeout=120)
     (output / f"{label}-graph.log").write_text(graph)
     enabled: dict[str, set[str]] = {}
     for line in graph.splitlines():
@@ -217,26 +258,35 @@ def check_debugger_isolation(
                 raise AssertionError(f"{label}: {name} {feature} unexpectedly enabled")
 
 
-def check_debugger_consumers(output: Path, host: str, frontend: set[str]) -> None:
+def check_debugger_consumers(output: Path, host: str, frontend: set[str], *, jobs: int = 1) -> None:
     # An all-target union catches default leaks, but cannot prove native-only transport.
+    tasks = []
     for label, package in (("cli", "kagari-cli"), ("sdk", "kagari"), ("workspace", None)):
         default = f"{label}-default"
-        check_debugger_isolation(default, read_feature_graph(output, default, package, ()))
+        tasks.append(lambda d=default, p=package: check_debugger_isolation(
+            d, read_feature_graph(output, d, p, ())))
     for platform, target in (("native", host), ("wasm", "wasm32-unknown-unknown")):
         for package, mode in (("kagari", "debugger"), ("kagari", "debug-server"), ("kagari-cli", "debug-server")):
             label = f"{package}-{mode}-{platform}"
             features = ("--features", mode)
             if package == "kagari":
                 features = ("--no-default-features", *features)
-            enabled = read_feature_graph(output, label, package, features, target=target)
-            check_debugger_isolation(label, enabled, mode=mode, wasm=platform == "wasm")
-            if package == "kagari":
-                leaked = enabled.keys() & (frontend | {"kagari-cli", "kagari-stdlib", "kagari-format", "kagari-lint"})
-                if leaked:
-                    raise AssertionError(f"{label}: forbidden dependencies {sorted(leaked)}")
+
+            def check_case(l=label, p=package, f=features, t=target, m=mode, is_wasm=(platform == "wasm")):
+                enabled = read_feature_graph(output, l, p, f, target=t)
+                check_debugger_isolation(l, enabled, mode=m, wasm=is_wasm)
+                if p == "kagari":
+                    leaked = enabled.keys() & (frontend | {"kagari-cli", "kagari-stdlib", "kagari-format", "kagari-lint"})
+                    if leaked:
+                        raise AssertionError(f"{l}: forbidden dependencies {sorted(leaked)}")
+
+            tasks.append(check_case)
+    run_parallel(tasks, jobs=jobs)
 
 
-def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: set[str]) -> None:
+def check_sdk_execution_boundaries(
+    output: Path, source: set[str], compiling: set[str], *, jobs: int = 1,
+) -> None:
     shared = {"kagari-runtime", "kagari-core-image", "kagari-image-data", "kagari-bytecode", "kagari-exec"}
     backend = {"kagari-codegen", "kagari-codegen-cranelift"}
     cases = (
@@ -244,7 +294,9 @@ def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: se
         ("aot-load-only", ("--features", "aot-load"), {"libloading"}, compiling),
         ("source-free-jit", ("--features", "jit"), backend | {"cranelift-jit"}, (compiling - backend) | {"libloading"}),
     )
-    for label, features, required, forbidden in cases:
+
+    def check_case(case):
+        label, features, required, forbidden = case
         if label == "interpreted":
             enabled = read_feature_graph(output, "sdk-interpreted", "kagari", ("--no-default-features",))
             check_debugger_isolation("sdk-interpreted", enabled)
@@ -259,10 +311,12 @@ def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: se
         if label != "source-free-jit":
             unexpected |= {name for name in packages if name.startswith("cranelift-")}
         assert not missing and not unexpected, (label, missing, unexpected)
+
+    run_parallel([lambda c=c: check_case(c) for c in cases], jobs=jobs)
     print("Interpreted, AOT-loader-only and source-free JIT normal/build graphs pass", flush=True)
 
 
-def check_web_cancellation_boundaries(output: Path) -> None:
+def check_web_cancellation_boundaries(output: Path, *, jobs: int = 1) -> None:
     frontend = {
         "kagari", "kagari-core-source", "kagari-std-source", "kagari-source",
         "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package", "kagari-analyzer",
@@ -276,7 +330,9 @@ def check_web_cancellation_boundaries(output: Path) -> None:
         ("artifact-only-cancellation", ("--no-default-features", "--features", "cancellation"), True, False),
         ("default", (), False, True),
     )
-    for label, features, expect_cancel, expect_source in cases:
+
+    def check_case(case):
+        label, features, expect_cancel, expect_source = case
         enabled = read_feature_graph(output, f"web-{label}-cancellation", "kagari-web", features,
                                      target="wasm32-unknown-unknown")
         required = ["kagari-runtime", "kagari-exec", "kagari-stdlib"]
@@ -294,17 +350,18 @@ def check_web_cancellation_boundaries(output: Path) -> None:
             assert {"kagari", "kagari-compiler", "kagari-source"} <= enabled.keys(), (label, "missing source graph")
         else:
             assert not frontend & enabled.keys(), (label, "frontend dependencies", frontend & enabled.keys())
+
+    run_parallel([lambda c=c: check_case(c) for c in cases], jobs=jobs)
     print("Web source and frontend-free artifact graphs keep cancellation opt-in", flush=True)
 
 
-def check_executable_boundaries(output: Path = OUTPUT) -> set[str]:
+def check_executable_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> set[str]:
     source = {
         "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-sema",
         "kagari-syntax", "kagari-package", "kagari-analyzer", "kagari-syntax-fuzz",
     }
-    # Every production feature of the three executable owners must work
-    # without a frontend. Test fixtures may depend on the source compiler.
-    for crate in ("exec", "bytecode", "runtime"):
+
+    def check_crate(crate: str):
         packages = read_workspace_graph(
             output, f"{crate}-all-production", f"kagari-{crate}", edges="normal,build",
             features=("--all-features",), all_targets=True,
@@ -312,23 +369,27 @@ def check_executable_boundaries(output: Path = OUTPUT) -> set[str]:
         leaked = packages & (source | {"kagari-mir", "kagari-compiler", "kagari-format", "kagari-lint", "kagari-dap"})
         if leaked:
             raise RuntimeError(f"{crate} links forbidden crates {sorted(leaked)}")
+
+    # Every production feature of the three executable owners must work
+    # without a frontend. Test fixtures may depend on the source compiler.
+    run_parallel([lambda c=c: check_crate(c) for c in ("exec", "bytecode", "runtime")], jobs=jobs)
     return source
 
 
-def check_crate_boundaries(output: Path = OUTPUT) -> None:
-    source = check_executable_boundaries(output)
+def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
+    source = check_executable_boundaries(output, jobs=jobs)
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
     ], cwd=ROOT, text=True))
     workspace = {item["name"]: item for item in metadata["packages"]}
     check_dap_boundary(output, workspace)
 
-    check_shared_layer_boundaries(output, workspace)
-    check_semantic_feature_boundaries(output)
-    check_library_source_boundaries(output)
+    check_shared_layer_boundaries(output, workspace, jobs=jobs)
+    check_semantic_feature_boundaries(output, jobs=jobs)
+    check_library_source_boundaries(output, jobs=jobs)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
-    check_sdk_execution_boundaries(output, source, compiling)
+    check_sdk_execution_boundaries(output, source, compiling, jobs=jobs)
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image", "kagari-image-data"}
     constraints = {
         "mir": source | execution | backends | {"kagari-compiler", "kagari-codegen"},
@@ -345,14 +406,17 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         forbidden.update(tools | {"kagari-stdlib", "kagari-vm"})
     constraints["stdlib"] = source | compiling | {"kagari"}
     constraints["stdlib"].update(tools)
-    for crate, forbidden in constraints.items():
+
+    def check_constraint(crate: str, forbidden: set[str]):
         packages = read_workspace_graph(output, f"{crate}-production", f"kagari-{crate}", edges="normal,build")
         assert not packages & forbidden, (crate, packages & forbidden)
+
+    run_parallel([lambda c=c, f=f: check_constraint(c, f) for c, f in constraints.items()], jobs=jobs)
 
     host = next(line.removeprefix("host: ") for line in subprocess.check_output(
         ["rustc", "-vV"], cwd=ROOT, text=True,
     ).splitlines() if line.startswith("host: "))
-    check_debugger_consumers(output, host, source | compiling)
+    check_debugger_consumers(output, host, source | compiling, jobs=jobs)
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
         "--filter-platform", host,
@@ -458,7 +522,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
                   f'path = {json.dumps(str(ROOT / "crates/kagari/tests" / path))}']
     lines += ['[profile.dev]', 'opt-level = 1']
     manifest = output / "Cargo.toml"
-    manifest.write_text("\n".join(lines) + "\n")
+    write_if_changed(manifest, "\n".join(lines) + "\n")
     return manifest
 
 
@@ -486,7 +550,7 @@ def check_derives() -> None:
     output = OUTPUT / "derive"
     (output / "src").mkdir(parents=True, exist_ok=True)
     sdk = json.dumps(str(ROOT / "crates/kagari"))
-    (output / "Cargo.toml").write_text(f"""[workspace]
+    write_if_changed(output / "Cargo.toml", f"""[workspace]
 [package]
 name = "renamed-sdk-derives"
 version = "0.0.0"
@@ -502,7 +566,7 @@ serde = ["kg/serde"]
 [profile.dev]
 opt-level = 1
 """)
-    (output / "src/lib.rs").write_text('''use kg::prelude::*;
+    write_if_changed(output / "src/lib.rs", '''use kg::prelude::*;
 
 pub fn result() -> Result<kg::Result<()>, u8> {
     let _ = Engine::builder();
@@ -553,7 +617,7 @@ pub struct Score {
     pub points: i32,
 }
 ''')
-    (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
+    write_if_changed(output / "Cargo.lock", (ROOT / "Cargo.lock").read_bytes())
     for features in ("", "derive", "derive,serde"):
         flags = ["--offline", "--features", features]
         graph = subprocess.check_output(
@@ -572,7 +636,7 @@ def check_std_modules() -> None:
     output = OUTPUT / "std-modules"
     (output / "src").mkdir(parents=True, exist_ok=True)
     manifest = output / "Cargo.toml"
-    manifest.write_text(f"""[workspace]
+    write_if_changed(manifest, f"""[workspace]
 [package]
 name = "kagari-std-consumer"
 version = "0.0.0"
@@ -590,8 +654,8 @@ kagari = {{ path = {json.dumps(str(ROOT / "crates/kagari"))}, default-features =
 [profile.dev]
 opt-level = 1
 """)
-    (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
-    (output / "src/main.rs").write_text("""
+    write_if_changed(output / "Cargo.lock", (ROOT / "Cargo.lock").read_bytes())
+    write_if_changed(output / "src/main.rs", """
 use kagari::prelude::*;
 use std::{env, fs};
 
@@ -661,7 +725,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         print(f"{feature}: stripped artifact execution and embedded provider inventory pass", flush=True)
 
 
-def run(mode: str) -> None:
+def run(mode: str, *, jobs: int | None = None) -> None:
+    boundary_jobs = default_jobs() if jobs is None else max(1, jobs)
     if mode in {"matrix", "std-modules"}:
         check_std_modules()
         if mode == "std-modules":
@@ -676,15 +741,18 @@ def run(mode: str) -> None:
     output = OUTPUT / mode if mode in {"core", "numeric", "conversions", "standard", "native-enums", "async", "jit"} else OUTPUT
     output.mkdir(parents=True, exist_ok=True)
     if mode in {"boundaries", "jit"}:
-        check_web_cancellation_boundaries(output)
+        if jobs is None and mode == "jit":
+            check_web_cancellation_boundaries(output)
+        else:
+            check_web_cancellation_boundaries(output, jobs=boundary_jobs)
     if mode in {"boundaries", "matrix", "async"}:
-        check_crate_boundaries(output)
+        check_crate_boundaries(output, jobs=boundary_jobs)
     if mode == "boundaries":
         return
     manifest = write_consumer_manifest(output, mode)
     # Keep the repository's external dependency resolutions. Cargo may prune unused
     # packages and add the local consumer, but must not upgrade external packages.
-    (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
+    write_if_changed(output / "Cargo.lock", (ROOT / "Cargo.lock").read_bytes())
     locked = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     external = {(item["name"], item["version"]) for item in locked if "source" in item}
 
@@ -791,8 +859,7 @@ def run(mode: str) -> None:
             log_label += "-native-enums"
             selected = ["--test", "native_enums"]
         elif mode == "jit":
-            # Count private machine calls in the test, keeping the production graph above intact.
-            selected = ["--features", "kagari/jit-entry-counts", "--test", "jit_artifact"]
+            selected = ["--test", "jit_artifact"]
         elif mode == "mixed":
             log_label += "-mixed"
             selected = ["--test", "artifact_features"]
@@ -821,22 +888,28 @@ def run(mode: str) -> None:
             raise
         print(f"{log_label}: production graph and standalone artifact tests pass", flush=True)
     if not focused:
-        run("numeric")
-        run("core")
-        run("standard")
-        run("native-enums")
-        run("jit")
+        run("numeric", jobs=boundary_jobs)
+        run("core", jobs=boundary_jobs)
+        run("standard", jobs=boundary_jobs)
+        run("native-enums", jobs=boundary_jobs)
+        run("jit", jobs=boundary_jobs)
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "-j", "--jobs", type=int, default=None,
+        help="parallel worker threads for boundary graph queries (default: min(4, cpu_count))",
+    )
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full-matrix", dest="mode", action="store_const", const="matrix",
+                      help="run the full CI standalone SDK consumer compile/test matrix")
     mode.add_argument("--std-modules-only", dest="mode", action="store_const", const="std-modules",
                       help="check SDK Std selection, stripped execution and image pruning")
     mode.add_argument("--derive-only", dest="mode", action="store_const", const="derive",
                       help="compile the renamed SDK derive consumer without source or defaults")
     mode.add_argument("--boundaries-only", dest="mode", action="store_const", const="boundaries",
-                      help="check workspace dependency boundaries without compiling or running tests")
+                      help="check workspace dependency boundaries without compiling or running tests (default)")
     mode.add_argument("--core-only", dest="mode", action="store_const", const="core",
                       help="emit Core fixtures and run stripped KBC packages without source or stdlib")
     mode.add_argument("--async-only", dest="mode", action="store_const", const="async",
@@ -855,5 +928,10 @@ if __name__ == "__main__":
                       help="emit the mixed-provider feature fixture before workspace tests")
     mode.add_argument("--mixed-only", dest="mode", action="store_const", const="mixed",
                       help="verify source-free linking and reproducible emission of the mixed-provider fixture")
-    parser.set_defaults(mode="matrix")
-    run(parser.parse_args().mode)
+    parser.set_defaults(mode="boundaries")
+    return parser
+
+
+if __name__ == "__main__":
+    args = build_parser().parse_args()
+    run(args.mode, jobs=args.jobs)

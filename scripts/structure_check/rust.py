@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
 import posixpath
 import re
 import tomllib
@@ -20,6 +23,7 @@ FUNCTIONS = {"function_item", "function_signature_item"}
 DEFINITIONS = FUNCTIONS | {"struct_item", "enum_item", "union_item", "trait_item", "impl_item"}
 ITEM_SCOPES = {"source_file", "declaration_list", "block"}
 LOC_LIMIT = 1200
+CACHE_SCHEMA = 1
 
 
 def descendants(node: Node):
@@ -195,7 +199,7 @@ def unseparated_items(node: Node, data: bytes):
         leading = []
 
 
-def module_edges(source: Source, available: set[str], entrypoint=False) -> list[tuple[str, bool]]:
+def raw_module_edges(source: Source, entrypoint=False) -> list[tuple[str, bool]]:
     edges = []
     parent = posixpath.dirname(source.path) or "."
     stem = posixpath.basename(source.path).removesuffix(".rs")
@@ -221,14 +225,18 @@ def module_edges(source: Source, available: set[str], entrypoint=False) -> list[
                     if match:
                         candidates = [f"{attribute_base}/{match[1]}"]
                 for candidate in candidates:
-                    candidate = posixpath.normpath(candidate)
-                    if candidate in available:
-                        edges.append((candidate, child_test))
+                    edges.append((posixpath.normpath(candidate), child_test))
             else:
                 visit(child, child_test, directory, attribute_base)
 
     visit(source.tree.root_node, False, directory, parent)
     return edges
+
+
+def module_edges(source: Source, available: set[str], entrypoint=False) -> list[tuple[str, bool]]:
+    return [(candidate, child_test)
+            for candidate, child_test in raw_module_edges(source, entrypoint)
+            if candidate in available]
 
 
 def manifest_context(manifests: dict[str, bytes], paths: set[str]):
@@ -270,11 +278,12 @@ def manifest_context(manifests: dict[str, bytes], paths: set[str]):
     return roots, dependencies
 
 
-def test_files(sources: dict[str, Source], roots: dict[str, set[bool]]) -> set[str]:
-    available = set(sources)
-    edges = {path: module_edges(source, available, path in roots)
-             for path, source in sources.items()}
-    states: dict[str, set[bool]] = {p: set() for p in sources}
+def test_files_from_edges(
+    paths: set[str],
+    edges: dict[str, list[tuple[str, bool]]],
+    roots: dict[str, set[bool]],
+) -> set[str]:
+    states: dict[str, set[bool]] = {p: set() for p in paths}
 
     def propagate(seeds):
         queue = deque(seeds)
@@ -288,12 +297,19 @@ def test_files(sources: dict[str, Source], roots: dict[str, set[bool]]) -> set[s
 
     propagate((path, flag) for path, flags in roots.items() for flag in flags)
     incoming = {target for values in edges.values() for target, _ in values}
-    propagate((path, False) for path in sources if not states[path] and path not in incoming)
+    propagate((path, False) for path in paths if not states[path] and path not in incoming)
     # Unreachable cycles/unknown entrypoints receive production checks.
-    for path in sources:
+    for path in paths:
         if not states[path]:
             propagate([(path, False)])
     return {path for path, flags in states.items() if flags == {True}}
+
+
+def test_files(sources: dict[str, Source], roots: dict[str, set[bool]]) -> set[str]:
+    available = set(sources)
+    edges = {path: module_edges(source, available, path in roots)
+             for path, source in sources.items()}
+    return test_files_from_edges(available, edges, roots)
 
 
 def is_parameter_attribute_recovery(node: Node) -> bool:
@@ -398,15 +414,119 @@ def inspect(source: Source, test_only: bool) -> list[dict]:
     return findings
 
 
-def check_sources(raw: dict[str, bytes], manifests: dict[str, bytes] | None = None) -> dict:
+def checker_fingerprint() -> str:
+    digest = hashlib.sha256()
+    digest.update(f"schema={CACHE_SCHEMA};loc={LOC_LIMIT}\0".encode("utf-8"))
+    directory = Path(__file__).resolve().parent
+    for path in (
+        directory / "rust.py",
+        directory / "exceptions.py",
+        directory.parent / "check_structure.py",
+    ):
+        digest.update(path.name.encode("utf-8") + b"\0")
+        if path.is_file():
+            digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def load_cache(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("checker") != checker_fingerprint():
+        return {}
+    files = data.get("files")
+    return files if isinstance(files, dict) else {}
+
+
+def save_cache(path: Path, files: dict) -> None:
+    payload = json.dumps(
+        {"checker": checker_fingerprint(), "files": files},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:8]}.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def check_sources(
+    raw: dict[str, bytes],
+    manifests: dict[str, bytes] | None = None,
+    *,
+    cache: dict | None = None,
+) -> dict:
     parser = Parser(LANGUAGE)
-    roots, dependencies = manifest_context(manifests or {}, set(raw))
-    sources = {path: Source(path, data, parser.parse(data),
-                           dependencies.get(path, {"std", "core", "alloc", "crate"}))
-               for path, data in raw.items()}
-    tests = test_files(sources, roots)
+    available = set(raw)
+    roots, dependencies = manifest_context(manifests or {}, available)
+    parsed: dict[str, Source] = {}
+    hashes: dict[str, str] = {}
+    raw_edges_by_file: dict[str, list[tuple[str, bool]]] = {}
+    prior = cache if cache is not None else {}
+
+    def get_source(path: str) -> Source:
+        source = parsed.get(path)
+        if source is None:
+            data = raw[path]
+            deps = dependencies.get(path, {"std", "core", "alloc", "crate"})
+            source = Source(path, data, parser.parse(data), deps)
+            parsed[path] = source
+        return source
+
+    for path, data in raw.items():
+        file_hash = hashlib.sha256(data).hexdigest()
+        hashes[path] = file_hash
+        entrypoint = path in roots
+        entry = prior.get(path) if isinstance(prior.get(path), dict) else None
+        if (entry is not None
+                and entry.get("sha256") == file_hash
+                and entry.get("entrypoint") is entrypoint
+                and isinstance(entry.get("raw_edges"), list)):
+            raw_edges_by_file[path] = [(edge[0], bool(edge[1])) for edge in entry["raw_edges"]]
+        else:
+            raw_edges_by_file[path] = raw_module_edges(get_source(path), entrypoint)
+
+    edges = {
+        path: [(candidate, child_test)
+               for candidate, child_test in file_edges
+               if candidate in available]
+        for path, file_edges in raw_edges_by_file.items()
+    }
+    tests = test_files_from_edges(available, edges, roots)
     findings = []
-    for path, source in sources.items():
-        findings.extend(inspect(source, path in tests))
+    updated_cache: dict[str, dict] = {}
+    for path in raw:
+        deps = dependencies.get(path, {"std", "core", "alloc", "crate"})
+        deps_hash = hashlib.sha256("\0".join(sorted(deps)).encode("utf-8")).hexdigest()
+        is_test = path in tests
+        file_hash = hashes[path]
+        entry = prior.get(path) if isinstance(prior.get(path), dict) else None
+        if (entry is not None
+                and entry.get("sha256") == file_hash
+                and entry.get("deps_hash") == deps_hash
+                and entry.get("test_only") is is_test
+                and isinstance(entry.get("findings"), list)):
+            file_findings = [dict(item) for item in entry["findings"]]
+        else:
+            file_findings = inspect(get_source(path), is_test)
+        findings.extend(file_findings)
+        if cache is not None:
+            updated_cache[path] = {
+                "sha256": file_hash,
+                "entrypoint": path in roots,
+                "raw_edges": [[c, t] for c, t in raw_edges_by_file[path]],
+                "deps_hash": deps_hash,
+                "test_only": is_test,
+                "findings": file_findings,
+            }
+    if cache is not None:
+        cache.clear()
+        cache.update(updated_cache)
     findings.sort(key=lambda f: (f["path"], f["line"], f["column"], f["rule"]))
-    return {"files": len(sources), "findings": findings}
+    return {"files": len(raw), "findings": findings}

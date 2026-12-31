@@ -13,8 +13,18 @@ import subprocess
 import sys
 import unittest
 
-from structure_check.rust import check_sources
+from structure_check.rust import check_sources, load_cache, save_cache
 from structure_check.exceptions import apply_exceptions
+
+
+def default_cache_path(root: Path) -> Path | None:
+    ignored = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", "target/structure-check-cache.json"],
+        capture_output=True,
+    )
+    if ignored.returncode == 0:
+        return root / "target" / "structure-check-cache.json"
+    return None
 
 
 def main() -> int:
@@ -22,6 +32,8 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--json", action="store_true", help="Emit a machine-readable report")
     parser.add_argument("--self-test", action="store_true", help="Run checker regression tests")
+    parser.add_argument("--cache", type=Path, default=None, help="Explicit path for the incremental AST cache")
+    parser.add_argument("--no-cache", action="store_true", help="Disable the incremental AST cache")
     args = parser.parse_args()
     if args.self_test:
         suite = unittest.defaultTestLoader.discover(str(Path(__file__).parent / "tests"))
@@ -42,7 +54,12 @@ def main() -> int:
                       if n.endswith(b"Cargo.toml")}
             if (root / p).is_file()
         }
-        report = apply_exceptions(check_sources(sources, manifests), root)
+        cache_path = None if args.no_cache else (args.cache or default_cache_path(root))
+        cache_state = load_cache(cache_path) if cache_path is not None else None
+        raw_report = check_sources(sources, manifests, cache=cache_state)
+        if cache_path is not None and cache_state is not None:
+            save_cache(cache_path, cache_state)
+        report = apply_exceptions(raw_report, root)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"structure-check: {error}", file=sys.stderr)
         return 2
