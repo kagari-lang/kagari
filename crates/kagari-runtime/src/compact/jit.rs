@@ -67,6 +67,13 @@ pub struct InvocationWork {
     pub last_live: Option<usize>,
     pub allocations: usize,
     pub allocated_bytes: usize,
+    /// Fixed bitmap claims committed directly by generated code.
+    pub inline_allocations: usize,
+    pub reservation_calls: usize,
+    pub reservation_misses: usize,
+    /// Last handoff numbers for reserve, checked closure row, inline claim
+    /// and root publication in the outer machine entry. Zero means absent.
+    pub projections: [usize; 4],
     pub collections: usize,
 }
 

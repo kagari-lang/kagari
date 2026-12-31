@@ -11,7 +11,11 @@ use kagari_exec::{
     heap::HEADER,
     layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType::{self, F64, I8, U8, U32, Unit},
+    ty::Ty,
+    visibility::Visibility,
+};
 
 use std::collections::HashMap;
 
@@ -64,6 +68,63 @@ fn products(records: &[StructLayout]) -> StorageLayouts {
     StorageLayouts::default()
         .with_products(&applications, &cancel)
         .unwrap()
+}
+
+#[test]
+fn product_offsets_pack_whole_children_and_preserve_logical_word_order() {
+    let packed = record("Packed", [I8, F64, U8, U32].map(Ty::builtin));
+    let outer = record(
+        "Outer",
+        [Ty::builtin(U8), packed.application(), Ty::builtin(U8)],
+    );
+    let wrapper = record("Wrapper", [packed.application()]);
+    let tied = record("Tie", [U8, U32].map(Ty::builtin));
+    let empty = record("Empty", []);
+    let sparse = record(
+        "Sparse",
+        [empty.application(), Ty::builtin(Unit), Ty::builtin(U32)],
+    );
+    let records = [packed, outer, wrapper, tied, empty, sparse];
+    let layouts = products(&records);
+    let [packed, outer, wrapper, tied, _, sparse] = records
+        .each_ref()
+        .map(|row| layouts.product_for(&row.application()).unwrap());
+    assert_eq!((packed.stride(), packed.alignment()), (16, 8));
+    assert_eq!(
+        packed.scalar_fields().unwrap().collect::<Vec<_>>(),
+        [
+            (12, ArrayKind::I8),
+            (0, ArrayKind::F64),
+            (13, ArrayKind::U8),
+            (8, ArrayKind::U32)
+        ]
+    );
+    assert!(std::ptr::eq(packed, wrapper));
+    assert_eq!(
+        tied.scalar_fields().unwrap().collect::<Vec<_>>(),
+        [(0, ArrayKind::U8), (4, ArrayKind::U32)]
+    );
+    assert_eq!((sparse.words(), sparse.stride()), (2, 4));
+    assert_eq!(
+        sparse.scalar_fields().unwrap().collect::<Vec<_>>(),
+        [(0, ArrayKind::Unit), (0, ArrayKind::U32)]
+    );
+    assert_eq!((outer.words(), outer.stride()), (6, 24));
+    assert!(outer.scalar_fields().is_none());
+
+    // Verify actual bytes independently of read(), including a negative i8,
+    // a NaN payload, child padding and the guards on both adjacent rows.
+    let words = [3, (-2i64) as u64, 0x7ff8_0000_0000_4321, 9, 0x1234_5678, 5];
+    let mut expected = [0xa5; 72];
+    expected[24..32].copy_from_slice(&words[2].to_le_bytes());
+    expected[32..38].copy_from_slice(&[0x78, 0x56, 0x34, 0x12, 0xfe, 9]);
+    expected[40..42].copy_from_slice(&[3, 5]);
+    let mut bytes = [0xa5; 72];
+    outer.write(&mut bytes[24..48], &words);
+    assert_eq!(bytes, expected);
+    let mut actual = [0; 6];
+    outer.read(&expected[24..48], &mut actual);
+    assert_eq!(actual, words);
 }
 
 #[test]
@@ -299,10 +360,15 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
             assert_eq!(heap.live_bytes(), 512 + width.max(4) as usize);
         }
     }
+    // On 32-bit hosts the 126-slot payload fits the largest page
+    // class but the two card bytes force an individual allocation.
     #[cfg(target_pointer_width = "64")]
+    let cut = [(63, 512), (64, 528)];
+    #[cfg(target_pointer_width = "32")]
+    let cut = [(125, 512), (126, 516)];
     // SAFETY: vacant reference Buffers have no outgoing edges.
     unsafe {
-        for (slots, charge) in [(63, 512), (64, 528)] {
+        for (slots, charge) in cut {
             let mut short = GcHeap::with_limit(charge - 1);
             assert_eq!(
                 short.alloc_array(ArrayKind::Ref, slots, admit),
@@ -314,7 +380,11 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
             assert_eq!(heap.live_bytes(), charge);
             assert_eq!(
                 array.ptr().unwrap().card_bytes(),
-                (slots == 64).then_some([0].as_slice())
+                match slots {
+                    63 => None,
+                    64 => Some(&[0][..]),
+                    _ => Some(&[0, 0][..]),
+                }
             );
             heap.collect(&[]).unwrap();
             assert_eq!(heap.live_bytes(), 0);
@@ -689,5 +759,44 @@ fn committed_reference_ranges_survive_log_and_mark_failure() {
         assert_eq!(heap.array_ref(buffer, 64).unwrap(), last);
         assert_eq!(heap.scalars(last).unwrap(), &[29]);
         assert_eq!(heap.array_ref(buffer, 127).unwrap(), next);
+    }
+}
+
+#[test]
+fn physical_card_cut_and_sole_edge_move_do_not_depend_on_the_page_cut() {
+    for slots in [63, 64, 65] {
+        let mut heap = GcHeap::new();
+        let buffer = heap.alloc_array(ArrayKind::Ref, slots, admit).unwrap();
+        // SAFETY: the buffer is rooted across every stop. After the
+        // move its last element is the only surviving path to the leaf.
+        unsafe {
+            let ptr = buffer.ptr().unwrap();
+            heap.collect(&[buffer]).unwrap();
+            let leaf = heap.alloc_leaf(0, &[42]).unwrap();
+            let last = slots as usize - 1;
+            heap.array_set_ref(buffer, last - 1, leaf).unwrap();
+            heap.array_swap(buffer, last - 1, last).unwrap();
+            let bytes = match slots {
+                63 => None,
+                64 => Some(&[1][..]),
+                _ => Some(&[1, 1][..]),
+            };
+            assert_eq!(ptr.card_bytes(), bytes);
+            assert_eq!(heap.dirty.parents, [ptr]);
+            heap.minor(&[buffer]).unwrap();
+            assert_eq!(heap.array_ref(buffer, last - 1), Err(GcError::InvalidSlot));
+            assert_eq!(heap.array_ref(buffer, last), Ok(leaf));
+            assert_eq!(heap.scalars(leaf).unwrap(), &[42]);
+            heap.fail_next_dirty_append();
+            heap.array_set_ref(buffer, last, leaf).unwrap();
+            assert!(heap.dirty.full_required);
+            heap.collect(&[buffer]).unwrap();
+            #[cfg(feature = "gc-stats")]
+            assert_eq!(heap.metrics.cleared, bytes.map_or(0, <[u8]>::len));
+            assert!(
+                ptr.card_bytes()
+                    .is_none_or(|cards| cards.iter().all(|&v| v == 0))
+            );
+        }
     }
 }

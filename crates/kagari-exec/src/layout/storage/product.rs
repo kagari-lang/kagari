@@ -59,18 +59,12 @@ impl StorageLayouts {
         }
         let mut fields = Vec::with_capacity(components.len());
         let mut layout = Layout::new::<()>();
+        let mut buckets = [0usize; 4];
         let mut depth = 1;
         for field in components {
             cancel.check()?;
-            let (part, storage) = match field.kind {
-                Kind::Scalar(_) => {
-                    let scalar = ArrayKind::for_element(&field.ty);
-                    let width = scalar.width();
-                    (
-                        Part::Scalar(scalar),
-                        Layout::from_size_align(width, width.max(1)).expect("scalar layout"),
-                    )
-                }
+            let part = match field.kind {
+                Kind::Scalar(_) => Part::Scalar(ArrayKind::for_element(&field.ty)),
                 Kind::Product => {
                     let Some(child) = self.shared_product(&field.ty) else {
                         return Ok(None);
@@ -90,22 +84,60 @@ impl StorageLayouts {
                         return Ok(None);
                     }
                     depth = depth.max(child.depth + 1);
-                    (Part::Nested(Arc::clone(child)), child.layout)
+                    Part::Nested(Arc::clone(child))
                 }
                 _ => return Ok(None),
             };
+            let storage = part.layout();
             let Ok((extended, offset)) = layout.extend(storage) else {
                 return Ok(None);
             };
             layout = extended;
+            // Each bucket and their sum fit in the checked declaration layout.
+            buckets[storage.align().ilog2() as usize] += storage.size();
             fields.push(Field { offset, part });
         }
+        let mut layout = layout.pad_to_align();
+        // Padded child sizes are multiples of their power-of-two alignment.
+        // Descending alignment therefore needs only final padding. Keep
+        // declaration offsets on a tie, and always visit fields in bank order.
+        let mut size = 0;
+        for bucket in buckets.iter_mut().rev() {
+            let bytes = *bucket;
+            *bucket = size;
+            size += bytes;
+        }
+        let packed = Layout::from_size_align(size, layout.align())
+            .expect("bounded by declaration layout")
+            .pad_to_align();
+        if packed.size() < layout.size() {
+            layout = packed;
+            for field in &mut fields {
+                cancel.check()?;
+                let storage = field.part.layout();
+                let next = &mut buckets[storage.align().ilog2() as usize];
+                field.offset = *next;
+                *next += storage.size();
+            }
+        }
         Ok(Some(Arc::new(Product {
-            layout: layout.pad_to_align(),
+            layout,
             words: value.demand.scalars,
             depth,
             fields: fields.into_boxed_slice(),
         })))
+    }
+}
+
+impl Part {
+    fn layout(&self) -> Layout {
+        match self {
+            Self::Scalar(kind) => {
+                let width = kind.width();
+                Layout::from_size_align(width, width.max(1)).expect("scalar layout")
+            }
+            Self::Nested(child) => child.layout,
+        }
     }
 }
 

@@ -115,6 +115,13 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
         );
         assert_eq!(runtime.call(generate, (0,)).unwrap(), 1);
 
+        let packed = program.bind::<(u64,), bool>("packed").unwrap();
+        runtime.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        runtime.start_backend_observation();
+        assert!(runtime.call(packed, (1,)).unwrap());
+        assert_eq!(runtime.take_backend_observation().unwrap().jit > 0, jit);
+        assert!(runtime.gc_stress_statistics().unwrap().completed > 0);
+
         let saved = program.bind::<(), i32>("saved").unwrap();
         let reserve = program.bind::<(u64,), u64>("reserve").unwrap();
         let mut small = program.runtime(RuntimeLimits {

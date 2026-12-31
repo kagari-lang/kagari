@@ -161,9 +161,9 @@ borrow the deleted/empty distinction, not a SIMD assumption or a new hash law.
 
 ### 5. Target the reset, not the cursor
 
-**A · baseline.** [Last erase](../../../../library/std/std/collections/hash.kgr#L279-L296)
+**A · full-reset control.** [Last erase](../../../../library/std/std/collections/hash.kgr#L279-L296)
 releases one row and leaves a tombstone; `clear` releases **m** row slots, even
-when empty. Both can leave `n=0,u>0`. The next [insert](../../../../library/std/std/collections/hash.kgr#L177-L205)
+when empty. Both can leave `n=0,u>0`. In A the next [insert](../../../../library/std/std/collections/hash.kgr#L177-L205)
 zeros **m positions** after `check_write`, before `guard.probe` and Hash. Empty
 lookup still probes the Guard and calls Hash but ignores positions. Moving the
 loop to clear misses erase-last. Neither reset nor dense traversal shrinks the
@@ -176,16 +176,10 @@ bytes on **each** path. At m=8 it was 1.03×. The anchor changes probes too.
 Replacement stays cheap; repeated empty clear pays release without an insert.
 This identifies work, not its frequency in applications or a new row layout.
 
-**S · first candidate.** Change only the shared Script Map/Set `insert` reset.
-No new fields, Native calls or changes to erase, clear or nonempty operations.
-
-```text
-after check_write, only if n == 0 and u != 0:
-    if u == 1: positions[slots[0]] = 0
-    else:      zero positions[0..m] with the current Script loop
-    u = 0
-then probe, hash, find, leave and perform the ordinary edit
-```
+**S · installed singleton reset.** The shared
+[Map/Set insertion path](../../../../library/std/std/collections/hash.kgr)
+clears just the stale bucket for an empty table with one used slot.
+Use this path as the control for any further changes.
 
 - **Why `slots[0]` is valid here.** Fresh and rebuilt empty tables have `u=0`.
   With one used bucket and one live key, the sole dense slot names it. Last

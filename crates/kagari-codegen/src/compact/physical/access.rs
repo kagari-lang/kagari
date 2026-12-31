@@ -561,7 +561,7 @@ fn store_product<B: Memory>(
 // Both backends have already admitted and committed the exact destination.
 // A second store to a queued array can touch a different card. No child
 // dereference is needed, including for an inline enum or a literal.
-fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>>) {
+fn barrier<B: Memory>(b: &mut B, parent: B::V, position: Option<B::V>) {
     let flags = b.load(
         parent,
         Load {
@@ -577,21 +577,24 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, index: Option<&CheckedIndex<B::V>
         b.cmp(op, false, bit, zero)
     };
     let needs_work = test(b, heap::BARRIER, Comparison::NotEq);
-    let Some(index) = index else {
+    let Some(position) = position else {
         b.when(needs_work, true, |b| b.remember(parent));
         return;
     };
     b.when(needs_work, false, |b| {
-        let carded = test(b, heap::LARGE, Comparison::NotEq);
+        // Only the physical header determines card membership and base,
+        // even when a bound describes a shorter logical view.
+        let count = length(b, parent);
+        let minimum = b.int(64, 1 << heap::CARD_SHIFT);
+        let carded = b.cmp(Comparison::Ge, false, count, minimum);
         b.when(carded, false, |b| {
-            let count = index.limit.unwrap_or_else(|| length(b, parent));
             let bytes = bin(b, Bin::Shl, count, 3);
             let data = add(b, parent, i64::from(heap::HEADER));
             let tail = b.bin(Bin::Arithmetic(Math::Add), data, bytes);
             let card = bin(
                 b,
                 Bin::Shr { signed: false },
-                index.position,
+                position,
                 i64::from(heap::CARD_SHIFT),
             );
             let byte = b.bin(Bin::Arithmetic(Math::Add), tail, card);
@@ -645,7 +648,7 @@ fn indexed<B: Memory>(
             let raw = b.resize(word, width, false);
             b.store(base, 0, area, raw);
             if kind == ArrayKind::Ref {
-                barrier(b, ptr, Some(&access));
+                barrier(b, ptr, Some(position));
             }
         }
         Move::Read(JitSlot::Group(ScalarGroup::Two([tag, payload]), None)) => {

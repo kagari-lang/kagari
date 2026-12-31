@@ -5,12 +5,12 @@
 **Converged P2 subset; keep W6 as control.**
 [Topic 2 plan](../gc-heap-and-collections.md) ·
 [09 · allocation, stress and idle roots](managed-memory.md) ·
-[H3–H6 and M2](../../../review/gc.md#high-priority) ·
+[Open pacing cases and M2](../../../review/gc.md#high-priority) ·
 [W6](../../native-workloads.md#w6-generational-and-incremental-gc) ·
 [Heap contract](../../../spec/runtime.md#collection-pressure-and-failure).
 Source at `1659996be`; [B](../../../performance/architecture/memory.md) at
-`5400d80c9`. Prioritize **H5** (early Sweep fit
-and late-Mark single Minor) plus exact Mark→Sweep crossing step transfer.
+`5400d80c9`. See [current pacing](../../../architecture/gc.md#pacing-and-resource-limits)
+for early Sweep fit, a late-Mark Minor and crossing credit.
 Drop `extending guard` and defer the full persistent debt ledger (`P`,
 unconditional 8 KiB lending, page share) unless remeasured residual H4
 requires it under the new allocator. The standalone controls below are not

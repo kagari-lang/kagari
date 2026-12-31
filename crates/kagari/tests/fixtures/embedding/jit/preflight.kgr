@@ -1,0 +1,46 @@
+use core::array;
+
+enum Chain {
+    Leaf(i32, i32),
+    Link(Chain, i32),
+}
+
+static var SERIES: [Chain] = [];
+
+pub fn size() -> u64 {
+    SERIES.len()
+}
+
+fn nested(serial: i32, count: u64) -> [Chain] {
+    val item = Chain::Leaf(serial, 7);
+    val parent = Chain::Link(item, 11);
+    [parent; count]
+}
+
+pub fn save(serial: i32, count: u64) {
+    SERIES = nested(serial, count);
+}
+
+pub fn inspect() -> i32 {
+    val last = SERIES[SERIES.len() - 1u64];
+    match last {
+        Chain::Link(child, bias) => match child {
+            Chain::Leaf(value, extra) => value + extra + bias,
+            _ => -1,
+        },
+        _ => -2,
+    }
+}
+
+enum Wide {
+    Empty,
+    Value(u64),
+}
+
+pub fn wide(seed: u64, index: u64) -> u64 {
+    val items = [Wide::Value(seed), Wide::Empty];
+    match items[index] {
+        Wide::Value(value) => value,
+        Wide::Empty => 0u64,
+    }
+}

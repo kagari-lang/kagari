@@ -132,7 +132,7 @@ impl GcHeap {
         ceiling: usize,
     ) -> Option<*mut u8> {
         let layout = ArrayLayout::new(kind, count).ok()?;
-        let class = Classes::class_for(layout.payload)?;
+        let class = Classes::class_for(layout.allocation().ok()?)?;
         let ptr = self.reserve_existing(class, ceiling)?;
         let slot = ptr.uninitialized();
         // SAFETY: initialization cannot fail after the reservation commits.

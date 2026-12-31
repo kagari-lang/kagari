@@ -1,14 +1,15 @@
-//! Reads borrow immutable flat text only until this operation returns.
-use super::{BodyLowering, abi};
+//! Reads borrow immutable flat text only until the next collecting transfer.
+use super::{BodyLowering, Inputs, abi};
 use cranelift_codegen::ir::{Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
 use kagari_codegen::{
     compact::physical::{Emit, access},
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    heap,
+    heap::{self, ArrayKind},
     jit::{
         CallArgs, JitTrap, JitVmCtx,
+        preflight::Shape,
         text::{CharQuery, TextQuery},
     },
 };
@@ -193,6 +194,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_slice(
         &mut self,
+        pc: usize,
         args: CallArgs,
         dst: u32,
         miss: Block,
@@ -231,10 +233,13 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, width, 1);
-        self.require(short, miss);
         let byte = self.text_byte(bytes, start);
-        let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, width, 0);
         let boundary = self.starts_character(byte);
+        let literal = self.builder.create_block();
+        let copy = self.builder.create_block();
+        self.builder.ins().brif(short, literal, &[], copy, &[]);
+        self.enter_local(literal);
+        let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, width, 0);
         let ascii = self
             .builder
             .ins()
@@ -252,7 +257,51 @@ impl BodyLowering<'_> {
             .ins()
             .imul_imm_u(index, heap::SHORT_LITERAL_STRIDE as i64);
         let text = self.builder.ins().iadd(table, offset);
-        self.store_root(dst, text)
+        self.store_root(dst, text)?;
+        let join = self.continuation();
+        self.builder.ins().jump(join, &[]);
+
+        // Invalid endpoints replay at the original call before any claim
+        // or stress ordinal. Only an interior end has a readable byte.
+        self.enter_local(copy);
+        self.require(boundary, miss);
+        let check = self.builder.create_block();
+        let valid = self.builder.create_block();
+        let at_end = self.builder.ins().icmp(IntCC::Equal, end, len);
+        self.builder.ins().brif(at_end, valid, &[], check, &[]);
+        self.enter_local(check);
+        let byte = self.text_byte(bytes, end);
+        let boundary = self.starts_character(byte);
+        self.builder.ins().brif(boundary, valid, &[], miss, &[]);
+        self.enter_local(valid);
+        let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, copy_slice));
+        self.require(leaf, miss);
+        let allocate = self.miss_block();
+        let claim = self.preflight(
+            pc,
+            Inputs::Window(args),
+            (Shape::StringSlice, ArrayKind::Unit, width),
+            allocate,
+        )?;
+        // The source may be the last use of a staged argument. Reacquire
+        // it after the collecting edge before deriving an interior pointer.
+        let root = self.root_input(args, 0)?;
+        let base = self.builder.ins().iadd_imm_u(root, i64::from(heap::HEADER));
+        let source = self.builder.ins().iadd(base, start);
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer; 3],
+            self.pointer,
+        );
+        let result = self.invoke(sig, leaf, &[self.runtime, source, width]);
+        self.require(result, claim.miss);
+        self.store_root(dst, result)?;
+        self.finish_claim(claim)?;
+        self.recover(allocate, |this| this.window_effect(pc, args))?;
+        self.builder.ins().jump(join, &[]);
+        self.enter_local(join);
+        Ok(())
     }
 
     fn text_byte(&mut self, bytes: Value, index: Value) -> Value {

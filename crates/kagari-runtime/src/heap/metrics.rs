@@ -135,7 +135,7 @@ impl GcHeap {
             Stop::Remark => "remark",
             Stop::Drain => "drain",
             Stop::Finish => "finish",
-            Stop::Sweep(_) => "sweep",
+            Stop::Sweep(_) | Stop::RecoverSweep(_) => "sweep",
             Stop::DrainSweep => "drain_sweep",
         };
         let m = &mut self.metrics;
@@ -162,7 +162,10 @@ impl GcHeap {
             m.cleared,
             self.dirty.parents.capacity()
         );
-        if matches!(stop, Stop::Sweep(_) | Stop::DrainSweep) {
+        if matches!(
+            stop,
+            Stop::Sweep(_) | Stop::RecoverSweep(_) | Stop::DrainSweep
+        ) {
             let _ = writeln!(io::stderr().lock(), "GC_RELEASES,{}", m.releases);
         }
         #[cfg(feature = "jit-dump")]

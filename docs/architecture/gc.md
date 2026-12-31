@@ -68,6 +68,50 @@ occupied old slots. Individual blocks have an old prefix and young suffix.
 Publish active free words before reading occupancy; restore the projection
 before reentering generated code, including on recovery.
 
+Scalar [Product layouts](../../crates/kagari-exec/src/layout/storage/product.rs)
+assign physical offsets by decreasing alignment, keeping ordinal order
+within each bucket. Use that packing only for a strictly smaller stride.
+Nested children stay intact. Logical bank and traversal order never change.
+
+### Generated reservations and stress
+
+Every resumed machine segment gets its writable heap projection after the
+last conflicting borrow. In particular, a reservation completes callable row
+projection first, even on a clean miss. A leaf can revoke credit. Only a
+rooted transition can increase it. An interrupted closure registration
+leaves an initialized empty header and stops the invocation.
+
+In a stress build, a scheduled active JIT entry probes the next allocation
+ordinal before claiming storage. Only an admissible, unselected operation
+without pressure or pending work can consume it in a leaf. Otherwise the
+mapped stop publishes the suspended chain, deferred argument homes and
+live locals, then runs the ordinary poll. It reloads the before set for
+that PC. The result may alias the last use of a source and does not exist
+yet. A clean miss on either edge completes with the same arguments through
+a private continuation with no further poll. The ordinary unsplit effect
+retains checks that cannot be moved past a poll. No continuation state
+survives the instruction.
+
+The [integrated witnesses](../../benchmarks/architecture.md#integrated-witnesses)
+compare ordinal digests, charges and actual optimized hits after tracing.
+The Rust projection tests exercise callback loans under Miri separately
+from the generated closure row lookup, claim and publication.
+
+A dynamic reference repeat checks the full length, Host exclusion and
+source before indexing the active installation's immutable table for
+lengths zero through fifteen. Each row derives the array header and
+bitmap offsets from the same native layout as a fixed literal. Only a
+non-last free bit and checked charge below the wakeup permit an inline
+claim. Fill the complete tail before publishing the destination. The last
+bit still belongs to the allocator. A clean miss after stress preflight
+continues without scheduling the operation again.
+
+Installed direct String slices check both unsigned bounds and character
+boundaries before borrowing the input. After a collecting preflight,
+reacquire the input from the rooted window. A short page fill checks
+cancellation before publishing the header, bit and charge. A long slice
+keeps Native block placement. Invalid ranges retain the original fault PC.
+
 ## One write barrier
 
 After a committed mutable reference write, before any transfer, callback,
@@ -81,14 +125,20 @@ becomes the only path to young Y. Ignoring that write loses Y at Minor.
 If append fails the write stands. Latch `full_required`, disable further
 leaf reservations and consume no partial history. A card can now be dirty
 without a queued parent. Full commit resets **all** surviving card tables,
-including those absent from the log. Consume the log while its parents are
+including those absent from the log. A generated recorder contains
+an unexpected append unwind at this same boundary. Compute the card base
+from the physical header length even when a shorter logical bound proved
+the access. The stopped inventory checks the tail against the actual extent
+and compares log membership with every old header, including unreachable
+objects. Consume the log while its parents are
 still allocated. No failure after a store may return a replayable leaf miss.
 
 ### Arrays and generated stores
 
-[ArrayLayout](../../crates/kagari-runtime/src/heap/storage/arrays.rs) selects
-individual storage before adding metadata. Only large reference arrays and
-Buffers append one initially zero byte per 64 physical slots. Include cards
+[ArrayLayout](../../crates/kagari-runtime/src/heap/storage/arrays.rs) computes
+the complete allocation before choosing storage. Reference arrays and
+Buffers with at least 64 physical slots append one initially zero byte per
+64 slots, rounding up for the last partial card. Include cards
 and padding in checked layout, admission, pressure and reclamation; preserve
 element offsets. On the current 64-bit layout test 63 versus 64 elements.
 Mark the union of committed destinations, including overlaps, both sides of
@@ -135,11 +185,24 @@ Minor reads the half-open interval enclosing insertions since the last
 successful young or full commit, including holes. Older surviving leases
 cannot point directly to young objects; their targets' writes use the
 barrier. Major freezes the initial index extent, not its contents. Scan
-current entries in bounded old steps, charging even holes. Keep no borrowed
+current entries in bounded old steps. Keep no borrowed
 entry across a poll. Insertions behind the cursor or beyond the original
 end, and new young targets skipped ahead of it, reach a consuming Minor
 before closure. A racing drop can only leave floating garbage. Abort
 discards the cursor, not uncommitted insertions. Full scans all leases.
+
+A slab counts live entries per 256 positions at publication and validated
+drain. A missing summary falls back to a linear walk. A probe costs one
+unit and skips only a vacant span. Each inspected position costs one unit,
+including holes. With one unit left, inspect a position directly. Reacquire
+counts and entries on each resume. The stress oracle walks raw entries.
+
+At [explicit idle collection](../spec/runtime.md#gc-heap), publish first
+and complete a fresh Full. Detach only empty, unfrozen spare pages. Drain
+releases before discarding an empty slab with no pending insertions or
+cursor. Its next registration creates a new queue identity. Final slab
+destruction closes the queue under the same lock as last drop and frees
+its buffer even when a stale handle remains elsewhere.
 
 ### Minor in any phase
 
@@ -266,19 +329,38 @@ of an earlier dirty log.
 
 ## Pacing and resource limits
 
+Start the young interval at 2 MiB. A committed Minor with at least 1 MiB
+allocated compares promoted charge with that interval's allocation. Move
+one step up above one third survival, one down at or below one sixth,
+otherwise hold. The levels are 2, 4, 6 and 8 MiB. For example, three
+surviving intervals of 2, 4 and 6 MiB admit an 8 MiB interval. The next
+8 MiB still crosses the independent 16 MiB Major volume floor. Tiny closing
+stops and failed attempts leave the level alone. Hard quota and incremental
+wakes bound admission independently. Keep the Minor spare cap at 2 MiB
+and check adoption against baseline plus a separate fixed 2 MiB allowance.
+
 [Runtime](runtime.md#execution-policy-and-allocation-boundaries)
-owns the thresholds, committed debt and worked accounting examples. Count
+owns committed debt and worked accounting examples. Count
 unswept garbage until reclaimed. Subtract reclamation from usage, baseline
 and frozen Major charge together; do not hide intervening promotion. Include
 inline allocations. Volume pressure must advance Major even at zero survival.
 Image adoption checks literal growth separately from managed heap quota.
 
-At hard pressure retry after draining committed sweep. A single conservative
-Minor shortcut in Idle is not proof of exhaustion. Use a fresh full trace
+On a Mark to Sweep transition, round consumed old slots up to steps of
+49,152, including external probes, vacancies and partial tails. With n
+steps due and m used, examine up to `max(1, n - m)` Sweep slices and grant
+`min(B(n), B(m) + examined_bytes / 4)`, where `B(0) = 0` and
+`B(n) = 256 KiB + (n - 1) * 768 KiB` otherwise. Forced Drain earns no credit.
+
+At hard pressure stop committed Sweep at the first physical fit and
+preserve any unpaid work. Stress still traces the published roots. If the
+request fits beside the baseline, Mark can try one Minor before restarting
+with a Full. Only real old scanning permits another shortcut. In Idle the
+shortcut also requires no imminent Major. Use a fresh full trace
 before rejecting a request reclamation could satisfy. Required full recovery
 cannot take the shortcut. Never collect from a leaf or unpublished frame.
 Quarantine and failed post-store dirty logging disable reservations. Refresh
-ceilings across transfers. See H2–H6 in the [review](../review/gc.md)
+ceilings across transfers. See the [review](../review/gc.md)
 for stress coverage, pacing and pause risks. Work budgets are not deadlines.
 
 ## Implementation and acceptance

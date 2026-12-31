@@ -1,11 +1,14 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    alloc::Layout,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use kagari_exec::heap::{IMMORTAL, LARGE};
 
 use crate::heap::{
     GcError, GcHeap, GcSlot,
     collection::Collection,
-    page::{DATA_OFFSET, PAGE_BYTES},
+    page::{Classes, DATA_OFFSET, PAGE_BYTES},
     storage::NativeBuilder,
 };
 
@@ -111,6 +114,11 @@ fn aborted_short_fills_preserve_the_last_bit_and_roll_to_a_new_page() {
         assert_eq!(abort(false), Err(GcError::InvalidSlot));
         assert!(catch_unwind(AssertUnwindSafe(|| abort(true))).is_err());
         assert_eq!(heap.live_bytes(), (capacity - 1) * stride);
+        // The generated copy can also be cancelled after writing the
+        // private tail. Neither the header, charge nor bit may commit.
+        let ceiling = heap.reservation_ceiling();
+        assert!(heap.try_slice(&text, ceiling, || false).is_none());
+        assert_eq!(heap.live_bytes(), (capacity - 1) * stride);
         let last = build(&mut heap, &text, stride, true).unwrap();
         assert_eq!(last.ptr().unwrap().addr(), first + (capacity - 1) * stride);
         let next = build(&mut heap, &text, stride, false).unwrap();
@@ -151,4 +159,58 @@ fn failed_mark_clears_short_string_bits_before_retracing_a_smaller_graph() {
         assert_eq!(heap.baseline, 20);
         assert_eq!(heap.string(kept), Ok("123456789"));
     }
+}
+
+#[test]
+fn sparse_string_classes_trade_attached_pages_for_live_charge() {
+    // Hold the six sizes simultaneously in each actor. Restrict admission
+    // to the trial suffix without changing page geometry or the collector.
+    for (allowed, pages, live) in [
+        (&[][..], 2, 160),
+        (&[20, 24][..], 4, 140),
+        (&[12, 20, 24, 28][..], 6, 132),
+    ] {
+        let mut heaps: Vec<_> = (0..32).map(|_| GcHeap::with_limit(live)).collect();
+        for heap in &mut heaps {
+            let roots = [4, 8, 12, 16, 20, 24].map(|len| {
+                let layout = Layout::from_size_align(8 + len, 4).unwrap();
+                let class = if allowed.contains(&layout.size()) {
+                    Classes::string_class(layout)
+                } else {
+                    Classes::class_for(layout)
+                }
+                .unwrap();
+                let text = "x".repeat(len);
+                heap.fill_page_string(len as u32, class, |_, mut out| {
+                    out.push(&text);
+                    Ok::<_, GcError>(())
+                })
+                .unwrap()
+            });
+            // SAFETY: each actor traces exactly its own six leaves.
+            unsafe { heap.collect(&roots).unwrap() };
+            assert_eq!(heap.live_bytes(), live);
+            assert_eq!(heap.classes.work_pages(Collection::Full), pages);
+            assert_eq!(heap.check_allocation(1), Err(GcError::LimitExceeded));
+        }
+        for heap in &mut heaps {
+            // SAFETY: all actor roots have been released.
+            unsafe { heap.collect(&[]).unwrap() };
+            assert_eq!(heap.classes.work_pages(Collection::Full), 0);
+        }
+    }
+}
+
+#[test]
+fn literal_adoption_keeps_its_allowance_when_young_survival_rises() {
+    let mut heap = GcHeap::new();
+    heap.set_young_budget(16);
+    let leaf = heap.alloc_leaf(0, &[7]).unwrap();
+    // SAFETY: retain the only allocation for this interval.
+    unsafe { heap.minor(&[leaf]).unwrap() };
+    assert_eq!(heap.young_threshold(), 48);
+    heap.literals.growth = 2 * 1024 * 1024 + 15;
+    assert!(!heap.literal_collection_due());
+    heap.literals.growth += 1;
+    assert!(heap.literal_collection_due());
 }

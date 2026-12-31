@@ -48,7 +48,10 @@ mod weak;
 #[cfg(test)]
 mod tests;
 
-const YOUNG_BUDGET: usize = 2048 * 1024;
+const YOUNG_STEP: usize = 2 * 1024 * 1024;
+const LITERAL_ALLOWANCE: usize = 2 * 1024 * 1024;
+const MAJOR_FLOOR: usize = 16 * 1024 * 1024;
+const SPARE_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Placement {
@@ -155,7 +158,13 @@ pub(super) struct GcHeap {
     quarantined: bool,
     live_bytes: usize,
     max_live_bytes: usize,
-    young_budget: usize,
+    young_level: u8,
+    #[cfg(test)]
+    young_step: usize,
+    #[cfg(test)]
+    major_floor: usize,
+    #[cfg(test)]
+    spare_limit: usize,
     next_threshold: usize,
     // Post-collection managed charges. No allocation-side debt updates.
     baseline: usize,
@@ -205,8 +214,14 @@ impl GcHeap {
             quarantined: false,
             live_bytes: 0,
             max_live_bytes,
-            young_budget: YOUNG_BUDGET,
-            next_threshold: YOUNG_BUDGET,
+            young_level: 1,
+            #[cfg(test)]
+            young_step: YOUNG_STEP,
+            #[cfg(test)]
+            major_floor: MAJOR_FLOOR,
+            #[cfg(test)]
+            spare_limit: SPARE_LIMIT,
+            next_threshold: YOUNG_STEP,
             baseline: 0,
             major_retained: 0,
             since_major: 0,
@@ -228,7 +243,7 @@ impl GcHeap {
         Self::default()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn live_bytes(&self) -> usize {
         self.live_bytes
     }
@@ -450,19 +465,37 @@ impl GcHeap {
     // generated bitmap stores. Only a rooted transfer can increase it.
     #[inline]
     fn reserve_existing(&mut self, class: usize, ceiling: usize) -> Option<GcPtr> {
+        // General reservations may never consume a string-only slot.
+        if class >= SLOT_SIZES.len() {
+            return None;
+        }
+        let (ptr, live) = self.peek_existing(class, ceiling)?;
+        self.classes.consume_slot(class);
+        self.live_bytes = live;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::allocation(SLOT_SIZES[class], false);
+        Some(ptr)
+    }
+
+    // The caller selects a valid class. Strings can still cancel their
+    // fill before consuming this bit and committing the proposed charge.
+    #[inline]
+    fn peek_existing(&mut self, class: usize, ceiling: usize) -> Option<(GcPtr, usize)> {
         debug_assert!(ceiling <= self.reservation_ceiling());
-        let bytes = *SLOT_SIZES.get(class)?;
         // A miss leaves collection and failure selection to the ordinary
         // allocator. Check pressure against the charge we would commit.
-        let live = self.live_bytes.checked_add(bytes)?;
+        let live = self.live_bytes.checked_add(Classes::stride(class))?;
         if live > ceiling {
             return None;
         }
-        let ptr = self.classes.existing(class)?;
-        self.live_bytes = live;
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(bytes, false);
-        Some(ptr)
+        let Some(ptr) = self.classes.peek(class) else {
+            #[cfg(feature = "gc-stress")]
+            if let Some(stress) = &mut self.stress {
+                stress.counters().page_misses += 1;
+            }
+            return None;
+        };
+        Some((ptr, live))
     }
 
     // Callers must initialize the returned object before it can be observed.
@@ -824,7 +857,8 @@ impl GcHeap {
 
     #[cfg(test)]
     pub(super) fn set_young_budget(&mut self, threshold: usize) {
-        self.young_budget = threshold;
+        self.young_step = threshold;
+        self.young_level = 1;
         self.update_threshold();
     }
 
@@ -853,6 +887,22 @@ impl GcHeap {
     }
 
     #[cfg(feature = "gc-stress")]
+    pub(super) fn try_unselected(&mut self, upcoming: usize) -> bool {
+        if self.quarantined || upcoming > self.max_live_bytes || self.collection_due_for(upcoming) {
+            return false;
+        }
+        let Some(stress) = &mut self.stress else {
+            return false;
+        };
+        if stress.needs_roots() {
+            return false;
+        }
+        let due = stress.poll(true);
+        debug_assert!(!due);
+        true
+    }
+
+    #[cfg(feature = "gc-stress")]
     pub(super) fn stress_collection_due(&mut self, upcoming_bytes: usize) -> bool {
         let admissible = !self.quarantined && upcoming_bytes <= self.max_live_bytes;
         self.stress
@@ -860,17 +910,34 @@ impl GcHeap {
             .is_some_and(|stress| stress.poll(admissible))
     }
 
+    fn young_step(&self) -> usize {
+        #[cfg(test)]
+        return self.young_step;
+        #[cfg(not(test))]
+        YOUNG_STEP
+    }
+
     fn young_threshold(&self) -> usize {
-        // Between Major commits only promotions increase the old charge.
-        // When more than a third survives, give short-lived references
-        // longer to expire. Keep the Major triggers and spare cap fixed.
-        let promoted = self.baseline - self.major_retained;
-        let interval = if promoted > self.since_major / 3 {
-            self.young_budget.saturating_mul(3)
-        } else {
-            self.young_budget
-        };
+        // The hard ceiling is applied independently at both admission sites.
+        // Exact quota fits remain admissible below the soft threshold.
+        let interval = self
+            .young_step()
+            .saturating_mul(usize::from(self.young_level));
         self.baseline.saturating_add(interval)
+    }
+
+    fn observe_minor(&mut self, allocated: usize) {
+        // Ignore tiny closing stops. Only a committed Minor has the
+        // promotion delta for this interval (before resetting baseline).
+        if allocated < self.young_step() / 2 || allocated == 0 {
+            return;
+        }
+        let promoted = self.live_bytes - self.baseline;
+        if promoted > allocated / 3 {
+            self.young_level = (self.young_level + 1).min(4);
+        } else if promoted <= allocated / 6 {
+            self.young_level = (self.young_level - 1).max(1);
+        }
     }
 }
 

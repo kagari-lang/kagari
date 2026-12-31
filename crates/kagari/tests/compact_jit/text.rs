@@ -28,6 +28,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     for range in [
         (2, 2),
         (1, 2),
+        (1, 5),
         (7, 1),
         (8, 9),
         (u64::MAX, 0),
@@ -48,7 +49,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         let part = actor.call(slice, (offset, offset)).unwrap();
         assert_eq!(actor.string(&part).unwrap(), "");
     }
-    assert_eq!(actor.jit_entries(), 11);
+    assert_eq!(actor.jit_entries(), 12);
 
     let boundary = program.bind::<(StringRoot, u64), bool>("boundary").unwrap();
     for at in [0, 1, 2, 3, 5, 6, 7, 1 << 32, u64::MAX] {
@@ -64,7 +65,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     assert!(actor.call(affixes, (&owned, &empty)).unwrap());
     assert!(!actor.call(affixes, (&empty, &owned)).unwrap());
     assert!(actor.call(affixes, (&owned, &owned)).unwrap());
-    assert_eq!(actor.jit_entries(), 24);
+    assert_eq!(actor.jit_entries(), 25);
 
     let mut bounded = program.runtime(RuntimeLimits {
         max_heap_bytes: 0,
@@ -143,6 +144,90 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     tight.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
     assert_eq!(tight.call(edges, (3, 3)).unwrap(), 13);
     assert!(tight.gc_stress_statistics().unwrap().completed >= 2);
+}
+
+#[test]
+fn slice_preflight_validates_before_poll_and_charges_one_copy() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/slice-handoff.kgr");
+    let product = compile("memory:///slice-handoff.kgr", source, &cancel);
+    let pc = opcode_pc(&product, "slice_input", Opcode::CallNative);
+    let program = link_jit(product, &cancel);
+    let slice = program
+        .bind::<(StringRoot, u64, u64), StringRoot>("slice_input")
+        .unwrap();
+    let text = "é0123456789abcdefghijklmnopqrst";
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let input = actor.root_string(text, &cancel).unwrap();
+    // Keep Mark open through all six one-position stops. Closing it
+    // would freeze even the live first copy and force a legitimate
+    // second page miss in the middle of a cold/hit pair.
+    let anchors = (0..6)
+        .map(|_| actor.root_string(text, &cancel).unwrap())
+        .collect::<Vec<_>>();
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::new(2).unwrap()));
+    for (start, end) in [
+        (1, 4),
+        (0, 1),
+        (4, 2),
+        (0, 1 << 32),
+        (u64::MAX - 2, u64::MAX),
+    ] {
+        let Err(error) = actor.call(slice, (&input, start, end)) else {
+            panic!("accepted invalid range {start}..{end}");
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+    }
+    for (start, end, expected) in [(0, 0, ""), (2, 3, "0")] {
+        let part = actor.call(slice, (&input, start, end)).unwrap();
+        assert_eq!(actor.string(&part).unwrap(), expected);
+    }
+    assert_eq!(actor.gc_stress_statistics().unwrap().opportunities, 0);
+    // Keep a survivor in each cold class across the second, selected copy.
+    for end in [2, 6, 9, 13, 17, 21] {
+        let first = actor.call(slice, (&input, 0, end)).unwrap();
+        let next = actor.call(slice, (&input, 0, end)).unwrap();
+        for part in [first, next] {
+            assert_eq!(actor.string(&part).unwrap(), &text[..end as usize]);
+        }
+    }
+    // Same warm class without a collection request, including a nonzero
+    // start and an interior end. This hit must not consume a second ordinal.
+    let ready = actor.call(slice, (&input, 2, 24)).unwrap();
+    assert_eq!(actor.string(&ready).unwrap(), &text[2..24]);
+    let stats = actor.gc_stress_statistics().unwrap();
+    assert_eq!((stats.opportunities, stats.completed), (13, 6));
+    assert_eq!(
+        (stats.hits, stats.post_trace_hits, stats.fallback),
+        (7, 6, 6)
+    );
+    assert_eq!((stats.uncovered, stats.page_misses), (0, 6));
+    for anchor in anchors {
+        assert_eq!(actor.string(&anchor).unwrap(), text);
+    }
+
+    // A 32-byte rooted input occupies 48 bytes. A Native 25-byte slice
+    // needs a separate 36-byte block even when the input page has space.
+    for max_heap_bytes in [83, 84] {
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes,
+            ..Default::default()
+        });
+        let input = actor.root_string(text, &cancel).unwrap();
+        actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        let result = actor.call(slice, (&input, 0, 25));
+        if max_heap_bytes == 83 {
+            let Err(error) = result else {
+                panic!("a 36-byte slice exceeded the available 35 bytes");
+            };
+            assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+            assert_eq!(error.location().unwrap().word_pc(), pc);
+        } else {
+            assert_eq!(actor.string(&result.unwrap()).unwrap(), &text[..25]);
+        }
+        assert_eq!(actor.gc_stress_statistics().unwrap().opportunities, 1);
+    }
 }
 
 #[test]

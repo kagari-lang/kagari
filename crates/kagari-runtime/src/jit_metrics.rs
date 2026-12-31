@@ -30,6 +30,7 @@ pub(crate) struct Counters {
     pub(crate) polls: usize,
     pub(crate) reserves: usize,
     pub(crate) misses: usize,
+    pub(crate) projections: [usize; 4],
     hits: [usize; 7],
     pub(crate) native_calls: usize,
     pub(crate) copied_bytes: usize,
@@ -107,6 +108,10 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWork>)
             last_live: c.last_live,
             allocations: c.objects,
             allocated_bytes: c.bytes,
+            inline_allocations: c.hits.iter().sum(),
+            reservation_calls: c.reserves,
+            reservation_misses: c.misses,
+            projections: c.projections,
             collections: c.collections,
         })
     });

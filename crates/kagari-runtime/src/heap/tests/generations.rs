@@ -106,7 +106,7 @@ fn minor_shares_reuse_across_classes_without_counting_old_holes_twice() {
     roots.clear();
     // SAFETY: all previous allocations are now unreachable.
     unsafe { heap.collect(&[]).unwrap() };
-    heap.set_young_budget(2 * PAGE_BYTES);
+    heap.spare_limit = 2 * PAGE_BYTES;
     for (class, stride) in SLOT_SIZES.into_iter().take(2).enumerate() {
         let count = (PAGE_BYTES - DATA_OFFSET) / stride;
         fill(&mut heap, &mut roots, class, 3 * count, false);
@@ -118,6 +118,63 @@ fn minor_shares_reuse_across_classes_without_counting_old_holes_twice() {
     // SAFETY: full collection should release both class-local spares.
     unsafe { heap.collect(&[]).unwrap() };
     assert_eq!(heap.classes.work_pages(Collection::Full), 0);
+}
+
+#[test]
+fn idle_collection_releases_full_spares_only_after_a_successful_trace() {
+    let count = (PAGE_BYTES - DATA_OFFSET) / SLOT_SIZES[0];
+    for idle in [false, true] {
+        let mut heap = GcHeap::new();
+        let mut head = GcSlot::NULL;
+        // SAFETY: every new link targets the current same-heap chain. Its
+        // head is leased before collecting and no discarded slot is read.
+        unsafe {
+            // With an active fourth page, Full visits 4, 3, 1, 2
+            // (swap-remove 4). Pages 3 and 1 earn the spare credit
+            // before the collector reaches the empty second page.
+            for _ in 0..count {
+                head = heap.alloc_edge(0, head).unwrap();
+            }
+            let charge = 2 * heap.live_bytes();
+            for _ in 0..count {
+                heap.alloc_leaf(0, &[41]).unwrap();
+            }
+            for _ in 0..count {
+                head = heap.alloc_edge(0, head).unwrap();
+            }
+            let lease = heap.root(head).unwrap();
+            heap.alloc_leaf(0, &[41]).unwrap();
+            let before = heap.live_bytes();
+            assert_eq!(heap.classes.work_pages(Collection::Full), 4);
+            if idle {
+                heap.fail_mark_growth = true;
+                assert_eq!(heap.collect_idle(), Err(GcError::AllocationFailure));
+                assert_eq!(heap.classes.work_pages(Collection::Full), 4);
+                assert_eq!(heap.live_bytes(), before);
+                heap.collect_idle().unwrap();
+            } else {
+                heap.collect(&[]).unwrap();
+            }
+            assert_eq!(heap.live_bytes(), charge);
+            assert_eq!(heap.root_slot(&lease).unwrap(), head);
+            assert_eq!(
+                heap.classes.work_pages(Collection::Full),
+                if idle { 2 } else { 3 }
+            );
+            // Only same-class refill can spend the retained spare.
+            heap.alloc_leaf(0, &[11; 2]).unwrap();
+            assert_eq!(
+                heap.classes.work_pages(Collection::Full),
+                if idle { 3 } else { 4 }
+            );
+            heap.alloc_leaf(0, &[17]).unwrap();
+            assert_eq!(heap.classes.work_pages(Collection::Full), 4);
+            drop(lease);
+            heap.collect_idle().unwrap();
+            assert_eq!(heap.classes.work_pages(Collection::Full), 0);
+            assert_eq!(heap.live_bytes(), 0);
+        }
+    }
 }
 
 #[test]
@@ -320,6 +377,7 @@ fn postcommit_unwind_and_failed_young_retirement_preserve_frozen_owners() {
 fn major_preparation_failure_respects_the_minor_commit_boundary() {
     let mut heap = GcHeap::new();
     heap.set_young_budget(32);
+    heap.major_floor = 32 * 8;
     let (pending, _completion) = PendingFuture::new(Ty::builtin(BuiltinType::I32)).unwrap();
     let old = heap.alloc_pending_future(pending).unwrap();
     // SAFETY: the holder references a live Future in this heap.
@@ -422,6 +480,7 @@ fn young_quota_recovery_can_fit_exactly_or_need_a_fresh_full_trace() {
 fn continuing_with_zero_survival_releases_a_dropped_old_graph() {
     let mut heap = GcHeap::new();
     heap.set_young_budget(64);
+    heap.major_floor = 64 * 8;
     let large = heap.alloc_leaf(0, &[3; 256]).unwrap();
     // SAFETY: the first collection owns all roots. None remain afterwards.
     unsafe { heap.collect(&[large]).unwrap() };

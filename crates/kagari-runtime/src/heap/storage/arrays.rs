@@ -13,7 +13,6 @@ use crate::{
         GcError, GcHeap, GcSlot,
         arrays::{ArrayInit, ArrayValue, admits},
         barrier::Remembered,
-        page::Classes,
     },
     scalar::ArrayElement,
 };
@@ -58,7 +57,7 @@ impl WideElement {
 }
 
 pub(in crate::heap) struct ArrayLayout {
-    pub(in crate::heap) payload: Layout,
+    payload: Layout,
     kind: ArrayKind,
     count: u32,
     product: u64,
@@ -127,9 +126,7 @@ impl ArrayLayout {
     }
 
     pub(in crate::heap) fn allocation(&self) -> Result<Layout, GcError> {
-        // Page reservations need only the typed payload. Only an
-        // individually owned reference array adds a card tail.
-        if self.kind != ArrayKind::Ref || Classes::class_for(self.payload).is_some() {
+        if self.kind != ArrayKind::Ref || (self.count as usize) < CARD_SLOTS {
             return Ok(self.payload);
         }
         let cards = Layout::array::<u8>((self.count as usize).div_ceil(CARD_SLOTS))
@@ -165,7 +162,7 @@ impl ArrayLayout {
         // tail. Nothing observes it until every slot has been initialized.
         unsafe {
             ptr.0.as_ptr().write(self.header(large));
-            if large && self.kind == ArrayKind::Ref {
+            if self.kind == ArrayKind::Ref && len >= CARD_SLOTS {
                 ptr.cards(len).write_bytes(0, len.div_ceil(CARD_SLOTS));
             }
             match init {
@@ -274,24 +271,26 @@ impl GcPtr {
         unsafe { self.at::<GcSlot>(HEADER_SIZE).add(len).cast() }
     }
 
-    /// The caller owns this large reference array and has just written
+    /// The caller owns this reference array and has just written
     /// a nonempty, in-bounds destination range. A swap supplies two ranges.
     pub(in crate::heap) unsafe fn dirty_cards(self, start: usize, count: usize) {
+        let len = unsafe { (*self.0.as_ptr()).aux as usize };
+        if len < CARD_SLOTS {
+            return;
+        }
         let first = start >> CARD_SHIFT;
         let end = (start + count).div_ceil(CARD_SLOTS);
         // SAFETY: the destination range proves both card offsets.
         unsafe {
-            self.cards((*self.0.as_ptr()).aux as usize)
-                .add(first)
-                .write_bytes(1, end - first);
+            self.cards(len).add(first).write_bytes(1, end - first);
         }
     }
 
     // The physical tag alone is insufficient. A small array has no tail.
-    unsafe fn card_tail(self) -> Option<(*mut u8, usize)> {
+    pub(in crate::heap) unsafe fn card_tail(self) -> Option<(*mut u8, usize)> {
         // SAFETY: the caller owns the initialized object.
         let header = unsafe { self.0.as_ref() };
-        if header.gc_color & GC_LARGE == 0
+        if (header.aux as usize) < CARD_SLOTS
             || !matches!(header.kind, ObjKind::Array)
             || header.layout_tag != ArrayKind::Ref as u16
         {

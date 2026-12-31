@@ -1,3 +1,4 @@
+use alloc::buffer::Buffer;
 use core::array::from_fn;
 use core::fmt::Debug;
 
@@ -176,4 +177,30 @@ pub fn tail(i: u64) -> i32 {
     val v = Triple { a: 1, b: 2, c: 3 };
     val a = [v, Triple { c: 42, ..v }];
     a[i].c
+}
+
+value struct Tagged {
+    val left: u8,
+    val bits: u64,
+    val right: u8,
+}
+
+pub fn packed(i: u64) -> bool {
+    val original = Tagged { left: 7, bits: 18446744073709551615u64, right: 42 };
+    val rows = [original; 3];
+    val buffer: Buffer<Tagged> = Buffer::new(3);
+    buffer.write(i, rows[i]);
+    val snapshot = buffer.read(i);
+    rows[i] = Tagged { left: 99, ..snapshot };
+    buffer.write(i, Tagged { bits: 5, ..rows[i] });
+    val saved = buffer.read(i);
+    snapshot.left == 7 &&
+        snapshot.bits == 18446744073709551615u64 &&
+        snapshot.right == 42 &&
+        rows[0].left == 7 &&
+        rows[2].bits == snapshot.bits &&
+        rows[i].left == 99 &&
+        saved.left == 99 &&
+        saved.bits == 5 &&
+        saved.right == 42
 }

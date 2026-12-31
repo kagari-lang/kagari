@@ -130,6 +130,40 @@ fn set_duplicate() -> bool {
     set.contains(key(1)) && !set.remove(key(2)) && set.len() == 1
 }
 
+fn empty_reuse() -> bool {
+    val map: HashMap<Key, i32> = HashMap::new();
+    val capacity = map.capacity();
+    map.insert(key(7), 1);
+    if map.remove(key(7)) != Some(1) {
+        return false;
+    }
+    // Reusing an uncleared tombstone would lose a used bucket.
+    map.insert(key(7), 2);
+    if map.capacity() != capacity {
+        return false;
+    }
+    map.clear();
+    map.clear();
+    map.reserve(capacity);
+    if map.remove(key(7)) != None {
+        return false;
+    }
+    HASH_CALLS = 0;
+    EQ_CALLS = 0;
+    // After clear the old live index would read a released row.
+    map.insert(key(7), 3);
+    if HASH_CALLS != 1 || EQ_CALLS != 0 || map.capacity() != capacity {
+        return false;
+    }
+    map.insert(key(104), 4);
+    if map.remove(key(7)) != Some(3) || map.remove(key(104)) != Some(4) {
+        return false;
+    }
+    // Two tombstones survive last erase. slots[0] alone names only 104.
+    map.insert(key(7), 5);
+    map.len() == 1 && map.capacity() == capacity && map.get(key(7)) == Some(5)
+}
+
 fn main() -> i32 {
     val map_result = map_collisions();
     if map_result != 0 {
@@ -137,6 +171,9 @@ fn main() -> i32 {
     }
     if !set_duplicate() {
         return 10;
+    }
+    if !empty_reuse() {
+        return 11;
     }
     42
 }

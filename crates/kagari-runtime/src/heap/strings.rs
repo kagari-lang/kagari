@@ -9,7 +9,7 @@ use std::{
 #[cfg(any(test, feature = "gc-stress"))]
 use super::storage::ShortLiteral;
 use super::{
-    GcError, GcHeap, GcSlot,
+    GcError, GcHeap, GcSlot, LITERAL_ALLOWANCE,
     page::Classes,
     storage::{
         Block, GcPtr, NativeBuilder, StringBuilder, StringDraft, StringOutput, StringWriter,
@@ -17,6 +17,33 @@ use super::{
 };
 
 impl GcHeap {
+    #[cfg(feature = "gc-stress")]
+    pub(crate) fn upcoming_slice_bytes(len: u64) -> Option<usize> {
+        StringWriter::native_page(len).map(Classes::stride)
+    }
+
+    /// Only the active page can supply a noncollecting slice. The caller
+    /// owns a checked, immutable input and must immediately root a hit.
+    pub(crate) fn try_slice(
+        &mut self,
+        text: &str,
+        ceiling: usize,
+        can_commit: impl FnOnce() -> bool,
+    ) -> Option<*mut u8> {
+        let class = StringWriter::native_page(text.len() as u64)?;
+        let (ptr, live) = self.peek_existing(class, ceiling)?;
+        let mut writer = StringWriter::new(text.len() as u32);
+        // SAFETY: the complete input fits this free slot, disjoint from
+        // every live string. Cancellation leaves the same bit available.
+        unsafe { writer.output(ptr) }.push(text);
+        if !can_commit() {
+            return None;
+        }
+        // SAFETY: no allocation or collection can intervene during fill.
+        unsafe { self.publish_page_string(ptr, class, writer, live) };
+        Some(ptr.uninitialized())
+    }
+
     /// Native admission already polled before filling the private bytes.
     /// Only select a page slot after return checks and outgoing cleanup.
     #[inline(never)]
@@ -60,7 +87,6 @@ impl GcHeap {
         class: usize,
         fill: impl FnOnce(&Self, StringOutput<'_>) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
-        let bytes = Classes::stride(class);
         self.check_quarantine()?;
         #[cfg(test)]
         if mem::take(&mut self.fail_object_allocation) {
@@ -71,14 +97,26 @@ impl GcHeap {
         // SAFETY: the free slot has no readers. Only this callback can
         // write it, and neither error nor unwind consumes the slot.
         fill(self, unsafe { writer.output(ptr) })?;
-        let live = self.admit_bytes(bytes)?;
+        let live = self.admit_bytes(Classes::stride(class))?;
         // SAFETY: no change to the active word since selecting this slot.
+        unsafe { self.publish_page_string(ptr, class, writer, live) };
+        Ok(GcSlot::from_ptr(ptr))
+    }
+
+    // The writer must own the active free slot of the admitted class.
+    unsafe fn publish_page_string(
+        &mut self,
+        ptr: GcPtr,
+        class: usize,
+        writer: StringWriter,
+        live: usize,
+    ) {
+        // SAFETY: the caller completed the fill and retained the slot.
         unsafe { writer.finish_page(ptr) };
         self.classes.consume_slot(class);
         self.live_bytes = live;
         #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(bytes, false);
-        Ok(GcSlot::from_ptr(ptr))
+        jit_metrics::allocation(Classes::stride(class), false);
     }
 }
 
@@ -170,7 +208,7 @@ pub(super) struct LoadedLiterals {
 
 impl GcHeap {
     pub(crate) fn literal_collection_due(&self) -> bool {
-        self.literals.growth >= self.young_threshold()
+        self.literals.growth >= self.baseline.saturating_add(LITERAL_ALLOWANCE)
     }
 
     /// Attach the table before publishing its slots to this heap. A literal

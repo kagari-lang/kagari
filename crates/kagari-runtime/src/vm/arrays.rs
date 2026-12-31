@@ -782,7 +782,7 @@ unsafe fn load_array_element(
     .map_err(array_fault)
 }
 
-fn allocation_fault(error: Fault) -> Fault {
+pub(super) fn allocation_fault(error: Fault) -> Fault {
     match error {
         Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
         error => error,

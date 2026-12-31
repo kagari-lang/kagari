@@ -36,6 +36,7 @@ FILTERS = (
     "vm::scratch",
     "task::tests",
     "vm::tests::jit_roots",
+    "vm::jit::projection",
 )
 
 

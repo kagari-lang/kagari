@@ -87,7 +87,11 @@ impl CallFrame {
                     continue;
                 }
                 refs[start + slot] = GcSlot::NULL;
-                if let Some(home) = values.and_then(|map| map.home(slot)) {
+                // Scalar-only homes have no reference range. Their
+                // unused start can be beyond the physical bank.
+                if let Some(home) = values.and_then(|map| map.home(slot))
+                    && home.layout.width.roots != 0
+                {
                     let first = start + home.start.roots;
                     refs[first..first + usize::from(home.layout.width.roots)].fill(GcSlot::NULL);
                 }

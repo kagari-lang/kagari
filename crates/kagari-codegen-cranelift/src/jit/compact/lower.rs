@@ -7,6 +7,7 @@ mod flow;
 mod managed;
 mod operands;
 mod payload;
+mod preflight;
 mod roots;
 
 use self::{

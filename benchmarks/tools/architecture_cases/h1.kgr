@@ -1,0 +1,32 @@
+use core::cmp::PartialOrd;
+
+static var SAVED: [fn() -> u64] = [];
+
+pub fn prepare(n: u64) -> u64 {
+    val zero: fn() -> u64 = || 0u64;
+    SAVED = [zero; n];
+    SAVED.len()
+}
+
+pub fn replace(start: u64) -> u64 {
+    var i = 0u64;
+    while i < 96u64 {
+        val captured = start + i;
+        val read: fn() -> u64 = || captured;
+        SAVED[i] = read;
+        i += 1u64;
+    }
+    i
+}
+
+pub fn inspect(start: u64) -> u64 {
+    var i = 0u64;
+    while i < 96u64 {
+        val read = SAVED[i];
+        if read() != start + i {
+            return i;
+        }
+        i += 1u64;
+    }
+    i
+}
