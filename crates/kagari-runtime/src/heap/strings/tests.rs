@@ -1,0 +1,151 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use kagari_exec::heap::{IMMORTAL, LARGE};
+
+use crate::heap::{
+    GcError, GcHeap, GcSlot,
+    collection::Collection,
+    page::{DATA_OFFSET, PAGE_BYTES, SLOT_SIZES},
+    storage::NativeBuilder,
+};
+
+fn build(heap: &mut GcHeap, text: &str, charge: usize, native: bool) -> Result<GcSlot, GcError> {
+    let len = text.len() as u32;
+    let poll = |heap: &GcHeap, bytes| {
+        assert_eq!(bytes, charge);
+        heap.check_allocation(bytes)
+    };
+    if native {
+        let mut builder = NativeBuilder::new_with_poll(len, |bytes| poll(heap, bytes))?;
+        assert_eq!(matches!(builder, NativeBuilder::Inline(_)), len <= 24);
+        builder.push(text);
+        heap.finish_native_string(builder)
+    } else {
+        heap.build_string(
+            len,
+            |heap, bytes| poll(heap, bytes),
+            |_, mut out| {
+                out.push(text);
+                Ok(())
+            },
+        )
+    }
+}
+
+#[test]
+fn string_charges_and_owners_match_the_exact_layout_at_every_length() {
+    for len in 0..=504 {
+        let text = "x".repeat(len);
+        let exact = (8 + len).next_multiple_of(4);
+        for native in [false, true] {
+            let mut denied = GcHeap::with_limit(exact - 1);
+            assert_eq!(
+                build(&mut denied, &text, exact, native),
+                Err(GcError::LimitExceeded)
+            );
+            assert_eq!(denied.live_bytes(), 0);
+            assert_eq!(denied.classes.work_pages(Collection::Full), 0);
+            assert!(denied.individual.is_empty());
+
+            for finite in [true, false] {
+                let mut heap = if finite {
+                    GcHeap::with_limit(exact)
+                } else {
+                    GcHeap::new()
+                };
+                let short = (1..=24).contains(&len);
+                let charge = if native || finite || short {
+                    exact
+                } else {
+                    *SLOT_SIZES.iter().find(|&&size| size >= exact).unwrap()
+                };
+                let page = short || (!native && (!finite || SLOT_SIZES.contains(&exact)));
+                let slot = build(&mut heap, &text, charge, native).unwrap();
+                assert_eq!(heap.live_bytes(), charge);
+                assert_eq!(heap.individual.is_empty(), page);
+                if finite {
+                    assert_eq!(heap.check_allocation(1), Err(GcError::LimitExceeded));
+                }
+                // SAFETY: keep the new leaf live until dropping its last root.
+                unsafe {
+                    let flags = slot.ptr().unwrap().flags();
+                    assert_eq!(flags & (LARGE | IMMORTAL), if page { 0 } else { LARGE });
+                    heap.minor(&[slot]).unwrap();
+                    assert_eq!(heap.baseline, charge);
+                    assert_eq!(heap.string(slot).unwrap(), text);
+                    heap.collect(&[]).unwrap();
+                }
+                assert_eq!((heap.live_bytes(), heap.baseline), (0, 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn aborted_short_fills_preserve_the_last_bit_and_roll_to_a_new_page() {
+    for (len, stride, capacity) in [(4, 12, 256), (9, 20, 198), (13, 24, 165), (17, 28, 141)] {
+        let mut heap = GcHeap::with_limit((capacity + 1) * stride);
+        let text = "a".repeat(len);
+        let mut roots: Vec<_> = (0..capacity - 1)
+            .map(|i| build(&mut heap, &text, stride, i % 2 == 0).unwrap())
+            .collect();
+        let first = roots[0].ptr().unwrap().addr();
+        assert_eq!(first % PAGE_BYTES, DATA_OFFSET);
+        let mut abort = |unwind: bool| {
+            heap.build_string(
+                len as u32,
+                |_, bytes| {
+                    assert_eq!(bytes, stride);
+                    Ok(())
+                },
+                |_, mut out| {
+                    out.push("a");
+                    assert!(!unwind, "interrupted short fill");
+                    Err(GcError::InvalidSlot)
+                },
+            )
+        };
+        assert_eq!(abort(false), Err(GcError::InvalidSlot));
+        assert!(catch_unwind(AssertUnwindSafe(|| abort(true))).is_err());
+        assert_eq!(heap.live_bytes(), (capacity - 1) * stride);
+        let last = build(&mut heap, &text, stride, true).unwrap();
+        assert_eq!(last.ptr().unwrap().addr(), first + (capacity - 1) * stride);
+        let next = build(&mut heap, &text, stride, false).unwrap();
+        assert_ne!(next.ptr().unwrap().addr() / PAGE_BYTES, first / PAGE_BYTES);
+        roots.extend([last, next]);
+        assert_eq!(heap.classes.work_pages(Collection::Minor), 2);
+        // SAFETY: every input is retained during promotion. Only the final
+        // two strings are read after the full trace.
+        unsafe {
+            heap.minor(&roots).unwrap();
+            assert_eq!(heap.baseline, (capacity + 1) * stride);
+            heap.collect(&[last, next]).unwrap();
+            assert_eq!(heap.string(last).unwrap(), text);
+            assert_eq!(heap.string(next).unwrap(), text);
+            assert_eq!(heap.baseline, 2 * stride);
+        }
+    }
+}
+
+#[test]
+fn failed_mark_clears_short_string_bits_before_retracing_a_smaller_graph() {
+    let mut heap = GcHeap::new();
+    let dead = build(&mut heap, "abcd", 12, true).unwrap();
+    let kept = build(&mut heap, "123456789", 20, false).unwrap();
+    // SAFETY: trace both leaves before forcing failure on the non-leaf.
+    // The next trace retains only one of them.
+    unsafe {
+        let parent = heap.alloc_struct(0, &[dead, kept], &[]).unwrap();
+        heap.fail_mark_growth = true;
+        assert_eq!(
+            heap.minor(&[dead, kept, parent]),
+            Err(GcError::AllocationFailure)
+        );
+        assert_eq!(heap.baseline, 0);
+        assert!(!dead.ptr().unwrap().is_marked());
+        assert!(!kept.ptr().unwrap().is_marked());
+        heap.minor(&[kept]).unwrap();
+        assert_eq!(heap.baseline, 20);
+        assert_eq!(heap.string(kept), Ok("123456789"));
+    }
+}

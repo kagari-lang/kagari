@@ -1144,9 +1144,9 @@ uv run python benchmarks/tools/gc_frames.py target/gc/A vm roots 524288 65536 8 
   before each replacement and check the oldest survivor between frames
   and all remaining strings at the end. No entry into script is involved.
   With 524,288 roots and 65,536 replacements compare eight-byte strings
-  against nine-byte strings under a 134,217,728-byte limit. The former
-  fit a page slot exactly. The latter keep individual storage to preserve
-  the smaller charge. Use identical text lengths on both sides of each
+  against nine-byte strings under a 134,217,728-byte limit and without
+  a limit. Check the respective 16- and 20-byte charges, individual blocks
+  processed and Sweep transactions. Use identical text lengths on both sides of each
   pair. Use `--heap-bytes` on any workload to set the exact managed limit
   per actor.
 - [Arena](suites/gc/arena.kgr) takes actors, players per actor and reload

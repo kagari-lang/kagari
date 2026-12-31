@@ -5,12 +5,11 @@
 **Converged P2 subset; keep W6 as control.**
 [Topic 2 plan](../gc-heap-and-collections.md) ·
 [09 · allocation, stress and idle roots](managed-memory.md) ·
-[H3–H6 and M1–M2](../../../review/gc.md#high-priority) ·
+[H3–H6 and M2](../../../review/gc.md#high-priority) ·
 [W6](../../native-workloads.md#w6-generational-and-incremental-gc) ·
 [Heap contract](../../../spec/runtime.md#collection-pressure-and-failure).
 Source at `1659996be`; [B](../../../performance/architecture/memory.md) at
-`5400d80c9`. Solve **M1** first via exact short-string pooling (both
-`build_string` and `NativeString::Built`), then land **H5** (early Sweep fit
+`5400d80c9`. Prioritize **H5** (early Sweep fit
 and late-Mark single Minor) plus exact Mark→Sweep crossing step transfer.
 Drop `extending guard` and defer the full persistent debt ledger (`P`,
 unconditional 8 KiB lending, page share) unless remeasured residual H4
@@ -45,7 +44,8 @@ credit change where the burst lands.
 | Sweep, 9 B | 236 / 230 | 3,783 / 251 / 20 | 1,718,272 / 0 |
 | Sweep, 8 B | 1 / 1 | 4,016 / 1 / 0 | 0 / 16,616 |
 
-The 9 B finite-limit string is a 20 B block; 8 B uses a 16 B page slot.
+These controls predate short-string pooling. They used 20 B blocks for 9 B
+strings and 16 B page slots for 8 B strings.
 Both populations are live. The 236 stops reclaimed **zero** bytes; another
 16 pages attached while no frozen page was examined. One call reproduced
 the 4,096-call counts. Neither reservation misses nor polls measure service.
@@ -96,8 +96,8 @@ A shorter streak can reflect a *larger* stop or simply reaching the end.
 
 > **Deferred backup detail (see Status above):** The persistent unpaid-debt
 > ledger (`P`, `H = 8 KiB` loan, progress check) and frozen-page-share
-> experiments below are **deferred** behind exact short-string pooling (M1),
-> H5 early recovery and exact Mark→Sweep crossing transfer. Reopen this ledger
+> experiments below are **deferred** behind H5 early recovery and exact
+> Mark→Sweep crossing transfer. Reopen this ledger
 > only if remeasured residual H4 persists under the Stage 2 allocator;
 > `extending guard` remains dropped.
 
@@ -226,14 +226,9 @@ latch, surviving edges, exact charge and once-only drops separately.
 
 ### Keep independent policy changes out of the pacing score
 
-- **M1, finite strings:** [0–504 B](../../../performance/architecture/memory.md#what-the-stress-and-lifetime-probes-actually-exercised)
-  admitted 28 page lengths with a limit vs 505 without. A 9 B string fits
-  exactly at 20 B, not a rounded 32 B slot. At 128 MiB, 9 vs 8 B produced
-  [33,552 vs 144 sweeps](../../../performance/architecture/memory.md#host-strings-at-the-same-rotating-root-count)
-  with zero measured debt. The wake loan cannot explain this. Test pooling
-  only with exact layouts, actual backing and overhead counted separately,
-  failed fill rollback, zero partial charge and unchanged admission. Check
-  63/64 references (512/528 B including card and padding) independently.
+- Keep [short-string placement](../../../architecture/runtime.md#values-and-roots)
+  constant across both workers. Check 63/64 references (512/528 B including
+  card and padding) independently.
 - **H3, adoption:** [309 unique edits](../../../performance/architecture/memory.md#holding-managed-bytes-steady-across-309-edits)
   with 150 MiB retained reached first Full at edit 153, peak 153 MiB leaves.
   A 2 MiB interval moved it to edit 3 but changed two Fulls to 154. Compare

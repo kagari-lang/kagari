@@ -67,14 +67,7 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
      comparing `extern "C"` and inline JIT paths with the same checks, size
      classes, fill and publication. Keep this comparison separate from the
      Stage 2 allocator trials.
-2. **Exact-fit short strings (`M1`) and JSON `String::slice` use two paths:**
-   - `GcHeap::page_string_class` rejects 9 B strings (`20 B != 32 B`) under a
-     finite quota, creating millions of individual `Block` owners and 33,552
-     Sweep stops. Meanwhile JSON's 240,800 `String::slice` calls go through
-     `NativeString::Built` (`StringBuilder -> Block::new`), bypassing
-     `page_string_class` completely. Exact short-string pooling must cover
-     **both** `build_string` and `NativeString::Built`.
-3. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
+2. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
    - W6 already scales its young interval from 2 MiB to 6 MiB when cumulative
      promotion exceeds `since_major / 3`, but `young_budget` also drives Major
      minimum growth/volume (`8x`), idle page retention and literal adoption.
@@ -91,12 +84,12 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
      captures most phase-local survival gains (e.g. `Havlak`) without breaking
      Kagari's generational transaction model (note: the 8 MiB upper step still
      requires integrated Runtime verification).
-4. **AWFY vs Std collections:**
+3. **AWFY vs Std collections:**
    - AWFY `Havlak` and `JSON` use SOM containers (`SomVector`, `SomDictionary`,
      `SomSet`), not `Std::Vec`/`Std::HashMap`. Std improvements (`HashTable`
      singleton `u == 1` reset, deferred lazy/SoA experiments) must be measured
      on real Std workloads rather than credited to AWFY.
-5. **Hard requirements for any non-moving Immix candidate:**
+4. **Hard requirements for any non-moving Immix candidate:**
    - **Exact `live_bytes`:** Never bill by 128 B line; track `attached_bytes`,
      `metadata_bytes`, `stranded_bytes` and `largest_hole` separately. Physical
      allocation exhaustion under available quota returns `AllocationFailure`,
@@ -147,8 +140,7 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
    separately recording `hit` / `page-miss` / `over-limit` / `fallback` /
    `uncovered path` rather than silently bypassing or forcing slow-only paths;
    does not require 100% actual fast-path hits).
-3. Harden `heap/verify.rs` (**M7**: zero frozen owners after `DrainSweep` and
-   unquarantined Full; `REMEMBERED` parity including unreachable old objects),
+3. Harden `heap/verify.rs` (**M7**: `REMEMBERED` parity including unreachable old objects),
    verify card-base physical length (**M5**) and `remember` unwind boundaries (**M6**).
 4. **Check in minimal counterexamples:** promote the minimal **I1–I12**
    (sparse multi-actor / Immix) and **K1–K15** (K=2 transactional/weak-table/
@@ -163,14 +155,11 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
    with hysteresis, bounded by quota and pause controls; integrated
    verification required for the 8 MiB step) from Major growth/volume
    minimums, idle page retention and literal adoption.
-2. **Exact short-string pooling (`M1`):** Pool high-frequency 4 B-aligned short
-   string layouts (20/24/28 B+) across **both** `GcHeap::build_string` and
-   `NativeString::Built`, preserving pre-fill polls, exact quota and rollback.
-3. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
+2. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
    with linear fallback and progress at budget 1; release empty pages, fully
    idle drained slabs (minting fresh queue identity) and closed retired-actor
    queues separately.
-4. **`Product` scalar layout reordering & `Std::HashTable` singleton reset:**
+3. **`Product` scalar layout reordering & `Std::HashTable` singleton reset:**
    Sort scalar `Product` physical offsets by descending alignment (keep logical
    order and intact children); clear only `positions[slots[0]] = 0` when
    `length == 0 && used == 1` in `library/std/std/collections/hash.kgr`.

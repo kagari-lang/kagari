@@ -15,6 +15,16 @@ pub(super) const PAGE_BYTES: usize = 4096;
 pub(super) const DATA_OFFSET: usize = 128;
 // Admission and slot addressing share this table across codegen units.
 pub(super) static SLOT_SIZES: [usize; 7] = [16, 32, 48, 64, 128, 256, 512];
+// The JIT indexes only the generic prefix. Every class, including the
+// string-only suffix, participates in the same page and spare budgets.
+const STRING_SIZES: [usize; 4] = [12, 20, 24, 28];
+static STRIDES: [usize; SLOT_SIZES.len() + STRING_SIZES.len()] = {
+    let mut sizes = [0; SLOT_SIZES.len() + STRING_SIZES.len()];
+    let (generic, strings) = sizes.split_at_mut(SLOT_SIZES.len());
+    generic.copy_from_slice(&SLOT_SIZES);
+    strings.copy_from_slice(&STRING_SIZES);
+    sizes
+};
 const ALIGN: usize = 16;
 const WORDS: usize = 4;
 const MASK_BITS: usize = u64::BITS as usize;
@@ -22,6 +32,15 @@ const PAGE_LAYOUT: Layout = match Layout::from_size_align(PAGE_BYTES, PAGE_BYTES
     Ok(layout) => layout,
     Err(_) => panic!("invalid GC page layout"),
 };
+
+// A 12-byte slot runs out of bitmap bits before it runs out of data.
+const fn slot_count(stride: usize) -> usize {
+    if stride == 12 {
+        256
+    } else {
+        (PAGE_BYTES - DATA_OFFSET) / stride
+    }
+}
 
 #[repr(C, align(64))]
 pub(super) struct PageHeader {
@@ -39,24 +58,27 @@ const _: () = {
     assert!(offset_of!(PageHeader, marked) == 32);
     assert!(offset_of!(PageHeader, old) == 64);
     assert!(DATA_OFFSET.is_multiple_of(ALIGN));
+    assert!(DATA_OFFSET.is_multiple_of(4));
     let mut class = 0;
-    while class < SLOT_SIZES.len() {
-        let stride = SLOT_SIZES[class];
-        assert!(stride.is_multiple_of(ALIGN));
-        assert!((PAGE_BYTES - DATA_OFFSET) / stride <= WORDS * MASK_BITS);
+    while class < STRIDES.len() {
+        let stride = STRIDES[class];
+        assert!(stride.is_multiple_of(4));
+        assert!(class >= SLOT_SIZES.len() || stride.is_multiple_of(ALIGN));
+        assert!(slot_count(stride) <= WORDS * MASK_BITS);
+        assert!(DATA_OFFSET + slot_count(stride) * stride <= PAGE_BYTES);
         class += 1;
     }
 };
 
 impl PageHeader {
     fn new(class: usize) -> Self {
-        let slot_size = SLOT_SIZES[class];
+        let slot_size = STRIDES[class];
         Self {
             occupied: [0; WORDS],
             marked: [0; WORDS],
             old: [0; WORDS],
             slot_size: slot_size as u16,
-            slot_count: ((PAGE_BYTES - DATA_OFFSET) / slot_size) as u16,
+            slot_count: slot_count(slot_size) as u16,
         }
     }
 
@@ -270,12 +292,12 @@ impl Class {
         debug_assert_ne!(word.free, 0);
         debug_assert_eq!(
             usize::from(self.pages[self.available - 1].header().slot_size),
-            SLOT_SIZES[class]
+            STRIDES[class]
         );
         let bit = word.free.trailing_zeros() as usize;
         // SAFETY: the mask covers only complete slots of this class.
         // The page stays attached through the last allocation in it.
-        Some(unsafe { base.word_slot(bit * SLOT_SIZES[class]) })
+        Some(unsafe { base.word_slot(bit * STRIDES[class]) })
     }
 
     // Only an exhausted word can change the active page. Publish it
@@ -396,7 +418,7 @@ impl Class {
 }
 
 #[derive(Default)]
-pub(super) struct Classes([Class; SLOT_SIZES.len()]);
+pub(super) struct Classes([Class; STRIDES.len()]);
 
 impl GcHeap {
     // Leaf moves and direct stores can revoke reservations below pending
@@ -465,18 +487,15 @@ impl Classes {
     ) -> (usize, usize) {
         let mut bytes = 0;
         let mut old_bytes = 0;
-        for (class, stride) in self.0.iter().zip(SLOT_SIZES) {
+        for (id, (class, stride)) in self.0.iter().zip(STRIDES).enumerate() {
             assert!(class.unswept <= class.available);
             assert!(class.available <= class.touched_end);
             assert!(class.touched_end <= class.pages.len());
             let mut active = (None, 0);
             for (index, page) in class.pages.iter().enumerate() {
                 let header = page.header();
-                assert_eq!(usize::from(header.slot_size), stride);
-                assert_eq!(
-                    usize::from(header.slot_count),
-                    (PAGE_BYTES - DATA_OFFSET) / stride
-                );
+                let string_only = id >= SLOT_SIZES.len();
+                inventory.check_page(stride, header.slot_size, header.slot_count, string_only);
                 let frozen = index < class.unswept;
                 for (mark, old) in header.marked.into_iter().zip(header.old) {
                     assert_eq!(mark & !old, 0, "young mark outside a stopped trace");
@@ -508,6 +527,7 @@ impl Classes {
                             );
                         }
                         // SAFETY: occupancy is published only after initialization.
+                        unsafe { inventory.check_slot(ptr, stride, string_only) };
                         assert_eq!(unsafe { ptr.is_old() }, old);
                         let marked = header.marked[word] & (1 << (slot % MASK_BITS)) != 0;
                         inventory.record(ptr, old, frozen.then_some(marked));
@@ -534,6 +554,20 @@ impl Classes {
     #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
     pub(super) fn attached_bytes(&self) -> usize {
         self.0.iter().map(|class| class.pages.len()).sum::<usize>() * PAGE_BYTES
+    }
+
+    #[inline]
+    pub(super) fn string_class(layout: Layout, exact: bool) -> Option<usize> {
+        let size = layout.size();
+        if let Some(index) = STRING_SIZES.iter().position(|&stride| stride == size) {
+            return Some(SLOT_SIZES.len() + index);
+        }
+        let class = Self::class_for(layout)?;
+        (!exact || SLOT_SIZES[class] == size).then_some(class)
+    }
+
+    pub(super) fn stride(class: usize) -> usize {
+        STRIDES[class]
     }
 
     pub(super) fn class_for(layout: Layout) -> Option<usize> {

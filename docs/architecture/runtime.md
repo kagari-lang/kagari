@@ -444,9 +444,13 @@ See [native return admission](../../crates/kagari-runtime/src/vm/jit.rs).
 ### Values and roots
 
 Machine scalars and checked reference slots are distinct banks. Scratch
-grows on demand. The heap uses 4 KiB pages and seven fixed size classes for
-small objects, with a separately accounted large-object route. Page reuse is
-bounded. Runtime-owned aggregates and Native managed payloads expose only their
+grows on demand. The heap uses 4 KiB pages and a separate individual-block
+route. The seven general classes keep their 16-byte alignment and JIT bitmap
+indices. Four string-only classes (12, 20, 24 and 28 bytes) need only four-byte
+alignment. All classes share one page directory and spare budget. Each page
+reserves 128 bytes for its header, including four 64-bit words per bitmap.
+The 12-byte class stops at 256 slots even though more bytes fit. The 20-byte
+class fits 198 slots. Unusable bits stay zero. Runtime-owned aggregates and Native managed payloads expose only their
 verified tracing edges. The reference bank is a bank of managed **slots**, not
 an array of dereferenceable addresses. The [storage owner](../../crates/kagari-runtime/src/heap/storage.rs)
 keeps zero for null, aligned pointers with their original provenance for objects,
@@ -634,11 +638,13 @@ cancellation before publication. Already prepared Native and formatter
 text can be copied in one operation. Publication initializes the header,
 consumes the free bit and charges the page stride. An error or unwind
 during the fill leaves the slot free.
-A bounded actor keeps individual allocation when the stride would
-change quota admission. With an eight-byte header, a nine-byte string
-requires 20 aligned bytes and the next slot would charge 32. A Native
-builder that outlives its fill call retains private block ownership
-until the VM receives and publishes the result.
+Nonempty strings through 24 UTF-8 bytes use exact slots, including the
+shared 16- and 32-byte classes. For example, nine bytes plus the eight-byte
+header occupy 20 bytes after alignment. A 20-byte limit admits that leaf
+and a 19-byte limit rejects it before filling. Other managed strings can
+use rounded general slots only on unbounded actors. A bounded actor uses
+individual storage when no exact slot exists, including the eight-byte
+empty string.
 
 Explicit roots cover active banks, registered parked edges, external leases,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
@@ -700,10 +706,13 @@ reference; it does not authorize reconstruction from a private layout.
 Two bundled outputs can cross argument cleanup without a managed reference.
 For example, `"aé".slice(1, 3)` validates the byte range, polls allocation
 with the input rooted, then borrows it again to copy the two UTF-8 bytes.
-The [Native adapter](../../crates/kagari-runtime/src/vm/native.rs) owns the
-unpublished block until result materialization. An error drops that block.
-On success the heap takes ownership and charges its actual size. The caller
-publishes the slot before another safepoint. For `get_slice`, a scoped root
+The [Native adapter](../../crates/kagari-runtime/src/vm/native.rs) stages
+up to 24 bytes privately inline. Only after cancellation, reentry and exit
+checks does the heap select and fill the exact page slot, with no second
+preflight. An empty staged result gets an individual eight-byte block.
+Longer results keep their private block across cleanup. Failure discards
+the draft without a charge. The caller publishes the completed leaf before
+another safepoint. For `get_slice`, a scoped root
 protects the new string across the allocating `Some` wrapper.
 
 For `"aé".slice(0, 1)` the result is an immutable one-byte String. When

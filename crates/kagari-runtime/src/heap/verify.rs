@@ -2,7 +2,7 @@
 //! Follow strong roots and physical edges independently of production
 //! decisions. Also verify closure of the conservatively retained graph.
 
-use kagari_exec::heap::{BARRIER, REMEMBERED};
+use kagari_exec::heap::{BARRIER, IMMORTAL, LARGE, REMEMBERED};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -13,7 +13,8 @@ use crate::code::Selection;
 
 use super::{
     GcError, GcHeap, GcSlot,
-    collection::Collection,
+    collection::{Collection, Stop},
+    page::{DATA_OFFSET, PAGE_BYTES},
     roots::RootProvider,
     storage::{GC_MARKED, GcPtr},
 };
@@ -61,6 +62,28 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    pub(super) fn check_page(&self, stride: usize, size: u16, count: u16, string_only: bool) {
+        assert_eq!(usize::from(size), stride);
+        if string_only {
+            assert!(matches!(stride, 12 | 20 | 24 | 28));
+        }
+        let capacity = ((PAGE_BYTES - DATA_OFFSET) / stride).min(256);
+        assert_eq!(usize::from(count), capacity);
+        assert!(DATA_OFFSET + capacity * stride <= PAGE_BYTES);
+    }
+
+    /// # Safety
+    /// The page owns this initialized slot throughout the stopped inspection.
+    pub(super) unsafe fn check_slot(&self, ptr: GcPtr, stride: usize, string_only: bool) {
+        assert!(ptr.addr().is_multiple_of(if string_only { 4 } else { 16 }));
+        // SAFETY: the header is readable even for an unswept dead slot.
+        assert_eq!(unsafe { ptr.flags() } & (LARGE | IMMORTAL), 0);
+        if string_only {
+            let len = unsafe { ptr.string_len() }.expect("non-string on a string page");
+            assert_eq!((8 + len as usize).next_multiple_of(4), stride);
+        }
+    }
+
     pub(super) fn record(&mut self, ptr: GcPtr, old: bool, frozen: Option<bool>) {
         if let Some(survives) = frozen {
             assert!(old);
@@ -339,8 +362,12 @@ impl Graph {
 
     /// # Safety
     /// No allocation or mutator access since the snapshot.
-    pub(super) unsafe fn check_sweep(self, heap: &GcHeap) {
+    pub(super) unsafe fn check_sweep(self, heap: &GcHeap, stop: Stop) {
         let inventory = self.check_unchanged(heap);
+        if matches!(stop, Stop::DrainSweep) {
+            assert!(!heap.phase.sweeping(), "DrainSweep retained a sweep phase");
+            assert!(inventory.frozen.is_empty());
+        }
         for (ptr, survives) in inventory.frozen {
             assert_eq!(self.frozen.get(&ptr), Some(&survives));
         }
@@ -351,16 +378,16 @@ impl Graph {
     /// # Safety
     /// Use the same stopped heap. No intervening allocation may have
     /// reused a snapshot address, including a released or pooled page.
-    pub(super) unsafe fn check(mut self, heap: &GcHeap) {
+    pub(super) unsafe fn check(mut self, heap: &GcHeap, stop: Stop) {
         let Inventory {
             live: occupied,
             frozen,
         } = heap.occupancy();
         assert_eq!(heap.baseline, heap.live_bytes);
         assert!(occupied.values().all(|&old| old));
-        if heap.quarantined {
+        if heap.quarantined || matches!(stop, Stop::Trace(Collection::Full)) {
+            assert!(frozen.is_empty(), "full trace retained frozen owners");
             assert!(!heap.phase.marking() && !heap.phase.sweeping());
-            assert!(frozen.is_empty());
         } else if self.kind == Collection::Minor {
             assert_eq!(frozen, self.frozen);
         }
@@ -449,6 +476,36 @@ mod tests {
     use super::*;
 
     #[test]
+    #[should_panic(expected = "DrainSweep retained a sweep phase")]
+    fn detects_incomplete_drain_with_identical_live_edges() {
+        let mut heap = GcHeap::new();
+        let roots = [heap.alloc_leaf(0, &[1]).unwrap()];
+        // SAFETY: keep the live leaf frozen and simulate a drain that
+        // returned success without processing its last page.
+        unsafe {
+            heap.minor(&roots).unwrap();
+            heap.start_mark(&roots, 1).unwrap();
+            let graph = heap.snapshot(&roots, Collection::Minor).unwrap().unwrap();
+            graph.check_sweep(&heap, Stop::DrainSweep);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "full trace retained frozen owners")]
+    fn detects_freeze_in_place_of_synchronous_full_reclamation() {
+        let mut heap = GcHeap::new();
+        let roots = [heap.alloc_leaf(0, &[1]).unwrap()];
+        // SAFETY: the same rooted leaf survives. Present an incremental
+        // Finish as a synchronous Full with the correct surviving graph.
+        unsafe {
+            heap.minor(&roots).unwrap();
+            let graph = heap.snapshot(&roots, Collection::Full).unwrap().unwrap();
+            heap.start_mark(&roots, 1).unwrap();
+            graph.check(&heap, Stop::Trace(Collection::Full));
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "missing old-to-young record")]
     fn detects_lost_write_in_an_unrooted_continuation() {
         let mut heap = GcHeap::new();
@@ -480,7 +537,7 @@ mod tests {
             let graph = heap.snapshot(&[parent], Collection::Full).unwrap().unwrap();
             heap.set_ref(parent, 0, GcSlot::NULL).unwrap();
             heap.collect(&[parent]).unwrap();
-            graph.check(&heap);
+            graph.check(&heap, Stop::Trace(Collection::Full));
         }
     }
 }

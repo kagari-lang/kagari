@@ -12,7 +12,7 @@ use crate::heap::{
     GcError, GcHeap, GcSlot,
     collection::{STEP_OWNERS, Stop},
     page::{DATA_OFFSET, PAGE_BYTES, SLOT_SIZES},
-    storage::StringBuilder,
+    storage::{NativeBuilder, StringBuilder},
 };
 
 #[test]
@@ -271,6 +271,51 @@ fn string_poll_freezes_the_last_hole_before_selecting_a_slot() {
         assert!(!heap.phase.sweeping());
         assert_eq!(heap.string(text), Ok("κagari!"));
         assert_eq!(heap.scalars(reused).unwrap(), [83]);
+    }
+}
+
+#[test]
+fn native_preflight_freezes_the_old_page_before_a_single_publication() {
+    let mut heap = GcHeap::new();
+    let mut roots: Vec<_> = (0..199)
+        .map(|_| {
+            heap.build_string(
+                9,
+                |_, _| Ok::<_, GcError>(()),
+                |_, mut out| {
+                    out.push("123456789");
+                    Ok(())
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    let old_page = roots.last().unwrap().ptr().unwrap().addr() / PAGE_BYTES;
+    // SAFETY: every live object remains in roots through all interleaved stops.
+    unsafe {
+        let mut builder = NativeBuilder::new_with_poll(9, |bytes| {
+            assert_eq!(bytes, 20);
+            heap.minor(&roots)?;
+            heap.start_mark(&roots, 1)
+        })
+        .unwrap();
+        assert!(heap.phase.sweeping());
+        builder.push("1234");
+        builder.push("56789");
+        assert_eq!(heap.live_bytes(), 199 * 20);
+        let slot = heap.finish_native_string(builder).unwrap();
+        assert_ne!(slot.ptr().unwrap().addr() / PAGE_BYTES, old_page);
+        roots.push(slot);
+        assert_eq!(heap.live_bytes() - heap.baseline, 20);
+        heap.sweep_stop(&roots, Stop::Sweep(1)).unwrap();
+        assert!(heap.phase.sweeping());
+        heap.minor(&roots).unwrap();
+        assert_eq!(heap.baseline, 200 * 20);
+        heap.sweep_stop(&roots, Stop::DrainSweep).unwrap();
+        assert!(!heap.classes.has_unswept());
+        assert_eq!(heap.string(slot), Ok("123456789"));
+        heap.collect(&[slot]).unwrap();
+        assert_eq!(heap.live_bytes(), 20);
     }
 }
 

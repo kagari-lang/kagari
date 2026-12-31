@@ -467,7 +467,10 @@ const DIRECT_SCALARS: usize = HEADER_SIZE.next_multiple_of(align_of::<u64>());
 const TAIL_HEADER: usize = HEADER_SIZE.next_multiple_of(align_of::<TailHeader>());
 const EXTENDED_REFS: usize =
     (TAIL_HEADER + size_of::<TailHeader>()).next_multiple_of(align_of::<GcSlot>());
-const _: () = assert!(HEADER_SIZE == 8);
+const _: () = {
+    assert!(HEADER_SIZE == 8);
+    assert!(align_of::<ObjHeader>() == 4);
+};
 
 /// Only storage can mint a slot word. Object pointers keep their original
 /// provenance; an odd word is data and must never become a `GcPtr`.
@@ -1066,6 +1069,13 @@ impl GcPtr {
         unsafe { &*self.0.as_ptr() }.ref_shape()
     }
 
+    #[cfg(any(test, feature = "gc-stress"))]
+    pub(super) unsafe fn string_len(self) -> Option<u32> {
+        // SAFETY: the stopped inventory owns the initialized header.
+        let header = unsafe { &*self.0.as_ptr() };
+        matches!(header.kind, ObjKind::String).then_some(header.aux)
+    }
+
     pub(super) unsafe fn string<'a>(self) -> Result<&'a str, GcError> {
         // SAFETY: caller has a live header and keeps the object readable for 'a.
         let header = unsafe { &*self.0.as_ptr() };
@@ -1109,8 +1119,67 @@ impl GcPtr {
 /// A completed native UTF-8 result can own its storage or select an
 /// immutable leaf. Neither form needs a root before publication.
 pub(crate) enum NativeString {
-    Built(StringBuilder),
+    Built(NativeBuilder),
     Static(&'static ShortLiteral),
+}
+
+const INLINE_BYTES: usize = 32 - HEADER_SIZE;
+
+/// The adapter can only append UTF-8. No heap pointer crosses Native cleanup.
+pub(crate) struct InlineString {
+    bytes: [u8; INLINE_BYTES],
+    // The class is fixed by the admitted layout. The page and its next
+    // free slot can change during cleanup and must be selected later.
+    class: Option<u8>,
+    len: u8,
+    written: u8,
+}
+
+impl InlineString {
+    pub(super) fn parts(&self) -> (Option<usize>, &str) {
+        assert_eq!(self.written, self.len);
+        // SAFETY: only complete UTF-8 fragments can extend the private prefix.
+        let text = unsafe { str::from_utf8_unchecked(&self.bytes[..self.len as usize]) };
+        (self.class.map(usize::from), text)
+    }
+}
+
+pub(crate) enum NativeBuilder {
+    Inline(InlineString),
+    Block(StringBuilder),
+}
+
+impl NativeBuilder {
+    pub(crate) fn new_with_poll<E: From<GcError>>(
+        len: u32,
+        poll: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        if len as usize > INLINE_BYTES {
+            return StringBuilder::new_with_poll(len, poll).map(Self::Block);
+        }
+        let layout = StringWriter::layout(len)?;
+        poll(layout.size())?;
+        let class = Classes::string_class(layout, true)
+            .map(|index| u8::try_from(index).expect("small page class"));
+        Ok(Self::Inline(InlineString {
+            bytes: [0; INLINE_BYTES],
+            class,
+            len: len as u8,
+            written: 0,
+        }))
+    }
+
+    pub(crate) fn push(&mut self, text: &str) {
+        match self {
+            Self::Block(builder) => builder.push(text),
+            Self::Inline(out) => {
+                let start = out.written as usize;
+                let end = start + text.len();
+                out.bytes[..out.len as usize][start..end].copy_from_slice(text.as_bytes());
+                out.written = end as u8;
+            }
+        }
+    }
 }
 
 /// A String in immutable static storage, with room for one UTF-8 byte. The trailing

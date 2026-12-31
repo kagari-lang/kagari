@@ -2,7 +2,7 @@
 
 Source audit of `d104d5099..932662f43` at `44d723d6a` / `5b5226e2a`.
 The IDs below identify review findings, not reproduced failures or release
-verdicts. **H1–H6 and M1–M2, M4–M9 remain open for adjudication.** M3 has
+verdicts. **H1–H6 and M2, M4–M9 remain open for adjudication.** M3 has
 a subsequent code change and regression witness. Neither that change nor
 [W6 measurements](../plans/native-workloads.md#w6-generational-and-incremental-gc)
 clear any other finding. Use the [collector invariants and independent checks](../architecture/gc.md#independent-checks)
@@ -86,14 +86,6 @@ reservation before commit and verify rollback under injected failures.
 
 ## Medium priority and hardening
 
-### M1. Bounded short strings
-
-[page_string_class](../../crates/kagari-runtime/src/heap/strings.rs) requires an
-exact class charge with a finite limit. The audit's 0–504 byte length sweep
-found only seven four-byte bands eligible. Repeat across class boundaries
-with and without quota; count individual blocks and H4 credit. Page rounding
-would change exact-fit behavior and needs a separate admission decision.
-
 ### M2. Frozen page starvation
 
 [Reclaim](../../crates/kagari-runtime/src/heap/collection/sweep.rs) spends the
@@ -148,10 +140,9 @@ Any containment must preserve the committed store and required full trace.
 ### M7. Independent oracle gaps
 
 Check [verify.rs](../../crates/kagari-runtime/src/heap/verify.rs) against
-independently injected faults: `DrainSweep` must leave no frozen owner or
-Sweep phase; exact synchronous Full outside quarantine must leave no frozen
-owner; `REMEMBERED` membership must agree for unreachable old objects too,
-not only survivors. A passing reachability comparison cannot prove all three.
+an unreachable old object with a stale `REMEMBERED` bit and no log entry.
+Require agreement for every old object, including those outside the
+surviving graph.
 
 ### M8. Backend and helper details
 

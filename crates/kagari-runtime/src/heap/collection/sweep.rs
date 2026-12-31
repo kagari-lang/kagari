@@ -137,7 +137,7 @@ impl GcHeap {
         #[cfg(any(test, feature = "gc-stress"))]
         if let Some(graph) = graph {
             // SAFETY: there was no intervening allocation or mutator access.
-            unsafe { graph.check_sweep(self) };
+            unsafe { graph.check_sweep(self, stop) };
         }
         #[cfg(feature = "jit-dump")]
         jit_metrics::gc_stop(start, Some((start, start)), 0);

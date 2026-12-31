@@ -1,7 +1,7 @@
 //! Numeric conversion and Unicode scalar padding for static interpolation.
 //! Width-dependent storage goes directly into the GC-admitted output.
 use crate::{
-    heap::storage::{NativeString, StringBuilder},
+    heap::storage::{NativeBuilder, NativeString},
     native::{
         binding::{NativeFault, NativeFn, NativeRef, typed},
         bundled::NativeModule,
@@ -103,7 +103,7 @@ impl Padding {
         cx: &mut NativeCtx<'call, 'vm>,
         total: usize,
         spare: usize,
-        emit: impl FnOnce(&NativeCtx<'call, 'vm>, &mut StringBuilder) -> Result<(), NativeFault>,
+        emit: impl FnOnce(&NativeCtx<'call, 'vm>, &mut NativeBuilder) -> Result<(), NativeFault>,
     ) -> Result<NativeString, NativeFault> {
         let (left, right) = match self.align {
             '<' => (0, spare),
@@ -131,7 +131,7 @@ impl Padding {
 
 fn repeat(
     cx: &NativeCtx<'_, '_>,
-    out: &mut StringBuilder,
+    out: &mut NativeBuilder,
     fill: char,
     count: usize,
 ) -> Result<(), NativeFault> {

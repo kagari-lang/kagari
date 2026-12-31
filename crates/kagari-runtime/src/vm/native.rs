@@ -36,7 +36,7 @@ use crate::{
     heap::{
         GcError, GcHeap, GcSlot, InterfaceReceiver,
         roots::Root,
-        storage::{NativeString, ShortLiteral, StringBuilder, native::NativePayload},
+        storage::{NativeBuilder, NativeString, ShortLiteral, native::NativePayload},
     },
     host::HostError,
     native::{
@@ -860,7 +860,7 @@ impl Execution<'_> {
             }
             NativeValue::String(text) => self.copy_string(&text),
             NativeValue::FlatString(NativeString::Built(builder)) => {
-                Ok(self.heap.finish_string(builder)?)
+                Ok(self.heap.finish_native_string(builder)?)
             }
             NativeValue::FlatString(NativeString::Static(text)) => Ok(text.slot()),
             NativeValue::Scalar(_) => unreachable!("link proved the reference bank"),
@@ -958,9 +958,11 @@ impl Execution<'_> {
         }
     }
 
-    fn admit_native_string(&mut self, len: usize) -> Result<StringBuilder, Fault> {
+    // Share admission across the different sealed fill callbacks.
+    #[inline(never)]
+    fn admit_native_string(&mut self, len: usize) -> Result<NativeBuilder, Fault> {
         let len = u32::try_from(len).map_err(|_| Fault::StringTooLong)?;
-        StringBuilder::new_with_poll(len, |upcoming_bytes| {
+        NativeBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: active banks root all live edges. No input loan survives
             // this collection; the builder allocates only after admission.
             unsafe { self.poll_heap(upcoming_bytes) }
@@ -980,15 +982,13 @@ impl NativeCtx<'_, '_> {
         ShortLiteral::lookup(text).map(NativeString::Static)
     }
 
-    /// Fill exactly `len` UTF-8 bytes in the final, unpublished allocation.
-    /// The shared context permits fresh input loans but neither collection nor
-    /// reentry. The sealed adapter transfers the owned block through outgoing
-    /// cleanup. Only result materialization publishes it and charges the heap.
-    /// An error drops the private allocation without a root or heap edge.
+    /// Fill exactly the requested UTF-8 bytes in private inline storage or a
+    /// block. The shared context excludes collection and reentry. Only result
+    /// materialization after Native cleanup publishes and charges the leaf.
     pub(crate) fn build_string(
         &mut self,
         len: usize,
-        fill: impl FnOnce(&Self, &mut StringBuilder) -> Result<(), NativeFault>,
+        fill: impl FnOnce(&Self, &mut NativeBuilder) -> Result<(), NativeFault>,
     ) -> Result<NativeString, NativeFault> {
         let mut builder = self.execution.admit_native_string(len)?;
         fill(self, &mut builder)?;

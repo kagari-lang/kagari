@@ -10,16 +10,33 @@ use std::{
 use super::storage::ShortLiteral;
 use super::{
     GcError, GcHeap, GcSlot,
-    page::{Classes, SLOT_SIZES},
-    storage::{Block, GcPtr, StringBuilder, StringOutput, StringWriter},
+    page::Classes,
+    storage::{Block, GcPtr, NativeBuilder, StringBuilder, StringOutput, StringWriter},
 };
 
 impl GcHeap {
-    fn page_string_class(&self, len: u32) -> Option<usize> {
-        let layout = StringWriter::layout(len).ok()?;
-        let class = Classes::class_for(layout)?;
-        // Preserve exact layout charges at finite Host limits.
-        (self.max_live_bytes == usize::MAX || SLOT_SIZES[class] == layout.size()).then_some(class)
+    /// Native admission already polled before filling the private bytes.
+    /// Only select a page slot after return checks and outgoing cleanup.
+    #[inline(never)]
+    pub(crate) fn finish_native_string(
+        &mut self,
+        builder: NativeBuilder,
+    ) -> Result<GcSlot, GcError> {
+        match builder {
+            NativeBuilder::Block(block) => self.finish_string(block),
+            NativeBuilder::Inline(inline) => {
+                let (class, text) = inline.parts();
+                let Some(class) = class else {
+                    // The empty header has no exact page class.
+                    assert!(text.is_empty());
+                    return self.finish_string(StringBuilder::new(0)?);
+                };
+                self.fill_page_string(text.len() as u32, class, |_, mut out| {
+                    out.push(text);
+                    Ok(())
+                })
+            }
+        }
     }
 
     /// Poll with the exact charge, then copy from rooted or Rust-owned text.
@@ -30,13 +47,25 @@ impl GcHeap {
         poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
         fill: impl FnOnce(&Self, StringOutput<'_>) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
-        let Some(class) = self.page_string_class(len) else {
+        let class = StringWriter::layout(len)
+            .ok()
+            .and_then(|layout| Classes::string_class(layout, self.max_live_bytes != usize::MAX));
+        let Some(class) = class else {
             let mut builder = StringBuilder::new_with_poll(len, |bytes| poll(self, bytes))?;
             fill(self, builder.output())?;
             return Ok(self.finish_string(builder)?);
         };
-        let bytes = SLOT_SIZES[class];
-        poll(self, bytes)?;
+        poll(self, Classes::stride(class))?;
+        self.fill_page_string(len, class, fill)
+    }
+
+    fn fill_page_string<E: From<GcError>>(
+        &mut self,
+        len: u32,
+        class: usize,
+        fill: impl FnOnce(&Self, StringOutput<'_>) -> Result<(), E>,
+    ) -> Result<GcSlot, E> {
+        let bytes = Classes::stride(class);
         self.check_quarantine()?;
         #[cfg(test)]
         if mem::take(&mut self.fail_object_allocation) {
@@ -57,6 +86,9 @@ impl GcHeap {
         Ok(GcSlot::from_ptr(ptr))
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 type Interned = Mutex<HashMap<Arc<str>, Weak<ImmutableString>>>;
 

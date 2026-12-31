@@ -491,7 +491,7 @@ impl GcHeap {
             // A second unwind from a Native tracer must not displace
             // the first release failure or drop its payload during unwind.
             // SAFETY: no allocation or address reuse since the snapshot.
-            drops.capture(|| unsafe { graph.check(cycle.heap) });
+            drops.capture(|| unsafe { graph.check(cycle.heap, stop) });
         }
         #[cfg(feature = "jit-dump")]
         jit_metrics::gc_stop(start, Some((marked_at, sweep)), _vm_roots);

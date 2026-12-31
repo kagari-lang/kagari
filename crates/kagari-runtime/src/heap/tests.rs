@@ -263,6 +263,7 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
         let mut heap = GcHeap::new();
         let scalars = vec![11; (stride - 8) / size_of::<u64>()];
         let class = SLOT_SIZES.iter().position(|&size| size == stride).unwrap();
+        assert_eq!(GcHeap::bitmap(class).unwrap().stride as usize, stride);
         let layout = ObjectLayout::new(0, scalars.len()).unwrap();
         let slots: Vec<_> = (0..=count)
             .map(|index| {
