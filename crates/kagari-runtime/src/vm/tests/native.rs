@@ -4,6 +4,7 @@ mod option;
 mod ownership;
 mod policy;
 mod reentry;
+mod slices;
 
 use std::{assert_matches, cell::Cell, slice, sync::Arc};
 

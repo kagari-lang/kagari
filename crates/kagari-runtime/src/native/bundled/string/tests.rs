@@ -74,6 +74,24 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
     assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
     let denied = error.location.unwrap();
     assert_eq!((denied.body, denied.pc), (site.body, site.pc));
+    for (range, expected) in [((0, 0), ""), ((8, 8), ""), ((0, 1), "a"), ((7, 8), "z")] {
+        let value = actor.call_with_cancel(slice, range, &cancel).unwrap();
+        assert_eq!(actor.string(&value).unwrap(), expected);
+        let Err(error) = bounded.call_with_cancel(slice, range, &cancel) else {
+            panic!("bounded actor must charge short slices")
+        };
+        assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
+    }
+    for (start, end) in [(1, 2), (4, 4), (7, 3), (u64::MAX, 0), (0, u64::MAX)] {
+        let Err(error) = actor.call_with_cancel(slice, (start, end), &cancel) else {
+            panic!("invalid byte range")
+        };
+        assert!(
+            matches!(error.fault, Fault::StringSliceOutOfBounds{start:a,end:b} if (a,b)==(start,end))
+        );
+        let failed = error.location.unwrap();
+        assert_eq!((failed.body, failed.pc), (site.body, site.pc));
+    }
     let valid = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
     assert_eq!(actor.string(&valid).unwrap(), "é🙂");
 

@@ -296,11 +296,13 @@ impl Execution<'_> {
         }
         let linked = self.image.native_call(record.extension().function_target());
         let frame = self.publish_site(pc, call);
+        let share = self.shares_literals() && self.scratch.reentry_failure.is_none();
         if !self.scratch.registers(frame).try_native(
             self.heap,
             linked,
             &record,
             body,
+            share,
             self.cancel,
         )? {
             self.call_native(frame, body, &record, linked)?;

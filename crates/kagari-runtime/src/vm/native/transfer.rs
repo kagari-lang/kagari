@@ -2,7 +2,7 @@
 use super::numeric;
 use crate::{
     code::PreparedFunc,
-    heap::{GcHeap, GcSlot},
+    heap::{GcHeap, GcSlot, storage::ShortLiteral},
     native::binding::{
         INVALID_OFFSET, NativeFault, NativeInvoker, PreparedNativeCall, PreparedNativeResult,
         PreparedRefResult, ScalarPrimitive,
@@ -102,6 +102,7 @@ impl Registers<'_> {
         linked: &PreparedNativeCall,
         instruction: &PreparedInstruction,
         body: &PreparedFunc,
+        share_literals: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, Fault> {
         let bases = [instruction.a() as usize, instruction.b() as usize];
@@ -114,6 +115,33 @@ impl Registers<'_> {
                 clear_arguments(self.refs, body);
                 check_execution_cancel(cancel)?;
                 Returned::Scalar(result?)
+            }
+            NativeInvoker::StringSlice(_)
+                if share_literals
+                    && matches!(
+                        linked.result,
+                        PreparedNativeResult::Ref {
+                            encoding: PreparedRefResult::Direct(_),
+                            vtable: None
+                        }
+                    ) =>
+            {
+                check_execution_cancel(cancel)?;
+                let [r, s] = bases;
+                // SAFETY: this installed adapter takes a live String and
+                // two u64 offsets. The source loan ends before root release.
+                let result = unsafe { heap.string(self.refs[r]) }
+                    .map_err(Fault::from)
+                    .and_then(|source| {
+                        ShortLiteral::slice(source, self.scalars[s], self.scalars[s + 1])
+                    });
+                if matches!(result, Ok(None)) {
+                    // The allocating adapter still owns every input.
+                    return Ok(false);
+                }
+                clear_arguments(self.refs, body);
+                check_execution_cancel(cancel)?;
+                Returned::Ref(result?.expect("short slice").slot())
             }
             NativeInvoker::IntegerPair(contract) => {
                 return self.try_integer_pair(contract, &linked.result, instruction, body, cancel);
