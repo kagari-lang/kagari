@@ -117,5 +117,5 @@ uninitialized, initializing, ready and failed states without running code.
 These are Rust host operations, not a script API or a runtime protocol
 session. Tools own presentation and transport. They cannot use a location
 as a resumable continuation or a watch as permission to mutate a frame.
-The [interactive design](../plans/proposals/debugger.md#7-phased-implementation-plan-d01d04)
+The [interactive design](../plans/proposals/debugger.md#remaining-steps-and-acceptance)
 requires separate stop lifetimes, cancellation and publication controls.
