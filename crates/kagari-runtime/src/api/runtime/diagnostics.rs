@@ -103,7 +103,7 @@ fn fault_chain(fault: &Fault) -> impl Iterator<Item = &Fault> {
     })
 }
 
-fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
+pub(crate) fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
     let fault = fault_chain(fault).last().expect("the original fault");
     match fault {
         Fault::ArgumentCountMismatch { expected, actual } => {

@@ -1216,6 +1216,9 @@ The host controls access to private Script fields and Host getters separately;
 clients cannot grant themselves access. Use the current stop's opaque handles
 for [inspection and editing](debugger.md#stopped-frames-and-edits), never as
 roots. A retained watch and a live inspection have different lifetimes.
+Interactive steps and trap handling belong to the endpoint, independently of
+observer `Step`. [Tier 1](debugger.md#tier-1-evaluation) is compiler-free and
+does not invoke Host getters, even when explicit inspection permits them.
 
 An actor can observe pre-instruction points with `drive_observed(observer)` and
 inspect await-parked frames using debug targets. Observing or matching a `Step`

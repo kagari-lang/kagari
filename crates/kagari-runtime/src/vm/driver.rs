@@ -45,7 +45,7 @@ use super::{
 #[cfg(test)]
 use super::{InstructionObserver, scratch::Scratch};
 #[cfg(feature = "debugger")]
-use crate::debugger::DebugController;
+use crate::debugger::{DebugController, DebugRun};
 use crate::{
     code::{PreparedFunc, Selection},
     heap::{GcHeap, GcSlot, roots::Root},
@@ -197,6 +197,8 @@ struct ParkedWait {
     // registration is gone. A script Task wait never retires its producer.
     _registration: Option<Registration>,
     pending: PendingAwait,
+    #[cfg(feature = "debugger")]
+    debug: Option<Box<DebugRun>>,
 }
 
 enum SliceOutcome {
@@ -738,7 +740,7 @@ impl Task {
         };
         let phase = dispatch
             .phase
-            .as_ref()
+            .as_mut()
             .expect("task dispatched once per turn");
         if cancel.check().is_err() {
             return SliceOutcome::Terminal(Err(ExecutionError {
@@ -778,6 +780,13 @@ impl Task {
                 .as_mut()
                 .map(|observe| observe as &mut InstructionObserver<'_>),
         };
+        #[cfg(feature = "debugger")]
+        if let Phase::Waiting { wait, .. } = phase
+            && let Some(debugger) = &mut execution.debugger
+            && let Some(run) = wait.debug.take()
+        {
+            debugger.restore(*run);
+        }
         let mut origin = FaultOrigin::Instruction;
         if let Err(fault) = self.resume(&mut execution, phase) {
             return SliceOutcome::Terminal(Err(execution_error(
@@ -882,6 +891,8 @@ impl Task {
             wait: ParkedWait {
                 _registration: registration,
                 pending,
+                #[cfg(feature = "debugger")]
+                debug: execution.debugger.as_deref_mut().map(DebugController::park),
             },
         })
     }
@@ -1069,6 +1080,8 @@ fn execution_error(
     origin: FaultOrigin,
     fallback: Option<Location>,
 ) -> ExecutionError {
+    #[cfg(feature = "debugger")]
+    execution.debug_trap(&fault, 0);
     let error = ExecutionError::at(fault, execution.location(origin).or(fallback));
     execution.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
     error

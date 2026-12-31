@@ -167,7 +167,9 @@ fn remembered_edit_survives_minor_and_old_coordinates_never_rebind(#[case] paren
         // SAFETY: the script result roots the checked String.
         assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), TITLE);
     });
-    let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap();
+    let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap() else {
+        panic!("unexpected log output")
+    };
     let original = parent.target(&endpoint, id, "original");
     let set = |target, text| InspectQuery::SetVariable {
         target,
@@ -190,7 +192,10 @@ fn remembered_edit_survives_minor_and_old_coordinates_never_rebind(#[case] paren
         id: next,
         site: again,
         ..
-    } = endpoint.recv().unwrap();
+    } = endpoint.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
     assert_eq!(again, site);
     assert_ne!(next, id);
     let current = parent.target(&endpoint, next, TITLE);
@@ -237,7 +242,9 @@ fn failed_pages_roll_back_handle_charges_and_release_restores_capacity() {
         // SAFETY: the registered result is a live String from this heap.
         assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), text);
     });
-    let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap();
+    let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
+        panic!("unexpected log output")
+    };
     let locals = || {
         variables(
             endpoint

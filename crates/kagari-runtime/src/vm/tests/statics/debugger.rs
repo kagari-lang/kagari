@@ -127,7 +127,11 @@ fn cold_static_stops_once_per_access_and_settles_once(#[case] cancel_at_return: 
             reason,
             site,
             frame_count,
-        } = endpoint.recv().unwrap();
+            ..
+        } = endpoint.recv().unwrap()
+        else {
+            panic!("unexpected log output")
+        };
         assert_eq!(
             (reason, site, frame_count),
             (StopReason::Breakpoint, expected_site, depth)

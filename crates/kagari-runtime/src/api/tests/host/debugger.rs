@@ -102,7 +102,9 @@ fn scoped_debugger_getters_need_both_permissions_and_borrow_only_during_the_call
             assert_eq!(actor.scope_host(&update, &mut hp, (7, 8)).unwrap(), 8);
             hp
         });
-        let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap();
+        let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
+            panic!("unexpected log output")
+        };
         let page = Page { start: 0, count: 4 };
         let InspectReply::Variables { variables, .. } = endpoint
             .inspect(id, InspectQuery::Locals { depth: 0, page })
@@ -188,6 +190,14 @@ impl HostFn for Reentrant {
             error.location().unwrap().function().declaration.name(),
             Some("read")
         );
+        if ctx.cancel().check().is_err() {
+            // Ignore the ordinary conflict and try to recover. The interrupted
+            // trap must prevent both another Host effect and a successful exit.
+            assert!(
+                matches!(ctx.write(&player, |_| panic!("write after cancellation")), Err(NativeFault::Execution(blocked)) if Arc::ptr_eq(&blocked, &error))
+            );
+            return Ok(before);
+        }
         let after = ctx.write(&player, |hp| {
             *hp += 10;
             *hp
@@ -198,9 +208,13 @@ impl HostFn for Reentrant {
 }
 
 #[rstest]
-#[case::wire(false)]
-#[case::authorized(true)]
-fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(#[case] trusted: bool) {
+#[case::wire(false, false)]
+#[case::authorized(true, false)]
+#[case::cancel_trap(false, true)]
+fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(
+    #[case] trusted: bool,
+    #[case] cancel_trap: bool,
+) {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(URI, SOURCE);
     let (mut provider, field) = player_provider(file.module_identity());
@@ -283,7 +297,8 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(#[case] tru
         host_getters: true,
         ..Default::default()
     });
-    let worker = thread::spawn(move || actor.call(outer, (player.as_ref(),)));
+    let token = cancel.clone();
+    let worker = thread::spawn(move || actor.call_with_cancel(outer, (player.as_ref(),), &token));
     assert_eq!(writes.recv().unwrap(), 8);
     endpoint.send(DebugCommand::Attach).unwrap();
     endpoint.send(DebugCommand::Pause).unwrap();
@@ -293,7 +308,11 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(#[case] tru
         reason,
         site,
         frame_count,
-    } = endpoint.recv().unwrap();
+        ..
+    } = endpoint.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
     assert_eq!(reason, StopReason::Pause);
     assert_eq!(
         (site.body_index as usize, site.pc, frame_count),
@@ -326,7 +345,31 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(#[case] tru
     assert_eq!((total, variables.len()), (0, 0));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Empty));
-    if trusted {
+    if cancel_trap {
+        endpoint.send(DebugCommand::SetBreakOnTrap(true)).unwrap();
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        let DebugEvent::Stopped {
+            reason: StopReason::Trap,
+            site,
+            frame_count: 2,
+            ..
+        } = endpoint.recv().unwrap()
+        else {
+            panic!("expected the nested conflict")
+        };
+        assert_eq!(site.body_index as usize, read_body);
+        cancel.cancel();
+        let error = worker.join().unwrap().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::HostBorrowConflict);
+        assert_eq!(
+            error.location().unwrap().function().declaration.name(),
+            Some("read")
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(writes.recv(), Err(mpsc::RecvError));
+        return;
+    }
+    let id = if trusted {
         let target = Breakpoint {
             pc: edit_pc as usize,
             ..site
@@ -335,14 +378,30 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(#[case] tru
             .send(DebugCommand::SetBreakpoints(vec![target]))
             .unwrap();
         endpoint.send(DebugCommand::Continue(id)).unwrap();
-        let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap();
+        let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap() else {
+            panic!("unexpected log output")
+        };
         assert_eq!(site, target);
         reject_indirect_host_edits(&endpoint, id);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
-        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        id
     } else {
-        endpoint.send(DebugCommand::Continue(id)).unwrap();
-    }
+        id
+    };
+    endpoint.send(DebugCommand::StepOut(id)).unwrap();
+    let DebugEvent::Stopped {
+        id,
+        reason,
+        site,
+        frame_count,
+        ..
+    } = endpoint.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
+    assert_eq!((reason, frame_count), (StopReason::Step, 1));
+    assert_ne!(site.body_index as usize, read_body);
+    endpoint.send(DebugCommand::Continue(id)).unwrap();
     // The caller reads hp after the callback releases its reservation.
     assert_eq!(worker.join().unwrap().unwrap(), 8 + 18);
     assert_eq!(calls.load(Ordering::Relaxed), 1);

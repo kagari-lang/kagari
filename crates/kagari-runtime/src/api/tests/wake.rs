@@ -84,7 +84,10 @@ fn debugger_watchdog_interrupts_only_the_stopped_drive_on_shared_code() {
     });
     let DebugEvent::Stopped {
         id, reason, site, ..
-    } = left.recv().unwrap();
+    } = left.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
     assert_eq!(reason, StopReason::Pause);
     right.send(DebugCommand::Attach).unwrap();
     right
@@ -96,7 +99,10 @@ fn debugger_watchdog_interrupts_only_the_stopped_drive_on_shared_code() {
         reason,
         site: peer_site,
         ..
-    } = right.recv().unwrap();
+    } = right.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
     assert_eq!((reason, peer_site), (StopReason::Breakpoint, site));
     assert_ne!(id, peer_id);
     assert_eq!(

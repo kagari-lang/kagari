@@ -28,7 +28,10 @@ use super::{
 };
 
 #[cfg(feature = "debugger")]
-use crate::{code::ExecPc, debugger::Breakpoint, vm::inspect::Inspection};
+use crate::{
+    api::runtime::diagnostics::fault_kind, code::ExecPc, debugger::Breakpoint,
+    error::RuntimeErrorKind, vm::inspect::Inspection,
+};
 
 #[cfg(feature = "debugger")]
 impl Execution<'_> {
@@ -37,6 +40,9 @@ impl Execution<'_> {
         let Some(controller) = &mut self.debugger else {
             return Ok(());
         };
+        controller
+            .sync_frames(self.scratch.frames.len())
+            .map_err(|_| Fault::AllocationFailure)?;
         if !controller.interested() {
             return Ok(());
         }
@@ -46,22 +52,93 @@ impl Execution<'_> {
             body_index: self.resolved(frame).body.local().index(),
             pc: body.word_pc(pc),
         };
+        self.debug_site(site, None)
+    }
+
+    /// Stop before the owner converts the failure or retires any of its banks.
+    /// An already located callback or producer failed on its own live stack.
+    /// Returns true if cancellation interrupted the wait. A reentry owner
+    /// must then make the original fault terminal before returning to Host.
+    pub(super) fn debug_trap(&mut self, mut fault: &Fault, floor: usize) -> bool {
+        if self.debugger.is_none()
+            || self.scratch.frames.len() <= floor
+            || self.cancel.check().is_err()
+        {
+            return false;
+        }
+        while let Fault::Conversion { cause, .. } | Fault::DtoMember { cause, .. } = fault {
+            fault = cause;
+        }
+        match fault {
+            Fault::NativeCallback(error) if error.location.is_some() => return false,
+            Fault::PairBranch(error) if error.location.is_some() => return false,
+            Fault::TaskDependency(error) if error.original.location.is_some() => return false,
+            _ => {}
+        }
+        let kind = fault_kind(fault);
+        if kind == RuntimeErrorKind::Cancelled {
+            return false;
+        }
+        let frame = *self.scratch.frames.last().expect("failing frame");
+        let frame = self.publish_pc(frame.pc);
+        let selected = self.resolved(frame);
+        let body = selected.function();
+        let site = Breakpoint {
+            image_id: body.symbols.image.image_id,
+            body_index: selected.body.local().index(),
+            pc: body.word_pc(frame.pc),
+        };
+        matches!(
+            self.debug_site(site, Some(kind.code())),
+            Err(Fault::Cancelled)
+        )
+    }
+
+    fn debug_site(&mut self, site: Breakpoint, trap: Option<&'static str>) -> Result<(), Fault> {
         let cancel = self.cancel;
-        let stop = self
-            .debugger
-            .as_mut()
-            .expect("listening activation")
-            .before_instruction(site, self.scratch.frames.len(), cancel)
-            .map_err(|_| Fault::Cancelled)?;
-        if let Some(stop) = stop {
-            let inspection = Inspection::new(stop.id, stop.policy, &stop.interrupt);
-            stop.serve(
-                cancel,
-                &mut (self, inspection),
-                |(exec, inspection), query| inspection.prepare(exec, query),
-                |(exec, inspection), prepared| prepared.finish(exec, inspection),
-            )
-            .map_err(|_| Fault::Cancelled)?;
+        let count = self.scratch.frames.len();
+        let controller = self.debugger.take().expect("listening activation");
+        let policy = controller.policy();
+        // Trap synchronization assigns stack identities even to a child whose
+        // capture conversion failed before its first instruction boundary.
+        let unpublished = count.saturating_sub(controller.published_depth());
+        let result = if let Some(code) = trap {
+            controller
+                .sync_frames(count)
+                .map(|()| controller.trap(site, code))
+                .map_err(|_| Fault::AllocationFailure)
+        } else {
+            controller
+                .before_instruction(
+                    site,
+                    count,
+                    cancel,
+                    |expr| expr.condition(self, 0, policy),
+                    |template| template.evaluate(self, 0, policy),
+                )
+                .map_err(|_| Fault::Cancelled)
+        };
+        self.debugger = Some(controller);
+        if let Some(stop) = result? {
+            let inspection = Inspection::new(
+                stop.id,
+                trap.is_some(),
+                unpublished,
+                stop.policy,
+                &stop.interrupt,
+            );
+            let request = stop
+                .serve(
+                    cancel,
+                    &mut (&mut *self, inspection),
+                    |(exec, inspection), query| inspection.prepare(exec, query),
+                    |(exec, inspection), prepared| prepared.finish(exec, inspection),
+                )
+                .map_err(|_| Fault::Cancelled)?;
+            self.debugger
+                .as_mut()
+                .expect("listening activation")
+                .resumed(request);
         }
         Ok(())
     }

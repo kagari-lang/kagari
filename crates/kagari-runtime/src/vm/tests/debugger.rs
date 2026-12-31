@@ -1,3 +1,4 @@
+mod control;
 mod references;
 
 use std::thread;
@@ -104,7 +105,9 @@ fn edits_cell_payload_but_not_flattened_enum_or_value_fields() {
         .send(DebugCommand::SetBreakpoints(vec![site]))
         .unwrap();
     let worker = thread::spawn(move || vm.run_named(&entry, &[Argument::Scalar(9)], &cancel));
-    let DebugEvent::Stopped { id, site: hit, .. } = endpoint.recv().unwrap();
+    let DebugEvent::Stopped { id, site: hit, .. } = endpoint.recv().unwrap() else {
+        panic!("unexpected log output")
+    };
     assert_eq!(hit, site);
     let inspect = |query| endpoint.inspect(id, query);
     let locals = variables(
@@ -221,7 +224,9 @@ fn live_edits_require_authority_and_remember_young_edges(#[case] trusted: bool) 
         );
         (vm, result)
     });
-    let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap();
+    let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
+        panic!("unexpected log output")
+    };
     let inspect = |query| endpoint.inspect(id, query);
     assert_eq!(
         inspect(InspectQuery::Stack(Page {

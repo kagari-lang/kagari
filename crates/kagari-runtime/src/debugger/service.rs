@@ -13,7 +13,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 use super::{
     Channel, DebugEndpoint, DebugError, DebugState, EditValue, InspectPolicy, InspectQuery,
-    InspectReply, MAX_PAGE, MAX_TEXT, StopId,
+    InspectReply, MAX_PAGE, MAX_TEXT, StepRequest, StopId,
 };
 
 type Reply = Result<InspectReply, DebugError>;
@@ -40,16 +40,23 @@ impl DebugEndpoint {
             InspectQuery::Stack(page)
             | InspectQuery::Locals { page, .. }
             | InspectQuery::Children { page, .. } => page.count <= MAX_PAGE,
-            InspectQuery::SetVariable { value, .. } => match value {
-                EditValue::String(text) | EditValue::Scalar(text) => {
-                    // Never enqueue excess caller capacity.
-                    if text.len() <= MAX_TEXT && text.capacity() > MAX_TEXT {
-                        *text = text.as_str().to_owned();
-                    }
-                    text.capacity() <= MAX_TEXT
+            InspectQuery::Evaluate {
+                expression: text, ..
+            }
+            | InspectQuery::SetVariable {
+                value: EditValue::String(text) | EditValue::Scalar(text),
+                ..
+            } => {
+                // Never enqueue excess caller capacity.
+                if text.len() <= MAX_TEXT && text.capacity() > MAX_TEXT {
+                    *text = text.as_str().to_owned();
                 }
-                EditValue::Reference(_) => true,
-            },
+                text.capacity() <= MAX_TEXT
+            }
+            InspectQuery::SetVariable {
+                value: EditValue::Reference(_),
+                ..
+            } => true,
         };
         let mut inbox = self.0.lock();
         match inbox.state {
@@ -120,7 +127,7 @@ impl Stop {
         state: &mut S,
         mut prepare: impl FnMut(&mut S, InspectQuery) -> Result<T, DebugError>,
         mut finish: impl FnMut(&mut S, T) -> Reply,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<Option<StepRequest>, Cancelled> {
         // Registration may wake inline, before the first lock acquisition.
         let _subscription = cancel.subscribe(Waker::from(self.signal.clone()));
         let channel = &self.signal.channel;
@@ -142,7 +149,9 @@ impl Stop {
             let reply = prepared.and_then(|ready| finish(state, ready));
             let _ = request.reply.try_send(reply);
         }
-        cancel.check()
+        let request = inbox.step.take();
+        cancel.check()?;
+        Ok(request)
     }
 }
 
@@ -181,7 +190,7 @@ mod tests {
             pc: 1,
         };
         let stop = controller
-            .before_instruction(site, 1, &token)
+            .before_instruction(site, 1, &token, |_| unreachable!(), |_| unreachable!())
             .unwrap()
             .unwrap();
         let id = stop.id;

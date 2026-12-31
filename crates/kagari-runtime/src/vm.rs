@@ -15,7 +15,7 @@ pub(crate) mod futures;
 mod hashing;
 mod host;
 #[cfg(feature = "debugger")]
-mod inspect;
+pub(crate) mod inspect;
 mod interfaces;
 mod jit;
 pub(crate) mod native;
@@ -877,7 +877,7 @@ enum RunOutcome<T = Value> {
     Waiting(PendingAwait),
 }
 
-struct Execution<'a> {
+pub(crate) struct Execution<'a> {
     actor_data: &'a mut ActorData,
     image: &'a Revision,
     scratch: &'a mut Scratch,
@@ -959,6 +959,8 @@ impl<'a> Execution<'a> {
             .and_then(|()| self.run_sync(0, &mut fault_origin, Some(body)))
             .and_then(|returned| self.finish(returned));
         result.map_err(|fault| {
+            #[cfg(feature = "debugger")]
+            self.debug_trap(&fault, 0);
             let error = ExecutionError::at(fault, self.location(fault_origin));
             self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
             // Discard failed frames after recording the real initializer

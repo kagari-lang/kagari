@@ -11,7 +11,10 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus};
 #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
 use crate::{
-    debugger::{Breakpoint, DebugCommand, DebugError, DebugEvent, StopReason},
+    debugger::{
+        Breakpoint, DebugCommand, DebugError, DebugEvent, InspectQuery, InspectReply, Page,
+        StopReason,
+    },
     vm::{
         debug::DebugPoint,
         driver::join::{ColdJoin, JoinValue},
@@ -31,25 +34,27 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
     let product = compile(URI, SOURCE, OptLevel::None, &cancel);
     let [producer, branch] = ["produce", "observe"].map(|name| {
         let body = resume_of(&product, name);
-        let pc = product
+        let op = product
             .instructions(body)
             .unwrap()
             .iter()
             .find(|op| op.opcode == Opcode::Await)
-            .unwrap()
-            .next_pc;
-        (body.index() as u32, pc)
+            .unwrap();
+        (body.index() as u32, op.start_pc, op.next_pc)
     });
     let (image, [input, read, produce, observe]) = link(
         product,
         ["input", "read_first", "produce", "observe"],
         &cancel,
     );
-    let [producer, branch] = [producer, branch].map(|(body_index, pc)| Breakpoint {
-        image_id: image.revision.image_id(),
-        body_index,
-        pc,
-    });
+    let [[park, producer], [other, branch]] =
+        [producer, branch].map(|(body_index, start, next)| {
+            [start, next].map(|pc| Breakpoint {
+                image_id: image.revision.image_id(),
+                body_index,
+                pc,
+            })
+        });
     let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let (gate, done) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let value = run_root(&mut vm, &input, &[Argument::Scalar(3)], &cancel);
@@ -75,7 +80,7 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
     let endpoint = vm.listen_debugger(Default::default());
     endpoint.send(DebugCommand::Attach).unwrap();
     endpoint
-        .send(DebugCommand::SetBreakpoints(vec![producer, branch]))
+        .send(DebugCommand::SetBreakpoints(vec![park, other, branch]))
         .unwrap();
     let worker = thread::spawn(move || {
         let mut reject =
@@ -94,19 +99,39 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
         }
         vm.close_task_scope(&scope).unwrap();
     });
-    for expected in [producer, branch, branch] {
+    let mut parked = None;
+    for expected in [park, other, other, producer, branch, branch] {
         let DebugEvent::Stopped {
             id,
             reason,
             site,
             frame_count,
-        } = endpoint.recv().unwrap();
-        assert_eq!(
-            (reason, site, frame_count),
-            (StopReason::Breakpoint, expected, 1)
-        );
+            ..
+        } = endpoint.recv().unwrap()
+        else {
+            panic!("unexpected log output")
+        };
+        let expected_reason = if expected == producer {
+            StopReason::Step
+        } else {
+            StopReason::Breakpoint
+        };
+        assert_eq!((reason, site, frame_count), (expected_reason, expected, 1));
         assert!(joined.outcome().is_none());
-        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        let InspectReply::Stack { frames, .. } = endpoint
+            .inspect(id, InspectQuery::Stack(Page { start: 0, count: 1 }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let activation = frames[0].activation;
+        if site == park {
+            parked = Some(activation);
+            endpoint.send(DebugCommand::StepOver(id)).unwrap();
+        } else {
+            assert_eq!(Some(activation) == parked, site == producer);
+            endpoint.send(DebugCommand::Continue(id)).unwrap();
+        }
     }
     assert_eq!(endpoint.recv(), Err(DebugError::Closed));
     worker.join().unwrap();
@@ -212,6 +237,50 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
             .collect_with_weak(&[], |marked| assert!(!marked.is_marked(result_key)))
     }
     .unwrap();
+}
+
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+#[test]
+fn debugger_traps_on_the_resumed_producer_before_notifying_its_waiter() {
+    let cancel = CancellationToken::default();
+    let product = compile(URI, SOURCE, OptLevel::None, &cancel);
+    let body = resume_of(&product, "trap_after").index() as u32;
+    let (image, [producer, observe]) = link(product, ["trap_after", "observe_scalar"], &cancel);
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
+    let scope = vm.open_task_scope();
+    let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+    let cold = run_root(&mut vm, &producer, &[Argument::Ref(&gate)], &cancel);
+    let task = vm.start_script_task(&scope, &cold).unwrap();
+    let cold = run_root(&mut vm, &observe, &[Argument::Ref(&task)], &cancel);
+    let waiter = vm.start_task(&cold).unwrap();
+    let endpoint = vm.listen_debugger(Default::default());
+    endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint.send(DebugCommand::SetBreakOnTrap(true)).unwrap();
+    let worker = thread::spawn(move || {
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
+        assert!(completion.complete(Value::Scalar(1)).unwrap());
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+        vm.close_task_scope(&scope).unwrap();
+    });
+    let DebugEvent::Stopped {
+        id, site, reason, ..
+    } = endpoint.recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((reason, site.body_index), (StopReason::Trap, body));
+    assert!(waiter.outcome().is_none());
+    endpoint.send(DebugCommand::Continue(id)).unwrap();
+    assert_eq!(endpoint.recv(), Err(DebugError::Closed));
+    worker.join().unwrap();
+    let outcome = waiter.outcome().unwrap();
+    let Err(error) = outcome.as_ref() else {
+        panic!()
+    };
+    assert!(
+        matches!(&error.fault, Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::Overflow))
+    );
+    assert_eq!(error.location.as_ref().unwrap().pc, site.pc);
 }
 
 #[test]

@@ -43,7 +43,11 @@ fn sync_pause_and_continue_admit_only_one_dynamic_visit() {
         site,
         reason,
         frame_count,
-    } = endpoint.recv().unwrap();
+        ..
+    } = endpoint.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
     assert_eq!(reason, StopReason::Pause);
     assert_eq!(frame_count, 1);
     assert_eq!(site.pc, pcs[0]);
@@ -60,7 +64,10 @@ fn sync_pause_and_continue_admit_only_one_dynamic_visit() {
             site: hit,
             reason,
             ..
-        } = endpoint.recv().unwrap();
+        } = endpoint.recv().unwrap()
+        else {
+            panic!("unexpected log output")
+        };
         assert_eq!(reason, StopReason::Breakpoint);
         assert_eq!(hit, Breakpoint { pc: hit.pc, ..site });
         assert!(pcs.contains(&hit.pc));
@@ -90,13 +97,16 @@ fn stopped_sync_entry_wakes_on_effective_cancellation_without_automatic_polls() 
     let mut actor = program.runtime(RuntimeLimits::default());
     let endpoint = actor.listen_debugger();
     endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint.send(DebugCommand::SetBreakOnTrap(true)).unwrap();
     for expire in [false, true] {
         let cancel = CancellationToken::default();
         let watchdog = actor.arm_watchdog();
         endpoint.send(DebugCommand::Pause).unwrap();
         thread::scope(|scope| {
             let worker = scope.spawn(|| actor.run_entry(&cancel));
-            let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap();
+            let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
+                panic!("unexpected log output")
+            };
             if expire {
                 watchdog.expire();
             } else {

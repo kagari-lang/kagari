@@ -141,10 +141,22 @@ impl Execution<'_> {
                 execution.run_from(suffix.frames, &mut origin)
             });
         result.map_err(|fault| {
+            #[cfg(feature = "debugger")]
+            let interrupted = execution.debug_trap(&fault, suffix.frames);
             let location = (execution.scratch.frames.len() > suffix.frames)
                 .then(|| execution.location(origin))
                 .flatten();
             let error = ExecutionError::at(fault, location);
+            #[cfg(feature = "debugger")]
+            if interrupted {
+                // A provider can catch ordinary callback faults. Once the stop
+                // observes cancellation, neither recovery nor a new Host effect
+                // may erase that decision, even without automatic polls.
+                execution
+                    .scratch
+                    .reentry_failure
+                    .get_or_insert_with(|| Arc::new(error.clone()));
+            }
             execution.fail_initializers_from(suffix.frames, || {
                 initializer_failure(&error.fault, error.location.clone())
             });
@@ -234,6 +246,11 @@ impl Drop for Reentry<'_, '_> {
         self.execution.release_drive_guards();
         self.execution
             .fail_initializers_from(self.frames, abandoned_initializer);
+        // A provider can enter another sibling before the caller dispatches again.
+        #[cfg(feature = "debugger")]
+        if let Some(debugger) = &mut self.execution.debugger {
+            debugger.truncate(self.frames);
+        }
         let scratch = &mut self.execution.scratch;
         // Each nested machine invocation must unlink before its VM suffix
         // (including retained ingress leases) can be released.

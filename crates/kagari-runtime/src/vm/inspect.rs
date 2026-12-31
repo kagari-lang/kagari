@@ -2,6 +2,7 @@
 //! path against the published banks for each request. No slot crosses a request.
 
 mod edit;
+pub(crate) mod eval;
 mod value;
 
 use std::{collections::HashMap, mem::size_of, ops::Range, result};
@@ -12,7 +13,8 @@ use kagari_exec::abi::representation::SlotType;
 
 use self::{
     edit::Edit,
-    value::{Node, View},
+    eval::Expression,
+    value::{Data, Node, View},
 };
 use super::{CallFrame, Execution};
 use crate::debugger::{
@@ -50,6 +52,8 @@ impl Prepared {
 
 pub(super) struct Inspection<'a> {
     stop: StopId,
+    read_only: bool,
+    unpublished: usize,
     policy: InspectPolicy,
     interrupt: &'a CancellationToken,
     paths: Vec<Path>,
@@ -60,11 +64,15 @@ pub(super) struct Inspection<'a> {
 impl<'a> Inspection<'a> {
     pub(super) fn new(
         stop: StopId,
+        read_only: bool,
+        unpublished: usize,
         policy: InspectPolicy,
         interrupt: &'a CancellationToken,
     ) -> Self {
         Self {
             stop,
+            read_only,
+            unpublished,
             policy,
             interrupt,
             paths: Vec::new(),
@@ -123,13 +131,29 @@ impl<'a> Inspection<'a> {
         let checkpoint = self.paths.len();
         let result = match query {
             InspectQuery::Stack(page) => self.stack(exec, page),
+            InspectQuery::Locals { depth, .. } | InspectQuery::Evaluate { depth, .. }
+                if depth < self.unpublished =>
+            {
+                Err(DebugError::Unavailable)
+            }
             InspectQuery::Locals { depth, page } => self.locals(exec, depth, page),
             InspectQuery::Children {
                 parent,
                 page,
                 invoke_getters,
             } => self.children(exec, parent, page, invoke_getters),
+            InspectQuery::Evaluate { depth, expression } => {
+                frame_at(exec, depth)?;
+                let value = Expression::parse(&expression)
+                    .and_then(|expr| expr.evaluate(exec, depth, self.policy))
+                    .map_err(DebugError::evaluation)?;
+                self.charge(value.len())?;
+                Ok(InspectReply::Evaluated(label(&value)?))
+            }
             InspectQuery::SetVariable { target, value } => {
+                if self.read_only {
+                    return Err(DebugError::ReadOnly);
+                }
                 return self.prepare_edit(exec, target, value).map(Prepared::Edit);
             }
             InspectQuery::ReleaseHandles => {
@@ -188,6 +212,11 @@ impl<'a> Inspection<'a> {
                 None => None,
             };
             frames.push(StackFrame {
+                activation: exec
+                    .debugger
+                    .as_ref()
+                    .expect("stopped actor")
+                    .activation(depth),
                 depth,
                 site,
                 epoch: symbols.image.epoch,
@@ -240,13 +269,23 @@ impl<'a> Inspection<'a> {
                 record,
                 children: Vec::new(),
             };
+            let storage = &body.debug_local_type(record).storage;
             let binding = Binding {
                 kind: local.kind,
                 mutable: local.mutable,
                 lexical_depth: local.depth,
-                cell: matches!(body.debug_local_type(record).storage, SlotType::Cell(_)),
+                cell: matches!(storage, SlotType::Cell(_)),
             };
-            let node = view.local(&path)?;
+            // Parking can omit an individual watch-only edge. Keep its row and
+            // type, but never turn the missing home into an editable place.
+            let node = match view.local(&path) {
+                Err(DebugError::Unavailable) => Node {
+                    ty: storage.semantic_type().clone(),
+                    data: Data::Missing("<unavailable>"),
+                    place: None,
+                },
+                result => result?,
+            };
             variables.push(self.variable(&view, path, label(&local.name)?, node, Some(binding))?);
         }
         Ok(InspectReply::Variables { total, variables })
@@ -300,7 +339,7 @@ impl<'a> Inspection<'a> {
             handle: self.handle(path)?,
             children,
             indexed,
-            writable: node.place.is_some(),
+            writable: !self.read_only && node.place.is_some(),
             binding,
         })
     }

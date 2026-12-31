@@ -10,12 +10,68 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    debugger::{DebugCommand, DebugEvent, InspectPolicy, InspectQuery, InspectReply, Page},
+    debugger::{
+        DebugCommand, DebugEndpoint, DebugEvent, InspectPolicy, InspectQuery, InspectReply, Page,
+    },
     host::HostFault,
-    vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus},
+    vm::{
+        Argument, Execution, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus,
+        parking::ParkedChain,
+    },
 };
 
 use super::{link_fixture, retention_fixture, run_ref};
+
+pub(super) fn inspect_restored(
+    exec: &mut Execution<'_>,
+    chain: &ParkedChain,
+    endpoint: DebugEndpoint,
+) {
+    exec.scratch.clear();
+    chain.restore(exec).unwrap();
+    endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint.send(DebugCommand::SetBreakOnTrap(true)).unwrap();
+    let client = thread::spawn(move || {
+        let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
+            panic!()
+        };
+        let page = Page {
+            start: 0,
+            count: 16,
+        };
+        let InspectReply::Variables { total, variables } = endpoint
+            .inspect(id, InspectQuery::Locals { depth: 0, page })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(total, variables.len());
+        let local = |name: &str| variables.iter().find(|var| var.name == name).unwrap();
+        let player = local("player");
+        assert_eq!(player.value, "<unavailable>");
+        assert!(!player.writable && player.children == 0);
+        assert_eq!(local("marker").value, "37");
+        let InspectReply::Variables { variables, .. } = endpoint
+            .inspect(
+                id,
+                InspectQuery::Children {
+                    parent: local("wrapped").handle,
+                    page,
+                    invoke_getters: false,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(variables.len(), 2);
+        assert_eq!(variables[0].children, 2);
+        assert_eq!(variables[1].value, "<unavailable>");
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+    });
+    exec.debug_trap(&Fault::InvalidCompletion, 0);
+    client.join().unwrap();
+}
 
 #[test]
 fn resumed_proxy_cannot_inspect_the_replacement_after_revocation() {
@@ -55,7 +111,9 @@ fn resumed_proxy_cannot_inspect_the_replacement_after_revocation() {
     endpoint.send(DebugCommand::Attach).unwrap();
     endpoint.send(DebugCommand::Pause).unwrap();
     let worker = thread::spawn(move || vm.drive_watched(None));
-    let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap();
+    let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
+        panic!("unexpected log output")
+    };
     let page = Page { start: 0, count: 8 };
     let InspectReply::Variables { variables, .. } = endpoint
         .inspect(id, InspectQuery::Locals { depth: 0, page })

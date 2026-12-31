@@ -90,10 +90,6 @@ flowchart TD
 
 See [actor control](../spec/debugger.md#actor-control) for dispatch and stop lifetime.
 
-- **Trap breakpoints:** pause before `Reentry` cleanup, `fail_initializers` or
-  scheduler result retirement when a valid published frame exists; continuing
-  propagates the original `Fault` without retrying committed effects.
-
 See [stopped frames and edits](../spec/debugger.md#stopped-frames-and-edits) for inspection authority.
 
 - **Critical D02 GC invariant (parked inspection during a live stop):**
@@ -127,16 +123,6 @@ See [stopped frames and edits](../spec/debugger.md#stopped-frames-and-edits) for
   images. Preserve eager/Debuggable metadata on patches without upgrading
   previously prepared `Execution`-only frames in place.
 
-### 5. Tier 1 and deferred Tier 2 evaluation
-
-- **Tier 1 in `D01`–`D02` (compiler-independent):** parse a restricted
-  expression AST on breakpoint install and evaluate locally on the paused
-  thread (identifiers, checked `.field`/`[index]`/`.len()`, primitive literals,
-  short-circuit booleans, body-policy scalar arithmetic, comparisons,
-  conditional breakpoints, hit counts, logpoint interpolation). Never invoke
-  Script operators/methods, cold statics or ordinary Host getters; evaluate in
-  deterministic order (`match -> hit count -> hit condition -> condition ->
-  logpoint or stop`) and stop with a diagnostic on condition errors by default.
 ## Remaining steps and acceptance
 
 Implement **`D01` -> `D02`** in reviewable commits, updating owning specs
@@ -145,7 +131,6 @@ before changing behavior. Keep `D03` and `D04` deferred.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **D01.4 · Stepping, traps & Tier 1** | Activation-aware `StepInto`/`StepOver`/`StepOut` (24 B `CallFrame` intact); pre-unwind trap breakpoints; Tier 1 evaluator, conditional breakpoints, hit counts, logpoints and `RunToCursor`. | Recursive `StepOver`, reentry step, unrelated-branch breakpoint isolation, condition-error stop, and zero Runtime dependency on DAP/compiler/Std pass. |
 | **D02.1 · `kagari-dap` crate** | Standalone DAP crate (`Content-Length` framing, capabilities, integer wire ID maps, stdio & loopback TCP transports, request/queue budgets, shutdown/detach). | In-memory protocol transcript tests and `check_features.py` isolation (minimal SDK, `debugger`, `debug-server`, Web, Runtime) pass. |
 | **D02.2 · SDK & CLI integration** | Optional `kagari/{debugger,debug-server}`, `EngineBuilder::with_debug_server`, default `Debuggable` + `OptLevel::Debug` launch policy, validated source catalog, `kg dap` / `kg debug` with isolated stdio output. | Launch & loopback TCP attach tests pass; artifact URIs never read arbitrary host paths; `Execution`-only vs `Debuggable` vs `Release` capabilities verified. |
 | **D02.3 · Async threads & reload** | Active + parked task threads (`TaskId`/sync ID), step preservation across `await`, **active-`Execution` parked inspection** (forced-GC safe), reload breakpoint re-resolution without mid-stop adoption, session `sourceReference` catalog. | Forced GC while inspecting parked aggregate from a live stop, await resume without repeated operand effects, and live reload while stopped pass. |

@@ -414,7 +414,16 @@ impl<'a, 'vm> View<'a, 'vm> {
         let start = at.plus(field.first);
         match &field.part {
             Part::Scalar(_) => Ok(Data::Scalar(self.exec.scratch.scalars[start.scalars])),
-            Part::Root => Data::returned(Returned::Ref(self.exec.scratch.refs[start.roots])),
+            Part::Root => {
+                let slot = self.exec.scratch.refs[start.roots];
+                // A restored watch-only aggregate can lose one scoped edge
+                // without losing its other fields. Flat fields are read-only.
+                Ok(if slot.is_null() {
+                    Data::Missing("<unavailable>")
+                } else {
+                    Data::Ref(slot)
+                })
+            }
             Part::Value(child) => Ok(Data::Flat(start, child.clone())),
         }
     }

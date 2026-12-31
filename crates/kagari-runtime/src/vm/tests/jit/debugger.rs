@@ -45,7 +45,10 @@ fn listening_and_detached_private_branches_leave_shared_peer_jit_enabled() {
         reason,
         frame_count,
         ..
-    } = endpoint.recv().unwrap();
+    } = endpoint.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
     assert_eq!(
         (hit, reason, frame_count),
         (site, StopReason::Breakpoint, 2)

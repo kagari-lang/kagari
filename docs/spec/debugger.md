@@ -72,6 +72,38 @@ point with fewer frames. Only the first match returns `true`. Observations
 of other roots do not consume it. A step can survive a wait between drives;
 it neither guarantees another point nor stops execution on a match.
 
+### Interactive stepping and traps
+
+Interactive Into selects the next dynamic instruction on the selected
+execution. Over skips descendants until the originating activation or its
+caller runs; Out requires return to an ancestor. Recursion and synchronous
+Host reentry create distinct activations. Await preserves identity across
+drives. Another task can hit a breakpoint without consuming this step.
+Run-to-cursor selects a temporary exact instruction on the chosen execution.
+Continue consumes only the current occurrence. A return with no successor
+does not manufacture a stop.
+
+When enabled, trap stops expose a published failing frame before reentry,
+initializer or task cleanup. The stop is read-only. Continuing propagates
+the original fault, without retrying an instruction or undoing effects.
+Cancellation must release a stop, never trigger a second trap wait.
+
+## Tier 1 evaluation
+
+Parse restricted expressions before installing conditions and log templates.
+Resolve initialized names, verified fields and intrinsic indexes in the
+selected frame. Support primitive literals, intrinsic length, comparisons,
+short-circuit booleans and scalar arithmetic under the selected body's
+integer policy. Bound input, nesting, evaluation work and output. Reject
+assignment, arbitrary calls, overloaded operators, static initialization,
+Host getters and user formatting. Missing values and invalid operations are
+errors, not false. Neither evaluation nor interpolation can modify a binding.
+
+For each dynamic site match, increment its hit count, apply the hit filter,
+then evaluate its boolean condition. A matching logpoint emits bounded
+output instead of stopping. A condition or interpolation error stops with
+a diagnostic. Log traffic must not prevent stop delivery or detach.
+
 ## Safe Debug Points
 
 Observation refers to the final verified executable, not historical MIR

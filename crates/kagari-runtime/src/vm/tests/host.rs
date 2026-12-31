@@ -474,6 +474,8 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
         let resume = linked.revision.code.resolved(factory).child(entry);
         let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let mut hp = 12_i32;
+        #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+        let endpoint = vm.listen_debugger(Default::default());
         vm.host
             .as_mut()
             .unwrap()
@@ -526,7 +528,7 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     cancel: &cancel,
                     host: Some(access),
                     #[cfg(feature = "debugger")]
-                    debugger: None,
+                    debugger: vm.debugger.as_deref_mut(),
                     before_instruction: Some(&mut observe),
                 };
                 execution
@@ -594,6 +596,8 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     assert!(watch("player").ty().is_none());
                     assert_eq!(watch("marker").scalar::<i32>(), Some(37));
                     execution.heap.set_heap_limit(usize::MAX);
+                    #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+                    debugger::inspect_restored(&mut execution, &chain, endpoint);
                 }
             })
             .unwrap();
