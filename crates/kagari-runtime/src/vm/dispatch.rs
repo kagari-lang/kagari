@@ -28,7 +28,6 @@ use kagari_types::{
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, Reply, ScriptCall},
-    closures::ClosureDispatch,
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
@@ -566,12 +565,9 @@ impl<'image> Execution<'image> {
                             });
                             self.publish_site(pc!(), call);
                             if batch_dynamic
-                                && let Some(entered) =
+                                && let Some(target) =
                                     self.try_call_active_closure(body, instruction, native_enabled)?
                             {
-                                let ClosureDispatch::Active(target) = entered else {
-                                    continue 'frame;
-                                };
                                 let child = current!();
                                 resume!(child.pc, target);
                             }

@@ -109,20 +109,45 @@ impl ClosureTarget {
 // copies just one path when a private draft first edits a shared page.
 const PAGE: usize = 64;
 
-#[derive(Debug, Clone, Default)]
-pub(super) struct BindingPages(VectorSync<Vec<ActiveSlot>>);
+#[derive(Debug, Clone)]
+pub(super) struct Pages<T: Clone>(VectorSync<Vec<T>>);
 
-impl BindingPages {
+impl<T: Clone> Default for Pages<T> {
+    fn default() -> Self {
+        Self(VectorSync::default())
+    }
+}
+
+pub(super) type BindingPages = Pages<ActiveSlot>;
+
+impl<T: Clone> Pages<T> {
     pub(super) fn len(&self) -> usize {
         self.0
             .last()
             .map_or(0, |last| (self.0.len() - 1) * PAGE + last.len())
     }
 
-    pub(super) fn get(&self, slot: usize) -> Option<&ActiveSlot> {
+    pub(super) fn get(&self, slot: usize) -> Option<&T> {
         self.0.get(slot / PAGE)?.get(slot % PAGE)
     }
 
+    pub(super) fn get_mut(&mut self, slot: usize) -> Option<&mut T> {
+        self.0.get_mut(slot / PAGE)?.get_mut(slot % PAGE)
+    }
+
+    pub(super) fn push(&mut self, slot: T) -> Result<(), LinkError> {
+        if self.0.last().is_none_or(|page| page.len() == PAGE) {
+            self.0.push_back_mut(Vec::new());
+        }
+        let page = self.0.get_mut(self.0.len() - 1).expect("last binding page");
+        page.try_reserve(1)
+            .map_err(|_| LinkError::Allocation("binding page"))?;
+        page.push(slot);
+        Ok(())
+    }
+}
+
+impl BindingPages {
     /// The verifier orders additions after existing slots. Replacements
     /// preserve the original handle identity and all prior callable demands.
     pub(super) fn install(
@@ -159,20 +184,5 @@ impl BindingPages {
                 .expect("resolved slot")
                 .named_callable = true;
         }
-    }
-
-    pub(super) fn get_mut(&mut self, slot: usize) -> Option<&mut ActiveSlot> {
-        self.0.get_mut(slot / PAGE)?.get_mut(slot % PAGE)
-    }
-
-    fn push(&mut self, slot: ActiveSlot) -> Result<(), LinkError> {
-        if self.0.last().is_none_or(|page| page.len() == PAGE) {
-            self.0.push_back_mut(Vec::new());
-        }
-        let page = self.0.get_mut(self.0.len() - 1).expect("last binding page");
-        page.try_reserve(1)
-            .map_err(|_| LinkError::Allocation("binding page"))?;
-        page.push(slot);
-        Ok(())
     }
 }

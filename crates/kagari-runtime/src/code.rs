@@ -56,7 +56,7 @@ use self::{
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
-    machine::Addresses,
+    machine::{Addresses, BodyAddress},
     native::{AdmittedNatives, NativeDispatch, NativeProviders, NativeSlots, NativeTargets},
     reload::{Catalog, descriptions::Labels},
     slots::BindingPages,
@@ -304,7 +304,7 @@ pub(crate) struct Resolved<'a> {
 #[derive(Debug)]
 pub(crate) struct ProgramImage {
     pub(crate) descriptors: Arc<Descriptors>,
-    addresses: Option<Addresses>,
+    addresses: Addresses,
     active_funcs: BindingPages,
     closure_tags: Option<ClosureTags>,
     pub(super) overflow: OverflowPolicy,
@@ -587,10 +587,8 @@ impl Published {
         let storage_layouts = parts.storage_layouts;
         let known_receivers = parts.known_receivers;
         let closure_tags = ClosureTags::link(None, &projected, &mut bodies, cancel)?;
-        let mut addresses = code.native().then(Addresses::default);
-        if let Some(index) = &mut addresses {
-            index.assign(&mut bodies, &mut projected, cancel)?;
-        }
+        let mut addresses = Addresses::default();
+        addresses.assign(code.native(), &mut bodies, &mut projected, cancel)?;
         let leaves = code.initial_leaves(&projected, &slots.wire_to_stable, &interfaces, cancel)?;
         let interface_slots = interface_link.finish();
 
@@ -617,17 +615,15 @@ impl Published {
         #[cfg(test)]
         natives
             .dispatch
-            .bind_helpers(None, &owners, addresses.as_mut(), cancel)?;
+            .bind_helpers(None, &owners, &mut addresses, cancel)?;
         let active_funcs = slots.bind(&owners, image_id, &named, labels, cancel)?;
-        if let Some(index) = &mut addresses {
-            index.insert(
-                &owners,
-                &slots.wire_to_stable,
-                &statics,
-                &mut projected,
-                cancel,
-            )?;
-        }
+        addresses.insert(
+            &owners,
+            &slots.wire_to_stable,
+            &statics,
+            &mut projected,
+            cancel,
+        )?;
         natives.dispatch.specialize(
             &mut projected,
             &owners,
@@ -762,7 +758,7 @@ pub(super) struct ClosureSite {
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
-    pub(crate) native_index: Option<BodyIndex>,
+    address: BodyAddress,
     pub(crate) aot: OnceLock<Box<MachineCode>>,
     pub(super) values: Option<Box<Frame>>,
     pub(super) local_refs: usize,
@@ -971,6 +967,7 @@ impl PreparedFunc {
                 }
             }
         }
+        let wire = BodyIndex::from_wire(facts.wire);
         let groups = facts.groups;
         let decoded = facts.decoded;
         let native_roots = facts.native_roots.take();
@@ -1026,7 +1023,7 @@ impl PreparedFunc {
             scalar_param_count: frame.scalar_params,
             boundary,
             closure_tag: None,
-            native_index: None,
+            address: BodyAddress::Vm(wire),
             aot: OnceLock::new(),
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();

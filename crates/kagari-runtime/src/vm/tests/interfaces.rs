@@ -439,6 +439,13 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         &cancel,
     );
     let draft = reverse_wire_tables(draft);
+    // A diagnostic names the definition in the patch, even when a
+    // recycled active address differs from its position in the batch.
+    let invoke_ordinal = draft
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("invoke"))
+        .unwrap();
     assert_ne!(draft.modules[0].vtables[0], original_wire_zero);
     let current = patch::prepare(&before, &with_operands(&before, draft), &cancel).unwrap();
     shared.publish(current).unwrap();
@@ -530,13 +537,9 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         panic!("wrong interface witness was accepted")
     };
     assert!(matches!(error.fault, Fault::InvalidInterface));
-    assert_eq!(
-        error.location.unwrap().body,
-        vm.view
-            .revision
-            .body_index(vm.view.revision.resolve_named(&invoke).unwrap())
-            .unwrap()
-    );
+    let location = error.location.unwrap();
+    assert_eq!(location.image_id, vm.view.revision.image_id());
+    assert_eq!(location.body.index() as usize, invoke_ordinal);
 }
 
 #[test]

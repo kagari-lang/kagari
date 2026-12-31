@@ -1,14 +1,36 @@
-//! Native faults and closure constructors name bodies in the adopted view.
-//! Ordinary slots do not cover generated children. Reuse holes only in a
-//! new publication.
+//! The active root maps compact addresses to all reachable bodies.
+//! Only native-enabled images use them for machine code. A later root
+//! can reuse holes without disturbing exact selections in older roots.
 use super::{
     BodyIndex, BodyRef, LinkError, PreparedFunc, StaticBinding, WireSlots, patch::ChangedFacts,
-    poll, units::Unit,
+    poll, slots::Pages, units::Unit,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::JitBody;
 use rpds::VectorSync;
 use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum BodyAddress {
+    Vm(BodyIndex),
+    Native(BodyIndex),
+}
+
+impl PreparedFunc {
+    #[inline]
+    pub(crate) fn active_index(&self) -> BodyIndex {
+        match self.address {
+            BodyAddress::Vm(index) | BodyAddress::Native(index) => index,
+        }
+    }
+
+    pub(crate) fn native_index(&self) -> Option<BodyIndex> {
+        match self.address {
+            BodyAddress::Vm(_) => None,
+            BodyAddress::Native(index) => Some(index),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Address {
@@ -19,19 +41,36 @@ struct Address {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Addresses {
-    rows: VectorSync<Option<Address>>,
+    rows: Pages<Option<Address>>,
     free: VectorSync<BodyIndex>,
 }
 
-fn address(body: &PreparedFunc) -> BodyIndex {
-    body.native_index.expect("native body address")
-}
-
 fn head(unit: &Unit) -> BodyIndex {
-    address(&unit.members()[0].1)
+    unit.members()[0].1.active_index()
 }
 
 impl Addresses {
+    /// A heap-only mock has a single member and no escaping owners.
+    #[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
+    pub(super) fn edit_fixture(
+        &mut self,
+        binding: &mut BodyRef,
+        edit: impl FnOnce(&mut PreparedFunc),
+    ) {
+        let local = binding.local();
+        let row = self
+            .rows
+            .get_mut(binding.function().active_index().index() as usize)
+            .unwrap();
+        let users = row.take().unwrap().users;
+        let unit = Arc::get_mut(&mut binding.unit).unwrap();
+        edit(unit.body_mut(local).unwrap());
+        *row = Some(Address {
+            target: binding.clone(),
+            users,
+        });
+    }
+
     pub(super) fn get(&self, index: BodyIndex) -> Option<&BodyRef> {
         let row = self.rows.get(index.0 as usize)?.as_ref()?;
         Some(&row.target)
@@ -69,11 +108,11 @@ impl Addresses {
             }
             for (_, body) in owner.members() {
                 poll(cancel)?;
-                let key = address(body);
+                let key = body.active_index();
                 if let Some(changes) = &mut changes {
                     changes.retire(self.get(key).unwrap().id(), key.index());
                 }
-                self.rows.set_mut(key.0 as usize, None);
+                *self.rows.get_mut(key.0 as usize).expect("assigned address") = None;
                 self.free.push_back_mut(key);
             }
         }
@@ -82,6 +121,7 @@ impl Addresses {
 
     pub(super) fn assign(
         &mut self,
+        native: bool,
         bodies: &mut [PreparedFunc],
         projected: &mut [Option<JitBody>],
         cancel: &CancellationToken,
@@ -94,10 +134,14 @@ impl Addresses {
             } else {
                 let index =
                     u32::try_from(self.rows.len()).map_err(|_| LinkError::FunctionSlotLimit)?;
-                self.rows.push_back_mut(None);
+                self.rows.push(None)?;
                 BodyIndex(index)
             };
-            body.native_index = Some(index);
+            body.address = if native {
+                BodyAddress::Native(index)
+            } else {
+                BodyAddress::Vm(index)
+            };
             if let Some(Some(input)) = projected.get_mut(i) {
                 input.ssa.origin = Some(index.0);
             }
@@ -120,23 +164,20 @@ impl Addresses {
             } else {
                 for (member, (_, body)) in unit.members().iter().enumerate() {
                     poll(cancel)?;
-                    let key = address(body);
-                    self.rows.set_mut(
-                        key.0 as usize,
-                        Some(Address {
-                            target: BodyRef {
-                                member,
-                                unit: Arc::clone(unit),
-                            },
-                            users: usize::from(key == root),
-                        }),
-                    );
+                    let key = body.active_index();
+                    *self.rows.get_mut(key.0 as usize).expect("assigned address") = Some(Address {
+                        target: BodyRef {
+                            member,
+                            unit: Arc::clone(unit),
+                        },
+                        users: usize::from(key == root),
+                    });
                 }
                 for child in unit.children() {
                     poll(cancel)?;
                     pending
                         .try_reserve(1)
-                        .map_err(|_| LinkError::Allocation("native edges"))?;
+                        .map_err(|_| LinkError::Allocation("active edges"))?;
                     pending.push(child);
                 }
             }
@@ -167,7 +208,7 @@ impl Addresses {
         for (i, unit) in units.iter().enumerate() {
             poll(cancel)?;
             if slots[i].is_none() {
-                let key = address(unit.body(BodyIndex(i as u32)).unwrap());
+                let key = unit.body(BodyIndex(i as u32)).unwrap().active_index();
                 if self.get(key).is_none() {
                     self.free.push_back_mut(key);
                     if let Some(input) = projected.get_mut(i) {

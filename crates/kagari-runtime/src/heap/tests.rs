@@ -691,41 +691,31 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     // SAFETY: model successful admission of this live receiver at one
     // verified slot. Failed validation at a second slot must not publish.
     unsafe {
-        assert_eq!(
-            heap.active_callable(slot, image, site, |_| Some(body))
-                .map(|(id, owner)| (
-                    id,
-                    Arc::ptr_eq(&owner.unwrap().body.unit, &old_code.upgrade().unwrap())
-                )),
-            Some((body, true))
-        );
+        let Some(Callable::Generated(owner)) = heap.active_callable(slot, image, site, |_| true)
+        else {
+            panic!("expected generated closure")
+        };
+        assert_eq!(owner.body.local(), body);
+        assert!(Arc::ptr_eq(&owner.body.unit, &old_code.upgrade().unwrap()));
         let other = CallerSlot { source: 1, ..site };
-        assert_eq!(
-            heap.active_callable(slot, image, other, |_| None)
-                .map(|target| target.0),
-            None
-        );
-        assert_eq!(
-            heap.active_callable(slot, image, other, |_| None)
-                .map(|target| target.0),
-            None
-        );
-        assert_eq!(
+        for _ in 0..2 {
+            assert!(
+                heap.active_callable(slot, image, other, |_| false)
+                    .is_none()
+            );
+        }
+        assert!(
             heap.active_callable(slot, image.wrapping_add(1), site, |_| panic!("stale image"))
-                .map(|target| target.0),
-            None
+                .is_none()
         );
     }
 
     // SAFETY: the registered callable is live and rooted by the first sweep.
     unsafe { heap.collect(&[slot]) }.unwrap();
     // SAFETY: the rooted callable survived collection and is still readable.
-    assert_eq!(
-        unsafe {
-            heap.active_callable(slot, image, site, |_| panic!("lost live proof"))
-                .map(|target| target.0)
-        },
-        Some(body)
+    assert!(
+        matches!(unsafe { heap.active_callable(slot, image, site, |_| panic!("lost live proof")) },
+        Some(Callable::Generated(owner)) if owner.body.local() == body)
     );
     // SAFETY: the successful lookup above cannot collect.
     let target = unsafe { heap.callable(slot) };

@@ -172,9 +172,7 @@ impl Published {
                 if old.named_callable {
                     named.insert(wire);
                 }
-                if let Some(index) = &mut addresses {
-                    index.remove(&old.target.unit, changes.as_mut(), cancel)?;
-                }
+                addresses.remove(&old.target.unit, changes.as_mut(), cancel)?;
             }
         }
         // Only an installed fixed pair can justify removing the protocol
@@ -261,9 +259,12 @@ impl Published {
             &mut prepared.bodies,
             cancel,
         )?;
-        if let Some(index) = &mut addresses {
-            index.assign(&mut prepared.bodies, &mut prepared.projected, cancel)?;
-        }
+        addresses.assign(
+            code.native(),
+            &mut prepared.bodies,
+            &mut prepared.projected,
+            cancel,
+        )?;
         control::select_calls(
             &mut prepared.bodies,
             &parts.known_receivers,
@@ -289,12 +290,10 @@ impl Published {
         natives.dispatch.bind_helpers(
             Some(&self.revision.code.natives),
             &units,
-            addresses.as_mut(),
+            &mut addresses,
             cancel,
         )?;
-        if let Some(index) = &mut addresses {
-            index.insert(&units, &slots, &additions, &mut prepared.projected, cancel)?;
-        }
+        addresses.insert(&units, &slots, &additions, &mut prepared.projected, cancel)?;
         let statics = statics::install(Some(self), additions, &units, &descriptors, cancel)?;
         let mut active_funcs = self.revision.code.active_funcs.clone();
         for (ordinal, unit) in units.iter().enumerate() {

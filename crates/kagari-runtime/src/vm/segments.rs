@@ -80,7 +80,7 @@ impl<'view> NativeSegment<'view> {
             scratch.images[ingress.image as usize - 1]
                 .body
                 .function()
-                .native_index
+                .native_index()
                 .expect("retained JIT address")
         };
         Self {

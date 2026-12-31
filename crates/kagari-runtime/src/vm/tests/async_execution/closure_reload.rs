@@ -239,7 +239,7 @@ fn compile_consumer(shared: &SharedProgram, batches: &mpsc::Receiver<Batch>) -> 
         let input = view
             .as_ref()
             .unwrap()
-            .lookup(body.native_index.unwrap().index(), None)
+            .lookup(body.native_index().unwrap().index(), None)
             .unwrap();
         for _ in 0..128 {
             backend.sample_body(input, None, false);

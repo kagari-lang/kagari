@@ -166,7 +166,7 @@ impl<'drive> Execution<'drive> {
             && let Some(tiered) = code.backend()
             && tiered.sampling()
             && let Some(&frame) = self.scratch.frames.last()
-            && let Some(address) = entry.unwrap_or_else(|| self.body(frame)).native_index
+            && let Some(address) = entry.unwrap_or_else(|| self.body(frame)).native_index()
             && let Some(body) = state.view.and_then(|view| {
                 view.lookup(
                     address.index(),

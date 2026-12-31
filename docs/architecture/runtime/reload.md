@@ -143,8 +143,9 @@ The immutable prefix replaces delivery queues and actor registration.
 The [ordinary route](../../../crates/kagari-runtime/src/code/selection.rs)
 borrows a stable slot's `BodyRef` and the adopted descriptors. The
 [lexical linker](../../../crates/kagari-runtime/src/code/units.rs) collapses
-cycles and preserves sorted sparse body ordinals. The defining image and
-ordinal form a `BodyId`. Sibling drafts with the same epoch get distinct
+cycles and preserves sorted sparse body ordinals. A body reference stores
+the immutable member index. The member supplies both the function and
+its definition-local ordinal. The defining image and ordinal form a `BodyId`. Sibling drafts with the same epoch get distinct
 image IDs. Ordinary edges own no definitions. Iterative destruction
 detaches each last owner's outgoing edges before dropping it.
 
@@ -208,10 +209,19 @@ the validated image, storage owner and origin map. Reading a hit needs
 no lock, weak upgrade or ownership transfer. Missing optional entries
 leave the same selected body executable in the VM.
 
-[Native addresses](../../../crates/kagari-runtime/src/code/machine.rs)
-are compact operands for ABI transfers, fault locations and projection
-relocation within one root. Reusing a number cannot select another
-definition's machine code. An AOT mount owns required code separately.
+The [active directory](../../../crates/kagari-runtime/src/code/machine.rs)
+uses the same persistent pages as ordinary bindings. It covers reachable
+generated bodies as well as ordinary targets. A generated closure may
+borrow its body from the adopted image after signature or constructor
+validation when the descriptor image and exact member match and the
+call needs no frame conversion. Otherwise its selection owns the frame.
+For example, if B reuses A's closure address for a new function, the
+closure keeps A's body and layouts while its ordinary calls select B.
+
+Only native-enabled images supply addresses for ABI transfers, fault
+locations and projection relocation. Pure interpretation needs no
+machine entries, projections, tier state or closure tags. An AOT mount
+owns required code separately.
 
 ### Verified compiler inputs
 

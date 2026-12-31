@@ -117,11 +117,10 @@ pub(crate) fn describe_closure(
     counts: [usize; 2],
 ) {
     let active = root.active_funcs.get_mut(body.index() as usize).unwrap();
-    let local = active.target.local();
-    let unit = Arc::get_mut(&mut active.target.unit).unwrap();
-    let target = unit.body_mut(local).unwrap();
-    target.closure_tag = Some(super::Tag::fixture(tag));
-    target.closure_captures = Some(counts);
+    root.addresses.edit_fixture(&mut active.target, |target| {
+        target.closure_tag = Some(super::Tag::fixture(tag));
+        target.closure_captures = Some(counts);
+    });
 }
 
 pub(crate) fn calling_product(helper: TypedConstant, renumber: bool) -> CompactProgram {

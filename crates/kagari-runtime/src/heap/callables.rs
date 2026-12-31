@@ -120,11 +120,11 @@ impl GcHeap {
         receiver: GcSlot,
         image: u64,
         site: CallerSlot,
-        verify: impl FnOnce(Callable<&Selection>) -> Option<BodyIndex>,
-    ) -> Option<(BodyIndex, Option<&Selection>)> {
+        verify: impl FnOnce(&Selection) -> bool,
+    ) -> Option<Callable<&Selection>> {
         // SAFETY: the caller keeps the exact typed receiver live.
         if let Some(slot) = unsafe { read_named(receiver) } {
-            return Some((verify(Callable::Named(slot))?, None));
+            return Some(Callable::Named(slot));
         }
         // SAFETY: the verified callable stays live through the signature check.
         let entry = unsafe { self.callables.lookup(receiver) }?;
@@ -132,10 +132,12 @@ impl GcHeap {
             return None;
         }
         if entry.checked.get() != Some(site) {
-            verify(Callable::Generated(&entry.lease))?;
+            if !verify(&entry.lease) {
+                return None;
+            }
             entry.checked.set(Some(site));
         }
-        Some((entry.lease.body.local(), Some(&entry.lease)))
+        Some(Callable::Generated(&entry.lease))
     }
 }
 

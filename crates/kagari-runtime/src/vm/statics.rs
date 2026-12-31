@@ -153,7 +153,7 @@ impl Execution<'_> {
         // The active native directory includes every initializer. An earlier
         // recipe still needs its own descriptor view for generated children.
         let (index, retained) = if recipe.image_id() == self.image.image_id()
-            && let Some(address) = body.native_index
+            && let Some(address) = body.native_index()
         {
             (address, None)
         } else {

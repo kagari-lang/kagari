@@ -1,6 +1,7 @@
-use std::slice;
+use std::{ptr, slice};
 
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
+use kagari_exec::ids::FunctionRef;
 use kagari_types::{callable::Signature, ty::TyKind};
 
 use crate::{
@@ -112,14 +113,14 @@ impl<'image> Execution<'image> {
     /// Reuse the verified constructor or the receiver's exact-image
     /// signature proof. A retained receiver still needs full resolution.
     #[inline]
-    fn active_closure<'a>(
+    fn active_closure(
         image: &'image Revision,
-        heap: &'a GcHeap,
+        heap: &GcHeap,
         caller_body: &PreparedFunc,
         caller: CallFrame,
         instruction: &PreparedInstruction,
         receiver: GcSlot,
-    ) -> Option<ResolvedClosure<'image, 'a>> {
+    ) -> Option<(BodyIndex, &'image PreparedFunc)> {
         if caller.image != 0 {
             return None;
         }
@@ -128,37 +129,24 @@ impl<'image> Execution<'image> {
             source: instruction.a(),
         };
         let exact = caller_body.closure_site(site.source).exact;
-        let mut named = None;
         // SAFETY: this verified caller roots the receiver through handoff.
         // Its unique constructor already establishes the signature.
-        let (_, owner) = unsafe {
-            heap.active_callable(receiver, image.image_id(), site, |target| match target {
-                Callable::Named(slot) => {
-                    let (index, body) = image.code.direct_target(slot)?;
-                    if body.closure_captures.is_some()
-                        || !matches_slot(caller_body, site.source, &body.signature)
-                    {
-                        return None;
-                    }
-                    named = Some(ResolvedClosure::Active(index, body));
-                    Some(index)
-                }
-                Callable::Generated(selection) => {
-                    let body = selection.body.function();
-                    if exact.is_none()
-                        && (selection.descriptors.lineage_id() != image.code.lineage_id()
-                            || body.closure_captures.is_none()
-                            || !matches_slot(caller_body, site.source, &body.signature))
-                    {
-                        return None;
-                    }
-                    Some(selection.body.local())
+        let receiver = unsafe {
+            heap.active_callable(receiver, image.image_id(), site, |selection| {
+                let body = selection.body.function();
+                if let Some(index) = exact {
+                    selection.body.local() == index
+                } else {
+                    body.closure_captures.is_some()
+                        && matches_slot(caller_body, site.source, &body.signature)
                 }
             })
         }?;
-        match owner {
-            Some(selection) => Some(generated(image, selection)),
-            None => named,
+        match receiver {
+            Callable::Named(slot) => named(image, slot, |signature| {
+                matches_slot(caller_body, site.source, signature)
+            }),
+            Callable::Generated(selection) => active_generated(image, selection, Some(caller_body)),
         }
     }
 
@@ -169,10 +157,10 @@ impl<'image> Execution<'image> {
         caller_body: &PreparedFunc,
         instruction: &PreparedInstruction,
         native_enabled: bool,
-    ) -> Result<Option<ClosureDispatch<'image>>, Fault> {
+    ) -> Result<Option<&'image PreparedFunc>, Fault> {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        let Some(resolved) = Self::active_closure(
+        let Some((index, body)) = Self::active_closure(
             self.image,
             self.heap,
             caller_body,
@@ -182,13 +170,7 @@ impl<'image> Execution<'image> {
         ) else {
             return Ok(None);
         };
-        let (index, body, retained) = match resolved {
-            ResolvedClosure::Active(index, body) => (index, body, None),
-            ResolvedClosure::Retained(lease) => {
-                (lease.body.local(), lease.body.function(), Some(lease))
-            }
-        };
-        if native_enabled && self.select_native_entry(retained, index, body).is_some() {
+        if native_enabled && self.select_native_entry(None, index, body).is_some() {
             return Ok(None);
         }
         if body.stored_captures().is_some() || caller_body.needs_transfer(body) {
@@ -204,7 +186,7 @@ impl<'image> Execution<'image> {
                     ScriptCall {
                         index,
                         body,
-                        retained: retained.cloned(),
+                        retained: None,
                         prefix,
                     },
                     instruction
@@ -219,10 +201,7 @@ impl<'image> Execution<'image> {
         self.scratch
             .registers(entered)
             .import_inputs(self.heap, body)?;
-        Ok(Some(match resolved {
-            ResolvedClosure::Active(_, body) => ClosureDispatch::Active(body),
-            ResolvedClosure::Retained(_) => ClosureDispatch::Retained,
-        }))
+        Ok(Some(body))
     }
 
     #[inline(never)]
@@ -258,7 +237,7 @@ impl<'image> Execution<'image> {
         from_native: bool,
     ) -> Result<(CallFrame, bool), Fault> {
         let target = if from_native
-            && let Some(resolved) = Self::active_closure(
+            && let Some((index, body)) = Self::active_closure(
                 self.image,
                 self.heap,
                 caller_body,
@@ -266,13 +245,17 @@ impl<'image> Execution<'image> {
                 instruction,
                 receiver,
             ) {
-            resolved
+            ResolvedClosure::Active(index, body)
         } else {
             // SAFETY: the caller keeps the receiver live through admission and handoff.
             unsafe {
-                resolve_closure(self.image, self.heap, receiver, |signature| {
-                    matches_slot(caller_body, instruction.a(), signature)
-                })
+                resolve_closure(
+                    self.image,
+                    self.heap,
+                    receiver,
+                    Some(caller_body),
+                    |signature| matches_slot(caller_body, instruction.a(), signature),
+                )
             }?
         };
         let result = instruction
@@ -499,27 +482,36 @@ fn capture_prefix<'a>(
     Ok(prefix)
 }
 
-pub(super) enum ClosureDispatch<'a> {
-    Active(&'a PreparedFunc),
-    Retained,
-}
-
 pub(super) enum ResolvedClosure<'image, 'heap> {
     Active(BodyIndex, &'image PreparedFunc),
     Retained(&'heap Selection),
 }
 
-fn generated<'image, 'heap>(
+fn named(
+    image: &Revision,
+    slot: FunctionRef,
+    matches_signature: impl FnOnce(&Signature) -> bool,
+) -> Option<(BodyIndex, &PreparedFunc)> {
+    let (index, body) = image.code.direct_target(slot)?;
+    (body.closure_captures.is_none() && matches_signature(&body.signature)).then_some((index, body))
+}
+
+/// The same address can name a different definition after publication.
+/// Borrow only from the adopted root, never from the heap table across entry.
+#[inline]
+fn active_generated<'image>(
     image: &'image Revision,
-    selection: &'heap Selection,
-) -> ResolvedClosure<'image, 'heap> {
-    if selection.image_id() == image.image_id()
-        && let Some(index) = selection.body.function().native_index
-        && let Some(body) = image.code.body(index)
-    {
-        return ResolvedClosure::Active(index, body);
+    selection: &Selection,
+    caller: Option<&PreparedFunc>,
+) -> Option<(BodyIndex, &'image PreparedFunc)> {
+    if selection.image_id() != image.image_id() {
+        return None;
     }
-    ResolvedClosure::Retained(selection)
+    let selected = selection.body.function();
+    let index = selected.active_index();
+    let body = image.code.body(index)?;
+    (ptr::eq(selected, body) && !caller.is_some_and(|from| from.needs_transfer(body)))
+        .then_some((index, body))
 }
 
 /// # Safety
@@ -528,21 +520,15 @@ pub(super) unsafe fn resolve_closure<'image, 'heap>(
     image: &'image Revision,
     heap: &'heap GcHeap,
     receiver: GcSlot,
+    caller: Option<&PreparedFunc>,
     matches_signature: impl FnOnce(&Signature) -> bool,
 ) -> Result<ResolvedClosure<'image, 'heap>, Fault> {
     // SAFETY: the receiver is live and this lookup cannot collect.
     let target = unsafe { heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
     match target {
-        Callable::Named(slot) => {
-            let (index, body) = image
-                .code
-                .direct_target(slot)
-                .ok_or(Fault::InvalidCallable)?;
-            if body.closure_captures.is_some() || !matches_signature(&body.signature) {
-                return Err(Fault::InvalidCallable);
-            }
-            Ok(ResolvedClosure::Active(index, body))
-        }
+        Callable::Named(slot) => named(image, slot, matches_signature)
+            .map(|(index, body)| ResolvedClosure::Active(index, body))
+            .ok_or(Fault::InvalidCallable),
         Callable::Generated(selection) => {
             let body = selection.body.function();
             if selection.descriptors.lineage_id() != image.code.lineage_id()
@@ -551,7 +537,10 @@ pub(super) unsafe fn resolve_closure<'image, 'heap>(
             {
                 return Err(Fault::InvalidCallable);
             }
-            Ok(generated(image, selection))
+            Ok(match active_generated(image, selection, caller) {
+                Some((index, body)) => ResolvedClosure::Active(index, body),
+                None => ResolvedClosure::Retained(selection),
+            })
         }
     }
 }

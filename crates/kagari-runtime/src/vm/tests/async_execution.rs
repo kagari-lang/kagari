@@ -809,9 +809,16 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     };
 
     let mut previous = RELOAD.to_owned();
-    for (offset, (helper_delta, resume_delta)) in
-        [(20, 200), (25, 250), (30, 300)].into_iter().enumerate()
-    {
+    for generation in 1..=128 {
+        let helper_delta = if generation % 2 == 1 { 20 } else { 30 };
+        let resume_delta = helper_delta * 10;
+        let current = shared.snapshot();
+        let replaced = Arc::downgrade(
+            current
+                .code
+                .select(current.body_index(helper_slot).unwrap()),
+        );
+        drop(current);
         let replacement = RELOAD
             .replace("value + 10", &format!("value + {helper_delta}"))
             .replace(
@@ -828,9 +835,20 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
         );
         previous = replacement;
         shared.publish(next).unwrap();
-        assert_eq!(shared.snapshot().epoch(), first_epoch + offset as u64 + 1);
+        assert_eq!(shared.snapshot().epoch(), first_epoch + generation);
+        if generation > 1 {
+            assert!(replaced.upgrade().is_none());
+        }
+        if matches!(generation, 1 | 16 | 128) {
+            assert!(parked_task.outcome().is_none());
+            assert_eq!(
+                vm.parked_location(&parked_task, 0).unwrap().image_id,
+                old_id
+            );
+            assert!(old_lease.upgrade().is_some());
+        }
     }
-    // Adoption skips two publications without resuming or claiming either Future.
+    // Adoption skips publications without resuming or claiming either Future.
     assert!(matches!(
         vm.run_named(&helper, &[Argument::Scalar(5)], &cancel)
             .unwrap(),
@@ -865,7 +883,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
         assert!(live(0, slot("bounds")));
     }
 
-    // Reads of the v1 homes after v4 adoption materialize watch
+    // Reads of the v1 homes after adoption materialize watch
     // values. The Ticket itself must be the original object.
     let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
     let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
@@ -924,7 +942,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     drop((stamp, ticket, bounds));
     assert!(resume_parked.complete(Value::Scalar(5)).unwrap());
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
-    assert_scalar_outcome(&parked_task, 135); // v4 helper (+30), v1 resume (+100).
+    assert_scalar_outcome(&parked_task, 135); // current helper (+30), v1 resume (+100).
     assert!(
         old_lease.upgrade().is_some(),
         "the never-admitted cold Future still owns v1"
@@ -957,7 +975,7 @@ fn parked_and_cold_futures_keep_the_resume_unit_but_call_the_current_helper() {
     assert_eq!(creation.callable.as_ref(), &expected_resume);
     let outcome = cold_task.outcome().expect("detached terminal outcome");
     let Err(error) = outcome.as_ref() else {
-        panic!("only v4's helper result overflows in the v1 checked body")
+        panic!("only the current helper result overflows in the v1 checked body")
     };
     assert!(matches!(error.fault, Fault::Overflow));
     let location = error.location.as_ref().unwrap();

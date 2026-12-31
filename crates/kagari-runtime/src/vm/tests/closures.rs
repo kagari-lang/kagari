@@ -3,7 +3,7 @@ use crate::code::tests::patch;
 mod ownership;
 
 use crate::vm::FaultOrigin;
-use std::sync::Arc;
+use std::{ptr, sync::Arc};
 
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
 
@@ -69,6 +69,15 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         .revision
         .body_index(before.function_ref(&make_id).unwrap())
         .unwrap();
+    let selected = before.revision.code.resolved(factory).child(target);
+    let recycled = selected.body.function().active_index();
+    assert!(before.revision.code.native_target(recycled).is_none());
+    assert_eq!(selected.body.function().closure_tag(), 0);
+    assert!(ptr::eq(
+        before.revision.code.body(recycled).unwrap(),
+        selected.body.function()
+    ));
+    drop(selected);
     let old = Arc::downgrade(
         &before
             .revision
@@ -107,7 +116,12 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     let (prefix, factory) = SOURCE.split_once("pub fn make(").unwrap();
     let (_, rest) = factory.split_once("pub fn make_named").unwrap();
     let prefix = prefix.replace("value + 10", "value + 20");
-    let rest = rest.replace("value + 100", "value + 200");
+    // Supply a new generated site unrelated to the retired factory. The
+    // next batch must reuse even the hole left by its lexical child.
+    let rest = rest.replace("value + 100", "value + 200").replace(
+        "callable(delta)",
+        "val forward = |x: i32| { callable(x) }; forward(delta)",
+    );
     // The next maker returns a named value instead; its old generated body is absent.
     let without_helper = format!(
         "pub fn make(initial: i32, bias: i32) -> fn(i32) -> i32 {{ make_named() }}\n\npub fn make_named{rest}"
@@ -115,6 +129,9 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     let replacement = prefix + &without_helper;
     let current = patch::edit(&before, URI, SOURCE, &replacement, &cancel);
     assert_eq!(current.next.function_ref(&retained), None);
+    let reused = current.next.revision.code.resolved(recycled);
+    assert!(!Arc::ptr_eq(&reused.body.unit, &old.upgrade().unwrap()));
+    assert!(current.next.revision.code.native_target(recycled).is_none());
     assert_eq!(current.next.revision.named_slot_count(), named_slots);
     let descriptors = Arc::downgrade(&before.revision.code.descriptors);
     let view = Arc::downgrade(&before.revision);
@@ -155,6 +172,42 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     assert!(retired[0].upgrade().is_none());
     invoke(&mut vm, &call, &generated, 1, 51); // 18 + 30 + 3
     assert!(old.upgrade().is_some());
+    // Keep a lagging actor, a stable binding and only the retired descriptors
+    // for each replaced helper. None of them owns the intervening code.
+    let idle = Vm::actor(shared.clone(), RuntimeLimits::default());
+    let binding = shared.committed().bind_named(&helper).unwrap();
+    let mut metadata = Vec::new();
+    let mut units = Vec::new();
+    let mut previous = final_source.clone();
+    for generation in 1..=128 {
+        let current = shared.snapshot();
+        let slot = current.resolve_named(&binding).unwrap();
+        let index = current.body_index(slot).unwrap();
+        units.push(Arc::downgrade(current.code.select(index)));
+        metadata.push((current.image_id(), Arc::clone(&current.code.descriptors)));
+        drop(current);
+        let source =
+            final_source.replacen("value + 30", &format!("value + {}", 30 + generation), 1);
+        let next = patch::edit(&shared.committed(), URI, &previous, &source, &cancel);
+        shared.publish(next).unwrap();
+        previous = source;
+        if matches!(generation, 1 | 16 | 128) {
+            assert!(
+                matches!(vm.run_named(&binding,&[Argument::Scalar(1)],&cancel).unwrap(),Value::Scalar(v) if v==31+generation)
+            );
+            assert!(units[0].upgrade().is_some());
+            assert!(units[1..].iter().all(|unit| unit.upgrade().is_none()));
+            assert!(
+                metadata
+                    .iter()
+                    .all(|(id, descriptors)| descriptors.image_id() == *id)
+            );
+            assert!(old.upgrade().is_some());
+            invoke(&mut vm, &call, &generated, 0, 51 + generation);
+        }
+    }
+    drop(idle);
+    assert!(units.iter().all(|unit| unit.upgrade().is_none()));
     drop(generated);
     // SAFETY: the VM is idle and the named callable is externally rooted.
     unsafe { vm.heap.collect(&[]) }.unwrap();
@@ -173,7 +226,12 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     let function = image.function_ref(&run).unwrap();
     let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
     let mut count = 0;
-    let mut collect = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
+    let mut collect = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
+        assert_eq!(frame.image, 0);
+        assert!(
+            scratch.images.is_empty(),
+            "same-image captures borrow active bodies"
+        );
         if op == Opcode::CallClosure {
             count += 1;
             // SAFETY: the observer runs at an instruction boundary. The

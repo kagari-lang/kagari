@@ -85,7 +85,7 @@ impl NativeDispatch {
         &mut self,
         base: Option<&Self>,
         units: &[Arc<Unit>],
-        mut addresses: Option<&mut Addresses>,
+        addresses: &mut Addresses,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         for i in base.map_or(0, |d| d.calls.len())..self.calls.len() {
@@ -95,9 +95,7 @@ impl NativeDispatch {
                 poll(cancel)?;
                 if let InterfaceTarget::Script(ClosureTarget::Exact(index)) = target {
                     let unit = &units[index.index() as usize];
-                    if let Some(addresses) = &mut addresses {
-                        addresses.retain(unit, cancel)?;
-                    }
+                    addresses.retain(unit, cancel)?;
                     *owner = Some(Arc::clone(unit));
                 }
             }

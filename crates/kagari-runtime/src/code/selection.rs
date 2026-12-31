@@ -146,45 +146,34 @@ impl ProgramImage {
     pub(crate) fn inline_target(&self, slot: FunctionRef) -> Option<BodyIndex> {
         let row = self.active_funcs.get(slot.index())?;
         row.uniform_transport
-            .then(|| row.target.function().native_index)
+            .then(|| row.target.function().native_index())
             .flatten()
     }
 
     pub(crate) fn direct_target(&self, slot: FunctionRef) -> Option<(BodyIndex, &PreparedFunc)> {
         let body = self.function(slot)?;
-        Some((
-            body.native_index
-                .unwrap_or_else(|| BodyIndex::from_wire(slot)),
-            body,
-        ))
+        Some((body.active_index(), body))
     }
 
     pub(crate) fn native_target(&self, address: BodyIndex) -> Option<Resolved<'_>> {
-        let body = self.addresses.as_ref()?.get(address)?;
+        let body = self.addresses.get(address)?;
+        body.function().native_index()?;
         Some(Resolved {
             body,
             descriptors: &self.descriptors,
         })
     }
 
-    #[inline]
-    fn resolve(&self, index: BodyIndex) -> Option<&BodyRef> {
-        if let Some(addresses) = &self.addresses {
-            return addresses.get(index);
-        }
-        self.ordinary(FunctionRef::new(index.index() as usize))
-    }
-
     pub(crate) fn resolved(&self, index: BodyIndex) -> Resolved<'_> {
         Resolved {
-            body: self.resolve(index).expect("admitted frame"),
+            body: self.addresses.get(index).expect("admitted frame"),
             descriptors: &self.descriptors,
         }
     }
 
     #[inline]
     pub(crate) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
-        Some(self.resolve(index)?.function())
+        Some(self.addresses.get(index)?.function())
     }
 
     #[cfg(test)]

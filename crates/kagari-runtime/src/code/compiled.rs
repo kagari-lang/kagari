@@ -683,7 +683,7 @@ fn allocation(units: &[Arc<Unit>], body: &PreparedFunc, site: Constructor) -> Op
             let target = units.get(wire.index())?.body(BodyIndex::from_wire(wire))?;
             let captures = target.closure_captures?;
             debug_assert_eq!(captures, [roots, scalars]);
-            NativeTail::Closure(target.native_index?, target.closure_tag())
+            NativeTail::Closure(target.native_index()?, target.closure_tag())
         }
         ConstructorKind::MappedStruct
         | ConstructorKind::Future

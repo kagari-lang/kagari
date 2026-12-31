@@ -63,7 +63,7 @@ impl Execution<'_> {
         self.check_cancel()?;
         // SAFETY: the exact function-typed Native argument is still rooted in
         // the outer outgoing bank. No bank or heap borrow spans the callback.
-        let resolved = unsafe { resolve_closure(self.image, self.heap, receiver, |_| true) }?;
+        let resolved = unsafe { resolve_closure(self.image, self.heap, receiver, None, |_| true) }?;
         match resolved {
             ResolvedClosure::Active(index, body) => self.reenter_admitted(
                 (index, Some(body)),
