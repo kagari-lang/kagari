@@ -159,16 +159,18 @@ impl<'a> Layouts<'a> {
                 ConstructorKind::RefArray,
                 !opaque_storage_reference(self.array_element(dst)),
             ),
-            // Capture requires transitive retention checks even for an
-            // outer carrier opaque to ordinary storage checks.
             (Opcode::MakeClosure, Operands::MakeClosure { dst, target, .. }) => {
                 let id = FunctionRef::new(target as usize);
-                let kind = if self.program.closure_entry(id).is_some() {
-                    ConstructorKind::Closure(id)
-                } else {
-                    ConstructorKind::Named
-                };
-                (dst, kind, true)
+                // Only this generated body owns a verified capture prefix.
+                // Named function values still need ordinary Runtime selection.
+                match self.program.closure_entry(id) {
+                    Some(entry) => (
+                        dst,
+                        ConstructorKind::Closure(id),
+                        !entry.definitely_host_free(),
+                    ),
+                    None => (dst, ConstructorKind::Named, true),
+                }
             }
             // Keep the entire window. Runtime retrieves the exact target at this PC.
             (Opcode::MakeFuture, Operands::MakeFuture { dst, .. }) => {

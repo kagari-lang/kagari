@@ -95,7 +95,7 @@ fn await_(body: &mut CompactFunction, future: u32, result: ResultSlot) -> u32 {
     with_origin(body, Opcode::Await, Operands::Await { future, result })
 }
 
-fn await_fixture(payload: Ty) -> CompactProgram {
+pub(super) fn await_fixture(payload: Ty) -> CompactProgram {
     let mut program = fixture(&[], &[], Unit);
     let body = &mut program.functions[0];
     let awaitable = future(payload);

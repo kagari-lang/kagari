@@ -647,6 +647,13 @@ admission, independently of quota. A newly built empty string takes a 16-byte
 slot. An individual Native result beyond inline capacity retains its aligned
 block rather than copying into a page.
 
+Backward propagation from possible Host carriers over verified applied
+layouts distinguishes transitive Host freedom from ordinary storage safety.
+Bind the resulting capture and parking facts to the selected body, not a
+reusable declaration name. Parked program edges and eligible watches remain
+GC roots even when they need no Host walk. An actor that has never issued
+handles cannot contain residual proxies; revocation does not restore that state.
+
 Explicit roots cover active banks, registered parked edges, external leases,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
 diagnostic metadata supply origins. External Rust payloads live in the Host store

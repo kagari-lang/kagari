@@ -14,6 +14,13 @@ use crate::{
 
 #[cfg(test)]
 use crate::code::NamedEntry;
+#[cfg(test)]
+use std::cell::RefCell;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static RETENTION_VISITS: RefCell<Option<Vec<(GcSlot, bool)>>> = const { RefCell::new(None) };
+}
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm,
@@ -276,6 +283,13 @@ impl Execution<'_> {
         let Some(access) = &self.host else {
             return Ok(true);
         };
+        if self.no_host_handles() {
+            // Preserve the first DFS checkpoint, including for a null input.
+            if !roots.is_empty() {
+                self.check_cancel()?;
+            }
+            return Ok(true);
+        }
         let mut work = Vec::new();
         let mut seen = HashSet::new();
         work.try_reserve_exact(roots.len())
@@ -288,6 +302,12 @@ impl Execution<'_> {
             }
             seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
             seen.insert(slot);
+            #[cfg(test)]
+            RETENTION_VISITS.with_borrow_mut(|visits| {
+                if let Some(visits) = visits {
+                    visits.push((slot, watch_only));
+                }
+            });
             // SAFETY: these are rooted, same-heap objects or leased literals.
             // Neither this check nor Host capability inspection collects.
             if let Some(handle) = unsafe { self.heap.host_handle(slot) } {

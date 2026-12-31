@@ -872,11 +872,13 @@ A field lane can acquire a join parameter. Identities with different
 definitions cannot merge. An identity comparison, unknown use or
 publication still needs storage. A rooted child cannot lose its last
 owner across a possible collection. Heap quotas charge actual storage
-only. A closure immediately before a partially expanded call can defer
-its checked construction to the original call path only if the bypass
-also tests that this activation excludes all issued Host handles. Even
-an always-empty traversal needs this test. Otherwise perform the original
-retention check before the call poll. Keep the evaluated captures live
+only. A closure with a transitively Host-free verified capture prefix can
+be scalar-replaced even after Host issuance, subject to the ordinary escape
+and lifetime checks. Otherwise a closure immediately before a partially
+expanded call can defer its checked construction to the original path only
+if the bypass excludes all issued Host handles. Even an always-empty
+traversal needs this guard. Otherwise perform the original retention check
+before the call poll. Keep the evaluated captures live
 until the decision. Never move a staged argument window.
 
 A [guarded allocation](../../crates/kagari-codegen/src/compact/graph/escape/sink.rs)

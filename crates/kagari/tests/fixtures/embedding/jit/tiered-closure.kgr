@@ -6,8 +6,8 @@ pub fn read(items: [i32]) -> i32 {
     items[0]
 }
 
-pub fn selected(items: [i32], bias: i32, divisor: i32, skip: bool) -> i32 {
-    if skip {
+pub fn selected(items: [i32], bias: i32, divisor: i32, slot: u64) -> i32 {
+    if slot == 0 {
         return -1;
     }
     val add: fn([i32], i32) -> i32 = |dest, d| {
@@ -15,6 +15,6 @@ pub fn selected(items: [i32], bias: i32, divisor: i32, skip: bool) -> i32 {
         items[0] / d
     };
     val saved = [add];
-    val f = saved[0];
+    val f = saved[slot - 1u64];
     f(items, divisor)
 }

@@ -1,3 +1,4 @@
+mod parking;
 mod references;
 
 use std::sync::{Arc, Mutex};

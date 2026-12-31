@@ -12,6 +12,8 @@ mod derive;
 mod effect_calls;
 #[path = "compact_jit/fields.rs"]
 mod fields;
+#[path = "compact_jit/host.rs"]
+mod host;
 #[path = "compact_jit/materialization.rs"]
 mod materialization;
 #[path = "compact_jit/pending.rs"]
@@ -55,7 +57,8 @@ use kagari_exec::{
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
     compact::{
-        Engine, LinkError, Program, ReflectionAccessError, Runtime, RuntimeLimits, TypedFunc,
+        Engine, ErrorSource, LinkError, Program, ReflectionAccessError, Runtime, RuntimeLimits,
+        TypedFunc,
         jit::{EntryRejection, JitPreparation, JitPreparationError},
     },
     error::RuntimeErrorKind,
@@ -63,12 +66,20 @@ use kagari_runtime::{
 use kagari_source::source::SourceFile;
 use std::{collections::HashSet, sync::Arc};
 
+const DATA: &str = include_str!("../../../benchmarks/suites/matched/micro_ops/data.kgr");
+const MICRO_N: u64 = 259; // Wrap the 256-slot array and exercise both propagation branches.
 const MIXED_URI: &str = "memory:///reference-mixed.kgr";
 const MIXED: &str = include_str!("fixtures/embedding/jit/reference-mixed.kgr");
 const URI: &str = "memory:///jit-scalar.kgr";
 const BEFORE: &str = include_str!("fixtures/embedding/jit/scalar-before.kgr");
 const AFTER: &str = include_str!("fixtures/embedding/jit/scalar-after.kgr");
 const EFFECTFUL: &str = include_str!("fixtures/embedding/jit/effectful-entry.kgr");
+
+fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a str {
+    assert_eq!(site.uri(), file);
+    let span = site.span();
+    &text[span.start as usize..span.end as usize]
+}
 
 /// A private call starts another machine entry without entering through Runtime.
 fn counted_entries(runtime: u64, physical: u64) -> u64 {

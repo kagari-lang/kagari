@@ -353,6 +353,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     let closure_id = FunctionRef::new(2);
     let entry = verified.closure_entry(closure_id).unwrap();
     assert_eq!(entry.captures(), &[SlotType::Cell(output)]);
+    assert!(!entry.definitely_host_free());
     assert_eq!(entry.entry_pc(), 1);
     assert!(verified.park_liveness(closure_id).unwrap().is_empty());
 

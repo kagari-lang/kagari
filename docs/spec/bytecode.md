@@ -196,6 +196,13 @@ Check reachable cells, captures, boxes,
 reservations and live guards before parking. A revoked durable proxy
 does not regain authority by remaining reachable. A scoped capability
 cannot survive suspension. Check these conditions before committing.
+A separate transitive proof may exclude a verified edge from the Host walk,
+never from GC liveness. Follow all reachable applied fields and variants;
+recursive graphs qualify only if no path reaches a possible capability.
+Treat Host, open interfaces, cells, Futures, opaque Native payloads, unknown
+closures and mutable aliases conservatively. A closure constructor can use
+only its exact generated target's verified capture prefix. Recompute on
+patch admission; retained bodies and frames keep their own facts.
 
 **G2.** Derive flow, live sets, root maps, frame offsets, GC-safe
 transitions, polling sites and JIT assumptions from verified code and

@@ -45,6 +45,7 @@ struct ParkedRef {
     index: usize,
     slot: GcSlot,
     watch_only: bool,
+    host_free: bool,
 }
 
 pub(super) enum ParkedWatch {
@@ -277,6 +278,8 @@ fn save_refs(
                 index: base + offset,
                 slot,
                 watch_only: !program_live,
+                // Component offsets share the owning logical local's proof.
+                host_free: mask.definitely_host_free(local),
             });
         }
         Ok(())
@@ -300,28 +303,33 @@ fn root_refs(
     refs: &mut Vec<ParkedRef>,
     awaited: GcSlot,
 ) -> Result<Option<Root>, Fault> {
-    // Program edges share one retention walk across frames and aliases.
+    // Only unproven program edges join the mandatory walk. The pending
+    // operand is mandatory even when its local is dead or watch-only.
     let mut edges = Vec::new();
     reserve(&mut edges, refs.len() + 1)?;
     edges.extend(
         refs.iter()
-            .filter(|value| !value.watch_only)
+            .filter(|value| !value.watch_only && !value.host_free)
             .map(|value| value.slot),
     );
     edges.push(awaited);
     execution.check_parkable(&edges, false)?;
-    edges.pop();
-
-    // Omit inaccessible watches, preserving absolute index order for lookup.
+    // Reuse the buffer for GC, independently of the walk's visited set.
+    // Preserve every alias and absolute index except inaccessible watches.
+    edges.clear();
     let mut kept = 0;
     for index in 0..refs.len() {
         let value = &refs[index];
         if value.watch_only {
-            if !execution.check_parkable(slice::from_ref(&value.slot), true)? {
+            if value.host_free {
+                if execution.host.is_some() {
+                    execution.check_cancel()?;
+                }
+            } else if !execution.check_parkable(slice::from_ref(&value.slot), true)? {
                 continue;
             }
-            edges.push(value.slot);
         }
+        edges.push(value.slot);
         refs.swap(kept, index);
         kept += 1;
     }

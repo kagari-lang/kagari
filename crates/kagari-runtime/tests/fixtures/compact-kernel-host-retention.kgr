@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use core::future::Future;
 
 use core::ops::RangeFrom;
@@ -12,6 +14,13 @@ pub async fn update_after_wait(player: Player, pending: Future<i32>) -> i32 {
     val delta = pending.await;
     player.hp = player.hp + delta;
     player.hp
+}
+
+pub async fn park_strings(player: Player, live: String, watched: String, pending: Future<i32>) -> String {
+    val pair = (live, live);
+    val delta = pending.await;
+    player.hp = delta;
+    pair[1]
 }
 
 pub async fn watch_only(player: Player, marker: i32, pending: Future<i32>) -> i32 {

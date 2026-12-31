@@ -1,3 +1,4 @@
+use alloc::string::String;
 use core::fmt::Display;
 
 use host_probe::Player;
@@ -29,6 +30,25 @@ fn maybe_read(enabled: bool, read: fn() -> i32) -> i32 {
 
 pub fn rejected_capture(player: Player) -> i32 {
     maybe_read(false, || player.hp) + player.hp
+}
+
+pub fn pure_capture(text: String) -> i32 {
+    val read = || text.len() as i32;
+    read()
+}
+
+pub fn cell_capture(value: i32) -> i32 {
+    var held = value;
+    val result =
+        maybe_read(false, || {
+            held += 1;
+            held
+        });
+    result + held
+}
+
+pub fn named_reader() -> fn(i32) -> i32 {
+    increment
 }
 
 fn increment(hp: i32) -> i32 {

@@ -740,6 +740,49 @@ fn extending_a_local_grant_preserves_the_owner_and_isolates_other_branches() {
 }
 
 #[test]
+fn patch_host_free_proof_belongs_to_the_selected_capture_prefix() {
+    let cancel = CancellationToken::default();
+    let (mut directory, mut body) = installation(&cancel);
+    body.identity.declaration = DefinitionId::root(body.identity.module().clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "closure", 0)
+        .unwrap();
+    body.access = Visibility::Private;
+    body.role = BodyRole::Captured;
+    let text = Ty::builtin(BuiltinType::String);
+    // The Cell after the prefix is not captured by the first version.
+    body.refs = vec![SlotType::Value(text.clone()), SlotType::Cell(text.clone())];
+    body.words.splice(
+        ..0,
+        encode(Opcode::CaptureRef, Fields::A { a: 0 })
+            .unwrap()
+            .as_words()
+            .iter()
+            .copied(),
+    );
+    let admit = |base: &mut Directory, body: CompactFunction| {
+        let patch = Patch {
+            modules: vec![Part::new(body.identity.module().clone())],
+            functions: vec![Function::Add(body)],
+            ..Patch::default()
+        };
+        let bytes = patch.encode(base.predecessor(), &cancel).unwrap();
+        let patch = base
+            .verify_bytes(&bytes, &Script(true), false, &cancel)
+            .unwrap();
+        base.commit(patch.extension, &cancel).unwrap();
+        patch.bodies.verified
+    };
+    let id = FunctionRef::new(0);
+    let old = admit(&mut directory, body.clone());
+    assert!(old.closure_entry(id).unwrap().definitely_host_free());
+    body.refs[0] = SlotType::Cell(text);
+    let new = admit(&mut directory, body);
+    assert!(!new.closure_entry(id).unwrap().definitely_host_free());
+    assert!(old.closure_entry(id).unwrap().definitely_host_free());
+}
+
+#[test]
 fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
     let cancel = CancellationToken::default();
     let (mut directory, mut main) = installation(&cancel);

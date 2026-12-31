@@ -129,6 +129,7 @@ pub(super) fn verify_function<'a>(
                     ordinal: index as u32,
                     program: None,
                     watched: None,
+                    host_free: None,
                 });
             }
             _ => {}

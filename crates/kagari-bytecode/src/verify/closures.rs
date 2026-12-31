@@ -87,5 +87,6 @@ fn collect_entry(
         refs,
         scalars,
         captures: captures.into_boxed_slice(),
+        host_free: false,
     })
 }
