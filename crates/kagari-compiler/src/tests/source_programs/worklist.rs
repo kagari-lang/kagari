@@ -19,7 +19,11 @@ use crate::source::{
     work_metrics::{self, Snapshot},
 };
 use crate::tests::common::{bare_compilation, body_session, compilation};
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    artifact::{ArtifactKind, CompactArtifact},
+    program::Origin,
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem},
     updates::BodyClassification,
@@ -426,7 +430,10 @@ fn closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler() {
         );
         let checked = checked(&sources, root);
         let mut program = compilation(&checked);
-        let fresh = artifact_bytes(&lower_program(&program, &options).unwrap(), cancel);
+        let mir = lower_program(&program, &options).unwrap();
+        let verified = VerifiedCompactProgram::new(compact(&mir, cancel), cancel).unwrap();
+        let artifact = CompactArtifact::from_verified(verified, cancel).unwrap();
+        let fresh = artifact.to_bytes(cancel).unwrap();
         let previous = Previous::new(&inputs, &bytes, &[], None, cancel);
         let session = body_session(&program, cancel);
         if hit && literal == "111i64" {
@@ -459,12 +466,41 @@ fn closed_edits_rebuild_pools_and_leave_demand_changes_to_the_scheduler() {
                 "pool values, exports and debug positions must all match"
             );
         }
-        (inputs, bytes) = (
-            Record::bind(&mut Some(next), &fresh, &[], cancel)
-                .unwrap()
-                .unwrap(),
-            fresh,
-        );
+        let mut pending = Some(next);
+        if inputs.is_empty() {
+            let mut graph = artifact.program().program().clone();
+            let point = graph
+                .functions
+                .iter_mut()
+                .flat_map(|body| &mut body.debug.origins)
+                .next()
+                .unwrap();
+            point.origin = Origin::Synthetic;
+            let verified = VerifiedCompactProgram::new(graph, cancel).unwrap();
+            assert!(verified.diagnostics_preserved());
+            let normalized = CompactArtifact::from_verified(verified, cancel).unwrap();
+            let (_, record) = Record::encode_delivery(
+                &mut pending,
+                &normalized,
+                ArtifactKind::Package,
+                false,
+                cancel,
+            )
+            .unwrap();
+            assert!(record.is_none());
+            assert!(pending.is_some());
+        }
+        let (mut files, bound) = Record::encode_delivery(
+            &mut pending,
+            &artifact,
+            ArtifactKind::Package,
+            false,
+            cancel,
+        )
+        .unwrap();
+        bytes = files.remove(0).bytes;
+        assert_eq!(bytes, fresh);
+        inputs = bound.unwrap();
     }
 }
 

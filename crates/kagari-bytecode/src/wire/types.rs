@@ -22,6 +22,7 @@ use kagari_types::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    mem,
     sync::Arc,
 };
 
@@ -37,6 +38,39 @@ pub(super) struct Pool {
     pub(super) type_ids: HashMap<Ty, u32>,
     pub(super) values: Vec<Ty>,
     sizes: Vec<usize>,
+    pub(super) expansion: Expansion,
+}
+
+/// F7 copies made by the reader. Dictionary definitions belong to the header
+/// even when first interned while emitting an optional section.
+#[derive(Default)]
+pub(super) struct Expansion {
+    pub(super) header: usize,
+    pub(super) current: usize,
+    pub(super) optional: usize,
+    pub(super) normalized: bool,
+}
+
+impl Expansion {
+    pub(super) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        self.current = self
+            .current
+            .checked_add(bytes)
+            .ok_or(Error::Limit("dictionary reference expansion"))?;
+        Ok(())
+    }
+
+    pub(super) fn header(&mut self, bytes: usize) -> Result<(), Error> {
+        self.header = self
+            .header
+            .checked_add(bytes)
+            .ok_or(Error::Limit("dictionary reference expansion"))?;
+        Ok(())
+    }
+
+    pub(super) fn section(&mut self) {
+        self.optional = self.optional.max(mem::take(&mut self.current));
+    }
 }
 
 impl Pool {
@@ -180,7 +214,10 @@ impl Pool {
                 outputs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 let outputs = outputs
                     .into_iter()
-                    .map(|(name, actual)| Ok((self.string(&name)?, actual)))
+                    .map(|(name, actual)| {
+                        self.expansion.header(name.len())?;
+                        Ok((self.string(&name)?, actual))
+                    })
                     .collect::<Result<_, Error>>()?;
                 self.named(tag, &item.declaration, args, outputs)?
             }
@@ -195,10 +232,12 @@ impl Pool {
         args: Vec<u32>,
         outputs: Vec<(u32, u32)>,
     ) -> Result<Record, Error> {
+        let name = names::symbol(id, kind(tag))?;
+        self.expansion.header(name.len())?;
         Ok(Record::Nominal {
             tag,
             owner: self.module(id.module())?,
-            symbol: self.string(&names::symbol(id, kind(tag))?)?,
+            symbol: self.string(&name)?,
             args,
             outputs,
         })

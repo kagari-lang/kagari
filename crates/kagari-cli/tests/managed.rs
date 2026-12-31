@@ -218,6 +218,7 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
     let profile = source.0.join("target/kagari/dev");
     let json_args = [
         "build",
+        "--verify-export",
         "-o",
         "blocked.kbc",
         "--quiet",
@@ -305,7 +306,7 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
     assert_eq!(listing.matches("bonus<i32>").count(), 1, "{listing}");
     assert!(!listing.contains("bonus<f64>"), "{listing}");
 
-    let app = source.run(&["build", "--app", "-o", "server.kapp"]);
+    let app = source.run(&["build", "--app", "--verify-export", "-o", "server.kapp"]);
     assert!(app.status.success(), "{app:?}");
     let report = String::from_utf8(app.stdout).unwrap();
     assert_eq!(report.lines().count(), 1);

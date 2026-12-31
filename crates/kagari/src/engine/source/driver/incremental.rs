@@ -21,7 +21,7 @@ use crate::{
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError},
+    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, PackageBytes},
     verify::VerifiedCompactProgram,
     wire::CompactCodecError,
 };
@@ -309,6 +309,51 @@ pub struct PackageProduct {
     record: Option<Record>,
 }
 
+/// Captured package identities, not display names, authorize suppliers.
+#[derive(Clone, Copy)]
+pub struct ExportPolicy<'a> {
+    pub owner: &'a PackageId,
+    pub verify: bool,
+    pub suppliers: &'a BTreeMap<String, String>,
+}
+
+/// Encode a standalone artifact under the same contract as a project build.
+pub fn encode_delivery(
+    artifact: &CompactArtifact,
+    kind: ArtifactKind,
+    policy: ExportPolicy<'_>,
+    cancel: &CancellationToken,
+) -> Result<Vec<PackageBytes>, CompactArtifactError> {
+    export(artifact, &mut None, kind, policy, cancel).map(|(files, _)| files)
+}
+
+type Delivery = (Vec<PackageBytes>, Option<Vec<u8>>);
+
+fn export(
+    artifact: &CompactArtifact,
+    record: &mut Option<Record>,
+    kind: ArtifactKind,
+    policy: ExportPolicy<'_>,
+    cancel: &CancellationToken,
+) -> Result<Delivery, CompactArtifactError> {
+    let program = artifact.program().program();
+    cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
+    if program.modules[program.root.index()].package() != policy.owner {
+        return Err(CompactCodecError::Invalid("missing selected root in bytecode output").into());
+    }
+    for module in &program.modules {
+        cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
+        let package = module.package();
+        if package != policy.owner && !policy.suppliers.contains_key(package.as_str()) {
+            return Err(CompactCodecError::Dependency(format!(
+                "bytecode dependency outside captured inputs: {package}"
+            ))
+            .into());
+        }
+    }
+    Record::encode_delivery(record, artifact, kind, policy.verify || cfg!(test), cancel)
+}
+
 impl PackageProduct {
     pub fn artifact(&self) -> &CompactArtifact {
         &self.artifact
@@ -319,22 +364,15 @@ impl PackageProduct {
         self.artifact
     }
 
-    /// Independently link this delivery. Only an exact graph match can
-    /// consume the pending local record, once, bound to these bytes.
-    pub fn verify_export(
+    /// Encode the selected delivery and bind its pending record at most once.
+    /// Failure, cancellation and diagnostic loss leave the record untouched.
+    pub fn encode_delivery(
         &mut self,
-        root: &[u8],
-        dependencies: &[&[u8]],
+        kind: ArtifactKind,
+        policy: ExportPolicy<'_>,
         cancel: &CancellationToken,
-    ) -> Result<(ArtifactKind, Option<Vec<u8>>), CompactArtifactError> {
-        let (kind, same) = self.artifact.verify_export(root, dependencies, cancel)?;
-        let record = if same && self.artifact.program().diagnostics_preserved() {
-            Record::bind(&mut self.record, root, dependencies, cancel)
-                .map_err(|_| CompactCodecError::Cancelled)?
-        } else {
-            None
-        };
-        Ok((kind, record))
+    ) -> Result<Delivery, CompactArtifactError> {
+        export(&self.artifact, &mut self.record, kind, policy, cancel)
     }
 
     fn finish(

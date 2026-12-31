@@ -109,7 +109,10 @@ fn library_units_close_private_templates_after_source_removal() {
         ],
     ]
     .concat();
-    let results = compile(&project, &server);
+    let results = compile(
+        &project,
+        &[server.as_slice(), &["--verify-export"]].concat(),
+    );
     let package = results.iter().find(|a| a.kind == "kbc").unwrap();
     assert_eq!(package.dependencies.len(), 2, "{package:?}");
     let deps = fs::read_to_string(project.0.join("out/server.d"))
@@ -139,7 +142,7 @@ fn library_units_close_private_templates_after_source_removal() {
         "binary operator `===` expects statically known object types",
     );
 
-    // Relocation must reuse code but rebind dep-info to this invocation.
+    // Relocation and dropping --verify-export must reuse code but rebind dep-info.
     let cache = fs::read_dir(project.0.join("consumer/kagari/standalone"))
         .unwrap()
         .next()
@@ -175,6 +178,12 @@ fn library_units_close_private_templates_after_source_removal() {
     );
     let copy = replay.iter().find(|a| a.kind == "kbc").unwrap();
     assert_eq!(copy.dependencies.len(), 2);
+    assert!(
+        copy.dependencies
+            .iter()
+            .zip(&package.dependencies)
+            .all(|(a, b)| Path::new(a).file_name() == Path::new(b).file_name())
+    );
     assert!(
         copy.dependencies
             .iter()

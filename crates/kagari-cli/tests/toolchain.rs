@@ -149,6 +149,7 @@ fn compile_emits_one_explicit_module_tree_without_workspace_discovery() {
         "io",
         "--release",
         "--no-incremental",
+        "--verify-export",
         "--strip-debug",
         "-o",
         "stripped.kapp",
@@ -192,19 +193,19 @@ fn compile_rejects_conflicting_outputs_before_writing() {
     let project = Project::new();
     project.write("main.kgr", include_str!("fixtures/scalar-main.kgr"));
     project.write("chosen.kbc", "original");
-    for (args, expected) in [
-        (["main.kgr", "--emit", "kbc,mir", "-o", "chosen.kbc"], "-o"),
+    let cases: &[(&[&str], &str)] = &[
+        (&["--emit", "kbc,mir", "-o", "chosen.kbc"], "-o"),
+        (&["--out-dir", "out", "-o", "chosen.kbc"], "--out-dir"),
+        (&["--kind", "app", "--emit", "kbc"], "--kind"),
+        (&["--kind", "lib", "--verify-export"], "--verify-export"),
+        (&["--emit", "mir", "--verify-export"], "--verify-export"),
         (
-            ["main.kgr", "--out-dir", "out", "-o", "chosen.kbc"],
-            "--out-dir",
-        ),
-        (["main.kgr", "--kind", "app", "--emit", "kbc"], "--kind"),
-        (
-            ["main.kgr", "--kind", "app", "--host-contract", "api=game"],
+            &["--kind", "app", "--host-contract", "api=game"],
             "--host-contract",
         ),
-    ] {
-        let rejected = project.run(&[&["compile"][..], &args].concat());
+    ];
+    for &(args, expected) in cases {
+        let rejected = project.run(&[&["compile", "main.kgr"][..], args].concat());
         assert_eq!(rejected.status.code(), Some(2), "{args:?}: {rejected:?}");
         assert!(rejected.stdout.is_empty(), "{rejected:?}");
         assert!(

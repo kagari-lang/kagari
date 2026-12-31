@@ -197,6 +197,7 @@ pub(crate) struct ProjectArgs {
     pub locked: bool,
     pub offline: bool,
     pub output: Option<PathBuf>,
+    pub verify_export: bool,
     pub target_dir: Option<PathBuf>,
     pub incremental: Option<bool>,
     pub jobs: Option<NonZeroUsize>,
@@ -558,6 +559,10 @@ struct BuildArgs {
     /// Pack each selected root with main and its dependencies into a separate .kapp.
     #[arg(long, conflicts_with_all = ["aot", "contracts"])]
     app: bool,
+
+    /// Reopen and verify fresh .kbc or .kapp outputs before publication.
+    #[arg(long, conflicts_with_all = ["watch", "aot"])]
+    verify_export: bool,
 
     /// Build a Windows x64 native bundle (Cargo feature: aot).
     /// Cranelift supports reload. LLVM 22.1.8 produces a static installation.
@@ -945,6 +950,7 @@ impl BuildArgs {
                 options: ProjectArgs {
                     contracts: self.contracts,
                     output: self.output,
+                    verify_export: self.verify_export,
                     jobs: self.jobs,
                     incremental: self.cache.incremental(),
                     target_dir: self.cache.target_dir,
@@ -973,6 +979,7 @@ impl BuildArgs {
                 source,
                 self.output,
                 kind,
+                self.verify_export,
                 self.script,
             )))
         }

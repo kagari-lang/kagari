@@ -92,6 +92,12 @@ impl Compiler {
         } else {
             &self.emit
         };
+        if self.verify_export && (self.kind == Kind::Lib || !requested.contains(&binary)) {
+            return Err(CliError::message(
+                2,
+                "--verify-export requires a .kbc or .kapp output",
+            ));
+        }
         if self.output.is_some()
             && (requested.len() != 1 || (self.kind == Kind::Lib && requested != [Emit::Metadata]))
         {

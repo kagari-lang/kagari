@@ -96,7 +96,7 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
 #[rstest]
 #[case::default(&[], Profile::Dev)]
 #[case::release(&["--release"], Profile::Release)]
-#[case::explicit(&["--profile=release", "--overflow-checks=on"], Profile::Release)]
+#[case::explicit(&["--profile=release", "--overflow-checks=on", "--verify-export"], Profile::Release)]
 fn project_build_keeps_the_store_separate_from_the_export(
     #[case] flags: &[&str],
     #[case] profile: Profile,
@@ -113,6 +113,7 @@ fn project_build_keeps_the_store_separate_from_the_export(
     assert_eq!(options.target_dir, Some("shared".into()));
     assert_eq!(options.output, Some("dist/game.kbc".into()));
     assert_eq!(options.script.profile(), profile);
+    assert_eq!(options.verify_export, flags.contains(&"--verify-export"));
 }
 
 #[test]
@@ -239,6 +240,9 @@ fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case]
 #[case::watch_application(&["build", "--watch", "--app"])]
 #[case::watch_output_roots(&["build", "--watch", "-o", "live", "--target-dir", "tmp"])]
 #[case::watch_incremental(&["build", "--watch", "--incremental"])]
+#[case::watch_verify_export(&["build", "--watch", "--verify-export"])]
+#[case::aot_verify_export(&["build", "--aot", "main.kgr", "-o", "bundle", "--verify-export"])]
+#[case::run_verify_export(&["run", "--verify-export"])]
 #[case::watch_json(&["build", "--watch", "--message-format=json"])]
 #[case::watch_quiet(&["build", "--watch", "--quiet"])]
 #[case::watch_short(&["build", "--watch", "--message-format=short"])]

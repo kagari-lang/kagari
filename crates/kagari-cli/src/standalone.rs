@@ -86,6 +86,10 @@ pub(crate) struct Compiler {
     #[arg(long)]
     no_incremental: bool,
 
+    /// Reopen and verify fresh .kbc or .kapp outputs before publication.
+    #[arg(long)]
+    verify_export: bool,
+
     /// Omit optional source text. Single-file builds already omit it.
     #[arg(long)]
     strip_debug: bool,
@@ -140,6 +144,7 @@ impl Compiler {
         source: PathBuf,
         output: Option<PathBuf>,
         kind: ArtifactKind,
+        verify_export: bool,
         script: ScriptBuild,
     ) -> Self {
         Self {
@@ -156,6 +161,7 @@ impl Compiler {
             emit: Vec::new(),
             output,
             out_dir: None,
+            verify_export,
             strip_debug: true,
             incremental: None,
             no_incremental: true,
@@ -303,14 +309,14 @@ impl Compiler {
                 let artifact = lowered
                     .into_artifact(!self.single_file && !self.strip_debug)
                     .map_err(embedding_error)?;
-                let delivery = Delivery::encode(
+                let delivery = Delivery::standalone(
                     &artifact,
                     kind,
                     capture.checked.module_identity().package(),
                     names,
+                    self.verify_export,
                     cancel,
                 )?;
-                delivery.verify_export(kind, &artifact, cancel)?;
                 products.add_delivery(output, path, delivery);
             }
         }

@@ -2,6 +2,7 @@
 //! Executable fingerprints cover the canonical linked KBC2 graph. Optional
 //! diagnostic source and delivery policy remain outside executable identity.
 
+mod delivery;
 pub(crate) mod framing;
 
 #[cfg(test)]
@@ -328,21 +329,30 @@ impl CompactArtifact {
         catalog: &Catalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageBytes>, CompactArtifactError> {
-        let files = archive::encode(Input::Verified(&self.program), delivery, catalog, cancel)?;
-        files
-            .into_iter()
-            .enumerate()
-            .map(|(index, file)| {
-                let root = index == 0;
-                let source = if root { self.source.as_ref() } else { None };
-                let bytes = framing::encode(file.bytes, source, cancel)?;
-                Ok(PackageBytes {
-                    id: file.id,
-                    root,
-                    bytes,
-                })
-            })
-            .collect()
+        self.encode_files(delivery, catalog, cancel)
+            .map(|(files, _)| files)
+    }
+
+    fn encode_files(
+        &self,
+        delivery: Delivery<'_>,
+        catalog: &Catalog<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<PackageBytes>, bool), CompactArtifactError> {
+        let (files, exact) = archive::encode_verified(&self.program, delivery, catalog, cancel)?;
+        let mut packages = Vec::new();
+        reserve(&mut packages, files.len())?;
+        for (index, file) in files.into_iter().enumerate() {
+            let root = index == 0;
+            let source = if root { self.source.as_ref() } else { None };
+            let bytes = framing::encode(file.bytes, source, cancel)?;
+            packages.push(PackageBytes {
+                id: file.id,
+                root,
+                bytes,
+            });
+        }
+        Ok((packages, exact))
     }
 
     /// Reopen a delivery and check its executable against this verified graph.

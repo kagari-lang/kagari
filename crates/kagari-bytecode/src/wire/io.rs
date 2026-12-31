@@ -19,8 +19,12 @@ pub(crate) struct Budget {
 impl Budget {
     const COPY_RATIO: usize = 256;
 
+    pub(super) fn allowance(input: usize) -> usize {
+        input.saturating_mul(Self::COPY_RATIO)
+    }
+
     pub(crate) fn new(input: usize) -> Self {
-        let capacity = input.saturating_mul(Self::COPY_RATIO);
+        let capacity = Self::allowance(input);
         Self {
             capacity: Cell::new(capacity),
             remaining: Cell::new(capacity),
@@ -28,7 +32,7 @@ impl Budget {
     }
 
     pub(crate) fn credit(&self, input: usize) {
-        let credit = input.saturating_mul(Self::COPY_RATIO);
+        let credit = Self::allowance(input);
         self.capacity
             .set(self.capacity.get().saturating_add(credit));
         self.remaining

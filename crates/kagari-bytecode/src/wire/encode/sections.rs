@@ -37,12 +37,22 @@ impl Writer<'_, '_> {
         if let Some(debug) = debug {
             let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
             writer.debug(functions, debug)?;
+            writer.pool.expansion.section();
             self.out.b(1)?;
             self.out.blob(&writer.out.bytes)?;
+        } else {
+            for (_, body) in functions {
+                check_cancel(self.out.cancel)?;
+                if !body.debug.origins.is_empty() || !body.debug.locals.is_empty() {
+                    self.pool.expansion.normalized = true;
+                    break;
+                }
+            }
         }
         if let Some(items) = reflection {
             let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
             writer.reflection(items, core_types)?;
+            writer.pool.expansion.section();
             self.out.b(2)?;
             self.out.blob(&writer.out.bytes)?;
         }
@@ -55,6 +65,7 @@ impl Writer<'_, '_> {
     pub(in crate::wire) fn publication(&mut self, reload: &Reload) -> Result<(), Error> {
         let mut writer = Writer::new(self.pool, Relocation::global(), self.out.cancel);
         writer.reload(reload)?;
+        writer.pool.expansion.section();
         self.out.b(3)?;
         self.out.blob(&writer.out.bytes)
     }
@@ -70,21 +81,28 @@ impl Writer<'_, '_> {
             self.out.u(document.byte_length)?;
             self.out.bytes(&document.fingerprint)?;
         }
-        let maps = functions.filter(|(_, f)| {
+        let maps = functions.clone().filter(|(_, f)| {
             !f.debug.locals.is_empty()
                 || f.debug
                     .origins
                     .iter()
                     .any(|p| matches!(p.origin, Origin::Source { .. }))
         });
-        self.out.count(maps.clone().count())?;
-        for (i, body) in maps {
-            self.out.index(i)?;
+        self.out.count(maps.count())?;
+        for (i, body) in functions {
+            check_cancel(self.out.cancel)?;
             let spans = body.debug.origins.iter().filter_map(|p| match &p.origin {
                 Origin::Source { file, span } => Some((p.pc, *file, span)),
                 Origin::Synthetic => None,
             });
-            self.out.count(spans.clone().count())?;
+            // F6 omits synthetic origins, even when the entire map disappears.
+            let count = spans.clone().count();
+            self.pool.expansion.normalized |= count != body.debug.origins.len();
+            if count == 0 && body.debug.locals.is_empty() {
+                continue;
+            }
+            self.out.index(i)?;
+            self.out.count(count)?;
             for (pc, file, span) in spans {
                 check_cancel(self.out.cancel)?;
                 self.out.u(pc)?;

@@ -274,8 +274,8 @@ mod tests {
     #[case::build_aot_output(&["build", "--aot", "-j", "4", "main.kgr", "-o", "release.aot"], Command::BuildAot {jobs: NonZeroUsize::new(4).unwrap(), backend: AotProducer::Cranelift, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
     #[case::build_llvm_output(&["build", "--aot=llvm", "main.kgr", "-o", "release.aot"], Command::BuildAot {jobs: NonZeroUsize::MIN, backend: AotProducer::Llvm, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
     #[case::run_aot_bundle(&["run", "--aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
-    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::Compile(Compiler::single_file("main.kgr".into(), Some("main.kbc".into()), ArtifactKind::Package, Default::default())))]
-    #[case::application(&["build", "--app", "main.kgr"], Command::Compile(Compiler::single_file("main.kgr".into(), None, ArtifactKind::Application, Default::default())))]
+    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::Compile(Compiler::single_file("main.kgr".into(), Some("main.kbc".into()), ArtifactKind::Package, false, Default::default())))]
+    #[case::application(&["build", "--app", "main.kgr", "--verify-export"], Command::Compile(Compiler::single_file("main.kgr".into(), None, ArtifactKind::Application, true, Default::default())))]
     fn parses_pipeline_commands(#[case] args: &[&str], #[case] command: Command) {
         assert_eq!(
             parse(args),

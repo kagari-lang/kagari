@@ -29,7 +29,12 @@ use kagari_exec::{
     abi::representation::SlotType, declarations::reference::ReferenceAccess,
     decode_limits::MAX_NESTED_RECORDS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
 };
-use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+    visibility::Visibility,
+};
 
 pub(super) struct Writer<'p, 'c> {
     pool: &'p mut Pool,
@@ -51,6 +56,7 @@ impl<'p, 'c> Writer<'p, 'c> {
     }
 
     fn text(&mut self, value: &str) -> Result<(), Error> {
+        self.pool.expansion.charge(value.len())?;
         self.out.u(self.map.string(self.pool.string(value)?)?)
     }
 
@@ -67,7 +73,21 @@ impl<'p, 'c> Writer<'p, 'c> {
         self.out.u(self.map.ty(id)?)
     }
 
+    fn interface(&mut self, view: &NominalTy) -> Result<(), Error> {
+        let arguments = view.arguments.len().checked_mul(8);
+        let outputs = view.associated_types.len().checked_mul(64);
+        let bytes = arguments
+            .zip(outputs)
+            .and_then(|(a, b)| a.checked_add(b))
+            .ok_or(Error::Limit("dictionary reference expansion"))?;
+        self.pool.expansion.charge(bytes)?;
+        self.ty(&Ty::interface(view.clone()))
+    }
+
     fn write_signature(&mut self, sig: &Signature, owner: &DefinitionId) -> Result<(), Error> {
+        self.pool
+            .expansion
+            .charge(size_of_val(sig.params.as_slice()))?;
         self.ty(&signature(sig)).map_err(|error| match error {
             Error::Limit(EXPANDED_TYPE) => Error::SignatureLimit {
                 owner: Box::new(owner.clone()),
@@ -254,7 +274,7 @@ impl<'p, 'c> Writer<'p, 'c> {
         }
         self.out.count(body.interface_calls.len())?;
         for call in &body.interface_calls {
-            self.ty(&Ty::interface(call.interface.clone()))?;
+            self.interface(&call.interface)?;
             self.out.u(call.method_slot)?;
         }
         Ok(())
@@ -291,6 +311,12 @@ impl<'p, 'c> Writer<'p, 'c> {
         for cell in &module.statics {
             let spec = &cell.contract;
             self.definition(&spec.declaration, DefinitionKind::Static, &cell.arguments)?;
+            self.pool.expansion.charge(
+                spec.declaration
+                    .name()
+                    .ok_or(Error::Invalid("static name"))?
+                    .len(),
+            )?;
             self.access(spec.visibility)?;
             self.out.flag(spec.mutable)?;
             self.ty(&spec.ty)?;
@@ -320,7 +346,7 @@ impl<'p, 'c> Writer<'p, 'c> {
                     }
                     self.access(table.access)?;
                     self.ty(&table.receiver)?;
-                    self.ty(&Ty::interface(table.view.clone()))?;
+                    self.interface(&table.view)?;
                     self.targets(&table.targets)?;
                     self.out.count(table.parents.len())?;
                     for &parent in &table.parents {
@@ -377,11 +403,11 @@ impl<'p, 'c> Writer<'p, 'c> {
         }
         self.out.count(module.interfaces.len())?;
         for view in &module.interfaces {
-            self.ty(&Ty::interface(view.interface.clone()))?;
+            self.interface(&view.interface)?;
             self.access(view.access)?;
             self.out.count(view.parents.len())?;
             for parent in &view.parents {
-                self.ty(&Ty::interface(parent.clone()))?;
+                self.interface(parent)?;
             }
             self.out.count(view.methods.len())?;
             for method in &view.methods {
@@ -440,16 +466,23 @@ impl<'p, 'c> Writer<'p, 'c> {
     fn shape(&mut self, shape: &Shape) -> Result<(), Error> {
         match shape {
             Shape::Structure(layout) => {
+                self.pool
+                    .expansion
+                    .charge(size_of_val(layout.arguments.as_slice()))?;
                 limit(layout.fields.len(), SHORT, "struct fields")?;
                 self.out.count(layout.fields.len())?;
                 for field in &layout.fields {
                     self.text(&field.name)?;
+                    self.pool.expansion.charge(field.name.len())?;
                     self.access(field.visibility)?;
                     self.out.flag(field.mutable)?;
                     self.ty(&field.ty)?;
                 }
             }
             Shape::Enumeration { layout, units } => {
+                self.pool
+                    .expansion
+                    .charge(size_of_val(layout.arguments.as_slice()))?;
                 require(layout.variants.len() == units.len(), "variant shape count")?;
                 self.out.count(layout.variants.len())?;
                 for (variant, &unit) in layout.variants.iter().zip(units) {
@@ -461,7 +494,22 @@ impl<'p, 'c> Writer<'p, 'c> {
                     )?;
                     self.out.b(if unit {
                         0
-                    } else if variant.shape.labels().is_some() {
+                    } else if let Some(labels) = variant.shape.labels() {
+                        let count = variant.payload.len();
+                        self.pool.expansion.charge(
+                            count
+                                .checked_mul(size_of::<String>())
+                                .ok_or(Error::Limit("variant labels"))?,
+                        )?;
+                        // M4 represents named payloads by position only.
+                        self.pool.expansion.normalized |= labels.len() != count;
+                        for (index, name) in labels.iter().enumerate() {
+                            check_cancel(self.out.cancel)?;
+                            if *name != index.to_string() {
+                                self.pool.expansion.normalized = true;
+                                break;
+                            }
+                        }
                         2
                     } else {
                         1

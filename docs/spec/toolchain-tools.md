@@ -424,10 +424,13 @@ dep-info for the current inputs and destinations. Metadata and dep-info
 without another product bypass this cache. Oversized products
 can still be written without entering the standalone cache.
 
-A fresh executable export is decoded and linked with its actual suppliers.
-An exact match to the verified in-memory graph can reuse that verification.
-Any other graph requires full verification. A prior process cannot transfer
-this proof through a cache key or a digest.
+`kg build` and `kg compile` accept `--verify-export` to reopen fresh executable
+outputs with their actual suppliers before publication. Tests, debug-assertion
+builds and image-generation acceptance retain round trips. Only an exact match
+to the verified in-memory graph can reuse that verification; a different graph
+needs full verification. Optimized CLI builds can instead publish directly
+from the checked encoder under continuous ownership. A prior process cannot
+transfer this proof through a cache key or a digest.
 
 Every request repeats discovery and matches captured content, provider
 identity, effective options, toolchain and requested products. A hit checks
@@ -479,8 +482,9 @@ An interrupted replacement may lose reuse. A verified delivery remains
 available. Cleanup checks the claim even for a damaged session.
 
 The private build record binds the actual application bytes or the root
-package and its ordered companions. Only an exact match to the generated graph
-when reopening a new delivery can seed this record. The next build still
+package and its ordered companions. Only a controlled fresh encoding that
+preserves diagnostics and passes any requested comparison can seed this
+record, at most once. The next build still
 independently verifies the previous output. It may reuse the other
 bodies if all edits are confined to ordinary functions whose old and new
 bodies cannot alter demand discovery. A missing record, changed

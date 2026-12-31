@@ -32,7 +32,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
         .unwrap();
     let kind = ArtifactKind::Package;
     let mut encode = || {
-        Delivery::project(inputs, &mut product, kind, cancel)
+        Delivery::project(inputs, &mut product, kind, false, cancel)
             .unwrap()
             .0
     };

@@ -15,7 +15,10 @@ use crate::{
     tests::{common, standard},
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    artifact::{ArtifactKind, CompactArtifact},
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -631,10 +634,16 @@ fn foreign_fork_charges_shared_scope_in_order_after_deduplication() {
                         let compact = compact_emit::emit(&mir, &cancel).unwrap();
                         let verified = VerifiedCompactProgram::new(compact, &cancel).unwrap();
                         let artifact = CompactArtifact::from_verified(verified, &cancel).unwrap();
-                        image = artifact.to_application_bytes(&cancel).unwrap();
-                        previous = Record::bind(&mut record, &image, &[], &cancel)
-                            .unwrap()
-                            .unwrap();
+                        let (mut files, bound) = Record::encode_delivery(
+                            &mut record,
+                            &artifact,
+                            ArtifactKind::Application,
+                            false,
+                            &cancel,
+                        )
+                        .unwrap();
+                        image = files.remove(0).bytes;
+                        previous = bound.unwrap();
                     }
                     continue;
                 }

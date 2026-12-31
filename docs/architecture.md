@@ -359,10 +359,13 @@ records does not preserve the proof. Never trust a producer-supplied root map,
 unchecked hint, machine address, physical register assignment or permission to
 omit a check. Apply the same rules to [independent writers and rewrites](spec/bytecode/conformance.md).
 
-A fresh export can reuse the in-memory proof **only** after reopening it with its
-actual suppliers and comparing the entire resolved graph, including floating-point
-bits and optional records. A different graph needs full verification. Independent
-inputs, including prior-process hits, always require it. [Patch verification](spec/bytecode/patches.md#incremental-verification)
+For fresh CLI exports, the verified product owns encoding through binding of
+its one-shot private record. Validate delivery kind, root ownership, ordered
+suppliers, representation bounds and diagnostic preservation before binding
+the actual bytes. Never accept caller bytes on this path. A round trip checks
+the entire resolved graph, including floating-point bits and optional records;
+a different graph requires full verification and cannot seed the record.
+Independent inputs, including prior-process hits, always require full verification. [Patch verification](spec/bytecode/patches.md#incremental-verification)
 checks changes and affected dependencies against an already admitted base.
 
 Always validate section framing. With valid framing, [optional content](spec/bytecode/encoding.md#optional-sections)

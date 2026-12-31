@@ -2,7 +2,7 @@
 
 ## Status and links
 
-- **Status:** Active user-authorized multi-phase plan (**Phases 2–7** ready
+- **Status:** Active user-authorized multi-phase plan (**Phases 3–7** ready
   for phased implementation; **Phases 8–9** measurement-gated follow-ups).
 - **Related proposals:** [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Host interop and async](proposals/host-interop-and-async.md),
@@ -23,14 +23,12 @@
 
 ## Goal and non-goals
 
-Remove four high-cost over-strict internal rules without weakening Kagari's
+Remove high-cost over-strict internal rules without weakening Kagari's
 memory safety, Host capability authority, hot-reload continuity or zero-trust
 external artifact verification:
 
-2. **Same-process export ownership & CLI demand-driven Std selection
-   (Phases 2–3):** stop re-decoding freshly serialized same-process outputs in
-   optimized CLI builds and stop installing unused Std groups for CLI `.kbc`
-   runs.
+2. **CLI demand-driven Std selection (Phase 3):** stop installing unused Std
+   groups for CLI .kbc runs.
 3. **Concrete Host diagnostics & two-proof `no_host_handles` cliff removal
    (Phases 4–6):** catch concrete direct/tuple-exposed Host storage in Sema
    and eliminate actor-wide fast-path collapse once any Host handle is issued.
@@ -55,18 +53,8 @@ external artifact verification:
 
 ## Key decisions and invariants
 
-### 2. Controlled same-process export and CLI provider selection (Phases 2–3)
+### 2. CLI provider selection (Phase 3)
 
-- **Phase 2 (`encode_delivery`):** move serialization and existing domain-
-  separated BLAKE3 `Record::bind` ([`source/reuse.rs`](../../crates/kagari-compiler/src/source/reuse.rs))
-  into one internally owned `PackageProduct::encode_delivery(kind, policy,
-  cancel)` path covering both [`delivery.rs`](../../crates/kagari-cli/src/delivery.rs)
-  and [`standalone.rs`](../../crates/kagari-cli/src/standalone.rs). Validate
-  delivery shape, package ownership, ordered suppliers, representation bounds
-  and encoder diagnostic normalization directly. Skip redundant reopening in
-  normal optimized CLI builds; retain full round-trip verification in Rust
-  `debug_assertions`, tests, image-generation acceptance and an explicit
-  `--verify-export` CLI option.
 - **Phase 3 (CLI demand-driven Std selection):** in
   [`kagari-cli/src/compact.rs`](../../crates/kagari-cli/src/compact.rs),
   completely verify the external `.kbc`/`.kapp` first, extract required
@@ -143,7 +131,7 @@ external artifact verification:
 
 ## Remaining steps and acceptance
 
-Execute Phases 2–7 in order, one independently reviewable commit per phase,
+Execute Phases 3–7 in order, one independently reviewable commit per phase,
 updating owning specs before behavior changes and running local acceptance
 (`check_structure.py`, `check_docs.py`, `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`)
@@ -151,7 +139,6 @@ plus targeted regressions at every checkpoint.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **2** | Internal `PackageProduct::encode_delivery` + `--verify-export` (`architecture.md`, `toolchain-tools.md`) | No redundant reopen in normal optimized CLI builds (`delivery.rs` & `standalone.rs`); full round-trip in `debug_assertions`, tests & `--verify-export`; independent reader rejects malformed output; one-shot record & wrong-delivery tests green. |
 | **3** | CLI demand-driven Std provider selection | Genuinely Std-free CLI `.kbc` installs zero Std groups; required groups + dependency closure + output/Log options verified; eliminated-call/dormant-publication contracts & SDK installation unchanged. |
 | **4** | Layout-independent Sema concrete Host diagnostics (`host-interop.md`) | Direct & tuple-nested concrete Host in Script structs/enums/statics/non-empty arrays/repeats rejected in Sema; generic definitions, `Option<Host>`/`Result<Host, E>` signatures, temporary tuples & empty `[]` valid; runtime `HostStorage` effect-before-trap (`21..24`, failed static init, source-free Compact) preserved via generic/source-free fixtures. |
 | **5** | Proof A ordinary-storage reuse across VM stores, enum construction & JIT `ArrayRepeatRef` (`bytecode.md`, `jit.md`) | Host issuance no longer disables proven-safe VM stores, `DirectRef`/`NestedEnum` or JIT `repeat_ref`; `PreparedInstruction` remains 12 B; AArch64 `segment.s` synced; `vm/tests/host.rs:986–1019` updated to use valid potentially Host-bearing carriers while keeping dynamic guard tests. |

@@ -51,6 +51,17 @@ impl Role {
         }
     }
 
+    pub(super) fn check_file(self, bytes: &[u8], id: &PackageId) -> Result<(), Error> {
+        require(Self::read(bytes)? == self, "unexpected build delivery kind")?;
+        let id = id.as_str().as_bytes();
+        require(
+            bytes[4..]
+                .strip_prefix(&(id.len() as u64).to_le_bytes())
+                .is_some_and(|tail| tail.starts_with(id)),
+            "unexpected build delivery identity",
+        )
+    }
+
     pub(super) fn kind(self) -> ArtifactKind {
         match self {
             Self::Application => ArtifactKind::Application,

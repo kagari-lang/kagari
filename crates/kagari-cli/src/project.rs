@@ -239,7 +239,8 @@ fn run_from(
                         "compiler inputs changed during project build",
                     ));
                 }
-                let (delivery, record) = Delivery::project(inputs, &mut product, kind, cancel)?;
+                let (delivery, record) =
+                    Delivery::project(inputs, &mut product, kind, args.verify_export, cancel)?;
                 ticket.output_inputs = record;
                 let sessions = product
                     .generation

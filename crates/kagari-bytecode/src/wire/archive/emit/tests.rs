@@ -57,7 +57,7 @@ fn borrow_entry(
     cancel: &CancellationToken,
 ) -> Vec<u8> {
     let mut graph = Graph::build(Input::Raw(program), Delivery::Package, cancel).unwrap();
-    let (entry, _) = graph.records.remove(1);
+    let entry = graph.records.remove(1).subject;
     let pools = graph
         .partition(Delivery::Package, &Catalog::new(&[]))
         .unwrap();
@@ -120,7 +120,8 @@ fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
     ] {
         let malicious = borrow_entry(&edited, platform, &cancel);
         assert!(matches!(read(&malicious), Err(Error::Invalid(label)) if label == reason));
-        let mut files = encode(Input::Raw(&edited), Delivery::Package, &catalog, &cancel).unwrap();
+        let (mut files, _) =
+            encode(Input::Raw(&edited), Delivery::Package, &catalog, &cancel).unwrap();
         let emitted = framing::encode(files.remove(0).bytes, None, &cancel).unwrap();
         let (delivery, _) = framing::decode(&emitted).unwrap();
         let decoded = read(delivery).unwrap().program;
@@ -253,7 +254,7 @@ fn package_access_uses_the_directory_even_for_qualified_local_names() {
     );
     let mut separate = decoded;
     separate.modules[1].realization_of = None;
-    let files = encode(Input::Raw(&separate), Delivery::Package, &catalog, &cancel).unwrap();
+    let (files, _) = encode(Input::Raw(&separate), Delivery::Package, &catalog, &cancel).unwrap();
     assert_eq!(files[1].id, "q");
     let different = wire::archive::decode(&files[0].bytes, &[&files[1].bytes], &catalog, &cancel)
         .unwrap()

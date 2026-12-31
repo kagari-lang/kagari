@@ -106,6 +106,89 @@ fn graph(
     )?)
 }
 
+fn suppliers(inputs: &ProgramInputs) -> BTreeMap<String, String> {
+    inputs
+        .packages()
+        .keys()
+        .map(|selection| {
+            (
+                selection.family.package_id().as_str().to_owned(),
+                selection.family.name().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn encode_delivery_binds_only_the_selected_ordered_closure() -> CompileResult<()> {
+    let cancel = CancellationToken::default();
+    let project = graph(COMBAT, RULES, ENTRY, Default::default(), &cancel)?;
+    let inputs = project.programs().values().next().unwrap();
+    let mut product = Driver::default().build_package(
+        &SourceSession::core(Some("/"), &cancel)?,
+        PackageRequest::from(inputs).with_previous_output(&[], &[], &[], None, &cancel),
+        ArtifactOptions::default(),
+        Some(QueryInputs {
+            toolchain: [13; 32],
+            previous: Cow::Borrowed(&[]),
+            suppliers: BTreeMap::new(),
+        }),
+    )?;
+    let owner = inputs.root().family.package_id();
+    let mut names = suppliers(inputs);
+    names.remove(owner.as_str());
+    let policy = ExportPolicy {
+        owner: &owner,
+        verify: true,
+        suppliers: &names,
+    };
+    let kind = ArtifactKind::Package;
+    let missing = ExportPolicy {
+        suppliers: &BTreeMap::new(),
+        ..policy
+    };
+    assert!(matches!(
+        product.encode_delivery(kind, missing, &cancel),
+        Err(CompactArtifactError::Codec(CompactCodecError::Dependency(
+            _
+        )))
+    ));
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(matches!(
+        product.encode_delivery(kind, policy, &stopped),
+        Err(CompactArtifactError::Codec(CompactCodecError::Cancelled))
+    ));
+    let (files, bound) = product.encode_delivery(kind, policy, &cancel).unwrap();
+    let bound = bound.unwrap();
+    let (root, deps) = files.split_first().unwrap();
+    assert!(root.root && root.id == owner.as_str());
+    assert!(deps.len() >= 2);
+    assert!(
+        deps.iter()
+            .all(|dep| !dep.root && names.contains_key(&dep.id))
+    );
+    assert!(deps.windows(2).all(|pair| pair[0].id < pair[1].id));
+    let mut bytes: Vec<_> = deps.iter().map(|dep| dep.bytes.as_slice()).collect();
+    assert!(Previous::new(&bound, &root.bytes, &bytes, None, &cancel).has_record());
+    bytes.swap(0, 1);
+    assert!(!Previous::new(&bound, &root.bytes, &bytes, None, &cancel).has_record());
+    let standalone = encode_delivery(product.artifact(), kind, policy, &cancel).unwrap();
+    assert_eq!(standalone.len(), files.len());
+    for (actual, expected) in standalone.iter().zip(&files) {
+        assert_eq!(actual.id, expected.id);
+        assert_eq!(actual.bytes, expected.bytes);
+    }
+    assert!(
+        product
+            .encode_delivery(ArtifactKind::Application, policy, &cancel)
+            .unwrap()
+            .1
+            .is_none()
+    );
+    Ok(())
+}
+
 fn type_arguments(product: &PackageProduct, name: &str) -> Vec<Vec<Ty>> {
     product
         .artifact
@@ -574,12 +657,39 @@ fn checked_dependency_reuses_only_the_matching_consumer_verdict() -> CompileResu
         )
     };
     let mut old = build(&initial, &[], &[])?;
-    let bytes = old.artifact.to_application_bytes(&cancel).unwrap();
     let forced = driver.build_package(&fresh()?, &current, ArtifactOptions::default(), None)?;
     let other = forced.artifact.to_application_bytes(&cancel).unwrap();
-    assert!(old.verify_export(&other, &[], &cancel).unwrap().1.is_none());
-    let bound = old.verify_export(&bytes, &[], &cancel).unwrap().1.unwrap();
-    assert!(old.verify_export(&bytes, &[], &cancel).unwrap().1.is_none());
+    let kind = ArtifactKind::Application;
+    assert_eq!(
+        old.artifact.verify_export(&other, &[], &cancel).unwrap(),
+        (kind, false)
+    );
+    let policy = ExportPolicy {
+        owner: &initial.root().family.package_id(),
+        verify: false,
+        suppliers: &suppliers(&initial),
+    };
+    let wrong = ExportPolicy {
+        owner: &PackageId::new("wrong"),
+        ..policy
+    };
+    assert!(matches!(
+        old.encode_delivery(kind, wrong, &cancel),
+        Err(CompactArtifactError::Codec(CompactCodecError::Invalid(
+            "missing selected root in bytecode output"
+        )))
+    ));
+    let (mut files, bound) = old.encode_delivery(kind, policy, &cancel).unwrap();
+    assert_eq!(files.len(), 1);
+    let bytes = files.remove(0).bytes;
+    let bound = bound.unwrap();
+    assert!(!Previous::new(&bound, &other, &[], None, &cancel).has_record());
+    assert!(
+        old.encode_delivery(kind, policy, &cancel)
+            .unwrap()
+            .1
+            .is_none()
+    );
     let proof = Generation::from_output(bound.clone());
     let exact = check(&initial, vec![proof.clone()])?;
     assert_eq!(exact.bodies.checked + exact.bodies.reused, 0);

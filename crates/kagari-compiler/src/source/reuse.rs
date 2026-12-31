@@ -18,7 +18,12 @@ use kagari_base::{
     observe,
 };
 use kagari_bytecode::{
-    artifact::verify_delivery, patch::Contracts, verify::VerifiedCompactProgram,
+    artifact::{
+        ArtifactKind, CompactArtifact, CompactArtifactError, PackageBytes, verify_delivery,
+    },
+    patch::Contracts,
+    verify::VerifiedCompactProgram,
+    wire::CompactCodecError,
 };
 use kagari_hir::imports::SourceUnit;
 use kagari_sema::{
@@ -26,7 +31,7 @@ use kagari_sema::{
     program::ProgramCheckError,
 };
 use kagari_source::{identity::FileId, source_database::SourceSnapshot};
-use std::{collections::BTreeSet, num::NonZeroUsize};
+use std::{collections::BTreeSet, iter, num::NonZeroUsize};
 
 /// A previously committed, exact delivery and its matching private input record.
 /// No field may come from an untrusted supplier.
@@ -63,7 +68,8 @@ impl<'a> Previous<'a> {
         let record = inputs
             .split_last_chunk::<32>()
             .and_then(|(record, digest)| {
-                if binding(record, root, dependencies, cancel).ok()? != *digest {
+                let delivery = iter::once(root).chain(dependencies.iter().copied());
+                if binding(record, delivery, cancel).ok()? != *digest {
                     return None;
                 }
                 BodySession::bound_verdict(record)
@@ -190,35 +196,45 @@ impl Record {
         (!frame.is_empty()).then_some(Self(frame))
     }
 
-    /// Bind the private comparison to the exact checked delivery, in
-    /// supplier order. Only the publisher of that delivery may pair them.
-    pub fn bind(
+    /// Keep the encoder's output private until the ordered binding is complete.
+    pub fn encode_delivery(
         slot: &mut Option<Self>,
-        root: &[u8],
-        dependencies: &[&[u8]],
+        artifact: &CompactArtifact,
+        kind: ArtifactKind,
+        verify: bool,
         cancel: &CancellationToken,
-    ) -> Result<Option<Vec<u8>>, Cancelled> {
-        let Some(record) = slot else {
-            return Ok(None);
+    ) -> Result<Delivery, CompactArtifactError> {
+        let (files, exact) = artifact.encode_delivery(kind, verify || cfg!(test), cancel)?;
+        let bound = if exact && let Some(record) = slot {
+            let digest = binding(
+                &record.0,
+                files.iter().map(|file| file.bytes.as_slice()),
+                cancel,
+            )
+            .map_err(|_| CompactCodecError::Cancelled)?;
+            record
+                .0
+                .try_reserve(digest.len())
+                .map_err(|_| CompactCodecError::Limit("record binding"))?;
+            record.0.extend(digest);
+            slot.take().map(|record| record.0)
+        } else {
+            None
         };
-        let digest = binding(&record.0, root, dependencies, cancel)?;
-        record.0.extend(digest);
-        Ok(slot.take().map(|record| record.0))
+        Ok((files, bound))
     }
 }
 
-fn binding(
-    record: &[u8],
-    root: &[u8],
-    dependencies: &[&[u8]],
+type Delivery = (Vec<PackageBytes>, Option<Vec<u8>>);
+
+fn binding<'a>(
+    record: &'a [u8],
+    delivery: impl Iterator<Item = &'a [u8]>,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], Cancelled> {
     let _stage = observe::span("reuse.binding");
     let mut key = Hasher::new_derive_key("kagari local sources and ordered delivery");
-    for bytes in [record, root]
-        .into_iter()
-        .chain(dependencies.iter().copied())
-    {
+    for bytes in iter::once(record).chain(delivery) {
         cancel.check()?;
         key.update(&(bytes.len() as u64).to_le_bytes());
         for chunk in bytes.chunks(64 * 1024) {

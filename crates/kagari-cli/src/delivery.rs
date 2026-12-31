@@ -1,10 +1,13 @@
-//! Encode and admit a root and its exact ordered suppliers before publication.
+//! Publish controlled fresh encodings and independently admit cached deliveries.
 
 use crate::{CliError, embedding_error};
-use kagari::{engine::source::driver::incremental::PackageProduct, error::EmbeddingError};
+use kagari::{
+    engine::source::driver::incremental::{ExportPolicy, PackageProduct, encode_delivery},
+    error::EmbeddingError,
+};
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, verify_delivery},
+    artifact::{ArtifactKind, CompactArtifact, PackageBytes, verify_delivery},
     verify::VerifiedCompactProgram,
 };
 use kagari_package::snapshot::ProgramInputs;
@@ -27,11 +30,24 @@ impl Encoded {
     }
 }
 
+fn export_policy<'a>(
+    owner: &'a PackageId,
+    suppliers: &'a BTreeMap<String, String>,
+    verify_export: bool,
+) -> ExportPolicy<'a> {
+    ExportPolicy {
+        owner,
+        suppliers,
+        verify: verify_export || cfg!(any(test, debug_assertions)),
+    }
+}
+
 impl Delivery {
     pub fn project(
         inputs: &ProgramInputs,
         product: &mut PackageProduct,
         kind: ArtifactKind,
+        verify_export: bool,
         cancel: &CancellationToken,
     ) -> Result<(Encoded, Option<Vec<u8>>), CliError> {
         let captured: BTreeMap<_, _> = inputs
@@ -40,47 +56,40 @@ impl Delivery {
             .map(|selection| {
                 (
                     selection.family.package_id().as_str().to_owned(),
-                    selection.family.name(),
+                    selection.family.name().to_owned(),
                 )
             })
             .collect();
-        let delivery = Self::encode(
-            product.artifact(),
-            kind,
-            &inputs.root().family.package_id(),
-            &captured,
-            cancel,
-        )?;
-        let record = delivery.admit(kind, cancel, |deps| {
-            product.verify_export(&delivery.root, deps, cancel)
-        })?;
+        let owner = inputs.root().family.package_id();
+        let policy = export_policy(&owner, &captured, verify_export);
+        let (packages, record) = product
+            .encode_delivery(kind, policy, cancel)
+            .map_err(|error| failure(cancel, error.to_string()))?;
+        let delivery = Self::from_packages(packages, &captured)?;
         Ok((Encoded(kind, delivery), record))
     }
 
-    pub fn encode(
+    pub fn standalone(
         artifact: &CompactArtifact,
         kind: ArtifactKind,
         owner: &PackageId,
-        names: &BTreeMap<String, impl AsRef<str>>,
+        names: &BTreeMap<String, String>,
+        verify_export: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, CliError> {
-        let _stage = observe::span("delivery.encode");
-        if kind == ArtifactKind::Application {
-            let root = artifact
-                .to_application_bytes(cancel)
-                .map_err(|error| failure(cancel, error.to_string()))?;
-            return Ok(Self {
-                root,
-                dependencies: Vec::new(),
-            });
-        }
-        let packages = artifact
-            .to_packages(cancel)
+        let policy = export_policy(owner, names, verify_export);
+        let packages = encode_delivery(artifact, kind, policy, cancel)
             .map_err(|error| failure(cancel, error.to_string()))?;
+        Self::from_packages(packages, names)
+    }
+
+    fn from_packages(
+        packages: Vec<PackageBytes>,
+        names: &BTreeMap<String, String>,
+    ) -> Result<Self, CliError> {
         let mut packages = packages.into_iter();
         let root = packages
             .next()
-            .filter(|package| package.root && package.id == owner.as_str())
             .ok_or_else(|| CliError::message(1, "missing selected root in bytecode output"))?;
         let mut dependencies = Vec::new();
         for package in packages {
@@ -93,7 +102,7 @@ impl Delivery {
                     ),
                 )
             })?;
-            dependencies.push((name.as_ref().to_owned(), package.bytes));
+            dependencies.push((name.clone(), package.bytes));
         }
         Ok(Self {
             root: root.bytes,
@@ -108,36 +117,13 @@ impl Delivery {
         jobs: NonZeroUsize,
         cancel: &CancellationToken,
     ) -> Result<VerifiedCompactProgram, CliError> {
-        self.admit(kind, cancel, |deps| {
-            verify_delivery(&self.root, deps, jobs, cancel)
-        })
-    }
-
-    pub fn verify_export(
-        &self,
-        kind: ArtifactKind,
-        original: &CompactArtifact,
-        cancel: &CancellationToken,
-    ) -> Result<(), CliError> {
-        self.admit(kind, cancel, |deps| {
-            original.verify_export(&self.root, deps, cancel)
-        })
-        .map(|_| ())
-    }
-
-    fn admit<T>(
-        &self,
-        kind: ArtifactKind,
-        cancel: &CancellationToken,
-        verify: impl FnOnce(&[&[u8]]) -> Result<(ArtifactKind, T), CompactArtifactError>,
-    ) -> Result<T, CliError> {
         let _stage = observe::span("delivery.verify");
         let deps: Vec<_> = self
             .dependencies
             .iter()
             .map(|(_, bytes)| bytes.as_slice())
             .collect();
-        let (actual, result) = verify(&deps)
+        let (actual, result) = verify_delivery(&self.root, &deps, jobs, cancel)
             .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
         if actual != kind {
             return Err(CliError::message(1, "unexpected build delivery kind"));

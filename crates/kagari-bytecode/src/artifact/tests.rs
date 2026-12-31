@@ -1,4 +1,6 @@
-use super::{CompactArtifact, CompactArtifactError, encode_unverified, framing};
+use super::{
+    ArtifactKind, CompactArtifact, CompactArtifactError, delivery, encode_unverified, framing,
+};
 use crate::{
     disassembly::{DisassemblyError, PreparedDisassembly},
     patch::{Directory, Function, Part, Patch},
@@ -7,7 +9,7 @@ use crate::{
     program::{CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, TypedConstant},
     program::{
         contract::BodyRole,
-        sections::{Diagnostics, Document},
+        sections::{Diagnostics, Document, Item, Subject},
     },
     source_package::{SourceDocument, SourcePackage, SourcePackageError},
     verify::{VerifiedCompactProgram, VerifyError},
@@ -32,7 +34,7 @@ use kagari_types::{
     visibility::Visibility,
 };
 use lz4_flex::block::decompress_into;
-use std::{collections::BTreeMap, iter::repeat_n, num::NonZeroUsize};
+use std::{collections::BTreeMap, iter::repeat_n, mem, num::NonZeroUsize};
 
 // The exact non-ASCII byte offsets and CRLF are part of the source contract.
 const TEXT: &str = "// π\r\nfn run() -> i32 { let f = || {}; 7 }\r\n";
@@ -549,16 +551,176 @@ fn compact_inspection_selects_by_global_body_and_prints_word_pcs() {
 }
 
 #[test]
+fn controlled_delivery_accounts_for_required_and_optional_dictionary_expansion() {
+    let cancel = CancellationToken::default();
+    let many_modules = |package: &str| {
+        let owner = ModuleIdentity::root(package);
+        let (mut program, _) = fixture_in(owner.clone(), &cancel);
+        for i in 1..=512 {
+            let mut module = program.modules[0].clone();
+            module.identity = owner.child(&format!("m{i}")).unwrap();
+            program.modules.push(module);
+        }
+        program.modules[0].dependencies = (1..program.modules.len()).map(ModuleRef::new).collect();
+        program
+    };
+    let repeated = "a".repeat(32768);
+    let required = many_modules(&repeated);
+    let raw = encode_unverified(&required, &cancel).unwrap();
+    for error in [
+        CompactArtifact::from_bytes(&raw, &cancel).unwrap_err(),
+        export(required, &cancel)
+            .encode_delivery(ArtifactKind::Package, false, &cancel)
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            CompactArtifactError::Codec(CompactCodecError::Limit("dictionary reference expansion"))
+        ));
+    }
+
+    let mut optional = many_modules("root");
+    optional.reflection = Some(
+        (0..optional.modules.len())
+            .map(|i| Item {
+                subject: Subject::Module(ModuleRef::new(i)),
+                name: repeated.clone(),
+                attributes: vec![],
+            })
+            .collect(),
+    );
+    let artifact = export(optional, &cancel);
+    assert!(artifact.program().program().reflection.is_some());
+    let (files, exact) = artifact
+        .encode_files(Delivery::Package, archive::installed(), &cancel)
+        .unwrap();
+    assert!(!exact);
+    let loaded = CompactArtifact::from_bytes(&files[0].bytes, &cancel).unwrap();
+    assert!(loaded.program().program().reflection.is_none());
+    assert_eq!(
+        loaded.program().program().functions,
+        artifact.program().program().functions
+    );
+}
+
+#[test]
+fn controlled_delivery_checks_companions_even_when_the_reader_can_reorder_them() {
+    let cancel = CancellationToken::default();
+    let (mut program, _) = fixture(&cancel);
+    for name in ["z", "a"] {
+        let mut module = program.modules[0].clone();
+        module.identity = ModuleIdentity::root(name);
+        program.modules.push(module);
+    }
+    program.modules[0].dependencies = vec![ModuleRef::new(1), ModuleRef::new(2)];
+    let artifact = export(program, &cancel);
+    let kind = ArtifactKind::Package;
+    let (mut files, exact) = artifact.encode_delivery(kind, false, &cancel).unwrap();
+    assert!(exact);
+    assert_eq!((files[1].id.as_str(), files[2].id.as_str()), ("a", "z"));
+    files.swap(1, 2);
+    let program = artifact.program().program();
+    assert!(matches!(
+        delivery::validate(program, kind, &files, &cancel),
+        Err(CompactCodecError::Invalid(
+            "unexpected build delivery owner or order"
+        ))
+    ));
+    let (first, second) = files[1..].split_at_mut(1);
+    mem::swap(&mut first[0].id, &mut second[0].id);
+    assert!(matches!(
+        delivery::validate(program, kind, &files, &cancel),
+        Err(CompactCodecError::Invalid(
+            "unexpected build delivery identity"
+        ))
+    ));
+    assert!(matches!(
+        delivery::validate(program, kind, &files[..2], &cancel),
+        Err(CompactCodecError::Invalid(
+            "unexpected build delivery shape"
+        ))
+    ));
+    let deps = [files[1].bytes.as_slice(), files[2].bytes.as_slice()];
+    assert_eq!(
+        artifact
+            .verify_export(&files[0].bytes, &deps, &cancel)
+            .unwrap(),
+        (kind, true)
+    );
+}
+
+#[test]
+fn controlled_delivery_checks_kind_and_tracks_normalization_before_reopening() {
+    let cancel = CancellationToken::default();
+    let (mut program, _) = fixture(&cancel);
+    let artifact = export(program.clone(), &cancel);
+    let (mut files, exact) = artifact
+        .encode_delivery(ArtifactKind::Package, false, &cancel)
+        .unwrap();
+    assert!(exact);
+    assert!(matches!(
+        delivery::validate(&program, ArtifactKind::Application, &files, &cancel),
+        Err(CompactCodecError::Invalid("unexpected build delivery kind"))
+    ));
+    files[0].root = false;
+    assert!(matches!(
+        delivery::validate(&program, ArtifactKind::Package, &files, &cancel),
+        Err(CompactCodecError::Invalid(
+            "unexpected build delivery owner or order"
+        ))
+    ));
+    assert!(matches!(
+        artifact.encode_delivery(ArtifactKind::Application, false, &cancel),
+        Err(CompactArtifactError::Codec(CompactCodecError::Invalid(
+            "application requires a root main entry"
+        )))
+    ));
+
+    // F6 drops explicit synthetic rows even when the verifier preserved them.
+    for index in [0, 1] {
+        let mut changed = program.clone();
+        changed.functions[index].debug.origins[0].origin = Origin::Synthetic;
+        let artifact = export(changed, &cancel);
+        assert!(artifact.program().diagnostics_preserved());
+        let (files, exact) = artifact
+            .encode_files(Delivery::Package, archive::installed(), &cancel)
+            .unwrap();
+        assert!(!exact);
+        assert_eq!(
+            artifact
+                .verify_export(&files[0].bytes, &[], &cancel)
+                .unwrap(),
+            (ArtifactKind::Package, false)
+        );
+    }
+    program.functions[0].debug.origins[0].pc = u32::MAX;
+    let stripped = export(program, &cancel);
+    assert!(!stripped.program().diagnostics_preserved());
+    let (files, exact) = stripped
+        .encode_delivery(ArtifactKind::Package, true, &cancel)
+        .unwrap();
+    assert!(!exact);
+    assert!(
+        stripped
+            .verify_export(&files[0].bytes, &[], &cancel)
+            .unwrap()
+            .1
+    );
+}
+
+#[test]
 fn load_keeps_wire_bounds_and_independent_verification() {
     let cancel = CancellationToken::default();
     let (mut program, mut package) = fixture(&cancel);
     let artifact = export(program.clone(), &cancel);
     package.executable_fingerprint = artifact.executable_fingerprint(&cancel).unwrap();
-    let bytes = artifact
+    let (mut files, exact) = artifact
         .with_source_package(package.clone(), &cancel)
         .unwrap()
-        .to_bytes(&cancel)
+        .encode_delivery(ArtifactKind::Package, false, &cancel)
         .unwrap();
+    assert!(exact);
+    let bytes = files.remove(0).bytes;
     assert!(matches!(
         CompactArtifact::from_bytes(&bytes[..bytes.len() - 1], &cancel),
         Err(CompactArtifactError::Codec(CompactCodecError::Invalid(

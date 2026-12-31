@@ -1,6 +1,6 @@
 #[cfg(feature = "jit")]
 use super::{JitMode, link, runtime_engine};
-use crate::{Cli, CliError, args::DisassemblyMode, disassembly, run_cli};
+use crate::{Cli, CliError, args::DisassemblyMode, delivery::Delivery, disassembly, run_cli};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, encode_unverified},
@@ -9,6 +9,7 @@ use kagari_bytecode::{
 use std::{
     ffi::OsStr,
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicUsize, Ordering},
@@ -56,7 +57,12 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     let source = dir.0.join("main.kgr");
     let artifact = source.with_extension("kbc");
     fs::write(&source, RETURNED_ERROR).unwrap();
-    cli(&["build".as_ref(), source.as_os_str()]).unwrap();
+    cli(&[
+        "build".as_ref(),
+        source.as_os_str(),
+        "--verify-export".as_ref(),
+    ])
+    .unwrap();
     let direct = cli(&["run".as_ref(), source.as_os_str()]).unwrap_err();
     let bytes = fs::read(&artifact).unwrap();
     assert_eq!(&bytes[..4], b"KBCE");
@@ -114,7 +120,14 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(_))
     ));
-    fs::write(&artifact, invalid).unwrap();
+    let kind = ArtifactKind::Package;
+    assert!(Delivery::replay(&invalid, &[], kind, &Default::default(), &cancel).is_none());
+    let cached = Delivery {
+        root: invalid,
+        dependencies: Vec::new(),
+    };
+    assert!(cached.verify(kind, NonZeroUsize::MIN, &cancel).is_err());
+    fs::write(&artifact, cached.root).unwrap();
     let mut rejected = Vec::new();
     let error = disassembly::run_with_writer(&artifact, &[], &mode, &mut rejected).unwrap_err();
     assert!(
@@ -253,7 +266,7 @@ fn scalar_tail_trap_reports_elided_callers() {
 }
 
 #[test]
-fn default_project_runs_without_export_and_build_publishes_compact() {
+fn default_project_run_and_build_share_the_same_compact_delivery() {
     let dir = Directory::new();
     let manifest = dir.0.join("Kagari.toml");
     fs::write(&manifest, "[package]\nname = 'app'\nversion = '1.0.0'\n").unwrap();
@@ -271,7 +284,14 @@ fn default_project_runs_without_export_and_build_publishes_compact() {
     assert_eq!(status, 42);
     let lockfile = dir.0.join("Kagari.lock");
     let lock = fs::read(&lockfile).unwrap();
-    assert!(!products.exists(), "project run must not export a product");
+    let [published]: [_; 1] = fs::read_dir(&products)
+        .unwrap()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let published = published.unwrap().path();
+    let run_bytes = fs::read(&published).unwrap();
+    CompactArtifact::from_bytes(&run_bytes, &CancellationToken::default()).unwrap();
     cli(&[
         "build".as_ref(),
         "--manifest-path".as_ref(),
@@ -286,6 +306,8 @@ fn default_project_runs_without_export_and_build_publishes_compact() {
         .try_into()
         .unwrap();
     let artifact = output.unwrap().path();
+    assert_eq!(artifact, published);
+    assert_eq!(fs::read(&artifact).unwrap(), run_bytes);
     assert_eq!(artifact.extension(), Some(OsStr::new("kbc")));
     assert!(fs::read(&artifact).unwrap().starts_with(b"KBCE"));
     fs::remove_dir_all(source.parent().unwrap()).unwrap();

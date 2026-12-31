@@ -19,7 +19,7 @@ use crate::{
         COUNT, Error, ISA_VERSION, MAGIC, WRAPPING, check_cancel,
         decode::Tables,
         encode::Writer,
-        io::{Output, reserve},
+        io::{Budget, Output, reserve},
         limit, names,
         relocation::Relocation,
         require,
@@ -37,11 +37,17 @@ use std::{
     ops::Range,
 };
 
+struct Record {
+    subject: Subject,
+    data: Range<usize>,
+    copies: usize,
+}
+
 struct Modules {
     pool: Pool,
     packages: Vec<Package>,
     modules: Vec<ModuleEntry>,
-    records: Vec<(Subject, Range<usize>)>,
+    records: Vec<Record>,
     data: Vec<u8>,
 }
 
@@ -49,7 +55,9 @@ struct Graph<'c> {
     header: Header,
     pool: Pool,
     role: Role,
-    records: Vec<(Subject, Range<usize>)>,
+    records: Vec<Record>,
+    required: usize,
+    borrowed: usize,
     data: Vec<u8>,
     keys: Vec<u8>,
     key_ends: Vec<usize>,
@@ -130,7 +138,11 @@ impl Modules {
                 dependencies: module.dependencies.clone(),
                 location,
             });
-            records.push((Subject::Module(i), start..data.bytes.len()));
+            records.push(Record {
+                subject: Subject::Module(i),
+                data: start..data.bytes.len(),
+                copies: mem::take(&mut pool.expansion.current),
+            });
         }
         Ok(Self {
             pool,
@@ -182,6 +194,8 @@ impl<'c> Graph<'c> {
             let mut key = Writer::append(&mut pool, Relocation::global(), keys);
             let owner = key.entry(&body.identity, body.access)?;
             keys = key.out;
+            let copies = mem::take(&mut pool.expansion.current);
+            pool.expansion.header(copies)?;
             key_ends.push(keys.bytes.len());
             let mut location = Location {
                 supplier: modules[owner as usize].package,
@@ -203,7 +217,11 @@ impl<'c> Graph<'c> {
                 access: body.access,
                 location,
             });
-            records.push((Subject::Body(i), start..data.bytes.len()));
+            records.push(Record {
+                subject: Subject::Body(i),
+                data: start..data.bytes.len(),
+                copies: mem::take(&mut pool.expansion.current),
+            });
         }
         let mut sections = Writer::new(&mut pool, Relocation::global(), cancel);
         sections.sections(program)?;
@@ -232,6 +250,8 @@ impl<'c> Graph<'c> {
                 Delivery::Platform(_) => Role::Platform,
             },
             records,
+            required: 0,
+            borrowed: 0,
             data: data.bytes,
             keys: keys.bytes,
             key_ends,
@@ -261,13 +281,13 @@ impl<'c> Graph<'c> {
                     .map(|m| m.package().as_str()),
             )
             .collect();
-        for (subject, _) in &self.records {
+        for record in &self.records {
             check_cancel(self.cancel)?;
-            let owner = self.header.owner(*subject);
+            let owner = self.header.owner(record.subject);
             if let Some(group) = delivery.supplier(owner)
                 && !local.contains(group)
             {
-                groups.entry(group).or_default().push(*subject);
+                groups.entry(group).or_default().push(record.subject);
             }
         }
         if groups.is_empty() {
@@ -278,7 +298,7 @@ impl<'c> Graph<'c> {
                 Subject::Module(i) => i,
                 Subject::Body(i) => self.header.modules.len() + i,
             };
-            &self.data[self.records[index].1.clone()]
+            &self.data[self.records[index].data.clone()]
         });
         let mut selected = HashMap::new();
         for (group, items) in groups {
@@ -313,13 +333,31 @@ impl<'c> Graph<'c> {
         let mut ordinals = vec![0; outputs.len()];
         let mut sources = HashMap::new();
         let approved = self.approved(delivery, catalog)?;
-        for (subject, data) in mem::take(&mut self.records) {
+        // The reader credits installed records only just before reading each
+        // one. Later loans cannot pay for an earlier over-budget prefix.
+        let mut used = 0usize;
+        for Record {
+            subject,
+            data,
+            copies,
+        } in mem::take(&mut self.records)
+        {
             check_cancel(self.cancel)?;
+            let loan = approved.get(&subject);
+            if loan.is_some() {
+                self.borrowed = self.borrowed.saturating_add(data.len());
+            }
+            used = used
+                .checked_add(copies)
+                .ok_or(Error::Limit("dictionary reference expansion"))?;
+            self.required = self
+                .required
+                .max(used.saturating_sub(Budget::allowance(self.borrowed)));
             let package = match subject {
                 Subject::Module(i) => self.header.modules[i].package,
                 Subject::Body(i) => self.header.functions[i].location.supplier,
             };
-            if let Some(&(platform, ordinal)) = approved.get(&subject) {
+            if let Some(&(platform, ordinal)) = loan {
                 let group = platform.directory.id.as_str();
                 let supplier = *sources.entry(group.to_owned()).or_insert_with(|| {
                     let index = self.header.packages.len();
@@ -412,6 +450,8 @@ impl Manifest<'_> {
                 role.realizations(entry.package, i, program.root.index())
                     .then_some(&declared),
             );
+            pool.expansion.header(name.len())?;
+            pool.expansion.header(group.as_str().len())?;
             rows.u(pool.string(&name)?)?;
             rows.count(entry.dependencies.len())?;
             for dep in &entry.dependencies {
@@ -575,8 +615,8 @@ pub(in crate::wire) fn canonical(
     .write(&mut emit)?;
     drop((pool, modules, packages, extras, current));
     let mut buffer = Output::new(cancel);
-    for (_, range) in records {
-        let bytes = &data[range];
+    for record in records {
+        let bytes = &data[record.data];
         buffer.bytes.clear();
         buffer.index(bytes.len())?;
         emit(&buffer.bytes)?;
@@ -629,22 +669,33 @@ pub(super) fn encode(
     delivery: Delivery<'_>,
     catalog: &Catalog<'_>,
     cancel: &CancellationToken,
-) -> Result<Vec<OutputFile>, Error> {
+) -> Result<(Vec<OutputFile>, bool), Error> {
     let program = input.program();
-    let role = match delivery {
-        Delivery::Package => Role::Root,
-        Delivery::Application => {
-            check_application(program)?;
-            Role::Application
-        }
-        Delivery::Platform(_) => Role::Platform,
-    };
+    if matches!(delivery, Delivery::Application) {
+        check_application(program)?;
+    }
     let stage = observe::span("archive.records");
     let mut graph = Graph::build(input, delivery, cancel)?;
     drop(stage);
     let _stage = observe::span("archive.package");
     let pools = graph.partition(delivery, catalog)?;
     let bytes = graph.manifest(program)?;
+    let mut exact = false;
+    if let Input::Verified(verified) = input {
+        let budget = Budget::new(bytes.len());
+        budget.credit(pools[0].len());
+        let expansion = &graph.pool.expansion;
+        budget.owned(expansion.header)?;
+        for pool in &pools[1..] {
+            budget.credit(pool.len());
+        }
+        budget.owned(graph.required)?;
+        budget.credit(graph.borrowed);
+        exact = verified.diagnostics_preserved()
+            && !expansion.normalized
+            && budget.independent().owned(expansion.optional).is_ok();
+    }
+    let role = graph.role;
     let packages = mem::take(&mut graph.header.packages);
     drop(graph);
     let manifest = manifest::pack(&bytes, cancel)?;
@@ -660,13 +711,17 @@ pub(super) fn encode(
             (Role::Library, &[][..])
         };
         let key = match package.supply {
-            Supply::Companion(key) => key,
+            Supply::Companion(key) => {
+                require(!pool.is_empty(), "unreferenced supplier")?;
+                key
+            }
             _ => digest(&pool, cancel)?,
         };
+        reserve(&mut files, 1)?;
         files.push(OutputFile {
             id: package.id.as_str().to_owned(),
             bytes: directory::write(kind, &package.id, graph, &pool, key, cancel)?,
         });
     }
-    Ok(files)
+    Ok((files, exact))
 }

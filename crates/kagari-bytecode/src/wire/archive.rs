@@ -36,6 +36,24 @@ pub(crate) fn detect(bytes: &[u8]) -> Result<ArtifactKind, Error> {
     directory::detect(bytes)
 }
 
+/// Check the emitted directory prefix without inflating the manifest or pools.
+pub(crate) fn check_file(
+    bytes: &[u8],
+    kind: ArtifactKind,
+    root: bool,
+    id: &PackageId,
+) -> Result<(), Error> {
+    let role = match (root, kind) {
+        (true, ArtifactKind::Package) => Role::Root,
+        (true, ArtifactKind::Application) => Role::Application,
+        (false, ArtifactKind::Package) => Role::Library,
+        (false, ArtifactKind::Application) => {
+            return Err(Error::Invalid("unexpected dependencies"));
+        }
+    };
+    role.check_file(bytes, id)
+}
+
 pub(crate) struct OutputFile {
     pub(crate) id: String,
     pub(crate) bytes: Vec<u8>,
@@ -219,7 +237,16 @@ pub(crate) fn encode(
     catalog: &Catalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<OutputFile>, Error> {
-    emit::encode(input, delivery, catalog, cancel)
+    emit::encode(input, delivery, catalog, cancel).map(|(files, _)| files)
+}
+
+pub(crate) fn encode_verified(
+    program: &VerifiedCompactProgram,
+    delivery: Delivery<'_>,
+    catalog: &Catalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<(Vec<OutputFile>, bool), Error> {
+    emit::encode(Input::Verified(program), delivery, catalog, cancel)
 }
 
 pub(crate) struct Linked {
