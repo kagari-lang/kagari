@@ -3,10 +3,13 @@
 
 use crate::{
     Result,
-    engine::{packages::PackageBuildInput, source::SourceSession},
+    engine::{
+        packages::PackageBuildInput,
+        source::{ArtifactOptions, SourceSession},
+    },
 };
 use blake3::Hasher;
-use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::AdmissionMode;
 use kagari_types::arithmetic::OverflowPolicy;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,22 +23,24 @@ impl Identity {
     pub(super) fn capture(
         session: &SourceSession,
         input: &PackageBuildInput,
-        overflow: OverflowPolicy,
-        cancel: &CancellationToken,
+        options: &ArtifactOptions,
+        admission: AdmissionMode,
     ) -> Result<Self> {
         let inputs = input.sources();
+        let policy = options.cache_policy(admission);
         let mut scope = Hasher::new_derive_key("kagari SDK source package scope");
         scope.update(session.source_providers.fingerprint());
-        scope.update(&[u8::from(overflow.is_checked())]);
+        scope.update(&policy);
         scope.update(inputs.root().family.package_id().as_str().as_bytes());
 
         // The captured fingerprint includes source bytes, aliases, provider
         // declarations and query settings. Output origins are physical.
         let mut exact = Hasher::new_derive_key("kagari SDK installed package");
-        let toolchain = Self::toolchain(overflow);
+        let toolchain = Self::toolchain(options.lowering.overflow);
         exact.update(&toolchain);
+        exact.update(&policy);
         exact.update(input.fingerprint().as_bytes());
-        inputs.hash_origins(&mut exact, cancel)?;
+        inputs.hash_origins(&mut exact, &options.lowering.cancel)?;
         Ok(Self {
             toolchain,
             scope: *scope.finalize().as_bytes(),

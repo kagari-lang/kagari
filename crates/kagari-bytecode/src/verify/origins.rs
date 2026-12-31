@@ -4,7 +4,9 @@ use super::{
     structure::control::Starts,
 };
 use crate::{
-    program::{CompactFunction, CompactProgram, FuncDebugInfo, Origin, sections::Document},
+    program::{
+        CompactFunction, CompactProgram, FuncDebugInfo, LocalKind, Origin, sections::Document,
+    },
     word::DecodedInstruction,
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -192,7 +194,9 @@ pub(super) fn valid_positions(
             SlotBank::Ref => bounds.refs,
             SlotBank::Scalar => bounds.scalars,
         };
-        if u32::from(local.slot) >= limit
+        // F6: parameters and captures describe root bindings, never nested scopes.
+        if (local.kind != LocalKind::Local && local.depth != 0)
+            || u32::from(local.slot) >= limit
             || local.pcs.is_empty()
             || !executable(local.pcs.start as usize)
             || (local.pcs.end != bounds.words && !executable(local.pcs.end as usize))

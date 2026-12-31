@@ -1,0 +1,9 @@
+fn main() -> i32 {
+    var value = 5;
+    val result = {
+        val value = value + 1;
+        value + 2
+    };
+    value += result;
+    value
+}

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     program::{
-        DebugLocal, PcOrigin,
+        DebugLocal, LocalKind, PcOrigin,
         sections::{Diagnostics, Document, Item, Reload, Subject},
     },
     verify::{Rule, Site},
@@ -176,6 +176,60 @@ fn part_prefixes_and_untagged_definition_keep_core_ordinals() {
 }
 
 #[test]
+fn independent_patch_watch_is_optional_and_outside_publication_identity() {
+    let cancel = CancellationToken::default();
+    let mut bytes = vector();
+    let predecessor = bytes[..32].try_into().unwrap();
+    let (_, next, _) = decode(&bytes, predecessor, &cancel).unwrap();
+    // Replace the empty Tools block, leaving chapter 14 Core untouched.
+    let tools = [
+        1, 1, b'x', 2, // S0 is local to Tools, two sections
+        1, 13, 0, 1, 0, 0, 1, // Debug: F0, one Watch
+        0, 1, 0, 1, 2, 2, 1, 0, // mutable capture at scalar[0]
+        2, 5, 1, 1, 0, 0, 0, // Reflection: F0 named x
+    ];
+    let len = tools.len() as u32;
+    bytes.truncate(0x5c);
+    bytes.extend(len.to_le_bytes());
+    bytes.extend((len | 0x8000_0000).to_le_bytes());
+    let start = bytes.len();
+    bytes.extend(tools);
+    let (patch, id, _) = decode(&bytes, predecessor, &cancel).unwrap();
+    assert_eq!(id, next);
+    assert_eq!(patch.reflection.as_ref().unwrap()[0].name, "x");
+    let debug = &patch.functions[0].body().unwrap().debug;
+    assert_eq!(
+        debug.locals,
+        [DebugLocal {
+            name: "x".into(),
+            bank: SlotBank::Scalar,
+            slot: 0,
+            pcs: 1..2,
+            kind: LocalKind::Capture,
+            mutable: true,
+            depth: 0,
+        }]
+    );
+    assert_eq!(
+        Writer::attachments(&patch, &Pool::default(), &cancel).unwrap(),
+        tools
+    );
+
+    for (field, invalid) in [(16, 3), (17, 2)] {
+        let mut malformed = bytes.clone();
+        malformed[start + field] = invalid;
+        let (damaged, id, _) = decode(&malformed, predecessor, &cancel).unwrap();
+        assert_eq!(id, next);
+        assert!(damaged.source_manifest.is_none());
+        assert_eq!(
+            damaged.functions[0].body().unwrap().debug,
+            Default::default()
+        );
+        assert_eq!(damaged.reflection, patch.reflection);
+    }
+}
+
+#[test]
 fn tools_use_separate_strings_and_never_change_core() {
     let cancel = CancellationToken::default();
     let mut bytes = vector();
@@ -197,6 +251,9 @@ fn tools_use_separate_strings_and_never_change_core() {
         bank: SlotBank::Scalar,
         slot: 0,
         pcs: 1..2,
+        kind: LocalKind::Local,
+        mutable: true,
+        depth: 300,
     });
     patch.source_manifest = Some(Diagnostics {
         documents: vec![Document {

@@ -1208,7 +1208,10 @@ observer exclusion and AOT fallback selection are unchanged.
 
 An actor can observe pre-instruction points with `drive_observed(observer)` and
 inspect await-parked frames using debug targets. Observing or matching a `Step`
-does not pause a drive. Observations stay bound to the executing body's verified
+does not pause a drive. `DebugPoint::resolve_origin(depth, cancel)` can also
+resolve deferred artifact origins without acquiring local inspection rights.
+Diagnostic products distinguish admission and optimization policy even when
+executable content is identical. Observations stay bound to the executing body's verified
 locations and source availability. A source-free program can provide positions,
 stack frames and runtime state from its verified metadata.
 

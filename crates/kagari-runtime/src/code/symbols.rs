@@ -2,7 +2,7 @@
 
 use std::{mem::size_of_val, ops::Range, sync::Arc};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     program::{Origin, PcOrigin, sections::Document as SourceDocument},
     verify::lazy::LazyDiagnostics,
@@ -91,26 +91,34 @@ impl MethodSymbols {
         self.image.documents.get(file as usize)
     }
 
+    pub(crate) fn resolve_origin(
+        &self,
+        pc: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&Origin>, Cancelled> {
+        cancel.check()?;
+        match (&self.origins, &self.image.lazy_diagnostics) {
+            (Origins::Lazy { wire }, Some(map)) => map.origin(*wire, pc, cancel),
+            _ => Ok(self.origin(pc)),
+        }
+    }
+
     pub(crate) fn diagnostic_origin(
         &self,
         pc: usize,
         cancel: &CancellationToken,
     ) -> Option<&Origin> {
-        match self.origins {
-            Origins::Lazy { wire } => {
-                let diagnostics = self.image.lazy_diagnostics.as_ref()?;
-                // Like an eager map, a checked lookup requires no decoding even
-                // when the fault itself was a cancellation at a loop poll.
-                if diagnostics.is_materialized() {
-                    diagnostics.origin(wire, pc, &CancellationToken::default())
-                } else {
-                    diagnostics.origin(wire, pc, cancel)
-                }
-                .ok()
-                .flatten()
-            }
-            _ => self.origin(pc),
+        // Reporting cancellation itself may still use an already checked map.
+        let Some(map) = &self.image.lazy_diagnostics else {
+            return self.origin(pc);
+        };
+        if map.is_materialized() {
+            self.resolve_origin(pc, &CancellationToken::default())
+        } else {
+            self.resolve_origin(pc, cancel)
         }
+        .ok()
+        .flatten()
     }
 
     /// A detached inspection is a new request, independent of the original drive.

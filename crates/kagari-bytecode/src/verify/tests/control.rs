@@ -1,6 +1,6 @@
 use super::{emit, fixture, with_origin};
 use crate::{
-    program::DebugLocal,
+    program::{DebugLocal, LocalKind},
     verify::{VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, encode},
 };
@@ -69,6 +69,9 @@ fn a_local_initialized_on_only_one_branch_is_not_readable_at_the_join() {
         bank: SlotBank::Scalar,
         slot: 1,
         pcs: ret..ret + 1,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     });
     // Optional checks cannot mask an invalid executable read at that point.
     assert_matches!(

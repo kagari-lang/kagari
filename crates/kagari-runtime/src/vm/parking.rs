@@ -9,7 +9,7 @@ use std::{slice, sync::Arc};
 
 use kagari_bytecode::verify::{ParkLiveness, frame::Frame};
 use kagari_exec::{
-    abi::representation::SlotBank,
+    abi::representation::{SlotBank, SlotType},
     layout::frame::{Layout, Offset},
 };
 use kagari_types::ty::Ty;
@@ -190,8 +190,11 @@ impl ParkedChain {
         let Some((local, binding)) = binding(body, frame, name) else {
             return Ok(unavailable);
         };
+        let SlotType::Value(ty) = &binding.storage else {
+            return Ok(unavailable);
+        };
         let slot = usize::from(local.slot);
-        let ty = binding.ty.clone();
+        let ty = ty.clone();
         if local.bank == SlotBank::Scalar {
             let bits = self.scalars[frame.scalar_base as usize + slot];
             return Ok(ParkedWatch::Ready(WatchValue::scalar_value(ty, bits)));

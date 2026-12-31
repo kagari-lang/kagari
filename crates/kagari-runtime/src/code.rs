@@ -584,6 +584,21 @@ impl Published {
             edges,
             mut projected,
         } = prepared;
+        // Still in original wire order, before publication or body selection.
+        // Independently prepared patches never inherit an old body's grant.
+        for (wire, records) in parts.editable_homes {
+            let body = &mut bodies[wire.index()];
+            for &index in &records {
+                poll(cancel)?;
+                let local = &body.debug_locals[index];
+                let flattened = local.bank == SlotBank::Ref
+                    && body
+                        .values
+                        .as_ref()
+                        .is_some_and(|map| map.home(usize::from(local.slot)).is_some());
+                body.debug_local_types[index].editable = local.mutable && !flattened;
+            }
+        }
         let storage_layouts = parts.storage_layouts;
         let known_receivers = parts.known_receivers;
         let closure_tags = ClosureTags::link(None, &projected, &mut bodies, cancel)?;
@@ -696,9 +711,12 @@ struct SlotPlan {
     stable_to_body: Vec<BodyIndex>,
 }
 
+/// Storage for one exact pre-step interval. Cell editability concerns only
+/// the payload; neither variant grants live access or retention by itself.
 #[derive(Debug)]
 pub(super) struct WatchType {
-    pub(super) ty: Ty,
+    pub(super) storage: SlotType,
+    pub(super) editable: bool,
 }
 
 struct BodyFacts<'a> {
@@ -797,7 +815,7 @@ pub(super) struct PreparedFunc {
 
     constants: Arc<Constants>,
     debug_locals: Box<[DebugLocal]>,
-    debug_local_types: Box<[Option<WatchType>]>,
+    debug_local_types: Box<[WatchType]>,
     host_fields: HostFields,
 }
 
@@ -994,16 +1012,19 @@ impl PreparedFunc {
                 )
             })
             .transpose()?;
-        let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
-        for local in &mut body.debug.locals {
+        let mut debug_local_types = Vec::new();
+        debug_local_types
+            .try_reserve_exact(body.debug.locals.len())
+            .map_err(|_| LinkError::Allocation("watch descriptors"))?;
+        for local in &body.debug.locals {
             poll(cancel)?;
             let bank = match local.bank {
                 SlotBank::Ref => &body.refs,
                 SlotBank::Scalar => &body.scalars,
             };
-            debug_local_types.push(match &bank[usize::from(local.slot)] {
-                SlotType::Value(ty) => Some(WatchType { ty: ty.clone() }),
-                SlotType::Cell(_) => None,
+            debug_local_types.push(WatchType {
+                storage: bank[usize::from(local.slot)].clone(),
+                editable: false,
             });
         }
 
@@ -1091,9 +1112,9 @@ impl PreparedFunc {
         &self.debug_locals
     }
 
-    /// Exact value type of a verified watch record; internal cells stay opaque.
-    pub(super) fn debug_local_type(&self, index: usize) -> Option<&WatchType> {
-        self.debug_local_types[index].as_ref()
+    /// Exact storage and static authority of the corresponding Watch record.
+    pub(super) fn debug_local_type(&self, index: usize) -> &WatchType {
+        &self.debug_local_types[index]
     }
 
     /// Operand of a prepared scalar Host field instruction, not a wire descriptor.

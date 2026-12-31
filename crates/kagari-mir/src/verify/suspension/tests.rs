@@ -138,6 +138,7 @@ fn only_the_edge_source_is_live_before_await() {
                     name: format!("arg{index}"),
                     ty: semantic_representation(ty),
                     is_parameter: true,
+                    mutable: false,
                     span: Default::default(),
                 })
                 .collect(),

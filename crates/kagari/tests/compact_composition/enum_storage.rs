@@ -13,7 +13,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    program::DebugLocal,
+    program::{DebugLocal, LocalKind},
     verify::VerifiedCompactProgram,
     word::{AggregateMember, Opcode, Operands},
 };
@@ -287,6 +287,9 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert!(locals.is_empty());
         locals.push(DebugLocal {
             name: name.to_owned(),
+            kind: LocalKind::Local,
+            mutable: false,
+            depth: 0,
             bank: SlotBank::Ref,
             slot: 0,
             pcs: 0..u32::try_from(entry.next_pc).unwrap(),

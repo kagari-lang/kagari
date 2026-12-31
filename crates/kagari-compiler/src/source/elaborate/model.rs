@@ -23,6 +23,7 @@ use kagari_hir::hir::{
         ops::{BinaryOp, PrefixOp},
     },
     ids::{BlockId, ExprId, LocalId, PatternId, PlaceId, StmtId},
+    writeability::Writeability,
 };
 use kagari_sema::{
     callable::AppliedCallSignature,
@@ -270,6 +271,7 @@ pub struct CheckedCapture {
     pub name: String,
     pub span: Span,
     pub ty: Ty,
+    pub mutable: bool,
     /// Mutable locals share a cell across the owner and every capturing callable.
     pub by_cell: bool,
 }
@@ -280,6 +282,8 @@ pub struct CheckedLocal {
     pub span: Span,
     pub name: String,
     pub ty: Ty,
+    /// Noncanonical `or` leaves contribute values but never publish a local.
+    pub writeability: Option<Writeability>,
 }
 
 #[derive(Debug, Clone)]

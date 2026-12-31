@@ -71,6 +71,8 @@ pub struct MirLocalDebugInfo {
     pub span: Span,
     pub ty: ValueType,
     pub is_parameter: bool,
+    /// Source rebinding policy, independent of the physical carrier.
+    pub mutable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

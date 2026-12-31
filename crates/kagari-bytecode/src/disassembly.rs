@@ -329,11 +329,14 @@ fn write_banks(writer: &mut impl Write, body: &CompactFunction) -> io::Result<()
         };
         writeln!(
             writer,
-            "  local {}: {bank}[{}] words {}..{}",
+            "  local {}: {bank}[{}] words {}..{} kind={:?} mutable={} depth={}",
             quoted(&local.name),
             local.slot,
             local.pcs.start,
-            local.pcs.end
+            local.pcs.end,
+            local.kind,
+            local.mutable,
+            local.depth
         )?;
     }
     Ok(())

@@ -9,6 +9,7 @@ shipped behavior; [architecture](../architecture.md) and the
 
 | Plan | Scope |
 | --- | --- |
+| [Interactive debugger](debugger.md) | Actor control, inspection, stepping and DAP (D01–D02). |
 | [Incremental compilation](incremental-compilation.md) | Target reuse, invalidation and bounded parallel execution for Steps 20–23. |
 | [Native execution](native-execution.md) | NA05–09 design, large-project acceptance and compiled async resumption. |
 | [Native workloads](native-workloads.md) | JIT/GC workload priorities (W1–W6) and measurement protocol. |
@@ -28,7 +29,7 @@ checks. The review recommends discussion order, not a migration schedule.
 
 - **Tooling & frontend:** [Frontend, Sema and LSP](proposals/frontend-sema-lsp.md),
   [10M-LOC build scale](proposals/ten-million-loc-build-scale.md),
-  [Debugger](proposals/debugger.md), [REPL](proposals/repl.md),
+  [Debugger extensions](proposals/debugger.md), [REPL](proposals/repl.md),
   [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
 - **Language & runtime:** [Host interop and async](proposals/host-interop-and-async.md),

@@ -115,6 +115,12 @@ fn mutable(x: i32) -> fn() -> i32 { var x = x; || { x = x + 1; x } }
                         assert_eq!(capture.span, incoming.span);
                         assert_eq!(capture.ty, incoming.ty);
                         assert_eq!(capture.by_cell, incoming.by_cell);
+                        assert_eq!(capture.mutable, incoming.mutable);
+                        assert_eq!(capture.mutable, matches!(capture.id, BindingId::Local(_)));
+                        assert_eq!(
+                            emitted_closure.debug.locals[capture_index].mutable,
+                            capture.mutable
+                        );
                         assert!(
                             module.source().text()[capture.span.start..capture.span.end]
                                 .contains("x")

@@ -6,7 +6,10 @@ use crate::{
     CliError, contracts, current_dir, delivery::Delivery, embedding_error, toolchain::Toolchain,
 };
 use blake3::{Hash, Hasher};
-use kagari::{engine::source::units::LibraryUnit, error::EmbeddingError};
+use kagari::{
+    engine::source::{ArtifactOptions, units::LibraryUnit},
+    error::EmbeddingError,
+};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::MAX_ENVELOPE_BYTES;
 use kagari_package::storage::{Store, directory, file, publication::Staged};
@@ -35,20 +38,16 @@ impl<'a> Cache<'a> {
         compiler: &Compiler,
         input: &str,
         paths: &'a BTreeMap<Emit, PathBuf>,
-        cancel: &CancellationToken,
+        options: &ArtifactOptions,
     ) -> Result<Self, CliError> {
-        let toolchain = Toolchain::capture(cancel)?;
+        let toolchain = Toolchain::capture(&options.lowering.cancel)?;
         let primary = compiler.kind.primary();
         let mut hash = toolchain.key(
             "kagari standalone output v1",
             input,
             compiler.script,
             primary.label(),
-            primary != Emit::Unit
-                && paths.contains_key(&primary)
-                && !compiler.single_file
-                && !compiler.strip_debug,
-            cancel,
+            options,
         );
         for slot in slots(paths) {
             hash.update(slot.label().as_bytes());

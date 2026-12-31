@@ -123,6 +123,7 @@ impl Builder<'_, '_> {
             )?,
             name: local.name.to_owned(),
             ty: self.valid_type(ty, Some(span))?,
+            writeability: self.input.local_writeability(id),
         })
     }
 

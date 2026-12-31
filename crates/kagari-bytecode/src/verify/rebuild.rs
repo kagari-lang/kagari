@@ -104,6 +104,8 @@ impl VerifiedCompactProgram {
         if !self.diagnostics_preserved() {
             return None;
         }
+        // The host attested only the original, unedited compiler product.
+        self.editable_homes = HashMap::new();
         let Some(dirty) = assemble(&mut self.program, patch, edits, cancel)? else {
             return Self::with_jobs(self.program, jobs, cancel)
                 .ok()

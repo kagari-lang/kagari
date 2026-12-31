@@ -2,7 +2,7 @@ use super::{DebugSection, DeferredDebug, Reader, Tables};
 use crate::{
     patch::{Function, Patch},
     program::{
-        CompactProgram, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
+        CompactProgram, DebugLocal, FuncDebugInfo, LocalKind, Origin, PcOrigin,
         sections::{Diagnostics, Document, Item, Recipe, Reload, Subject},
     },
     wire::{
@@ -205,6 +205,14 @@ fn debug(
                 },
                 slot: r.short()?,
                 pcs: r.u()?..r.u()?,
+                kind: match r.b()? {
+                    0 => LocalKind::Local,
+                    1 => LocalKind::Parameter,
+                    2 => LocalKind::Capture,
+                    _ => return Err(Error::Invalid("watch kind")),
+                },
+                mutable: r.flag()?,
+                depth: r.u()?,
             })
         })?;
         Ok((FunctionRef::new(index), FuncDebugInfo { origins, locals }))

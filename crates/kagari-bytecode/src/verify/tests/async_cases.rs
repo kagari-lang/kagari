@@ -1,7 +1,7 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
     program::{
-        CompactFunction, CompactProgram, DebugLocal, ModuleRef, Origin, PcOrigin,
+        CompactFunction, CompactProgram, DebugLocal, LocalKind, ModuleRef, Origin, PcOrigin,
         contract::{BodyRole, Key, Layout, ServiceRole, Shape},
     },
     verify::{
@@ -458,6 +458,9 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         bank: SlotBank::Ref,
         slot,
         pcs,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     })
     .collect();
 
@@ -466,6 +469,9 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         bank: SlotBank::Ref,
         slot: 6,
         pcs: loop_await..ret,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     });
     let admit = |draft: &CompactProgram| {
         let mut draft = draft.clone();
@@ -499,6 +505,9 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         bank: SlotBank::Scalar,
         slot: 0,
         pcs: pc..pc + 1,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     });
     // Keep the failed watch in a later worker group, after the parked body.
     for index in 0..160 {
@@ -683,6 +692,9 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
         bank,
         slot,
         pcs: resume..resume + 1,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     })
     .collect();
 
@@ -713,6 +725,9 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
         bank: SlotBank::Ref,
         slot: 1,
         pcs: park..resume,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     });
     let masks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!(masks[1].words(0)[0], 0);
@@ -963,6 +978,9 @@ fn cyclic_suspension_words_match_dense_demand_and_interval_membership() {
             bank: SlotBank::Ref,
             slot,
             pcs: start + range.start..start + range.end,
+            kind: LocalKind::Local,
+            mutable: false,
+            depth: 1,
         });
     }
     body.debug.locals.push(DebugLocal {
@@ -970,6 +988,9 @@ fn cyclic_suspension_words_match_dense_demand_and_interval_membership() {
         bank: SlotBank::Scalar,
         slot: 0,
         pcs: start..end,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     });
     let visible = |pc| {
         body.debug

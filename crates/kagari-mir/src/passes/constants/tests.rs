@@ -478,6 +478,7 @@ fn a_dead_predecessor_does_not_poison_a_join_or_lose_its_construction_evidence()
         ty: ValueType::I32,
         local,
         is_parameter: true,
+        mutable: false,
         span: Span::default(),
     });
 

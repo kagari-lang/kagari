@@ -16,7 +16,7 @@ use crate::{
     module,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::{CompactArtifact, PackageBytes};
+use kagari_bytecode::artifact::{AdmissionMode, CompactArtifact, PackageBytes};
 use kagari_compiler::source::admission::Baseline;
 use kagari_sema::db::ProjectView;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
@@ -222,11 +222,11 @@ impl Engine {
             PackageBuildInput::capture(&session, &location.capture(None, cancel)?, cancel)?;
         let mut cache = Request::open(
             &location.cache,
-            self.0.overflow,
+            &ArtifactOptions::with_policy(self.0.overflow, cancel),
             &location.directory,
             &session,
             &inputs,
-            cancel,
+            AdmissionMode::Tooling,
         )?;
         if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
             let inner = self.0.engine.link(verified, cancel)?;

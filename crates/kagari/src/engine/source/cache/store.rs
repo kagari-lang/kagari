@@ -297,6 +297,17 @@ fn optional<T>(operation: impl FnOnce() -> Result<T, StoreError>) -> SdkResult<O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        ArtifactInput, DriveStatus, Engine, Runtime,
+        engine::{
+            packages::PackageBuildInput,
+            source::{ArtifactOptions, cache::Request, driver::Driver},
+        },
+    };
+    use kagari_bytecode::artifact::AdmissionMode;
+    use kagari_mir::passes::OptLevel;
+    use kagari_package::{modules::VirtualSources, project::ProjectInputs};
+    use rstest::rstest;
     use std::{fs, process};
 
     fn store_root() -> PathBuf {
@@ -306,6 +317,132 @@ mod tests {
             .unwrap()
             .join("target")
             .join(format!("sdk-store-{}-{}", process::id(), fastrand::u64(..)))
+    }
+
+    fn run_observed(
+        mut actor: Runtime,
+        mode: AdmissionMode,
+        visible: bool,
+        cancel: &CancellationToken,
+    ) {
+        let task = actor.start_entry(cancel).unwrap();
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        let mut observed = false;
+        let mut watched = false;
+        let status = actor
+            .drive_observed(&mut |point| {
+                assert!(point.is_for(task.debug_target()));
+                assert!(point.resolve_origin(0, &cancelled).is_err());
+                let origin = point.resolve_origin(0, cancel).unwrap();
+                observed |= origin.is_some();
+                if mode == AdmissionMode::Execution {
+                    assert!(point.site(0).unwrap().origin.is_none());
+                } else {
+                    assert_eq!(origin, point.site(0).unwrap().origin);
+                }
+                let score = point.watch(0, "score").unwrap();
+                if score.ty().is_some() {
+                    assert_eq!(score.scalar::<i32>(), Some(40));
+                    watched = true;
+                }
+            })
+            .unwrap();
+        assert_eq!(status, DriveStatus::Idle);
+        assert!(observed);
+        assert_eq!(watched, visible);
+        assert_eq!(
+            task.outcome().unwrap().result().unwrap().scalar::<i32>(),
+            Some(42)
+        );
+    }
+
+    #[rstest]
+    #[case::execution_first(false)]
+    #[case::debuggable_first(true)]
+    fn cached_delivery_isolates_optimization_and_admission(#[case] reverse: bool) {
+        let root = store_root();
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .with_compile_cache_dir(&root)
+            .build()
+            .unwrap();
+        let session = engine.source_session(Some("/")).unwrap();
+        let sources = VirtualSources::new(
+            [
+                (
+                    "Kagari.toml".into(),
+                    "[package]\nname='game'\nversion='1.0.0'".into(),
+                ),
+                (
+                    "src/lib.kgr".into(),
+                    include_str!("../../../../tests/fixtures/sdk/cache-watch.kgr").into(),
+                ),
+            ],
+            &cancel,
+        )
+        .unwrap()
+        .with_source_id("cache-watch")
+        .unwrap();
+        let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
+        let inputs = project.programs().values().next().unwrap();
+        let capture = PackageBuildInput::capture(&session, inputs, &cancel).unwrap();
+        let compile = |level| {
+            let mut options = ArtifactOptions::default();
+            options.lowering.optimization.level = level;
+            let artifact = Driver::default()
+                .build_package(&session, inputs, options, None)
+                .unwrap()
+                .into_artifact();
+            let bytes = artifact.to_bytes(&cancel).unwrap();
+            (level, artifact, bytes)
+        };
+        let release = compile(OptLevel::Release);
+        let debug = compile(OptLevel::Debug);
+        let mut cases = [
+            (&release, AdmissionMode::Execution),
+            (&debug, AdmissionMode::Execution),
+            (&release, AdmissionMode::Debuggable),
+            (&debug, AdmissionMode::Debuggable),
+        ];
+        if reverse {
+            cases.reverse();
+        }
+        let open = |level, mode| {
+            let mut options = ArtifactOptions::default();
+            options.lowering.optimization.level = level;
+            Request::open(&engine.0.cache, &options, &root, &session, &capture, mode)
+                .unwrap()
+                .unwrap()
+        };
+        let mut installed = Vec::new();
+        for ((level, artifact, bytes), mode) in cases {
+            let mut request = open(*level, mode);
+            assert!(request.load(&cancel).is_none());
+            let input = ArtifactInput::bytes(bytes);
+            let input = if mode == AdmissionMode::Debuggable {
+                input.debuggable()
+            } else {
+                input
+            };
+            let program = engine.load(input).unwrap();
+            let visible = *level == OptLevel::Debug && mode == AdmissionMode::Debuggable;
+            run_observed(program.actor(), mode, visible, &cancel);
+            installed.push((program, visible));
+            request.refresh(artifact, &cancel).unwrap();
+        }
+        for (((level, _, _), mode), (program, visible)) in cases.into_iter().zip(installed) {
+            let mut request = open(*level, mode);
+            let cached = request.load(&cancel).expect("independent warm delivery");
+            assert_eq!(
+                cached.diagnostics_preserved(),
+                mode == AdmissionMode::Debuggable
+            );
+            let linked = engine.0.engine.link(cached, &cancel).unwrap();
+            run_observed(linked.runtime(Default::default()), mode, visible, &cancel);
+            run_observed(program.actor(), mode, visible, &cancel);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

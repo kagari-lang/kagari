@@ -212,7 +212,7 @@ Cancellation still stops verification or staging.
 Document      = uri:S size:u digest:hash
 Map           = function:F locations:[LocationSpan] watches:[Watch]
 LocationSpan  = pc:u file:u start:u end:u
-Watch         = name:S bank:b slot:u startPC:u endPC:u
+Watch         = name:S bank:b slot:u startPC:u endPC:u kind:b mutable:flag depth:u
 SourceTail    = empty | [bytes]
 
 02 Reflection = items:[Item]
@@ -236,6 +236,13 @@ Source spans are half-open byte intervals in the indicated document,
 within size. Watch banks are 0 reference or 1 scalar. Intervals are
 half-open word PC ranges with executable starts and an end at a start
 or code length. Require startPC < endPC and an in-range local.
+Watch kind is 00 Local, 01 Parameter or 02 Capture. The mutable flag
+(00 false, 01 true) describes declaration writeability. Depth counts parent
+links from the binding's declaring lexical scope to the root, zero for
+parameters and captures. It is not a priority, allocation size or proof of
+ownership. For example, `02 01 03 05 09 00 01 02` describes string 2 in
+scalar slot 3 at PCs [5,9), a mutable local at depth 2. An unknown kind or
+invalid flag invalidates Debug, not execution. No Watch field grants a write.
 Expose a watch only on a reachable, definitely initialized pre-step
 state, with any debug-only roots retained separately.
 A malformed diagnostic map, including an invalid watch interval, discards

@@ -43,6 +43,8 @@ fn export_policy<'a>(
 }
 
 impl Delivery {
+    pub const ADMISSION: AdmissionMode = AdmissionMode::Tooling;
+
     pub fn project(
         inputs: &ProgramInputs,
         product: &mut PackageProduct,
@@ -123,9 +125,8 @@ impl Delivery {
             .iter()
             .map(|(_, bytes)| bytes.as_slice())
             .collect();
-        let (actual, result) =
-            verify_delivery(&self.root, &deps, AdmissionMode::Tooling, jobs, cancel)
-                .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
+        let (actual, result) = verify_delivery(&self.root, &deps, Self::ADMISSION, jobs, cancel)
+            .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
         if actual != kind {
             return Err(CliError::message(1, "unexpected build delivery kind"));
         }

@@ -89,6 +89,13 @@ impl<'a> CheckedBodyInput<'a> {
         })
     }
 
+    /// Only canonical pattern leaves and closure parameters declare bindings.
+    /// Later `or` alternatives have typed locals but no rebinding policy of their own.
+    pub fn local_writeability(self, id: LocalId) -> Option<Writeability> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        Some(self.names.binding(&ResolvedName::Local(id))?.writeability)
+    }
+
     /// Projects complete capture records in the selected closure's evaluation order.
     ///
     /// Returns `None` for foreign/non-callable IDs or an incomplete captured binding.

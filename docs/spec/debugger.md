@@ -4,7 +4,7 @@ The [Runtime API](../../crates/kagari-runtime/src/api/runtime/debug.rs)
 can observe a drive and inspect a task parked at an await. Neither operation
 creates a debugger stop. Interactive breakpoints, pause/resume, variable
 editing, expression evaluation, DAP and mixed native debugging are
-[design work](../plans/proposals/debugger.md), not available requests.
+[design work](../plans/debugger.md), not available requests.
 
 Select `Debuggable` before loading an artifact for local inspection using
 `ArtifactInput::debuggable()`. Ordinary artifact `Execution` retains checked
@@ -33,6 +33,10 @@ invoking the observer. Native metadata alone does not supply callbacks. See [JIT
   borrowed `DebugSite` carries image ID, epoch, function, body index, word PC
   and optional origin. Pair the body index with its image. `opcode()` reports
   the primary Compact operation before link-time specialization.
+- `resolve_origin(depth, cancel)` requests the exact word PC's origin, including
+  deferred `Execution` mappings. Cancellation is distinct from a missing origin
+  and permits retry. The lightweight `site()` never triggers lazy decoding.
+  Origin resolution does not recover watches or change admission.
 - Use `location(depth)` for an owned location. Inspect the **selected body**,
   not the current disk file or a lookup by name in the newest image. An older
   frame can call a newer implementation: [call selection](module-activation.md#live-installations-and-call-selection)
@@ -95,7 +99,13 @@ when the inner one is unavailable. At runtime use only the body's admitted
 [watch records](bytecode/encoding.md#optional-sections) at the current
 half-open PC interval, including after reload and without source. Simultaneous
 matches in different bank/slot homes are ambiguous, not a lexical ordering.
-Never recover a binding from residual bytes in reused storage.
+Never recover a binding from residual bytes in reused storage. Kind, declared
+mutability and lexical depth are descriptive. Only an independent trusted
+binding-to-home assignment for this exact verified body can establish editable
+storage. A source compiler can supply this for dedicated, initialized mutable
+homes. Independent artifact admission and edits carry no such authority.
+A Cell home describes the cell and its payload type, not a value reference.
+Never reinterpret a cell pointer as its contents.
 
 At suspension verification derives execution and additional watch demand
 separately. Debug and unoptimized code can retain references solely for
@@ -117,5 +127,5 @@ uninitialized, initializing, ready and failed states without running code.
 These are Rust host operations, not a script API or a runtime protocol
 session. Tools own presentation and transport. They cannot use a location
 as a resumable continuation or a watch as permission to mutate a frame.
-The [interactive design](../plans/proposals/debugger.md#remaining-steps-and-acceptance)
+The [interactive design](../plans/debugger.md#remaining-steps-and-acceptance)
 requires separate stop lifetimes, cancellation and publication controls.

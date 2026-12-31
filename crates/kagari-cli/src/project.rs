@@ -187,7 +187,8 @@ fn run_from(
         let package = session
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
-        let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
+        let options = args.script.options(cancel);
+        let input = toolchain.fingerprint(inputs, &package, args.script, kind, &options)?;
         let published = ticket.build(
             input,
             output.as_deref(),
@@ -201,7 +202,6 @@ fn run_from(
                     "Building"
                 })?;
                 let driver = unit.driver().with_jobs(jobs);
-                let options = args.script.options(cancel);
                 let queries = (reuse == Reuse::Incremental)
                     .then(|| toolchain.queries(args.script, previous, cancel));
                 let mut dependencies = Vec::new();

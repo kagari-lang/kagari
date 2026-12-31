@@ -72,7 +72,7 @@ pub(crate) fn lower_callable<'a>(
         } else {
             format!("arg_{}", index - 1)
         };
-        lowerer.add_parameter(name, lowerer.semantic_type(ty)?, body.span, None);
+        lowerer.add_parameter(name, lowerer.semantic_type(ty)?, body.span, false, None);
     }
     if lowerer.close_impossible_entry() {
         return lowerer.finish();
@@ -129,7 +129,7 @@ pub(crate) fn lower_derived<'a>(
     };
     let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     for parameter in &method.params {
-        lowerer.add_parameter(parameter.name.clone(), receiver.clone(), span, None);
+        lowerer.add_parameter(parameter.name.clone(), receiver.clone(), span, false, None);
     }
     if !lowerer.close_impossible_entry() {
         lowerer.with_debug_span(span, |lowerer| {
@@ -219,6 +219,7 @@ pub(crate) fn lower_protocol<'a>(
             format!("arg_{index}"),
             lowerer.semantic_type(parameter)?,
             lowerer.function.debug.source_span,
+            false,
             None,
         );
     }
@@ -375,6 +376,7 @@ pub(crate) fn lower_closure<'a>(
             name,
             lowerer.semantic_type(&capture.ty)?,
             callable.span,
+            capture.mutable,
             capture.by_cell.then_some(MirCarrier::Cell),
         );
         lowerer
@@ -400,6 +402,12 @@ pub(crate) fn lower_closure<'a>(
             param.name,
             lowerer.semantic_type(&param.ty)?,
             param.span,
+            param
+                .writeability
+                .ok_or(MirLoweringError::MissingBinding(
+                    "closure parameter binding",
+                ))?
+                .is_var(),
             None,
         );
         lowerer.locals.insert(param.id, local);

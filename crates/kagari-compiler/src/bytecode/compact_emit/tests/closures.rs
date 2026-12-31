@@ -2,7 +2,7 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, contract::BodyRole},
+    program::{CompactProgram, LocalKind, contract::BodyRole},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
@@ -57,6 +57,19 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
         assert_eq!(body.refs[0], SlotType::Cell(i32_ty.clone()));
         assert_eq!(body.scalars[1], SlotType::Value(i32_ty.clone()));
         assert_eq!(body.role, BodyRole::Captured);
+        if level == OptLevel::Release {
+            assert!(body.debug.locals.is_empty());
+        } else {
+            for (name, kind, mutable) in [
+                ("total", LocalKind::Capture, true),
+                ("bias", LocalKind::Capture, false),
+                ("n", LocalKind::Parameter, false),
+            ] {
+                let watch = body.debug.locals.iter().find(|w| w.name == name).unwrap();
+                assert_eq!((watch.kind, watch.mutable, watch.depth), (kind, mutable, 0));
+                assert_eq!(watch.pcs.start as usize, entry.entry_pc());
+            }
+        }
         let code = verified.instructions(target).unwrap();
         let first = code
             .iter()

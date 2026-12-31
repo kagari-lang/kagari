@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     artifact::CompactArtifact,
     program::{
-        CompactVTable, DebugLocal, FuncDebugInfo, Origin, PcOrigin,
+        CompactVTable, DebugLocal, FuncDebugInfo, LocalKind, Origin, PcOrigin,
         contract::{
             BodyRole, Export, ExportTarget, Layout, Native, Shape, Static, Table, View, nominal,
         },
@@ -876,6 +876,9 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
         bank: SlotBank::Scalar,
         slot: 0,
         pcs: 0..7,
+        kind: LocalKind::Local,
+        mutable: true,
+        depth: 1,
     });
     let mut patch = change(main);
     patch.source_manifest = Some(Diagnostics {

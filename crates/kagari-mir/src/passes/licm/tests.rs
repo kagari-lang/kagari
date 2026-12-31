@@ -202,6 +202,7 @@ fn release_moves_literals_without_claiming_their_source_path_or_moving_traps() {
         span: store_span,
         ty: ValueType::I32,
         is_parameter: false,
+        mutable: false,
     });
     function.debug.lexical_scopes.push(MirLexicalScope {
         parent: Some(0),

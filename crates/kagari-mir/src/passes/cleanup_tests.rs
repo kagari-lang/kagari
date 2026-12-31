@@ -143,6 +143,7 @@ fn divisions(cancel: &CancellationToken) -> VerifiedMirModule {
                 local,
                 ty,
                 is_parameter: true,
+                mutable: false,
                 span: Span::default(),
             }],
             ..Default::default()

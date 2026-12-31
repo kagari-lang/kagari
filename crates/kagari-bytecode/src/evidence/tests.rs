@@ -4,8 +4,8 @@ use super::code;
 use crate::{
     artifact::{CompactArtifact, encode_unverified},
     program::{
-        CompactFunction, CompactModule, CompactProgram, ConstantOperand, DebugLocal, ModuleRef,
-        Origin, PcOrigin, TypedConstant,
+        CompactFunction, CompactModule, CompactProgram, ConstantOperand, DebugLocal, LocalKind,
+        ModuleRef, Origin, PcOrigin, TypedConstant,
         contract::{BodyRole, Key, Layout, ServiceRole, Shape},
         sections::{Diagnostics, Document},
     },
@@ -303,6 +303,9 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         bank: SlotBank::Ref,
         slot: 0,
         pcs: await_pc..call_pc,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 1,
     });
     emit(
         &mut body,
