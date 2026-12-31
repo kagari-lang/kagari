@@ -23,8 +23,10 @@
 Close the allocation, short-string, young-generation pacing and layout gaps
 contributing to Kagari's AWFY misses (`Storage 5.30x`, `Havlak 4.44x`,
 `JSON 2.26x`, `DeltaBlue 2.07x`, `CD 2.01x`) and long-running service tails
-while preserving Kagari's 8-byte `ObjHeader`, exact per-actor `max_live_bytes`
-quotas, W6's matched G3/G6 pause and write-barrier gates (per
+while preserving Kagari's 8-byte `ObjHeader`, deterministic per-actor
+`max_live_bytes` quotas (billed by actual allocator slot/aligned object extent,
+matching Go/Lua/HotSpot instead of forcing byte-exact logical-layout fallback),
+W6's matched G3/G6 pause and write-barrier gates (per
 [`docs/architecture/gc.md`](../../architecture/gc.md), without applying one
 pause threshold across all AWFY cases), and hot reload isolation.
 
@@ -67,7 +69,27 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
      comparing `extern "C"` and inline JIT paths with the same checks, size
      classes, fill and publication. Keep this comparison separate from the
      Stage 2 allocator trials.
-2. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
+2. **Allocator-slot `max_live_bytes` quota & static short literals:**
+   - **Unified placement and charging (user-authorized):** replace the legacy
+     byte-exact logical-layout guard (`max_live_bytes == usize::MAX ||
+     SLOT_SIZES[class] == layout.size()`) in `Classes::string_class` and
+     `heap/strings.rs` with one quota-independent placement model
+     (`Placement::{Page, Individual}`) billed by occupied allocator-slot stride
+     or complete aligned individual extent (preserving Kagari's hard admission
+     contract and rollback while removing finite-vs-unlimited path splits;
+     update `docs/spec/runtime.md`, `docs/spec/security.md` and
+     `docs/architecture/runtime.md` when this lands).
+   - **Static short literals under finite quotas:** enable immutable sharing of
+     the bounded 129-entry empty/ASCII table (`shares_literals()`) regardless
+     of quota (compiled literals are already exempt at zero quota; preserve
+     bounds, UTF-8, reentry and cancellation checks; never generalize into
+     unbounded dynamic interning).
+   - **M1 short-string density classes:** keep M1's four string-only classes
+     (`12/20/24/28 B`) provisionally pending benchmark comparison against
+     general-only and `20/24 B`-only configurations (`20 B` +59.7% and `24 B`
+     +33.1% slots/page vs `12 B` +3.2% under the 256-slot page bitmap cap and
+     `28 B` +13.7%).
+3. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
    - W6 already scales its young interval from 2 MiB to 6 MiB when cumulative
      promotion exceeds `since_major / 3`, but `young_budget` also drives Major
      minimum growth/volume (`8x`), idle page retention and literal adoption.
@@ -84,13 +106,15 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
      captures most phase-local survival gains (e.g. `Havlak`) without breaking
      Kagari's generational transaction model (note: the 8 MiB upper step still
      requires integrated Runtime verification).
-3. **AWFY vs Std collections:**
+4. **AWFY vs Std collections:**
    - AWFY `Havlak` and `JSON` use SOM containers (`SomVector`, `SomDictionary`,
      `SomSet`), not `Std::Vec`/`Std::HashMap`. Std improvements (`HashTable`
      singleton `u == 1` reset, deferred lazy/SoA experiments) must be measured
      on real Std workloads rather than credited to AWFY.
-4. **Hard requirements for any non-moving Immix candidate:**
-   - **Exact `live_bytes`:** Never bill by 128 B line; track `attached_bytes`,
+5. **Hard requirements for any non-moving Immix candidate:**
+   - **Deterministic per-object `live_bytes`:** Never bill by coarse 128 B line;
+     charge each object's deterministic aligned physical extent (consistent
+     with allocator-slot quota accounting) and track `attached_bytes`,
      `metadata_bytes`, `stranded_bytes` and `largest_hole` separately. Physical
      allocation exhaustion under available quota returns `AllocationFailure`,
      never a forged `LimitExceeded`.
@@ -155,11 +179,18 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
    with hysteresis, bounded by quota and pause controls; integrated
    verification required for the 8 MiB step) from Major growth/volume
    minimums, idle page retention and literal adoption.
-2. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
+2. **Unified slot-charged quota & static short literals:** Simplify
+   `max_live_bytes` to quota-independent `Placement::{Page, Individual}`
+   charging (removing finite-only `exact` string class selection and enabling
+   the bounded 129-entry empty/ASCII literal table under finite quotas; sync
+   `docs/spec/runtime.md`, `docs/spec/security.md`, `docs/architecture/runtime.md`
+   and quota tests), preserving pre-fill polls, rollback and Native cleanup.
+   Benchmark M1's `12/20/24/28 B` classes against general-only and `20/24 B`.
+3. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
    with linear fallback and progress at budget 1; release empty pages, fully
    idle drained slabs (minting fresh queue identity) and closed retired-actor
    queues separately.
-3. **`Product` scalar layout reordering & `Std::HashTable` singleton reset:**
+4. **`Product` scalar layout reordering & `Std::HashTable` singleton reset:**
    Sort scalar `Product` physical offsets by descending alignment (keep logical
    order and intact children); clear only `positions[slots[0]] = 0` when
    `length == 0 && used == 1` in `library/std/std/collections/hash.kgr`.

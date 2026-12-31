@@ -55,9 +55,11 @@ adjusting for stage overlap.
 
 **Non-goals:** Do not extract a new `kagari-driver` crate, collapse five
 distinct lifetime/evidence caches into one undifferentiated store, skip
-pre-optimization MIR verification, weaken independent Compact admission or
-`verify_export`, remove Topic 6's `db/edits/candidates.rs` text fence, claim
-topological `O(single_package * workers)` streaming across cross-package
+pre-optimization MIR verification, weaken independent Compact admission on
+external artifacts/cache hits/patches, construct `VerifiedCompactProgram` from
+a digest alone or expose safe `bind_unchecked` for arbitrary caller bytes,
+remove Topic 6's `db/edits/candidates.rs` text fence, claim topological
+`O(single_package * workers)` streaming across cross-package
 participation/specialization, or rely on cache-cap increases alone to hit 5 s.
 
 ## Key decisions and invariants
@@ -177,20 +179,41 @@ on compiler/runtime crates under `check_features.py`):
   (`recursion.rs`, preventing out-of-order budget exhaustion); process only
   proven disjoint-ancestry prefixes in parallel and commit in deterministic
   order.
-- **10M fresh delivery critical path (P3):** use the P0 timelines to identify
-  stages on the critical path. The stage midpoints for acquisition
+- **10M fresh delivery critical path (P1 same-process export + P3 offline rebuild):**
+  in the paired 10M edit probe (`docs/performance/edits.md`), acquisition
   (3.739 s), old admission (4.855 s), encoding (2.768 s) and reopening with
-  verification (3.294 s) sum to 14.656 s. Subtracting these and reassembly
-  (0.843 s) from the historical midpoint of 18.732 s yields an estimated
-  difference of ~3.233 s unadjusted for overlap. Evaluate parallel record
-  encoding and delivery-stage changes while preserving `verify_export`
-  exact-graph proof reuse and independent external Compact admission.
+  verification (3.294 s) sum to 14.656 s against an 18.732 s midpoint
+  (reassembly 0.843 s, ~3.233 s residual before overlap adjustment). Split the
+  two delivery verification costs cleanly:
+  1. **Same-process export (`-3.294 s` upper bound, P1):** replace
+     `Delivery::project`'s unconditional `verify_export` reopen (and the
+     standalone equivalent at `kagari-cli/src/standalone.rs`) with an
+     internally owned `PackageProduct::encode_delivery` that reuses existing
+     BLAKE3 `Record::bind` over the exact generated root + ordered companion
+     bytes, skipping redundant reopen/graph comparison in normal optimized CLI
+     builds while retaining full round-trip verification in `debug_assertions`,
+     tests, image-generation acceptance and explicit `--verify-export` (update
+     `docs/architecture.md` and `docs/spec/toolchain-tools.md`).
+  2. **Prior-process `target/kagari` rebuild (`-4.855 s` upper bound, P3 measurement-gated):**
+     **reject digest-only verification bypass.** `source/reuse.rs` already
+     computes a domain-separated BLAKE3 binding over record + ordered delivery;
+     `Previous::admit` is expensive because `verify/rebuild.rs` consumes derived
+     flow, liveness, layout and certificate tables from `VerifiedCompactProgram`
+     that a digest cannot supply. After same-process export ships and P0
+     timelines re-measure residual rebuild cost, separate build-only offline
+     assembly from executable admission — carrying a narrow **offline rebuild
+     base** (unchanged editable records + declaration/relocation contracts,
+     validating changed bodies and affected contracts without manufacturing an
+     executable verification seal), paired with process-local retained
+     `VerifiedCompactProgram` for resident tools, while keeping full
+     independent admission for every external executable, exact cache hit and
+     patch. Also evaluate parallel record encoding if encoding dominates.
 
 ## Remaining steps and acceptance
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
 | **P0 · Baseline & Trial A** | Record simultaneous live memory per stage, concurrent process-tree peak and concurrent stage spans on a shared wall-clock timeline per run; drop CLI `prior` before `Delivery::project`; implement `05` Trial A; split semantic vs executable reuse counters. | Report unattributed wall time per run by subtracting the union of stage intervals from elapsed process time. Zero old admissions on ineligible sibling/gap/demand/supplier **misses** (saving 71,507 slots/root at 1M; valid hits keep old admission unchanged); 1/1/2 emitted functions on private/leaf/mixed hits; identical ordered JSON, `KG_BLOCKED` and prior runnable outputs. |
-| **P1 · Trial B & overlap cuts** | `05` Trial B frozen retry + direct validated `BodyCandidate` payload promotion (closing the multi-source `Layer::promote` expansion risk; isolated measurement may start early); lazy CLI history read; validation-only pre-pass MIR sink; dense semantic slots trial; consuming MIR emission; parallel 64 KiB LZ4 blocks with frontier-first budget; SDK shared external `LibraryUnit` receive. | Reduced retry solver work with same-key / different-content / dual-source order verified against forced fresh-root full oracle; byte-identical parallel LZ4 output; measured combined peak (never summing individual savings); reject any candidate with semantic drift or >5% hit/peak regression. |
+| **P1 · Trial B, export & overlap cuts** | Internally owned `PackageProduct::encode_delivery` + existing `Record::bind` (skipping redundant release reopen; keeping `debug_assertions`/tests/`--verify-export` round-trip); `05` Trial B frozen retry + direct validated `BodyCandidate` payload promotion (closing the multi-source `Layer::promote` expansion risk; isolated measurement may start early); lazy CLI history read; validation-only pre-pass MIR sink; dense semantic slots trial; consuming MIR emission; parallel 64 KiB LZ4 blocks with frontier-first budget; SDK shared external `LibraryUnit` receive. | Zero redundant export reopen on optimized CLI builds while independent readers still reject malformed outputs; reduced retry solver work with same-key / different-content / dual-source order verified against forced fresh-root full oracle; byte-identical parallel LZ4 output; measured combined peak (never summing individual savings); reject any candidate with semantic drift or >5% hit/peak regression. |
 | **P2 · Sharded store & regions** | (Gated on Trial B payload promotion & Topic 6 `AnyTrait(H)` closed-read contract) Immutable sharded per-module/package body store lifting 4,096 / 16 MiB caps; expand persistent coverage (methods/constants/generics/closures/async) retiring `workspace_key` only per proven family (conservative full invalidation when unclosed); declaration-region + reverse-reader invalidation; conflict-free later-round lowering windows. | Work proportional to affected dependencies including single-large-package edits; >99% body reuse where eligible with full forced-build parity; private `+16`, generic `+650` and viewer `i64 -> bool` edit controls pass. |
-| **P3 · 10M matrix (Step 20-22)** | Frontend/Sema arena reclamation (guided by P0 peak attribution); streaming closed MIR/Compact windows; joint Topic 6/7 Core/Std semantic evidence; conditional relocatable `.kimpl` & parallel record encoding; 10M delivery path tuning. | Complete Step 20 (1M) -> Step 21 (2M/5M) -> Step 22 (10M) across single, split and source-removed pairs (both roots; working set / private commit / Rust heap reported separately) meeting roadmap statistics: **>=5 cold runs** (check <=60 s, KAPP <=180 s, peak <=12 GiB), **>=20 primed fresh runs** (P95 <=5 s), **>=100 resident samples** (P95 <=500 ms), with **10,000-edit sustained control reported separately**. |
+| **P3 · 10M matrix (Step 20-22)** | Frontend/Sema arena reclamation (guided by P0 peak attribution); streaming closed MIR/Compact windows; joint Topic 6/7 Core/Std semantic evidence; measurement-gated build-only offline rebuild base (replacing prior-process full verification without manufacturing executable seals) & conditional relocatable `.kimpl` / parallel record encoding. | Complete Step 20 (1M) -> Step 21 (2M/5M) -> Step 22 (10M) across single, split and source-removed pairs (both roots; working set / private commit / Rust heap reported separately) meeting roadmap statistics: **>=5 cold runs** (check <=60 s, KAPP <=180 s, peak <=12 GiB), **>=20 primed fresh runs** (P95 <=5 s), **>=100 resident samples** (P95 <=500 ms), with **10,000-edit sustained control reported separately** and independent external admission intact. |

@@ -16,6 +16,10 @@ live-update comparisons.
 | [27–30 · Execution and integration](#execution-performance-and-integration) | Measure VM and synchronous JIT, prove compiled async resumption, then repeat scale and reload checks. |
 
 Correctness, Host safety and reload failures take precedence at their owner.
+Active cross-cutting contract cleanups (slot-charged quotas, controlled
+same-process export, CLI demand-driven Std, concrete Host diagnostics/proofs
+and lazy Debug admission) are tracked in
+[contract simplification](plans/contract-simplification.md).
 Listing a proposal does not authorize it. [Architecture](architecture.md) and
 the [specifications](README.md) own current behavior; [review](review.md) owns
 individual findings; [performance](performance-baseline.md) owns recorded

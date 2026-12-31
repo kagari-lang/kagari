@@ -33,21 +33,26 @@ lean without weakening safety or introducing parallel proof caches:
    projection with `HashTrieMapSync<Ty, LayoutContract>` directly (preserving
    `Mismatch` vs `Missing` distinction before entering full `Ty` lookup),
    updating reflection and patch linking coherently.
-4. **P2 sound cold-startup reductions:** eliminate measured redundant work on
-   CLI `.kbc` execution (execution-only admission, explicitly fixed
-   non-reloadable CLI link without publication digest, Watch-only skipping
-   while retaining verified trap `origins`, shared installation-local
-   foundation indexes) while keeping full independent verification and keeping
-   [BL06](../../implementation-roadmap.md#modular-bytecode-and-applications)
+4. **P2 sound cold-startup & export reductions:** eliminate measured redundant
+   work on CLI `.kbc` execution and fresh exports — demand-driven CLI provider
+   group selection from verified executable contracts (avoiding all six Std
+   groups on Std-free `.kbc`s), three explicit diagnostic admission modes
+   (`Execution` with deferred checked origins & no Watch / `Debuggable`
+   selected before preparation / `Tooling`), explicitly fixed non-reloadable
+   CLI link without publication digest, shared installation-local foundation
+   indexes, and internally owned same-process `encode_delivery` binding —
+   while keeping 100% independent verification on all external inputs and
+   keeping [BL06](../../implementation-roadmap.md#modular-bytecode-and-applications)
    open until both retention (`+43,616 B` vs `+27,216 B`) and SDK small-input
    regressions clear.
 
 **Non-goals:** Do not add a serialized `FrameMap` wire certificate, delete
 `verify/{groups,frame,iteration}` or move `bytecode/src/native/` into
-`kagari-codegen`, add a second container layout beside F1-F6, bypass
-independent verification via CI/compiler trust tiers or lazy function
-admission, introduce a global type interner or persistent proof cache, or add
-`MAY_CONTAIN_HOST` to `Ty`.
+`kagari-codegen`, add a second container layout beside F1-F6, bypass external
+independent verification via CI/compiler trust tiers or `&'static [u8]`
+unchecked admission, manufacture incomplete `VerifiedCompactProgram` seals,
+expose safe `bind_unchecked` for arbitrary caller bytes, introduce a global
+type interner or persistent proof cache, or add `MAY_CONTAIN_HOST` to `Ty`.
 
 ## Key decisions and invariants
 
@@ -66,9 +71,17 @@ memoization, and `verify_export` equality-based proof reuse are already shipped.
   eligibility), and dense masks blow up (64 MiB at 32,768 refs x 16,384 awaits,
   whereas the live sparse-run demand solver already reduced the 16,384-site
   peak from 71 MB to 4.99 MB).
-- **Keep `verify_export` exact-graph proof reuse:** never skip encoded-graph
-  verification in release builds; `same_graph` equality carries the proof
-  without re-verifying identical graphs while rejecting altered graphs.
+- **Internal same-process `encode_delivery` (replacing redundant release reopen):**
+  for freshly produced same-process exports, move serialization and existing
+  BLAKE3 `Record::bind` into one trusted internal operation owned by
+  `PackageProduct` (`encode_delivery`), validating delivery shape, supplier
+  order, representation bounds and encoder diagnostic normalization directly.
+  Skip redundant reopening/graph comparison in normal optimized CLI builds,
+  while retaining full round-trip verification in Rust `debug_assertions`
+  builds, tests, image-generation acceptance and an explicit `--verify-export`
+  flag. Never expose unchecked binding of arbitrary caller-supplied bytes;
+  external readers always run full independent verification (sync
+  `docs/architecture.md` and `docs/spec/toolchain-tools.md`).
 - **Clarify [`docs/spec/traits.md`](../../spec/traits.md#generic-implementation-interface-instances):**
   scope template/proof-tree retention to compiler and library artifacts;
   Compact executable artifacts verify closed receiver/interface applications,
@@ -124,37 +137,58 @@ with `HashTrieMapSync<Ty, LayoutContract>`.
 
 Live inspection of the seven checked-in standard platform images (205,155 B,
 1,133 functions, 248,367 B expanded manifests) shows `Debug` payloads occupy
-86,133 B (35%), `Reflection` 393 B, and `Reload` only 14 B (2 B per image).
-Meanwhile, each Std image borrows 10-11 of Core's 18 foundation modules and
-supplies local specializations for the rest, so skipping `verify_foundation`
-wholesale is unsound.
+86,133 B (35%, 11,944 source locations, **0 Watches**), `Reflection` 393 B,
+and `Reload` only 14 B (2 B per image). Meanwhile, `kagari-cli/src/compact.rs`
+currently installs all six default Std groups unconditionally even for
+Std-free `.kbc` executables, and each Std image borrows 10-11 of Core's 18
+foundation modules while supplying local specializations for the rest, so
+skipping `verify_foundation` wholesale is unsound.
 
 Prioritize measured, authority-preserving startup work:
 
-1. **Execution-only CLI admission:** switch `kagari-cli/src/compact.rs` from
-   full `CompactArtifact::from_bytes` + discard-source to existing
-   `verify_executable()` once diagnostic parity is verified.
-2. **Explicitly fixed non-reloadable CLI installation:** an empty-list section
-   `03` is still reload-publishable — **never infer digest or patch-directory
-   omission from section length (e.g. 2 B)**. Permit skipping patch-directory
-   construction and canonical publication predecessor digests **only** on an
-   explicitly fixed, non-reloadable CLI execution path; ordinary SDK links
-   retain the full reload contract.
-3. **Selective optional Watch skipping while retaining trap `origins`:**
-   non-debugging execution **must not** discard verified F6 section `01`
-   (`Debug`) `origins` wholesale, or ordinary CLI runtime traps (such as
-   division by zero) lose the source byte spans required by
-   [`docs/spec/error-reporting.md`](../../spec/error-reporting.md). Retain
-   verified `origins` (or equivalent on-demand recovery) on non-debugging runs,
-   skip only optional Watch work where legal, and test malformed Watch ranges
-   separately from unprovable Watches.
+1. **CLI demand-driven Std provider selection (immediate):** verify the
+   external `.kbc`/`.kapp` completely first, extract required installed
+   provider groups from its complete verified executable closure (preserving
+   eliminated-call and dormant-publication Native/storage requirements),
+   intersect with the CLI-authorized provider set, close dependencies via
+   `Selection`, and pass matching output/Log options. Genuinely Std-free CLI
+   executables install zero Std groups; SDK installation and reload authority
+   remain unchanged.
+2. **Execution-only CLI admission & explicitly fixed non-reloadable link:**
+   switch `kagari-cli/src/compact.rs` from full `CompactArtifact::from_bytes`
+   + discard-source to `verify_executable()` once diagnostic parity is
+   verified. Never infer digest or patch-directory omission from section `03`
+   length (2 B empty-list section `03` is still reload-publishable); permit
+   skipping patch-directory construction and canonical publication predecessor
+   digests **only** on an explicitly fixed, non-reloadable CLI execution path.
+3. **Three explicit diagnostic admission modes (lazy `Debug`, upfront `Watch`):**
+   split admission into `Execution` (mandatory executable verification +
+   deferred checked trap origins, zero Watch work), `Debuggable` (selected
+   **before** preparation/execution because `verify/iteration.rs`,
+   `code/control.rs` and `vm/parking.rs` drop watch-only dead values
+   irreversibly once non-debuggable execution starts), and
+   `Tooling / Export / Rebuild` (fully materialized). Keep outer F6 framing
+   fatal and inner degradation scope intact (`docs/spec/bytecode/encoding.md`).
+   Store an immutable diagnostic attachment (section `01` bytes, string
+   dictionary ownership, original function mappings, checked instruction/
+   exceptional origins, document bounds and dictionary expansion budget) for
+   thread-safe retryable-on-cancellation first-use lookup on traps/backtraces.
+   Provider-only Core/Std installation omits Debug materialization. Note:
+   without a wire change, F6 section `01` stays inside the compressed manifest,
+   so lazy `Debug` saves parsing, validation and memory rather than manifest
+   decompression.
 4. **Shared installation-local foundation indexes:** build Core foundation
    layout/view lookup indexes once per installation and reuse across Std
    groups in `dependency_matches()` instead of rebuilding per group.
-5. **Measured registrar/supplier reuse:** investigate immutable selector/
-   registrar reuse and exact supplier-proof reuse only where dependency and
-   relocation scope is independently established (never treating fingerprints
-   as provider authorization).
+5. **Measurement-gated generated official provider metadata (CDS-style):**
+   never trust raw `&'static [u8]` through open `EmbeddedImage::new` or
+   manufacture an incomplete `VerifiedCompactProgram`. If Core/Std startup
+   remains material after items 1-4, generate sealed build-time installation
+   metadata from verified official pairs (provider identities, cohorts,
+   checked descriptors, selector maps, canonical foundation indexes, and
+   narrow official evidence for `code/fixed/ranges.rs`) while keeping
+   installation-time Rust binding/adapter checks and full independent
+   verification for all external provider pairs and apps.
 
 Defer two cross-cutting items to **P3**:
 - **Body-owned `Option<Box<ParkTable>>` (`04` §4):** only promote if real
@@ -173,5 +207,5 @@ Defer two cross-cutting items to **P3**:
 | **P0 · Spec & baseline** | Clarify generic-vs-Compact evidence wording in `docs/spec/traits.md`; rebaseline cold `.kbc` / `.kgr` startup on the 7-group modular provider inventory separating decode, verify, Debug, foundation, publication digest, link and RSS. | Updated spec passes `check_docs.py`; fresh baseline separates Core-only, six-group Full and Log across stripped, source-bearing, reloadable and fixed paths. |
 | **P1a · Seal / Draft split** | Extract installation-private fields (`layouts`, `flow` written by `verify.rs`, plus `iterations`, `groups`, `native_inputs`, `frames`, enum storage) from `VerifiedCompactProgram` into `prepare::Draft` with explicit VM/native placement views and shared `PortableDirectory<'_>`; convert initial, patch, offline and AOT consumers coherently. | Identical accepted programs, V-rules, PCs, VM vs native root masks (including `Range` mask `3` vs `1`), effects, patches and `check_features.py` isolation; parallel projection preserved. |
 | **P1b · Direct `Ty` index** | Replace private `LayoutKey` with `HashTrieMapSync<Ty, LayoutContract>` across struct/enum lookup, reflection and patch linking, preserving `Mismatch` vs `Missing` checks before entering full `Ty` lookup. | Parity across reflection, enum `Mismatch`/`Missing` faults, patch redeclaration/reuse and 128-replacement lifetime controls; zero argument-`Vec` reconstruction on lookup without retained-term regression. |
-| **P2 · Cold startup** | CLI `verify_executable()`; explicitly fixed non-reloadable CLI link skipping publication digest (never inferred from section `03` length; SDK contract unchanged); selective Watch skipping while retaining verified trap `origins` (or equivalent on-demand recovery); shared installation-local foundation indexes; targeted registrar/supplier experiments. | Measurable fresh-process `.kbc` win preserving runtime trap byte spans per `error-reporting.md`, with negative controls (changed transitive constants, swapped providers under equal bytes, malformed F6, malformed vs unprovable Watch ranges, reload `A -> B -> C` parity); close BL06 **only** when both Full retention (`+43,616 B` vs `+27,216 B`) and SDK small-input regressions clear (not on CLI speedup alone). |
-| **P3 · Conditional** | Measured `ParkTable` trial; coordinate prechecked Core/Std compiler evidence with Topics 6/7; evaluate further platform/type sharing only on fresh evidence. | Promoted only on paired release win with zero semantic, retention or dense-workload regression. |
+| **P2 · Cold startup & export** | Internally owned `PackageProduct::encode_delivery` (skipping redundant reopen in normal optimized CLI builds; full round-trip in `debug_assertions`, tests and `--verify-export`); CLI demand-driven Std provider selection; `verify_executable()` & explicitly fixed non-reloadable CLI link; `Execution` / `Debuggable` / `Tooling` diagnostic admission (deferred checked trap origins, upfront Watch selection, provider-only Debug omission); shared installation-local foundation indexes. | Measurable fresh-process `.kbc` & export wins: zero Std groups installed for genuinely Std-free `.kbc`s; eager-vs-lazy trap origin parity (including counted-loop poll PCs, cancellation retry and retained old images) per `error-reporting.md`; negative controls pass (malformed outer F6, malformed vs unprovable Watch, swapped providers, reload `A -> B -> C`, independent reader rejecting malformed exports); close BL06 **only** when both Full retention (`+43,616 B` vs `+27,216 B`) and SDK small-input regressions clear. |
+| **P3 · Conditional** | Measurement-gated build-time sealed official provider metadata (CDS-style, preserving external pair verification); measured `ParkTable` trial; coordinate prechecked Core/Std compiler evidence with Topics 6/7. | Promoted only on paired release win after P2 with zero semantic, authority, retention or dense-workload regression. |
