@@ -26,9 +26,9 @@ or hot-reload recovery (`retained`/`rebound`).
 **Explicitly rejected directions (do not re-introduce):**
 
 - Wholesale relocation of `kagari-bytecode/src/native/` + `kagari-exec/src/jit.rs`
-  or deleting `verify/{groups,frame,iteration}` and `code/fixed/ranges.rs` (VM
-  and `aot-load` consume `ProjectionFacts::prepare`, `local_roots` and counted
-  iteration, and feature checks forbid linking `kagari-codegen` into them).
+  or deleting `verify/{groups,frame}`. VM and `aot-load` consume
+  `ProjectionFacts::prepare` and `local_roots`. Feature checks forbid linking
+  `kagari-codegen` into them.
 - Deleting `general` recovery or `tier/retained.rs` (`JSON`, `DeltaBlue`, `CD`
   and `Havlak` wrappers already rely on `general` on first run when `PROOF_FANOUT`
   rejects `current`, and dropping `retained.rs` risks 385.75x reload cliffs).
@@ -38,8 +38,8 @@ or hot-reload recovery (`retained`/`rebound`).
   managed `readonly`, or global Eager `OptLevel::Speed` (+10.4% compile time
   with no warm gain in prior controls).
 - Unmeasured in-place `OptFunc` dirty-flag mutation, universal `BackendBuilder`
-  (`CG01–05`), generic MIR fixed-library inlining, unconditional MIR `Range`
-  lowering, or copying a flat `Box<[*const PreparedFunc]>` on every reload commit.
+  (`CG01–05`), generic MIR fixed-library inlining, rewriting explicit iterator
+  calls by name, or copying a flat `Box<[*const PreparedFunc]>` on every reload commit.
 
 ## Key decisions and invariants
 
@@ -51,7 +51,7 @@ merging crates or adding a hidden `Auto` switch:
 
 | Mode | Product role | Optimization & binding | Hot reload |
 | --- | --- | --- | --- |
-| **VM** (default) | Zero compile, tiny footprint, WASM, debugging, one-shot scripts | Portable MIR + optional link prep (`groups`, `frame`, `Range`) | Full |
+| **VM** (default) | Zero compile, tiny footprint, WASM, debugging, one-shot scripts | Portable MIR + verified frame preparation | Full |
 | **Eager JIT** (Cranelift) | Primary workhorse for small projects, short compute scripts, benchmarks, `require_jit_entry` | Shared `Graph::optimized(Current)` + foreground full compile | Full (with `retained`/`rebound`) |
 | **Tiered JIT** (Cranelift) | Primary workhorse for large projects controlling startup compile latency | Same optimizer (`Current`); zero foreground machine compile, on-demand background worker (`LOOP=8`/`COLD=64` entry sampling; note projection still runs at link until deferred) | Full |
 | **Reloadable AOT** (Cranelift DLL) | Compiler-free offline deployment with compatible bytecode patches (`AllowFallback`) | Shared `Graph::optimized(Rebindable)` + single-function `Guards` (restoring dropped `object_bodies` guards while keeping `requires_core` admission); zero cross-function inline | Bytecode patches under `AllowFallback` (rejected under `RequireEntry`) |
@@ -86,9 +86,9 @@ Cranelift / LLVM      -> JIT (Eager / Tiered: Current) vs AOT (CL Reloadable / L
 Runtime Publication   -> exact reverse dependency index, revocation, retained/rebound
 ```
 
-- Separate **mandatory verification** from **optional link preparation**
-  (grouping, frames, `Range` recognition) so optional optimization failures
-  never reject valid Compact bytes.
+- Keep [integer range lowering](../../architecture.md#range-construction-and-iteration)
+  in MIR. Verify final Compact control flow independently. A missed optional
+  grouping must preserve ordinary execution and its frame and root maps.
 - Keep `ProjectionFacts::prepare` shared with VM and `aot-load`; narrow
   `kagari-exec`'s IR surface incrementally by moving optimizer-only state
   (`WorkingSet`, `FrameFits`, `Probe`, `ReleaseWindow`) into `kagari-codegen`

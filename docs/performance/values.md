@@ -69,6 +69,39 @@ child store would overwrite it; the copy kernel is not interchangeable.
 No conclusion about planning time, register pressure, writes through aliases,
 GC scans or calls that already have a contiguous child to pass.
 
+## Direct integer loops on Windows
+
+Compare the installed cursor optimization at `d1e2d7db0` with direct MIR
+and regenerated images. Both binaries used the baseline
+[fixed range](../../crates/kagari/tests/fixtures/embedding/fixed-range.kgr)
+and [counted](../../crates/kagari-runtime/tests/fixtures/compact-kernel-ranges.kgr)
+inputs and [DeltaBlue](../../benchmarks/suites/awfy/macro/deltablue.kgr)
+with the AWFY SOM vector and dictionary. Results were 500031, 1350015000 and 1.
+
+Windows 11 x64, i9-12900K, 24 logical CPUs, Rust 1.101.0 MSVC (LLVM 23.1.8).
+Workspace test profile, default Cargo jobs, reused build cache and uncontrolled
+filesystem cache. SDK defaults plus `stdlib,jit-entry-counts,aot-build` and
+`jit-dump` on Runtime and Cranelift. Dumps were disabled during timing.
+Run 12 alternating AB/BA pairs in fresh serial processes on logical CPU 8.
+Compile includes standard session setup, checking, stripped export and encoding
+with Release MIR and checked arithmetic. Load includes engine setup, decoding,
+linking, eager JIT when enabled and actor creation. After one observed warmup,
+take the median of seven batches of one call each, or 100 for the two small
+JIT loops. Times are medians across processes. Percentages are median paired
+changes in elapsed time.
+
+| Input | Compile ms | VM load ms | JIT load ms | Warm VM µs/call | Warm JIT µs/call |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sweep(50001)` | 162.40 → 158.09 | 3.58 → 3.24 | 38.01 → 32.73 | 2,916.10 → 2,559.75 (-12.3%) | 42.79 → 35.44 (-17.0%) |
+| `counted(1, 30000)` | 113.91 → 117.47 | 2.97 → 2.72 | 20.68 → 18.08 | 2,904.00 → 2,843.75 (-2.4%) | 19.27 → 18.04 (-6.6%) |
+| `DeltaBlue run(900)` | 149.59 → 141.41 | 4.81 → 4.67 | 159.60 → 152.71 | 91,157.95 → 90,500.80 (+0.2%) | 1,339.45 → 1,338.10 (-0.2%) |
+
+In emitted CLIF and LLVM IR, none of the measured loop advances uses
+an add-with-overflow operation. In the JIT, `change` retains a sign check
+after the inlined inner loop. The other eight DeltaBlue advances have
+no overflow branch. User arithmetic such as the accumulation in `counted`
+retains its checks.
+
 ## Range values on Windows
 
 These historical samples used the former link-time optimization for private

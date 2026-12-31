@@ -99,13 +99,12 @@ choose a cheaper representation for **either** engine. It does not follow that
 all recognized patterns must move to MIR or that every implementation of Compact
 needs a Native optimizer. Never replay Sema to verify an independent graph.
 
-**Counterexample:** `CodePreparation::Jit` is also used by [initial VM links](../../../crates/kagari-runtime/src/code.rs)
-with [compilation disabled](../../../crates/kagari-runtime/src/code/compiled.rs).
-[VM control preparation](../../../crates/kagari-runtime/src/code/control.rs) consumes counted iteration.
-To replace `next`, prove both the installed chain and local cursor privacy.
-An edited `next` with the same signature or two aliases of one cursor defeat different
-proofs. Keep the ordinary route. This revises the JIT-only premise of the
-[earlier optimization proposal](compiler-optimization.md).
+For example, [integer range lowering](../../architecture.md#range-construction-and-iteration)
+uses a concrete source type. An independent Compact writer can instead
+supply a call to `next`. The VM and native backends execute the supplied
+operations, including shared cursor progress and the selected method's
+effects. [Grouping](../../../crates/kagari-bytecode/src/verify/groups.rs)
+still needs separate placement decisions for VM and native roots.
 
 ### 2. Package graph and responsibility map
 
@@ -245,7 +244,7 @@ witness or implementation to extend; a row does not assert integrated coverage.
 | [Recursive search](native-call-abi.md) | Machine headroom remains checked even with no collecting descendants. | Count private edges, exposed roots, pending publications and actual stack exhaustion separately. |
 | [Construct and store](../../../crates/kagari/tests/compact_jit/pending.rs) | Staged operands survive collection, parent stays rooted and the barrier follows the committed write. | Fail the second allocation; no repeated seed advance, partial result or lost old edge. |
 | [Capturing callback](../../../crates/kagari/tests/compact_jit/materialization.rs) | Identity, mutation and captures survive escape; empty traversal may avoid an unobservable temporary. | Compare empty, first hit, erased callback and guard miss; count physical objects, not only helpers. |
-| [Generic traversal](../../../crates/kagari/tests/compact_composition/fixed_library.rs) | Demand retains selected witnesses; link validates the installed iterator; VM and native use their own maps. | Change only a transitive helper, share a cursor or hit inclusive MAX; keep the original call when proof fails. |
+| [Generic traversal](../../../crates/kagari/tests/compact_composition/fixed_library.rs) | MIR selects concrete integer loops. Protocol calls retain their selected dependencies. | Change a transitive helper and check that only explicit iteration observes the edit. Check shared cursors and inclusive MAX. |
 | [Host reentry](../../../crates/kagari/tests/compact_jit/effect_calls.rs) | Outer roots and borrowed authority survive a nested drive; unwind only the inner suffix on a handled fault. | Inject GC, conflicting loans, panic and sticky cancellation; check exact committed effects and released state. |
 | [Park, GC, patch, resume](../../../crates/kagari-runtime/src/vm/tests/async_execution/closure_reload.rs) | Own the operand, live continuation and exact body even while the scheduler temporarily removes the task. | Check one wake, cancellation, failed restore, old body and new inner call. Count actual resume PCs, not nearby JIT entries. |
 | [Old generic closure](../../../crates/kagari/src/engine/tests/generic_reload.rs) | A removed source caller cannot erase installed demand. Retained captures call current ordinary operations. | Compare two revisions, stale worker and rejected sibling; check metadata vs executable release after last owner. |

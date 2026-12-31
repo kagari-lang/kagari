@@ -1170,8 +1170,9 @@ value structs with a public `val` field for each supplied endpoint (`start`,
 `end` or both). `RangeFull` has no fields or type parameter. Construction and
 `RangeBounds<T>` do not require ordering or stepping. Only `Range<T>` and
 `RangeInclusive<T>` over the eight fixed-width integers support Core iteration.
-Each `iter()` creates an independent `RangeCursor<T>`. For example,
-`for i in 1..=3` visits 1, 2 and 3; `1..` supplies bounds but no Core cursor.
+Each explicit `iter()` creates an independent `RangeCursor<T>`.
+A direct `for i in 1..=3` visits 1, 2 and 3 without a cursor.
+`1..` supplies bounds but no Core cursor.
 The [Std re-exports](../library/std/std/ops.kgr) do not add methods.
 
 **Draft — gap** — neither `RangeBounds::contains` nor either range's

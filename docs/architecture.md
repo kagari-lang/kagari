@@ -418,9 +418,11 @@ Neither mechanism implies the other.
 Source sessions see authored documents and callback-free provider contracts.
 Editor exports supply text, not implementations. [Bundled images](spec/standard-declarations.md#core-image-and-bindings)
 pair verified code with exact selector maps. `kagari-core-image` supplies Core
-and Alloc evidence; Runtime binds their adapters. `kagari-stdlib` supplies
-selected Std bindings. Source anchors, image correspondence and installation
-are independently checked.
+and Alloc evidence. Runtime binds their adapters. `kagari-stdlib` supplies
+selected Std bindings. The [offline bootstrap](../crates/kagari/src/engine/bundled_image/compact.rs)
+imports the selected owners and emits an empty `main`. Concrete Script
+iterator bodies follow ordinary application demand. Source anchors,
+image correspondence and installation are independently checked.
 
 Application [registration](native-registration.md) also separates declaration
 from authority. `HostPackage` seals Rust callbacks, storage, schemas and fields.

@@ -6,11 +6,7 @@ use super::{
     generate_compact,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    artifact::CompactArtifact,
-    verify::VerifiedCompactProgram,
-    word::{Opcode, Operands},
-};
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_core_source::LIBRARY as FOUNDATION;
@@ -20,7 +16,6 @@ use kagari_exec::{
         TypeDefKind,
         native::{NativeStorageLayout, is_buffer_declaration},
     },
-    ids::FunctionRef,
 };
 use kagari_runtime::{
     compact::NativeLinkFault,
@@ -38,16 +33,8 @@ use kagari_stdlib::{
     portable::{self, compact_installation},
     selection::{Selection, StdModule},
 };
-use kagari_types::{
-    language::binding::{bound_declaration, bounded_range, future_declaration, option},
-    ty::TyKind,
-    visibility::Visibility,
-};
-use std::{
-    collections::HashSet,
-    slice,
-    sync::{Arc, Mutex},
-};
+use kagari_types::{language::binding::future_declaration, ty::TyKind, visibility::Visibility};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
@@ -131,7 +118,6 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             .lines()
             .filter(|line| line.contains("\tkagari-core\ttask"));
         if image.stem == "core" {
-            check_range_witnesses(artifact.program());
             assert_eq!(
                 task_entries.collect::<Vec<_>>(),
                 [
@@ -153,85 +139,6 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             );
         }
     }
-}
-
-// Follow the synthetic client's actual calls. A declaration or an unused
-// instantiation elsewhere in the image cannot supply this witness.
-fn check_range_witnesses(product: &VerifiedCompactProgram) {
-    let program = product.program();
-    let main = program.entry.unwrap();
-    let bound = bound_declaration();
-    let mut seen = HashSet::new();
-    let mut pulls = HashSet::new();
-    let mut calls = product.instructions(main).unwrap().iter().filter_map(|op| {
-        assert!(!matches!(
-            op.opcode,
-            Opcode::CallInterface | Opcode::MakeInterface
-        ));
-        match (op.opcode, op.operands) {
-            (Opcode::CallDirect, Operands::CallDirect { target, .. }) => {
-                Some(FunctionRef::new(target as usize))
-            }
-            _ => None,
-        }
-    });
-    while let Some(iter) = calls.next() {
-        let next = calls.next().expect("pull after range conversion");
-        let open = product.function(iter).unwrap();
-        assert_eq!(open.identity.module(), bound.module());
-        assert_eq!(open.identity.declaration.name(), Some("iter"));
-        let [receiver] = open.signature.params.as_slice() else {
-            panic!("iter receiver")
-        };
-        let (item, inclusive) = bounded_range(receiver).expect("bounded Core range receiver");
-        let TyKind::Builtin(integer) = item.kind() else {
-            panic!("integer item")
-        };
-        assert!(seen.insert((integer.integer_layout().unwrap(), inclusive)));
-
-        let TyKind::Struct(cursor) = open.signature.result.kind() else {
-            panic!("concrete cursor")
-        };
-        assert_eq!(cursor.declaration.module(), bound.module());
-        assert_eq!(cursor.declaration.name(), Some("RangeCursor"));
-        assert_eq!(cursor.arguments.as_slice(), slice::from_ref(item));
-        let body = product.function(next).unwrap();
-        assert_eq!(body.identity.module(), bound.module());
-        assert_eq!(body.identity.declaration.name(), Some("next"));
-        assert_eq!(
-            body.signature.params.as_slice(),
-            slice::from_ref(&open.signature.result)
-        );
-        assert_eq!(body.signature.result, option(item.clone()));
-        pulls.insert(next);
-
-        let conversion = product.instructions(iter).unwrap();
-        assert!(conversion.iter().any(|op| {
-            matches!(op.operands, Operands::Construct { layout, .. }
-                if op.opcode == Opcode::MakeStruct
-                    && product.struct_layout(iter, layout).is_some_and(|s| s.declaration == cursor.declaration && s.arguments == cursor.arguments))
-        }));
-        for id in [iter, next] {
-            assert!(
-                product.instructions(id).unwrap().iter().all(|op| {
-                    !matches!(op.opcode, Opcode::MakeInterface | Opcode::CallInterface)
-                })
-            );
-        }
-    }
-    assert_eq!(
-        pulls.len(),
-        8,
-        "both bounds share the same pull per integer"
-    );
-    for width in [8, 16, 32, 64] {
-        for signed in [false, true] {
-            for inclusive in [false, true] {
-                assert!(seen.remove(&((width, signed), inclusive)));
-            }
-        }
-    }
-    assert!(seen.is_empty());
 }
 
 #[test]
