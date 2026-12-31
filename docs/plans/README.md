@@ -40,4 +40,5 @@ checks. The review recommends discussion order, not a migration schedule.
   [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Compiler optimization](proposals/compiler-optimization.md),
   [Shared codegen](proposals/shared-codegen.md),
-  [JIT and nursery research](proposals/jit-and-nursery.md).
+  [JIT and nursery research](proposals/jit-and-nursery.md),
+  [Deferred complexity simplification candidates](proposals/complexity-simplification.md).
