@@ -373,14 +373,9 @@ fn adapter_frame(bytes: &[u8]) -> (RuntimeLimits, usize) {
         .unwrap()
         .into_parts();
     let (image, ()) = product
-        .prepare_for_link(
-            true,
-            &Default::default(),
-            false,
-            &Default::default(),
-            &cancel,
-            |_| Ok::<(), Cancelled>(()),
-        )
+        .prepare_for_link(true, false, &Default::default(), &cancel, |_| {
+            Ok::<(), Cancelled>(())
+        })
         .unwrap();
     let name = |idx: usize| image.program.functions[idx].identity.declaration.name();
     let (id, frame) = image

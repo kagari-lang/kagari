@@ -56,12 +56,10 @@ impl Frame {
             plan.result = self.signature.shape;
         }
         let params = u32::from(plan.param_words);
-        let first =
-            scalars + params as usize + program.iteration(id).map_or(0, |p| p.locals().len());
+        let first = scalars + params as usize;
         let mut input = NativeInput {
             flow: program.flow[index].clone(),
             decoded: program.decoded[index].clone(),
-            iteration: program.iterations.get(&id).cloned(),
         };
         let flow = &mut input.flow;
         for (&i, site) in &mut self.sites {
@@ -116,9 +114,6 @@ impl Frame {
             for inst in &mut *code {
                 cancel.check()?;
                 inst.shift_scalar_suffix(ordinary, scalars as u32, params);
-            }
-            if let Some(iteration) = input.iteration.as_mut() {
-                iteration.insert_params(ordinary, params, cancel)?;
             }
         }
         let locals = (first + plan.locals.len()) as u16;

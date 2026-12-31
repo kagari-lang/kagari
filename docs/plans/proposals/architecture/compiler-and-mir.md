@@ -243,26 +243,16 @@ Even `Some.unwrap_or(effect())` evaluates the default. Leave installed substitut
 execution, with dependencies, guards, fallback before entry and [storage/poll obligations](../../../spec/execution.md#optimized-synchronous-calls).
 Keep eliminated call effects and origins; do not demand identical physical recursion depth.
 
-### 6. Range is a boundary test, not a compiler intrinsic
+### 6. Test concrete demand at the iteration boundary
 
-Reject unconditional integer `for` lowering and recognizer deletion from A2 and [Compact slimming](../compact-bytecode-slimming.md).
-[Range bindings](../../../spec/standard-declarations.md#range-declaration-bindings) fix shape, not
-[Script iteration](../../../../library/core/core/ops.kgr). Manual `next()` and independent artifacts matter too.
-
-1. Runtime enforces [B2](../../../spec/bytecode.md#linking). Separately [same_chain](../../../../crates/kagari-runtime/src/code/fixed/ranges.rs)
-   checks official vs actual open/pull identities, normalized code, transitive calls and layouts
-   including `end_bound`. Reject unauthorized replacement. Authorized local Script without the
-   optional proof runs its own code. [Patch preparation](../../../../crates/kagari-runtime/src/code/patch.rs)
-   remaps pairs to local slots; [first use](../../../spec/bytecode/patches.md#authority) needs its own authority.
-2. Keep [iteration binding](../../../../crates/kagari-bytecode/src/verify/iteration.rs) with 04's link preparation,
-   not MIR or mandatory admission. Prove staged endpoints, actual windows and private use groups
-   on verified final flow before replacing operands and deriving physical roots. Decline on merged
-   cursors, escapes or Resume. Two opens snapshot independently; aliases share one position.
-3. [CodePreparation::Jit](../../../../crates/kagari-runtime/src/code/compiled.rs) includes disabled compilation.
-   [VM projection](../../../../crates/kagari-runtime/src/code/control.rs) preserves the displaced poll. AOT is
-   separate. [Recorded sweep](../../../performance/values.md#range-values-on-windows) allocated nothing
-   on either route but entered 50,004 VM frames vs one JIT frame. It also calls `damage`; this
-   does not isolate iteration cost or support a JIT-only reading.
+[Range traversal](../../../architecture.md#range-construction-and-iteration)
+depends on the concrete application. Instantiate a generic `Iterable` loop
+with an integer range and with an array. Only the array needs cursor calls.
+An explicit `iter()` or an erased range can introduce those calls even if
+the range layout is already in the installation. Compare added and removed
+body demand with a clean build. Check [first-use authority](../../../spec/bytecode/patches.md#authority)
+and [retained calls](../../../../crates/kagari-runtime/src/code/tests/range.rs)
+across the edit.
 
 ## Remaining steps and acceptance
 
@@ -289,10 +279,12 @@ Reject unconditional integer `for` lowering and recognizer deletion from A2 and 
 3. **MIR and independent output.** Compare None/Debug/Release, trace on/off, stale editable input,
    [await edge](../../../../crates/kagari-mir/src/verify/suspension/tests.rs), [alias joins](../../../../crates/kagari-mir/src/passes/memory/tests.rs),
    stripped independent writers and invalid rewrites. Match bits, first fault origin, completed
-   writes, polls, watches, GC/park roots and retained vs current calls. Require [16 opens / 8 pulls](../../../../crates/kagari-runtime/src/code/tests/range.rs),
-   reversed/empty/inclusive MAX without successor, dirty windows and [rewritten deliveries](../../../../crates/kagari/tests/compact_composition/fixed_library.rs):
-   fresh 24/0/65, fixed replacement rejected, saved/fresh 90/190. Force ordinary vs counted, record
-   actual VM/JIT/AOT routes, allocations, load and warm execution separately.
+   writes, polls, watches, GC/park roots and retained vs current calls. Cover all integer
+   widths, reversed and empty ranges, inclusive MAX without a successor and dirty windows.
+   In [rewritten deliveries](../../../../crates/kagari/tests/compact_composition/fixed_library.rs)
+   expect a direct score of 50 and protocol results of 24, 0 or 65. Reject fixed
+   replacement and check saved/fresh results of 90/190. Record VM/JIT/AOT routes,
+   allocations, load and warm execution separately.
 4. **Reject unearned complexity.** Isolate supplier drain, windows, point sink and tree handoff
    in that order. Pair alternating release builds against identical-binary noise at fixed toolchain,
    host, features, cache and jobs. Include tiny, deep, wide, one hot owner, [large mixed](../../native-execution.md#large-project-acceptance)

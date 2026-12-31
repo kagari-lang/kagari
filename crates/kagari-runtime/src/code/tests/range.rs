@@ -16,27 +16,12 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
 
 use crate::{
-    code::{Bindings, Published, fixed::FixedSelection, patch::Binary, tests::verify},
+    code::{Bindings, Published, patch::Binary, tests::verify},
     native::bundled::CompactProviders,
     vm::{Argument, RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-retained-range.kgr");
-
-#[test]
-fn installed_core_admits_both_opens_and_one_pull_per_integer_width_and_sign() {
-    let cancel = CancellationToken::default();
-    let bindings = CompactProviders::core(&cancel).unwrap().into_native();
-    let core = bindings.official_core.unwrap();
-    // The generator checks the inventory; admission also checks the call
-    // staging, layouts and transitive instructions of every witness.
-    let selected = FixedSelection::admit(Some(&bindings), core, true, &cancel).unwrap();
-    assert_eq!(selected.iterations.len(), 16);
-    assert_eq!(
-        selected.iterations.values().collect::<HashSet<_>>().len(),
-        8
-    );
-}
 
 #[test]
 fn retained_closure_keeps_native_call_when_new_code_omits_the_import() {

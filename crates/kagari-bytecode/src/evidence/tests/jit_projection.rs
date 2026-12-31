@@ -168,7 +168,6 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             bits: I64_BITS,
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 2,
             op:
                 ScalarOperation::Integer {
@@ -184,7 +183,6 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             bits: 0xffff_ffff_ffff_fff9,
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 4,
             op:
                 ScalarOperation::Integer {
@@ -200,7 +198,6 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             bits: NAN_BITS,
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 6,
             op: ScalarOperation::FloatMul(FloatType::F64),
             dst: product,
@@ -684,7 +681,6 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
             bits: 0x8000_0000,
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 3,
             dst: xor,
             op: ScalarOperation::BitXor(IntegerType::U8),
@@ -692,7 +688,6 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
             rhs: Some(ScalarOperand::Slot(y)),
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 5,
             dst: shift,
             op:
@@ -704,7 +699,6 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
             rhs: Some(ScalarOperand::Slot(amount)),
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 7,
             dst: converted,
             op:
@@ -716,7 +710,6 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
             rhs: None,
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 9,
             dst: negated,
             op: ScalarOperation::IntegerNeg(IntegerType::I16),
@@ -725,7 +718,6 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
         },
         JitInstruction::Constant { dst: negative, .. },
         JitInstruction::Numeric {
-            fits: false,
             pc: 12,
             dst: remainder,
             op:

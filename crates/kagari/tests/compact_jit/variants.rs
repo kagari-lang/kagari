@@ -396,14 +396,9 @@ fn repeated_inline_scopes_keep_distinct_tuple_lanes_and_eliminate_private_storag
     let caller = function_ref(&product, "total").index();
     let child = function_ref(&product, "component").index();
     let (_, image) = product
-        .prepare_for_link(
-            false,
-            &Default::default(),
-            true,
-            &Default::default(),
-            &cancel,
-            |product| Ok::<_, Cancelled>(jit::project_image(product, &cancel).unwrap()),
-        )
+        .prepare_for_link(false, true, &Default::default(), &cancel, |product| {
+            Ok::<_, Cancelled>(jit::project_image(product, &cancel).unwrap())
+        })
         .unwrap();
     let original = image[child].as_ref().unwrap();
     assert!(image[caller].as_ref().unwrap().ssa.applications.is_none());

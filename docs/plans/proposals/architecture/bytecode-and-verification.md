@@ -178,21 +178,20 @@ change removes per-site ownership, not transfers, binary searches or park copies
 
 ### 5. Consume the seal into placement, not another verified program
 
-**Current mismatch.** `VerifiedCompactProgram::assemble` leaves frames, groups,
-iterations and native inputs empty. `prepare_for_link` consumes it and temporarily
-borrows it back as the **same type** after binding. [Iteration](../../../../crates/kagari-bytecode/src/verify/iteration.rs)
-clears replaced managed effects and shifts scalars. `flow(id)` can then select
-expanded native input while [VM roots](../../../../crates/kagari-bytecode/src/verify/roots.rs)
+**Current mismatch.** `VerifiedCompactProgram::assemble` leaves frames,
+groups and native inputs empty. `prepare_for_link` consumes it and temporarily
+borrows it back as the **same type** after binding. With grouping, `flow(id)`
+can select expanded native input while [VM roots](../../../../crates/kagari-bytecode/src/verify/roots.rs)
 read the original bank directly. The scoped borrow prevents exporting an owned
-bound seal today; the risk is choosing the wrong coordinates inside that scope.
+bound seal today. The risk is choosing the wrong coordinates inside that scope.
 
 **Proposed split in `kagari-bytecode`.** Move dense columns and sparse overrides.
 
 | Stage | Owned or borrowed data | Exit |
 | --- | --- | --- |
 | `VerifiedCompactProgram` | Immutable resolved program, owners, layouts, applications, vtable/closure facts, starts, decoded ops, flow, park tables and candidates. | Inspect/export, offline projection or consume. Editable extraction loses proof. |
-| `prepare::Inputs<'a>` | Runtime-selected Buffer availability, proved iterator pairs, inherited named entries, projection request or admitted mount. | Borrow for one preparation only. No callbacks or registry stored in the seal. |
-| `prepare::Draft` | Move checked columns in; take layout/flow ownership, add enum choices, iterations, VM frames, groups and sparse `NativeInput` overrides. | Expose read-only directory and explicit VM/native operation views, never `&VerifiedCompactProgram`. |
+| `prepare::Inputs<'a>` | Runtime-selected Buffer availability, inherited named entries, projection request or admitted mount. | Borrow for one preparation only. No callbacks or registry stored in the seal. |
+| `prepare::Draft` | Move checked columns in; take layout/flow ownership, add enum choices, VM frames, groups and sparse `NativeInput` overrides. | Expose read-only directory and explicit VM/native operation views, never `&VerifiedCompactProgram`. |
 | Runtime link | Move `VerifiedCompactParts` and `ProjectionFacts` into slot, control, frame and code owners. | Release flow and placement scratch after last projection; retain selected plans and roots with their code. |
 
 Put [06's initial ordinary numbering](linking-and-code-management.md) on an immutable
@@ -206,22 +205,22 @@ Include fixed links; patches use `VerifiedPatch.slots` instead. Preserve
 [parallel projection](../../../../crates/kagari-runtime/src/code/compiled.rs)
 without borrowing a seal during preparation or exposing rewritten flow to capture.
 
-1. Bind enum storage and prove private cursor uses against the **installed**
-   `iter`/`next` chain, including `end_bound`. An alias defeats privacy. Missing
-   optimization evidence keeps ordinary calls and polls; failed B2 is not a miss.
-   Skip resume bodies for counted iteration. VM-only links can use this path.
+1. Bind enum storage against the installed Buffer capability. Preserve
+   [B2](../../../spec/bytecode.md#linking) checks on every route. An integer
+   loop needs only its [verified operations](../../../spec/bytecode.md#iteration).
 2. For requested grouping, propagate external constraints across connected
    [groups](../../../../crates/kagari-bytecode/src/verify/groups.rs), including
-   named entries and carrier budgets. Keep VM homes on post-iteration VM flow.
-   Return decoded ops, flow and iteration together per placement; share by
-   construction when there is no override. Do not clone every flow or make VM
+   named entries and carrier budgets. Keep VM homes on verified VM flow.
+   Pair decoded operations with flow for each placement and share them
+   when there is no override. Do not clone every flow or make VM
    eligibility depend on native optimization. Coordinate [08](object-and-value-model.md).
 3. [ProjectionFacts::prepare](../../../../crates/kagari-bytecode/src/native/jit.rs)
    emits no running local map for reference-free or `Resume` bodies. Otherwise
    reuse projected or mounted facts only for the **same checked product, body
    and placement**; derive missing VM maps and always derive grouped VM maps
-   separately. [Before PC 0](../../../../crates/kagari-bytecode/src/verify/iteration/tests.rs)
-   VM mask `3` vs native `1` keeps the string in both but the range only in VM.
+   separately. In the [grouped window test](../../../../crates/kagari-bytecode/src/verify/tests/value_products/windows.rs)
+   before PC 0, VM mask `3` retains two references. Native mask `1` keeps
+   only the first because the pair travels in scalar components.
    Mounted maps come from Bytecode [reprojecting checked bodies](../../../../crates/kagari-bytecode/src/native/bundle.rs),
    not from the DLL. [Offline AOT](../../../../crates/kagari/src/program/aot.rs) uses
    unbound inputs; [mounting](../../../spec/aot.md#bundle-and-trust-contract) still checks
@@ -293,7 +292,7 @@ pass on an ineligible edit, not the following independent admission.
    change installed providers under identical bytes and require fresh B2. Count
    old/new full passes, directory visits, remapped operands, `compact.rechecked_slots`,
    reopened bytes and `delivery.recheck` separately from link and first use.
-3. Move iteration/group/frame policy first; switch initial, patch and offline
+3. Move grouping and frame policy first. Switch initial, patch and offline
    consumers together. Remove bound fields from the seal, implicit flow selection
    and old entrypoints. No duplicate lifter. Preserve [F7](../../../spec/bytecode/encoding.md#limits-and-invalidation):
    checked growth, per-body amplified work, separate Watch work and fresh allowances

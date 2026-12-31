@@ -68,7 +68,7 @@ fn stripped_split_range_reads_end_by_field_slot_not_staging_order() {
     });
 
     // Chapter 14, Range values: same destinations, exchange only s0 and s1.
-    // Neither package contains Core code, iteration evidence or optional sections.
+    // Neither package contains Core code or optional sections.
     let mut program = empty_product("consumer");
     program.reload = None;
     program.modules[0].identity = ModuleIdentity::root("consumer");

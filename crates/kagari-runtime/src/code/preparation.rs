@@ -64,7 +64,6 @@ impl Batch<'_> {
         } = self.projection;
         let VerifiedCompactParts {
             program,
-            iterations,
             groups,
             decoded,
             starts,
@@ -101,7 +100,6 @@ impl Batch<'_> {
                 BodyFacts {
                     starts: positions,
                     wire: FunctionRef::new(i),
-                    iteration: iterations.get(&FunctionRef::new(i)),
                     groups: groups.get(&FunctionRef::new(i)),
                     values: frames.remove(&FunctionRef::new(i)),
                     decoded: &decoded[i],

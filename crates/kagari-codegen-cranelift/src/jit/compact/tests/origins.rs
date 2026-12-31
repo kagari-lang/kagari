@@ -120,7 +120,6 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         )
     };
     let add = |pc, delta| Numeric {
-        fits: false,
         pc,
         op: ScalarOperation::Integer {
             domain: IntegerType::I32,

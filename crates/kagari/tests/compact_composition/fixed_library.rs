@@ -311,19 +311,20 @@ fn stripped_range_separates_scalar_traversal_from_explicit_protocol_calls() {
         assert_eq!(faults.call(other_pull, ()).unwrap(), 2 + 4);
         assert_eq!(faults.call(escaped, ()).unwrap(), 1 + 20 + 3 + 40);
 
-        // A cold Option use can reuse the iterator result's slot between
-        // traversals. Keep its real allocation off the hot path. A zero
-        // budget catches even one surviving range, cursor or yielded pair.
+        // Both traversals of the stored range must fit a zero heap budget.
         let sweep = program.bind::<(i32,), i32>("sweep").unwrap();
         let mut probe = program.runtime(RuntimeLimits {
             max_heap_bytes: 0,
             ..RuntimeLimits::default()
         });
         let manual = program.bind::<(i32,), i32>("manual").unwrap();
-        for (function, limit, expected) in [(sweep, 50_001, 500_031), (manual, 1001, 500_500)] {
-            probe.start_backend_observation();
-            assert_eq!(probe.call(function, (limit,)).unwrap(), expected);
-            let counts = probe.take_backend_observation().unwrap();
+        for (actor, function, limit, expected) in [
+            (&mut probe, sweep, 50_001, 500_031),
+            (&mut faults, manual, 1001, 500_500),
+        ] {
+            actor.start_backend_observation();
+            assert_eq!(actor.call(function, (limit,)).unwrap(), expected);
+            let counts = actor.take_backend_observation().unwrap();
             assert_eq!(counts.jit > 0, jit);
             assert_eq!(counts.interpreted > 0, !jit);
             assert_eq!(counts.aot, 0);

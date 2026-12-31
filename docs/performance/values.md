@@ -71,6 +71,11 @@ GC scans or calls that already have a contiguous child to pass.
 
 ## Range values on Windows
 
+These historical samples used the former link-time optimization for private
+integer cursors. Under [current lowering](../architecture.md#range-construction-and-iteration)
+`sweep` still runs with a zero heap budget. Explicit `manual` calls use the
+ordinary cursor allocation quota.
+
 Compare `b4a18b3a2` with the RG5 working tree. Windows 11 x64, i9-12900K,
 24 logical CPUs, 64 GiB, Rust 1.101.0 MSVC (LLVM 23.1.8). Default Cargo jobs,
 reused build cache, uncontrolled filesystem cache, workspace test profile
@@ -107,13 +112,12 @@ matched across revisions and engines. No GC occurred on the range samples.
 | Full Vec fill | 65.7 → 71.9 | 14.1 → 44.2 | 131 / 5200 → 131 / 2144 |
 | Full Vec read | 92.0 → 103.4 | 53.5 → 34.9 | 0 / 0 → 128 / 2048 |
 
-- [Fixed controls](../../crates/kagari/tests/compact_composition/fixed_library.rs):
-  `sweep` and `manual` return 500031 and 500500 with zero heap budget.
+- In the [fixed controls](../../crates/kagari/tests/compact_composition/fixed_library.rs),
+  `sweep` and `manual` returned 500031 and 500500 with zero heap budget.
   Runtime frame entries remained 50004 and 1 on VM, 1 each on JIT. Escaping
-  the cursor through an interface returns 64 (VM 14 → 12 entries, JIT 5 → 2).
-  In the [frame control](../../crates/kagari-bytecode/src/verify/iteration/tests.rs)
-  reusing private bounds removes two duplicate scalar positions (18 → 16
-  during migration), not the component mapping or all wide Option storage.
+  the cursor through an interface returned 64 (VM 14 → 12 entries, JIT 5 → 2).
+  In the former frame control, reusing private bounds removed two duplicate
+  scalar positions (18 → 16). Component mapping and wide Option storage remained.
 - Stored: initialize a lazy static `[0..0; 128]` or `Vec::with_capacity(128)`
   and replace or push `x..(x + 42)` for each i32 index. Read with a `while`
   loop checking both `Bound` results per element, scoring 42 apiece. Repeat
@@ -267,7 +271,7 @@ boxed-path time target: 10,003 Runtime crossings and 10,001 boxed successes.
 For [cursor(10000)](../../benchmarks/tests/fixtures/jit-history.kgr), start
 10,000 below the maximum, include the maximum, check two successive `None`
 results and sum 50,005,000. Compare the declared cursor with an explicitly
-erased `Iterator<Item = u64>` local. Neither uses the private counted loop.
+erased `Iterator<Item = u64>` local. Both bypassed the former link-time loop optimization.
 
 The 18 December Route B release pairs (`05ab77d82` → `c7f388bdc`, controls
 matching `f366d158a`) used the [R4 host](native-controls.md#bounded-repair-and-reload),

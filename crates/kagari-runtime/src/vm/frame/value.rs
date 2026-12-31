@@ -363,7 +363,6 @@ mod tests {
         let (parts, ()) = verify(program)
             .prepare_for_link(
                 false,
-                &Default::default(),
                 false,
                 &Default::default(),
                 &CancellationToken::default(),

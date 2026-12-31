@@ -266,10 +266,12 @@ cost after S and A′. Neither reduces release or scan extent.
   must be closed at definition. Compare [VM transfer/general](../../../../crates/kagari-runtime/src/vm/native/buffer.rs)
   with [installed machine operations](../../../../crates/kagari-runtime/src/code/compiled.rs).
   Require actual nominal application, storage, carriers, effects and poll sites.
-  For Script prove the executed dependency chain as in [`ranges::admit`](../../../../crates/kagari-runtime/src/code/fixed/ranges.rs):
-  [edited stripped loops](../../../../crates/kagari/tests/compact_composition/fixed_library.rs)
-  yield 24, 0 or 65 instead of 50. Missing proof keeps ordinary code; cancellation
-  aborts admission. Miss before entry only; preserve fault PC and never replay.
+  [Rewritten deliveries](../../../../crates/kagari/tests/compact_composition/fixed_library.rs)
+  distinguish [concrete integer traversal](../../../spec/builtins.md#range-values-and-bounds)
+  from Script calls. Edits to `next` or its dependencies can change explicit
+  iteration while the direct loop keeps its score of 50. Enforce
+  [fixed-owner authority](../../../spec/bytecode/patches.md#authority) at publication.
+  Preserve fault PCs and completed effects on every route.
 
 ## Remaining steps and acceptance
 

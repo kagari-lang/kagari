@@ -169,7 +169,6 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                     Constant { dst: 4, bits: 4 },
                     site(42, 3, 3, 5),
                     Numeric {
-                        fits: false,
                         pc: 43,
                         op: ScalarOperation::Integer {
                             domain: IntegerType::I32,
@@ -206,7 +205,6 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![Numeric {
-                fits: false,
                 pc: 7,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I32,

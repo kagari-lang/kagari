@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
     verify::{
-        KnownReceiver, ParkLiveness, frame::Frame, iteration::Action, layout::StructStorage,
+        KnownReceiver, ParkLiveness, frame::Frame, layout::StructStorage,
         positions::InstructionStarts,
     },
     word::{
@@ -26,7 +26,6 @@ use super::{
     BodyFacts, BodyIndex, BodyLink, ClosureTarget, ExecPc, LinkError, PreparedFunc,
     aggregate::{AggregateSite, NESTED_PAYLOAD},
     constants::{Constants, Selection},
-    frame::FrameLayout,
     interfaces::InterfaceTables,
     numeric, poll,
 };
@@ -184,7 +183,6 @@ pub(super) fn select_calls(
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
     // A known receiver has a sole MakeClosure or MakeInterface writer.
-    // Private cursors require a direct iterator-producing call instead.
     for site in receivers {
         poll(cancel)?;
         let caller = &mut bodies[site.function.index()];
@@ -209,50 +207,6 @@ pub(super) fn select_calls(
         }
     }
     Ok(())
-}
-
-// Keep one record per Compact start, including targets of incoming loop
-// edges. A retired call or staging operation transfers to its successor.
-fn project_iteration(record: &mut PreparedInstruction, action: Action, ordinal: usize) {
-    let (dispatch, lanes, payload) = match action {
-        Action::Bounds {
-            first,
-            limit,
-            start,
-            end,
-        } => (Dispatch::RangeBounds, [first, start, limit], end),
-        Action::Skip => {
-            // Both records fall through. The displaced next() is a
-            // polling transfer, unlike a staging move. The linked jump
-            // already handles publication at the original word.
-            let transfer = if record.original_opcode() == Opcode::CallDirect {
-                Opcode::JumpBack
-            } else {
-                Opcode::Jump
-            };
-            (Dispatch::Word(transfer), [0; 3], ordinal as u32 + 1)
-        }
-        Action::Open {
-            cursor,
-            first,
-            limit,
-            ty,
-            inclusive,
-        } => {
-            let (_, signed) = ty.integer_layout().expect("verified integer cursor");
-            let dispatch = if signed {
-                Dispatch::RangeOpenSigned
-            } else {
-                Dispatch::RangeOpenUnsigned
-            };
-            (dispatch, [cursor, first, limit], u32::from(inclusive))
-        }
-        Action::Test { cursor, dst } => {
-            (Dispatch::Word(Opcode::MoveScalar), [dst, cursor + 2, 0], 0)
-        }
-        Action::Yield { cursor, dst, .. } => (Dispatch::RangeYield, [dst, cursor, 0], 0),
-    };
-    record.replace_action(dispatch, lanes, payload);
 }
 
 impl BodyLink<'_> {
@@ -338,7 +292,6 @@ impl Projection {
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,
-        frame: &FrameLayout,
         aggregate_sites: &[AggregateSite],
         storage_sites: &[StorageSite],
         link: &mut BodyLink<'_>,
@@ -366,12 +319,6 @@ impl Projection {
                 .expect("verified compact instruction framing");
             let mut record = view.resolve();
             link.bind_script(op, &mut record)?;
-            if let Some(action) = facts.iteration.and_then(|plan| plan.action(ordinal)) {
-                project_iteration(&mut record, action, ordinal);
-                records.push(record);
-                continue;
-            }
-            frame.relocate(&mut record);
             if matches!(
                 op.opcode,
                 Opcode::GetStructFieldRef | Opcode::SetStructFieldRef

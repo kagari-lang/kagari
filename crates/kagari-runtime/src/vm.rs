@@ -944,6 +944,11 @@ impl<'a> Execution<'a> {
             // failure. Drop handles abandoned initializers during unwinding.
             self.release_drive_guards();
             self.scratch.clear();
+            // A deep failed call can fill the budget with one bank, leaving
+            // no room for another bank to grow on a fresh root.
+            if matches!(error.fault, Fault::StackOverflow) {
+                *self.scratch = Scratch::default();
+            }
             error
         })
     }

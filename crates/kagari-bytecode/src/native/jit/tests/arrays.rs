@@ -15,7 +15,7 @@ use kagari_exec::{
     layout::{StructFieldLayout, StructLayout},
 };
 use kagari_types::scalar::BuiltinType::U64;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[test]
 fn nested_product_windows_follow_fields_and_keep_unsupported_array_uses_rooted() {
@@ -114,14 +114,9 @@ fn nested_product_windows_follow_fields_and_keep_unsupported_array_uses_rooted()
     let id = FunctionRef::new(0);
     let (_, projected) = fixture
         .seal(&cancel)
-        .prepare_for_link(
-            false,
-            &HashMap::new(),
-            true,
-            &HashSet::new(),
-            &cancel,
-            |program| Ok::<_, Cancelled>(project(program, id, &cancel).unwrap()),
-        )
+        .prepare_for_link(false, true, &HashSet::new(), &cancel, |program| {
+            Ok::<_, Cancelled>(project(program, id, &cancel).unwrap())
+        })
         .unwrap();
     let [
         JitInstruction::ProductArray {

@@ -3,7 +3,6 @@
 mod calls;
 mod dispatch;
 mod groups;
-mod iteration;
 mod managed;
 
 #[cfg(test)]
@@ -21,7 +20,6 @@ use crate::{
         SelfTailCall, VerifiedCompactProgram, VerifyError,
         flow::VerifiedFlow,
         groups::{Action, Groups},
-        iteration::Iteration,
         operands::{Operation, Outgoing, Slot},
         roots,
     },
@@ -249,16 +247,8 @@ pub fn project(
         return Err(reject(Rejection::Budget(resource)));
     }
     let param_count = flow.inputs[1] as usize;
-    let iteration = program.iteration(id);
     let groups = program.groups(id);
-    let Some(slots) = groups::slots(
-        &function.scalars,
-        param_count,
-        iteration.map_or(&[], Iteration::locals),
-        groups,
-        cancel,
-    )?
-    else {
+    let Some(slots) = groups::slots(&function.scalars, param_count, groups, cancel)? else {
         return Err(reject(Rejection::ScalarCarrier));
     };
     let outgoing_scalars = usize::from(groups.map_or(function.max_out_scalars, Groups::outgoing));
@@ -274,7 +264,6 @@ pub fn project(
         definitions: Definitions::new(flow, slots.len(), function.refs.len(), outgoing_scalars),
         flow,
         groups,
-        iteration,
         managed: Layouts::new(program, owner, function),
         program,
         code,
@@ -359,7 +348,6 @@ struct Projection<'a> {
     definitions: Definitions,
     flow: &'a VerifiedFlow,
     groups: Option<&'a Groups>,
-    iteration: Option<&'a Iteration>,
     managed: Layouts<'a>,
     program: &'a VerifiedCompactProgram,
     code: &'a [DecodedInstruction],
@@ -418,20 +406,6 @@ impl Projection<'_> {
             for index in range.start..limit {
                 check(self.cancel)?;
                 let instruction = self.code[index];
-                if let Some(action) = self.iteration.and_then(|plan| plan.action(index)) {
-                    if instruction.opcode == Opcode::CallDirect {
-                        instructions.push(JitInstruction::Poll {
-                            pc: instruction.start_pc,
-                        });
-                    }
-                    iteration::project(
-                        action,
-                        instruction.start_pc,
-                        &mut self.definitions,
-                        &mut instructions,
-                    );
-                    continue;
-                }
                 let action = self.groups.and_then(|plan| plan.action(index));
                 let group_result = match action {
                     Some(
@@ -1103,7 +1077,6 @@ fn effect(pc: usize, op: &Operation) -> JitInstruction {
 fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {
     let numeric = scalar_operation(instruction)?;
     Some(JitInstruction::Numeric {
-        fits: false,
         pc: instruction.start_pc,
         op: numeric.op,
         dst: numeric.dst,

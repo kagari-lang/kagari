@@ -495,7 +495,6 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                     parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Numeric {
-                        fits: false,
                         pc: 9,
                         op: ScalarOperation::Integer {
                             domain: IntegerType::I64,
@@ -533,7 +532,6 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                             bits: 0.5f64.to_bits(),
                         },
                         Numeric {
-                            fits: false,
                             pc: 4,
                             op: ScalarOperation::FloatSub(FloatType::F64),
                             dst: 4,
@@ -541,7 +539,6 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                             rhs: Some(Slot(1)),
                         },
                         Numeric {
-                            fits: false,
                             pc: 5,
                             op: ScalarOperation::FloatMul(FloatType::F64),
                             dst: 5,
@@ -549,7 +546,6 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                             rhs: Some(Slot(3)),
                         },
                         Numeric {
-                            fits: false,
                             pc: 6,
                             op: ScalarOperation::FloatAdd(FloatType::F64),
                             dst: 6,
@@ -557,7 +553,6 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                             rhs: Some(Slot(3)),
                         },
                         Numeric {
-                            fits: false,
                             pc: 7,
                             op: ScalarOperation::FloatRem(FloatType::F64),
                             dst: 7,
@@ -637,7 +632,6 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let mut instructions = vec![];
     for (i, (pc, op, immediate)) in operations.into_iter().enumerate() {
         instructions.push(Numeric {
-            fits: false,
             pc,
             op: ScalarOperation::Integer {
                 domain: IntegerType::I32,
@@ -895,7 +889,6 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Numeric {
-                        fits: false,
                         pc: 30,
                         op: ScalarOperation::Integer {
                             domain: IntegerType::I32,

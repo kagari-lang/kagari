@@ -6,7 +6,6 @@ pub(crate) mod flow;
 pub mod frame;
 pub mod groups;
 mod host_free;
-pub mod iteration;
 pub mod layout;
 pub mod lazy;
 mod lifetimes;
@@ -25,7 +24,6 @@ mod tail;
 mod tests;
 
 use self::{
-    iteration::Iteration,
     layout::{EnumStorage, ModuleLayout},
     lazy::LazyDiagnostics,
     origins::Diagnostics,
@@ -272,7 +270,6 @@ pub struct KnownReceiver {
 struct NativeInput {
     flow: flow::VerifiedFlow,
     decoded: Vec<DecodedInstruction>,
-    iteration: Option<Iteration>,
 }
 
 /// An immutable compact product with independently verified tables and code.
@@ -281,7 +278,6 @@ pub struct VerifiedCompactProgram {
     diagnostics_preserved: bool,
     lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
     program: CompactProgram,
-    iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
     native_inputs: HashMap<FunctionRef, NativeInput>,
     frames: HashMap<FunctionRef, Box<frame::Frame>>,
@@ -312,8 +308,6 @@ pub struct VerifiedCompactParts {
     pub program: CompactProgram,
     /// Execution-only origins keyed by original function index, before relocation.
     pub lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
-    /// Execution-only private iteration plans indexed by original body.
-    pub iterations: HashMap<FunctionRef, Iteration>,
     /// Linked by-value homes and call windows, keyed by verified wire body.
     pub groups: HashMap<FunctionRef, groups::Groups>,
     /// Type-driven VM placements. Missing entries use the Compact banks directly.
@@ -636,7 +630,6 @@ impl VerifiedCompactProgram {
         Ok(Self {
             diagnostics_preserved: diagnostics == Diagnostics::Complete,
             lazy_diagnostics: None,
-            iterations: HashMap::new(),
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
             frames: HashMap::new(),
@@ -707,13 +700,6 @@ impl VerifiedCompactProgram {
         self.groups.get(&id)
     }
 
-    pub(crate) fn iteration(&self, id: FunctionRef) -> Option<&Iteration> {
-        self.native_inputs
-            .get(&id)
-            .and_then(|input| input.iteration.as_ref())
-            .or_else(|| self.iterations.get(&id))
-    }
-
     pub(crate) fn binds_length(&self, id: FunctionRef, pc: u32) -> bool {
         self.length_bindings
             .binary_search(&(id.index() as u32, pc))
@@ -724,10 +710,7 @@ impl VerifiedCompactProgram {
         &self.layouts[module.index()]
     }
 
-    /// Resolve installed storage and proved iteration methods before projecting
-    /// native code and live roots. The installer supplies its admitted Buffer
-    /// provider and only those single-range iterator entries whose complete
-    /// direct pull and complete dependency chains match the official image.
+    /// Resolve installed storage before projecting native code and live roots.
     /// For native projection, `named` additionally identifies
     /// wire bodies accessible through earlier named Script function
     /// values. These keep their declared external calling convention.
@@ -736,7 +719,6 @@ impl VerifiedCompactProgram {
     pub fn prepare_for_link<T, E: From<Cancelled>>(
         mut self,
         has_buffer: bool,
-        iterators: &HashMap<FunctionRef, FunctionRef>,
         group_values: bool,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
@@ -750,25 +732,10 @@ impl VerifiedCompactProgram {
             has_buffer,
             cancel,
         )?;
-        if !iterators.is_empty() {
-            for (index, body) in self.program.functions.iter().enumerate() {
-                cancel.check()?;
-                if let Some(plan) = iteration::bind(
-                    body,
-                    &mut self.flow[index],
-                    &self.decoded[index],
-                    iterators,
-                    cancel,
-                )? {
-                    self.iterations.insert(FunctionRef::new(index), plan);
-                }
-            }
-        }
         if group_values {
             groups::bind(&mut self, named, has_buffer, cancel)?;
         }
-        // VM homes use the post-iteration flow. Group binding keeps its
-        // expanded native coordinates separate in native_inputs.
+        // VM homes use the original flow. Native groups have their own coordinates.
         self.frames = frame::prepare(&self, cancel)?;
         let prepared = prepare(&self)?;
         Ok((self.into_parts(), prepared))
@@ -779,7 +746,6 @@ impl VerifiedCompactProgram {
         VerifiedCompactParts {
             program: self.program,
             lazy_diagnostics: self.lazy_diagnostics,
-            iterations: self.iterations,
             groups: self.groups,
             frames: self.frames,
             storage_layouts: self.storage_layouts,

@@ -32,7 +32,6 @@ fn reader(target: usize, locals: usize) -> JitBody {
     };
     let add = |pc, lhs, rhs, dst| Numeric {
         pc,
-        fits: false,
         op: ScalarOperation::Integer {
             domain: IntegerType::I32,
             op: IntegerBinaryOp::Add,

@@ -154,7 +154,6 @@ impl Solver<'_> {
                 op,
                 lhs,
                 rhs,
-                fits,
             } => {
                 let check = match (op, rhs) {
                     (
@@ -203,8 +202,7 @@ impl Solver<'_> {
                     _ => return,
                 };
                 if record {
-                    self.proofs
-                        .checked(pc, if fits { OverflowCheck::Fits } else { check });
+                    self.proofs.checked(pc, check);
                 }
             }
             Op::Primitive {

@@ -9,9 +9,6 @@ use std::{
     thread::{self, Builder},
 };
 
-#[cfg(feature = "jit-call-controls")]
-use std::env;
-
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     native::{jit::ProjectionFacts, scalar::ProjectionError},
@@ -43,7 +40,6 @@ use self::extents::Extents;
 use super::{
     BodyIndex, LinkError, PreparedFunc, ProgramImage, SlotPlan, Unit, WireSlots,
     aot::AotMount,
-    fixed::FixedSelection,
     interfaces::InterfaceTables,
     native::{NativeDispatch, NativeProviders},
     patch::ChangedFacts,
@@ -158,20 +154,10 @@ impl From<ProjectionError> for LinkError {
 }
 
 impl CodePreparation<'_> {
-    // The projection retains a poll at each displaced protocol call.
-    pub(super) fn supports_iteration(&self) -> bool {
-        #[cfg(feature = "jit-call-controls")]
-        if env::var_os("KAGARI_NO_COUNTED_RANGES").is_some() {
-            return false;
-        }
-        matches!(self, Self::Jit(_))
-    }
-
     pub(super) fn bind(
         &self,
         product: VerifiedCompactProgram,
         providers: &NativeProviders<'_>,
-        fixed: &FixedSelection,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, (SlotPlan, ProjectionFacts)), LinkError> {
@@ -185,7 +171,6 @@ impl CodePreparation<'_> {
         };
         product.prepare_for_link(
             providers.has_buffer(),
-            &fixed.iterations,
             jit.is_some(),
             named,
             cancel,

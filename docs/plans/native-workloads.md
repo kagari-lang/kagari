@@ -12,7 +12,7 @@ for recorded numbers and counterexamples.
 | Study | Current status and decision |
 | --- | --- |
 | W1 | Isolate benchmark worker, features and stripped KBC; keep diagnostics out of timing. |
-| W2 | Direct integer range pulls installed ([Route B](#w2-route-b-integration)); keep real cursor and poll controls. |
+| W2 | [Integer range loops](#w2-integer-range-loops) use scalar MIR. Measure explicit cursors separately. |
 | W3 | Recount allocation, page reuse and 512→520 B transitions after Steps 24–25; no blanket policy change. |
 | W4 | Isolate opt-in cancellation cost at Steps 27–28 without weakening required polls. |
 | W5 | Partial expansion and guarded factories cover specific cases; escaping/erased/persistent values stay with [value layout](value-layout.md). |
@@ -84,17 +84,14 @@ Preserve `None` vs `Some(0)`, inactive payload clearing, division/min-negation
 traps and materialization on escape. Component placement alone regressed wide
 matches; Steps 24–26 own escaping results, persistent storage and GC.
 
-## W2. Remove integer iteration overhead at the source
+## W2. Integer range loops
 
-### W2 Route B integration
-
-`for` over bounded integer ranges uses verified Core value structs and
-`RangeCursor<T>`. The [installer](../../crates/kagari-runtime/src/code/fixed/ranges.rs)
-certifies exact embedded Core bodies/layouts/transitive targets before
-publication, and the [verifier](../../crates/kagari-bytecode/src/verify/iteration.rs)
-checks staged bounds, argument windows and cursor lifetime independently.
-Preserve full protocol execution for unknown operations, non-integer bounds,
-erased cursors or any missing proof, including across reload.
+Use [concrete integer traversal](../architecture.md#range-construction-and-iteration)
+as the baseline for `sweep`, `counted` and DeltaBlue. Compare VM and JIT
+execution separately from loading. Inspect Cranelift and LLVM output for
+redundant overflow checks on the step. Keep [explicit cursors](../../crates/kagari/tests/compact_composition/fixed_library.rs),
+erased receivers and [cancellation](../spec/execution.md#opt-in-execution-cancellation)
+as controls across reload.
 
 ## W3. Reduce allocation and page churn
 

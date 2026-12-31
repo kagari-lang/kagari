@@ -58,7 +58,6 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                         dst: 2,
                         lhs: Slot(0),
                         rhs: Some(Slot(1)),
-                        fits: false,
                     },
                     // Escaping the high end of the stage area requires a real large frame.
                     Call(CallSite {

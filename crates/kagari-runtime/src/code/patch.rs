@@ -1,11 +1,7 @@
 //! Prepare one immutable successor to an exact installation snapshot.
 //! Its body numbers are local to this input, including exact targets.
 
-use std::{
-    collections::{HashMap, HashSet},
-    mem,
-    sync::Arc,
-};
+use std::{collections::HashSet, mem, sync::Arc};
 
 use crate::compact::patch::Error;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
@@ -175,28 +171,8 @@ impl Published {
                 addresses.remove(&old.target.unit, changes.as_mut(), cancel)?;
             }
         }
-        // Only an installed fixed pair can justify removing the protocol
-        // calls. Local references may follow every supplied body.
-        let mut iterations = HashMap::new();
-        if !self.reload.iterations.is_empty() {
-            let mut local = HashMap::new();
-            for (i, slot) in slots.iter().enumerate() {
-                poll(cancel)?;
-                if let Some(slot) = slot {
-                    local.insert(*slot, FunctionRef::new(i));
-                }
-            }
-            for (slot, &wire) in &local {
-                poll(cancel)?;
-                if let Some(pull) = self.reload.iterations.get(slot)
-                    && let Some(&target) = local.get(pull)
-                {
-                    iterations.insert(wire, target);
-                }
-            }
-        }
         let (mut parts, projection) = bodies
-            .prepare_for_link(&iterations, jit.projection(entry), &named, cancel)
+            .prepare_for_link(jit.projection(entry), &named, cancel)
             .map_err(LinkError::from)?;
         let mut labels = Labels::collect(&mut parts.program, cancel)?;
         let mut directory = directory.clone();
@@ -363,7 +339,6 @@ impl Published {
                 reload: Arc::new(LineageReloadState {
                     root: self.reload.root.clone(),
                     catalog: Catalog::Installed(Box::new(directory)),
-                    iterations: self.reload.iterations.clone(),
                     static_slots,
                     interface_slots: interfaces.finish(),
                     native_slots: natives.slots,

@@ -7,7 +7,6 @@ use super::{
     groups::Action,
     layout::EnumStorage,
     operands::{Outgoing, Slot},
-    roots,
 };
 use crate::word::{AggregateMember, Opcode, Operands};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -22,8 +21,7 @@ use std::{
     sync::Arc,
 };
 
-/// A fully private integer range uses the VM's existing bound pair;
-/// other component homes follow the Compact banks in local order.
+/// Component homes follow the Compact banks in local order.
 #[derive(Debug)]
 pub struct Home {
     pub start: Offset,
@@ -163,15 +161,10 @@ pub(super) fn prepare(
         let id = FunctionRef::new(i);
         // VM homes follow the VM window, not the native projection's
         // expanded scalar parameters and grouped outgoing arguments.
-        let iteration = product.iterations.get(&id);
-        let cursors = iteration.map_or(0, |p| p.locals().len());
         let mut next = Offset {
             roots: body.refs.len() + usize::from(body.max_out_refs),
-            scalars: body.scalars.len() + cursors + usize::from(body.max_out_scalars),
+            scalars: body.scalars.len() + usize::from(body.max_out_scalars),
         };
-        let mut bounds = iteration
-            .map(|plan| plan.bound_homes(&product.decoded[i], body.refs.len(), cancel))
-            .transpose()?;
         let mut homes = Vec::new();
         let mut inputs = Vec::new();
         for (slot, ty) in body.refs.iter().enumerate() {
@@ -181,17 +174,10 @@ pub(super) fn prepare(
             {
                 if slot < product.flow[i].inputs[0] as usize {
                     inputs.push(slot as u16);
-                    if let Some(bounds) = &mut bounds {
-                        bounds[slot] = None;
-                    }
                 }
                 homes.resize_with(slot, || None);
                 homes.push(Some(Home {
-                    start: if bounds.is_some() {
-                        Offset::default()
-                    } else {
-                        next.reserve(layout.width)
-                    },
+                    start: next.reserve(layout.width),
                     layout: Arc::clone(layout),
                 }));
             }
@@ -201,50 +187,15 @@ pub(super) fn prepare(
         }
         homes.resize_with(body.refs.len(), || None);
         let roles = &product.flow[i].operands.operations;
-        let mut needs_frame = iteration.is_none() || !inputs.is_empty();
         let mut capacities = vec![Width::default(); usize::from(body.max_out_refs)];
         for role in roles {
             cancel.check()?;
-            // Verified reads require an input or a reaching definition.
-            // Iteration excludes watched slots and removes only private
-            // writes. Any remaining writer needs an independent home.
-            if let Some(bounds) = &mut bounds {
-                for slot in roots::writes(role) {
-                    needs_frame |= homes[slot].is_some();
-                    bounds[slot] = None;
-                }
-            }
             if let Outgoing::Move(Slot::Root(index)) = role.outgoing
                 && let Some(Slot::Root(src)) = role.reads[0]
                 && let Some(home) = &homes[usize::from(src)]
             {
-                needs_frame = true;
                 let capacity = &mut capacities[usize::from(index)];
                 *capacity = capacity.union(home.layout.width);
-            }
-        }
-        // With no surviving component definition or staged source there is
-        // no consumer even for a layout exemplar. Cursor storage is already
-        // part of the ordinary VM extent, independent of the component map.
-
-        if !needs_frame {
-            continue;
-        }
-        if let Some(bounds) = bounds {
-            for (home, first) in homes.iter_mut().zip(bounds) {
-                cancel.check()?;
-                let Some(home) = home else { continue };
-                // Keep the layout descriptor: a staged argument of this
-                // exact type may use it as its exemplar, even when the
-                // actual source is a different local. Only storage is shared.
-                home.start = if let Some(first) = first {
-                    Offset {
-                        scalars: first as usize,
-                        ..next
-                    }
-                } else {
-                    next.reserve(home.layout.width)
-                };
             }
         }
         let locals = next;
@@ -318,7 +269,6 @@ impl Frame {
         let mut sites = Vec::new();
 
         let id = FunctionRef::new(i);
-        let iteration = product.iterations.get(&id);
         let storage = product.groups.get(&id);
         let mut accesses = Vec::new();
         for (ordinal, (op, role)) in product.decoded[i]
@@ -327,11 +277,6 @@ impl Frame {
             .enumerate()
         {
             cancel.check()?;
-            // Private bounds and protocol operations have no VM component
-            // accesses, even when another lifetime uses the same typed home.
-            if iteration.is_some_and(|plan| plan.action(ordinal).is_some()) {
-                continue;
-            }
             let mut inputs = Vec::new();
             if let Outgoing::Consume { id, .. } = role.outgoing {
                 // Exact closure bodies share the creator's selected capture

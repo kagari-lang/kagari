@@ -18,8 +18,7 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, VerifyError,
-        frame::Frame, groups::Groups, iteration::Iteration, layout::ModuleLayout,
-        positions::InstructionStarts,
+        frame::Frame, groups::Groups, layout::ModuleLayout, positions::InstructionStarts,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -49,8 +48,6 @@ use self::{
     constants::{Constants, ModuleConstants},
     control::{Projection, StorageSite, StorageSites},
     entry::{CollectionBindings, EntryLink},
-    fixed::FixedSelection,
-    frame::FrameLayout,
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     interfaces::{
@@ -83,7 +80,6 @@ pub(crate) mod compiled;
 mod constants;
 mod control;
 pub(crate) mod entry;
-mod fixed;
 mod frame;
 pub(super) mod hashing;
 mod host;
@@ -429,7 +425,6 @@ impl Revision {
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
     catalog: Catalog,
-    iterations: Arc<HashMap<FunctionRef, FunctionRef>>,
     static_slots: StaticSlots,
     interface_slots: InterfaceSlots,
     native_slots: NativeSlots,
@@ -517,21 +512,13 @@ impl Published {
             None => DtoSchemas::default(),
         };
         let (static_slots, statics) = StaticSlots::link(program, None, cancel)?;
-        let fixed = FixedSelection::admit(
-            native_bindings.as_deref(),
-            &product,
-            code.supports_iteration(),
-            cancel,
-        )?;
         let wire_entry = program.entry;
         let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
         let mut named = HashSet::new();
-        let (mut parts, (slots, projection)) =
-            code.bind(product, &providers, &fixed, &named, cancel)?;
+        let (mut parts, (slots, projection)) = code.bind(product, &providers, &named, cancel)?;
         let entry =
             wire_entry.map(|id| slots.wire_to_stable[id.index()].expect("verified entry role"));
         let labels = Labels::collect(&mut parts.program, cancel)?;
-        let iterations = Arc::new(fixed.installed(&slots.wire_to_stable));
         let mut interface_link = InterfaceLink::new(
             &parts.program.modules,
             &parts.vtable_abis,
@@ -671,7 +658,6 @@ impl Published {
             .shared(),
             reload: Arc::new(LineageReloadState {
                 root,
-                iterations,
                 catalog: slots.catalog,
                 static_slots,
                 interface_slots,
@@ -703,7 +689,6 @@ pub(super) struct WatchType {
 
 struct BodyFacts<'a> {
     wire: FunctionRef,
-    iteration: Option<&'a Iteration>,
     groups: Option<&'a Groups>,
     values: Option<Box<Frame>>,
     native_roots: Option<Arc<LocalRoots>>,
@@ -824,7 +809,7 @@ impl PreparedFunc {
         let mut interface_views = Vec::new();
         let mut host_fields = BodyHostFields::default();
         let mut tuple_sites = TupleSites::default();
-        for (ordinal, instruction) in facts.decoded.iter().enumerate() {
+        for instruction in facts.decoded {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
                 // The verifier treats CaptureRef/Scalar as a prefix declaration,
@@ -942,16 +927,6 @@ impl PreparedFunc {
                 }
                 operands => {
                     let site = match operands {
-                        // Counted constructors and pulls use scalar lanes, not
-                        // linked aggregate sites or relocated field selectors.
-                        Operands::Construct { .. } | Operands::AggregateRead { .. }
-                            if facts
-                                .iteration
-                                .and_then(|plan| plan.action(ordinal))
-                                .is_some() =>
-                        {
-                            None
-                        }
                         Operands::MakeTuple { .. } | Operands::TupleField { .. } => {
                             tuple_sites.site(&body.refs, operands, cancel)?
                         }
@@ -970,12 +945,11 @@ impl PreparedFunc {
         let groups = facts.groups;
         let decoded = facts.decoded;
         let native_roots = facts.native_roots.take();
-        let frame = FrameLayout::new(&body, &facts);
+        let (ref_params, scalar_params) = body.param_counts();
         let storage_sites = storage.finish();
         let (projection, numeric_sites, constants, local_roots, values) = Projection::link(
             &body,
             facts,
-            &frame,
             &aggregate_sites,
             &storage_sites,
             &mut link,
@@ -987,7 +961,7 @@ impl PreparedFunc {
                     groups,
                     &body,
                     decoded,
-                    &frame,
+                    scalar_params,
                     &projection,
                     native_roots,
                     cancel,
@@ -1009,17 +983,17 @@ impl PreparedFunc {
 
         let bank_extents = [
             body.refs.len() + usize::from(body.max_out_refs),
-            frame.extent(),
+            body.scalars.len() + usize::from(body.max_out_scalars),
         ];
         let prepared = Self {
             vm_extents: values.as_ref().map_or(bank_extents, |map| map.extent),
             values,
             local_refs: body.refs.len(),
             local_roots,
-            local_scalars: frame.locals(),
+            local_scalars: body.scalars.len(),
             bank_extents,
-            ref_param_count: frame.ref_params,
-            scalar_param_count: frame.scalar_params,
+            ref_param_count: ref_params,
+            scalar_param_count: scalar_params,
             boundary,
             closure_tag: None,
             address: BodyAddress::Vm(BodyIndex::from_wire(wire)),

@@ -229,24 +229,18 @@ impl VerifiedPatchBodies {
     }
 
     /// Bind once using patch-local function indices, including installed
-    /// references. The installer supplies only proved fixed iterator pairs
-    /// and marks inherited callable entries that need the declared ABI.
+    /// references. The installer marks inherited callable entries that need the declared ABI.
     /// Always derive VM roots, projecting native bodies only for JIT execution.
     pub fn prepare_for_link(
         self,
-        iterators: &HashMap<FunctionRef, FunctionRef>,
         jit: Option<ProjectionRequest>,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, ProjectionFacts), ProjectionError> {
-        self.verified.prepare_for_link(
-            self.has_buffer,
-            iterators,
-            jit.is_some(),
-            named,
-            cancel,
-            |product| ProjectionFacts::prepare(product, jit, None, cancel),
-        )
+        self.verified
+            .prepare_for_link(self.has_buffer, jit.is_some(), named, cancel, |product| {
+                ProjectionFacts::prepare(product, jit, None, cancel)
+            })
     }
 }
 

@@ -1,6 +1,8 @@
 //! Source-free Compact products. T1 counts type edges, L1 closes all
 //! applications, and I6 consumes exact, accessible operands.
 
+mod windows;
+
 use super::{emit, fixture};
 use crate::{
     edit::rewrite,
@@ -343,14 +345,9 @@ fn closure_product_destination_does_not_select_the_supplier_abi() {
     }
     let (parts, image) = load(&program)
         .unwrap()
-        .prepare_for_link(
-            false,
-            &Default::default(),
-            true,
-            &Default::default(),
-            &cancel,
-            |verified| project_image(verified, &cancel),
-        )
+        .prepare_for_link(false, true, &Default::default(), &cancel, |verified| {
+            project_image(verified, &cancel)
+        })
         .unwrap();
     let body = |i: usize| image[i].as_ref().unwrap();
     let Some(Action::Call {
@@ -578,7 +575,6 @@ fn value_payload_does_not_supply_a_non_null_niche() {
     let (parts, ()) = verified
         .prepare_for_link(
             false,
-            &Default::default(),
             true,
             &Default::default(),
             &CancellationToken::default(),

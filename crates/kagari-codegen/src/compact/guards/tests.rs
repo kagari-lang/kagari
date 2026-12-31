@@ -69,7 +69,6 @@ fn guarded_loop() -> JitBody {
                     args,
                 },
                 JitInstruction::Numeric {
-                    fits: false,
                     pc: dst as usize + 1,
                     op: ScalarOperation::Compare {
                         domain: ComparisonDomain::U64,
@@ -285,7 +284,6 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
     let mut joins = Vec::new();
     header.push(&mut joins, &[1, 2], 6, [5, 9]);
     let widen = |dst, lhs| JitInstruction::Numeric {
-        fits: false,
         pc: dst as usize,
         op: ScalarOperation::IntegerConvert {
             source: IntegerType::I32,
@@ -401,7 +399,6 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
     };
     let step = |index| JitInstruction::Numeric {
         pc: 11,
-        fits: false,
         op: ScalarOperation::Integer {
             domain: IntegerType::I32,
             op: IntegerBinaryOp::Add,
@@ -481,7 +478,6 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
         vec![
             JitInstruction::Numeric {
                 pc: 14,
-                fits: false,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I32,
                     op: IntegerBinaryOp::Sub,
@@ -539,7 +535,6 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
 
 fn below_four(src: u32, dst: u32) -> JitInstruction {
     JitInstruction::Numeric {
-        fits: false,
         pc: dst as usize,
         op: ScalarOperation::Compare {
             domain: ComparisonDomain::U64,
@@ -553,7 +548,6 @@ fn below_four(src: u32, dst: u32) -> JitInstruction {
 
 fn increment(src: u32, dst: u32) -> JitInstruction {
     JitInstruction::Numeric {
-        fits: false,
         pc: dst as usize,
         op: ScalarOperation::Integer {
             domain: IntegerType::U64,
@@ -574,7 +568,6 @@ fn excluding_equality_preserves_a_strict_bound_only_with_an_ordered_input() {
         let branch = |dst, lhs, condition, rhs, yes, no| {
             block(
                 vec![JitInstruction::Numeric {
-                    fits: false,
                     pc: dst as usize,
                     op: ScalarOperation::Compare {
                         domain: ComparisonDomain::U64,
@@ -640,7 +633,6 @@ fn an_unknown_unsigned_limit_excludes_max_only_on_the_strict_edge() {
     params.push(&mut joins, &[1, 3], 7, [5, 9]);
     params.push(&mut joins, &[1, 3], 6, [4, 13]);
     let test = |dst, lhs, condition, rhs| JitInstruction::Numeric {
-        fits: false,
         pc: dst as usize,
         op: ScalarOperation::Compare {
             domain: ComparisonDomain::U64,
@@ -654,7 +646,6 @@ fn an_unknown_unsigned_limit_excludes_max_only_on_the_strict_edge() {
         vec![
             JitInstruction::Constant { dst: 1, bits: 0 },
             JitInstruction::Numeric {
-                fits: false,
                 pc: 2,
                 op: ScalarOperation::IntegerConvert {
                     source: IntegerType::I32,
@@ -811,7 +802,6 @@ fn a_repeated_test_on_one_path_cannot_cover_another_predecessor() {
         },
         lhs: ScalarOperand::Slot(0),
         rhs: Some(ScalarOperand::Slot(0)),
-        fits: false,
     };
     let mut same = fragment(
         vec![],
@@ -907,7 +897,6 @@ fn a_literal_limit_bounds_the_access_and_the_step_independently() {
             bits: u64::MAX - 3,
         },
         JitInstruction::Numeric {
-            fits: false,
             pc: 13,
             op: ScalarOperation::Integer {
                 domain: IntegerType::U64,
@@ -1029,7 +1018,6 @@ fn division_guards_survive_only_on_the_proven_paths() {
         dst,
         lhs,
         rhs: Some(ScalarOperand::Slot(0)),
-        fits: false,
     };
     let exit = |pc| ScalarTerminator::Return {
         pc,

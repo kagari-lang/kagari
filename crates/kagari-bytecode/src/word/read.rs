@@ -313,13 +313,6 @@ pub enum Dispatch {
     SafeEnumPortable,
     SafeSetStructFieldRef,
     SafeArraySetRef,
-    /// Two scalar copies, B to A and the payload slot to C.
-    RangeBounds,
-    /// Initialize cursor A from B and C. The payload selects an inclusive limit.
-    RangeOpenSigned,
-    RangeOpenUnsigned,
-    /// Apply the pending step to cursor B and yield its current item into A.
-    RangeYield,
     /// The linked site converts between a managed root and a physical pair.
     WideField,
     /// VM-only transfers selected from the verified frame plan.
@@ -421,20 +414,15 @@ impl PreparedInstruction {
             | Dispatch::ComponentSafeStorage => self.original_opcode(),
             Dispatch::SafeSetStructFieldRef => Opcode::SetStructFieldRef,
             Dispatch::SafeArraySetRef => Opcode::ArraySetRef,
-            Dispatch::RangeBounds => Opcode::MoveScalar,
-            Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly
             | Dispatch::EnumScalar
             | Dispatch::EnumRef
             | Dispatch::SafeEnumRef
             | Dispatch::SafeEnumPortable
             | Dispatch::EnumPortable => Opcode::MakeEnum,
-            Dispatch::AddF64
-            | Dispatch::MulF64
-            | Dispatch::SubF64
-            | Dispatch::DivF64
-            | Dispatch::RangeOpenSigned
-            | Dispatch::RangeOpenUnsigned => Opcode::NumericBinary,
+            Dispatch::AddF64 | Dispatch::MulF64 | Dispatch::SubF64 | Dispatch::DivF64 => {
+                Opcode::NumericBinary
+            }
         }
     }
 
@@ -462,8 +450,7 @@ impl PreparedInstruction {
     /// word or ordinal. The caller must bind the lanes to the projected frame.
     pub fn replace_action(&mut self, dispatch: Dispatch, lanes: [u32; 3], payload: u32) {
         [self.a, self.b, self.c] = lanes.map(|i| u16::try_from(i).expect("verified frame lane"));
-        // A counted-range projection can displace a direct call. A native
-        // input shift keeps its dispatch and must retain the call flags.
+        // A native input shift keeps its dispatch and must retain call flags.
         if dispatch != self.dispatch {
             self.framing = (self.framing & WIDE) | self.original_opcode() as u8;
         }

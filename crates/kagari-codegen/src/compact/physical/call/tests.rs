@@ -63,7 +63,6 @@ fn schedule(input: &[Option<JitBody>]) -> Schedule {
 fn checked_division_is_a_terminal_failure_not_a_runtime_transition() {
     let mut leaf = body(vec![JitInstruction::Numeric {
         pc: 1,
-        fits: false,
         op: ScalarOperation::Integer {
             domain: IntegerType::I32,
             op: IntegerBinaryOp::Div,

@@ -1160,7 +1160,6 @@ pub(super) fn tail_body() -> JitBody {
                 staged_entry: 0,
                 instructions: vec![
                     Numeric {
-                        fits: false,
                         pc: 42,
                         op: ScalarOperation::Integer {
                             domain: IntegerType::I32,

@@ -238,8 +238,7 @@ impl Frame {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let body = &program.program.functions[id.index()];
-        let extra = program.iteration(id).map_or(0, |p| p.locals().len());
-        let mut locals = body.scalars.len() + extra;
+        let mut locals = body.scalars.len();
         let mut outgoing = usize::from(body.max_out_scalars);
         let mut homes = vec![false; self.shapes.len()];
         let sig = self.signature;

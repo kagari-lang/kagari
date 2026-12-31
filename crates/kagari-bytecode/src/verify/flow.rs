@@ -390,9 +390,7 @@ pub(super) fn verify(
         } else {
             entry.state.take().unwrap()
         };
-        entry.staged = Some(EntryWindow {
-            staged_refs: state.staged_refs,
-        });
+        entry.staged = Some(state.staged_refs.unwrap_or(0));
         let range = entry.range.clone();
         let mut changes = None;
         if watch_valid && let Some((watches, watch_budget)) = &mut watches {
@@ -446,7 +444,7 @@ struct Entry {
     range: Range<usize>,
     state: Option<State>,
     merge: bool,
-    staged: Option<EntryWindow>,
+    staged: Option<u32>,
     queued: bool,
 }
 
@@ -533,7 +531,7 @@ impl Flow {
 
 pub(super) struct Cfg {
     indices: Vec<usize>,
-    blocks: Vec<(Range<usize>, Option<EntryWindow>)>,
+    blocks: Vec<(Range<usize>, Option<u32>)>,
 }
 
 impl Cfg {
@@ -572,16 +570,9 @@ pub(crate) struct VerifiedFlow {
 }
 
 #[derive(Debug, Clone)]
-struct EntryWindow {
-    // Some(0) carries only scalar writes. A replaced call must still
-    // retire those writes, so keep it distinct from a clean window.
-    staged_refs: Option<u32>,
-}
-
-#[derive(Debug, Clone)]
 struct Block {
     ops: Range<u32>,
-    staged: EntryWindow,
+    staged: u32,
     edges: u32,
 }
 
@@ -719,11 +710,7 @@ impl VerifiedFlow {
     }
 
     pub(crate) fn staged_entry(&self, block: usize) -> u32 {
-        self.blocks[block].staged.staged_refs.unwrap_or(0)
-    }
-
-    pub(crate) fn clean_entry(&self, block: usize) -> bool {
-        self.blocks[block].staged.staged_refs.is_none()
+        self.blocks[block].staged
     }
 
     // Predecessor analyses need one transfer per source, unlike incoming counts.

@@ -16,7 +16,6 @@ use kagari_exec::{
     jit::{EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, Transfer},
     layout::transport::{GroupLayout, ScalarGroup},
 };
-use kagari_types::scalar::BuiltinType;
 
 pub(super) fn slot(start: u32, layout: GroupLayout, root: Option<u32>) -> JitSlot {
     debug_assert_eq!(layout.has_root(), root.is_some());
@@ -35,7 +34,6 @@ pub(super) fn components(start: u32, layout: GroupLayout) -> ScalarGroup<u32> {
 pub(super) fn slots(
     original: &[SlotType],
     param_count: usize,
-    iteration: &[BuiltinType],
     groups: Option<&Groups>,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<ValueType>>, ProjectionError> {
@@ -46,7 +44,7 @@ pub(super) fn slots(
         .and_then(Groups::capture_at)
         .map_or(param_count - words, usize::from);
     let (inputs, frame) = original.split_at(before);
-    let mut slots = Vec::with_capacity(original.len() + words + iteration.len() + locals.len());
+    let mut slots = Vec::with_capacity(original.len() + words + locals.len());
     let declared = |slot: &SlotType| match slot {
         SlotType::Value(ty) => scalar_type(ty),
         _ => None,
@@ -67,10 +65,7 @@ pub(super) fn slots(
                 .map(builtin_representation),
         );
     }
-    let extra = iteration
-        .iter()
-        .chain(locals)
-        .map(|&ty| Some(builtin_representation(ty)));
+    let extra = locals.iter().map(|&ty| Some(builtin_representation(ty)));
     for ty in frame.iter().map(declared).chain(extra) {
         check(cancel)?;
         let Some(ty) = ty else { return Ok(None) };

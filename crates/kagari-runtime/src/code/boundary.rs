@@ -1,6 +1,6 @@
 //! Synchronous native entry and callback metadata. Only a transfer can
 //! need a different scalar position. The VM dispatch stream never does.
-use super::{ExecPc, LinkError, PreparedFunc, control::Projection, frame::FrameLayout, poll};
+use super::{ExecPc, LinkError, PreparedFunc, control::Projection, poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::CompactFunction,
@@ -39,13 +39,15 @@ impl Boundary {
         groups: &Groups,
         body: &CompactFunction,
         decoded: &[DecodedInstruction],
-        frame: &FrameLayout,
+        scalar_params: usize,
         projection: &Projection,
         roots: Option<Arc<LocalRoots>>,
         cancel: &CancellationToken,
     ) -> Result<Box<Self>, LinkError> {
         let words = usize::from(groups.param_words());
-        let locals = frame.locals() + words + groups.locals().len();
+        let start = body.scalars.len() + words;
+        let locals = start + groups.locals().len();
+        let insertion = groups.capture_at().map_or(scalar_params, usize::from);
         let mut sites = Vec::new();
         for (ordinal, &op) in decoded.iter().enumerate() {
             poll(cancel)?;
@@ -66,17 +68,9 @@ impl Boundary {
             let original = projection.record(ExecPc(ordinal as u32));
             let mut relocated = original;
             if words != 0 && original.opcode() == op.opcode {
-                let insertion = groups.capture_at().map_or(frame.scalar_params, usize::from);
                 relocated.shift_native_inputs(op, insertion, body.scalars.len(), words);
             }
-            // shift_native_inputs restores decoded coordinates, including
-            // a pre-iteration outgoing base. Relocate that window once.
-            let prefix = if words != 0 && original.opcode() == op.opcode {
-                body.scalars.len()
-            } else {
-                frame.locals()
-            };
-            let start = prefix + words;
+            // Insert component locals after the expanded native parameter bank.
             relocated.relocate_scalar_window(
                 start..start + usize::from(body.max_out_scalars),
                 locals - start,

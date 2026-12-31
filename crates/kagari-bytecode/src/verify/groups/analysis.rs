@@ -190,7 +190,6 @@ fn discover(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     let flow = program.flow(id);
-    let iteration = program.iteration(id);
     let code = &program.decoded[id.index()];
     let body = &program.program.functions[id.index()];
     let module = program.layout(program.owners[id.index()]);
@@ -233,11 +232,6 @@ fn discover(
         let mut staged = (flow.staged_entry(block) == 0).then_some(0usize);
         for i in range.clone() {
             cancel.check()?;
-            // The private plan retired complete clean windows. Never infer
-            // another producer from a displaced constructor or protocol call.
-            if iteration.is_some_and(|plan| plan.action(i).is_some()) {
-                continue;
-            }
             let op = &flow.operands.operations[i];
             match code[i].operands {
                 // A managed observer may still require a box at return. Do

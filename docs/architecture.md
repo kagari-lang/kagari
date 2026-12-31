@@ -485,11 +485,21 @@ tracing, materialization at escape, or the checked commit of a replacement.
 `lo()..=hi()` evaluates endpoints in order and constructs an ordinary Core
 value struct. [HIR](architecture/hir.md#range-expression-facts) retains the form;
 Sema selects the nominal type and fields. `RangeFull` has no dummy argument.
-Compact checks [final operands](spec/bytecode/instructions.md#ranges), not which
-endpoint was staged first. `for` uses the selected `iter` and `next` calls.
-Only verified caller flow **and** the exact installed Core operations and their
-dependencies can justify a [private counted loop](architecture/runtime.md#private-integer-range-loops).
-Escaping cursors retain ordinary library behavior.
+For a `for` loop, Sema records the selected protocol and item type. After
+concrete substitution, [MIR lowering](../crates/kagari-compiler/src/source/lower/expr/control/ranges.rs)
+checks the final iterable type and matching item against the
+[integer traversal rule](spec/builtins.md#range-values-and-bounds).
+It evaluates the complete iterable once, then reads the checked `start` and
+`end` fields. A scalar block parameter carries the current value. The loop
+pattern gets a fresh binding on each visit, so captures keep their own items
+and the counter needs no debugger name. Both fallthrough and `continue` reach
+the step outside that binding's scope. An inclusive step tests equality
+before adding one, so an included maximum has no successor computation.
+
+An erased receiver or an explicit cursor uses the ordinary protocol.
+Compact checks [final operands](spec/bytecode/instructions.md#ranges) and
+[Runtime](architecture/runtime.md#integer-range-execution) executes the
+resulting control flow.
 
 ### Interface dispatch
 

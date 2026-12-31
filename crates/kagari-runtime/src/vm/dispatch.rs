@@ -7,10 +7,7 @@ mod keys;
 
 use kagari_bytecode::word::{
     Opcode::{self, JumpIfTrue, JumpIfTrueLong, ReturnRef, ReturnScalar, ReturnUnit},
-    read::{
-        Dispatch::{self, Word},
-        PreparedInstruction,
-    },
+    read::{Dispatch::Word, PreparedInstruction},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -332,43 +329,6 @@ impl<'image> Execution<'image> {
                         }
                         keys::MOVE_SCALAR | keys::MOVE_TO_OUT_SCALAR => {
                             scalars!(instruction.a()) = scalars!(instruction.b());
-                        }
-                        keys::RANGE_BOUNDS => {
-                            scalars!(instruction.a()) = scalars!(instruction.b());
-                            scalars!(instruction.c()) = scalars!(instruction.index());
-                        }
-                        keys::RANGE_OPEN_SIGNED | keys::RANGE_OPEN_UNSIGNED => {
-                            poll!({
-                                self.publish_pc(pc!());
-                            });
-                            let cursor = instruction.a();
-                            let first = scalars!(instruction.b());
-                            let limit = scalars!(instruction.c());
-                            let inclusive = instruction.index() != 0;
-                            // Canonical integers already have their sign or zero
-                            // extension. Only a nonempty exclusive range needs
-                            // a predecessor, which then exists in that width.
-                            let before = if instruction.dispatch == Dispatch::RangeOpenSigned {
-                                (first as i64) < (limit as i64)
-                            } else {
-                                first < limit
-                            };
-                            scalars!(cursor) = first;
-                            scalars!(cursor + 3) = 0;
-                            scalars!(cursor + 1) =
-                                limit.wrapping_sub(u64::from(before && !inclusive));
-                            scalars!(cursor + 2) =
-                                u64::from(before || (inclusive && first == limit));
-                        }
-                        keys::RANGE_YIELD => {
-                            let cursor = instruction.b();
-                            // Step only after a previous item below the last
-                            // one. Carrier wrap from signed -1 to 0 is exact.
-                            let current = scalars!(cursor).wrapping_add(scalars!(cursor + 3));
-                            scalars!(cursor) = current;
-                            scalars!(instruction.a()) = current;
-                            scalars!(cursor + 2) = u64::from(current != scalars!(cursor + 1));
-                            scalars!(cursor + 3) = 1;
                         }
                         keys::MOVE_REF | keys::MOVE_TO_OUT_REF => {
                             registers.refs[instruction.a() as usize] =
