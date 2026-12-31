@@ -467,7 +467,7 @@ enum Interruption {
 fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source: Interruption) {
     let cancel = CancellationToken::default();
     let product = compile_control(&cancel);
-    let (_, counted) = function(&product, "counted");
+    let (definition, counted) = function(&product, "counted");
     let staged = link_core_fixture(product, &cancel);
     let counted = staged
         .revision
@@ -573,7 +573,12 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
     };
     assert!(matches!(error.fault, Fault::Cancelled));
     let location = error.location.as_ref().unwrap();
-    assert_eq!((location.body, location.pc), (counted, pc));
+    // Diagnostics use the definition ordinal, even when generated bodies
+    // make it differ from the ordinary dispatch slot.
+    assert_eq!(
+        (location.body.index() as usize, location.pc),
+        (definition.index(), pc)
+    );
 
     let future = make_static_reader(&mut vm, &factory, &cancel);
     let retry = vm.start_task(&future).unwrap();
@@ -594,7 +599,7 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
     let failed_at = failure.location.as_ref().unwrap();
     assert_eq!(
         (failed_at.image_id, failed_at.body, failed_at.pc),
-        (location.image_id, counted, pc)
+        (location.image_id, location.body, pc)
     );
 
     assert_eq!(sibling.drive_watched(None).unwrap(), DriveStatus::Idle);

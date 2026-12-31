@@ -311,8 +311,13 @@ impl Execution<'_> {
                             .expect("verified scalar constant");
                     }
                     Word(Opcode::LoadString | Opcode::LoadStringWide) => {
-                        registers.refs[instruction.a() as usize] =
-                            body.load_literal(self.heap, instruction.index())?.0;
+                        match body.load_literal(self.heap, instruction.index()) {
+                            Ok((slot, _)) => registers.refs[instruction.a() as usize] = slot,
+                            Err(error) => {
+                                self.publish_pc(pc);
+                                return Err(error.into());
+                            }
+                        }
                     }
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());

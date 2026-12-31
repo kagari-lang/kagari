@@ -297,9 +297,12 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
         let id = add_body(&mut program, "read", string.clone());
         let body = &mut program.functions[id];
         body.refs.push(SlotType::Value(string));
+        body.scalars
+            .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
+        emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 42 });
         emit(
             body,
-            if text.len() <= 1 {
+            if text.len() <= 1 || text == "unused" {
                 Opcode::LoadStringWide
             } else {
                 Opcode::LoadString
@@ -322,11 +325,16 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
         },
     );
     actor.heap.set_young_budget(1);
-    actor.heap.fail_literal_attachment = true;
-    assert!(matches!(
-        actor.run_named(&read, &[], &cancel),
-        Err(error) if matches!(error.fault, Fault::Heap(GcError::AllocationFailure))
-    ));
+    let fail = |actor: &mut Vm| {
+        actor.heap.fail_literal_attachment = true;
+        let error = actor.run_named(&read, &[], &cancel).err().unwrap();
+        assert!(matches!(
+            error.fault,
+            Fault::Heap(GcError::AllocationFailure)
+        ));
+        assert_eq!(error.location.unwrap().pc, 1);
+    };
+    fail(&mut actor);
     let held = rooted(actor.run_named(&read, &[], &cancel).unwrap());
     for value in ["unused", "", "\0", "\x7f", "κ", "current"] {
         let base = shared.committed();
@@ -334,6 +342,9 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
         shared
             .publish(patch::prepare(&base, &change, &cancel).unwrap())
             .unwrap();
+        if value == "unused" {
+            fail(&mut actor);
+        }
         let current = rooted(actor.run_named(&read, &[], &cancel).unwrap());
         assert_eq!(text(&actor, &current), value);
         assert_eq!(
