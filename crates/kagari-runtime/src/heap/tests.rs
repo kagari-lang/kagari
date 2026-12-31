@@ -83,7 +83,7 @@ fn heap_stress() {
 #[test]
 fn page_string_polls_before_fill_and_charges_only_complete_text() {
     let mut heap = GcHeap::with_limit(16);
-    for (len, size) in [(505, 516), (72, 80)] {
+    for (len, size) in [(505, 516), (72, 128)] {
         let denied = heap.build_string(
             len,
             |heap, bytes| {

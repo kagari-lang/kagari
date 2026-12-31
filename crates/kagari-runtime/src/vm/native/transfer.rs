@@ -102,7 +102,7 @@ impl Registers<'_> {
         linked: &PreparedNativeCall,
         instruction: &PreparedInstruction,
         body: &PreparedFunc,
-        share_literals: bool,
+        no_reentry_failure: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, Fault> {
         let bases = [instruction.a() as usize, instruction.b() as usize];
@@ -117,7 +117,7 @@ impl Registers<'_> {
                 Returned::Scalar(result?)
             }
             NativeInvoker::StringSlice(_)
-                if share_literals
+                if no_reentry_failure
                     && matches!(
                         linked.result,
                         PreparedNativeResult::Ref {

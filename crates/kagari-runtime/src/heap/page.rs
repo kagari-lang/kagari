@@ -557,13 +557,12 @@ impl Classes {
     }
 
     #[inline]
-    pub(super) fn string_class(layout: Layout, exact: bool) -> Option<usize> {
+    pub(super) fn string_class(layout: Layout) -> Option<usize> {
         let size = layout.size();
         if let Some(index) = STRING_SIZES.iter().position(|&stride| stride == size) {
             return Some(SLOT_SIZES.len() + index);
         }
-        let class = Self::class_for(layout)?;
-        (!exact || SLOT_SIZES[class] == size).then_some(class)
+        Self::class_for(layout)
     }
 
     pub(super) fn stride(class: usize) -> usize {

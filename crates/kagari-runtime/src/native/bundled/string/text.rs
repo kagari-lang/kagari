@@ -37,10 +37,10 @@ pub(super) fn copy<'call>(
     range: Range<usize>,
 ) -> Result<Output, NativeFault> {
     if range.len() <= 1
-        && let Some(leaf) = cx.shared_string(&cx.string(source)?[range.clone()])
+        && let Some(leaf) = ShortLiteral::lookup(&cx.string(source)?[range.clone()])
     {
         cx.check_cancel()?;
-        return Ok(leaf);
+        return Ok(NativeString::Static(leaf));
     }
     cx.build_string(range.len(), |cx, output| {
         output.push(&cx.string(source)?[range]);

@@ -183,8 +183,7 @@ impl<'image> Execution<'image> {
                 };
             }
             'dispatch: loop {
-                let share_literals =
-                    self.shares_literals() && self.scratch.reentry_failure.is_none();
+                let no_reentry_failure = self.scratch.reentry_failure.is_none();
                 let mut registers = self.scratch.registers(current!());
                 // Bound a register loan to one frame and its non-collecting
                 // operations. Transfers reacquire both banks at the top.
@@ -637,7 +636,7 @@ impl<'image> Execution<'image> {
                                 linked,
                                 instruction,
                                 body,
-                                share_literals,
+                                no_reentry_failure,
                                 self.cancel,
                             ) {
                                 Ok(true) => {}

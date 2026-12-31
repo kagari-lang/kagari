@@ -106,7 +106,11 @@ including an earlier completed collection. Native destructor failure
 quarantines the actor after mandatory cleanup. Release failures from
 retired code or task owners propagate after their drain finishes.
 
-The [managed heap](../architecture/runtime.md) charges actual storage.
+The [managed heap](../architecture/runtime.md) charges each occupied page slot
+at its full stride or an individual allocation at its aligned extent. A finite
+limit changes admission, never placement. Selecting an immutable empty or
+single-ASCII-byte leaf from the fixed 129-entry table consumes no actor slot;
+this does not exempt arbitrary generated strings or authorize dynamic interning.
 Physical layout, target width and optimization can change consumption,
 collection points and the minimum heap quota required by a program.
 This includes the [card bytes and padding](../architecture/runtime.md#arrays-buffers-and-guards)

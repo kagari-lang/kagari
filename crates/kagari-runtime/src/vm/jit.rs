@@ -404,9 +404,7 @@ impl<'drive> Execution<'drive> {
             context.repeat_ref = Some(repeat_ref);
             context.new_buffer = Some(new_buffer);
             context.unit_leaf = Some(unit_leaf);
-            if state.execution.shares_literals() {
-                context.short_text = SHORT_TEXT.as_ptr().cast();
-            }
+            context.short_text = SHORT_TEXT.as_ptr().cast();
         }
 
         if let Some(code) = bindings {

@@ -682,7 +682,7 @@ All literal operations retain their recoverable frame and root maps.
 An active installation may return the shared empty or ASCII literal
 for an exact String slice only when Runtime permits sharing. Check the
 original full-width range and both UTF-8 boundaries before publication.
-A finite quota always uses ordinary admission. A miss replays the
+The fixed table is available even with zero heap quota. A miss replays the
 original call with the same inputs, roots and fault location.
 
 String equality succeeds immediately on identical references. Only
@@ -915,9 +915,9 @@ constructor can use an existing page only when no collection is due.
 Charge the full stride and produce a distinct initialized Buffer even
 at zero length. A [linked reference result](../architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services)
 can also select an existing empty or one-byte String for a valid
-UTF-8 slice on an unlimited heap. This must preserve both boundary
-checks, even for an empty range. A finite quota keeps normal String
-allocation admission. Neither fast path accepts an adapted result.
+UTF-8 slice regardless of quota. This must preserve both boundary
+checks, even for an empty range. Longer results still require admission.
+Neither fast path accepts an adapted result.
 
 A sealed String comparison can finish within one bounded UTF-8 batch.
 Use the installed declaration's variant ordinals. A direct Ordering is

@@ -7,7 +7,7 @@ use crate::{
         program::Program,
         value::{DtoRoot, StringRoot},
     },
-    heap::{GcError, storage::StringBuilder},
+    heap::GcError,
     native::{
         binding::NativeNominalSchema,
         bundled::{CompactProviders, string::tests::TextObject},
@@ -222,13 +222,12 @@ fn program(cancel: &CancellationToken) -> Program {
 }
 
 fn string_bytes(len: usize) -> usize {
-    let mut bytes = 0;
-    let stopped = StringBuilder::new_with_poll(len as u32, |layout_bytes| {
-        bytes = layout_bytes;
-        Err(GcError::LimitExceeded)
-    });
-    assert!(matches!(stopped, Err(GcError::LimitExceeded)));
-    bytes
+    // These inputs are either the 64-byte managed blocker or large flat leaves.
+    match len {
+        64 => 128,
+        505.. => (8 + len).next_multiple_of(4),
+        _ => panic!("unexpected string length {len}"),
+    }
 }
 
 fn limits(max_heap_bytes: usize) -> RuntimeLimits {

@@ -26,7 +26,9 @@ use kagari_exec::{
 };
 
 use self::arrays::ArrayLayout;
-use super::{GcError, GcHeap, GcSlot, InterfaceReceiver, callables::CallableTable, page::Classes};
+use super::{
+    GcError, GcHeap, GcSlot, InterfaceReceiver, Placement, callables::CallableTable, page::Classes,
+};
 
 pub(super) mod arrays;
 pub(crate) mod native;
@@ -1130,17 +1132,17 @@ pub(crate) struct InlineString {
     bytes: [u8; INLINE_BYTES],
     // The class is fixed by the admitted layout. The page and its next
     // free slot can change during cleanup and must be selected later.
-    class: Option<u8>,
+    class: u8,
     len: u8,
     written: u8,
 }
 
 impl InlineString {
-    pub(super) fn parts(&self) -> (Option<usize>, &str) {
+    pub(super) fn parts(&self) -> (usize, &str) {
         assert_eq!(self.written, self.len);
         // SAFETY: only complete UTF-8 fragments can extend the private prefix.
         let text = unsafe { str::from_utf8_unchecked(&self.bytes[..self.len as usize]) };
-        (self.class.map(usize::from), text)
+        (usize::from(self.class), text)
     }
 }
 
@@ -1154,13 +1156,10 @@ impl NativeBuilder {
         len: u32,
         poll: impl FnOnce(usize) -> Result<(), E>,
     ) -> Result<Self, E> {
-        if len as usize > INLINE_BYTES {
-            return StringBuilder::new_with_poll(len, poll).map(Self::Block);
-        }
-        let layout = StringWriter::layout(len)?;
-        poll(layout.size())?;
-        let class = Classes::string_class(layout, true)
-            .map(|index| u8::try_from(index).expect("small page class"));
+        let class = match StringWriter::prepare(len, INLINE_BYTES, poll)? {
+            StringDraft::Block(builder) => return Ok(Self::Block(builder)),
+            StringDraft::Page(class) => u8::try_from(class).expect("small page class"),
+        };
         Ok(Self::Inline(InlineString {
             bytes: [0; INLINE_BYTES],
             class,
@@ -1248,16 +1247,11 @@ pub(crate) struct StringBuilder {
 
 impl StringBuilder {
     pub(crate) fn new(len: u32) -> Result<Self, GcError> {
-        Self::new_with_poll(len, |_| Ok(()))
+        Self::allocate(len, StringWriter::layout(len)?)
     }
 
-    pub(crate) fn new_with_poll<E: From<GcError>>(
-        len: u32,
-        poll: impl FnOnce(usize) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        let layout = StringWriter::layout(len);
-        poll_before_allocation(poll, layout)?;
-        let block = Block::new(layout?)?;
+    fn allocate(len: u32, layout: Layout) -> Result<Self, GcError> {
+        let block = Block::new(layout)?;
         let writer = StringWriter::new(len);
         Ok(Self { block, writer })
     }
@@ -1283,13 +1277,41 @@ impl StringBuilder {
     }
 }
 
+pub(super) enum StringDraft {
+    Page(usize),
+    Block(StringBuilder),
+}
+
 pub(super) struct StringWriter {
     len: u32,
     written: u32,
 }
 
 impl StringWriter {
-    pub(super) fn layout(len: u32) -> Result<Layout, GcError> {
+    pub(super) fn prepare<E: From<GcError>>(
+        len: u32,
+        page_limit: usize,
+        poll: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<StringDraft, E> {
+        let placement = Self::layout(len).map(|layout| {
+            let class = if len as usize <= page_limit {
+                Classes::string_class(layout)
+            } else {
+                None
+            };
+            Placement::new(layout, class)
+        });
+        // Preserve the pre-allocation safepoint even on layout overflow.
+        poll(placement.as_ref().map_or(0, |p| p.bytes()))?;
+        Ok(match placement? {
+            Placement::Page { class } => StringDraft::Page(class),
+            Placement::Individual { layout } => {
+                StringDraft::Block(StringBuilder::allocate(len, layout)?)
+            }
+        })
+    }
+
+    fn layout(len: u32) -> Result<Layout, GcError> {
         Layout::array::<u8>(len as usize)
             .and_then(|tail| Layout::new::<ObjHeader>().extend(tail))
             .map(|(layout, _)| layout.pad_to_align())
@@ -1455,13 +1477,4 @@ impl ObjectLayout {
     pub(super) fn complete(self) -> Layout {
         self.complete
     }
-}
-
-fn poll_before_allocation<E>(
-    poll: impl FnOnce(usize) -> Result<(), E>,
-    layout: Result<Layout, GcError>,
-) -> Result<(), E> {
-    // Preserve the pre-allocation safepoint even on layout overflow, without
-    // estimating pressure for an allocation that cannot happen.
-    poll(layout.map_or(0, |layout| layout.size()))
 }

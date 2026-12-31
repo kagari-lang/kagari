@@ -36,7 +36,7 @@ use crate::{
     heap::{
         GcError, GcHeap, GcSlot, InterfaceReceiver,
         roots::Root,
-        storage::{NativeBuilder, NativeString, ShortLiteral, native::NativePayload},
+        storage::{NativeBuilder, NativeString, native::NativePayload},
     },
     host::HostError,
     native::{
@@ -542,12 +542,6 @@ impl Execution<'_> {
         Ok(unsafe { self.heap.root(slot) }?)
     }
 
-    /// A bounded actor must perform ordinary allocation admission even for
-    /// an empty string. The Native adapter and its JIT leaf share this rule.
-    pub(super) fn shares_literals(&self) -> bool {
-        self.limits.max_heap_bytes == usize::MAX
-    }
-
     /// An admitted caller may still use a retained layout. A host entry has no caller.
     pub(super) fn native_descriptors(&self) -> &Arc<Descriptors> {
         self.scratch
@@ -975,13 +969,6 @@ impl Execution<'_> {
 }
 
 impl NativeCtx<'_, '_> {
-    pub(crate) fn shared_string(&self, text: &str) -> Option<NativeString> {
-        if !self.execution.shares_literals() {
-            return None;
-        }
-        ShortLiteral::lookup(text).map(NativeString::Static)
-    }
-
     /// Fill exactly the requested UTF-8 bytes in private inline storage or a
     /// block. The shared context excludes collection and reentry. Only result
     /// materialization after Native cleanup publishes and charges the leaf.

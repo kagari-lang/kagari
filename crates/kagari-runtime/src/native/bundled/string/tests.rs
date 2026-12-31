@@ -68,34 +68,45 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
         max_heap_bytes: 0,
         ..RuntimeLimits::default()
     });
-    let Err(error) = bounded.call_with_cancel(slice, (0, 1), &cancel) else {
-        panic!("a bounded actor must still admit the one-byte result")
+    let Err(error) = bounded.call_with_cancel(slice, (1, 3), &cancel) else {
+        panic!("a two-byte scalar still requires a heap allocation")
     };
     assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
     let denied = error.location.unwrap();
     assert_eq!((denied.body, denied.pc), (site.body, site.pc));
-    for (range, expected) in [((0, 0), ""), ((8, 8), ""), ((0, 1), "a"), ((7, 8), "z")] {
-        let value = actor.call_with_cancel(slice, range, &cancel).unwrap();
-        assert_eq!(actor.string(&value).unwrap(), expected);
-        let Err(error) = bounded.call_with_cancel(slice, range, &cancel) else {
-            panic!("bounded actor must charge short slices")
-        };
-        assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
-    }
-    for (start, end) in [(1, 2), (4, 4), (7, 3), (u64::MAX, 0), (0, u64::MAX)] {
-        let Err(error) = actor.call_with_cancel(slice, (start, end), &cancel) else {
-            panic!("invalid byte range")
-        };
-        assert!(
-            matches!(error.fault, Fault::StringSliceOutOfBounds{start:a,end:b} if (a,b)==(start,end))
-        );
-        let failed = error.location.unwrap();
-        assert_eq!((failed.body, failed.pc), (site.body, site.pc));
+    for runtime in [&mut actor, &mut bounded] {
+        for (range, expected) in [((0, 0), ""), ((8, 8), ""), ((0, 1), "a"), ((7, 8), "z")] {
+            let value = runtime.call_with_cancel(slice, range, &cancel).unwrap();
+            assert_eq!(runtime.string(&value).unwrap(), expected);
+        }
+        for (start, end) in [(1, 2), (4, 4), (7, 3), (u64::MAX, 0), (0, u64::MAX)] {
+            let Err(error) = runtime.call_with_cancel(slice, (start, end), &cancel) else {
+                panic!("invalid byte range")
+            };
+            assert!(matches!(
+                error.fault,
+                Fault::StringSliceOutOfBounds { start: a, end: b } if (a, b) == (start, end)
+            ));
+            let failed = error.location.unwrap();
+            assert_eq!((failed.body, failed.pc), (site.body, site.pc));
+        }
     }
     let valid = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
     assert_eq!(actor.string(&valid).unwrap(), "é🙂");
 
     let compare = program.bind::<(u64, u64), i32>("compare_slice").unwrap();
+    // get_slice uses the full Native adapter. Only its Some wrapper needs a slot.
+    let mut wrapper_only = program.runtime(RuntimeLimits {
+        max_heap_bytes: 16,
+        ..RuntimeLimits::default()
+    });
+    for range in [(0, 0), (0, 1)] {
+        assert_eq!(wrapper_only.call(compare, range).unwrap(), 13);
+    }
+    assert!(matches!(
+        wrapper_only.call(compare, (1, 3)).unwrap_err().fault,
+        Fault::Heap(GcError::LimitExceeded)
+    ));
     // The tens digit is cmp, the units digit is partial_cmp in reverse order.
     for (range, expected) in [((0, 1), 13), ((1, 3), 22), ((3, 7), 31), ((2, 3), -1)] {
         assert_eq!(

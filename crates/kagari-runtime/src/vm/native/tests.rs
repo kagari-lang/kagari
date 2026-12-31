@@ -13,7 +13,7 @@ use crate::{
         aggregate::NativeOptionLayout,
         tests::{empty_product, verify},
     },
-    heap::{GcError, GcHeap, storage::StringBuilder},
+    heap::{GcError, GcHeap},
     native::binding::{NativeOutput, NativeValue, PreparedRefResult},
     vm::{Execution, Fault, RuntimeLimits, TypedRoot, Vm},
 };
@@ -78,12 +78,9 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
     let staged = Published::link(verify(empty_product("option-string-quota")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let text = "x".repeat(65);
-    let mut probe = GcHeap::with_limit(4096);
-    let mut builder = StringBuilder::new(text.len() as u32).unwrap();
-    builder.push(&text);
-    probe.finish_string(builder).unwrap();
-    let string_bytes = probe.live_bytes();
-    let option_bytes = probe.upcoming_tail_bytes(1, 0).unwrap();
+    // Owned Rust text is copied into a managed page, not a staged Native block.
+    let string_bytes = 128;
+    let option_bytes = GcHeap::with_limit(4096).upcoming_tail_bytes(1, 0).unwrap();
     vm.heap = GcHeap::with_limit(string_bytes + option_bytes);
     vm.heap.alloc_leaf(0, &[]).unwrap();
     let ballast_bytes = vm.heap.live_bytes();

@@ -70,12 +70,22 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         max_heap_bytes: 0,
         ..Default::default()
     });
-    let Err(error) = bounded.call_with_cancel(slice, (0, 1), &cancel) else {
-        panic!("a finite quota must admit even a one-byte slice");
-    };
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), pc);
-    assert_eq!(bounded.jit_entries(), 1);
+    for (range, expected) in [((0, 1), "a"), ((7, 8), "z"), ((1, 1), ""), ((8, 8), "")] {
+        let part = bounded.call_with_cancel(slice, range, &cancel).unwrap();
+        assert_eq!(bounded.string(&part).unwrap(), expected);
+    }
+    for (range, kind) in [
+        ((2, 2), RuntimeErrorKind::IndexOutOfBounds),
+        ((1, 2), RuntimeErrorKind::IndexOutOfBounds),
+        ((1, 3), RuntimeErrorKind::ResourceLimitExceeded),
+    ] {
+        let Err(error) = bounded.call_with_cancel(slice, range, &cancel) else {
+            panic!("unexpected shared literal for {range:?}");
+        };
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+    }
+    assert_eq!(bounded.jit_entries(), 7);
 
     let compare = program
         .bind::<(StringRoot, StringRoot), i32>("compare_texts")
@@ -124,13 +134,14 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     );
     assert_eq!(tight.jit_entries(), 3);
 
-    // The first argument must stay rooted when the pending second
-    // child replays a bounded slice and collects before returning.
-    let edges = program.bind::<(), i32>("compare_edges").unwrap();
-    assert_eq!(actor.call(edges, ()).unwrap(), 13);
+    let edges = program.bind::<(u64, u64), i32>("compare_edges").unwrap();
+    assert_eq!(actor.call(edges, (1, 7)).unwrap(), 13);
+    assert_eq!(bounded.call(edges, (1, 7)).unwrap(), 13);
+    // Use two allocating slices so the first argument must stay rooted
+    // when the pending second child collects before returning.
     drop(a);
     tight.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
-    assert_eq!(tight.call(edges, ()).unwrap(), 13);
+    assert_eq!(tight.call(edges, (3, 3)).unwrap(), 13);
     assert!(tight.gc_stress_statistics().unwrap().completed >= 2);
 }
 

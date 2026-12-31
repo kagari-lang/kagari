@@ -641,10 +641,11 @@ during the fill leaves the slot free.
 Nonempty strings through 24 UTF-8 bytes use exact slots, including the
 shared 16- and 32-byte classes. For example, nine bytes plus the eight-byte
 header occupy 20 bytes after alignment. A 20-byte limit admits that leaf
-and a 19-byte limit rejects it before filling. Other managed strings can
-use rounded general slots only on unbounded actors. A bounded actor uses
-individual storage when no exact slot exists, including the eight-byte
-empty string.
+and a 19-byte limit rejects it before filling. Placement selects the class
+(including rounded general slots) or individual aligned layout once before
+admission, independently of quota. A newly built empty string takes a 16-byte
+slot. An individual Native result beyond inline capacity retains its aligned
+block rather than copying into a page.
 
 Explicit roots cover active banks, registered parked edges, external leases,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
@@ -708,21 +709,20 @@ For example, `"aé".slice(1, 3)` validates the byte range, polls allocation
 with the input rooted, then borrows it again to copy the two UTF-8 bytes.
 The [Native adapter](../../crates/kagari-runtime/src/vm/native.rs) stages
 up to 24 bytes privately inline. Only after cancellation, reentry and exit
-checks does the heap select and fill the exact page slot, with no second
-preflight. An empty staged result gets an individual eight-byte block.
+checks does the heap select and fill a slot of the admitted class, with no
+second preflight.
 Longer results keep their private block across cleanup. Failure discards
 the draft without a charge. The caller publishes the completed leaf before
 another safepoint. For `get_slice`, a scoped root
 protects the new string across the allocating `Some` wrapper.
 
-For `"aé".slice(0, 1)` the result is an immutable one-byte String. When
-the actor has no heap quota, [text copying](../../crates/kagari-runtime/src/native/bundled/string/text.rs)
+For `"aé".slice(0, 1)` the result is an immutable one-byte String. With or
+without a finite limit, [text copying](../../crates/kagari-runtime/src/native/bundled/string/text.rs)
 can select a [static leaf](../../crates/kagari-runtime/src/heap/storage.rs)
 from the validated UTF-8 range. There is one per valid single byte plus
 a distinct empty leaf. Each has the ordinary String header, remains
 read-only through marking and outlives every image. Cancellation is still
-checked before return. Actors with a finite quota use ordinary admission
-and copying even for these ranges.
+checked before return. This table cannot grow or retain dynamic inputs.
 
 [String equality](../../crates/kagari-runtime/src/vm/strings.rs) validates
 both inputs before using pointer equality or unequal lengths. A literal

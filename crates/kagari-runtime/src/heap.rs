@@ -50,8 +50,30 @@ mod tests;
 
 const YOUNG_BUDGET: usize = 2048 * 1024;
 
-fn object_storage_bytes(layout: Layout, class: Option<usize>) -> usize {
-    class.map_or(layout.size(), |index| SLOT_SIZES[index])
+#[derive(Clone, Copy)]
+enum Placement {
+    Page { class: usize },
+    Individual { layout: Layout },
+}
+
+impl Placement {
+    fn new(layout: Layout, class: Option<usize>) -> Self {
+        match class {
+            Some(class) => Self::Page { class },
+            None => Self::Individual { layout },
+        }
+    }
+
+    fn object(layout: Layout) -> Self {
+        Self::new(layout, Classes::class_for(layout))
+    }
+
+    fn bytes(self) -> usize {
+        match self {
+            Self::Page { class } => Classes::stride(class),
+            Self::Individual { layout } => layout.size(),
+        }
+    }
 }
 
 /// A managed bank or tail entry. Only object slots carry provenance. Copying
@@ -450,19 +472,20 @@ impl GcHeap {
         if mem::take(&mut self.fail_object_allocation) {
             return Err(GcError::AllocationFailure);
         }
-        let class = Classes::class_for(layout);
-        let bytes = object_storage_bytes(layout, class);
+        let placement = Placement::object(layout);
+        let bytes = placement.bytes();
         let live_bytes = self.admit_bytes(bytes)?;
-        let (ptr, large) = if let Some(class) = class {
-            (self.classes.allocate(class)?, false)
-        } else {
-            self.individual
-                .try_reserve(1)
-                .map_err(|_| GcError::AllocationFailure)?;
-            let block = Block::new(layout)?;
-            let ptr = block.object_ptr();
-            self.individual.push(block);
-            (ptr, true)
+        let (ptr, large) = match placement {
+            Placement::Page { class } => (self.classes.allocate(class)?, false),
+            Placement::Individual { layout } => {
+                self.individual
+                    .try_reserve(1)
+                    .map_err(|_| GcError::AllocationFailure)?;
+                let block = Block::new(layout)?;
+                let ptr = block.object_ptr();
+                self.individual.push(block);
+                (ptr, true)
+            }
         };
         self.live_bytes = live_bytes;
         #[cfg(feature = "jit-dump")]
@@ -537,7 +560,7 @@ impl GcHeap {
         if self.max_live_bytes == usize::MAX {
             return 0;
         }
-        object_storage_bytes(layout, Classes::class_for(layout))
+        Placement::object(layout).bytes()
     }
 
     /// # Safety

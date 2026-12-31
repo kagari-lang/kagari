@@ -32,7 +32,11 @@ of [Scratch](../../crates/kagari-runtime/src/vm/scratch.rs), including the
 scalar and reference banks, frame records, retained code leases and guard
 cleanup records. Synchronous reentry shares this storage. Even an empty
 materialized frame needs a record. Inlining uses no extra Scratch.
-The managed heap has its own `max_heap_bytes` limit. Neither limit bounds
+The managed heap enforces `max_heap_bytes` against [occupied storage](runtime.md#gc-heap),
+including slot rounding. For example, a 36-byte layout in a 48-byte slot
+requires 48 bytes even with a finite limit. The fixed empty/ASCII table is
+shared outside this limit; range, UTF-8, cancellation and reentry checks still
+apply. Neither limit bounds
 arbitrary Rust callback state or process RSS. Exceeding the execution
 storage limit reports `StackOverflow`. Allocator failure within the limit
 reports `AllocationFailure`.

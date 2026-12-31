@@ -11,7 +11,9 @@ use super::storage::ShortLiteral;
 use super::{
     GcError, GcHeap, GcSlot,
     page::Classes,
-    storage::{Block, GcPtr, NativeBuilder, StringBuilder, StringOutput, StringWriter},
+    storage::{
+        Block, GcPtr, NativeBuilder, StringBuilder, StringDraft, StringOutput, StringWriter,
+    },
 };
 
 impl GcHeap {
@@ -26,11 +28,7 @@ impl GcHeap {
             NativeBuilder::Block(block) => self.finish_string(block),
             NativeBuilder::Inline(inline) => {
                 let (class, text) = inline.parts();
-                let Some(class) = class else {
-                    // The empty header has no exact page class.
-                    assert!(text.is_empty());
-                    return self.finish_string(StringBuilder::new(0)?);
-                };
+
                 self.fill_page_string(text.len() as u32, class, |_, mut out| {
                     out.push(text);
                     Ok(())
@@ -47,16 +45,13 @@ impl GcHeap {
         poll: impl FnOnce(&mut Self, usize) -> Result<(), E>,
         fill: impl FnOnce(&Self, StringOutput<'_>) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
-        let class = StringWriter::layout(len)
-            .ok()
-            .and_then(|layout| Classes::string_class(layout, self.max_live_bytes != usize::MAX));
-        let Some(class) = class else {
-            let mut builder = StringBuilder::new_with_poll(len, |bytes| poll(self, bytes))?;
-            fill(self, builder.output())?;
-            return Ok(self.finish_string(builder)?);
-        };
-        poll(self, Classes::stride(class))?;
-        self.fill_page_string(len, class, fill)
+        match StringWriter::prepare(len, usize::MAX, |bytes| poll(self, bytes))? {
+            StringDraft::Page(class) => self.fill_page_string(len, class, fill),
+            StringDraft::Block(mut builder) => {
+                fill(self, builder.output())?;
+                Ok(self.finish_string(builder)?)
+            }
+        }
     }
 
     fn fill_page_string<E: From<GcError>>(

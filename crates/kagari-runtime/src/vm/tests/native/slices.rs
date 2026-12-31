@@ -71,7 +71,7 @@ fn sealed_slice_consumes_only_admitted_windows_and_commits_after_success() {
     // Reuse the very same record with a different installed adapter.
     let mut plain = linked.clone();
     plain.invoker = NativeInvoker::Plain(thunk);
-    for (candidate, share) in [
+    for (candidate, no_reentry_failure) in [
         (&plain, true),
         (&wrapped, true),
         (&encoded, true),
@@ -79,7 +79,7 @@ fn sealed_slice_consumes_only_admitted_windows_and_commits_after_success() {
     ] {
         assert!(
             !banks
-                .try_native(&mut heap, candidate, op, body, share, &cancel)
+                .try_native(&mut heap, candidate, op, body, no_reentry_failure, &cancel)
                 .unwrap()
         );
         assert_eq!((banks.refs[r], banks.refs[dst]), (source, old));

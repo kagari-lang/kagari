@@ -2,7 +2,7 @@
 
 ## Status and links
 
-- **Status:** Active user-authorized multi-phase plan (**Phases 1–7** ready
+- **Status:** Active user-authorized multi-phase plan (**Phases 2–7** ready
   for phased implementation; **Phases 8–9** measurement-gated follow-ups).
 - **Related proposals:** [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Host interop and async](proposals/host-interop-and-async.md),
@@ -27,9 +27,6 @@ Remove four high-cost over-strict internal rules without weakening Kagari's
 memory safety, Host capability authority, hot-reload continuity or zero-trust
 external artifact verification:
 
-1. **Unified allocator-slot `max_live_bytes` quota & static short literals
-   (Phase 1):** make allocation placement quota-independent and allow bounded
-   immutable empty/ASCII literal sharing under finite quotas.
 2. **Same-process export ownership & CLI demand-driven Std selection
    (Phases 2–3):** stop re-decoding freshly serialized same-process outputs in
    optimized CLI builds and stop installing unused Std groups for CLI `.kbc`
@@ -57,30 +54,6 @@ external artifact verification:
   objects from parked GC root sets.
 
 ## Key decisions and invariants
-
-### 1. Quota-independent placement and bounded static literals (Phase 1)
-
-- Replace the finite-quota exact-layout guard in
-  [`heap/strings.rs`](../../crates/kagari-runtime/src/heap/strings.rs),
-  [`heap/page.rs`](../../crates/kagari-runtime/src/heap/page.rs) (`exact`
-  parameter on `string_class`), and
-  [`heap/storage.rs`](../../crates/kagari-runtime/src/heap/storage.rs) with
-  one authoritative placement decision (`Placement::{Page { class },
-  Individual { layout }}`) billed by occupied allocator-slot stride or
-  aligned individual extent. Quota gates admission only; preserve hard OOM
-  determinism, rollback, write barriers, cancellation and Native cleanup.
-- Remove the `max_live_bytes == usize::MAX` dependency from
-  `shares_literals()` in [`vm/native.rs`](../../crates/kagari-runtime/src/vm/native.rs)
-  and [`vm/jit.rs`](../../crates/kagari-runtime/src/vm/jit.rs) so the static
-  129-entry empty/ASCII table is shared across bounded and unbounded actors
-  (preserving bounds, UTF-8, reentry and cancellation checks; never generalize
-  into unbounded dynamic interning).
-- Keep the three `usize::MAX` pre-allocation pressure-estimate branches in
-  [`heap.rs`](../../crates/kagari-runtime/src/heap.rs) untouched initially
-  (separate pacing question). Keep M1's four string-only classes
-  (`12/20/24/28 B`) provisionally, and run a paired benchmark against
-  general-only and `20/24 B`-only (`12 B` gains only +3.2% slots/page under
-  the 256-slot bitmap cap) to decide pruning separately.
 
 ### 2. Controlled same-process export and CLI provider selection (Phases 2–3)
 
@@ -170,7 +143,7 @@ external artifact verification:
 
 ## Remaining steps and acceptance
 
-Execute Phases 1–7 in order, one independently reviewable commit per phase,
+Execute Phases 2–7 in order, one independently reviewable commit per phase,
 updating owning specs before behavior changes and running local acceptance
 (`check_structure.py`, `check_docs.py`, `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`)
@@ -178,7 +151,6 @@ plus targeted regressions at every checkpoint.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **1** | Unified slot quota & bounded static short literals (`runtime.md`, `security.md`, `architecture/runtime.md`) | Identical placement across finite/unlimited quotas; finite empty/ASCII sharing green; rollback/cancellation/Native cleanup/47–48 B handoff tests intact; independent placement oracle replaces exact-layout oracle. |
 | **2** | Internal `PackageProduct::encode_delivery` + `--verify-export` (`architecture.md`, `toolchain-tools.md`) | No redundant reopen in normal optimized CLI builds (`delivery.rs` & `standalone.rs`); full round-trip in `debug_assertions`, tests & `--verify-export`; independent reader rejects malformed output; one-shot record & wrong-delivery tests green. |
 | **3** | CLI demand-driven Std provider selection | Genuinely Std-free CLI `.kbc` installs zero Std groups; required groups + dependency closure + output/Log options verified; eliminated-call/dormant-publication contracts & SDK installation unchanged. |
 | **4** | Layout-independent Sema concrete Host diagnostics (`host-interop.md`) | Direct & tuple-nested concrete Host in Script structs/enums/statics/non-empty arrays/repeats rejected in Sema; generic definitions, `Option<Host>`/`Result<Host, E>` signatures, temporary tuples & empty `[]` valid; runtime `HostStorage` effect-before-trap (`21..24`, failed static init, source-free Compact) preserved via generic/source-free fixtures. |

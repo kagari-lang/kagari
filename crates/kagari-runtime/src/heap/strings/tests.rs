@@ -5,7 +5,7 @@ use kagari_exec::heap::{IMMORTAL, LARGE};
 use crate::heap::{
     GcError, GcHeap, GcSlot,
     collection::Collection,
-    page::{DATA_OFFSET, PAGE_BYTES, SLOT_SIZES},
+    page::{DATA_OFFSET, PAGE_BYTES},
     storage::NativeBuilder,
 };
 
@@ -33,14 +33,23 @@ fn build(heap: &mut GcHeap, text: &str, charge: usize, native: bool) -> Result<G
 }
 
 #[test]
-fn string_charges_and_owners_match_the_exact_layout_at_every_length() {
-    for len in 0..=504 {
+fn placement_and_charge_are_independent_of_quota_at_every_length() {
+    for len in 0..=520 {
         let text = "x".repeat(len);
         let exact = (8 + len).next_multiple_of(4);
         for native in [false, true] {
-            let mut denied = GcHeap::with_limit(exact - 1);
+            let page = len <= if native { 24 } else { 504 };
+            let charge = if page {
+                [12, 16, 20, 24, 28, 32, 48, 64, 128, 256, 512]
+                    .into_iter()
+                    .find(|&stride| stride >= exact.max(12) && (len != 0 || stride >= 16))
+                    .unwrap()
+            } else {
+                exact
+            };
+            let mut denied = GcHeap::with_limit(charge - 1);
             assert_eq!(
-                build(&mut denied, &text, exact, native),
+                build(&mut denied, &text, charge, native),
                 Err(GcError::LimitExceeded)
             );
             assert_eq!(denied.live_bytes(), 0);
@@ -49,17 +58,11 @@ fn string_charges_and_owners_match_the_exact_layout_at_every_length() {
 
             for finite in [true, false] {
                 let mut heap = if finite {
-                    GcHeap::with_limit(exact)
+                    GcHeap::with_limit(charge)
                 } else {
                     GcHeap::new()
                 };
-                let short = (1..=24).contains(&len);
-                let charge = if native || finite || short {
-                    exact
-                } else {
-                    *SLOT_SIZES.iter().find(|&&size| size >= exact).unwrap()
-                };
-                let page = short || (!native && (!finite || SLOT_SIZES.contains(&exact)));
+
                 let slot = build(&mut heap, &text, charge, native).unwrap();
                 assert_eq!(heap.live_bytes(), charge);
                 assert_eq!(heap.individual.is_empty(), page);
