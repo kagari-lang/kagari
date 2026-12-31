@@ -104,7 +104,7 @@ impl DebugPoint<'_, '_> {
         Some(DebugSite {
             image_id: body.symbols.image.image_id,
             epoch: body.symbols.image.epoch,
-            body: lease.body.local,
+            body: lease.body.local(),
             function: &body.symbols.function,
             pc,
             origin: body.symbols.origin(pc),

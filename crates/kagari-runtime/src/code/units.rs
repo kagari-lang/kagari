@@ -39,7 +39,7 @@ impl Unit {
             .flat_map(|children| children.rows.iter().map(|(_, child)| child))
     }
 
-    fn position(&self, index: BodyIndex) -> Option<usize> {
+    pub(super) fn position(&self, index: BodyIndex) -> Option<usize> {
         if let [(only, _)] = &*self.local {
             return (*only == index).then_some(0);
         }

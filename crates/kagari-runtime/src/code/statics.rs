@@ -68,10 +68,7 @@ pub(super) fn install(
         slots.push_back_mut(StaticDescriptor {
             contract: binding.contract,
             initializer: Selection {
-                body: BodyRef {
-                    unit: units[binding.initializer.0 as usize].clone(),
-                    local: binding.initializer,
-                },
+                body: BodyRef::new(&units[binding.initializer.0 as usize], binding.initializer),
                 descriptors: descriptors.clone(),
             },
         });

@@ -135,7 +135,7 @@ impl GcHeap {
             verify(Callable::Generated(&entry.lease))?;
             entry.checked.set(Some(site));
         }
-        Some((entry.lease.body.local, Some(&entry.lease)))
+        Some((entry.lease.body.local(), Some(&entry.lease)))
     }
 }
 

@@ -299,7 +299,7 @@ impl Location {
             image_id: body.symbols.image.image_id,
             epoch: body.symbols.image.epoch,
             function: body.symbols.function.clone(),
-            body: lease.body.local,
+            body: lease.body.local(),
             pc,
             tail_calls_elided: tail,
             #[cfg(test)]
@@ -536,28 +536,29 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<(Ty, Value), ExecutionError> {
         let function = self.select_entry(cancel)?;
-        let index = self
-            .view
-            .revision
-            .body_index(function)
-            .expect("linked entry slot");
-        let ty = self
-            .view
-            .revision
-            .code
-            .body(index)
-            .expect("linked entry body")
-            .signature
-            .result
-            .clone();
-        self.run_current(function, &[], cancel)
-            .map(|value| (ty, value))
-            .map_err(|mut error| {
-                if error.location.is_none() {
-                    error.location = Some(Location::entry(self.view.revision.code.resolved(index)));
-                }
-                error
-            })
+        self.with_prepared(
+            cancel,
+            |image| {
+                let (index, body) = image
+                    .code
+                    .direct_target(function)
+                    .expect("linked entry slot");
+                ControlFlow::Continue((body.frame_extent(false), (index, body)))
+            },
+            |execution, (index, body)| {
+                let ty = body.signature.result.clone();
+                execution
+                    .run_prepared(index, body, &[])
+                    .map(|value| (ty, value))
+                    .map_err(|mut error| {
+                        if error.location.is_none() {
+                            error.location =
+                                Some(Location::entry(execution.image.code.resolved(index)));
+                        }
+                        error
+                    })
+            },
+        )
     }
 
     #[cfg(test)]
@@ -919,7 +920,7 @@ impl<'a> Execution<'a> {
         let image = self.image;
 
         let (index, body) = match &retained {
-            Some(selection) => (selection.body.local, selection.body.function()),
+            Some(selection) => (selection.body.local(), selection.body.function()),
             None => (
                 index,
                 prepared

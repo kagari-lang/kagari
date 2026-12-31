@@ -68,6 +68,7 @@ fn early_return_restores_only_the_child_and_preserves_the_scalar_handoff() {
         let caller = execution.scratch.frames[0];
         execution
             .admit_script_call(
+                execution.image.code.body(caller.body).unwrap(),
                 execution.call_handoff(caller, [0, 0]),
                 ScriptCall::direct(execution.image, helper).unwrap(),
                 ResultSlot::Scalar(0),
@@ -425,7 +426,12 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
                 .is_none()
         );
         assert!(matches!(
-            execution.await_value(frame, 0, ResultSlot::Unit),
+            execution.await_value(
+                frame,
+                execution.image.code.body(frame.body).unwrap(),
+                0,
+                ResultSlot::Unit
+            ),
             Err(Fault::SuspensionUnavailable)
         ));
         assert_eq!(state(execution.heap, owner), u64::MAX);

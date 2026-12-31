@@ -28,6 +28,7 @@ use kagari_types::{
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, Reply, ScriptCall},
+    closures::ClosureDispatch,
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
@@ -43,7 +44,12 @@ pub(super) enum FrameEffect {
     Waiting(PendingAwait),
 }
 
-impl Execution<'_> {
+enum ReturnBoundary<'a> {
+    Complete(Reply),
+    Resume(Option<&'a PreparedFunc>),
+}
+
+impl<'image> Execution<'image> {
     pub(super) fn drive_task(
         &mut self,
         fault_origin: &mut FaultOrigin,
@@ -184,14 +190,7 @@ impl Execution<'_> {
                     // Continue in an active frame after a transfer. Reborrow both
                     // banks even if the same body resumes. Either Vec may have moved.
                     macro_rules! resume {
-                        ($next:expr, $at:expr) => {
-                            resume!(
-                                $next,
-                                $at,
-                                image.code.body($next.body).expect("linked body slot")
-                            )
-                        };
-                        ($next:expr, $at:expr, $body:expr) => {{
+                        ($at:expr, $body:expr) => {{
                             body = $body;
                             suffix = body.suffix($at);
                             continue 'dispatch;
@@ -517,13 +516,13 @@ impl Execution<'_> {
                                         target.index,
                                         callee,
                                         result,
-                                        &image.code,
+                                        body,
                                     )
                             {
                                 if observing {
                                     self.observe_interpreted();
                                 }
-                                resume!(entered, entered.pc, callee);
+                                resume!(entered.pc, callee);
                             }
                             if let Some(entered) = self.admit_direct(
                                 caller,
@@ -532,7 +531,7 @@ impl Execution<'_> {
                                 target,
                                 !native_enabled && !observing,
                             )? {
-                                resume!(entered, entered.pc, callee);
+                                resume!(entered.pc, callee);
                             }
                             break 'dispatch;
                         }
@@ -543,18 +542,16 @@ impl Execution<'_> {
                             } else {
                                 InterfaceMode::Interpreter
                             };
-                            match self.call_interface(caller, instruction, mode)? {
+                            match self.call_interface(caller, body, instruction, mode)? {
                                 InterfaceDispatch::CompletedNative(_) => {
                                     advance!();
                                 }
-                                InterfaceDispatch::InBatch => {
+                                InterfaceDispatch::InBatch(target) => {
                                     let entered = current!();
-                                    let target =
-                                        image.code.body(entered.body).expect("linked target");
                                     self.scratch
                                         .registers(entered)
                                         .import_inputs(self.heap, target)?;
-                                    resume!(entered, entered.pc, target);
+                                    resume!(entered.pc, target);
                                 }
                                 InterfaceDispatch::Script => {
                                     break 'dispatch;
@@ -567,20 +564,14 @@ impl Execution<'_> {
                             });
                             self.publish_site(pc!(), call);
                             if batch_dynamic
-                                && self.try_call_active_closure(body, instruction, native_enabled)
+                                && let Some(entered) =
+                                    self.try_call_active_closure(body, instruction, native_enabled)?
                             {
-                                let entered = current!();
-                                if entered.image != 0 {
-                                    let (target, mut banks) =
-                                        self.scratch.frame_registers(&image.code, entered)?;
-                                    banks.import_inputs(self.heap, target)?;
+                                let ClosureDispatch::Active(target) = entered else {
                                     continue 'frame;
-                                }
-                                let target = image.code.body(entered.body).expect("linked closure");
-                                self.scratch
-                                    .registers(entered)
-                                    .import_inputs(self.heap, target)?;
-                                resume!(entered, entered.pc, target);
+                                };
+                                let child = current!();
+                                resume!(child.pc, target);
                             }
                             self.call_closure(body, instruction, false)?;
                             break 'dispatch;
@@ -594,18 +585,24 @@ impl Execution<'_> {
                                 let Some(target) = target else {
                                     continue 'frame;
                                 };
-                                resume!(caller, caller.pc, target)
+                                resume!(caller.pc, target)
                             }
-                            if let Some(reply) =
-                                self.return_boundary(pc!(), body, instruction, final_frame, output)?
-                            {
-                                return Ok(RunOutcome::Complete(reply));
+                            match self.return_boundary(
+                                pc!(),
+                                body,
+                                instruction,
+                                final_frame,
+                                output,
+                            )? {
+                                ReturnBoundary::Complete(reply) => {
+                                    return Ok(RunOutcome::Complete(reply));
+                                }
+                                ReturnBoundary::Resume(None) => continue 'frame,
+                                ReturnBoundary::Resume(Some(target)) => {
+                                    let resumed = current!();
+                                    resume!(resumed.pc, target)
+                                }
                             }
-                            let resumed = current!();
-                            if resumed.image != 0 {
-                                continue 'frame;
-                            }
-                            resume!(resumed, resumed.pc)
                         }
 
                         // The current image selects the adapter.
@@ -741,11 +738,16 @@ impl Execution<'_> {
         let bases = [instruction.a(), instruction.b()];
         let callee = target.body;
         if body.needs_transfer(callee) {
-            self.prepare_arguments(caller, Some(callee), bases[0], 0)?;
+            self.prepare_arguments(caller, body, Some(callee), bases[0], 0)?;
         }
         let result = instruction.direct_result().expect("verified direct result");
-        let entered =
-            self.admit_script_call(CallHandoff::new(body, caller, bases), target, result, false)?;
+        let entered = self.admit_script_call(
+            body,
+            CallHandoff::new(body, caller, bases),
+            target,
+            result,
+            false,
+        )?;
         if resume {
             self.scratch
                 .registers(entered)
@@ -764,7 +766,7 @@ impl Execution<'_> {
         instruction: &PreparedInstruction,
         final_frame: bool,
         output: Option<GroupLayout>,
-    ) -> Result<Option<Reply>, Fault> {
+    ) -> Result<ReturnBoundary<'image>, Fault> {
         let returning = self.publish_pc(pc);
         let src = instruction.a() as usize;
         let returned = match instruction.dispatch {
@@ -777,17 +779,17 @@ impl Execution<'_> {
                     && let Some(layout) = output
                     && let Some(parts) = self.vm_reply(returning, body, src, layout)?
                 {
-                    return Ok(Some(Reply::Components(parts)));
+                    return Ok(ReturnBoundary::Complete(Reply::Components(parts)));
                 }
                 Returned::Ref(self.reference_result(returning, body, src)?)
             }
             _ => unreachable!("verified return"),
         };
         if final_frame {
-            return Ok(Some(Reply::Value(returned)));
+            return Ok(ReturnBoundary::Complete(Reply::Value(returned)));
         }
-        self.return_to_caller(returning, returned)?;
-        Ok(None)
+        let (_, active) = self.return_to_caller(returning, returned)?;
+        Ok(ReturnBoundary::Resume(active))
     }
 
     #[cold]

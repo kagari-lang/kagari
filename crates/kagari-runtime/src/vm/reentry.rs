@@ -9,12 +9,12 @@ use kagari_exec::ids::FunctionRef;
 
 use super::{
     Argument, Execution, ExecutionError, Fault, FaultOrigin, Value,
-    closures::resolve_closure,
+    closures::{ResolvedClosure, resolve_closure},
     native::guard::GuardFloor,
     statics::{abandoned_initializer, initializer_failure},
 };
 use crate::{
-    code::{BodyIndex, NamedEntry, Selection},
+    code::{BodyIndex, NamedEntry, PreparedFunc, Selection},
     heap::{GcError, GcSlot},
     native::binding::NativeFault,
 };
@@ -64,12 +64,20 @@ impl Execution<'_> {
         // SAFETY: the exact function-typed Native argument is still rooted in
         // the outer outgoing bank. No bank or heap borrow spans the callback.
         let resolved = unsafe { resolve_closure(self.image, self.heap, receiver, |_| true) }?;
-        self.reenter_admitted(
-            resolved.index,
-            resolved.retained.cloned(),
-            resolved.body.closure_captures.is_some().then_some(receiver),
-            arguments,
-        )
+        match resolved {
+            ResolvedClosure::Active(index, body) => self.reenter_admitted(
+                (index, Some(body)),
+                None,
+                body.closure_captures.is_some().then_some(receiver),
+                arguments,
+            ),
+            ResolvedClosure::Retained(lease) => self.reenter_admitted(
+                (lease.body.local(), None),
+                Some(lease.clone()),
+                Some(receiver),
+                arguments,
+            ),
+        }
     }
 
     pub(super) fn reenter_named(
@@ -78,8 +86,12 @@ impl Execution<'_> {
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
         self.check_cancel()?;
-        let index = self.image.body_index(slot).ok_or(Fault::InvalidCallable)?;
-        self.reenter_admitted(index, None, None, arguments)
+        let (index, body) = self
+            .image
+            .code
+            .direct_target(slot)
+            .ok_or(Fault::InvalidCallable)?;
+        self.reenter_admitted((index, Some(body)), None, None, arguments)
     }
 
     pub(super) fn reenter_exact(
@@ -88,7 +100,7 @@ impl Execution<'_> {
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
         self.check_cancel()?;
-        self.reenter_admitted(body, None, None, arguments)
+        self.reenter_admitted((body, None), None, None, arguments)
     }
 
     /// Restore the temporary-root stack on normal return, failure, or unwind.
@@ -113,7 +125,7 @@ impl Execution<'_> {
 
     pub(super) fn reenter_admitted(
         &mut self,
-        index: BodyIndex,
+        (index, prepared): (BodyIndex, Option<&PreparedFunc>),
         retained: Option<Selection>,
         receiver: Option<GcSlot>,
         arguments: &[Argument<'_>],
@@ -122,7 +134,7 @@ impl Execution<'_> {
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
         let result = execution
-            .enter_body(index, None, retained, receiver, arguments)
+            .enter_body(index, prepared, retained, receiver, arguments)
             .and_then(|()| {
                 #[cfg(feature = "jit-dump")]
                 execution.scratch.frames[suffix.frames].mark_reentry();

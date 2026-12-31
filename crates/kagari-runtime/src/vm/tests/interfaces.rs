@@ -454,7 +454,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     }
     .unwrap()
     .body
-    .local;
+    .local();
     let factory = before
         .revision
         .body_index(before.revision.resolve_named(&bind).unwrap())

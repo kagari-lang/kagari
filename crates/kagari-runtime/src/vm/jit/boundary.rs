@@ -364,6 +364,7 @@ impl Execution<'_> {
         }
         let returned = self.managed_reply(reply)?;
         self.return_to_caller(child, returned)
+            .map(|(reply, _)| reply)
     }
 
     /// Until conversion succeeds the caller still owns its old value.

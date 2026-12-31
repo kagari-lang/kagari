@@ -6,11 +6,8 @@ use kagari_exec::ids::FunctionRef;
 
 use super::{
     BodyId, BodyIndex, BodyLink, BodyRef, Descriptors, LinkError, PreparedFunc, ProgramImage,
-    Resolved, Selection,
+    Resolved, Selection, Unit,
 };
-
-#[cfg(test)]
-use super::Unit;
 
 impl BodyLink<'_> {
     pub(super) fn child(&mut self, body: BodyIndex) -> Result<(), LinkError> {
@@ -48,16 +45,29 @@ impl PreparedFunc {
 }
 
 impl BodyRef {
+    pub(crate) fn new(unit: &Arc<Unit>, local: BodyIndex) -> Self {
+        let member = unit.position(local).expect("linked definition");
+        Self {
+            unit: Arc::clone(unit),
+            member,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn local(&self) -> BodyIndex {
+        self.unit.members()[self.member].0
+    }
+
     pub(crate) fn id(&self) -> BodyId {
         BodyId {
             image: self.unit.defining_image,
-            local: self.local.index(),
+            local: self.local().index(),
         }
     }
 
     #[inline]
     pub(crate) fn function(&self) -> &PreparedFunc {
-        self.unit.body(self.local).expect("linked definition")
+        &self.unit.members()[self.member].1
     }
 }
 
@@ -88,16 +98,16 @@ impl<'a> Resolved<'a> {
 
     pub(crate) fn child(self, target: BodyIndex) -> Selection {
         let unit = &self.body.unit;
-        let child = if unit.body(target).is_some() {
-            unit
+        let body = if let Some(member) = unit.position(target) {
+            BodyRef {
+                unit: unit.clone(),
+                member,
+            }
         } else {
-            unit.child(target).expect("linked lexical edge")
+            BodyRef::new(unit.child(target).expect("linked lexical edge"), target)
         };
         Selection {
-            body: BodyRef {
-                unit: child.clone(),
-                local: target,
-            },
+            body,
             descriptors: self.descriptors.clone(),
         }
     }
@@ -118,6 +128,13 @@ impl ProgramImage {
 
     pub(crate) fn ordinary(&self, slot: FunctionRef) -> Option<&BodyRef> {
         Some(&self.active_funcs.get(slot.index())?.target)
+    }
+
+    pub(crate) fn resolve_named_body(&self, slot: FunctionRef) -> Option<Resolved<'_>> {
+        Some(Resolved {
+            body: self.ordinary(slot)?,
+            descriptors: &self.descriptors,
+        })
     }
 
     pub(crate) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {

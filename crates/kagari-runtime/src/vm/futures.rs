@@ -169,6 +169,7 @@ impl Execution<'_> {
     pub(super) fn await_value(
         &mut self,
         frame: CallFrame,
+        body: &PreparedFunc,
         operand: u32,
         result: ResultSlot,
     ) -> Result<Await, Fault> {
@@ -192,7 +193,7 @@ impl Execution<'_> {
         }
         // SAFETY: the initialized operand is still rooted in the active frame.
         if let Some(lease) = unsafe { self.heap.script_future(slot) } {
-            self.call_future(Some(frame), slot, lease, result)?;
+            self.call_future(Some((frame, body)), slot, lease, result)?;
             return Ok(Await::Entered);
         }
         if self.heap.pair_future(slot).is_some() {
@@ -218,7 +219,7 @@ impl Execution<'_> {
 
     fn call_future(
         &mut self,
-        caller: Option<CallFrame>,
+        caller: Option<(CallFrame, &PreparedFunc)>,
         slot: GcSlot,
         lease: Selection,
         result: ResultSlot,
@@ -230,10 +231,10 @@ impl Execution<'_> {
         let scalars = unsafe { self.heap.scalars(slot) }?;
         debug_assert_eq!([refs.len(), scalars.len()], future_input_counts(body));
         self.check_parkable(refs, false)?;
-        let target = lease.body.local;
+        let target = lease.body.local();
         let retained = Some(lease.clone());
         let handoff = match caller {
-            Some(frame) => self.call_handoff(frame, [0, 0]),
+            Some((frame, from)) => CallHandoff::new(from, frame, [0, 0]),
             None => CallHandoff::entry(),
         };
         let call = handoff.reserve(
@@ -248,7 +249,7 @@ impl Execution<'_> {
             self.limits,
         )?;
         self.check_cancel()?;
-        call.enter(self.scratch, &self.image.code);
+        call.enter(self.scratch, caller.map(|(_, from)| from), body);
         // SAFETY: the leased body and both capture banks now belong to Scratch.
         unsafe { self.heap.claim_script_future(slot) };
         Ok(())

@@ -305,10 +305,7 @@ impl Published {
             let body = BodyIndex::new(ordinal as u32);
             active_funcs.install(
                 slot,
-                BodyRef {
-                    unit: unit.clone(),
-                    local: body,
-                },
+                BodyRef::new(unit, body),
                 labels.get_mut(ordinal).and_then(Option::take),
             )?;
         }

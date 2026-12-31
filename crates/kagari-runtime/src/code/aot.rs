@@ -80,8 +80,7 @@ impl Published {
         if require_entry
             && image
                 .entry()
-                .and_then(|slot| image.body_index(slot))
-                .and_then(|index| image.code.body(index))
+                .and_then(|slot| image.function(slot))
                 .filter(|body| !body.is_async)
                 .and_then(|body| body.aot.get())
                 .is_none()

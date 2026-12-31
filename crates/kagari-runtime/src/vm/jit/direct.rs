@@ -349,7 +349,7 @@ mod tests {
             let body = e.image.function(reader).unwrap();
             let frame = e.publish_pc(body.exec_pc(pc));
             assert!(
-                !e.access_static(frame, &body.instruction(pc), Some(body))
+                !e.access_static(frame, &body.instruction(pc), body, false)
                     .unwrap()
             );
             let mut words = vec![0; e.image.code.body(child).unwrap().frame_extent(true)[1]];
@@ -460,7 +460,7 @@ mod tests {
             let body = e.image.function(reader).unwrap();
             let frame = e.publish_pc(body.exec_pc(pc));
             assert!(
-                !e.access_static(frame, &body.instruction(pc), Some(body))
+                !e.access_static(frame, &body.instruction(pc), body, false)
                     .unwrap()
             );
             let mut origin = FaultOrigin::Instruction;
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(next.next.function_ref(&helper).unwrap().index(), 1);
         let mut vm = Vm::dedicated(next.next.revision, RuntimeLimits::default());
         vm.with_execution([0, 1], &cancel, |e| {
-            e.enter_body(old.body.local, None, Some(old), None, &[])
+            e.enter_body(old.body.local(), None, Some(old), None, &[])
                 .unwrap();
             let saved = e.scratch.frames[0];
             let ctx = context();

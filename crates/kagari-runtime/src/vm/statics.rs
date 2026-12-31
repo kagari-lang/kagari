@@ -9,7 +9,7 @@ use crate::{code::PreparedFunc, heap::GcHeap};
 
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, Location, ReturnTo, Returned,
-    call::{CallPrefix, ScriptCall},
+    call::{CallHandoff, CallPrefix, ScriptCall},
     valid_scalar,
 };
 
@@ -78,7 +78,8 @@ impl Execution<'_> {
         &mut self,
         frame: CallFrame,
         instruction: &PreparedInstruction,
-        vm_body: Option<&PreparedFunc>,
+        body: &PreparedFunc,
+        from_native: bool,
     ) -> Result<bool, Fault> {
         let op = instruction.opcode();
         let slot = instruction.index();
@@ -86,7 +87,7 @@ impl Execution<'_> {
         let cell = &mut self.statics.cells[slot as usize];
         match cell {
             Cell::Cold => {
-                self.admit_static(frame, slot, vm_body.is_none())?;
+                self.admit_static(frame, body, slot, from_native)?;
                 return Ok(false);
             }
             Cell::Initializing => {
@@ -119,9 +120,10 @@ impl Execution<'_> {
                     Opcode::StoreStaticRef => {
                         // A parked VM store keeps its input in the caller's
                         // frame. Generated code already exported a rooted slot.
-                        let value = match vm_body {
-                            Some(body) => self.reference_result(frame, body, reg)?,
-                            None => self.scratch.refs[register],
+                        let value = if from_native {
+                            self.scratch.refs[register]
+                        } else {
+                            self.reference_result(frame, body, reg)?
                         };
                         if value.is_null() {
                             return Err(Fault::InvalidStaticValue(slot));
@@ -141,6 +143,7 @@ impl Execution<'_> {
     fn admit_static(
         &mut self,
         caller: CallFrame,
+        from: &PreparedFunc,
         slot: u32,
         from_native: bool,
     ) -> Result<(), Fault> {
@@ -154,11 +157,11 @@ impl Execution<'_> {
         {
             (address, None)
         } else {
-            (recipe.body.local, Some(recipe.clone()))
+            (recipe.body.local(), Some(recipe.clone()))
         };
         // A static has no staged arguments; the handoff preserves all caller
         // locals, including an already evaluated StoreStatic value.
-        let call = self.call_handoff(caller, [0, 0]).reserve(
+        let call = CallHandoff::new(from, caller, [0, 0]).reserve(
             self.scratch,
             ScriptCall {
                 index,
@@ -172,7 +175,7 @@ impl Execution<'_> {
         self.check_cancel()?;
         self.check_reserved_call_stack(&call, body, from_native)?;
         self.statics.cells[slot as usize] = Cell::Initializing;
-        call.enter(self.scratch, &self.image.code);
+        call.enter(self.scratch, Some(from), body);
         Ok(())
     }
 

@@ -82,15 +82,16 @@ impl<'image> Execution<'image> {
     pub(super) fn call_helper(
         &mut self,
         caller: CallFrame,
+        from: &PreparedFunc,
         index: BodyIndex,
         bases: [u32; 2],
         result: ResultSlot,
     ) -> Result<(), Fault> {
-        let handoff = self.call_handoff(caller, bases);
         let lease = self.resolved(caller).child(index);
         let body = lease.body.function();
         self.admit_script_call(
-            handoff,
+            from,
+            CallHandoff::new(from, caller, bases),
             ScriptCall {
                 index,
                 body,
@@ -105,6 +106,7 @@ impl<'image> Execution<'image> {
 
     pub(super) fn admit_script_call(
         &mut self,
+        from: &PreparedFunc,
         handoff: CallHandoff,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
@@ -114,7 +116,7 @@ impl<'image> Execution<'image> {
         let reserved =
             handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
         self.check_reserved_call_stack(&reserved, body, from_native)?;
-        Ok(reserved.enter(self.scratch, &self.image.code))
+        Ok(reserved.enter(self.scratch, Some(from), body))
     }
 
     /// Check without collecting or committing any part of the reserved call.
@@ -256,17 +258,22 @@ impl<'image> Execution<'image> {
         &mut self,
         frame: CallFrame,
         returned: Returned,
-    ) -> Result<Reply, Fault> {
+    ) -> Result<(Reply, Option<&'image PreparedFunc>), Fault> {
         let caller = self.scratch.frames[self.scratch.frames.len() - 2];
-        let reply = match frame.destination() {
+        let active = (caller.image == 0).then(|| self.image.code.resolved(caller.body).function());
+        let (reply, handoff) = match frame.destination() {
             ReturnTo::Static(slot) => {
                 self.finish_static(slot, returned)?;
-                Reply::Value(returned)
+                let body = active.unwrap_or_else(|| self.body(caller));
+                (
+                    Reply::Value(returned),
+                    CallHandoff::new(body, caller, [0, 0]),
+                )
             }
-            ReturnTo::Caller(dst) => self.commit_result(caller, dst, returned)?,
+            ReturnTo::Caller(dst) => self.commit_to(caller, active, dst, returned)?,
         };
-        self.retire_child(frame, self.call_handoff(caller, [0, 0]));
-        Ok(reply)
+        self.retire_child(frame, handoff);
+        Ok((reply, active))
     }
 
     /// A script child or provider owns the incoming root until the full
@@ -277,17 +284,35 @@ impl<'image> Execution<'image> {
         result: ResultSlot,
         returned: Returned,
     ) -> Result<Reply, Fault> {
-        let (body, mut registers) = self.scratch.frame_registers(&self.image.code, caller)?;
+        self.commit_to(caller, None, result, returned)
+            .map(|(reply, _)| reply)
+    }
+
+    fn commit_to(
+        &mut self,
+        caller: CallFrame,
+        prepared: Option<&PreparedFunc>,
+        result: ResultSlot,
+        returned: Returned,
+    ) -> Result<(Reply, CallHandoff), Fault> {
+        let (body, mut registers) = match prepared {
+            Some(body) => (body, self.scratch.registers(caller)),
+            None => self.scratch.frame_registers(&self.image.code, caller)?,
+        };
+        let handoff = CallHandoff::new(body, caller, [0, 0]);
         let values = if caller.native_window() {
             if let Some(home) = body.native_output(caller.pc) {
-                return self.commit_managed(caller, home, result, returned);
+                return Ok((
+                    self.commit_managed(caller, home, result, returned)?,
+                    handoff,
+                ));
             }
             None
         } else {
             body.values.as_deref()
         };
         registers.commit_result(self.heap, values, result, returned)?;
-        Ok(Reply::Value(returned))
+        Ok((Reply::Value(returned), handoff))
     }
 
     #[inline(always)]
@@ -374,7 +399,7 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
-        active: &ProgramImage,
+        from: &PreparedFunc,
     ) -> Option<CallFrame> {
         let (mut bases, users) = self.placement(body, &CallPrefix::None);
         if self.mapped {
@@ -395,7 +420,7 @@ impl CallHandoff {
             retained: None,
             source: self.mapped.then_some(self.arguments),
         };
-        Some(call.enter(scratch, active))
+        Some(call.enter(scratch, Some(from), body))
     }
 
     /// Commit only if the current image and existing storage can admit the call.
@@ -405,8 +430,8 @@ impl CallHandoff {
         scratch: &mut Scratch,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
-        active: &ProgramImage,
-    ) -> Option<()> {
+        from: &PreparedFunc,
+    ) -> Option<CallFrame> {
         if target.retained.is_some() && scratch.images.len() == scratch.images.capacity() {
             return None;
         }
@@ -436,8 +461,8 @@ impl CallHandoff {
             retained: target.retained,
             source: self.mapped.then_some(self.arguments),
         }
-        .enter(scratch, active);
-        Some(())
+        .enter(scratch, Some(from), target.body);
+        Some(frame)
     }
 
     /// Reserve both banks, the frame, and any exact lease without consuming
@@ -593,19 +618,19 @@ impl ReservedCall<'_> {
     /// above the complete caller while we copy the ordinary window and
     /// each declared component span. No allocation or safepoint intervenes.
     #[inline(never)]
-    fn copy_arguments(&self, scratch: &mut Scratch, active: &ProgramImage, source: [usize; 2]) {
+    fn copy_arguments(
+        &self,
+        scratch: &mut Scratch,
+        from: &PreparedFunc,
+        to: &PreparedFunc,
+        source: [usize; 2],
+    ) {
         let refs = self.frame.ref_base as usize;
         let scalars = self.frame.scalar_base as usize;
         scratch.reset_ref_tail(refs, self.ends[0]);
         scratch.scalars.expose(self.ends[1]);
         let caller = *scratch.frames.last().expect("argument owner");
-        let parent = caller.resolve(active, &scratch.images);
-        let from = parent.function();
         let storage = from.values.as_deref().expect("component window");
-        let to = self.retained.as_ref().map_or_else(
-            || active.resolved(self.frame.body).function(),
-            |s| s.body.function(),
-        );
         let prefix = self.prefix.banks().0.len();
         let r = caller.ref_base as usize;
         // A vacant Compact cell can denote an unboxed value. A nonempty
@@ -638,13 +663,18 @@ impl ReservedCall<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn enter(self, scratch: &mut Scratch, active: &ProgramImage) -> CallFrame {
+    pub(super) fn enter(
+        self,
+        scratch: &mut Scratch,
+        from: Option<&PreparedFunc>,
+        to: &PreparedFunc,
+    ) -> CallFrame {
         let [refs, scalars] = self.ends;
         let ref_base = self.frame.ref_base as usize;
         let scalar_base = self.frame.scalar_base as usize;
         let (prefix_refs, prefix_scalars) = self.prefix.banks();
         if let Some(source) = self.source {
-            self.copy_arguments(scratch, active, source);
+            self.copy_arguments(scratch, from.expect("mapped caller"), to, source);
         } else {
             scratch.enter_refs(self.ref_outgoing, ref_base, self.users[0], refs);
             scratch.scalars.expose(scalars);

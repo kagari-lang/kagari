@@ -284,7 +284,8 @@ pub(crate) struct BodyId {
 #[derive(Debug, Clone)]
 pub(crate) struct BodyRef {
     pub(crate) unit: Arc<Unit>,
-    pub(crate) local: BodyIndex,
+    // Index into this immutable SCC, never a wire or dispatch ordinal.
+    member: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -362,6 +363,7 @@ impl Revision {
         self.code.epoch()
     }
 
+    #[cfg(test)]
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
         self.code.direct_target(slot).map(|(index, _)| index)
     }

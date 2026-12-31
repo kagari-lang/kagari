@@ -353,6 +353,7 @@ fn check_scalar_publication(
         let body = target.body;
         let child = execution
             .admit_script_call(
+                parent,
                 execution.call_handoff(caller, [call.a(), call.b()]),
                 target,
                 result,
@@ -447,6 +448,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             let body = target.body;
             let child = execution
                 .admit_script_call(
+                parent,
                     execution.call_handoff(caller, [call.a(), call.b()]),
                     target,
                     result,

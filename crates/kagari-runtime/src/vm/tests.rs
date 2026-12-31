@@ -776,6 +776,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     };
     let call = |execution: &mut Execution<'_>| {
         execution.admit_script_call(
+            execution.image.code.body(frame.body).unwrap(),
             execution.call_handoff(frame, [3, 2]),
             ScriptCall::direct(execution.image, FunctionRef::new(1)).unwrap(),
             ResultSlot::Ref(1),

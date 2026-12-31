@@ -480,28 +480,21 @@ impl Vm {
             return Err(Fault::RequiredAotSchedulerEntry.into());
         }
         let function = self.select_entry(cancel)?;
-        let index = self
+        let resolved = self
             .view
             .revision
-            .body_index(function)
+            .code
+            .resolve_named_body(function)
             .expect("linked entry slot");
-        let entry = self.view.revision.code.resolved(index).capture();
+        let entry = resolved.capture();
         let body = entry.body.function();
         let ty = body.signature.result.clone();
         let origin = TaskOrigin::from_body(body);
-        let body_index = index;
         let handle = self
             .tasks
             .get_or_insert_with(Box::default)
             .admit(Phase::Entry(entry), origin, None)
-            .map_err(|fault| {
-                ExecutionError::at(
-                    fault,
-                    Some(Location::entry(
-                        self.view.revision.code.resolved(body_index),
-                    )),
-                )
-            })?;
+            .map_err(|fault| ExecutionError::at(fault, Some(Location::entry(resolved))))?;
         Ok((handle, ty))
     }
 
@@ -840,7 +833,7 @@ impl Task {
     fn resume(&self, execution: &mut Execution<'_>, phase: &Phase) -> Result<(), Fault> {
         match phase {
             Phase::Entry(entry) => {
-                execution.enter_body(entry.body.local, None, Some(entry.clone()), None, &[])
+                execution.enter_body(entry.body.local(), None, Some(entry.clone()), None, &[])
             }
             Phase::Cold(future) => execution.enter_future(future.slot),
             Phase::Endpoint(_) | Phase::Pair(_) => {

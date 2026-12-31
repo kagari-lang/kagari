@@ -4,20 +4,20 @@ use kagari_bytecode::word::read::PreparedInstruction;
 use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
-    code::{ClosureTarget, interfaces::InterfaceTarget},
+    code::{ClosureTarget, PreparedFunc, interfaces::InterfaceTarget},
     heap::{GcSlot, InterfaceReceiver},
     host::HostFault,
 };
 
 use super::{
     CallFrame, Execution, Fault,
-    call::{CallPrefix, Reply, ScriptCall},
+    call::{CallHandoff, CallPrefix, Reply, ScriptCall},
     native::guard::GuardFloor,
 };
 
-pub(super) enum InterfaceDispatch {
+pub(super) enum InterfaceDispatch<'a> {
     /// Continue in the active interpreter after substitution or frame setup.
-    InBatch,
+    InBatch(&'a PreparedFunc),
     Script,
     CompletedNative(Reply),
 }
@@ -32,7 +32,7 @@ pub(super) enum InterfaceMode {
     Native(Option<GuardFloor>),
 }
 
-impl Execution<'_> {
+impl<'image> Execution<'image> {
     pub(super) fn make_interface(
         &mut self,
         frame: CallFrame,
@@ -145,16 +145,16 @@ impl Execution<'_> {
     pub(super) fn call_interface(
         &mut self,
         caller: CallFrame,
+        caller_body: &PreparedFunc,
         instruction: &PreparedInstruction,
         mode: InterfaceMode,
-    ) -> Result<InterfaceDispatch, Fault> {
+    ) -> Result<InterfaceDispatch<'image>, Fault> {
         self.check_cancel()?;
         let receiver = instruction.a();
         let bases = [instruction.b(), instruction.c()];
         let ext = instruction.extension();
         let contract = ext.interface_contract();
         let result = ext.interface_result().ok_or(Fault::InvalidEntry)?;
-        let caller_body = self.body(caller);
         let source = caller_body.interface_view(receiver);
         let call = caller_body.interface_call(contract);
         let boxed = self.scratch.refs[caller.ref_base as usize + receiver as usize];
@@ -176,20 +176,25 @@ impl Execution<'_> {
         if receiver.is_null() {
             return Err(Fault::InvalidInterface);
         }
-        let index = match target {
-            InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
-                image.body_index(slot).expect("linked interface method")
-            }
-            InterfaceTarget::Script(ClosureTarget::Exact(index)) => index,
+        let (index, body) = match target {
+            InterfaceTarget::Script(ClosureTarget::Named(slot)) => image
+                .code
+                .direct_target(slot)
+                .expect("linked interface method"),
+            InterfaceTarget::Script(ClosureTarget::Exact(index)) => (
+                index,
+                image.code.body(index).expect("linked interface target"),
+            ),
             InterfaceTarget::Native(slot) => {
                 let linked = image.native_call(slot);
-                self.prepare_arguments(caller, None, bases[0], 0)?;
-                let handoff = self.call_handoff(caller, bases).stage_interface_receiver(
-                    self.scratch,
-                    receiver,
-                    linked.argument_counts,
-                    self.limits,
-                )?;
+                self.prepare_arguments(caller, caller_body, None, bases[0], 0)?;
+                let handoff = CallHandoff::new(caller_body, caller, bases)
+                    .stage_interface_receiver(
+                        self.scratch,
+                        receiver,
+                        linked.argument_counts,
+                        self.limits,
+                    )?;
                 return self
                     .call_linked_native_at(
                         caller,
@@ -204,10 +209,9 @@ impl Execution<'_> {
                     .map(InterfaceDispatch::CompletedNative);
             }
         };
-        let body = image.code.body(index).expect("linked interface target");
         if caller_body.needs_transfer(body) {
             let prefix = usize::from(matches!(receiver, InterfaceReceiver::Ref(_)));
-            self.prepare_arguments(caller, Some(body), bases[0], prefix)?;
+            self.prepare_arguments(caller, caller_body, Some(body), bases[0], prefix)?;
         }
         let script = || ScriptCall {
             index,
@@ -220,20 +224,20 @@ impl Execution<'_> {
         let batch = matches!(mode, InterfaceMode::Batch { native_enabled } if
             !native_enabled || self.select_native_entry(None, index, body).is_none());
         if !batch
-            || self
-                .call_handoff(caller, bases)
-                .try_enter_active(self.scratch, script(), result, &image.code)
+            || CallHandoff::new(caller_body, caller, bases)
+                .try_enter_active(self.scratch, script(), result, caller_body)
                 .is_none()
         {
             self.admit_script_call(
-                self.call_handoff(caller, bases),
+                caller_body,
+                CallHandoff::new(caller_body, caller, bases),
                 script(),
                 result,
                 matches!(mode, InterfaceMode::Native(_)),
             )?;
         }
         Ok(if batch {
-            InterfaceDispatch::InBatch
+            InterfaceDispatch::InBatch(body)
         } else {
             InterfaceDispatch::Script
         })

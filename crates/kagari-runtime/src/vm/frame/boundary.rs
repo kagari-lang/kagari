@@ -139,16 +139,17 @@ impl Execution<'_> {
     pub(in crate::vm) fn prepare_arguments(
         &mut self,
         caller: CallFrame,
+        from: &PreparedFunc,
         callee: Option<&PreparedFunc>,
         base: u32,
         prefix: usize,
     ) -> Result<(), Fault> {
-        if caller.native_window() || self.body(caller).values.is_none() {
+        if caller.native_window() {
             return Ok(());
         }
-        let lease = self.resolved(caller).body.clone();
-        let from = lease.function();
-        let storage = from.values.as_deref().expect("mapped caller");
+        let Some(storage) = from.values.as_deref() else {
+            return Ok(());
+        };
         let Some(access) = from.access(caller.pc) else {
             return Ok(());
         };

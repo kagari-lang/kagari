@@ -214,7 +214,7 @@ impl Execution<'_> {
             reuse,
         )?;
         self.check_reserved_call_stack(&reserved, body, true)?;
-        let child = reserved.enter(self.scratch, &self.image.code);
+        let child = reserved.enter(self.scratch, Some(caller_body), body);
         if let Some(inputs) = vm_inputs {
             inputs.bind(self.scratch, child);
         }
@@ -250,12 +250,13 @@ impl Execution<'_> {
                 let sink = BridgeSink::new(self.scratch, caller, caller_body, result);
                 match self.call_interface(
                     caller,
+                    caller_body,
                     &instruction,
                     InterfaceMode::Native(guard_floor),
                 )? {
                     InterfaceDispatch::CompletedNative(reply) => Ok(reply),
                     InterfaceDispatch::Script => self.finish_jit_child(sink, origin),
-                    InterfaceDispatch::InBatch => {
+                    InterfaceDispatch::InBatch(_) => {
                         unreachable!("native calls cannot batch VM frames")
                     }
                 }

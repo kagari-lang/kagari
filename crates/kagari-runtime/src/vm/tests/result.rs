@@ -185,7 +185,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     let index = observed.unwrap();
     assert_eq!(
         location.body,
-        image.revision.code.resolved(index).body.local
+        image.revision.code.resolved(index).body.local()
     );
     let body = image.revision.code.body(index).unwrap();
     assert_eq!(
@@ -219,7 +219,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     let index = image.revision.body_index(origin).unwrap();
     assert_eq!(
         location.body,
-        image.revision.code.resolved(index).body.local
+        image.revision.code.resolved(index).body.local()
     );
     let body = image.revision.code.body(index).unwrap();
     assert_eq!(body.instruction(location.pc).opcode(), Opcode::ReturnRef);

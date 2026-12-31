@@ -118,7 +118,7 @@ impl ParkedChain {
             frames.push(ParkedFrame {
                 frame: CallFrame {
                     image: 0,
-                    body: lease.body.local,
+                    body: lease.body.local(),
                     ..frame
                 },
                 lease,

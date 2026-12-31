@@ -502,14 +502,11 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             InterfaceTarget::Script(ClosureTarget::Exact(body)) => {
                 self.execution.check_cancel()?;
                 let retained = unit.as_ref().map(|owner| Selection {
-                    body: BodyRef {
-                        unit: owner.clone(),
-                        local: body,
-                    },
+                    body: BodyRef::new(owner, body),
                     descriptors: self.execution.image.code.descriptors.clone(),
                 });
                 self.execution
-                    .reenter_admitted(body, retained, None, arguments)
+                    .reenter_admitted((body, None), retained, None, arguments)
             }
             InterfaceTarget::Native(slot) => {
                 Ok(self.execution.call_native_selected(slot, arguments)?)

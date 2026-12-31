@@ -427,7 +427,7 @@ fn mock_dispatch() -> (ProgramImage, BodyIndex) {
 fn leased_body() -> (Selection, BodyIndex) {
     let (dispatch, entry) = mock_dispatch();
     let selection = dispatch.resolved(entry).capture();
-    let local = selection.body.local;
+    let local = selection.body.local();
     (selection, local)
 }
 
@@ -499,7 +499,7 @@ fn reused_closure_tag_does_not_merge_live_selections() {
     let mut root = Arc::try_unwrap(base.revision).unwrap().code;
     describe_closure(&mut root, entry, 1, [0, 0]);
     let unit = root.resolved(entry).capture();
-    let body = unit.body.local;
+    let body = unit.body.local();
     let selected = Selection {
         body: unit.body.clone(),
         descriptors: next.next.revision.code.descriptors.clone(),
@@ -604,7 +604,7 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
         unsafe { heap.generated_target(small, lease.image_id()) }
             .unwrap()
             .body
-            .local,
+            .local(),
         first
     );
     allocate(&mut heap, first, &[]).unwrap();
@@ -638,7 +638,7 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
         heap.collect(&[wrapper, collider]).unwrap();
         assert_eq!(code.strong_count(), 2);
         let owner = heap.generated_target(large, lease.image_id()).unwrap();
-        assert_eq!(owner.body.local, second);
+        assert_eq!(owner.body.local(), second);
         assert!(Arc::ptr_eq(&owner.descriptors, &lease.descriptors));
         assert_eq!(heap.scalars(large).unwrap(), &[42; 64]);
         heap.collect(&[collider]).unwrap();
@@ -664,7 +664,7 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
         let owner = heap
             .generated_target(again, code.upgrade().unwrap().image_id())
             .unwrap();
-        assert_eq!(owner.body.local, first);
+        assert_eq!(owner.body.local(), first);
         assert!(Arc::ptr_eq(&owner.descriptors, &code.upgrade().unwrap()));
         heap.collect(&[]).unwrap();
         assert_eq!(code.strong_count(), 1);
@@ -732,7 +732,7 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     let Some(Callable::Generated(lease)) = target else {
         panic!("rooted callable must keep its code");
     };
-    assert_eq!(lease.body.local, body);
+    assert_eq!(lease.body.local(), body);
     assert!(Arc::ptr_eq(&lease.body.unit, &old_code.upgrade().unwrap()));
     // SAFETY: the borrowed lookup has ended; the slot is never read after sweep.
     unsafe { heap.collect(&[]) }.unwrap();
@@ -761,7 +761,7 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
         assert!(heap.phase.marking());
         assert!(heap.is_future(alias));
         let selected = heap.script_future(future).unwrap();
-        assert_eq!(selected.body.local, body);
+        assert_eq!(selected.body.local(), body);
         assert!(Arc::ptr_eq(
             &selected.body.unit,
             &old_code.upgrade().unwrap()
@@ -813,7 +813,7 @@ fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
 
         heap.collect(&[future]).unwrap();
         let selected = heap.queued_script_future(future).unwrap();
-        assert_eq!(selected.body.local, body);
+        assert_eq!(selected.body.local(), body);
         assert!(Arc::ptr_eq(
             &selected.body.unit,
             &old_code.upgrade().unwrap()

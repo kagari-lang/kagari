@@ -756,7 +756,7 @@ fn static_initializer_returning_a_host_fails_once_without_undoing_effects() {
         .unwrap();
     let recipe = vm.view.revision.static_recipe(slot);
     let code = &recipe.body.unit;
-    let initializer = recipe.body.local;
+    let initializer = recipe.body.local();
     let location = assert_host_storage(code, result, Opcode::ReturnRef);
     assert_eq!(location.body, initializer);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 41);

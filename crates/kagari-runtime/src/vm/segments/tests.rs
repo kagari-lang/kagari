@@ -414,7 +414,7 @@ fn projected_descendant_and_retained_ingress_resolve_recycled_addresses_independ
     let next = patch::prepare(&first, &draft, &cancel).unwrap();
     let mut vm = Vm::dedicated(next.next.revision, RuntimeLimits::default());
     vm.with_execution([0, 1], &cancel, |e| {
-        e.enter_body(old.body.local, None, Some(old), None, &[])
+        e.enter_body(old.body.local(), None, Some(old), None, &[])
             .unwrap();
         let mut stack = records(&[REBOUND, PRIVATE, ADAPTER]);
         let trace = linked(e, &image(), &mut stack, |e, entry, exit| {

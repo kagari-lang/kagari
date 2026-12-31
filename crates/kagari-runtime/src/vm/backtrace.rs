@@ -185,7 +185,7 @@ impl Execution<'_> {
                 #[cfg(feature = "jit-dump")]
                 reentered: _frame.is_some_and(CallFrame::reentered),
                 #[cfg(feature = "jit-dump")]
-                local: lease.body.local.index(),
+                local: lease.body.local().index(),
             });
             ControlFlow::Continue(())
         })?;

@@ -183,7 +183,7 @@ impl Execution<'_> {
             | Opcode::StoreStaticScalar
             | Opcode::StoreStaticRef => {
                 let floor = self.scratch.frames.len();
-                if !self.access_static(frame, &instruction, None)? {
+                if !self.access_static(frame, &instruction, body, true)? {
                     let value = self.run_sync(floor, origin, None)?;
                     let child = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
                     let ReturnTo::Static(slot) = child.destination() else {
@@ -193,7 +193,7 @@ impl Execution<'_> {
                     self.release_child(child, self.call_handoff(frame, [0, 0]));
                     // The initializer committed its cell, not the parked access.
                     // Do not replay generated code or rematerialize store inputs.
-                    if !self.access_static(frame, &instruction, None)? {
+                    if !self.access_static(frame, &instruction, body, true)? {
                         return Err(Fault::InvalidEntry);
                     }
                 }

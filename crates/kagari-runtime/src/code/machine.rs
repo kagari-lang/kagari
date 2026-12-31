@@ -118,14 +118,14 @@ impl Addresses {
             if self.get(root).is_some() {
                 *self.users(root) += 1;
             } else {
-                for &(local, ref body) in unit.members() {
+                for (member, (_, body)) in unit.members().iter().enumerate() {
                     poll(cancel)?;
                     let key = address(body);
                     self.rows.set_mut(
                         key.0 as usize,
                         Some(Address {
                             target: BodyRef {
-                                local,
+                                member,
                                 unit: Arc::clone(unit),
                             },
                             users: usize::from(key == root),

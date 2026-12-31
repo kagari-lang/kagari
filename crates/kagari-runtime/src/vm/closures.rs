@@ -20,7 +20,7 @@ use super::{
     scratch::Registers,
 };
 
-impl Execution<'_> {
+impl<'image> Execution<'image> {
     pub(super) fn make_closure(
         &mut self,
         frame: CallFrame,
@@ -113,13 +113,13 @@ impl Execution<'_> {
     /// signature proof. A retained receiver still needs full resolution.
     #[inline]
     fn active_closure<'a>(
-        image: &Revision,
+        image: &'image Revision,
         heap: &'a GcHeap,
         caller_body: &PreparedFunc,
         caller: CallFrame,
         instruction: &PreparedInstruction,
         receiver: GcSlot,
-    ) -> Option<(BodyIndex, Option<&'a Selection>)> {
+    ) -> Option<ResolvedClosure<'image, 'a>> {
         if caller.image != 0 {
             return None;
         }
@@ -128,27 +128,38 @@ impl Execution<'_> {
             source: instruction.a(),
         };
         let exact = caller_body.closure_site(site.source).exact;
+        let mut named = None;
         // SAFETY: this verified caller roots the receiver through handoff.
         // Its unique constructor already establishes the signature.
-        let (index, owner) = unsafe {
-            heap.active_callable(receiver, image.image_id(), site, |target| {
-                exact.or_else(|| {
-                    check_callable(image, target, |signature| {
-                        matches_slot(caller_body, site.source, signature)
-                    })
-                    .ok()
-                    .map(|resolved| resolved.index)
-                })
+        let (_, owner) = unsafe {
+            heap.active_callable(receiver, image.image_id(), site, |target| match target {
+                Callable::Named(slot) => {
+                    let (index, body) = image.code.direct_target(slot)?;
+                    if body.closure_captures.is_some()
+                        || !matches_slot(caller_body, site.source, &body.signature)
+                    {
+                        return None;
+                    }
+                    named = Some(ResolvedClosure::Active(index, body));
+                    Some(index)
+                }
+                Callable::Generated(selection) => {
+                    let body = selection.body.function();
+                    if exact.is_none()
+                        && (selection.descriptors.lineage_id() != image.code.lineage_id()
+                            || body.closure_captures.is_none()
+                            || !matches_slot(caller_body, site.source, &body.signature))
+                    {
+                        return None;
+                    }
+                    Some(selection.body.local())
+                }
             })
         }?;
-        // An exact local index can only be translated by the selected
-        // unit. The heap checked the selection against this activation.
-        if let Some(owner) = owner
-            && let Some(native) = owner.body.function().native_index
-        {
-            return Some((native, None));
+        match owner {
+            Some(selection) => Some(generated(image, selection)),
+            None => named,
         }
-        Some((index, owner))
     }
 
     /// Stay in the interpreter only when the exact active target has no native entry.
@@ -158,10 +169,10 @@ impl Execution<'_> {
         caller_body: &PreparedFunc,
         instruction: &PreparedInstruction,
         native_enabled: bool,
-    ) -> bool {
+    ) -> Result<Option<ClosureDispatch<'image>>, Fault> {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        let Some((index, retained)) = Self::active_closure(
+        let Some(resolved) = Self::active_closure(
             self.image,
             self.heap,
             caller_body,
@@ -169,37 +180,49 @@ impl Execution<'_> {
             instruction,
             receiver,
         ) else {
-            return false;
+            return Ok(None);
         };
-        let body = retained.map_or_else(
-            || self.image.code.resolved(index).function(),
-            |s| s.body.function(),
-        );
+        let (index, body, retained) = match resolved {
+            ResolvedClosure::Active(index, body) => (index, body, None),
+            ResolvedClosure::Retained(lease) => {
+                (lease.body.local(), lease.body.function(), Some(lease))
+            }
+        };
         if native_enabled && self.select_native_entry(retained, index, body).is_some() {
-            return false;
+            return Ok(None);
         }
         if body.stored_captures().is_some() || caller_body.needs_transfer(body) {
-            return false;
+            return Ok(None);
         }
         let Ok(prefix) = capture_prefix(self.heap, receiver, body) else {
-            return false;
+            return Ok(None);
         };
-        CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
-            .try_enter_active(
-                self.scratch,
-                ScriptCall {
-                    index,
-                    body,
-                    retained: retained.cloned(),
-                    prefix,
-                },
-                instruction
-                    .extension()
-                    .closure_result()
-                    .expect("verified closure result"),
-                &self.image.code,
-            )
-            .is_some()
+        let Some(entered) =
+            CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
+                .try_enter_active(
+                    self.scratch,
+                    ScriptCall {
+                        index,
+                        body,
+                        retained: retained.cloned(),
+                        prefix,
+                    },
+                    instruction
+                        .extension()
+                        .closure_result()
+                        .expect("verified closure result"),
+                    caller_body,
+                )
+        else {
+            return Ok(None);
+        };
+        self.scratch
+            .registers(entered)
+            .import_inputs(self.heap, body)?;
+        Ok(Some(match resolved {
+            ResolvedClosure::Active(_, body) => ClosureDispatch::Active(body),
+            ResolvedClosure::Retained(_) => ClosureDispatch::Retained,
+        }))
     }
 
     #[inline(never)]
@@ -211,14 +234,17 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        let frame = self
+        let (frame, stored) = self
             .enter_closure(caller, caller_body, instruction, receiver, from_native)
             .inspect_err(|_| {
                 // The caller still owns the receiver and arguments. Its
                 // suspended mask becomes valid only after handoff.
                 self.publish_pc(caller.pc);
             })?;
-        self.materialize_captures(frame, receiver)
+        if stored {
+            self.materialize_captures(frame, receiver)?;
+        }
+        Ok(())
     }
 
     /// On error the caller is still current. Once admitted, capture
@@ -230,9 +256,9 @@ impl Execution<'_> {
         instruction: &PreparedInstruction,
         receiver: GcSlot,
         from_native: bool,
-    ) -> Result<CallFrame, Fault> {
+    ) -> Result<(CallFrame, bool), Fault> {
         let target = if from_native
-            && let Some((index, None)) = Self::active_closure(
+            && let Some(resolved) = Self::active_closure(
                 self.image,
                 self.heap,
                 caller_body,
@@ -240,11 +266,7 @@ impl Execution<'_> {
                 instruction,
                 receiver,
             ) {
-            ResolvedClosure {
-                index,
-                body: self.image.code.body(index).ok_or(Fault::InvalidCallable)?,
-                retained: None,
-            }
+            resolved
         } else {
             // SAFETY: the caller keeps the receiver live through admission and handoff.
             unsafe {
@@ -257,15 +279,22 @@ impl Execution<'_> {
             .extension()
             .closure_result()
             .expect("verified closure result");
-        let index = target.index;
-        let retained = target.retained.cloned();
-        let body = retained.as_ref().map_or_else(
-            || self.image.code.resolved(index).function(),
-            |s| s.body.function(),
-        );
+        let selected;
+        let (index, body, retained) = match target {
+            ResolvedClosure::Active(index, body) => (index, body, None),
+            ResolvedClosure::Retained(lease) => {
+                // Conversion may collect and invalidate the heap table loan.
+                selected = lease.clone();
+                (
+                    selected.body.local(),
+                    selected.body.function(),
+                    Some(&selected),
+                )
+            }
+        };
         if caller_body.needs_transfer(body) {
             let prefix = body.closure_captures.map_or(0, |counts| counts[0]);
-            self.prepare_arguments(caller, Some(body), instruction.b(), prefix)?;
+            self.prepare_arguments(caller, caller_body, Some(body), instruction.b(), prefix)?;
         }
         let call = CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .reserve(
@@ -274,13 +303,16 @@ impl Execution<'_> {
                     index,
                     body,
                     prefix: capture_prefix(self.heap, receiver, body)?,
-                    retained: retained.clone(),
+                    retained: retained.cloned(),
                 },
                 ReturnTo::Caller(result),
                 self.limits,
             )?;
         self.check_reserved_call_stack(&call, body, from_native)?;
-        Ok(call.enter(self.scratch, &self.image.code))
+        Ok((
+            call.enter(self.scratch, Some(caller_body), body),
+            body.stored_captures().is_some(),
+        ))
     }
 
     /// Entry has already rooted the physical reference prefix, including
@@ -467,65 +499,61 @@ fn capture_prefix<'a>(
     Ok(prefix)
 }
 
-pub(super) struct ResolvedClosure<'a> {
-    pub(super) index: BodyIndex,
-    pub(super) body: &'a PreparedFunc,
-    pub(super) retained: Option<&'a Selection>,
+pub(super) enum ClosureDispatch<'a> {
+    Active(&'a PreparedFunc),
+    Retained,
+}
+
+pub(super) enum ResolvedClosure<'image, 'heap> {
+    Active(BodyIndex, &'image PreparedFunc),
+    Retained(&'heap Selection),
+}
+
+fn generated<'image, 'heap>(
+    image: &'image Revision,
+    selection: &'heap Selection,
+) -> ResolvedClosure<'image, 'heap> {
+    if selection.image_id() == image.image_id()
+        && let Some(index) = selection.body.function().native_index
+        && let Some(body) = image.code.body(index)
+    {
+        return ResolvedClosure::Active(index, body);
+    }
+    ResolvedClosure::Retained(selection)
 }
 
 /// # Safety
 /// The receiver must be a live slot from this heap.
-pub(super) unsafe fn resolve_closure<'a>(
-    image: &'a Revision,
-    heap: &'a GcHeap,
+pub(super) unsafe fn resolve_closure<'image, 'heap>(
+    image: &'image Revision,
+    heap: &'heap GcHeap,
     receiver: GcSlot,
     matches_signature: impl FnOnce(&Signature) -> bool,
-) -> Result<ResolvedClosure<'a>, Fault> {
+) -> Result<ResolvedClosure<'image, 'heap>, Fault> {
     // SAFETY: the receiver is live and this lookup cannot collect.
     let target = unsafe { heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
-    check_callable(image, target, matches_signature)
-}
-
-fn check_callable<'a>(
-    image: &'a Revision,
-    target: Callable<&'a Selection>,
-    matches_signature: impl FnOnce(&Signature) -> bool,
-) -> Result<ResolvedClosure<'a>, Fault> {
-    let (index, body, retained) = match target {
+    match target {
         Callable::Named(slot) => {
             let (index, body) = image
                 .code
                 .direct_target(slot)
                 .ok_or(Fault::InvalidCallable)?;
-            if body.closure_captures.is_some() {
+            if body.closure_captures.is_some() || !matches_signature(&body.signature) {
                 return Err(Fault::InvalidCallable);
             }
-            (index, body, None)
+            Ok(ResolvedClosure::Active(index, body))
         }
         Callable::Generated(selection) => {
             let body = selection.body.function();
             if selection.descriptors.lineage_id() != image.code.lineage_id()
                 || body.closure_captures.is_none()
+                || !matches_signature(&body.signature)
             {
                 return Err(Fault::InvalidCallable);
             }
-            if selection.image_id() == image.image_id()
-                && let Some(native) = body.native_index
-            {
-                (native, body, None)
-            } else {
-                (selection.body.local, body, Some(selection))
-            }
+            Ok(generated(image, selection))
         }
-    };
-    if !matches_signature(&body.signature) {
-        return Err(Fault::InvalidCallable);
     }
-    Ok(ResolvedClosure {
-        index,
-        body,
-        retained,
-    })
 }
 
 #[cfg(test)]

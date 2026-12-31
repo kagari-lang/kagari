@@ -74,11 +74,7 @@ impl Published {
             .active_funcs
             .get(slot.index())
             .ok_or(PublicPathError::InvalidGraph)?;
-        let function = binding
-            .target
-            .unit
-            .body(binding.target.local)
-            .ok_or(PublicPathError::InvalidGraph)?;
+        let function = binding.target.function();
         let labels = binding.labels.as_deref();
         Ok(FunctionMetadata {
             declaration: identity.declaration.clone(),

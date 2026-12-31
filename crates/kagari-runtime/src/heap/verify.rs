@@ -29,7 +29,7 @@ impl From<&Selection> for Selected {
     fn from(selection: &Selection) -> Self {
         Self {
             unit: Arc::as_ptr(&selection.body.unit).addr(),
-            local: selection.body.local.index(),
+            local: selection.body.local().index(),
             descriptors: Arc::as_ptr(&selection.descriptors).addr(),
         }
     }

@@ -86,10 +86,7 @@ impl SlotPlan {
             let wire = body.index() as usize;
             bindings.push(ActiveSlot {
                 labels: labels.get_mut(wire).and_then(Option::take),
-                target: BodyRef {
-                    unit: Arc::clone(&owners[wire]),
-                    local: body,
-                },
+                target: BodyRef::new(&owners[wire], body),
                 uniform_transport: true,
                 named_callable: named.contains(&FunctionRef::new(wire)),
                 introduced_in: image_id,

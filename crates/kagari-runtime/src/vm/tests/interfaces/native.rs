@@ -729,7 +729,7 @@ fn native_method_commits_a_complete_tuple_for_vm_and_machine_callers() {
             // the outgoing window up to the moment it returns.
             execution.scratch.refs[op.a() as usize] = execution.scratch.refs[0];
             execution.scratch.scalars[start..start + 2].fill(99);
-            let reply = execution.call_interface(frame, &op, InterfaceMode::Native(None));
+            let reply = execution.call_interface(frame, body, &op, InterfaceMode::Native(None));
             let expected = if reading < 0 {
                 assert!(matches!(
                     reply,
@@ -850,7 +850,7 @@ pub fn call_lock(locker: Locker) {
         execution.scratch.refs[op.a() as usize] = execution.scratch.refs[0];
         let parent = execution.scratch.guard_mark();
         let reply = execution
-            .call_interface(frame, &op, InterfaceMode::Native(Some(parent)))
+            .call_interface(frame, body, &op, InterfaceMode::Native(Some(parent)))
             .unwrap();
         assert!(matches!(
             reply,
@@ -877,7 +877,7 @@ pub fn call_lock(locker: Locker) {
         );
         let inner = execution.scratch.guard_mark();
         execution.scratch.guard_floor = inner;
-        let stale = execution.call_interface(frame, &op, InterfaceMode::Native(Some(parent)));
+        let stale = execution.call_interface(frame, body, &op, InterfaceMode::Native(Some(parent)));
         assert!(matches!(stale, Err(Fault::InvalidEntry)));
         execution.scratch.guard_floor = parent;
         execution.release_guards_to(parent);

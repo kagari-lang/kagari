@@ -93,7 +93,7 @@ fn skipped_initializer_keeps_its_recipe_and_uses_current_calls_until_ready_or_fa
         let read = b.next.bind_named(&read_identity).unwrap();
         let b_id = b.next.revision.image_id();
         let recipe = b.next.revision.static_recipe(0);
-        let initializer = recipe.body.local;
+        let initializer = recipe.body.local();
         let old = Arc::downgrade(&recipe.body.unit);
         let seed = b.next.function_ref(&seed_identity).unwrap();
         let seed_body = b.next.revision.body_index(seed).unwrap();
@@ -302,7 +302,7 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let cancel = CancellationToken::default();
     let mut cancelled_inside = false;
     let recipe = image.revision.static_recipe(0);
-    let initializer = recipe.body.local;
+    let initializer = recipe.body.local();
     let inside = observed(&mut vm, &read, &cancel, |_, scratch, frame, op| {
         if matches!(frame.destination(), ReturnTo::Static(_)) && op == Opcode::CallDirect {
             assert_eq!(frame.body, initializer);

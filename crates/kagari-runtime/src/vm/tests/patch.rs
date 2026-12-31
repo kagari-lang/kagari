@@ -308,7 +308,7 @@ fn unchanged_factory_selects_the_adopted_epoch_and_keeps_local_children() {
     let child = unsafe { vm.heap.generated_target(slot, vm.view.revision.image_id()) }
         .unwrap()
         .body
-        .local;
+        .local();
     assert_eq!(vm.view.revision.epoch(), 1);
     let factory = vm
         .view

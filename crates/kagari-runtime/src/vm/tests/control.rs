@@ -120,7 +120,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
                 .code
                 .resolved(image.revision.body_index(entry).unwrap())
                 .body
-                .local,
+                .local(),
             back_edge_pc
         )
     );
@@ -215,7 +215,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 let location = error.location.unwrap();
                 assert_eq!(
                     location.body,
-                    image.revision.code.resolved(entry_body).body.local
+                    image.revision.code.resolved(entry_body).body.local()
                 );
                 assert_eq!(*location.function, identities[index]);
                 let body = image.revision.code.body(entry_body).unwrap();

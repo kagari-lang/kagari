@@ -328,6 +328,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let call = body.instruction(call_pc);
         execution
             .admit_script_call(
+                body,
                 execution.call_handoff(caller, [call.a(), call.b()]),
                 ScriptCall::direct(image, repeat_ref).unwrap(),
                 ResultSlot::Ref(1),
@@ -401,7 +402,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let completed = *execution.scratch.frames.last().unwrap();
         assert_eq!(body.word_pc(completed.pc), callee_return);
         assert!(matches!(
-            execution.return_to_caller(completed, returned).unwrap(),
+            execution.return_to_caller(completed, returned).unwrap().0,
             Reply::Value(Returned::Ref(slot)) if slot == array
         ));
         let resumed = *execution.scratch.frames.last().unwrap();

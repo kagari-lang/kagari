@@ -105,7 +105,7 @@ impl Execution<'_> {
             | Opcode::LoadStaticRef
             | Opcode::StoreStaticScalar
             | Opcode::StoreStaticRef => {
-                if !self.access_static(frame, instruction, Some(body))? {
+                if !self.access_static(frame, instruction, body, false)? {
                     return Ok(FrameEffect::EnteredFrame);
                 }
             }
@@ -128,6 +128,7 @@ impl Execution<'_> {
             Opcode::Await => {
                 match self.await_value(
                     frame,
+                    body,
                     instruction.a(),
                     instruction.await_result().expect("verified Await result"),
                 )? {
@@ -169,6 +170,7 @@ impl Execution<'_> {
                 self.check_cancel()?;
                 self.call_helper(
                     frame,
+                    body,
                     BodyIndex::new(instruction.script_target()),
                     [instruction.a(), instruction.b()],
                     instruction.direct_result().expect("verified helper result"),
