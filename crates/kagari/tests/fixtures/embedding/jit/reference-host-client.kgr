@@ -49,12 +49,16 @@ pub fn escape(player: Player) -> Player {
     middle(player)
 }
 
-struct Holder {
-    val value: Player,
+struct Holder<T> {
+    val value: T,
+}
+
+fn singleton<T>(player: T) -> [T] {
+    [player]
 }
 
 pub fn store_array(player: Player) -> i32 {
-    val players = [player];
+    val players = singleton(player);
     // Consume the array without sending a Host result through a Native index call.
     players.len() as i32
 }

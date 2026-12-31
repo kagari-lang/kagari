@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     db::{ProjectView, SemanticDb},
     resolver::resolved::ResolvedName,
+    tests::analyze_with_standard,
 };
 use kagari_hir::hir::ids::BodyOwner;
 use kagari_hir::hir::ids::FieldOwner;
@@ -44,6 +45,69 @@ fn unused_generic_storage_declarations_are_rejected_at_their_binders() {
     assert_eq!(binder.start, text.rfind('T').unwrap());
     assert_eq!(&text[binder.start..binder.end], "T");
     assert!(snapshot.check_program(id, &Default::default()).is_err());
+}
+
+#[test]
+fn host_storage_rejects_exposed_handles_at_each_script_storage_site() {
+    let text = include_str!("../../../tests/fixtures/typeck/host_storage_invalid.kgr");
+    let (snapshot, id) = analyze(text);
+    let file = snapshot.module(id).unwrap();
+    let analysis = file.analyze(&Default::default()).unwrap();
+    let diagnostics = analysis.diagnostics();
+    let mut spans = Vec::new();
+    for diagnostic in diagnostics {
+        assert_eq!(diagnostic.kind.code(), "E0406", "{diagnostic:?}");
+        assert!(matches!(
+            &diagnostic.kind,
+            DiagnosticKind::InvalidHostStorage { type_name } if type_name == "Player"
+        ));
+        let span = diagnostic.span.unwrap();
+        spans.push((span.start, &text[span.start..span.end]));
+    }
+    spans.sort_unstable();
+    assert_eq!(
+        spans.iter().map(|&(_, text)| text).collect::<Vec<_>>(),
+        [
+            "Handle",
+            "(T, (Player, i32))",
+            "Player",
+            "(bool, (i32, Player))",
+            "Player",
+            "(i32, (Player, bool))",
+            "player",
+            "other",
+            "(item, (player, true))",
+            "current()",
+            "(true, (player, item))",
+        ]
+    );
+    assert!(snapshot.check_program(id, &Default::default()).is_err());
+}
+
+#[test]
+fn host_storage_does_not_mistake_unresolved_types_for_handles() {
+    let (snapshot, id) = analyze("struct Record { val field: (i32, Missing) }");
+    let file = snapshot.module(id).unwrap();
+    let analysis = file.analyze(&Default::default()).unwrap();
+    let [diagnostic] = analysis.diagnostics() else {
+        panic!("{:?}", analysis.diagnostics());
+    };
+    assert!(matches!(
+        diagnostic.kind,
+        DiagnosticKind::UnknownTypeAnnotation { .. }
+    ));
+}
+
+#[test]
+fn host_storage_allows_opaque_types_temporaries_and_generic_stores() {
+    let source = SourceFile::new(
+        "host_storage_valid.kgr",
+        include_str!("../../../tests/fixtures/typeck/host_storage_valid.kgr"),
+    );
+    analyze_with_standard(&source)
+        .unwrap()
+        .into_checked()
+        .unwrap();
 }
 
 #[test]

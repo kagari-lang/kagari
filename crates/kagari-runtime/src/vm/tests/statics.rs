@@ -2,11 +2,18 @@ use crate::{code::tests::patch, compact::patch::Error};
 use kagari_bytecode::{
     edit::rewrite,
     patch::Error as PatchError,
+    program::{
+        contract::{BodyRole, Row, Static},
+        sections::Recipe,
+    },
     verify::{Rule, VerifyError},
 };
 use std::sync::Arc;
 
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
+    statics::StaticContract,
+};
 
 use crate::{
     code::{LinkError, NamedEntry},
@@ -14,14 +21,48 @@ use crate::{
 };
 
 use super::{
-    CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Opcode,
-    Published, RuntimeLimits, Scratch, SharedProgram, Value, VerifiedCompactProgram, Vm,
-    assert_idle, compile_as, compile_draft, verify,
+    CallFrame, CancellationToken, CompactProgram, DefinitionKind, Execution, ExecutionError, Fault,
+    FunctionRef, GcHeap, Opcode, Published, RuntimeLimits, Scratch, SharedProgram, Ty, Value,
+    VerifiedCompactProgram, Visibility, Vm, add_body, assert_idle, compile_as, compile_draft,
+    verify,
 };
 
 const RELOAD: &str = include_str!("../../../tests/fixtures/compact-kernel-static-reload.kgr");
 const STATE: &str = include_str!("../../../tests/fixtures/compact-kernel-static-state.kgr");
 const RELOAD_URI: &str = "compact-kernel-static-reload.kgr";
+
+pub(super) fn add_initializer(program: &mut CompactProgram, name: &str, ty: Ty) -> (usize, u32) {
+    let index = add_body(program, name, ty.clone());
+    let module = &mut program.modules[0];
+    let declaration = program.functions[index]
+        .identity
+        .declaration
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Static, name, 0)
+        .unwrap();
+    let slot = module.statics.len() as u32;
+    module.statics.push(Static {
+        arguments: vec![],
+        permitted: None,
+        contract: StaticContract {
+            supplier: module.identity.clone(),
+            declaration,
+            name: name.into(),
+            ty,
+            mutable: false,
+            visibility: Visibility::Private,
+        },
+        initializer: FunctionRef::new(index),
+    });
+    program.functions[index].role = BodyRole::Initializer;
+    program.reload.as_mut().unwrap().recipes.push(Recipe {
+        cell: Row::new(program.root, slot as usize),
+        direct: name.as_bytes().to_vec(),
+        bindings: vec![],
+    });
+    (index, slot)
+}
 
 fn identity(product: &CompactProgram, name: &str) -> ConcreteFunctionIdentity {
     product

@@ -9,7 +9,7 @@ use crate::{
         body::{BodyChecker, BodyContract},
         completion,
         state::TypeCheckState,
-        ty::{display_type, resolve_type},
+        ty::{check_script_storage, display_type, resolve_type},
     },
     types::TyExt,
 };
@@ -64,6 +64,11 @@ pub(super) fn signatures(
                     .with_span(lowered.module.type_ref_span(annotation)),
                 );
             }
+            check_script_storage(
+                &ty,
+                || lowered.module.type_ref_span(annotation),
+                diagnostics,
+            );
             ty
         } else {
             diagnostics.push(

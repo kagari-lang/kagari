@@ -5,13 +5,18 @@ use crate::{
     declarations::Declarations,
     typeck::{
         state::TypeCheckState,
-        ty::{TypeContext, display_type, needs_type_diagnostic, resolve_type_in},
+        ty::{
+            TypeContext, check_script_storage, display_type, needs_type_diagnostic, resolve_type_in,
+        },
     },
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     collections::HashMap,
-    hir::{ids::TypeRefId, item::Module},
+    hir::{
+        ids::{FieldOwner, TypeRefId},
+        item::Module,
+    },
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::Ty;
@@ -85,6 +90,9 @@ pub(super) fn check(
                 diagnostics,
                 cancel,
             );
+            if matches!(field.id.owner(), FieldOwner::Struct(_)) {
+                check_script_storage(&ty, || module.type_ref_span(field.ty), diagnostics);
+            }
             type_table.insert_field_type(field.id, ty);
         }
     }
@@ -116,7 +124,7 @@ pub(super) fn check(
             }
             for payload in &variant.payload {
                 cancel.check()?;
-                member_type(
+                let ty = member_type(
                     module,
                     *payload,
                     TypeContext {
@@ -129,6 +137,7 @@ pub(super) fn check(
                     diagnostics,
                     cancel,
                 );
+                check_script_storage(&ty, || module.type_ref_span(*payload), diagnostics);
             }
         }
     }

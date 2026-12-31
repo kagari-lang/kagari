@@ -43,7 +43,10 @@ use crate::{
     },
 };
 
-use super::{GcSlot, assert_idle, core_native, function};
+use super::{
+    GcSlot, Operands, ResultSlot, SlotType, add_body, assert_idle, core_native, emit, function,
+    statics::add_initializer,
+};
 
 const URI: &str = "compact-kernel-host.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-host.kgr");
@@ -635,6 +638,20 @@ fn check_range_capture(
     ParkedChain::capture(execution, awaited).unwrap();
 }
 
+fn assert_generic_storage(
+    vm: &Vm,
+    result: Result<Value, ExecutionError>,
+    callee: &str,
+    opcode: Opcode,
+) {
+    // The generic application owns the faulting instruction, not its caller.
+    let location = result.as_ref().err().unwrap().location.as_ref().unwrap();
+    assert_eq!(location.image_id, vm.view.revision.image_id());
+    assert_eq!(location.function.declaration.name(), Some(callee));
+    let code = vm.view.revision.code.select(location.body);
+    assert_host_storage(code, result, opcode);
+}
+
 #[test]
 fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects() {
     let cancel = CancellationToken::default();
@@ -655,15 +672,15 @@ fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects
     let args = [Argument::Ref(&player)];
 
     let result = vm.run_named(&make, &args, &cancel);
-    assert_host_storage(entry_code(&vm, &make), result, Opcode::MakeArrayRef);
+    assert_generic_storage(&vm, result, "singleton", Opcode::MakeArrayRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 21);
 
     let result = vm.run_named(&repeat, &args, &cancel);
-    assert_host_storage(entry_code(&vm, &repeat), result, Opcode::ArrayRepeatRef);
+    assert_generic_storage(&vm, result, "triple", Opcode::ArrayRepeatRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 22);
 
     let result = vm.run_named(&nested, &args, &cancel);
-    assert_host_storage(entry_code(&vm, &nested), result, Opcode::MakeArrayRef);
+    assert_generic_storage(&vm, result, "singleton", Opcode::MakeArrayRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 23);
     // The same capability behind a closure edge is opaque to ordinary storage.
     assert_eq!(run_scalar(&mut vm, &opaque, &args, &cancel), 23);
@@ -752,11 +769,64 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
     assert_eq!(reflected(&mut vm).1, 0);
 }
 
+// E0406 excludes this static from Script, but Compact can still express
+// INITIALIZED: Player = fetch_player() and the read of INITIALIZED.hp.
+fn host_static_fixture(cancel: &CancellationToken) -> AuthoredHost {
+    let mut fixture = storage_fixture(cancel);
+    let mut program = wire::decode(&fixture.bytes, cancel).unwrap();
+    let fetch = program
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some("fetch_player"))
+        .unwrap();
+    let player = program.functions[fetch].signature.result.clone();
+    let (initializer, slot) = add_initializer(&mut program, "INITIALIZED", player.clone());
+    let body = &mut program.functions[initializer];
+    body.refs.push(SlotType::Value(player.clone()));
+    emit(
+        body,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 0,
+            target: fetch as u32,
+            result: ResultSlot::Ref(0),
+        },
+    );
+    emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+
+    let int = Ty::builtin(BuiltinType::I32);
+    let reader = add_body(&mut program, "initialized_hp", int.clone());
+    let body = &mut program.functions[reader];
+    body.refs.push(SlotType::Value(player));
+    body.scalars.push(SlotType::Value(int));
+    emit(
+        body,
+        Opcode::LoadStaticRef,
+        Operands::Index {
+            reg: 0,
+            index: slot,
+        },
+    );
+    emit(
+        body,
+        Opcode::HostGetFieldScalar,
+        Operands::Field {
+            receiver: 0,
+            value: 0,
+            field: 0,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    fixture.bytes = wire::encode(&program, cancel).unwrap();
+    fixture
+}
+
 #[test]
 fn static_initializer_returning_a_host_fails_once_without_undoing_effects() {
     let cancel = CancellationToken::default();
     let (mut vm, [supply, initialized_hp, read], schema) =
-        storage_fixture(&cancel).link(["supply", "initialized_hp", "read"], &cancel);
+        host_static_fixture(&cancel).link(["supply", "initialized_hp", "read"], &cancel);
     let handle = vm.insert_host(&schema, 40_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
     let args = [Argument::Ref(&player)];

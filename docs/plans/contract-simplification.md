@@ -2,7 +2,7 @@
 
 ## Status and links
 
-- **Status:** Active user-authorized multi-phase plan (**Phases 4–7** ready
+- **Status:** Active user-authorized multi-phase plan (**Phases 5–7** ready
   for phased implementation; **Phases 8–9** measurement-gated follow-ups).
 - **Related proposals:** [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Host interop and async](proposals/host-interop-and-async.md),
@@ -27,9 +27,8 @@ Remove high-cost over-strict internal rules without weakening Kagari's
 memory safety, Host capability authority, hot-reload continuity or zero-trust
 external artifact verification:
 
-3. **Concrete Host diagnostics & two-proof `no_host_handles` cliff removal
-   (Phases 4–6):** catch concrete direct/tuple-exposed Host storage in Sema
-   and eliminate actor-wide fast-path collapse once any Host handle is issued.
+3. **Split Host-free proofs (Phases 5–6):** eliminate actor-wide fast-path
+   collapse once any Host handle is issued.
 4. **Explicit `Execution` / `Debuggable` / `Tooling` diagnostic admission
    (Phase 7):** defer checked trap origin decoding on non-debugging runs and
    omit provider-only Debug materialization while keeping upfront Watch
@@ -51,21 +50,8 @@ external artifact verification:
 
 ## Key decisions and invariants
 
-### 3. Concrete Host diagnostics and split Host-free proofs (Phases 4–6)
+### 3. Split Host-free proofs (Phases 5–6)
 
-- **Phase 4 (Sema layout-independent concrete rule):** define a semantic
-  predicate for directly exposed or tuple-nested concrete `Host` types
-  (`Host -> prohibit`, `Tuple -> prohibit if any element prohibited`,
-  `Parameter / unresolved -> defer`). Reject at ordinary Script storage sites
-  in [`typeck/check/fields.rs`](../../crates/kagari-sema/src/typeck/check/fields.rs)
-  (distinguishing Script structs from Native/Host field declarations, plus
-  enum payloads), [`typeck/check/statics.rs`](../../crates/kagari-sema/src/typeck/check/statics.rs),
-  and [`typeck/body.rs`](../../crates/kagari-sema/src/typeck/body.rs) (concrete
-  non-empty array literals and `[host; n]` repeats including `n = 0`). Keep
-  generic definitions, function signatures, `Option<Host>` / `Result<Host, E>`
-  as types (`verify/layout.rs` already boxes them), temporary tuples, and
-  empty `[]` valid. Keep runtime `HostStorage` traps and completed operand
-  effects for generic instantiations and source-free Compact products.
 - **Phase 5 (Proof A — ordinary storage safety):** extend/reuse
   `opaque_storage_reference` and `opaque_inputs` (closures, interfaces,
   arrays and structs are already opaque for ordinary storage; add recursively
@@ -116,7 +102,7 @@ external artifact verification:
 
 ## Remaining steps and acceptance
 
-Execute Phases 4–7 in order, one independently reviewable commit per phase,
+Execute Phases 5–7 in order, one independently reviewable commit per phase,
 updating owning specs before behavior changes and running local acceptance
 (`check_structure.py`, `check_docs.py`, `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`)
@@ -124,7 +110,6 @@ plus targeted regressions at every checkpoint.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **4** | Layout-independent Sema concrete Host diagnostics (`host-interop.md`) | Direct & tuple-nested concrete Host in Script structs/enums/statics/non-empty arrays/repeats rejected in Sema; generic definitions, `Option<Host>`/`Result<Host, E>` signatures, temporary tuples & empty `[]` valid; runtime `HostStorage` effect-before-trap (`21..24`, failed static init, source-free Compact) preserved via generic/source-free fixtures. |
 | **5** | Proof A ordinary-storage reuse across VM stores, enum construction & JIT `ArrayRepeatRef` (`bytecode.md`, `jit.md`) | Host issuance no longer disables proven-safe VM stores, `DirectRef`/`NestedEnum` or JIT `repeat_ref`; `PreparedInstruction` remains 12 B; AArch64 `segment.s` synced; `vm/tests/host.rs:986–1019` updated to use valid potentially Host-bearing carriers while keeping dynamic guard tests. |
 | **6** | Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & `check_parkable` | Pure-script closures scalar-replace with live `HostHandle`s; recursive Host-free types proven; `Cell`/open `Interface`/unknown closure/mutable alias stay dynamic; parked GC roots keep all Host-free edges; hot-reload patch recomputes changed closure proofs without leaking across versions. |
 | **7** | `Execution` / `Debuggable` / `Tooling` diagnostic admission (`bytecode/encoding.md`, `bytecode.md`, `artifacts.md`, `error-reporting.md`, `debugger.md`) | Differential eager-vs-lazy trap origin parity (including counted-loop poll PCs, cancellation retry, retained old images); malformed outer F6 rejected; malformed vs unprovable Watch degradation preserved; `Debuggable` inspection tests green; provider-only Core/Std skips Debug materialization. |

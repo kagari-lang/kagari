@@ -1,0 +1,45 @@
+host struct Player;
+
+host struct World {
+    val player: Player,
+}
+
+native struct View {
+    val player: Player,
+}
+
+struct Record<T> {
+    val value: T,
+    val items: [Player],
+    val maybe: Option<Player>,
+    val outcome: Result<Player, i32>,
+}
+
+enum Event<T> {
+    Data((T, i32)),
+}
+
+static val EMPTY: [Player] = [];
+
+fn stop() -> ! {
+    loop {}
+}
+
+fn no_value() -> [Player] {
+    [stop(); 0]
+}
+
+fn store<T>(value: T) -> [T] {
+    val repeated = [value; 2];
+    [value]
+}
+
+fn allowed(player: Player, maybe: Option<Player>, outcome: Result<Player, i32>) -> (
+    Player,
+    [Player],
+) {
+    val record = Record { value: player, items: [], maybe: maybe, outcome: outcome };
+    val event = Event::Data((player, 1));
+    val nested = [EMPTY];
+    (player, store(player))
+}

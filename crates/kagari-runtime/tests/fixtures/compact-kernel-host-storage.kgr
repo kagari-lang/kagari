@@ -6,22 +6,26 @@ pub fn read(player: Player) -> i32 {
     player.hp
 }
 
+fn singleton<T>(value: T) -> [T] {
+    [value]
+}
+
 pub fn make_array(player: Player) -> [Player] {
     player.hp = 21;
-    [player]
+    singleton(player)
 }
 
 pub fn store_nested(player: Player) {
     val value = ((player, 11), true);
     value[0][0].hp = 23;
-    val items = [value];
+    val items = singleton(value);
 }
 
-pub enum Record {
-    Entry((Player, i32)),
+pub enum Record<T> {
+    Entry((T, i32)),
 }
 
-pub fn wrap(player: Player) -> Record {
+pub fn wrap(player: Player) -> Record<Player> {
     player.hp = 24;
     Record::Entry((player, 11))
 }
@@ -38,9 +42,13 @@ pub enum Label {
     Replacement,
 }
 
+fn triple<T>(value: T) -> [T] {
+    [value; 3]
+}
+
 pub fn repeat_array(player: Player) {
     player.hp = 22;
-    val players = [player; 3];
+    val players = triple(player);
     players[0].hp = 99;
 }
 
@@ -81,14 +89,8 @@ pub fn supply(player: Player) {
     SUPPLIER = || player;
 }
 
-fn fetch_player() -> Player {
+pub fn fetch_player() -> Player {
     val player = SUPPLIER();
     player.hp = player.hp + 1;
     player
-}
-
-static val INITIALIZED: Player = fetch_player();
-
-pub fn initialized_hp() -> i32 {
-    INITIALIZED.hp
 }

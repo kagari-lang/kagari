@@ -4,18 +4,13 @@ use std::{
     sync::Arc,
 };
 
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, TypedConstant},
-    program::{
-        ConstantOperand,
-        contract::{BodyRole, Row, Static},
-        sections::Recipe,
-    },
+    program::{CompactProgram, ConstantOperand, TypedConstant, contract::BodyRole},
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{abi::representation::SlotType, ids::FunctionRef, statics::StaticContract};
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_exec::abi::representation::SlotType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
@@ -26,7 +21,7 @@ use crate::{
     native::binding::{NativeBindings, typed},
     vm::{
         Argument, CallFrame, Execution, RuntimeLimits, Scratch, Value, Vm,
-        tests::{assert_idle, compile, function, parameter},
+        tests::{assert_idle, compile, function, parameter, statics::add_initializer},
     },
 };
 
@@ -41,39 +36,6 @@ const ARRAYS: &str = include_str!("../../../../tests/fixtures/compact-kernel-arr
 const PREFIX: &str = "outer";
 const OUT_REF: u32 = 4;
 const OUT_SCALAR: u32 = 2;
-
-fn add_initializer(program: &mut CompactProgram, name: &str, ty: Ty) -> (usize, u32) {
-    let index = add_body(program, name, ty.clone());
-    let module = &mut program.modules[0];
-    let declaration = program.functions[index]
-        .identity
-        .declaration
-        .parent()
-        .unwrap()
-        .child(DefinitionKind::Static, name, 0)
-        .unwrap();
-    let slot = module.statics.len() as u32;
-    module.statics.push(Static {
-        arguments: vec![],
-        permitted: None,
-        contract: StaticContract {
-            supplier: module.identity.clone(),
-            declaration: declaration.clone(),
-            name: name.into(),
-            ty,
-            mutable: false,
-            visibility: Visibility::Private,
-        },
-        initializer: FunctionRef::new(index),
-    });
-    program.functions[index].role = BodyRole::Initializer;
-    program.reload.as_mut().unwrap().recipes.push(Recipe {
-        cell: Row::new(program.root, slot as usize),
-        direct: name.as_bytes().to_vec(),
-        bindings: vec![],
-    });
-    (index, slot)
-}
 
 fn reentry_product() -> (CompactProgram, NativeBindings) {
     let mut program = empty_product("native-reentry-banks");

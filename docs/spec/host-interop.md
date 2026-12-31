@@ -219,6 +219,17 @@ loan on the same registration. A live reservation blocks removal.
 Readonly access constrains the selected alias. Another authorized alias
 may write when the loan permits it.
 
+Sema rejects concrete Host storage (`E0406`) in Script struct fields,
+enum payloads, statics, elements of nonempty array literals and repeated
+array values (even `[player; 0]`). Inspect the checked type itself and recurse
+only through tuple elements. For example, `(T, (Player, i32))` exposes
+`Player`, but `T`, unresolved types and `[Player]` do not. Native and Host
+field declarations, function signatures, temporary tuples, `Option<Player>`
+and `Result<Player, E>` as types, and an empty `[]` remain legal. This is not
+a generic bound or a layout test. Instantiation does not rerun the rule.
+Generic stores and independently verified source-free programs retain the
+runtime `HostStorage` fault after completed operand effects.
+
 The [runtime](../../crates/kagari-runtime/src/vm/host.rs) distinguishes
 ordinary storage from retention by a computation.
 

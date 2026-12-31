@@ -14,7 +14,7 @@ use crate::{
         scalar::ScalarValue,
         state::TypeCheckState,
         trait_solver::{BODY_SEARCH_LIMITS, BoundScope, TraitSolver},
-        ty::TypeContext,
+        ty::{TypeContext, check_script_storage},
     },
     types::TyExt,
 };
@@ -445,6 +445,26 @@ impl<'a> BodyChecker<'a> {
         !ty.is_never()
     }
 
+    fn infer_array_element(
+        &mut self,
+        expr: ExprId,
+        env: &mut BodyTypeEnv,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let source = self.infer_expr_type_expected(expr, env, expected);
+        // Never borrows the expected type for coercion but produces no value to store.
+        let diverges = source.is_never();
+        let element = self.apply_interface_coercion(expr, source, expected, env);
+        if !diverges && !self.mode.is_solving() {
+            check_script_storage(
+                &element,
+                || self.lowered.module.expr_span(expr),
+                self.diagnostics,
+            );
+        }
+        element
+    }
+
     fn infer_expr_type_expected_inner(
         &mut self,
         expr_id: ExprId,
@@ -722,7 +742,7 @@ impl<'a> BodyChecker<'a> {
             } => self.infer_collection(expr_id, *target, *form, *operands, env, expected),
             ExprKind::ArrayRepeat { value, count } => {
                 let member = expected.and_then(Ty::array_element);
-                let element = self.infer_expr_with_coercion(*value, env, member);
+                let element = self.infer_array_element(*value, env, member);
                 let length_type = Ty::builtin(BuiltinType::U64);
                 let actual = self.infer_expr_with_coercion(*count, env, Some(&length_type));
                 if self.conflicts(&actual, &length_type) {
@@ -751,8 +771,7 @@ impl<'a> BodyChecker<'a> {
                     if self.interrupted() {
                         return Ty::unknown();
                     }
-                    let ty =
-                        self.infer_expr_with_coercion(expr, env, member.or(element_ty.as_ref()));
+                    let ty = self.infer_array_element(expr, env, member.or(element_ty.as_ref()));
                     if !reachable {
                         continue;
                     }

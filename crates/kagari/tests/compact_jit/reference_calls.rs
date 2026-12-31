@@ -271,14 +271,17 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
     let capture_pc = opcode_pc(&product, "rejected_capture", Opcode::MakeClosure);
     let stores = [
-        ("store_array", Opcode::MakeArrayRef, "[player]"),
+        ("store_array", "singleton", Opcode::MakeArrayRef, "[player]"),
         (
+            "store_struct",
             "store_struct",
             Opcode::MakeStruct,
             "Holder { value: player }",
         ),
     ]
-    .map(|(name, opcode, expression)| (name, opcode_pc(&product, name, opcode), expression));
+    .map(|(name, body, opcode, expression)| {
+        (name, body, opcode_pc(&product, body, opcode), expression)
+    });
     let (engine, schema) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
         slice::from_ref(&contract),
@@ -386,20 +389,22 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
 
     // Each probe would return a scalar if the allocation succeeded: rejecting
     // a scoped result at the Rust boundary cannot mask a missed storage check.
-    for (name, pc, expression) in stores {
+    for (name, body, pc, expression) in stores {
         let store = program.bind_scoped::<i32, (), i32>(name, &schema).unwrap();
         let before = actor.jit_entries();
         let error = actor
             .scope_host_with_cancel(&store, &mut hp, (), &cancel)
             .unwrap_err();
-        assert_eq!(actor.jit_entries() - before, 1, "{name}");
+        // The generic array helper enters separately from its scoped caller.
+        let entries = if body == name { 1 } else { 2 };
+        assert_eq!(actor.jit_entries() - before, entries, "{name}");
         assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
         assert_eq!(
             error.to_string(),
             "direct Host capabilities cannot enter ordinary script storage"
         );
         let location = error.location().unwrap();
-        assert_eq!(location.function().declaration.name(), Some(name));
+        assert_eq!(location.function().declaration.name(), Some(body));
         assert_eq!(location.word_pc(), pc);
         assert_eq!(
             source_expression(
