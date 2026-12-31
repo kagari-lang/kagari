@@ -43,50 +43,7 @@ precise GC, Host borrow safety and zero-trust Compact boundaries.
 
 ## Key decisions and invariants
 
-### 1. Acyclic crate graph (`kagari-dap`) and feature gates
-
-Introduce a standalone `crates/kagari-dap` adapter crate shared by both the
-SDK (`EngineBuilder::with_debug_server`) and CLI (`kg dap` / `kg debug`),
-avoiding a circular SDK -> CLI dependency. DAP uses its own `Content-Length`
-framed request/response/event schema (not JSON-RPC) with integer wire IDs
-mapped inside `kagari-dap`.
-
-```mermaid
-flowchart TD
-    IDE["IDE / DAP Client"]
-    DAP["kagari-dap<br/>DAP framing, stdio & TCP, wire ID maps"]
-    SDK["kagari SDK<br/>EngineBuilder, Debuggable policy, source catalog"]
-    CLI["kagari-cli<br/>kg dap / kg debug, output isolation"]
-    EP["Runtime DebugEndpoint<br/>Bounded commands/events + wakeup"]
-    VM["Actor-local Vm::DebugController"]
-    FAST["Fast dispatch / normal JIT & ARM64"]
-    DBG["Instrumented interpreter + StopLoop"]
-
-    IDE <--> DAP
-    SDK -. "feature: debug-server" .-> DAP
-    CLI --> DAP
-    CLI --> SDK
-    SDK --> EP
-    CLI --> EP
-    DAP <--> EP
-    EP <--> VM
-    VM --> FAST
-    VM --> DBG
-```
-
-- **Feature graph** (verified in `scripts/check_features.py`):
-  `kagari-runtime/debugger`, `kagari/debugger = ["kagari-runtime/debugger"]`,
-  `kagari/debug-server = ["debugger", "dep:kagari-dap"]` (non-Wasm targets).
-  `kagari-dap` depends only on `kagari-runtime` (`features = ["debugger"]`)
-  plus `serde`/`serde_json` — never `kagari`, `kagari-cli`, `kagari-compiler`
-  or `kagari-stdlib`. Keep minimal SDK, Web and Runtime-all-features builds
-  free of DAP and compiler dependencies.
-- **stdio & TCP boundaries:** `kg dap` reserves `stdout` exclusively for DAP
-  framing (routing Script output to DAP `output` events via Std output
-  bindings, never reading Script stdin from the DAP stream). Embedded TCP
-  attach is disabled by default, loopback-bound by default, enforces bounded
-  queues/payloads, and binds **one selected actor per DAP session** so
-  `all_threads_stopped: true` is exact.
+See [DAP transport](../spec/debugger.md#adapter-boundary) for isolation and framing.
 
 See [actor control](../spec/debugger.md#actor-control) for dispatch and stop lifetime.
 
@@ -131,7 +88,6 @@ before changing behavior. Keep `D03` and `D04` deferred.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **D02.1 · `kagari-dap` crate** | Standalone DAP crate (`Content-Length` framing, capabilities, integer wire ID maps, stdio & loopback TCP transports, request/queue budgets, shutdown/detach). | In-memory protocol transcript tests and `check_features.py` isolation (minimal SDK, `debugger`, `debug-server`, Web, Runtime) pass. |
 | **D02.2 · SDK & CLI integration** | Optional `kagari/{debugger,debug-server}`, `EngineBuilder::with_debug_server`, default `Debuggable` + `OptLevel::Debug` launch policy, validated source catalog, `kg dap` / `kg debug` with isolated stdio output. | Launch & loopback TCP attach tests pass; artifact URIs never read arbitrary host paths; `Execution`-only vs `Debuggable` vs `Release` capabilities verified. |
 | **D02.3 · Async threads & reload** | Active + parked task threads (`TaskId`/sync ID), step preservation across `await`, **active-`Execution` parked inspection** (forced-GC safe), reload breakpoint re-resolution without mid-stop adoption, session `sourceReference` catalog. | Forced GC while inspecting parked aggregate from a live stop, await resume without repeated operand effects, and live reload while stopped pass. |
 | **D02.4 · Editor & acceptance** | VS Code `package.json` launch/attach wiring, loopback TCP & source-free smoke tests, 8-configuration performance matrix, plus local `check_structure.py`, `check_docs.py`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`. | All mandatory adversarial scenarios and performance gates below pass; promote shipped contracts to `spec/debugger.md` and `architecture.md`. |

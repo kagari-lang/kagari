@@ -1,4 +1,4 @@
-"""Keep the isolated JIT policies and Web cancellation graph checks fail-closed."""
+"""Keep JIT, debugger and cancellation graph checks fail-closed."""
 
 from pathlib import Path
 import sys
@@ -30,6 +30,21 @@ kagari-exec v0.0.0|cancellation (*)
 WEB_SOURCE_CANCEL_GRAPH = WEB_ARTIFACT_CANCEL_GRAPH.replace(
     "kagari-web v0.0.0|cancellation", "kagari-web v0.0.0|cancellation,source"
 ) + "kagari v0.0.0|cancellation,source,stdlib\nkagari-compiler v0.0.0|source\nkagari-source v0.0.0|\n"
+
+
+DAP_GRAPH = """kagari-dap v0.0.0|
+kagari-runtime feature "debugger"
+kagari-runtime v0.0.0|default,debugger (*)
+serde v1.0.0|derive
+serde_json v1.0.0|
+"""
+
+
+def dap_dependencies():
+    return [
+        {"name": name, "features": features, "kind": None, "optional": False, "target": None}
+        for name, features in (("kagari-runtime", ["debugger"]), ("serde", ["derive"]), ("serde_json", []))
+    ]
 
 
 class FeatureTests(unittest.TestCase):
@@ -97,27 +112,104 @@ class FeatureTests(unittest.TestCase):
                 self.assertTrue(call.kwargs["check"])
         self.assertIsNot(cargo.call_args_list[0].kwargs["env"], cargo.call_args_list[1].kwargs["env"])
 
+    def test_dap_checks_all_targets_features_and_dependency_kinds(self):
+        workspace = {"kagari-dap": {"dependencies": dap_dependencies()}}
+        with patch.object(check_features.subprocess, "check_output", return_value=DAP_GRAPH) as tree:
+            check_features.check_dap_boundary(self.output, workspace)
+        self.assertEqual(tree.call_args.args[0], [
+            "cargo", "tree", "--locked", "--offline", "-p", "kagari-dap", "--all-features",
+            "--target", "all", "--edges", "normal,build,dev,features", "--prefix", "none", "--format", "{p}|{f}",
+        ])
+
+    def test_dap_rejects_extra_missing_or_conditional_dependencies_before_resolution(self):
+        deps = dap_dependencies()
+        cases = [deps[:-1], deps + [deps[0]], deps + [{"name": "other", "kind": "dev"}],
+                 deps + [{"name": "other", "kind": "build"}]]
+        for change in ({"features": []}, {"features": ["debugger", "cancellation"]},
+                       {"kind": "dev"}, {"kind": "build"}, {"optional": True}, {"target": "cfg(unix)"}):
+            cases.append([deps[0] | change, *deps[1:]])
+        with patch.object(check_features.subprocess, "check_output") as tree:
+            for dependencies in cases:
+                with self.subTest(deps=dependencies), self.assertRaisesRegex(AssertionError, "kagari-dap"):
+                    check_features.check_dap_boundary(self.output, {"kagari-dap": {"dependencies": dependencies}})
+            tree.assert_not_called()
+
+    def test_dap_rejects_transitive_leaks_and_feature_labels_without_activation(self):
+        workspace = {"kagari-dap": {"dependencies": dap_dependencies()}}
+        for package in ("kagari", "kagari-cli", "kagari-compiler", "kagari-stdlib", "debugger"):
+            graph = (DAP_GRAPH.replace("default,debugger", "default") if package == "debugger"
+                     else DAP_GRAPH + f"{package} v0.0.0|default\n")
+            with self.subTest(package=package), \
+                    patch.object(check_features.subprocess, "check_output", return_value=graph), \
+                    self.assertRaisesRegex(AssertionError, package):
+                check_features.check_dap_boundary(self.output, workspace)
+
+    def test_minimal_sdk_rejects_dap_and_transitive_opt_ins(self):
+        graph = """kagari v0.0.0|
+kagari-runtime v0.0.0|default
+kagari-exec v0.0.0|default
+kagari-bytecode v0.0.0|
+kagari-core-image v0.0.0|
+kagari-image-data v0.0.0|
+"""
+        for dep, feature in (("kagari-dap", ""), ("kagari-runtime", "debugger"), ("kagari-exec", "cancellation")):
+            with self.subTest(dep=dep), patch.object(check_features.subprocess, "check_output",
+                    return_value=graph + f"{dep} v0.0.0|{feature} (*)\n") as tree, \
+                    self.assertRaisesRegex(AssertionError, f"sdk-interpreted.*{dep}.*{feature}"):
+                check_features.check_sdk_execution_boundaries(self.output, set(), set())
+            self.assertIn("--no-default-features", tree.call_args.args[0])
+            self.assertNotIn("--features", tree.call_args.args[0])
+
+    def test_default_cli_excludes_dap_debugger_and_cancellation_not_std_debug(self):
+        graph = """kagari-cli v0.0.0|default,jit
+kagari v0.0.0|source,std-debug,stdlib
+kagari-stdlib v0.0.0|debug
+kagari-runtime v0.0.0|default
+"""
+        check_features.check_debugger_isolation("cli-default", {"kagari-runtime": set(), "kagari-stdlib": {"debug"}})
+        for dep, feature in (("kagari-dap", ""), ("kagari-runtime", "debugger"), ("kagari", "cancellation")):
+            with self.subTest(dep=dep), patch.object(check_features, "check_executable_boundaries"), \
+                    patch.object(check_features, "check_dap_boundary"), \
+                    patch.object(check_features.subprocess, "check_output", side_effect=[
+                        '{"packages": []}', graph + f"{dep} v0.0.0|{feature}\n",
+                    ]) as tree, self.assertRaisesRegex(AssertionError, f"cli-default.*{dep}.*{feature}"):
+                check_features.check_crate_boundaries(self.output)
+            command = tree.call_args.args[0]
+            self.assertIn("kagari-cli", command)
+            self.assertFalse({"--features", "--all-features", "--no-default-features"} & set(command))
+
+    def test_runtime_all_features_rejects_dap(self):
+        with patch.object(check_features, "read_workspace_graph", side_effect=[set(), set(), {"kagari-dap"}]) as read, \
+                self.assertRaisesRegex(RuntimeError, "runtime.*kagari-dap"):
+            check_features.check_executable_boundaries(self.output)
+        self.assertEqual(read.call_args.args[2], "kagari-runtime")
+        self.assertEqual(read.call_args.kwargs["features"], ("--all-features",))
+        self.assertTrue(read.call_args.kwargs["all_targets"])
+
     def test_web_graphs_select_only_production_wasm_features(self):
         with patch.object(check_features.subprocess, "check_output", side_effect=[
             WEB_SOURCE_GRAPH,
             WEB_ARTIFACT_GRAPH,
             WEB_SOURCE_CANCEL_GRAPH,
             WEB_ARTIFACT_CANCEL_GRAPH,
+            WEB_SOURCE_GRAPH,
         ]) as tree:
             check_features.check_web_cancellation_boundaries(self.output)
 
-        self.assertEqual(tree.call_count, 4)
+        self.assertEqual(tree.call_count, 5)
         for index, (label, features, graph) in enumerate((
             ("source", ["--features", "source"], WEB_SOURCE_GRAPH),
             ("artifact-only", [], WEB_ARTIFACT_GRAPH),
             ("source-cancellation", ["--features", "source,cancellation"], WEB_SOURCE_CANCEL_GRAPH),
             ("artifact-only-cancellation", ["--features", "cancellation"], WEB_ARTIFACT_CANCEL_GRAPH),
+            ("default", [], WEB_SOURCE_GRAPH),
         )):
             with self.subTest(label=label):
                 call = tree.call_args_list[index]
                 self.assertEqual(call.args[0], [
                     "cargo", "tree", "--locked", "--offline", "-p", "kagari-web",
-                    "--no-default-features", *features, "--target", "wasm32-unknown-unknown",
+                    *([] if label == "default" else ["--no-default-features"]), *features,
+                    "--target", "wasm32-unknown-unknown",
                     "--edges", "normal,build,features", "--prefix", "none", "--format", "{p}|{f}",
                 ])
                 self.assertEqual(call.kwargs["timeout"], 120)
@@ -126,6 +218,13 @@ class FeatureTests(unittest.TestCase):
     def test_web_rejects_unexpected_or_missing_cancellation_and_artifact_frontend_leaks(self):
         # Feature-edge labels alone must not stand in for the resolved package mode.
         cases = (
+            ([WEB_SOURCE_GRAPH + "kagari-dap v0.0.0|\n"], "unexpected kagari-dap"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH + "kagari-runtime v0.0.0|debugger (*)\n"],
+             "kagari-runtime.*debugger unexpectedly enabled"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH, WEB_SOURCE_CANCEL_GRAPH + "kagari v0.0.0|debugger\n"],
+             "debugger unexpectedly enabled"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH, WEB_SOURCE_CANCEL_GRAPH, WEB_ARTIFACT_CANCEL_GRAPH,
+              WEB_SOURCE_GRAPH + "kagari-web v0.0.0|cancellation\n"], "kagari-web.*cancellation unexpectedly enabled"),
             ([WEB_SOURCE_GRAPH.replace("kagari-exec v0.0.0|", "")], "kagari-exec.*missing package"),
             ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH.replace("kagari-stdlib v0.0.0|", "")],
              "kagari-stdlib.*missing package"),

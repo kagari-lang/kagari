@@ -832,6 +832,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-dap"
+version = "0.1.0"
+dependencies = [
+ "kagari-runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kagari-derive"
 version = "0.1.0"
 dependencies = [

@@ -208,3 +208,17 @@ uninitialized, initializing, ready and failed states without running code.
 Tools own presentation and transport. A location is not a continuation;
 an observed watch grants no permission to mutate a frame. Never transfer VM
 borrows, Host access, scratch storage or raw heap slots across the endpoint.
+
+`kagari-dap` serves one actor per session. DAP messages are UTF-8 JSON framed
+by `Content-Length` in bytes and a blank CRLF line, not JSON-RPC. Negotiate
+capabilities during initialize. Launch and attach use host-supplied targets;
+no request authorizes an arbitrary file read. Use positive session-local
+integer IDs, invalidate stop-local references on resume or replacement, and
+reject stale or unknown IDs. A stopped event covers the entire actor, not
+other actors in the installation. Unsupported requests fail explicitly.
+
+Bound headers, payloads, outstanding messages and wire tables. A saturated
+output queue must not strand a paused actor. EOF, framing errors, disconnect
+and server shutdown release the session without exiting the process. TCP is
+opt-in and restricted to loopback. Stdio dedicates both streams to DAP;
+script output is an output event, not raw protocol bytes.
