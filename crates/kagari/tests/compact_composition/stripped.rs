@@ -23,12 +23,12 @@ use kagari_runtime::compact::{
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{
-    language::binding::range_declaration,
+    language::binding::{bounded_range, range_declaration},
     range::RangeKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, slice};
 
 pub(super) fn build(session: &SourceSession, uri: &str, source: &str) -> CompactArtifact {
     let checked = session
@@ -277,5 +277,122 @@ fn stripped_range_patch_publishes_first_string_layout_atomically() {
             .reflect_get_field::<StringRoot>(&span, name, &cancel)
             .unwrap();
         assert_eq!(actor.string(&value).unwrap(), expected);
+    }
+}
+
+#[test]
+fn stripped_range_edits_match_fresh_builds_and_keep_the_last_protocol_user_alive() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/reload/range-loop.kgr");
+    const URI: &str = "memory:///range-loop.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let original = session
+        .compile_source(SourceFile::new(URI, SOURCE))
+        .unwrap();
+    let bytes = export(&original, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+
+    // Each change edits only the loop, the generic call site or the ordinary
+    // callee. A retained closure must keep the loop selected when it was saved.
+    let manual = SOURCE.replace("    10", "    20").replace(
+        "for n in start..5 {",
+        "val cursor = (start..5).iter(); while val Some(n) = cursor.next() {",
+    );
+    let closed = SOURCE
+        .replace("    10", "    30")
+        .replace("start..5", "start..=5");
+    let wide = SOURCE
+        .replace("    10", "    40")
+        .replace("start..5", "(start as u64)..=6u64")
+        .replace(
+            "            result += n;",
+            "            result += n as i32;",
+        )
+        .replace("total(0..3)", "total([7, 11])");
+    let versions = [
+        (&manual[..], 33, 30),
+        (&closed[..], 48, 40),
+        (&wide[..], 79, 50),
+        (SOURCE, 23, 20),
+    ]
+    .map(|(source, expected, saved)| {
+        let full = build(&session, URI, source).to_bytes(&cancel).unwrap();
+        (source, expected, saved, full)
+    });
+    let first = load(&versions[0].3, &cancel);
+    let open = first
+        .program()
+        .functions
+        .iter()
+        .find(|f| {
+            f.identity.declaration.name() == Some("iter")
+                && matches!(f.signature.params.as_slice(), [ty] if bounded_range(ty).is_some())
+        })
+        .unwrap();
+    let next = first
+        .program()
+        .functions
+        .iter()
+        .find(|f| {
+            f.identity.declaration.name() == Some("next")
+                && f.signature.params.as_slice() == slice::from_ref(&open.signature.result)
+        })
+        .unwrap();
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        let program = engine
+            .link(load(&bytes, &cancel), &cancel)
+            .unwrap()
+            .into_shared();
+        let installed = |id| {
+            program
+                .patch_base()
+                .directory()
+                .unwrap()
+                .signature(id)
+                .is_some()
+        };
+        for method in [open, next] {
+            assert!(!installed(&method.identity));
+        }
+        let fresh = program.bind::<(i32,), i32>("fresh").unwrap();
+        let save = program.bind::<(i32,), ()>("save").unwrap();
+        let saved = program.bind::<(), i32>("saved").unwrap();
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(actor.call(fresh, (1,)).unwrap(), 23);
+        let mut edit = standard_editor(&original, &cancel);
+        for (index, (text, expected, retained, full)) in versions.iter().enumerate() {
+            edit(&program, text);
+            let product = load(full, &cancel);
+            for method in [open, next] {
+                assert!(installed(&method.identity));
+                assert_eq!(
+                    product
+                        .program()
+                        .functions
+                        .iter()
+                        .any(|f| f.identity == method.identity),
+                    index == 0
+                );
+            }
+            let rebuilt = engine.link(product, &cancel).unwrap();
+            let current = rebuilt.bind::<(i32,), i32>("fresh").unwrap();
+            let mut clean = rebuilt.runtime(Default::default());
+            assert_eq!(clean.call(current, (1,)).unwrap(), *expected);
+            if index == 0 {
+                actor.call(save, (1,)).unwrap();
+            }
+            actor.start_backend_observation();
+            assert_eq!(actor.call(fresh, (1,)).unwrap(), *expected);
+            assert_eq!(actor.call(saved, ()).unwrap(), *retained);
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!(counts.jit > 0, jit);
+            assert_eq!(counts.interpreted > 0, !jit);
+        }
     }
 }

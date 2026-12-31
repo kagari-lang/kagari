@@ -31,21 +31,23 @@ use std::{
 };
 
 use kagari::advanced::BindError;
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari::advanced::InstallError;
 #[cfg(feature = "derive")]
 use kagari::advanced::{FutureRoot, LinkError, NativeRoot};
+#[cfg(feature = "derive")]
+use kagari::engine::source::export;
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
     prelude::*,
 };
 #[cfg(all(feature = "derive", feature = "std-collections"))]
-use kagari::{advanced::InstallError, engine::source::export};
-#[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_base::{cancellation::Cancelled, identity::ModuleIdentity};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_bytecode::{artifact::CompactArtifact, word::Operands};
 use kagari_runtime::compact::{ReflectionAccessError, StructFieldBindError};
-#[cfg(all(feature = "derive", feature = "std-collections"))]
+#[cfg(feature = "derive")]
 use kagari_source::source::SourceFile;
 use kagari_types::ty::TyKind;
 
@@ -112,6 +114,20 @@ struct Wallet {
 }
 
 #[cfg(feature = "derive")]
+fn load_wallet_package(engine: &Engine, source: &str) -> kagari::Result<Program> {
+    let checked = engine
+        .source_session(Some("/"))?
+        .compile_source(SourceFile::new("memory:///main.kgr", source))?;
+    let files = export(&checked, Default::default())?.to_packages(&CancellationToken::default())?;
+    assert_eq!(files[0].bytes, engine.export_bytes(source)?);
+    let dependencies: Vec<_> = files[1..]
+        .iter()
+        .map(|file| file.bytes.as_slice())
+        .collect();
+    engine.load(ArtifactInput::bytes(&files[0].bytes).with_dependencies(&dependencies))
+}
+
+#[cfg(feature = "derive")]
 #[test]
 fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari::Result<()> {
     type Inputs = (Wallet, FutureRoot<i32>);
@@ -124,8 +140,7 @@ fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari:
         compiled.bind_async::<Inputs, Result<Wallet, i32>>("buy"),
         Err(Error::Bind(BindError::Signature))
     ));
-    let bytes = engine.export_bytes(source)?;
-    for program in [compiled, engine.load_bytes(&bytes)?] {
+    for program in [compiled, load_wallet_package(&engine, source)?] {
         let buy = program.bind_async::<Inputs, Result<Wallet, String>>("buy")?;
         let submit = |actor: &mut Runtime, player: &str| -> kagari::Result<_> {
             let wallet = Wallet {
@@ -176,7 +191,7 @@ fn owned_replies_convert_at_the_await_or_the_joined_endpoint() -> kagari::Result
         .module("game", ModuleBuilder::value_type::<Wallet>)?
         .build()?;
     let source = include_str!("fixtures/sdk/values/async-outcome.kgr");
-    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
+    let program = load_wallet_package(&engine, source)?;
     let receive = program.bind_async::<(Input,), i32>("receive")?;
     let credited = program.bind_async::<(Input, FutureRoot<i32>), i32>("credited")?;
     let mut actor = program.actor().with_conversion_limits(ConversionLimits {

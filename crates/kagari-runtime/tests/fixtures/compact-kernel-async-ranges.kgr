@@ -1,0 +1,31 @@
+use core::future::Future;
+
+fn left(calls: [i32]) -> i32 {
+    calls[0] += 1;
+    2147483646
+}
+
+pub fn score(item: i32) -> i32 {
+    2147483647 - item + 10
+}
+
+pub async fn traverse(
+    right: Future<i32>,
+    first: Future<i32>,
+    last: Future<i32>,
+    finish: Future<i32>,
+) -> i32 {
+    val calls = [0];
+    val item = 7;
+    var total = 100;
+    for item in left(calls)..=right.await {
+        val delta = if item == 2147483647 {
+            last.await
+        } else {
+            first.await
+        };
+        total += score(item) + delta;
+        continue;
+    }
+    total + finish.await + item + 1000 * calls[0]
+}

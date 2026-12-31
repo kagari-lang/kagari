@@ -36,6 +36,8 @@ fn collect(actor: &mut Runtime) -> kagari::Result<()> {
     for _ in 0..2 {
         drop(actor.root("x".repeat(64 * 1024))?);
     }
+    // Allocation pressure alone need not reclaim an older Native handle.
+    actor.collect_idle()?;
     Ok(())
 }
 

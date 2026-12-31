@@ -5,6 +5,7 @@ mod debug_shadowing;
 mod debugger;
 mod never;
 mod pairs;
+mod range_cancellation;
 mod tasks;
 
 use std::{

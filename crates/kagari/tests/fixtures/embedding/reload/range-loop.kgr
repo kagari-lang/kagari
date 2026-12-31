@@ -1,0 +1,43 @@
+use core::iter::{Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
+static var SAVED: Option<fn() -> i32> = None;
+
+fn bias() -> i32 {
+    10
+}
+
+fn total<T: Iterable<Item = i32>>(source: T) -> i32 {
+    var result = 0;
+    for n in source {
+        result += n;
+    }
+    result
+}
+
+fn make(start: i32) -> fn() -> i32 {
+    || {
+        var result = bias();
+        for n in start..5 {
+            result += n;
+        }
+        result
+    }
+}
+
+pub fn save(start: i32) {
+    SAVED = Some(make(start));
+}
+
+pub fn saved() -> i32 {
+    match SAVED {
+        Some(f) => f(),
+        None => -1,
+    }
+}
+
+pub fn fresh(start: i32) -> i32 {
+    val f = make(start);
+    f() + total(0..3)
+}

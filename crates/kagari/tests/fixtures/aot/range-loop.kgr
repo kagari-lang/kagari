@@ -1,0 +1,26 @@
+use core::iter::{Iterable, Iterator};
+
+pub fn open(start: i32, end: i32) -> i32 {
+    val span = start..end;
+    var result = 0;
+    for n in span {
+        result += n;
+    }
+    result
+}
+
+pub fn closed(start: u64, end: u64) -> u64 {
+    var count = 0u64;
+    for n in start..=end {
+        count += 1u64;
+        if n == end {
+            continue;
+        }
+        count += 10u64;
+    }
+    count
+}
+
+fn main() -> i32 {
+    open(-2, 5)
+}

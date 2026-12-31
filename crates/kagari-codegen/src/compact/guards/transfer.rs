@@ -363,6 +363,15 @@ impl Solver<'_> {
         })
     }
 
+    fn upper_difference(&self, state: &State, ty: IntegerType, x: Operand, y: Operand) -> i128 {
+        let bound = self.binary_input(state, x, ty).hi - self.binary_input(state, y, ty).lo;
+        if let (Operand::Slot(x), Operand::Slot(y)) = (x, y) {
+            bound.min(state.difference(self.id(x), self.id(y)))
+        } else {
+            bound
+        }
+    }
+
     /// Read the final state, never the temporary facts of an early
     /// visit to a loop. Strict and non-strict comparisons use the
     /// upper bounds of both differences, including singleton operands.
@@ -381,15 +390,8 @@ impl Solver<'_> {
             return Some(self.ordinal(state, receiver)? == tag);
         }
         let (ty, test, [a, b]) = self.predicate(condition)?;
-        let upper = |x, y| {
-            let bound = self.binary_input(state, x, ty).hi - self.binary_input(state, y, ty).lo;
-            if let (Operand::Slot(x), Operand::Slot(y)) = (x, y) {
-                bound.min(state.difference(self.id(x), self.id(y)))
-            } else {
-                bound
-            }
-        };
-        let (ab, ba) = (upper(a, b), upper(b, a));
+        let ab = self.upper_difference(state, ty, a, b);
+        let ba = self.upper_difference(state, ty, b, a);
         let lt = |x, y| {
             if x < 0 {
                 Some(true)
@@ -519,7 +521,17 @@ impl Solver<'_> {
             (Comparison::Gt, true) | (Comparison::Le, false) => (b, a, -1),
             (Comparison::Le, true) | (Comparison::Gt, false) => (a, b, 0),
             (Comparison::Ge, true) | (Comparison::Lt, false) => (b, a, 0),
-            _ => return,
+            (Comparison::Eq, false) | (Comparison::NotEq, true) => {
+                // Excluding equality sharpens an existing order only. In
+                // particular, a != b alone does not exclude a == MAX.
+                if self.upper_difference(state, ty, a, b) <= 0 {
+                    (a, b, -1)
+                } else if self.upper_difference(state, ty, b, a) <= 0 {
+                    (b, a, -1)
+                } else {
+                    return;
+                }
+            }
         };
         let l = self.binary_input(state, left, ty);
         let r = self.binary_input(state, right, ty);

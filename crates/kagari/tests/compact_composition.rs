@@ -19,6 +19,10 @@ mod producer;
 #[path = "compact_composition/fixed_library.rs"]
 mod fixed_library;
 
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/range_cancellation.rs"]
+mod range_cancellation;
+
 #[cfg(all(feature = "stdlib", feature = "serde"))]
 #[path = "compact_composition/map_entry_dto.rs"]
 mod map_entry_dto;

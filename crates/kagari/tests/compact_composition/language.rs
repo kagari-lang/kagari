@@ -2,7 +2,10 @@
 use super::stripped::{build, engines, load};
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{Opcode, Operands};
+use kagari_bytecode::{
+    program::Origin,
+    word::{Opcode, Operands},
+};
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{compact::Engine, error::RuntimeErrorKind};
 use kagari_source::source::SourceFile;
@@ -149,6 +152,59 @@ fn scalar_contracts(#[case] family: &str) {
         }
     }
     assert_ne!(count, 0, "empty family {family}");
+}
+
+#[test]
+fn range_faults_keep_the_first_failing_expression_and_completed_effects() {
+    let path = concat!(
+        "language/array_operations/ordinary/",
+        "range_values_iterate_lazily_and_preserve_integer_width.kgr"
+    );
+    let text = input(path);
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let bytes = build(&session, &format!("memory://{path}"), &text)
+        .to_bytes(&cancel)
+        .unwrap();
+    let artifact = load(&bytes, &cancel);
+    let body = artifact
+        .program()
+        .functions
+        .iter()
+        .find(|f| f.identity.declaration.name() == Some("fail_range"))
+        .unwrap();
+    for (engine, jit) in engines(|| standard(&cancel)) {
+        let linked = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let fail = linked.bind::<(i32, i32, i32), ()>("fail_range").unwrap();
+        let reached = linked.bind::<(), i32>("reached").unwrap();
+        let mut actor = linked.runtime(Default::default());
+        for (args, message, expression, trace) in [
+            ((0, 0, 0), "integer division by zero", "mark(1) / left", 1),
+            ((1, 0, 0), "integer division by zero", "mark(2) / right", 12),
+            ((1, 1, i32::MAX - 1), "integer overflow", "n + addend", 1233),
+        ] {
+            actor.start_backend_observation();
+            let error = actor.call(fail, args).unwrap_err();
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!(counts.jit > 0, jit);
+            assert_eq!(counts.interpreted > 0, !jit);
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            assert_eq!(error.to_string(), message);
+            let site = error.location().unwrap();
+            assert_eq!(site.function().declaration.name(), Some("fail_range"));
+            let origin = body
+                .debug
+                .origins
+                .iter()
+                .find(|o| o.pc as usize == site.word_pc())
+                .unwrap();
+            let Origin::Source { span, .. } = &origin.origin else {
+                panic!("lost source of {expression}");
+            };
+            assert_eq!(&text[span.start as usize..span.end as usize], expression);
+            assert_eq!(actor.call(reached, ()).unwrap(), trace);
+        }
+    }
 }
 
 #[test]

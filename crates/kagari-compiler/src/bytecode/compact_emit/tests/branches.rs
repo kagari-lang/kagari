@@ -32,7 +32,11 @@ use kagari_runtime::{
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::binding,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::{assert_matches, fmt::Write, sync::Arc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-branches.kgr");
@@ -51,6 +55,116 @@ fn lower_branches(text: &str, level: OptLevel, cancel: &CancellationToken) -> Ve
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
     lower_program(&input, &options).unwrap()
+}
+
+#[test]
+fn range_loops_select_scalar_mir_after_substitution_and_preserve_erasure() {
+    let cancel = CancellationToken::default();
+    let text = include_str!("../../../../tests/fixtures/compact-ranges.kgr");
+    let scalar_or_range =
+        |ty: &Ty| matches!(ty.kind(), TyKind::Builtin(_)) || binding::bounded_range(ty).is_some();
+    for level in [OptLevel::None, OptLevel::Debug, OptLevel::Release] {
+        let mir = lower_branches(text, level, &cancel);
+        let product = emit_with_level(&mir, level, &cancel).unwrap();
+        let verified = VerifiedCompactProgram::new(product, &cancel).unwrap();
+        let mut selected = [0; 4];
+        for (index, body) in verified.program().functions.iter().enumerate() {
+            if body.identity.module() != mir.root() {
+                continue;
+            }
+            let code = verified.instructions(FunctionRef::new(index)).unwrap();
+            let calls = code
+                .iter()
+                .filter_map(|op| match op.operands {
+                    Operands::CallDirect { target, .. } => verified
+                        .function(FunctionRef::new(target as usize))
+                        .unwrap()
+                        .identity
+                        .declaration
+                        .name(),
+                    Operands::CallInterface { .. } => Some("interface"),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let (integer, names): (_, &[&str]) = match body.identity.declaration.name() {
+                Some("fold") => match body.signature.params[0].kind() {
+                    TyKind::ValueStruct(_) => {
+                        selected[0] += 1;
+                        (BuiltinType::I32, &["source", "total", "n"])
+                    }
+                    TyKind::Array(_) => {
+                        selected[1] += 1;
+                        assert_eq!(calls, ["iter", "next"]);
+                        continue;
+                    }
+                    TyKind::Trait(_) => {
+                        selected[2] += 1;
+                        assert_eq!(calls, ["interface", "next"]);
+                        continue;
+                    }
+                    other => panic!("unexpected fold input {other:?}"),
+                },
+                Some("closed") => {
+                    selected[3] += 1;
+                    (BuiltinType::U64, &["start", "end", "total", "n"])
+                }
+                _ => continue,
+            };
+            let source = mir
+                .modules()
+                .iter()
+                .flat_map(|module| &module.functions)
+                .find(|f| f.instance == body.identity)
+                .unwrap();
+            assert!(source.blocks.iter().any(|block| {
+                block.parameters.iter().any(|param| {
+                    source.semantic.registers[&param.temp.index()] == Ty::builtin(integer)
+                })
+            }));
+            assert!(
+                source
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.instructions)
+                    .all(|op| !matches!(op, Instruction::Call { .. }))
+            );
+            assert!(
+                source
+                    .semantic
+                    .registers
+                    .values()
+                    .chain(source.semantic.locals.values())
+                    .all(scalar_or_range)
+            );
+            assert!(
+                source
+                    .debug
+                    .locals
+                    .iter()
+                    .all(|local| names.contains(&local.name.as_str()))
+            );
+            assert!(calls.is_empty(), "{level:?} {calls:?}");
+            assert!(
+                body.refs
+                    .iter()
+                    .all(|slot| scalar_or_range(slot.semantic_type()))
+            );
+            assert!(
+                body.debug
+                    .locals
+                    .iter()
+                    .all(|local| names.contains(&local.name.as_str()))
+            );
+            if level != OptLevel::Release {
+                assert!(body.debug.locals.iter().any(|local| local.name == "n"));
+            }
+            assert!(code.iter().any(|op| matches!(
+                op.opcode,
+                Opcode::JumpBack | Opcode::JumpBackLong | Opcode::ForLoopI32
+            )));
+        }
+        assert_eq!(selected, [1; 4]);
+    }
 }
 
 #[test]

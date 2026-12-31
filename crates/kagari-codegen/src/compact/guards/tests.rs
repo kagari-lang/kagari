@@ -566,6 +566,71 @@ fn increment(src: u32, dst: u32) -> JitInstruction {
 }
 
 #[test]
+fn excluding_equality_preserves_a_strict_bound_only_with_an_ordered_input() {
+    let check = |ordered, reversed, step| {
+        let mut params = BlockParams::default();
+        let mut joins = Vec::new();
+        params.push(&mut joins, &[0, 2], 3, [0, 5]);
+        let branch = |dst, lhs, condition, rhs, yes, no| {
+            block(
+                vec![JitInstruction::Numeric {
+                    fits: false,
+                    pc: dst as usize,
+                    op: ScalarOperation::Compare {
+                        domain: ComparisonDomain::U64,
+                        condition,
+                    },
+                    dst,
+                    lhs: ScalarOperand::Slot(lhs),
+                    rhs: Some(ScalarOperand::Slot(rhs)),
+                }],
+                ScalarTerminator::Branch {
+                    condition: ScalarCondition::Truthy(dst),
+                    yes,
+                    no,
+                },
+            )
+        };
+        let entry = branch(2, 0, Comparison::Le, if ordered { 1 } else { 7 }, 1, 3);
+        let mut header = if reversed {
+            branch(4, 1, Comparison::NotEq, 3, 2, 3)
+        } else {
+            branch(4, 3, Comparison::Eq, 1, 3, 2)
+        };
+        header.parameters = params;
+        let mut add = increment(3, 5);
+        let JitInstruction::Numeric { rhs, .. } = &mut add else {
+            unreachable!()
+        };
+        *rhs = Some(ScalarOperand::Immediate(step));
+        let latch = block(
+            vec![add],
+            ScalarTerminator::Jump {
+                target: 1,
+                kind: JumpKind::BackEdge(6),
+            },
+        );
+        let exit = block(
+            vec![increment(0, 8)],
+            ScalarTerminator::Return {
+                pc: 9,
+                value: JitSlot::Empty,
+            },
+        );
+        let mut body = fragment(joins, vec![entry, header, latch, exit]);
+        body.overflow = OverflowPolicy::Checked;
+        let guards = Guards::derive(&body, &CancellationToken::default()).unwrap();
+        assert!(!guards.fits(8));
+        guards.fits(5)
+    };
+    for reversed in [false, true] {
+        assert!(check(true, reversed, 1));
+        assert!(!check(false, reversed, 1));
+        assert!(!check(true, reversed, 2));
+    }
+}
+
+#[test]
 fn an_unknown_unsigned_limit_excludes_max_only_on_the_strict_edge() {
     // A rotated loop copies the same seed into two columns. Only
     // the first column is checked again at the latch. A negative

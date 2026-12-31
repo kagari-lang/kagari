@@ -1,7 +1,7 @@
 use super::{
     AotBackend, AotBuild, AotPolicy, BUILD_CONTRACT, BackendCounts, CancellationToken,
-    CompactArtifact, MANIFEST_FILE, Opcode, TestDirectory, bundle, check_handoff, compile,
-    first_word, verify_deployment, write_manifest,
+    CompactArtifact, MANIFEST_FILE, Opcode, RuntimeLimits, TestDirectory, bundle, check_handoff,
+    compile, first_word, verify_deployment, write_manifest,
 };
 use crate::{Engine, aot::AotBundle};
 use kagari_core_image::PAIR;
@@ -10,6 +10,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
     native::bundled::{CompactProviders, installation::compact},
 };
+use rstest::rstest;
 use std::{fs, num::NonZeroUsize, path::Path};
 
 fn publish(stripped: CompactArtifact, output: &Path, cancel: &CancellationToken) {
@@ -203,4 +204,56 @@ fn independent_image_requires_ordinary_calls_before_entry() {
             );
         }
     }
+}
+
+#[rstest]
+#[case::reloadable_cranelift(AotBackend::Cranelift { jobs: NonZeroUsize::MIN })]
+#[ignore = "requires KAGARI_LLVM_BIN and lld-link 22.1.8"]
+#[case::static_llvm_package(AotBackend::Llvm)]
+fn package_range_loops_execute_as_native_entries(#[case] backend: AotBackend) {
+    let cancel = CancellationToken::default();
+    let bytes = Engine::builder()
+        .build()
+        .unwrap()
+        .export_bytes(include_str!(
+            "../../../../tests/fixtures/aot/range-loop.kgr"
+        ))
+        .unwrap();
+    let stripped = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(stripped.source_package().is_none());
+    let dir = TestDirectory::new();
+    let output = dir.0.join("bundle");
+    AotBuild::prepare(stripped, backend, &cancel)
+        .unwrap()
+        .unwrap()
+        .publish(&output, &cancel)
+        .unwrap();
+    // SAFETY: both producers build this immutable DLL from the test's own source.
+    let bundle = unsafe { AotBundle::load(&output, &cancel) }.unwrap();
+    let core = CompactProviders::core(&cancel).unwrap().into_engine();
+    let program = bundle
+        .link(&core, AotPolicy::RequireEntry, &cancel)
+        .unwrap();
+    let open = program.bind::<(i32, i32), i32>("open").unwrap();
+    let closed = program.bind::<(u64, u64), u64>("closed").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 0,
+        ..Default::default()
+    });
+    actor.start_backend_observation();
+    assert_eq!(actor.call(open, (-2, 5)).unwrap(), 7);
+    assert_eq!(actor.call(open, (3, 3)).unwrap(), 0);
+    let error = actor.call(open, (i32::MAX - 2, i32::MAX)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer overflow");
+    assert_eq!(actor.call(closed, (u64::MAX, 0)).unwrap(), 0);
+    assert_eq!(actor.call(closed, (u64::MAX, u64::MAX)).unwrap(), 1);
+    assert_eq!(actor.call(closed, (u64::MAX - 1, u64::MAX)).unwrap(), 12);
+    assert_eq!(
+        actor.take_backend_observation(),
+        Some(BackendCounts {
+            aot: 6,
+            ..Default::default()
+        })
+    );
 }

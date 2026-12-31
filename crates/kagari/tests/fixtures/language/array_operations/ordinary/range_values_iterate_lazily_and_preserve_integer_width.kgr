@@ -15,7 +15,153 @@ fn endpoint(trace: [i32], digit: i32, value: u8) -> u8 {
     value
 }
 
+fn exact<T: PartialEq, I: Iterable<Item = T>>(source: I, expected: [T]) -> bool {
+    var index = 0u64;
+    for item in source {
+        if index >= expected.len() || item != expected[index] {
+            return false;
+        }
+        index += 1;
+    }
+    index == expected.len()
+}
+
+fn widths() -> bool {
+    val empty: [i32] = [];
+    val erased: Iterable<Item = i32, Iter = foundation::RangeCursor<i32>> = 4..6;
+    exact(erased, [4, 5]) &&
+        exact([7, 9], [7, 9]) &&
+        exact(3..1, empty) &&
+        exact(3..=1, empty) &&
+        exact(2..2, empty) &&
+        exact(126i8..=127i8, [126i8, 127i8]) &&
+        exact(-32768i16..-32766i16, [-32768i16, -32767i16]) &&
+        exact(32767i16..=32767i16, [32767i16]) &&
+        exact(-2147483648..-2147483647, [-2147483648]) &&
+        exact(2147483647..=2147483647, [2147483647]) &&
+        exact(-9223372036854775808i64..=-9223372036854775808i64, [-9223372036854775808i64]) &&
+        exact(
+            9223372036854775806i64..=9223372036854775807i64,
+            [9223372036854775806i64, 9223372036854775807i64],
+        ) &&
+        exact(255u8..=255u8, [255u8]) &&
+        exact(65534u16..=65535u16, [65534u16, 65535u16]) &&
+        exact(0u32..1u32, [0u32]) &&
+        exact(4294967294u32..=4294967295u32, [4294967294u32, 4294967295u32]) &&
+        exact(
+            18446744073709551614u64..=18446744073709551615u64,
+            [18446744073709551614u64, 18446744073709551615u64],
+        )
+}
+
+fn effectful_base(trace: [i32]) -> Range<u8> {
+    trace[0] = trace[0] * 10 + 3;
+    40u8..42u8
+}
+
+fn construction() -> bool {
+    val trace = [0];
+    var sum = 0u8;
+    for n in (
+        Range {
+            end: endpoint(trace, 1, 4u8),
+            start: endpoint(trace, 2, 2u8),
+            ..effectful_base(trace)
+        }
+    ) {
+        sum += n;
+    }
+    if trace[0] != 123 || sum != 5u8 {
+        return false;
+    }
+    for n in (Range { start: endpoint(trace, 4, 41u8), ..effectful_base(trace) }) {
+        sum += n;
+    }
+    trace[0] == 12343 && sum == 46u8
+}
+
+fn propagate(trace: [i32], start: Option<u8>, end: Option<u8>) -> Option<u8> {
+    for n in endpoint(trace, 1, start?)..=endpoint(trace, 2, end?) {
+        return Some(n);
+    }
+    Some(0u8)
+}
+
+fn early(trace: [i32], stop: bool) -> u8 {
+    for n in endpoint(trace, 1, 5u8)..(
+        if stop {
+            return 7u8;
+        } else {
+            endpoint(trace, 2, 9u8)
+        }
+    ) {
+        return n;
+    }
+    0u8
+}
+
+fn control() -> bool {
+    var span = 1..4;
+    val read: Vec<fn() -> i32> = Vec::new();
+    var digits = 0;
+    val _: () = for n in span {
+        span = 10..11;
+        read.push(|| n);
+        if n == 2 {
+            continue;
+        }
+        for j in 0..=2 {
+            if j == 0 {
+                continue;
+            }
+            digits = digits * 10 + n;
+            break;
+        }
+    };
+    if digits != 13 ||
+        span.start != 10 ||
+        read.len() != 3u64 ||
+        read[0]() != 1 ||
+        read[1]() != 2 ||
+        read[2]() != 3 {
+        return false;
+    }
+    val trace = [0];
+    propagate(trace, None, Some(2u8)) == None &&
+        trace[0] == 0 &&
+        propagate(trace, Some(1u8), None) == None &&
+        trace[0] == 1 &&
+        propagate(trace, Some(8u8), Some(255u8)) == Some(8u8) &&
+        trace[0] == 112 &&
+        early(trace, true) == 7u8 &&
+        trace[0] == 1121 &&
+        early(trace, false) == 5u8 &&
+        trace[0] == 112112
+}
+
+static var progress: i32 = 0;
+
+fn mark(value: i32) -> i32 {
+    progress = progress * 10 + value;
+    value
+}
+
+pub fn reached() -> i32 {
+    progress
+}
+
+pub fn fail_range(left: i32, right: i32, addend: i32) {
+    progress = 0;
+    for n in mark(1) / left..=mark(2) / right {
+        mark(3);
+        val _ = n + addend;
+    }
+}
+
 fn main() -> i32 {
+    if !widths() || !construction() || !control() {
+        return 0;
+    }
     val qualified: foundation::Range<u8> = identity(1u8..4u8);
     val bound: foundation::Bound<u8> = qualified.start_bound();
     if bound != foundation::Bound::Included(1u8) {

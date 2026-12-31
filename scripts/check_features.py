@@ -694,7 +694,8 @@ def run(mode: str) -> None:
             log_label += "-native-enums"
             selected = ["--test", "native_enums"]
         elif mode == "jit":
-            selected = ["--test", "jit_artifact"]
+            # Count private machine calls in the test, keeping the production graph above intact.
+            selected = ["--features", "kagari/jit-entry-counts", "--test", "jit_artifact"]
         elif mode == "mixed":
             log_label += "-mixed"
             selected = ["--test", "artifact_features"]

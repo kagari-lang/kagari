@@ -1,7 +1,10 @@
-use super::{assert_scalar_outcome, compile, link, run_root};
+use std::sync::Arc;
+
+use super::{assert_scalar_outcome, compile, link, patch, resume_of, run_root, sources};
 use crate::vm::{
     Argument, RuntimeLimits, Value, Vm,
     driver::{DriveStatus, TaskHandle},
+    publication::SharedProgram,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_mir::passes::OptLevel;
@@ -74,5 +77,79 @@ fn assert_watched(vm: &mut Vm, task: &TaskHandle, level: OptLevel, expected: u64
     unsafe {
         assert_eq!(vm.heap.array_len(slot), Ok(1));
         assert_eq!(vm.heap.array_scalar(slot, 0), Ok(expected));
+    }
+}
+
+#[test]
+fn range_reloads_while_parked_and_restores_outer_binding_after_max() {
+    const URI: &str = "compact-kernel-async-ranges.kgr";
+    const LOOPS: &str = include_str!("../../../../tests/fixtures/compact-kernel-async-ranges.kgr");
+    let cancel = CancellationToken::default();
+    for level in [OptLevel::None, OptLevel::Debug, OptLevel::Release] {
+        let product = compile(URI, LOOPS, level, &cancel);
+        let resume = product.function(resume_of(&product, "traverse")).unwrap();
+        for local in &resume.debug.locals {
+            assert!(
+                matches!(
+                    local.name.as_str(),
+                    "right" | "first" | "last" | "finish" | "calls" | "item" | "total" | "delta"
+                ),
+                "unexpected loop local {local:?}"
+            );
+        }
+        let (program, [traverse]) = link(product, ["traverse"], &cancel);
+        let original = program.revision.image_id();
+        let shared = Arc::new(SharedProgram::new(program));
+        let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
+        let [(right, end), (first, one), (last, two), (finish, done)] =
+            [(); 4].map(|()| vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap());
+        let future = run_root(
+            &mut vm,
+            &traverse,
+            &[&right, &first, &last, &finish].map(Argument::Ref),
+            &cancel,
+        );
+        let task = vm.start_task(&future).unwrap();
+        drop((right, first, last, finish, future));
+
+        for (site, item, completion, value) in [
+            ("right.await", 7, end, i32::MAX as u64),
+            ("first.await", i32::MAX - 1, one, 3),
+            ("last.await", i32::MAX, two, 4),
+            ("finish.await", 7, done, 5),
+        ] {
+            assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
+            if site == "first.await" {
+                let replacement = LOOPS
+                    .replace("item + 10", "item + 20")
+                    .replace("1000 *", "2000 *");
+                let next = patch::edit_with(
+                    &shared.committed(),
+                    URI,
+                    LOOPS,
+                    &replacement,
+                    &cancel,
+                    |file| sources(file, &cancel),
+                );
+                shared.publish(next).unwrap();
+                assert_ne!(shared.snapshot().image_id(), original);
+            }
+            // SAFETY: Scratch is idle. The registered continuation owns the calls array.
+            unsafe { vm.heap.collect(&[]) }.unwrap();
+            let parked = vm.parked_location(&task, 0).unwrap();
+            assert_eq!(parked.image_id, original);
+            let span = parked.source.unwrap().span;
+            assert_eq!(&LOOPS[span.start as usize..span.end as usize], site);
+            assert_eq!(
+                vm.watch_parked(&task, 0, "item").unwrap().scalar::<i32>(),
+                (level != OptLevel::Release).then_some(item),
+                "{level:?} at {site}"
+            );
+            assert!(completion.complete(Value::Scalar(value)).unwrap());
+        }
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+        // One left endpoint, both current scores, original resume and restored outer item.
+        assert_scalar_outcome(&task, 1000 + 100 + 21 + 3 + 20 + 4 + 5 + 7);
+        assert!(vm.parked_location(&task, 0).is_none());
     }
 }

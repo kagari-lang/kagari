@@ -1,0 +1,35 @@
+use core::iter::Iterable;
+
+use core::ops::RangeCursor;
+
+fn fold<I: Iterable<Item = i32>>(source: I) -> i32 {
+    var total = 0;
+    for n in source {
+        total += n;
+    }
+    total
+}
+
+pub fn half_open(start: i32, end: i32) -> i32 {
+    fold(start..end)
+}
+
+pub fn closed(start: u64, end: u64) -> u64 {
+    var total = 0u64;
+    for n in start..=end {
+        total += n;
+    }
+    total
+}
+
+pub fn array(values: [i32]) -> i32 {
+    fold(values)
+}
+
+pub fn erased(span: Iterable<Item = i32, Iter = RangeCursor<i32>>) -> i32 {
+    fold(span)
+}
+
+fn main() -> i32 {
+    half_open(1, 4) + array([3, 5]) + erased(6..=7) + (closed(7u64, 8u64) as i32)
+}

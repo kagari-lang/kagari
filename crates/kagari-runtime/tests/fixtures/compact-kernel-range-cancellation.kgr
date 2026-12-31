@@ -1,0 +1,48 @@
+use core::future::Future;
+
+pub fn open(start: i32, end: i32) -> i32 {
+    for _ in start..end {
+        continue;
+    }
+    11
+}
+
+pub fn closed(start: i32, end: i32) -> i32 {
+    for _ in start..=end {
+        continue;
+    }
+    22
+}
+
+pub fn nested(start: i32, end: i32) -> i32 {
+    for i in start..=end {
+        for _ in i..end {
+            continue;
+        }
+    }
+    33
+}
+
+fn keep(tag: i32) -> fn(i32) -> i32 {
+    |end| {
+        for _ in 0..end {
+            continue;
+        }
+        tag + 1
+    }
+}
+
+static val SAVED: fn(i32) -> i32 = keep(40);
+
+pub fn saved(end: i32) -> i32 {
+    SAVED(end)
+}
+
+pub async fn exercise(mode: i32, end: i32) -> i32 {
+    match mode {
+        0 => open(0, end),
+        1 => closed(0, end),
+        2 => nested(0, end),
+        _ => saved(end),
+    }
+}
