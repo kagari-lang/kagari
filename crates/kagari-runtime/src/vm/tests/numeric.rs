@@ -2,12 +2,15 @@ use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, GcHeap,
     MirLoweringOptions, Opcode, Origin, RuntimeLimits, Scratch, SemanticDb, SourceFile,
     SourceSnapshot, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle, compact_emit,
-    function, link_core_fixture, lower_program, wire,
+    function, link_core_fixture, lower_program, verify, wire,
 };
 use crate::api::compact_fixture::foundation;
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
-use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
+use kagari_types::{
+    arithmetic::{ArithmeticError, OverflowPolicy},
+    scalar::error::ScalarError,
+};
 use std::{collections::HashMap, sync::Arc};
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-numeric.kgr");
@@ -294,6 +297,57 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 panic!("missing {name} origin")
             };
             assert_eq!(&SOURCE[span.start as usize..span.end as usize], origin);
+            assert_idle(vm.dedicated.as_ref().unwrap());
+        }
+    }
+}
+
+#[test]
+fn wide_operations_preserve_unsigned_limits_and_policy() {
+    let cancel = CancellationToken::default();
+    let source = compile(OptLevel::Release, &cancel);
+    for policy in [OverflowPolicy::Checked, OverflowPolicy::Wrapping] {
+        let mut draft = source.program().clone();
+        draft.overflow = policy;
+        let image = link_core_fixture(verify(draft), &cancel);
+        let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
+        for (name, x, y, expected) in [
+            ("wide_le", u64::MAX, u64::MAX, 1),
+            ("wide_le", u64::MAX, 0, 0),
+            ("wide_gt", u64::MAX, 0, 1),
+            ("wide_ge", u64::MAX, u64::MAX, 1),
+            ("wide_ne", u64::MAX, u64::MAX, 0),
+            ("wide_ne", u64::MAX, 0, 1),
+            ("wide_sub", u64::MAX, 1, u64::MAX - 1),
+            ("wide_mul", u64::MAX, 1, u64::MAX),
+        ] {
+            let entry = image.function_ref(&function(&source, name).1).unwrap();
+            let value = vm
+                .run(entry, &[x, y].map(Argument::Scalar), &cancel)
+                .unwrap();
+            assert!(
+                matches!(value, Value::Scalar(bits) if bits == expected),
+                "{name}"
+            );
+        }
+        for (name, x, y, wrapped) in [
+            ("wide_sub", 0, 1, u64::MAX),
+            ("wide_mul", u64::MAX, 2, u64::MAX - 1),
+        ] {
+            let entry = image.function_ref(&function(&source, name).1).unwrap();
+            let result = vm.run(entry, &[x, y].map(Argument::Scalar), &cancel);
+            if policy.is_checked() {
+                let error = result.err().unwrap();
+                assert!(matches!(error.fault, Fault::Overflow));
+                let body = image.revision.function(entry).unwrap();
+                assert_eq!(
+                    body.instruction(error.location.unwrap().pc)
+                        .original_opcode(),
+                    Opcode::NumericBinary
+                );
+            } else {
+                assert!(matches!(result, Ok(Value::Scalar(bits)) if bits == wrapped));
+            }
             assert_idle(vm.dedicated.as_ref().unwrap());
         }
     }

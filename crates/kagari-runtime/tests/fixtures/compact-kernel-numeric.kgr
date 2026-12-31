@@ -114,3 +114,27 @@ pub fn round(value: u32) -> f32 {
 pub fn invert(value: bool) -> u8 {
     (!value) as u8
 }
+
+pub fn wide_sub(x: u64, y: u64) -> u64 {
+    x - y
+}
+
+pub fn wide_le(x: u64, y: u64) -> bool {
+    x <= y
+}
+
+pub fn wide_gt(x: u64, y: u64) -> bool {
+    x > y
+}
+
+pub fn wide_ge(x: u64, y: u64) -> bool {
+    x >= y
+}
+
+pub fn wide_ne(x: u64, y: u64) -> bool {
+    x != y
+}
+
+pub fn wide_mul(x: u64, y: u64) -> u64 {
+    x * y
+}

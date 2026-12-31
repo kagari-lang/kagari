@@ -141,4 +141,22 @@ direct_keys! {
         domain: ComparisonDomain::U64,
         condition: Comparison::Eq,
     },
+    18 => SUB_U64 = ScalarOperation::Integer { domain: IntegerType::U64, op: IntegerBinaryOp::Sub },
+    19 => LE_U64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::U64,
+        condition: Comparison::Le,
+    },
+    20 => GT_U64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::U64,
+        condition: Comparison::Gt,
+    },
+    21 => GE_U64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::U64,
+        condition: Comparison::Ge,
+    },
+    22 => NE_U64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::U64,
+        condition: Comparison::NotEq,
+    },
+    23 => MUL_U64 = ScalarOperation::Integer { domain: IntegerType::U64, op: IntegerBinaryOp::Mul },
 }
