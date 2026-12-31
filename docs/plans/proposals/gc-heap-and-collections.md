@@ -2,9 +2,12 @@
 
 ## Status and links
 
-- **Status:** Converged candidate design (Topic 2); implementation is deferred.
-  [W6](../../architecture/gc.md) and [Runtime contract](../../spec/runtime.md#gc-heap)
-  remain authoritative until cutover.
+- **Status:** Active implementation plan (**Stages 0–2** authorized; **Stage 3**
+  deferred). `e3ebf4671` shipped M1 short-string pooling (`12/20/24/28 B`) and
+  `ef8613436` shipped unified slot-charged `max_live_bytes` quotas and bounded
+  static short-literal sharing. [W6](../../architecture/gc.md) and
+  [Runtime contract](../../spec/runtime.md#gc-heap) remain authoritative until
+  Stage 2 cutover.
 - **Related architecture and plans:** [Architecture overview](architecture-overview.md),
   [08 · Values](architecture/object-and-value-model.md),
   [08a · Storage](architecture/value-storage.md),
@@ -69,26 +72,16 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
      comparing `extern "C"` and inline JIT paths with the same checks, size
      classes, fill and publication. Keep this comparison separate from the
      Stage 2 allocator trials.
-2. **Allocator-slot `max_live_bytes` quota & static short literals:**
-   - **Unified placement and charging (user-authorized):** replace the legacy
-     byte-exact logical-layout guard (`max_live_bytes == usize::MAX ||
-     SLOT_SIZES[class] == layout.size()`) in `Classes::string_class` and
-     `heap/strings.rs` with one quota-independent placement model
-     (`Placement::{Page, Individual}`) billed by occupied allocator-slot stride
-     or complete aligned individual extent (preserving Kagari's hard admission
-     contract and rollback while removing finite-vs-unlimited path splits;
-     update `docs/spec/runtime.md`, `docs/spec/security.md` and
-     `docs/architecture/runtime.md` when this lands).
-   - **Static short literals under finite quotas:** enable immutable sharing of
-     the bounded 129-entry empty/ASCII table (`shares_literals()`) regardless
-     of quota (compiled literals are already exempt at zero quota; preserve
-     bounds, UTF-8, reentry and cancellation checks; never generalize into
-     unbounded dynamic interning).
-   - **M1 short-string density classes:** keep M1's four string-only classes
-     (`12/20/24/28 B`) provisionally pending benchmark comparison against
-     general-only and `20/24 B`-only configurations (`20 B` +59.7% and `24 B`
-     +33.1% slots/page vs `12 B` +3.2% under the 256-slot page bitmap cap and
-     `28 B` +13.7%).
+2. **Allocator-slot `max_live_bytes` quota & M1 short-string classes:**
+   - Quota-independent `Placement::{Page, Individual}` slot charging and
+     bounded 129-entry empty/ASCII literal sharing under finite quotas are
+     already shipped (`ef8613436`), and M1's four string-only classes
+     (`12/20/24/28 B`) are shipped (`e3ebf4671`).
+   - Remaining Stage 1 check: benchmark general-only vs `20/24 B`-only vs all
+     four M1 classes on JSON, Storage (checking whether scanning 4 extra string
+     classes accounts for its +1.59% M1 delta) and sparse multi-actor
+     footprints, since `12 B` gains only +3.2% slots/page under the 256-slot
+     page bitmap cap (`20 B` +59.7%, `24 B` +33.1%, `28 B` +13.7%).
 3. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
    - W6 already scales its young interval from 2 MiB to 6 MiB when cumulative
      promotion exceeds `since_major / 3`, but `young_budget` also drives Major
@@ -179,13 +172,12 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
    with hysteresis, bounded by quota and pause controls; integrated
    verification required for the 8 MiB step) from Major growth/volume
    minimums, idle page retention and literal adoption.
-2. **Unified slot-charged quota & static short literals:** Simplify
-   `max_live_bytes` to quota-independent `Placement::{Page, Individual}`
-   charging (removing finite-only `exact` string class selection and enabling
-   the bounded 129-entry empty/ASCII literal table under finite quotas; sync
-   `docs/spec/runtime.md`, `docs/spec/security.md`, `docs/architecture/runtime.md`
-   and quota tests), preserving pre-fill polls, rollback and Native cleanup.
-   Benchmark M1's `12/20/24/28 B` classes against general-only and `20/24 B`.
+2. **M1 short-string class pruning benchmark:** Compare general-only,
+   `20/24 B`-only and all four M1 classes (`12/20/24/28 B`) on JSON, Storage
+   and sparse multi-actor footprints; prune `12 B` / `28 B` only if paired
+   measurements improve or preserve JSON while recovering Storage/page scan
+   overhead. (Unified slot-charged `max_live_bytes` and finite-quota static
+   short-literal sharing are already shipped in `ef8613436`.)
 3. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
    with linear fallback and progress at budget 1; release empty pages, fully
    idle drained slabs (minting fresh queue identity) and closed retired-actor

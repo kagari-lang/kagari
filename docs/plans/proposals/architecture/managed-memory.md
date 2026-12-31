@@ -16,9 +16,9 @@ gate; no proven UB today), H2 stress preflight (counting every eligible
 canonical preflight once with hit/page-miss/over-limit/fallback/uncovered
 breakdown), `verify.rs` (M5–M7) and check in minimal I1–I12 / K1–K15
 counterexamples; **P1** — `RootSlab` 256-entry summary, idle capacity release,
-unified slot-charged `max_live_bytes` quota (removing the finite-vs-unlimited
-string split and enabling bounded 129-entry empty/ASCII literal sharing under
-finite quotas), and decoupled K=1 adaptive young intervals
+M1 short-string class pruning benchmark (unified slot-charged `max_live_bytes`
+and finite-quota empty/ASCII literal sharing already shipped in `ef8613436`),
+and decoupled K=1 adaptive young intervals
 (`2 → 4 → 6 → 8 MiB`, 8 MiB requiring integrated verification); **P2** — first
 decouple card tables in `heap/storage/arrays.rs` (L129–139), then head-to-head
 trial of enhanced W6 (inline dynamic class + 80/96 B) vs full non-moving Immix
