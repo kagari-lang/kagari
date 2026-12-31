@@ -553,7 +553,7 @@ cannot reuse this selection after publication.
 
 All guards precede a write. A miss runs the original effect
 with the same fault PC. A direct edge write additionally requires that the
-verified carrier cannot be a Host proxy or a tuple. Runtime retains the
+verified carrier cannot expose a Host proxy, even through tuples. Runtime retains the
 complete storage check for other carriers. The compiler writes only the
 scalar inputs required by an effect into their verified slots. It calls
 Runtime with the activation and word PC and reloads a scalar output from
@@ -839,8 +839,10 @@ publish the result and retire outgoing roots before any possible transfer
 or failure. This requires the active installation, proof
 that the stored edges need no Host check, and space for all metadata.
 For ordinary struct, variant and array construction, the verified
-incoming types can prove that no Host proxy or transparent tuple can
-reach the storage check. Apply that proof to the selected variant only.
+incoming types can prove that no Host proxy is exposed through ordinary
+storage. Apply that proof to the selected variant only. Reference repeats
+carry the element proof through lowering: a safe repeat may use the allocation
+leaf even with live handles. Preserve count, capacity and collection guards.
 It cannot replace a transitive capture or parking check. Runtime may
 instead exclude all issued handles for the duration of the activation.
 Scalar-only construction, sealed reads and moves of elements already

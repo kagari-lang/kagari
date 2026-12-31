@@ -30,8 +30,12 @@ impl Execution<'_> {
         let op = instruction.opcode();
         let ext = instruction.extension();
         #[cfg(test)]
-        if op == Opcode::MakeEnum {
-            self.scratch.general_enum_effects += 1;
+        match op {
+            Opcode::MakeEnum => self.scratch.general_enum_effects += 1,
+            Opcode::SetStructFieldRef | Opcode::ArraySetRef => {
+                self.scratch.general_ref_store_effects += 1;
+            }
+            _ => {}
         }
         let s = |slot: u32| frame.scalar_base as usize + slot as usize;
         let r = |slot: u32| frame.ref_base as usize + slot as usize;
@@ -192,16 +196,17 @@ impl Execution<'_> {
                         self.resolved(frame).descriptors.epoch(),
                         &storage,
                     )?,
-                    AggregateSite::DirectRef => {
+                    site @ (AggregateSite::DirectRef | AggregateSite::NestedEnum { .. }) => {
                         let edge = self.scratch.refs[r(instruction.a())];
-                        self.reject_host_storage(&[edge])?;
-                        edge
-                    }
-                    AggregateSite::NestedEnum { tag, child } => {
-                        let edge = self.scratch.refs[r(instruction.a())];
-                        self.reject_host_storage(&[edge])?;
-                        GcSlot::nested_enum(tag, child, edge)
-                            .ok_or(Fault::InvalidAggregateLayout)?
+                        if !instruction.dispatch.storage_safe() {
+                            self.reject_host_storage(&[edge])?;
+                        }
+                        if let AggregateSite::NestedEnum { tag, child } = site {
+                            GcSlot::nested_enum(tag, child, edge)
+                                .ok_or(Fault::InvalidAggregateLayout)?
+                        } else {
+                            edge
+                        }
                     }
                     AggregateSite::BoxEdge { tag } => {
                         self.poll_tail([1, 0])?;
@@ -269,13 +274,7 @@ impl Execution<'_> {
                 )?;
             }
             Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {
-                let site = AggregateSite::field(instruction);
-                self.write_struct_field(
-                    [frame.ref_base as usize, frame.scalar_base as usize],
-                    instruction.a(),
-                    instruction.b(),
-                    site,
-                )?;
+                self.write_struct_field(frame, instruction)?;
             }
             _ => unreachable!("unsupported opcode rejected at compact link"),
         }

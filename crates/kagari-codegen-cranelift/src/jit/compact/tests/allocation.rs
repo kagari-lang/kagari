@@ -1,11 +1,12 @@
 use super::*;
 use kagari_exec::{
-    heap,
+    heap::{self, ArrayKind},
     ids::FunctionRef,
     jit::{
         Allocation, AllocationLayout, BitmapSlot, Constructor, ConstructorKind, JitClosureRow,
-        JitInstruction::Allocate,
+        JitInstruction::{Allocate, ArrayRepeat},
     },
+    layout::storage::ArrayStorage,
 };
 
 fn constructor(kind: ConstructorKind, layout: AllocationLayout) -> JitBody {
@@ -42,6 +43,115 @@ fn constructor(kind: ConstructorKind, layout: AllocationLayout) -> JitBody {
                 value: JitSlot::Root(1),
             },
         }],
+    }
+}
+
+#[test]
+fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Trace {
+        banks: JitBanks,
+        calls: usize,
+        input: Option<(*mut c_void, u64)>,
+        effect: Option<usize>,
+    }
+
+    unsafe extern "C" fn repeat(runtime: *mut c_void, value: *mut c_void, count: u64) -> *mut u8 {
+        // SAFETY: the invocation owns this trace and a single two-element result.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        trace.calls += 1;
+        trace.input = Some((value, count));
+        if count == 2 {
+            trace.banks.heap.cast()
+        } else {
+            ptr::null_mut()
+        }
+    }
+
+    unsafe extern "C" fn effect(runtime: *mut c_void, pc: usize) -> i32 {
+        // SAFETY: the same trace remains live on the miss path.
+        unsafe { (*runtime.cast::<Trace>()).effect = Some(pc) };
+        JIT_STATUS_ENGINE_FAULT
+    }
+
+    let bodies = [false, true].map(|requires_host_check| {
+        let item = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+        Some(JitBody {
+            group_result: None,
+            scalar_receiver: false,
+            export_leaf: None,
+            ssa: NativeSsa {
+                homes: Box::new([Scalar(0), Root(0), Root(1)]),
+                ..NativeSsa::default()
+            },
+            overflow: Default::default(),
+            slots: vec![U64],
+            param_count: 1,
+            ref_count: 1,
+            refs: Box::new([
+                SlotType::Value(item.clone()),
+                SlotType::Value(Ty::array(Box::new(item))),
+            ]),
+            outgoing_refs: 0,
+            outgoing_scalars: 0,
+            blocks: vec![JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![ArrayRepeat {
+                    pc: 7,
+                    storage: ArrayStorage::plain(ArrayKind::Ref),
+                    requires_host_check,
+                    dst: 2,
+                    value: JitSlot::Root(1),
+                    count: 0,
+                }],
+                terminator: Return {
+                    pc: 8,
+                    value: JitSlot::Root(2),
+                },
+            }],
+        })
+    });
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
+        .unwrap();
+    for (check, clear, count, called, hit) in [
+        (false, false, 2, true, true),
+        (true, false, 2, false, false),
+        (true, true, 2, true, true),
+        (false, false, (1u64 << 32) + 2, true, false),
+    ] {
+        let entry = image.entry(usize::from(check)).unwrap().select(true);
+        let mut item = 0u64;
+        let source = ptr::from_mut(&mut item).cast::<c_void>();
+        let mut result = [source; 2];
+        let slot = result.as_mut_ptr().cast();
+        let mut roots = [source, ptr::null_mut()];
+        let mut scalar = UNWRITTEN;
+        let mut trace = Trace::default();
+        trace.banks.roots = roots.as_mut_ptr();
+        trace.banks.scalars = &mut scalar;
+        trace.banks.heap = slot;
+        let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
+        ctx.no_host_handles = u8::from(clear);
+        ctx.repeat_ref = Some(repeat);
+        ctx.effect = effect;
+        let mut out = UNWRITTEN;
+        // SAFETY: the banks and inert root identities outlive the entry. Neither
+        // the generated body nor the callbacks dereference the object payloads.
+        let status = unsafe { entry.invoke(&mut ctx, &count, &mut out) };
+        assert_eq!(trace.calls, usize::from(called));
+        assert_eq!(trace.input, called.then_some((source, count)));
+        if hit {
+            assert_eq!((status, trace.effect), (JIT_STATUS_OK, None));
+            assert_eq!(roots[1], slot);
+        } else {
+            assert_eq!((status, trace.effect), (JIT_STATUS_ENGINE_FAULT, Some(7)));
+            assert_eq!(roots, [source, ptr::null_mut()]);
+            assert_eq!(scalar, count);
+        }
     }
 }
 

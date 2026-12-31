@@ -193,6 +193,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             JitInstruction::ArrayRepeat {
                 storage: ArrayStorage::plain(ArrayKind::I32),
+                requires_host_check: false,
                 pc: 7,
                 dst: replacement,
                 value: JitSlot::Scalar(loaded),
@@ -200,6 +201,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             JitInstruction::ArrayRepeat {
                 storage: ArrayStorage::plain(ArrayKind::Ref),
+                requires_host_check: false,
                 pc: 8,
                 dst: texts,
                 value: JitSlot::Root(copied),

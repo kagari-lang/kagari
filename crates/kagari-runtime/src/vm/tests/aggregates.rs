@@ -900,8 +900,8 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
     if cfg!(target_pointer_width = "64") {
         assert_eq!(vm.heap.live_bytes(), 0);
         assert_eq!(vm.dedicated.as_ref().unwrap().general_enum_effects, 0);
-        // A pending Host check must leave the staged root intact. On
-        // success, the first empty child becomes an occupied rank of zero.
+        // Withhold the proof on a copy to check the uncommitted fallback.
+        // The linked constructor must retire its root even with handles.
         let body = vm.view.revision.function(make).unwrap();
         let op = body
             .packed_instructions()
@@ -920,10 +920,12 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
         };
         let child = GcSlot::inline_enum(0, None).unwrap();
         window.refs[op.a() as usize] = child;
-        assert!(!window.try_make_enum(body, &op, true));
+        let mut unproved = op;
+        unproved.dispatch = Dispatch::EnumRef;
+        assert!(!window.try_make_enum(body, &unproved, true));
         assert_eq!(window.refs[op.a() as usize], child);
         assert!(window.refs[op.c() as usize].is_null());
-        assert!(window.try_make_enum(body, &op, false));
+        assert!(window.try_make_enum(body, &op, true));
         assert_eq!(
             window.refs[op.c() as usize],
             GcSlot::inline_enum(1, Some(0)).unwrap()

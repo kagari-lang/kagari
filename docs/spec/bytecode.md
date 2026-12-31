@@ -186,7 +186,13 @@ consistent caller and cannot publish stale results after cancellation.
 Apply [Host retention and storage rules](host-interop.md) at every
 boundary, including Native arguments and results. Reject direct storage
 of scoped and durable Host capabilities in ordinary fields, arrays and
-statics, looking through tuples. Check reachable cells, captures, boxes,
+statics, looking through tuples. For ordinary storage only, verified input
+carriers can discharge the dynamic test: opaque objects (including closures
+and interface boxes) stop traversal; a tuple requires safe elements throughout.
+Use the actual selected variant inputs, not an assumed direct representation
+of a Host payload. An unproved input still needs the check unless the execution
+excludes all proxies. This is not a retention proof.
+Check reachable cells, captures, boxes,
 reservations and live guards before parking. A revoked durable proxy
 does not regain authority by remaining reachable. A scoped capability
 cannot survive suspension. Check these conditions before committing.

@@ -639,8 +639,9 @@ impl<'a> BodyLowering<'a> {
                 value: JitSlot::Root(src),
                 count,
                 storage,
+                requires_host_check,
             } if self.plan.may_reserve && storage.physical() == ArrayKind::Ref => {
-                self.repeat_ref(pc, dst, src, count)?
+                self.repeat_ref(pc, dst, src, count, requires_host_check)?
             }
             JitInstruction::ArrayRepeat {
                 pc,
@@ -648,6 +649,7 @@ impl<'a> BodyLowering<'a> {
                 value,
                 count,
                 storage,
+                ..
             } => {
                 access::repeat(self, pc, dst, storage, value, count)?;
             }

@@ -13,6 +13,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
+    abi::representation::opaque_storage_reference,
     heap::ArrayKind,
     ids::FunctionRef,
     layout::storage::{ArrayStorage, StorageLayouts},
@@ -314,6 +315,7 @@ fn select_components(map: &Frame, ordinal: usize, record: &mut PreparedInstructi
         ) => return,
         _ if map.access(ordinal).is_none() => return,
         Dispatch::WideField => Dispatch::ComponentWideField,
+        action if action.storage_safe() => Dispatch::ComponentSafeStorage,
         Dispatch::Word(Opcode::CallNative) => Dispatch::ComponentNative,
         Dispatch::Word(Opcode::MakeClosure) => Dispatch::ComponentClosure,
         _ => Dispatch::ComponentEffect,
@@ -388,25 +390,44 @@ impl Projection {
                 roots,
                 op.start_pc as u32,
             );
+            let safe = |src: u32| opaque_storage_reference(body.refs[src as usize].semantic_type());
+            match record.dispatch {
+                Dispatch::Word(Opcode::SetStructFieldRef) if safe(record.b()) => {
+                    record.dispatch = Dispatch::SafeSetStructFieldRef;
+                }
+                Dispatch::Word(Opcode::ArraySetRef) if safe(record.c()) => {
+                    record.dispatch = Dispatch::SafeArraySetRef;
+                }
+                _ => {}
+            }
             if let Some(map) = facts.values.as_deref() {
                 select_components(map, ordinal, &mut record);
             }
-            if record.dispatch == Dispatch::Word(Opcode::MakeEnum) {
+            if op.opcode == Opcode::MakeEnum {
                 // Only these shapes can retire every staged root without
                 // consulting the frame bounds inside a register segment.
                 match aggregate_site(aggregate_sites, storage_sites, record.extension().bits()) {
-                    AggregateSite::InlineEnum { tag, payload } if body.max_out_refs == 0 => {
-                        record.specialize_inline_enum(tag, payload);
+                    AggregateSite::DirectRef | AggregateSite::NestedEnum { .. } => {
+                        let safe = link.linked.aggregates.opaque_variant_inputs(op.operands);
+                        let single =
+                            body.max_out_refs == 1 && record.a() as usize == body.refs.len();
+                        record.dispatch = match (record.dispatch, safe, single) {
+                            (Dispatch::ComponentEffect, true, _) => Dispatch::ComponentSafeStorage,
+                            (Dispatch::ComponentEffect, false, _) => Dispatch::ComponentEffect,
+                            (_, true, true) => Dispatch::SafeEnumRef,
+                            (_, true, false) => Dispatch::SafeEnumPortable,
+                            (_, false, true) => Dispatch::EnumRef,
+                            (_, false, false) => Dispatch::EnumPortable,
+                        };
                     }
-                    AggregateSite::DirectRef | AggregateSite::NestedEnum { .. }
-                        if body.max_out_refs == 1 && record.a() as usize == body.refs.len() =>
+                    AggregateSite::InlineEnum { tag, payload }
+                        if record.dispatch == Dispatch::Word(Opcode::MakeEnum) =>
                     {
-                        record.dispatch = Dispatch::EnumRef;
-                    }
-                    AggregateSite::DirectRef
-                    | AggregateSite::NestedEnum { .. }
-                    | AggregateSite::InlineEnum { .. } => {
-                        record.dispatch = Dispatch::EnumPortable;
+                        if body.max_out_refs == 0 {
+                            record.specialize_inline_enum(tag, payload);
+                        } else {
+                            record.dispatch = Dispatch::EnumPortable;
+                        }
                     }
                     _ => {}
                 }

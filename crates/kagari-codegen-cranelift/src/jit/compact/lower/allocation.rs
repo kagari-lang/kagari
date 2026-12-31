@@ -79,11 +79,14 @@ impl BodyLowering<'_> {
         dst: u32,
         src: u32,
         count: u32,
+        requires_host_check: bool,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, repeat_ref));
         self.require(callback, miss);
-        self.require_no_host_handles(miss);
+        if requires_host_check {
+            self.require_no_host_handles(miss);
+        }
         let value = self.load_root(src)?;
         let length = self.read_bits(count)?;
         let sig = abi::import_callback(

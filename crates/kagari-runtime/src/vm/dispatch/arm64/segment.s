@@ -367,6 +367,7 @@ Lkg_array_set_scalar:
 
 Lkg_array_set_ref:
     cbnz w5, Lkg_stop
+Lkg_safe_array_set_ref:
     kg_array
     cmp w14, #{ref_kind}
     b.hi Lkg_stop
@@ -629,6 +630,7 @@ Lkg_set_scalar:
 
 Lkg_set_ref:
     cbnz w5, Lkg_stop
+Lkg_safe_set_ref:
     kg_field 0, 1, 0
     tbnz w14, #{barrier}, Lkg_stop
     ldr x13, [x3, x10, lsl #3]
@@ -661,6 +663,7 @@ Lkg_make_scalar:
 // A is the sole outgoing root and C is a local. Publish before clearing.
 Lkg_make_ref:
     cbnz w5, Lkg_stop
+Lkg_safe_make_ref:
     ldr w8, [x1]
     tbnz w8, #31, Lkg_nested_make
     ldrh w9, [x1, #4]

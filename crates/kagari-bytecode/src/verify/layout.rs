@@ -272,6 +272,11 @@ pub struct TailPlan {
 }
 
 impl TailPlan {
+    /// Whether this exact tail needs no ordinary Host storage check.
+    pub fn opaque_inputs(&self) -> bool {
+        self.opaque_inputs
+    }
+
     pub fn new<'a>(
         types: impl ExactSizeIterator<Item = &'a Ty>,
         cancel: &CancellationToken,

@@ -326,7 +326,7 @@ impl Execution<'_> {
         let frame = *self.scratch.frames.last().expect("active compact frame");
         let mut registers = self.scratch.registers(frame);
         match registers.local_value(body, record, access, |roots| {
-            if needs_host_checks {
+            if needs_host_checks && !record.dispatch.storage_safe() {
                 self.heap.reject_host_edges(roots)?;
             }
             Ok(())
@@ -422,7 +422,8 @@ impl Execution<'_> {
                     layout.words(),
                 )?;
             }
-            Dispatch::Word(Opcode::ArrayGetRef | Opcode::ArraySetRef) => {
+            Dispatch::Word(Opcode::ArrayGetRef | Opcode::ArraySetRef)
+            | Dispatch::SafeArraySetRef => {
                 let Some(layout) = element(body.array_transfer(record), 1) else {
                     return Ok(false);
                 };

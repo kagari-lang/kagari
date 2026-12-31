@@ -6,7 +6,11 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Opcode};
+use kagari_bytecode::{
+    verify::VerifiedCompactProgram,
+    wire,
+    word::{Opcode, read::Dispatch},
+};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program},
@@ -31,8 +35,8 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, BodyIndex, LinkError, NamedEntry, Published, units::Unit},
-    heap::GcHeap,
+    code::{Bindings, BodyIndex, LinkError, NamedEntry, PreparedFunc, Published, units::Unit},
+    heap::{GcError, arrays::ArrayInit},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
@@ -692,28 +696,144 @@ fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects
 }
 
 #[test]
-fn struct_store_rejects_a_transparent_host_tuple_at_the_exact_instruction() {
+fn typed_host_stores_reject_before_replacing_an_existing_field_or_element() {
     let cancel = CancellationToken::default();
-    let (mut vm, [store, read], schema) =
-        storage_fixture(&cancel).link(["mutate_field", "read"], &cancel);
+    let (mut vm, [field, element, read], schema) =
+        storage_fixture(&cancel).link(["mutate_field", "mutate_player", "read"], &cancel);
     let handle = vm.insert_host(&schema, 10_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
-    let op = Opcode::SetStructFieldRef;
-    let result = probe_storage_operand(&mut vm, &store, op, &player, &cancel);
-    assert_host_storage(entry_code(&vm, &store), result, op);
-    assert_eq!(
-        run_scalar(&mut vm, &read, &[Argument::Ref(&player)], &cancel),
-        33
-    );
+    let previous = vm.insert_host(&schema, 20_i32).unwrap();
+    let previous = vm.host_root(previous, schema.ty()).unwrap();
+    let old = vm.heap.root_slot(previous.root()).unwrap();
+    // Ordinary constructors reject these initial contents. Seed the exact
+    // receiver shapes below the VM; never substitute a differently typed RHS.
+    for (entry, op, hp) in [
+        (&field, Opcode::SetStructFieldRef, 33),
+        (&element, Opcode::ArraySetRef, 31),
+    ] {
+        let body = entry_body(&vm, entry);
+        let ty = body.signature.params[0].clone();
+        let site = body
+            .packed_instructions()
+            .find(|i| i.opcode() == op)
+            .unwrap();
+        assert_eq!(site.without_components().dispatch, Dispatch::Word(op));
+        // SAFETY: the old durable proxy is rooted and no collection intervenes
+        // before rooting the exact Holder<(Player, i32)> or [Player].
+        let (receiver, original) = unsafe {
+            let (slot, original) = if op == Opcode::SetStructFieldRef {
+                let pair = vm.heap.alloc_tuple(&[old], &[7]).unwrap();
+                let holder = vm
+                    .heap
+                    .alloc_struct(vm.view.revision.epoch(), &[pair], &[])
+                    .unwrap();
+                (holder, pair)
+            } else {
+                let array = vm
+                    .heap
+                    .init_array(ArrayInit::RepeatRef(old, 1), |_, _| Ok::<_, GcError>(()))
+                    .unwrap();
+                (array, old)
+            };
+            (
+                TypedRoot {
+                    ty,
+                    root: vm.heap.root(slot).unwrap(),
+                },
+                original,
+            )
+        };
+        let args = [Argument::Ref(&receiver), Argument::Ref(&player)];
+        let result = vm.run_named(entry, &args, &cancel);
+        assert_host_storage(entry_code(&vm, entry), result, op);
+        assert_idle(vm.dedicated.as_deref().unwrap());
+        let slot = vm.heap.root_slot(receiver.root()).unwrap();
+        // SAFETY: the receiver remains externally rooted after rejection.
+        unsafe {
+            if op == Opcode::SetStructFieldRef {
+                assert_eq!(vm.heap.refs(slot).unwrap(), &[original]);
+            } else {
+                assert_eq!(vm.heap.array_ref(slot, 0).unwrap(), original);
+            }
+        }
+        assert_eq!(run_scalar(&mut vm, &read, &args[1..], &cancel), hp);
+    }
 }
 
 #[test]
-fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() {
+#[cfg(target_pointer_width = "64")]
+fn live_handle_keeps_proven_stores_and_unboxed_constructors_in_registers() {
     let cancel = CancellationToken::default();
-    let (mut vm, [saved, mutate, overwrite, read], schema) = storage_fixture(&cancel).link(
-        ["saved", "mutate_element", "overwrite_static", "read"],
-        &cancel,
+    let (mut vm, [publish, nest], schema) =
+        storage_fixture(&cancel).link(["publish", "nest"], &cancel);
+    let handle = vm.insert_host(&schema, 10_i32).unwrap();
+    let _player = vm.host_root(handle, schema.ty()).unwrap();
+    let body = entry_body(&vm, &publish);
+    for action in [Dispatch::SafeSetStructFieldRef, Dispatch::SafeArraySetRef] {
+        assert!(body.packed_instructions().any(|i| i.dispatch == action));
+    }
+    for (entry, action) in [
+        (&publish, Dispatch::SafeEnumPortable),
+        (&nest, Dispatch::SafeEnumRef),
+    ] {
+        assert!(
+            entry_body(&vm, entry)
+                .packed_instructions()
+                .any(|i| { i.dispatch == action && i.original_opcode() == Opcode::MakeEnum }),
+            "missing {action:?}"
+        );
+    }
+    let direct = run_ref(&mut vm, &publish, &[], &cancel);
+    let nested = run_ref(&mut vm, &nest, &[], &cancel);
+    let array = vm.heap.root_slot(direct.root()).unwrap();
+    // SAFETY: the direct carrier roots the packed Label array.
+    assert_eq!(unsafe { vm.heap.array_scalar(array, 0) }.unwrap(), 2);
+    assert_eq!(
+        vm.heap.root_slot(nested.root()).unwrap(),
+        GcSlot::inline_enum(0, Some(1)).unwrap()
     );
+    let scratch = vm.dedicated.as_deref().unwrap();
+    assert_eq!(scratch.general_ref_store_effects, 0);
+    assert_eq!(scratch.general_enum_effects, 0);
+    assert_idle(scratch);
+}
+
+#[test]
+fn rejected_host_overwrite_preserves_the_ready_static_root() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [supply, overwrite, read, initialized], schema) = host_static_fixture(&cancel)
+        .link(
+            ["supply", "overwrite_static", "read", "initialized_hp"],
+            &cancel,
+        );
+    let handle = vm.insert_host(&schema, 31_i32).unwrap();
+    let player = vm.host_root(handle, schema.ty()).unwrap();
+    let args = [Argument::Ref(&player)];
+    vm.run_named(&supply, &args, &cancel).unwrap();
+    let handle = vm.insert_host(&schema, 20_i32).unwrap();
+    let previous = vm.host_root(handle, schema.ty()).unwrap();
+    let slot = entry_body(&vm, &overwrite)
+        .packed_instructions()
+        .find(|op| op.opcode() == Opcode::StoreStaticRef)
+        .unwrap()
+        .index();
+    vm.seed_static_ref(slot, &previous);
+    let result = vm.run_named(&overwrite, &[], &cancel);
+    assert_host_storage(entry_code(&vm, &overwrite), result, Opcode::StoreStaticRef);
+    assert_eq!(
+        vm.heap.static_root(slot),
+        vm.heap.root_slot(previous.root()).unwrap()
+    );
+    assert_eq!(run_scalar(&mut vm, &initialized, &[], &cancel), 20);
+    assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 32);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
+fn live_handle_preserves_packed_array_mutation_and_reflection() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [saved, mutate], schema) =
+        storage_fixture(&cancel).link(["saved", "mutate_element"], &cancel);
     let handle = vm.insert_host(&schema, 10_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
     let initial = run_ref(&mut vm, &saved, &[], &cancel);
@@ -735,34 +855,14 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
     let (original, tag) = reflected(&mut vm);
     assert_eq!(tag, 0);
 
-    let result = probe_storage_operand(&mut vm, &mutate, Opcode::ArraySetRef, &player, &cancel);
-    assert_host_storage(entry_code(&vm, &mutate), result, Opcode::ArraySetRef);
-    let current = run_ref(&mut vm, &saved, &[], &cancel);
-    let current = vm.heap.root_slot(current.root()).unwrap();
-    assert_eq!(current, initial_slot);
-    assert_eq!(reflected(&mut vm).1, 0);
-    assert_eq!(
-        run_scalar(&mut vm, &read, &[Argument::Ref(&player)], &cancel),
-        31
-    );
-
-    let result = probe_storage_operand(
-        &mut vm,
-        &overwrite,
-        Opcode::StoreStaticRef,
-        &player,
-        &cancel,
-    );
-    assert_host_storage(entry_code(&vm, &overwrite), result, Opcode::StoreStaticRef);
+    vm.run_named(&mutate, &[Argument::Ref(&player)], &cancel)
+        .unwrap();
     let current = run_ref(&mut vm, &saved, &[], &cancel);
     assert_eq!(vm.heap.root_slot(current.root()).unwrap(), initial_slot);
     assert_eq!(
-        run_scalar(&mut vm, &read, &[Argument::Ref(&player)], &cancel),
-        32
+        vm.dedicated.as_deref().unwrap().general_ref_store_effects,
+        0
     );
-
-    vm.run_named(&mutate, &[Argument::Ref(&player)], &cancel)
-        .unwrap();
     assert_eq!(reflected(&mut vm).1, 1);
     vm.reflect_set_index(&initial, 0, (label, Argument::Ref(&original)), &cancel)
         .unwrap();
@@ -770,7 +870,7 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
 }
 
 // E0406 excludes this static from Script, but Compact can still express
-// INITIALIZED: Player = fetch_player() and the read of INITIALIZED.hp.
+// INITIALIZED: Player = fetch_player(), plus a typed read and overwrite.
 fn host_static_fixture(cancel: &CancellationToken) -> AuthoredHost {
     let mut fixture = storage_fixture(cancel);
     let mut program = wire::decode(&fixture.bytes, cancel).unwrap();
@@ -781,19 +881,35 @@ fn host_static_fixture(cancel: &CancellationToken) -> AuthoredHost {
         .unwrap();
     let player = program.functions[fetch].signature.result.clone();
     let (initializer, slot) = add_initializer(&mut program, "INITIALIZED", player.clone());
+    program.modules[0].statics[slot as usize].contract.mutable = true;
+    let call = Operands::CallDirect {
+        ref_base: 0,
+        scalar_base: 0,
+        target: fetch as u32,
+        result: ResultSlot::Ref(0),
+    };
     let body = &mut program.functions[initializer];
     body.refs.push(SlotType::Value(player.clone()));
+    emit(body, Opcode::CallDirect, call);
+    emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+
+    let writer = add_body(
+        &mut program,
+        "overwrite_static",
+        Ty::builtin(BuiltinType::Unit),
+    );
+    let body = &mut program.functions[writer];
+    body.refs.push(SlotType::Value(player.clone()));
+    emit(body, Opcode::CallDirect, call);
     emit(
         body,
-        Opcode::CallDirect,
-        Operands::CallDirect {
-            ref_base: 0,
-            scalar_base: 0,
-            target: fetch as u32,
-            result: ResultSlot::Ref(0),
+        Opcode::StoreStaticRef,
+        Operands::Index {
+            reg: 0,
+            index: slot,
         },
     );
-    emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    emit(body, Opcode::ReturnUnit, Operands::None);
 
     let int = Ty::builtin(BuiltinType::I32);
     let reader = add_body(&mut program, "initialized_hp", int.clone());
@@ -1025,6 +1141,11 @@ fn run_scalar(
     bits
 }
 
+fn entry_body<'a>(vm: &'a Vm, entry: &NamedEntry) -> &'a PreparedFunc {
+    let image = &vm.view.revision;
+    image.function(image.resolve_named(entry).unwrap()).unwrap()
+}
+
 fn entry_code<'a>(vm: &'a Vm, entry: &NamedEntry) -> &'a Unit {
     let slot = vm.view.revision.resolve_named(entry).unwrap();
     vm.view
@@ -1051,59 +1172,4 @@ fn assert_host_storage(
         opcode
     );
     location
-}
-
-fn probe_storage_operand(
-    vm: &mut Vm,
-    entry: &NamedEntry,
-    opcode: Opcode,
-    player: &TypedRoot,
-    cancel: &CancellationToken,
-) -> Result<Value, ExecutionError> {
-    let function = vm.view.revision.resolve_named(entry).unwrap();
-    let host_slot = vm.heap.root_slot(player.root()).unwrap();
-    let mut scratch = Scratch::default();
-    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
-        if op == opcode {
-            let instruction = vm
-                .view
-                .revision
-                .code
-                .body(frame.body)
-                .unwrap()
-                .record(frame.pc);
-            let src = match op {
-                Opcode::ArraySetRef => instruction.c(),
-                Opcode::StoreStaticRef => instruction.a(),
-                Opcode::SetStructFieldRef => instruction.b(),
-                _ => unreachable!("expected a storage operation"),
-            };
-            // Populated targets cannot start with Host contents. Exercise the
-            // guard with a live proxy at the value operand after admission.
-            scratch.refs[(frame.ref_base + src) as usize] = if op == Opcode::SetStructFieldRef {
-                // SAFETY: player roots the proxy until the tuple is in the bank.
-                unsafe { heap.alloc_tuple(&[host_slot], &[]).unwrap() }
-            } else {
-                host_slot
-            };
-        }
-    };
-    let result = Execution {
-        actor_data: &mut Default::default(),
-        conversion_limits: Default::default(),
-        native: None,
-        observation: None,
-        tasks: None,
-        image: &vm.view.revision,
-        scratch: &mut scratch,
-        heap: &mut vm.heap,
-        statics: &mut vm.statics,
-        limits: vm.limits,
-        cancel,
-        host: Some(vm.host.as_mut().unwrap().access()),
-        before_instruction: Some(&mut observe),
-    }
-    .run(function, &[Argument::Ref(player)]);
-    assert_idle(&scratch);
-    result
 }

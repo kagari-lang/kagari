@@ -193,7 +193,7 @@ impl Vm {
             unsafe {
                 match field.storage {
                     StoredField::Bank(_, offset) => {
-                        execution.store_struct_field(receiver, offset, value)?
+                        execution.store_struct_field(receiver, offset, value, false)?
                     }
                     StoredField::Inline { offset, layout } => {
                         let Returned::Ref(slot) = value else {
@@ -402,27 +402,29 @@ impl Execution<'_> {
 
     pub(super) fn write_struct_field(
         &mut self,
-        [refs, scalars]: [usize; 2],
-        receiver: u32,
-        src: u32,
-        site: AggregateSite,
+        frame: CallFrame,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
         let AggregateSite::Field {
             tag: FieldTag::Struct,
             bank,
             offset,
-        } = site
+        } = AggregateSite::field(instruction)
         else {
             unreachable!("linked struct write site");
         };
-        let parent = self.scratch.refs[refs + receiver as usize];
+        let registers = self.scratch.registers(frame);
+        let parent = registers.refs[instruction.a() as usize];
+        let src = instruction.b() as usize;
         let value = match bank {
-            SlotBank::Ref => Returned::Ref(self.scratch.refs[refs + src as usize]),
-            SlotBank::Scalar => Returned::Scalar(self.scratch.scalars[scalars + src as usize]),
+            SlotBank::Ref => Returned::Ref(registers.refs[src]),
+            SlotBank::Scalar => Returned::Scalar(registers.scalars[src]),
         };
         // SAFETY: the verifier and ingress preserve the exact mutable field,
         // both local types and their rooted liveness across this operation.
-        unsafe { self.store_struct_field(parent, offset, value) }
+        unsafe {
+            self.store_struct_field(parent, offset, value, instruction.dispatch.storage_safe())
+        }
     }
 
     pub(super) fn check_reflected_store(&self, value: Returned) -> Result<(), Fault> {
@@ -439,31 +441,23 @@ impl Execution<'_> {
         parent: GcSlot,
         offset: usize,
         value: Returned,
+        storage_safe: bool,
     ) -> Result<(), Fault> {
         unsafe { check_field_tag(self.heap, parent, FieldTag::Struct) }?;
-        unsafe { self.store_tail_element(parent, offset, value) }.map_err(|error| match error {
-            Fault::Heap(GcError::InvalidIndex) => Fault::InvalidAggregateLayout,
-            fault => fault,
-        })
-    }
-
-    // Both operands must be live in this heap or leased literals, and the
-    // caller must prove the exact mutable element type and bank.
-    unsafe fn store_tail_element(
-        &mut self,
-        parent: GcSlot,
-        offset: usize,
-        value: Returned,
-    ) -> Result<(), Fault> {
         match value {
             Returned::Ref(child) => {
-                self.reject_host_storage(slice::from_ref(&child))?;
-                unsafe { self.heap.set_ref(parent, offset, child) }?;
+                if !storage_safe {
+                    self.reject_host_storage(slice::from_ref(&child))?;
+                }
+                unsafe { self.heap.set_ref(parent, offset, child) }
             }
-            Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) }?,
+            Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) },
             Returned::Unit => unreachable!("tail elements always have a bank slot"),
         }
-        Ok(())
+        .map_err(|error| match error {
+            GcError::InvalidIndex => Fault::InvalidAggregateLayout,
+            error => Fault::from(error),
+        })
     }
 }
 
@@ -613,6 +607,7 @@ impl Registers<'_> {
         instruction: &PreparedInstruction,
         needs_host_checks: bool,
     ) -> bool {
+        let needs_host_checks = needs_host_checks && !instruction.dispatch.storage_safe();
         let value = match body.aggregate_site(instruction.extension().bits()) {
             AggregateSite::DirectRef if !needs_host_checks => self.refs[instruction.a() as usize],
             AggregateSite::NestedEnum { tag, child } if !needs_host_checks => {
@@ -688,7 +683,7 @@ impl Registers<'_> {
         let parent = self.refs[instruction.a() as usize];
         let child = self.refs[instruction.b() as usize];
         // SAFETY: the verified bank roots both operands and proves field
-        // mutability and type. Dispatch has excluded Host retention checks.
+        // mutability and type. Dispatch has discharged ordinary storage checks.
         unsafe { heap.try_set_struct_ref(parent, offset, child) }
     }
 

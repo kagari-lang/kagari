@@ -663,8 +663,8 @@ impl<'image> Execution<'image> {
                                 return Err(fault);
                             }
                         }
-                        keys::SET_STRUCT_FIELD_REF
-                            if !needs_host_checks
+                        keys::SET_STRUCT_FIELD_REF | keys::SAFE_SET_STRUCT_FIELD_REF
+                            if (!needs_host_checks || instruction.dispatch.storage_safe())
                                 && registers.try_set_struct_ref(instruction, self.heap) => {}
                         keys::GET_STRUCT_FIELD_SCALAR
                         | keys::GET_STRUCT_FIELD_REF
@@ -676,6 +676,7 @@ impl<'image> Execution<'image> {
                         | keys::ARRAY_GET_REF
                         | keys::ARRAY_SET_SCALAR
                         | keys::ARRAY_SET_REF
+                        | keys::SAFE_ARRAY_SET_REF
                             if (instruction.dispatch != Word(Opcode::ArraySetRef)
                                 || !needs_host_checks)
                                 && (!matches!(
@@ -698,8 +699,11 @@ impl<'image> Execution<'image> {
                         | keys::ENUM_TAG_ONLY
                         | keys::ENUM_SCALAR
                         | keys::ENUM_REF
+                        | keys::SAFE_ENUM_REF
+                        | keys::SAFE_ENUM_PORTABLE
                             if registers.try_make_enum(body, instruction, needs_host_checks) => {}
                         keys::COMPONENT_EFFECT
+                        | keys::COMPONENT_SAFE_STORAGE
                         | keys::COMPONENT_WIDE_FIELD
                         | keys::COMPONENT_CLOSURE => {
                             match self.component_effect(pc!(), body, needs_host_checks, effect)? {

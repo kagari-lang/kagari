@@ -11,13 +11,16 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::word::Opcode;
-use kagari_exec::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    executable::ExecutableModule,
-    host::{
-        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+use kagari_bytecode::{native::jit, word::Opcode};
+use kagari_exec::{
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
     },
+    jit::JitInstruction,
 };
 use kagari_runtime::{
     compact::{
@@ -270,8 +273,39 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
     let capture_pc = opcode_pc(&product, "rejected_capture", Opcode::MakeClosure);
+    let repeat_site = |name, needs_check| {
+        let pc = opcode_pc(&product, name, Opcode::ArrayRepeatRef);
+        let body = jit::project(&product, function_ref(&product, name), &cancel).unwrap();
+        let check = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .find_map(|op| match op {
+                JitInstruction::ArrayRepeat {
+                    pc: at,
+                    requires_host_check,
+                    ..
+                } if *at == pc => Some(*requires_host_check),
+                _ => None,
+            });
+        assert_eq!(check, Some(needs_check), "{name}");
+        pc
+    };
+    let repeat_pc = repeat_site("repeat_safe", false);
     let stores = [
         ("store_array", "singleton", Opcode::MakeArrayRef, "[player]"),
+        (
+            "repeat_host",
+            "repeat_value",
+            Opcode::ArrayRepeatRef,
+            "[value; 2]",
+        ),
+        (
+            "repeat_host_pair",
+            "repeat_pair",
+            Opcode::ArrayRepeatRef,
+            "[(value, 0); 2]",
+        ),
         (
             "store_struct",
             "store_struct",
@@ -280,7 +314,12 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         ),
     ]
     .map(|(name, body, opcode, expression)| {
-        (name, body, opcode_pc(&product, body, opcode), expression)
+        let pc = if opcode == Opcode::ArrayRepeatRef {
+            repeat_site(body, true)
+        } else {
+            opcode_pc(&product, body, opcode)
+        };
+        (name, body, pc, expression)
     });
     let (engine, schema) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
@@ -387,6 +426,28 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     assert_eq!(at.function().declaration.name(), Some("rejected_capture"));
     assert_eq!(at.word_pc(), capture_pc);
 
+    // Warm the repeat class, then observe the same inner array through both
+    // copies while the scoped Host loan is live. Oversize still faults here.
+    let repeat = program
+        .bind_scoped::<i32, (u64,), i32>("repeat_safe", &schema)
+        .unwrap();
+    for value in [&mut hp, &mut next] {
+        let expected = *value + 1;
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor
+                .scope_host_with_cancel(&repeat, value, (2,), &cancel)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(actor.jit_entries() - before, 1);
+    }
+    let error = actor
+        .scope_host_with_cancel(&repeat, &mut hp, (u64::MAX,), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), repeat_pc);
+
     // Each probe would return a scalar if the allocation succeeded: rejecting
     // a scoped result at the Rust boundary cannot mask a missed storage check.
     for (name, body, pc, expression) in stores {
@@ -395,8 +456,12 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         let error = actor
             .scope_host_with_cancel(&store, &mut hp, (), &cancel)
             .unwrap_err();
-        // The generic array helper enters separately from its scoped caller.
-        let entries = if body == name { 1 } else { 2 };
+        // The generic array helpers use a private entry from the scoped caller.
+        let entries = if body == name {
+            1
+        } else {
+            counted_entries(1, 2)
+        };
         assert_eq!(actor.jit_entries() - before, entries, "{name}");
         assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
         assert_eq!(

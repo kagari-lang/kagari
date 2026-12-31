@@ -63,6 +63,28 @@ pub fn store_array(player: Player) -> i32 {
     players.len() as i32
 }
 
+pub fn repeat_safe(player: Player, count: u64) -> i32 {
+    val copies = [[player.hp]; count];
+    copies[0][0] += 1;
+    copies[count - 1u64][0]
+}
+
+fn repeat_value<T>(value: T) -> [T] {
+    [value; 2]
+}
+
+pub fn repeat_host(player: Player) -> i32 {
+    repeat_value(player).len() as i32
+}
+
+fn repeat_pair<T>(value: T) -> [(T, i32)] {
+    [(value, 0); 2]
+}
+
+pub fn repeat_host_pair(player: Player) -> i32 {
+    repeat_pair(player).len() as i32
+}
+
 pub fn store_struct(player: Player) -> i32 {
     val holder = Holder { value: player };
     observe(holder.value)

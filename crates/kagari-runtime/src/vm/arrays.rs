@@ -113,7 +113,7 @@ impl Vm {
                     execution.check_reflected_store(value)?;
                     // SAFETY: checked operands stay rooted. Bounds and ordinary
                     // Host storage checks run before the store commits.
-                    unsafe { execution.store_array_element(receiver, index, value, storage) }
+                    unsafe { execution.store_array_element(receiver, index, value, storage, false) }
                 })?;
                 root.root().clone()
             }
@@ -571,6 +571,7 @@ impl Execution<'_> {
                 index,
                 Returned::Ref(edge),
                 body.array_transfer(instruction),
+                instruction.dispatch.storage_safe(),
             )
         }
     }
@@ -583,10 +584,13 @@ impl Execution<'_> {
         index: usize,
         value: Returned,
         storage: ArrayStorage,
+        storage_safe: bool,
     ) -> Result<(), Fault> {
         match value {
             Returned::Ref(edge) => {
-                self.reject_host_storage(slice::from_ref(&edge))?;
+                if !storage_safe {
+                    self.reject_host_storage(slice::from_ref(&edge))?;
+                }
                 return unsafe {
                     self.insert_array_ref(array, index, 0, edge, storage, array_fault)
                 };
@@ -696,8 +700,8 @@ impl Registers<'_> {
     }
 
     /// The interpreter and projected effects consume the same linked operand.
-    /// Reference stores enter here only when the actor has issued no Host
-    /// handles. Other stores use the retention policy in `store_array_element`.
+    /// Reference stores require a safe carrier or an actor without handles.
+    /// Other stores use the dynamic check in `store_array_element`.
     #[inline(always)]
     pub(super) fn array_access(
         &mut self,

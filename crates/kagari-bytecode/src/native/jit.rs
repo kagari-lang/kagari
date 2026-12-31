@@ -912,13 +912,8 @@ impl Projection<'_> {
                 else {
                     unreachable!("verified array repeat")
                 };
-                JitInstruction::ArrayRepeat {
-                    pc,
-                    storage: self.managed.array_storage(dst.into()),
-                    dst: dst.into(),
-                    value: local(operation.reads[0]),
-                    count: count.into(),
-                }
+                self.managed
+                    .array_repeat(pc, dst.into(), local(operation.reads[0]), count.into())
             }
             Opcode::StrConcatN => {
                 let (Some(Slot::Root(dst)), Some(Slot::Root(temporary))) =

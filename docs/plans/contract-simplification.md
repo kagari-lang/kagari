@@ -2,7 +2,7 @@
 
 ## Status and links
 
-- **Status:** Active user-authorized multi-phase plan (**Phases 5–7** ready
+- **Status:** Active user-authorized multi-phase plan (**Phases 6–7** ready
   for phased implementation; **Phases 8–9** measurement-gated follow-ups).
 - **Related proposals:** [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Host interop and async](proposals/host-interop-and-async.md),
@@ -27,7 +27,7 @@ Remove high-cost over-strict internal rules without weakening Kagari's
 memory safety, Host capability authority, hot-reload continuity or zero-trust
 external artifact verification:
 
-3. **Split Host-free proofs (Phases 5–6):** eliminate actor-wide fast-path
+3. **Split Host-free proofs (Phase 6):** eliminate actor-wide fast-path
    collapse once any Host handle is issued.
 4. **Explicit `Execution` / `Debuggable` / `Tooling` diagnostic admission
    (Phase 7):** defer checked trap origin decoding on non-debugging runs and
@@ -50,21 +50,8 @@ external artifact verification:
 
 ## Key decisions and invariants
 
-### 3. Split Host-free proofs (Phases 5–6)
+### 3. Split Host-free proofs (Phase 6)
 
-- **Phase 5 (Proof A — ordinary storage safety):** extend/reuse
-  `opaque_storage_reference` and `opaque_inputs` (closures, interfaces,
-  arrays and structs are already opaque for ordinary storage; add recursively
-  safe tuples where verified layout justifies it). Gate VM reference stores
-  (`SetStructFieldRef`, `ArraySetRef`) and `DirectRef`/`NestedEnum`
-  construction via `!site.storage_safe && !execution.no_host_handles()`,
-  selecting specialized link-time dispatch variants in
-  [`code/control.rs`](../../crates/kagari-runtime/src/code/control.rs) to
-  preserve 12-byte `PreparedInstruction` ([`word/read.rs`](../../crates/kagari-bytecode/src/word/read.rs))
-  and exact PCs, updating AArch64 [`arm64/segment.s`](../../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
-  in lockstep. Carry the ordinary-storage proof through `ArrayRepeat` to
-  [`lower/allocation.rs`](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
-  so proven-safe JIT `repeat_ref` no longer depends on `no_host_handles()`.
 - **Phase 6 (Proof B — transitive `DefinitelyHostFree`):** derive a separate
   conservative transitive proof via iterative backward propagation on
   verified applied layout graphs (supporting recursive Host-free types) plus
@@ -102,7 +89,7 @@ external artifact verification:
 
 ## Remaining steps and acceptance
 
-Execute Phases 5–7 in order, one independently reviewable commit per phase,
+Execute Phases 6–7 in order, one independently reviewable commit per phase,
 updating owning specs before behavior changes and running local acceptance
 (`check_structure.py`, `check_docs.py`, `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`)
@@ -110,7 +97,6 @@ plus targeted regressions at every checkpoint.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **5** | Proof A ordinary-storage reuse across VM stores, enum construction & JIT `ArrayRepeatRef` (`bytecode.md`, `jit.md`) | Host issuance no longer disables proven-safe VM stores, `DirectRef`/`NestedEnum` or JIT `repeat_ref`; `PreparedInstruction` remains 12 B; AArch64 `segment.s` synced; `vm/tests/host.rs:986–1019` updated to use valid potentially Host-bearing carriers while keeping dynamic guard tests. |
 | **6** | Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & `check_parkable` | Pure-script closures scalar-replace with live `HostHandle`s; recursive Host-free types proven; `Cell`/open `Interface`/unknown closure/mutable alias stay dynamic; parked GC roots keep all Host-free edges; hot-reload patch recomputes changed closure proofs without leaking across versions. |
 | **7** | `Execution` / `Debuggable` / `Tooling` diagnostic admission (`bytecode/encoding.md`, `bytecode.md`, `artifacts.md`, `error-reporting.md`, `debugger.md`) | Differential eager-vs-lazy trap origin parity (including counted-loop poll PCs, cancellation retry, retained old images); malformed outer F6 rejected; malformed vs unprovable Watch degradation preserved; `Debuggable` inspection tests green; provider-only Core/Std skips Debug materialization. |
 | **8–9** | *(Measurement-gated follow-ups, do not implement before re-measuring 1–7)* | **Phase 8:** CDS-style build-time sealed official provider metadata (preserving external pair verification) if Core/Std startup stays material after Phases 3 & 7. **Phase 9:** build-only offline rebuild base (never forging `VerifiedCompactProgram`) if prior-process `target/kagari` admission stays a bottleneck after Phase 2. |

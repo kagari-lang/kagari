@@ -481,6 +481,18 @@ impl ModuleAggregates {
         }
     }
 
+    pub(super) fn opaque_variant_inputs(&self, operands: Operands) -> bool {
+        let Operands::Construct {
+            layout,
+            variant: Some(tag),
+            ..
+        } = operands
+        else {
+            unreachable!("verified enum constructor");
+        };
+        self.enums[layout as usize].variants[tag as usize].opaque_inputs()
+    }
+
     pub(super) fn site(&self, operands: Operands) -> Option<AggregateSite> {
         let site = match operands {
             Operands::Construct {

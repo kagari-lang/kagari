@@ -801,7 +801,7 @@ an empty tail, so a positive count must execute the first diverging callback.
 
 A [Cranelift repeat](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
 may hand a live reference and count to an actor-local leaf when Host handles
-are absent. The heap chooses the class using its existing array layout and
+are absent or the verified element is safe for ordinary storage. The heap chooses the class using its existing array layout and
 charges an attached slot only below the collection threshold. A miss leaves
 the instruction uncommitted. The ordinary effect publishes live operands,
 including staged arguments, and owns any collection or diagnostic.
@@ -830,8 +830,11 @@ reference access carries zero in the prepared extension. A packed access
 selects a [linked record](../../crates/kagari-runtime/src/code/control.rs)
 in the same body. The ARM64 segment checks extent, physical kind, tag
 and scalar domain before committing. A failed guard leaves the original
-instruction and operands for Rust. Writes requiring Host checks return
-to Rust before mutation. Fixed arrays admit only initialized slots at
+instruction and operands for Rust. The linker specializes dispatch for
+ordinary storage-safe reference writes and direct or nested enum construction,
+without changing the 12-byte instruction or PC. Both Rust and ARM64 retain
+all bounds and barrier checks. Writes requiring Host checks return to Rust
+before mutation. Fixed arrays admit only initialized slots at
 publication, so a verified machine-code read needs no vacancy branch.
 
 Scalar slots use their physical width and start at zero in a fresh buffer.

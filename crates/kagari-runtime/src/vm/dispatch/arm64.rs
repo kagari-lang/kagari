@@ -39,7 +39,7 @@ use crate::{
 /// body and the suffix must end at its final record. Every managed word
 /// is live in the borrowed heap or an immutable lease. Single stepping
 /// must be inactive. If Host proxies may exist, `needs_host_checks` must
-/// be true so every retaining store returns to Rust before committing.
+/// be true so every unproved store returns to Rust before committing.
 /// With cancellation enabled, Rust also owns all backward transfers.
 #[inline]
 pub(super) unsafe fn advance<'a>(
@@ -187,5 +187,8 @@ unsafe extern "C" fn run(
         EnumTagOnly => make_tag,
         EnumScalar => make_scalar,
         EnumRef => make_ref,
+        SafeEnumRef => safe_make_ref,
+        SafeSetStructFieldRef => safe_set_ref,
+        SafeArraySetRef => safe_array_set_ref,
     }
 }

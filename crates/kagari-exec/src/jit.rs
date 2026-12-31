@@ -494,6 +494,8 @@ pub enum JitInstruction {
     ArrayRepeat {
         pc: usize,
         storage: ArrayStorage,
+        /// A root input without an ordinary-storage proof needs dynamic Host exclusion.
+        requires_host_check: bool,
         dst: u32,
         value: JitSlot,
         count: u32,
@@ -1554,7 +1556,7 @@ pub struct JitVmCtx {
     /// the lexicographic order of unsigned bytes, with zero for equality.
     pub compare_bytes: unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int,
     /// No Host capability has been issued in this actor. Required when
-    /// a constructor lacks an opaque-input proof or a Buffer accepts
+    /// a constructor or repeat lacks an input proof or a Buffer accepts
     /// a new reference. Read-only operations need no such proof.
     pub no_host_handles: u8,
     /// Set only by the activation taking a local trap, before it unwinds.
@@ -1607,8 +1609,9 @@ pub struct JitVmCtx {
     /// slot in [Self::bindings]. Null or `usize::MAX` requires replay.
     pub method_slot: Option<unsafe extern "C" fn(*const c_void, u32, u32, u32) -> usize>,
     /// Build a small reference array from a live element and a u64 length.
-    /// Requires no Host handles. Null is a side-effect-free miss. A non-null
-    /// result must be rooted before a transfer. The leaf cannot collect.
+    /// Requires a verified ordinary-storage proof or no Host handles. Null is
+    /// a side-effect-free miss. Root a non-null result before any transfer.
+    /// The leaf cannot collect.
     pub repeat_ref: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut u8>,
     /// Borrow a complete immutable UTF-8 tail without reentry or collection.
     /// Decoding reports an invalid byte offset as u64::MAX.

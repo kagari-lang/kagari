@@ -13,6 +13,9 @@ use super::{
     valid_scalar,
 };
 
+#[cfg(test)]
+use super::{TypedRoot, Vm};
+
 #[derive(Default)]
 pub(super) struct StaticCells {
     cells: Vec<Cell>,
@@ -68,6 +71,23 @@ impl StaticCells {
         self.cells.resize_with(count, || Cell::Cold);
         heap.commit_static_roots(count);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Vm {
+    /// Exercise overwrites of Host cells that ordinary initialization rejects.
+    pub(super) fn seed_static_ref(&mut self, slot: u32, value: &TypedRoot) {
+        assert_eq!(
+            &self.view.revision.static_contract(slot as usize).ty,
+            value.ty()
+        );
+        let cell = &mut self.statics.cells[slot as usize];
+        assert!(matches!(cell, Cell::Cold));
+        let edge = self.heap.root_slot(value.root()).unwrap();
+        // SAFETY: this VM owns the live, exactly typed root and the cold cell.
+        unsafe { self.heap.set_static_root(slot, edge) };
+        *cell = Cell::ReadyRef;
     }
 }
 

@@ -63,11 +63,35 @@ impl<'a> Layouts<'a> {
             .mutable
     }
 
-    pub(super) fn array_storage(&self, receiver: u32) -> ArrayStorage {
-        let element = self.function.refs[receiver as usize]
+    fn array_element(&self, receiver: u32) -> &Ty {
+        self.function.refs[receiver as usize]
             .array_element()
-            .expect("verified array");
-        self.program.storage_layouts().array(element)
+            .expect("verified array")
+    }
+
+    fn array_storage(&self, receiver: u32) -> ArrayStorage {
+        self.program
+            .storage_layouts()
+            .array(self.array_element(receiver))
+    }
+
+    pub(super) fn array_repeat(
+        &self,
+        pc: usize,
+        dst: u32,
+        value: JitSlot,
+        count: u32,
+    ) -> JitInstruction {
+        let element = self.array_element(dst);
+        JitInstruction::ArrayRepeat {
+            pc,
+            dst,
+            storage: self.program.storage_layouts().array(element),
+            requires_host_check: matches!(value, JitSlot::Root(_))
+                && !opaque_storage_reference(element),
+            value,
+            count,
+        }
     }
 
     pub(super) fn new(
@@ -130,16 +154,11 @@ impl<'a> Layouts<'a> {
                 }
                 (dst, ConstructorKind::Variant(tag), !variant.opaque_inputs)
             }
-            (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => {
-                let element = self.function.refs[dst as usize]
-                    .array_element()
-                    .expect("verified array");
-                (
-                    dst,
-                    ConstructorKind::RefArray,
-                    !opaque_storage_reference(element),
-                )
-            }
+            (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => (
+                dst,
+                ConstructorKind::RefArray,
+                !opaque_storage_reference(self.array_element(dst)),
+            ),
             // Capture requires transitive retention checks even for an
             // outer carrier opaque to ordinary storage checks.
             (Opcode::MakeClosure, Operands::MakeClosure { dst, target, .. }) => {
@@ -189,16 +208,10 @@ impl<'a> Layouts<'a> {
         let Operands::Abc { a, b, c } = op.operands else {
             unreachable!("verified array lanes")
         };
-        let storage = self.array_storage(a);
         if op.opcode == Opcode::ArrayRepeatRef {
-            return JitInstruction::ArrayRepeat {
-                pc: op.start_pc,
-                dst: a,
-                storage,
-                value: JitSlot::Group(words, None),
-                count: c,
-            };
+            return self.array_repeat(op.start_pc, a, JitSlot::Group(words, None), c);
         }
+        let storage = self.array_storage(a);
         if storage.physical() == ArrayKind::Product {
             let ids = words.as_slice().into();
             return JitInstruction::ProductArray {

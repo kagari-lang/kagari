@@ -86,21 +86,23 @@ pub fn semantic_representation(ty: &Ty) -> ValueType {
     }
 }
 
-/// True for verified reference values whose ordinary field-storage
-/// check cannot encounter a Host proxy or transparent tuple. A direct
-/// enum payload must independently prove a non-null object carrier.
-/// In particular, Buffer needs its installed array storage. Like other
-/// opaque owners it can still retain capabilities. Parking still checks
-/// transitive ownership edges.
+/// Verified references that cannot expose a Host proxy to ordinary storage.
+/// Direct enums independently require non-null, non-tuple object carriers.
+/// An interface or closure stops this check, but not a retention walk.
 pub fn opaque_storage_reference(ty: &Ty) -> bool {
-    matches!(
-        ty.kind(),
+    match ty.kind() {
         TyKind::Struct(_)
-            | TyKind::Array(_)
-            | TyKind::Builtin(BuiltinType::String)
-            | TyKind::Enum(_)
-            | TyKind::NativeObject(_)
-    )
+        | TyKind::Array(_)
+        | TyKind::Builtin(BuiltinType::String)
+        | TyKind::Enum(_)
+        | TyKind::NativeObject(_)
+        | TyKind::Function { .. }
+        | TyKind::Trait(_) => true,
+        TyKind::Tuple(items) => items.iter().all(|item| {
+            matches!(item.kind(), TyKind::Builtin(_)) || opaque_storage_reference(item)
+        }),
+        _ => false,
+    }
 }
 
 /// Local value or heap cell with its exact semantic value/payload type.

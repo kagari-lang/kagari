@@ -63,19 +63,34 @@ pub fn mutate_element(player: Player) {
     SAVED[0] = Label::Replacement;
 }
 
-struct Holder {
-    var labels: [Label],
+pub struct Holder<T> {
+    var value: T,
 }
 
-pub fn mutate_field(player: Player) {
-    val holder = Holder { labels: [Label::Original] };
+pub fn mutate_field(holder: Holder<(Player, i32)>, player: Player) {
     player.hp = 33;
-    holder.labels = [Label::Replacement];
+    holder.value = (player, 11);
 }
 
-pub fn overwrite_static(player: Player) {
-    player.hp = 32;
-    SAVED = [Label::Replacement];
+pub fn mutate_player(items: [Player], player: Player) {
+    player.hp = 31;
+    items[0] = player;
+}
+
+pub enum Envelope<T> {
+    Item(T),
+}
+
+pub fn publish() -> Envelope<[Label]> {
+    val holder = Holder { value: [Label::Original] };
+    val items = [holder.value, holder.value];
+    items[0] = [Label::Replacement];
+    holder.value = items[0];
+    Envelope::Item(holder.value)
+}
+
+pub fn nest() -> Envelope<Label> {
+    Envelope::Item(Label::Replacement)
 }
 
 fn missing_player() -> Player {
