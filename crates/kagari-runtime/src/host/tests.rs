@@ -345,6 +345,14 @@ fn equal_slab_coordinates_do_not_grant_actor_registry_or_schema_authority() {
     assert_ne!(local.generation, next.generation);
     let access = actor.access();
     assert_eq!(access.check_retention(local), Ok(()));
+    #[cfg(feature = "debugger")]
+    {
+        assert_eq!(
+            access.inspect_access(local, schema.ty()),
+            Err(HostFault::StaleHandle)
+        );
+        assert_eq!(access.inspect_access(next, schema.ty()), Ok(()));
+    }
     assert_eq!(
         access.get_scalar(local, &field),
         Err(HostFault::StaleHandle)

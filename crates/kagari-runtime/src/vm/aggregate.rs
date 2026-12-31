@@ -446,7 +446,7 @@ impl Execution<'_> {
 
     // Both operands must be live, and offset must name the exact mutable field
     // of this struct in the value's bank. This operation cannot collect.
-    unsafe fn store_struct_field(
+    pub(super) unsafe fn store_struct_field(
         &mut self,
         parent: GcSlot,
         offset: usize,

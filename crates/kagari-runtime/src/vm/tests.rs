@@ -9,6 +9,8 @@ mod arrays_strings;
 pub(super) mod async_execution;
 mod closures;
 mod control;
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+mod debugger;
 mod diagnostics;
 mod host;
 mod interfaces;

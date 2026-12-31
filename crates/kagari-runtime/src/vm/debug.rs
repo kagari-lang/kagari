@@ -28,7 +28,7 @@ use super::{
 };
 
 #[cfg(feature = "debugger")]
-use crate::{code::ExecPc, debugger::Breakpoint};
+use crate::{code::ExecPc, debugger::Breakpoint, vm::inspect::Inspection};
 
 #[cfg(feature = "debugger")]
 impl Execution<'_> {
@@ -46,11 +46,24 @@ impl Execution<'_> {
             body_index: self.resolved(frame).body.local().index(),
             pc: body.word_pc(pc),
         };
-        self.debugger
+        let cancel = self.cancel;
+        let stop = self
+            .debugger
             .as_mut()
             .expect("listening activation")
-            .before_instruction(site, self.scratch.frames.len(), self.cancel)
-            .map_err(|_| Fault::Cancelled)
+            .before_instruction(site, self.scratch.frames.len(), cancel)
+            .map_err(|_| Fault::Cancelled)?;
+        if let Some(stop) = stop {
+            let inspection = Inspection::new(stop.id, stop.policy, &stop.interrupt);
+            stop.serve(
+                cancel,
+                &mut (self, inspection),
+                |(exec, inspection), query| inspection.prepare(exec, query),
+                |(exec, inspection), prepared| prepared.finish(exec, inspection),
+            )
+            .map_err(|_| Fault::Cancelled)?;
+        }
+        Ok(())
     }
 }
 

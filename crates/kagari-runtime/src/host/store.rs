@@ -245,6 +245,19 @@ impl<'scope> HostAccess<'scope> {
         Ok(())
     }
 
+    /// Check the same shared reservation as a getter, without invoking Rust code.
+    #[cfg(feature = "debugger")]
+    pub(crate) fn inspect_access(
+        &self,
+        handle: HostHandle,
+        expected: &Ty,
+    ) -> Result<(), HostFault> {
+        self.validate_ingress(handle, expected)?;
+        let entry = self.store.entry(handle)?;
+        Reservation::acquire(&entry.borrow, handle, HostBorrow::Shared)?;
+        Ok(())
+    }
+
     pub(crate) fn method_receiver(
         &mut self,
         handle: HostHandle,

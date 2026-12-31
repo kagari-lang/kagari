@@ -72,7 +72,7 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
         (future, flag)
     });
     let joined = vm.start_join(ColdJoin::new([&left, &right])).unwrap();
-    let endpoint = vm.listen_debugger();
+    let endpoint = vm.listen_debugger(Default::default());
     endpoint.send(DebugCommand::Attach).unwrap();
     endpoint
         .send(DebugCommand::SetBreakpoints(vec![producer, branch]))

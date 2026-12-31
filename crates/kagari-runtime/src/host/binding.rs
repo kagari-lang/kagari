@@ -81,6 +81,32 @@ impl HostBindings {
         }
     }
 
+    /// Enumerate only installed, readable public adapters in declaration order.
+    #[cfg(feature = "debugger")]
+    pub(crate) fn inspect_fields<'a>(
+        &'a self,
+        id: &DefinitionId,
+    ) -> Result<impl Iterator<Item = (&'a str, &'a BoundHostField)> + 'a, HostFault> {
+        let schema = self.schema_for_declaration(id)?;
+        Ok(schema
+            .declaration
+            .definition
+            .fields
+            .iter()
+            .filter_map(move |field| {
+                if field.visibility != Visibility::Public {
+                    return None;
+                }
+                let key = schema
+                    .declaration
+                    .declaration
+                    .child(DefinitionKind::Field, &field.name, 0)
+                    .ok()?;
+                let adapter = self.fields.get(&key)?;
+                Some((field.name.as_str(), adapter.as_ref()))
+            }))
+    }
+
     pub(crate) fn contains_type(&self, id: &DefinitionId) -> bool {
         self.schemas.contains_key(id)
     }

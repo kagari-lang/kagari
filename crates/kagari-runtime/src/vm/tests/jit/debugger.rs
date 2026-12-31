@@ -25,7 +25,7 @@ fn listening_and_detached_private_branches_leave_shared_peer_jit_enabled() {
     let mut peer = Vm::actor(shared, RuntimeLimits::default());
     let (pair, gates) = branches::start_pair(&mut watched, &factory);
     let (peer_pair, peer_gates) = branches::start_pair(&mut peer, &factory);
-    let endpoint = watched.listen_debugger();
+    let endpoint = watched.listen_debugger(Default::default());
     assert_eq!(watched.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert_eq!(watched.jit_entries(), 0);
     endpoint.send(DebugCommand::Attach).unwrap();

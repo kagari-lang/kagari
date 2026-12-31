@@ -1212,6 +1212,10 @@ Listening allows late attach but disables JIT, AOT entry and ARM64 fast
 segments for that actor even without a client. Service the owned endpoint on
 a separate thread: a [stop](debugger.md#actor-control) blocks the original
 caller, retaining its Host loans. No debug operation terminates the host.
+The host controls access to private Script fields and Host getters separately;
+clients cannot grant themselves access. Use the current stop's opaque handles
+for [inspection and editing](debugger.md#stopped-frames-and-edits), never as
+roots. A retained watch and a live inspection have different lifetimes.
 
 An actor can observe pre-instruction points with `drive_observed(observer)` and
 inspect await-parked frames using debug targets. Observing or matching a `Step`

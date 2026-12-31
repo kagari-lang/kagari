@@ -133,6 +133,34 @@ separately. Debug and unoptimized code can retain references solely for
 inspection, including an outer binding needed again after shadowing ends.
 Omitted watches add no retention. This does not replace running-frame roots.
 
+## Stopped frames and edits
+
+A client addresses the exact stop, not an actor-global current frame. Inspect
+only initialized admitted bindings, with depth zero the innermost frame.
+Return owned summaries and opaque `InspectHandle`s. Resume, cancellation,
+detach and closure invalidate the stop. Recheck every request, including
+child access and replacement through aliases. Bound request and response
+sizes, live handles and retained roots; page intrinsic arrays. A page never
+requires traversing or materializing the entire collection.
+
+Use verified layouts and active enum tags, not Script methods, formatting,
+iterators or reflection aliases. Reading private Script fields requires host
+opt-in and never authorizes writing them. Read Cell payloads, not references
+to the Cell object. Inspect live Host paths without retention and only with
+fresh ownership, generation and loan checks. A conflicting exclusive loan
+reports `<unavailable: borrowed>` without entering the getter. Host getters
+require explicit host permission and an explicit inspection request. No
+inspection extends a scoped loan, triggers static initialization or runs Script.
+
+`setVariable` requires an authorized top-frame home, a mutable binding, an
+exact supported value and live writable access through every path component.
+Validate conversion, ownership, bounds, Host storage and escape rules before
+commit. Apply normal managed write barriers and invalidate affected handles.
+Flattened value structs, tuples, enums, Host values and fields, static cells,
+parked frames and fault stops are read-only. A rejected change leaves storage
+unchanged. Retaining a value still requires the independent escape checks
+of [observation](#variable-inspection).
+
 ## Static inspection
 
 Observation must not initialize a cold [static](runtime.md#persistent-static-cells),

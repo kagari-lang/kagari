@@ -1,6 +1,10 @@
 use std::{
     slice,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -8,6 +12,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration,
@@ -22,11 +27,16 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::Ty,
 };
+use rstest::rstest;
 
 use crate::{
     api::{engine::registration::HostPackage, program::TypedFunc, value::HostRoot},
-    debugger::{DebugCommand, DebugEvent, StopReason},
+    debugger::{
+        Breakpoint, DebugCommand, DebugEndpoint, DebugError, DebugEvent, EditValue, InspectHandle,
+        InspectPolicy, InspectQuery, InspectReply, Page, StopId, StopReason, Variable,
+    },
     error::RuntimeErrorKind,
+    host::HostFieldBinding,
     native::binding::{
         NativeFault, NativeRef,
         host::{HostDeclaration, HostFn, UniqueHost},
@@ -34,7 +44,7 @@ use crate::{
     vm::{RuntimeLimits, native::host::HostCtx},
 };
 
-use super::{compile_fixture, hp_adapter, player_provider, stripped};
+use super::{compile_fixture, player_provider, stripped};
 
 const URI: &str = "compact-kernel-debugger-reentry.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-debugger-reentry.kgr");
@@ -47,6 +57,100 @@ impl HostDeclaration for Player {
             .unwrap()
             .child(DefinitionKind::HostType, "Player", 0)
             .unwrap()
+    }
+}
+
+fn counted_hp(calls: Arc<AtomicUsize>) -> HostFieldBinding<i32, i32> {
+    HostFieldBinding::new(move |value: &i32| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok(*value)
+    })
+    .with_setter(|_, next| Ok(move |hp: &mut i32| *hp = next))
+}
+
+#[test]
+fn scoped_debugger_getters_need_both_permissions_and_borrow_only_during_the_call() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(super::URI, super::SOURCE);
+    let (provider, field) = player_provider(file.module_identity());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (engine, ()) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        package.bind_type::<i32>(field.owner())?;
+        package.bind_field(&field, counted_hp(calls.clone()))?;
+        Ok(())
+    })
+    .unwrap();
+    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
+    let program = engine
+        .link(stripped(draft, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    for host_getters in [false, true] {
+        let update = program
+            .bind_scoped_from_signature::<i32, (i32, i32), i32>("update")
+            .unwrap();
+        let mut actor = program.runtime(RuntimeLimits::default());
+        let endpoint = actor.listen_debugger_with(InspectPolicy {
+            host_getters,
+            ..Default::default()
+        });
+        endpoint.send(DebugCommand::Attach).unwrap();
+        endpoint.send(DebugCommand::Pause).unwrap();
+        let before = calls.load(Ordering::Relaxed);
+        let worker = thread::spawn(move || {
+            let mut hp = 73;
+            assert_eq!(actor.scope_host(&update, &mut hp, (7, 8)).unwrap(), 8);
+            hp
+        });
+        let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap();
+        let page = Page { start: 0, count: 4 };
+        let InspectReply::Variables { variables, .. } = endpoint
+            .inspect(id, InspectQuery::Locals { depth: 0, page })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let player = variables.iter().find(|v| v.name == "player").unwrap();
+        assert_eq!(player.children, usize::from(host_getters));
+        for invoke_getters in [false, true] {
+            let InspectReply::Variables { variables, .. } = endpoint
+                .inspect(
+                    id,
+                    InspectQuery::Children {
+                        parent: player.handle,
+                        page,
+                        invoke_getters,
+                    },
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            if host_getters {
+                assert_eq!(variables[0].name, "hp");
+                assert!(!variables[0].writable);
+                assert_eq!(
+                    variables[0].value,
+                    if invoke_getters {
+                        "73"
+                    } else {
+                        "<getter not requested>"
+                    }
+                );
+            } else {
+                assert!(variables.is_empty());
+            }
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                before + usize::from(host_getters && invoke_getters)
+            );
+        }
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        assert_eq!(worker.join().unwrap(), 8);
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            before + usize::from(host_getters) + 1
+        );
     }
 }
 
@@ -93,8 +197,10 @@ impl HostFn for Reentrant {
     }
 }
 
-#[test]
-fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects() {
+#[rstest]
+#[case::wire(false)]
+#[case::authorized(true)]
+fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(#[case] trusted: bool) {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(URI, SOURCE);
     let (mut provider, field) = player_provider(file.module_identity());
@@ -129,9 +235,10 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects() {
         concrete_result: None,
         callable_requirements: vec![],
     });
+    let calls = Arc::new(AtomicUsize::new(0));
     let (engine, schema) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
         let schema = package.bind_type::<i32>(field.owner())?;
-        package.bind_field(&field, hp_adapter())?;
+        package.bind_field(&field, counted_hp(calls.clone()))?;
         package.bind_host_native::<Reentrant>(&id)?;
         Ok(schema)
     })
@@ -142,10 +249,23 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects() {
         .iter()
         .position(|body| body.identity.declaration.name() == Some("read"))
         .unwrap();
-    let program = engine
-        .link(stripped(draft, &cancel), &cancel)
+    let edit_pc = draft.functions[read_body]
+        .debug
+        .locals
+        .iter()
+        .find(|local| local.name == "items")
         .unwrap()
-        .into_shared();
+        .pcs
+        .start;
+    let product = if trusted {
+        VerifiedCompactProgram::new(draft, &cancel)
+            .unwrap()
+            .authorize_dedicated_debug_homes(&cancel)
+            .unwrap()
+    } else {
+        stripped(draft, &cancel)
+    };
+    let program = engine.link(product, &cancel).unwrap().into_shared();
     let outer = program.bind::<(HostRoot<Player>,), i32>("outer").unwrap();
     let read = program.bind::<(HostRoot<Player>,), i32>("read").unwrap();
     let mut actor = program.runtime_with_data(RuntimeLimits::default(), None::<Reentry>);
@@ -159,7 +279,10 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects() {
         effects,
         enter,
     });
-    let endpoint = actor.listen_debugger();
+    let endpoint = actor.listen_debugger_with(InspectPolicy {
+        host_getters: true,
+        ..Default::default()
+    });
     let worker = thread::spawn(move || actor.call(outer, (player.as_ref(),)));
     assert_eq!(writes.recv().unwrap(), 8);
     endpoint.send(DebugCommand::Attach).unwrap();
@@ -176,9 +299,103 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects() {
         (site.body_index as usize, site.pc, frame_count),
         (read_body, 0, 2)
     );
+    let page = Page { start: 0, count: 8 };
+    let InspectReply::Variables { variables, .. } = endpoint
+        .inspect(id, InspectQuery::Locals { depth: 0, page })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let player = variables.iter().find(|v| v.name == "player").unwrap();
+    assert_eq!(player.value, "<unavailable: borrowed>");
+    assert_eq!(player.children, 0);
+    assert!(!player.writable);
+    let InspectReply::Variables { total, variables } = endpoint
+        .inspect(
+            id,
+            InspectQuery::Children {
+                parent: player.handle,
+                page,
+                invoke_getters: true,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected an empty page for the borrowed proxy")
+    };
+    assert_eq!((total, variables.len()), (0, 0));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Empty));
-    endpoint.send(DebugCommand::Continue(id)).unwrap();
+    if trusted {
+        let target = Breakpoint {
+            pc: edit_pc as usize,
+            ..site
+        };
+        endpoint
+            .send(DebugCommand::SetBreakpoints(vec![target]))
+            .unwrap();
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap();
+        assert_eq!(site, target);
+        reject_indirect_host_edits(&endpoint, id);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+    } else {
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+    }
     // The caller reads hp after the callback releases its reservation.
     assert_eq!(worker.join().unwrap().unwrap(), 8 + 18);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(writes.into_iter().collect::<Vec<_>>(), [18]);
+}
+
+fn reject_indirect_host_edits(endpoint: &DebugEndpoint, id: StopId) {
+    let page = Page { start: 0, count: 8 };
+    let find = |query, name: &str| -> Variable {
+        let InspectReply::Variables { variables, .. } = endpoint.inspect(id, query).unwrap() else {
+            panic!()
+        };
+        variables.into_iter().find(|v| v.name == name).unwrap()
+    };
+    let local = |depth, name| find(InspectQuery::Locals { depth, page }, name);
+    let child = |parent, name| {
+        find(
+            InspectQuery::Children {
+                parent,
+                page,
+                invoke_getters: false,
+            },
+            name,
+        )
+    };
+    let replace = |target, source: InspectHandle| {
+        endpoint.inspect(
+            id,
+            InspectQuery::SetVariable {
+                target,
+                value: EditValue::Reference(source),
+            },
+        )
+    };
+    let outer = local(1, "outside");
+    assert!(outer.binding.unwrap().mutable && !outer.writable);
+    let source = local(0, "source");
+    assert!(source.writable);
+    // The wrapper only reaches the exclusively borrowed Player through its
+    // closure. An ordinary direct Host edge check alone would permit the store.
+    for (target, marker) in [
+        (child(local(0, "container").handle, "saved"), "1"),
+        (child(local(0, "items").handle, "[0]"), "2"),
+    ] {
+        assert!(target.writable);
+        assert_eq!(
+            replace(target.handle, outer.handle).unwrap_err(),
+            DebugError::ReadOnly
+        );
+        assert_eq!(
+            replace(target.handle, source.handle).unwrap_err(),
+            DebugError::Storage
+        );
+        assert_eq!(child(target.handle, "marker").value, marker);
+    }
 }

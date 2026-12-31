@@ -94,26 +94,13 @@ See [actor control](../spec/debugger.md#actor-control) for dispatch and stop lif
   scheduler result retirement when a valid published frame exists; continuing
   propagates the original `Fault` without retrying committed effects.
 
-### 3. Three distinct value contracts: read, edit and retain
-
-Separate three operations that carry different safety invariants:
-
-| Operation | Authority & lifetime | Required checks |
-| --- | --- | --- |
-| **Borrowed live inspection** | Stop-scoped `InspectHandle` (live frame binding, registered `Root`, parked coordinate, flattened read-only snapshot, scoped Host path, detached scalar); invalidated on resume/detach/cancel | Verified internal layouts (`StructFieldLayout` / `EnumVariantLayout` already carry private Script field names and variant names — no new reflection section needed; host-authorized read-only private Script access); `SlotType::Cell` preserved as a prepared debugger descriptor; live scoped `Host` handles resolved per request via checked `HostAccess` without parking (`<unavailable: borrowed>` on exclusive conflict); **explicit host authorization** required before invoking any Host field getter (never run automatically on hover/conditions/logpoints). |
-| **Editable live storage (`setVariable`)** | Verified editable home + `DebugLocal.mutable` as an additional restriction (never trusting descriptive F6 `mutable` alone); top active frame first | Preserve binding writeability and `readonly` view permissions; reuse existing `heap.rs` / `heap/arrays.rs` / `vm/closures.rs` commit paths, write barriers, `reject_host_storage` (struct/array/static) and `check_parkable(..., false)` (ref Cells); invalidate affected child handles on ref replacement. **Read-only in D01:** flattened `value struct` locals, tuples, enums, Host fields/handles, parked frames, static cells and trap frames. |
-| **Retainable values (`WatchValue` / `ParkedChain`)** | Escaping owned roots / suspended continuations | Keep `check_parkable(..., true)` intact; never store scoped Host handles in escaping roots. |
+See [stopped frames and edits](../spec/debugger.md#stopped-frames-and-edits) for inspection authority.
 
 - **Critical D02 GC invariant (parked inspection during a live stop):**
   never call `Vm::watch_parked` unchanged while another task is paused in live
   banks (it polls GC with `&[]`). Route parked inspection through the **active
   `Execution`** so any materialization poll traces both running and parked
   roots.
-- **Collections:** paginate intrinsic arrays with bounded response/root/handle
-  budgets. Show raw verified fields for Script structs; defer logical
-  `Std::Vec`/`HashMap`/`HashSet` pretty-printers until a non-executing provider
-  contract exists (avoiding Topic 2 storage coupling).
-
 ### 4. Phase 7 admission, source catalog, async threads and hot reload
 
 - **Admission & optimization:** `kg debug`, `kg dap` and
@@ -158,7 +145,6 @@ before changing behavior. Keep `D03` and `D04` deferred.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **D01.3 · Inspection & editing** | Stop-scoped `InspectHandle`; private Script field inspection via `StructFieldLayout` (explicit policy); Cell & supported enum decoding; live non-retaining scoped Host inspection with explicit getter authorization; read-only flattened `value struct`s; verified v1 `setVariable` + write barriers; pagination & root budgets. | Scoped Host readable vs exclusive-loan `<unavailable: borrowed>`, revoked Host proxy, forged mutable Watch rejection, flattened value edit rejection, old->young write-barrier survival and stale-handle rejection pass. |
 | **D01.4 · Stepping, traps & Tier 1** | Activation-aware `StepInto`/`StepOver`/`StepOut` (24 B `CallFrame` intact); pre-unwind trap breakpoints; Tier 1 evaluator, conditional breakpoints, hit counts, logpoints and `RunToCursor`. | Recursive `StepOver`, reentry step, unrelated-branch breakpoint isolation, condition-error stop, and zero Runtime dependency on DAP/compiler/Std pass. |
 | **D02.1 · `kagari-dap` crate** | Standalone DAP crate (`Content-Length` framing, capabilities, integer wire ID maps, stdio & loopback TCP transports, request/queue budgets, shutdown/detach). | In-memory protocol transcript tests and `check_features.py` isolation (minimal SDK, `debugger`, `debug-server`, Web, Runtime) pass. |
 | **D02.2 · SDK & CLI integration** | Optional `kagari/{debugger,debug-server}`, `EngineBuilder::with_debug_server`, default `Debuggable` + `OptLevel::Debug` launch policy, validated source catalog, `kg dap` / `kg debug` with isolated stdio output. | Launch & loopback TCP attach tests pass; artifact URIs never read arbitrary host paths; `Execution`-only vs `Debuggable` vs `Release` capabilities verified. |

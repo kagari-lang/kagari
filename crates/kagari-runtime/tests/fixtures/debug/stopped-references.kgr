@@ -1,0 +1,24 @@
+use alloc::string::String;
+
+pub fn make_array(seed: String, length: u64) -> [String] {
+    [seed; length]
+}
+
+pub fn read_array(input: [String]) -> String {
+    var values = input;
+    values[0]
+}
+
+pub fn make_cell(seed: String) -> fn(bool) -> String {
+    var held = seed;
+    |reset: bool| {
+        if reset {
+            held = "reset";
+        }
+        held
+    }
+}
+
+pub fn read_cell(get: fn(bool) -> String) -> String {
+    get(false)
+}

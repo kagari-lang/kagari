@@ -4,10 +4,26 @@ pub host struct Player {
 
 native fn reentrant(player: Player) -> i32;
 
+struct Callback {
+    pub val marker: i32,
+    val get: fn() -> i32,
+}
+
+struct Container {
+    pub var saved: Callback,
+}
+
+static var SAVED: Callback = Callback { marker: 0, get: || 0 };
+
 pub fn outer(player: Player) -> i32 {
-    reentrant(player) + player.hp
+    var outside = Callback { marker: 3, get: || 0 };
+    SAVED = Callback { marker: 4, get: || player.hp };
+    reentrant(player) + player.hp + outside.marker - 3
 }
 
 pub fn read(player: Player) -> i32 {
-    player.hp
+    var source = SAVED;
+    var container = Container { saved: Callback { marker: 1, get: || 0 } };
+    var items = [Callback { marker: 2, get: || 0 }];
+    player.hp + source.marker + container.saved.marker + items[0].marker
 }

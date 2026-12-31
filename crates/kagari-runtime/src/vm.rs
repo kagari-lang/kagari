@@ -14,6 +14,8 @@ mod frame;
 pub(crate) mod futures;
 mod hashing;
 mod host;
+#[cfg(feature = "debugger")]
+mod inspect;
 mod interfaces;
 mod jit;
 pub(crate) mod native;
@@ -78,7 +80,7 @@ use super::{
     native::binding::NativeFault,
 };
 #[cfg(feature = "debugger")]
-use crate::debugger::{DebugController, DebugEndpoint};
+use crate::debugger::{DebugController, DebugEndpoint, InspectPolicy};
 
 /// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
@@ -503,8 +505,8 @@ impl ActorData {
 
 impl Vm {
     #[cfg(feature = "debugger")]
-    pub(crate) fn listen_debugger(&mut self) -> DebugEndpoint {
-        let (controller, endpoint) = DebugController::listen();
+    pub(crate) fn listen_debugger(&mut self, policy: InspectPolicy) -> DebugEndpoint {
+        let (controller, endpoint) = DebugController::listen(policy);
         self.debugger = Some(controller);
         endpoint
     }

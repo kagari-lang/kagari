@@ -62,7 +62,7 @@ fn cold_static_stops_once_per_access_and_settles_once(#[case] cancel_at_return: 
     let update = image.bind_named(&update).unwrap();
     let effects = image.bind_named(&effects).unwrap();
     let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
-    let endpoint = vm.listen_debugger();
+    let endpoint = vm.listen_debugger(Default::default());
     endpoint.send(DebugCommand::Attach).unwrap();
     endpoint
         .send(DebugCommand::SetBreakpoints(vec![access, returning, next]))

@@ -2,17 +2,133 @@
 //! for space in a transport queue. A stop occupies the single event slot until
 //! received or invalidated; control changes take effect independently of it.
 
+mod service;
+
 use std::{
     mem,
+    ops::Range,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    task::{Wake, Waker},
 };
 
 use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_bytecode::program::LocalKind;
 use thiserror::Error;
+
+use service::{Exchange, Stop};
+
+/// The host, never the client, selects these permissions at the idle boundary.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InspectPolicy {
+    pub private_script_fields: bool,
+    pub host_getters: bool,
+}
+
+/// A coordinate in one stop. No managed object or Host loan is retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InspectHandle {
+    pub(crate) stop: StopId,
+    pub(crate) index: usize,
+}
+
+/// Zero-based page, with at most `MAX_PAGE` entries.
+#[derive(Debug, Clone, Copy)]
+pub struct Page {
+    pub start: usize,
+    pub count: usize,
+}
+
+pub const MAX_PAGE: usize = 128;
+pub const MAX_TEXT: usize = 4096;
+pub const MAX_HANDLES: usize = 4096;
+pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+#[derive(Debug)]
+pub enum InspectQuery {
+    Stack(Page),
+    /// Reclaim this stop's coordinate budget. Existing handles become stale.
+    ReleaseHandles,
+    Locals {
+        depth: usize,
+        page: Page,
+    },
+    /// Host access is opt-in even if the host enabled getters.
+    Children {
+        parent: InspectHandle,
+        page: Page,
+        invoke_getters: bool,
+    },
+    SetVariable {
+        target: InspectHandle,
+        value: EditValue,
+    },
+}
+
+#[derive(Debug)]
+pub enum EditValue {
+    /// Parse as the exact target scalar, without coercions.
+    Scalar(String),
+    /// Literal UTF-8 contents, not a Script expression.
+    String(String),
+    /// A live, exactly typed Script reference from this stop.
+    Reference(InspectHandle),
+}
+
+#[derive(Debug)]
+pub enum InspectReply {
+    Stack {
+        total: usize,
+        frames: Vec<StackFrame>,
+    },
+    Variables {
+        total: usize,
+        variables: Vec<Variable>,
+    },
+    /// Refetch locals after replacing a reference; all handles expire, including aliases.
+    Updated,
+}
+
+#[derive(Debug)]
+pub struct StackFrame {
+    pub depth: usize,
+    pub site: Breakpoint,
+    pub epoch: u64,
+    pub function: String,
+    pub origin: Option<FrameOrigin>,
+}
+
+#[derive(Debug)]
+pub enum FrameOrigin {
+    Synthetic,
+    Source {
+        file: u32,
+        uri: String,
+        fingerprint: [u8; 32],
+        span: Range<u32>,
+    },
+}
+
+#[derive(Debug)]
+pub struct Variable {
+    pub name: String,
+    pub ty: String,
+    pub value: String,
+    pub handle: InspectHandle,
+    pub children: usize,
+    pub indexed: bool,
+    pub writable: bool,
+    pub binding: Option<Binding>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Binding {
+    pub kind: LocalKind,
+    pub mutable: bool,
+    pub lexical_depth: u32,
+    pub cell: bool,
+}
 
 /// Maximum number of exact sites in a single replacement request.
 pub const MAX_BREAKPOINTS: usize = 65_536;
@@ -76,6 +192,20 @@ pub enum DebugError {
     StaleStop,
     #[error("breakpoint request exceeds the endpoint budget")]
     TooManyBreakpoints,
+    #[error("another inspection is pending")]
+    Busy,
+    #[error("inspection budget exceeded")]
+    Budget,
+    #[error("invalid or expired inspection handle")]
+    StaleHandle,
+    #[error("frame or value unavailable")]
+    Unavailable,
+    #[error("read-only debug storage")]
+    ReadOnly,
+    #[error("value does not match the exact target type")]
+    TypeMismatch,
+    #[error("managed storage rejected this edit")]
+    Storage,
 }
 
 /// Share with `Arc` if command and event handling use different threads.
@@ -156,10 +286,13 @@ struct Mailbox {
     replacement: Option<BreakpointIndex>,
     stopped: Option<StopId>,
     event: Option<DebugEvent>,
+    request: Option<Exchange>,
+    interrupt: Option<Arc<CancellationToken>>,
 }
 
 impl Mailbox {
     fn reset(&mut self, state: DebugState) {
+        self.resume();
         *self = Self {
             state,
             replacement: Some(BreakpointIndex::default()),
@@ -170,6 +303,11 @@ impl Mailbox {
     fn resume(&mut self) {
         self.stopped = None;
         self.event = None;
+        self.request = None;
+        if let Some(interrupt) = self.interrupt.take() {
+            // Private check-only token: it never has external wakers.
+            interrupt.cancel();
+        }
     }
 
     fn take_event(&mut self) -> Result<Option<DebugEvent>, DebugError> {
@@ -205,19 +343,6 @@ impl Channel {
     }
 }
 
-impl Wake for Channel {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        // Synchronize with the stop's check-to-sleep transition. Cancellation
-        // itself is the predicate, so a wake needs no message or queue space.
-        let _guard = self.lock();
-        self.changed.notify_all();
-    }
-}
-
 /// Ordered by (image, local body, word). No storage for unselected bodies or
 /// gaps in the PC space, and no leases on retired images.
 #[derive(Default)]
@@ -241,16 +366,18 @@ impl BreakpointIndex {
 pub(crate) struct DebugController {
     channel: Arc<Channel>,
     breakpoints: BreakpointIndex,
+    policy: InspectPolicy,
 }
 
 impl DebugController {
-    pub(crate) fn listen() -> (Box<Self>, DebugEndpoint) {
+    pub(crate) fn listen(policy: InspectPolicy) -> (Box<Self>, DebugEndpoint) {
         let channel = Arc::new(Channel::default());
         channel.lock().state = DebugState::Listening;
         let endpoint = DebugEndpoint(channel.clone());
         let controller = Box::new(Self {
             channel,
             breakpoints: BreakpointIndex::default(),
+            policy,
         });
         (controller, endpoint)
     }
@@ -273,10 +400,10 @@ impl DebugController {
         site: Breakpoint,
         frame_count: usize,
         cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<Option<Stop>, Cancelled> {
         let channel = &self.channel;
         if !channel.pending.load(Ordering::Acquire) && !self.breakpoints.contains(site) {
-            return Ok(());
+            return Ok(None);
         }
         let mut inbox = channel.lock();
         if let Some(index) = inbox.replacement.take() {
@@ -288,7 +415,7 @@ impl DebugController {
         } else if self.breakpoints.contains(site) {
             StopReason::Breakpoint
         } else {
-            return Ok(());
+            return Ok(None);
         };
         cancel.check()?;
         static NEXT_STOP: AtomicU64 = AtomicU64::new(1);
@@ -299,9 +426,11 @@ impl DebugController {
             self.breakpoints = BreakpointIndex::default();
             inbox.reset(DebugState::Disabled);
             channel.changed.notify_all();
-            return Ok(());
+            return Ok(None);
         };
         let id = StopId(next);
+        let stop = Stop::new(id, channel.clone(), self.policy);
+        inbox.interrupt = Some(stop.interrupt.clone());
         inbox.stopped = Some(id);
         inbox.event = Some(DebugEvent::Stopped {
             id,
@@ -310,26 +439,7 @@ impl DebugController {
             frame_count,
         });
         channel.changed.notify_all();
-        drop(inbox);
-        channel.stop_loop(id, cancel)
-    }
-}
-
-impl Channel {
-    fn stop_loop(
-        self: &Arc<Self>,
-        id: StopId,
-        cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
-        // subscribe may wake synchronously. Register outside the mailbox lock,
-        // then recheck both predicates before sleeping, including early Continue.
-        let _subscription = cancel.subscribe(Waker::from(self.clone()));
-        let mut inbox = self.lock();
-        while inbox.stopped == Some(id) && cancel.check().is_ok() {
-            inbox = self.wait(inbox);
-        }
-        inbox.resume();
-        cancel.check()
+        Ok(Some(stop))
     }
 }
 
@@ -341,7 +451,7 @@ impl Drop for DebugController {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use std::thread;
+    use std::{sync::mpsc, thread};
 
     use super::*;
 
@@ -370,9 +480,62 @@ mod tests {
     }
 
     #[test]
+    fn invalidate_in_flight_query_without_waiting_for_a_callback() {
+        for cancel_drive in [true, false] {
+            let (mut controller, endpoint) = DebugController::listen(InspectPolicy::default());
+            let endpoint = Arc::new(endpoint);
+            endpoint.send(DebugCommand::Attach).unwrap();
+            endpoint.send(DebugCommand::Pause).unwrap();
+            let cancel = CancellationToken::default();
+            let site = Breakpoint {
+                image_id: 7,
+                body_index: 1,
+                pc: 0,
+            };
+            let stop = controller
+                .before_instruction(site, 1, &cancel)
+                .unwrap()
+                .unwrap();
+            let id = stop.id;
+            let (started, entered) = mpsc::channel();
+            let (finish, pending) = mpsc::channel();
+            let token = cancel.clone();
+            let actor = thread::spawn(move || {
+                stop.serve(
+                    &token,
+                    &mut (),
+                    |_, _| {
+                        started.send(()).unwrap();
+                        pending.recv().unwrap();
+                        Ok(())
+                    },
+                    |_, ()| panic!("invalidated request reached commit"),
+                )
+            });
+            let client = endpoint.clone();
+            let request = thread::spawn(move || client.inspect(id, InspectQuery::ReleaseHandles));
+            entered.recv().unwrap();
+            assert_eq!(
+                endpoint
+                    .inspect(id, InspectQuery::ReleaseHandles)
+                    .unwrap_err(),
+                DebugError::Busy
+            );
+            if cancel_drive {
+                cancel.cancel();
+            } else {
+                endpoint.close();
+            }
+            assert_eq!(request.join().unwrap().unwrap_err(), DebugError::StaleStop);
+            finish.send(()).unwrap();
+            assert_eq!(actor.join().unwrap().is_err(), cancel_drive);
+        }
+    }
+
+    #[test]
     fn disconnect_releases_a_stop_with_a_full_event_slot() {
         for close in [false, true] {
-            let (mut controller, endpoint) = DebugController::listen();
+            let (mut controller, endpoint) = DebugController::listen(InspectPolicy::default());
             endpoint.send(DebugCommand::Attach).unwrap();
             endpoint.send(DebugCommand::Pause).unwrap();
             let site = Breakpoint {
@@ -382,9 +545,18 @@ mod tests {
             };
             thread::scope(|scope| {
                 let worker = scope.spawn(|| {
-                    controller
-                        .before_instruction(site, 1, &CancellationToken::default())
+                    let cancel = CancellationToken::default();
+                    let stop = controller
+                        .before_instruction(site, 1, &cancel)
+                        .unwrap()
                         .unwrap();
+                    stop.serve(
+                        &cancel,
+                        &mut (),
+                        |_, _| unreachable!(),
+                        |_, ()| unreachable!(),
+                    )
+                    .unwrap();
                 });
                 let mut inbox = endpoint.0.lock();
                 while inbox.event.is_none() {

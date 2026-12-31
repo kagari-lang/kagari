@@ -3,7 +3,7 @@
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[cfg(feature = "debugger")]
-use crate::debugger::DebugEndpoint;
+use crate::debugger::{DebugEndpoint, InspectPolicy};
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType as _},
     scalar::Scalar,
@@ -26,7 +26,13 @@ impl Runtime {
     /// blocks the original caller without releasing Host loans.
     #[cfg(feature = "debugger")]
     pub fn listen_debugger(&mut self) -> DebugEndpoint {
-        self.vm.listen_debugger()
+        self.listen_debugger_with(InspectPolicy::default())
+    }
+
+    /// Select inspection rights for the lifetime of the new endpoint.
+    #[cfg(feature = "debugger")]
+    pub fn listen_debugger_with(&mut self, policy: InspectPolicy) -> DebugEndpoint {
+        self.vm.listen_debugger(policy)
     }
 
     /// Observe host-owned roots while driving ready work to completion or waiting.
