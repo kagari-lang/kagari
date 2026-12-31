@@ -429,6 +429,16 @@ impl GcHeap {
         if self.dirty.full_required {
             banks.ceiling = 0;
         }
+        self.project_writable(banks);
+    }
+
+    // This is the last heap access before handing the loan to machine code.
+    #[inline]
+    pub(crate) fn project_writable(&mut self, banks: &mut JitBanks) {
+        #[cfg(feature = "jit-dump")]
+        {
+            banks.projection = banks.projection.saturating_add(1);
+        }
         banks.heap = ptr::from_mut(self).cast();
     }
 

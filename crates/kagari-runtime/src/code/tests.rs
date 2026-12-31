@@ -118,6 +118,9 @@ pub(crate) fn describe_closure(
 ) {
     let active = root.active_funcs.get_mut(body.index() as usize).unwrap();
     root.addresses.edit_fixture(&mut active.target, |target| {
+        // The mock participates in native reservation lookup without
+        // installing executable code or a second owner of its unit.
+        target.address = super::BodyAddress::Native(target.active_index());
         target.closure_tag = Some(super::Tag::fixture(tag));
         target.closure_captures = Some(counts);
     });

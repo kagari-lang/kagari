@@ -328,6 +328,16 @@ impl Execution<'_> {
         counts: [usize; 2],
     ) -> Result<GcSlot, Fault> {
         self.poll_tail(counts)?;
+        self.finish_tail(frame, bases, allocation, counts)
+    }
+
+    pub(super) fn finish_tail(
+        &mut self,
+        frame: CallFrame,
+        bases: [u32; 2],
+        allocation: TailAllocation,
+        counts: [usize; 2],
+    ) -> Result<GcSlot, Fault> {
         let [refs, scalars] = counts;
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;

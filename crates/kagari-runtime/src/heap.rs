@@ -228,7 +228,7 @@ impl GcHeap {
         Self::default()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "gc-stress"))]
     pub(super) fn live_bytes(&self) -> usize {
         self.live_bytes
     }
@@ -458,7 +458,13 @@ impl GcHeap {
         if live > ceiling {
             return None;
         }
-        let ptr = self.classes.existing(class)?;
+        let Some(ptr) = self.classes.existing(class) else {
+            #[cfg(feature = "gc-stress")]
+            if let Some(stress) = &mut self.stress {
+                stress.counters().page_misses += 1;
+            }
+            return None;
+        };
         self.live_bytes = live;
         #[cfg(feature = "jit-dump")]
         jit_metrics::allocation(bytes, false);
@@ -850,6 +856,22 @@ impl GcHeap {
         self.dirty.full_required
             || self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
             || upcoming_bytes > self.max_live_bytes - self.live_bytes
+    }
+
+    #[cfg(feature = "gc-stress")]
+    pub(super) fn try_unselected(&mut self, upcoming: usize) -> bool {
+        if self.quarantined || upcoming > self.max_live_bytes || self.collection_due_for(upcoming) {
+            return false;
+        }
+        let Some(stress) = &mut self.stress else {
+            return false;
+        };
+        if stress.needs_roots() {
+            return false;
+        }
+        let due = stress.poll(true);
+        debug_assert!(!due);
+        true
     }
 
     #[cfg(feature = "gc-stress")]

@@ -183,10 +183,12 @@ panic hook. Omit the selector to run all 100 SDK cases for one mode.
 uv run python benchmarks/tools/architecture_cases.py stress
 ```
 
-The [H2 counter probe](tools/architecture_cases/stress.rs) needs JIT support. It checks 32 and
-1,024 calls under off, every and seeded schedules for VM, forced public JIT and ordinary JIT.
-Read `opportunities` and `completed` for both fixed and dynamic allocation. Successful output
-checks do not establish equivalent stress coverage. Compare the [observed counts](../docs/performance/architecture/memory.md#interpreted-raw-writes-and-actual-generated-entries).
+The [stress runner](tools/architecture_cases/stress.rs) requires JIT support.
+It checks generated closure reservations and compares 32 and 1,024 calls
+under off, every, spaced and seeded schedules for VM, forced public JIT and
+ordinary JIT. The fixed and dynamic cases require identical ordinal digests,
+exact allocation charges and positive post-trace fast hits on the optimized
+route. Compare the [original coverage gap](../docs/performance/architecture/memory.md#interpreted-raw-writes-and-actual-generated-entries).
 This short replay uses one pass with invocation counters. The original study also used separate
 raw tracing processes and repetitions. Diagnostics on stderr can be large.
 

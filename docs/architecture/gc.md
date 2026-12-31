@@ -68,6 +68,30 @@ occupied old slots. Individual blocks have an old prefix and young suffix.
 Publish active free words before reading occupancy; restore the projection
 before reentering generated code, including on recovery.
 
+### Generated reservations and stress
+
+Every resumed machine segment gets its writable heap projection after the
+last conflicting borrow. In particular, a reservation completes callable row
+projection first, even on a clean miss. A leaf can revoke credit. Only a
+rooted transition can increase it. An interrupted closure registration
+leaves an initialized empty header and stops the invocation.
+
+In a stress build, a scheduled active JIT entry probes the next allocation
+ordinal before claiming storage. Only an admissible, unselected operation
+without pressure or pending work can consume it in a leaf. Otherwise the
+mapped stop publishes the suspended chain, deferred argument homes and
+live locals, then runs the ordinary poll. It reloads the before set for
+that PC. The result may alias the last use of a source and does not exist
+yet. A clean miss on either edge completes with the same arguments through
+a private continuation with no further poll. The ordinary unsplit effect
+retains checks that cannot be moved past a poll. No continuation state
+survives the instruction.
+
+The [integrated witnesses](../../benchmarks/architecture.md#integrated-witnesses)
+compare ordinal digests, charges and actual optimized hits after tracing.
+The Rust projection tests exercise callback loans under Miri separately
+from the generated closure row lookup, claim and publication.
+
 ## One write barrier
 
 After a committed mutable reference write, before any transfer, callback,
@@ -81,7 +105,12 @@ becomes the only path to young Y. Ignoring that write loses Y at Minor.
 If append fails the write stands. Latch `full_required`, disable further
 leaf reservations and consume no partial history. A card can now be dirty
 without a queued parent. Full commit resets **all** surviving card tables,
-including those absent from the log. Consume the log while its parents are
+including those absent from the log. A generated recorder contains
+an unexpected append unwind at this same boundary. Compute the card base
+from the physical header length even when a shorter logical bound proved
+the access. The stopped inventory checks the tail against the actual extent
+and compares log membership with every old header, including unreachable
+objects. Consume the log while its parents are
 still allocated. No failure after a store may return a replayable leaf miss.
 
 ### Arrays and generated stores
@@ -278,7 +307,7 @@ Minor shortcut in Idle is not proof of exhaustion. Use a fresh full trace
 before rejecting a request reclamation could satisfy. Required full recovery
 cannot take the shortcut. Never collect from a leaf or unpublished frame.
 Quarantine and failed post-store dirty logging disable reservations. Refresh
-ceilings across transfers. See H2–H6 in the [review](../review/gc.md)
+ceilings across transfers. See H3–H6 in the [review](../review/gc.md)
 for stress coverage, pacing and pause risks. Work budgets are not deadlines.
 
 ## Implementation and acceptance

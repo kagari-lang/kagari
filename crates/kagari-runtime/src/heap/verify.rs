@@ -2,7 +2,7 @@
 //! Follow strong roots and physical edges independently of production
 //! decisions. Also verify closure of the conservatively retained graph.
 
-use kagari_exec::heap::{BARRIER, IMMORTAL, LARGE, REMEMBERED};
+use kagari_exec::heap::{ArrayKind, BARRIER, IMMORTAL, LARGE, REMEMBERED};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -78,10 +78,51 @@ impl Inventory {
         assert!(ptr.addr().is_multiple_of(if string_only { 4 } else { 16 }));
         // SAFETY: the header is readable even for an unswept dead slot.
         assert_eq!(unsafe { ptr.flags() } & (LARGE | IMMORTAL), 0);
+        unsafe { Self::check_cards(ptr, stride) };
         if string_only {
             let len = unsafe { ptr.string_len() }.expect("non-string on a string page");
             assert_eq!((8 + len as usize).next_multiple_of(4), stride);
         }
+    }
+
+    // The caller supplies the actual allocation extent. Reconstruct both
+    // bounds before allowing the production scanner to lend a card slice.
+    unsafe fn check_cards(ptr: GcPtr, extent: usize) {
+        // SAFETY: only inspect the initialized header, never a detached payload.
+        let expected = if unsafe { ptr.tag() } == ArrayKind::Ref as u16
+            && let Ok(array) = unsafe { GcSlot::from_ptr(ptr).array() }
+        {
+            let base = array
+                .len
+                .checked_mul(size_of::<GcSlot>())
+                .unwrap()
+                .checked_add(8)
+                .unwrap();
+            assert!(base <= extent, "reference slots exceed physical allocation");
+            let carded = base > 512;
+            let bytes = if carded { array.len.div_ceil(64) } else { 0 };
+            if unsafe { ptr.flags() } & LARGE != 0 {
+                let used = base.checked_add(bytes).unwrap();
+                assert_eq!(
+                    used.next_multiple_of(align_of::<GcSlot>()),
+                    extent,
+                    "reference length disagrees with block extent"
+                );
+            }
+            if carded {
+                assert!(
+                    bytes <= extent - base,
+                    "card tail exceeds physical allocation"
+                );
+                Some((ptr.addr() + base, bytes))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let actual = unsafe { ptr.card_tail() }.map(|(base, n)| (base.addr(), n));
+        assert_eq!(actual, expected, "card tail disagrees with physical length");
     }
 
     pub(super) fn record(&mut self, ptr: GcPtr, old: bool, frozen: Option<bool>) {
@@ -138,6 +179,8 @@ impl GcHeap {
         for (i, block) in self.individual.iter().enumerate() {
             let ptr = block.object_ptr();
             // SAFETY: this vector owns initialized individual storage.
+            assert_eq!(unsafe { ptr.flags() } & (LARGE | IMMORTAL), LARGE);
+            unsafe { Inventory::check_cards(ptr, block.size()) };
             let old = unsafe { ptr.is_old() };
             assert_eq!(old, i < self.old_individual);
             let marked = unsafe { ptr.is_marked() };
@@ -153,7 +196,47 @@ impl GcHeap {
         assert_eq!(old_bytes, self.baseline, "GC stress: allocation baseline");
         assert_eq!(bytes, self.live_bytes, "GC stress: occupied bytes");
         assert!(self.major_retained <= self.baseline);
+        for (&ptr, &survives) in &inventory.frozen {
+            if !survives {
+                // SAFETY: the frozen owner still pins its header. A dead
+                // object cannot receive a write after the closing Minor.
+                assert_eq!(unsafe { ptr.flags() } & REMEMBERED, 0);
+            }
+        }
         inventory
+    }
+
+    fn check_remembered(&self, occupied: &Occupied) {
+        let queued: HashSet<_> = self.dirty.parents.iter().copied().collect();
+        assert_eq!(
+            queued.len(),
+            self.dirty.parents.len(),
+            "duplicate dirty parent"
+        );
+        for ptr in &queued {
+            assert_eq!(occupied.get(ptr), Some(&true), "invalid dirty parent");
+        }
+        // Include every old object, even when a fresh Full will discard it
+        // without walking its edges. Never visit an unreachable Native tail.
+        for (&ptr, &old) in occupied {
+            let logged = queued.contains(&ptr);
+            // SAFETY: occupancy checked this slot and the physical card extent.
+            let flags = unsafe { ptr.flags() };
+            assert_eq!(
+                flags & REMEMBERED != 0,
+                logged,
+                "remembered bit/log mismatch"
+            );
+            let cards = unsafe { ptr.card_bytes() };
+            assert_eq!(flags & BARRIER != 0, old && (!logged || cards.is_some()));
+            if let Some(cards) = cards {
+                let may_be_dirty = logged || (old && self.dirty.full_required);
+                assert!(
+                    cards.iter().all(|&v| v <= u8::from(may_be_dirty)),
+                    "invalid card state"
+                );
+            }
+        }
     }
 
     fn owners(&self, occupied: &Occupied) -> Owners {
@@ -261,19 +344,11 @@ impl GcHeap {
             });
         }
         // Derive reachability first. A broken barrier must not change the oracle.
-        let queued: HashSet<_> = self.dirty.parents.iter().copied().collect();
-        assert_eq!(
-            queued.len(),
-            self.dirty.parents.len(),
-            "duplicate dirty parent"
-        );
+        self.check_remembered(&occupied);
         let mut log = Vec::new();
         for &ptr in &self.dirty.parents {
-            assert!(occupied.contains_key(&ptr));
             // SAFETY: this is an initialized managed slot in the stopped heap.
             unsafe {
-                assert_ne!(ptr.flags() & REMEMBERED, 0);
-                assert_eq!(ptr.flags() & BARRIER != 0, ptr.card_bytes().is_some());
                 log.push((
                     ptr,
                     ptr.flags(),
@@ -285,8 +360,7 @@ impl GcHeap {
             // SAFETY: the walk checked this object and every target by address.
             unsafe {
                 let ptr = object.ptr;
-                let logged = queued.contains(&ptr);
-                assert_eq!(ptr.flags() & REMEMBERED != 0, logged);
+                let logged = ptr.flags() & REMEMBERED != 0;
                 if self.dirty.full_required || !ptr.is_old() {
                     continue;
                 }
@@ -338,6 +412,7 @@ impl Graph {
 
     fn check_unchanged(&self, heap: &GcHeap) -> Inventory {
         let inventory = heap.occupancy();
+        heap.check_remembered(&inventory.live);
         assert_eq!(inventory.live, self.occupied);
         assert_eq!(heap.owners(&inventory.live), self.owners);
         assert!(heap.roots.live_handles().eq(self.handles.iter().copied()));
@@ -394,16 +469,7 @@ impl Graph {
         assert!(!heap.dirty.full_required);
         assert!(heap.roots.recent().is_empty());
         assert!(heap.dirty.parents.is_empty());
-        for (ptr, _, _) in &self.log {
-            if occupied.contains_key(ptr) {
-                // SAFETY: even a conservatively retained parent is still
-                // allocated. The stop cannot reuse a dead object's address.
-                unsafe {
-                    assert_eq!(ptr.flags() & REMEMBERED, 0);
-                    assert!(ptr.card_bytes().unwrap_or_default().iter().all(|&v| v == 0));
-                }
-            }
-        }
+        heap.check_remembered(&occupied);
         let owners = heap.owners(&occupied);
         assert!(
             heap.roots.live_handles().eq(self.handles.iter().copied()),
@@ -474,6 +540,65 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kagari_exec::heap::AUX;
+
+    #[test]
+    #[should_panic(expected = "reference length disagrees with block extent")]
+    fn rejects_a_short_header_even_when_a_vacant_slot_looks_like_clean_cards() {
+        let mut heap = GcHeap::new();
+        let array = heap
+            .alloc_array(ArrayKind::Ref, 129, |h, n| h.check_allocation(n))
+            .unwrap();
+        // SAFETY: shorten the count only. All 129 entries are vacant and
+        // the original allocation remains pinned throughout the inspection.
+        unsafe {
+            array
+                .ptr()
+                .unwrap()
+                .uninitialized()
+                .add(AUX)
+                .cast::<u32>()
+                .write(128);
+        }
+        heap.occupancy();
+    }
+
+    #[test]
+    #[should_panic(expected = "remembered bit/log mismatch")]
+    fn detects_an_unlogged_unreachable_old_owner_before_full() {
+        let mut heap = GcHeap::new();
+        // SAFETY: discard only the dirty index. Even with no surviving
+        // root the old header is readable up to the next liveness commit.
+        unsafe {
+            let parent = heap.alloc_edge(0, GcSlot::NULL).unwrap();
+            heap.minor(&[parent]).unwrap();
+            heap.set_ref(parent, 0, parent).unwrap();
+            heap.dirty.parents.pop().unwrap();
+            heap.snapshot(&[], Collection::Full).unwrap();
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "missing dirty card")]
+    fn detects_a_lost_last_partial_card_even_with_a_logged_parent() {
+        let mut heap = GcHeap::new();
+        // SAFETY: transfer the dirty bit to an in-bounds but unrelated
+        // card. The young leaf is the only edge, at physical index 128.
+        unsafe {
+            let parent = heap
+                .alloc_array(ArrayKind::Ref, 129, |h, n| h.check_allocation(n))
+                .unwrap();
+            heap.minor(&[parent]).unwrap();
+            let child = heap.alloc_leaf(0, &[41]).unwrap();
+            heap.array_set_ref(parent, 128, child).unwrap();
+            let ptr = parent.ptr().unwrap();
+            assert_eq!(ptr.card_bytes().unwrap(), [0, 0, 1]);
+            ptr.clear_cards();
+            ptr.dirty_cards(0, 1);
+            heap.classes.commit_allocations();
+            heap.snapshot(&[parent], Collection::Minor).unwrap();
+        }
+    }
 
     #[test]
     #[should_panic(expected = "DrainSweep retained a sweep phase")]

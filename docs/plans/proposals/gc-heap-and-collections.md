@@ -146,25 +146,9 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
 
 ## Remaining steps and acceptance
 
-### Stage 0 · P0 correctness and verification foundation
-
-1. Fix **H1** *(latent aliasing/projection safety gate; no UB is currently
-   proven in Rust-side Miri controls)*: form the writable heap projection
-   **last** after `project_callables` and all conflicting borrows on every
-   resumable exit, including failure and reentry.
-2. Fix **H2** (stress-only preflight with `Point::before(pc)` state restoration
-   so every eligible canonical preflight is counted **exactly once**,
-   separately recording `hit` / `page-miss` / `over-limit` / `fallback` /
-   `uncovered path` rather than silently bypassing or forcing slow-only paths;
-   does not require 100% actual fast-path hits).
-3. Harden `heap/verify.rs` (**M7**: `REMEMBERED` parity including unreachable old objects),
-   verify card-base physical length (**M5**) and `remember` unwind boundaries (**M6**).
-4. **Check in minimal counterexamples:** promote the minimal **I1–I12**
-   (sparse multi-actor / Immix) and **K1–K15** (K=2 transactional/weak-table/
-   finalizer/rollback) counterexamples into version-controlled docs (e.g.
-   [`docs/review/gc.md`](../../review/gc.md) or
-   [`managed-memory.md`](architecture/managed-memory.md)) — never depend on
-   local untracked `target/codex-gc-review.md`.
+The [reservation and stress contract](../../architecture/gc.md#generated-reservations-and-stress)
+and [allocator and promotion counterexamples](../../review/gc.md#allocator-counterexamples-i1i12)
+apply to both remaining stages.
 
 ### Stage 1 · Low-risk, independent wins (preserve K=1 GC model)
 

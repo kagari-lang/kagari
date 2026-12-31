@@ -29,6 +29,16 @@ impl<'image> Execution<'image> {
         bases: [u32; 2],
         target: ClosureTarget,
     ) -> Result<(), Fault> {
+        self.construct_closure::<true>(frame, dst, bases, target)
+    }
+
+    pub(super) fn construct_closure<const POLL: bool>(
+        &mut self,
+        frame: CallFrame,
+        dst: u32,
+        bases: [u32; 2],
+        target: ClosureTarget,
+    ) -> Result<(), Fault> {
         let retained;
         let mut stored = None;
         let (target, [refs, scalars]) = match target {
@@ -50,7 +60,9 @@ impl<'image> Execution<'image> {
         } else {
             scalars
         };
-        self.poll_tail([refs, stored_scalars])?;
+        if POLL {
+            self.poll_tail([refs, stored_scalars])?;
+        }
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
         let roots = &self.scratch.refs[ref_start..ref_start + refs];

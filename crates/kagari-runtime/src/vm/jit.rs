@@ -6,6 +6,12 @@ mod direct;
 mod effect;
 #[cfg(all(not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod exit;
+#[cfg(feature = "gc-stress")]
+mod preflight;
+#[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
+mod projection;
+#[cfg(test)]
+mod recorder;
 
 #[cfg(feature = "jit-dump")]
 use crate::{compact::jit::InvocationEntry, heap::GcHeap, jit_metrics};
@@ -64,6 +70,7 @@ use super::{
     Execution, ExecutionView, Fault, FaultOrigin, Location, Returned, TAIL_ELIDED_BIT, Vm,
     aggregate::value::Components,
     call::Reply,
+    check_execution_cancel,
     native::guard::{GuardFloor, GuardOwner},
     segments::NativeSegment,
     valid_scalar,
@@ -354,8 +361,7 @@ impl<'drive> Execution<'drive> {
             execution: self,
             previous,
         };
-        let mut state = Invocation::new(scope.execution.jit_banks(), scope.execution);
-        let args = state.banks.scalars.cast_const();
+        let mut state = Invocation::new(JitBanks::default(), scope.execution);
         let retained_expansion = rebound.is_some() || (optimized && !active);
         let bindings = if private && !retained_expansion {
             state
@@ -430,6 +436,11 @@ impl<'drive> Execution<'drive> {
             {
                 context.call = exit::call;
                 context.effect = exit::effect;
+                #[cfg(feature = "gc-stress")]
+                if active && state.execution.heap.stress.is_some() {
+                    context.stress_probe = Some(preflight::probe);
+                    context.stress_stop = Some(exit::stress_stop);
+                }
             }
             context.guard_len = state.execution.scratch.guards.len();
             context.release_guards = Some(release_guards);
@@ -462,6 +473,8 @@ impl<'drive> Execution<'drive> {
             unsafe { link.push(state.execution.scratch) };
         }
         // Publish the exclusive callback loan after the last setup borrow.
+        state.execution.refresh_jit_banks(&mut state.banks);
+        let args = state.banks.scalars.cast_const();
         unsafe { (*ctx).runtime = ptr::from_mut(&mut state).cast() };
         let status = unsafe { native.invoke(ctx, args, result.as_mut_ptr()) };
         if let Some(link) = &mut segment {
@@ -495,7 +508,20 @@ impl<'drive> Execution<'drive> {
         jit_metrics::record(|c| {
             c.entered += 1;
             c.direct += context.direct_entries;
+            c.projections = [
+                state.banks.reserve_projection,
+                state.banks.closure_projection,
+                state.banks.claim_projection,
+                state.banks.publication_projection,
+            ];
         });
+        #[cfg(feature = "gc-stress")]
+        if let Some(stress) = &mut state.execution.heap.stress {
+            let [ready, traced] = state.banks.stress_hits;
+            stress.counters().hits += (ready + traced) as u64;
+            stress.counters().post_trace_hits += traced as u64;
+            stress.counters().uncovered += state.banks.stress_uncovered as u64;
+        }
         let stopped = state.stopped;
         drop(scope);
         if COUNT_PRIVATE_ENTRIES && context.direct_entries != 0 {
@@ -722,6 +748,7 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
 }
 
 impl Execution<'_> {
+    #[cfg(test)]
     fn jit_banks(&mut self) -> JitBanks {
         let mut banks = JitBanks::default();
         self.refresh_jit_banks(&mut banks);
@@ -745,7 +772,7 @@ impl Execution<'_> {
             .as_mut_ptr()
             .wrapping_add(frame.scalar_base as usize);
         banks.ceiling = self.heap.reservation_ceiling();
-        banks.heap = ptr::from_mut(self.heap).cast();
+        self.heap.project_writable(banks);
     }
 }
 
@@ -884,8 +911,8 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
 /// This leaf can run below unpublished frames. It touches neither bank.
 unsafe extern "C" fn remember(runtime: *mut c_void, parent: *mut u8) {
     // SAFETY: the synchronous invocation lends the heap exclusively. The
-    // owner is an old object with REMEMBERED clear. No fallible callback,
-    // collection, or script reentry occurs during the append.
+    // owner is an old object with REMEMBERED clear. The recorder contains
+    // metadata failures, then renewal revokes credit for any lost record.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     unsafe { state.execution.heap.remember_generated(parent) };
     state.execution.heap.renew_leaf(&mut state.banks);
@@ -899,20 +926,27 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // SAFETY: admission pins this image. Generated code proves storage
     // by type or excludes Host handles, including for captures. It
     // completes initialization before any transfer or safepoint.
-    let slot = leaf(state, |e, ceiling| unsafe {
-        e.heap
-            .reserve_native(request, ceiling, e.image.image_id(), |address| {
-                e.image.code.native_target(address)
-            })
+    let slot = leaf(state, |state| {
+        let e = &mut *state.execution;
+        let slot = unsafe {
+            e.heap.reserve_native(
+                request,
+                state.banks.ceiling,
+                e.image.image_id(),
+                |address| e.image.code.native_target(address),
+            )
+        };
+        e.heap.project_callables(&mut state.banks);
+        slot
     });
-    if state.stopped.is_none() {
-        state.execution.heap.project_callables(&mut state.banks);
-    }
     #[cfg(feature = "jit-dump")]
-    jit_metrics::record(|c| {
-        c.reserves += 1;
-        c.misses += usize::from(slot.is_null());
-    });
+    {
+        state.banks.reserve_projection = state.banks.projection;
+        jit_metrics::record(|c| {
+            c.reserves += 1;
+            c.misses += usize::from(slot.is_null());
+        });
+    }
     slot
 }
 
@@ -923,8 +957,11 @@ unsafe extern "C" fn repeat_ref(runtime: *mut c_void, value: *mut c_void, count:
     // excluded Host handles and supplied one transparent root-bank word.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     let element = unsafe { ptr::from_ref(&value).cast::<GcSlot>().read() };
-    leaf(state, |e, ceiling| unsafe {
-        e.heap.try_repeat_ref(element, count, ceiling)
+    leaf(state, |state| unsafe {
+        state
+            .execution
+            .heap
+            .try_repeat_ref(element, count, state.banks.ceiling)
     })
 }
 
@@ -933,8 +970,11 @@ unsafe extern "C" fn repeat_ref(runtime: *mut c_void, value: *mut c_void, count:
 unsafe extern "C" fn new_buffer(runtime: *mut c_void, kind: ArrayKind, count: u64) -> *mut u8 {
     // SAFETY: as for reserve. There are no incoming reference edges.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    leaf(state, |e, ceiling| {
-        e.heap.try_new_buffer(kind, count, ceiling)
+    leaf(state, |state| {
+        state
+            .execution
+            .heap
+            .try_new_buffer(kind, count, state.banks.ceiling)
     })
 }
 
@@ -945,6 +985,9 @@ unsafe extern "C" fn release_guards(runtime: *mut c_void, floor: usize) -> i32 {
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
         state.execution.release_guards_to(GuardFloor(floor));
         state.sync_guards();
+        if state.stopped.is_none() {
+            state.execution.heap.renew_leaf(&mut state.banks);
+        }
     })) && state.stopped.is_none()
     {
         state.stopped = Some(Stopped::Panic(payload));
@@ -963,7 +1006,7 @@ pub(super) fn check_failed_release(execution: &mut Execution<'_>, floor: GuardFl
     let status = unsafe { release_guards(ptr::from_mut(&mut state).cast(), floor.0) };
     assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
     assert!(matches!(state.stopped, Some(Stopped::Panic(_))));
-    assert_eq!(leaf::<i32>(&mut state, |_, _| panic!("ran after panic")), 0);
+    assert_eq!(leaf::<i32>(&mut state, |_| panic!("ran after panic")), 0);
     assert_eq!(
         state.helper(None, |_, _, _| panic!("resumed")),
         JIT_STATUS_ENGINE_FAULT
@@ -991,7 +1034,8 @@ unsafe extern "C" fn unit_leaf(
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.leaves += 1);
     let mapped = !state.context.is_null();
-    let result = leaf(state, |e, _| {
+    leaf(state, |state| {
+        let e = &mut *state.execution;
         let linked = e.image.native_call(slot);
         let [refs, scalars] = linked.argument_counts;
         // SAFETY: all three operations take a rooted receiver. CopyFrom
@@ -1011,6 +1055,7 @@ unsafe extern "C" fn unit_leaf(
                     return None;
                 }
                 e.try_guard_at(roots[0], *operation, GuardOwner::Machine, GuardFloor(floor))?;
+                state.sync_guards();
             }
             NativeInvoker::Buffer(buffer) => {
                 // SAFETY: the installed move has access only to these windows.
@@ -1023,11 +1068,7 @@ unsafe extern "C" fn unit_leaf(
             _ => return None,
         }
         Some(1)
-    });
-    if state.stopped.is_none() {
-        state.sync_guards();
-    }
-    result
+    })
 }
 
 #[cfg(feature = "jit-dump")]
@@ -1042,16 +1083,16 @@ unsafe extern "C" fn measured_move(
     dst
 }
 
+// Complete all heap borrows, including any callable-table projection, inside
+// the callback. Both a clean miss and a hit resume with a fresh writable loan.
 fn leaf<T: Default>(
     state: &mut Invocation<'_, '_>,
-    run: impl FnOnce(&mut Execution<'_>, usize) -> Option<T>,
+    run: impl FnOnce(&mut Invocation<'_, '_>) -> Option<T>,
 ) -> T {
     if state.stopped.is_some() {
         return T::default();
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        run(state.execution, state.banks.ceiling)
-    }));
+    let result = catch_unwind(AssertUnwindSafe(|| run(state)));
     match result {
         Ok(value) => {
             state.execution.heap.renew_leaf(&mut state.banks);
@@ -1086,7 +1127,7 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     }
     // The token check cannot collect, reenter or change any frame. Only
     // cancellation needs a published stack and a diagnostic word PC.
-    let Err(fault) = state.execution.check_cancel() else {
+    let Err(fault) = check_execution_cancel(state.execution.cancel) else {
         return JIT_STATUS_OK;
     };
     if raw_site & PollSite::UNFRAMED != 0 {
@@ -1242,8 +1283,12 @@ mod tests {
                 let mut state = Invocation::new(execution.jit_banks(), execution);
                 assert!(state.banks.ceiling > 0);
                 let mut committed = 0u8;
-                let result = leaf(&mut state, |e, _| {
-                    e.heap.array_copy(parent, 0, parent, 1, 1).ok()?;
+                let result = leaf(&mut state, |state| {
+                    state
+                        .execution
+                        .heap
+                        .array_copy(parent, 0, parent, 1, 1)
+                        .ok()?;
                     Some(ptr::from_mut(&mut committed))
                 });
                 assert_eq!(result, ptr::from_mut(&mut committed));

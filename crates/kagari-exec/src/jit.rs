@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod directory;
 mod image;
 pub mod origins;
+pub mod preflight;
 pub mod rename;
 pub mod text;
 pub mod working;
@@ -1469,10 +1470,29 @@ pub struct JitBanks {
     /// Only the immediately successful ordinary literal effect may supply
     /// the executing frame's attached constant rows. Null on renewal.
     pub literal_base: *const u8,
+    /// Successful reservations, written by generated code after publication.
+    pub stress_hits: [usize; 2],
+    pub stress_uncovered: usize,
+    pub stress_traced: usize,
 
     /// One count per size class. Only a diagnostic layout supplies offsets.
     #[cfg(feature = "jit-entry-counts")]
     pub inline_hits: [usize; 7],
+
+    /// Diagnostic sequence numbers within one synchronous machine entry.
+    /// These observations confer no permission to use a projected address.
+    #[cfg(feature = "jit-dump")]
+    pub projection: usize,
+    #[cfg(feature = "jit-dump")]
+    pub reserve_projection: usize,
+    #[cfg(feature = "jit-dump")]
+    pub row_read: usize,
+    #[cfg(feature = "jit-dump")]
+    pub closure_projection: usize,
+    #[cfg(feature = "jit-dump")]
+    pub claim_projection: usize,
+    #[cfg(feature = "jit-dump")]
+    pub publication_projection: usize,
 }
 
 /// Weak binding of a live generated closure tag. Zero denotes absence.
@@ -1628,6 +1648,9 @@ pub struct JitVmCtx {
     pub stack_limit: usize,
     /// Conservative peak covering every target in the pinned binding tables.
     pub binding_stack_bound: usize,
+    /// Installed only for a scheduled actor on a mapped private invocation.
+    pub stress_probe: Option<preflight::Probe>,
+    pub stress_stop: Option<preflight::Stop>,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference

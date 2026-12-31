@@ -1,20 +1,24 @@
 //! Initialize verified small tails only after a non-collecting reservation.
-use super::{BodyLowering, abi};
+use super::{BodyLowering, abi, preflight::Inputs};
 use cranelift_codegen::ir::{Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
 use kagari_codegen::{compact::physical::access, diagnostic::BackendCompileError};
 use kagari_exec::{
     heap::{self, ArrayKind},
-    jit::{Allocation, BitmapSlot, ConstructorKind, JitBanks, JitVmCtx},
+    jit::{
+        Allocation, BitmapSlot, ConstructorKind, JitBanks, JitVmCtx,
+        preflight::{ENABLED, Shape},
+    },
 };
 use std::mem::offset_of;
 
 impl BodyLowering<'_> {
     pub(super) fn allocate(&mut self, plan: &Allocation) -> Result<(), BackendCompileError> {
         let site = plan.site;
-        let args = site.args;
+        let mut args = site.args;
         if !self.plan.may_reserve {
             return self.window_effect(site.pc as usize, args);
         }
+        self.stage_constructor(&mut args)?;
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
         let mut header = self
@@ -38,7 +42,13 @@ impl BodyLowering<'_> {
             let tag = self.builder.ins().ishl_imm_u(epoch, (heap::TAG * 8) as i64);
             header = self.builder.ins().bor(header, tag);
         }
-        let slot = self.reserve_slot(plan, miss);
+        let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
+        self.require(reserve, miss);
+        if site.requires_host_check {
+            self.require_no_host_handles(miss);
+        }
+        let claim = self.fixed_claim(site, args, miss)?;
+        let slot = self.reserve_slot(plan, reserve, claim.miss);
         // Reservation cannot collect or move either bank. Read the verified
         // inputs once on success, with no failure edge until publication.
         self.builder.ins().store(flags, header, slot, 0);
@@ -65,8 +75,12 @@ impl BodyLowering<'_> {
         }
         // The result may alias any argument. Commit after the last read.
         self.store_root(site.dst, slot)?;
+        #[cfg(feature = "jit-dump")]
+        self.record_projection(offset_of!(JitBanks, publication_projection));
         self.retire_staged()?;
+        self.finish_claim(claim)?;
         self.recover(miss, |this| {
+            this.uncovered_claim();
             this.stage_sources(args)?;
             this.consumer_inputs(args.scalars)?;
             this.effect(site.pc as usize, [None, None], None)
@@ -87,8 +101,19 @@ impl BodyLowering<'_> {
         if requires_host_check {
             self.require_no_host_handles(miss);
         }
-        let value = self.load_root(src)?;
         let length = self.read_bits(count)?;
+        let claim = self.preflight(
+            pc,
+            Inputs::Repeat(count),
+            (Shape::Array, ArrayKind::Ref, length),
+            miss,
+        )?;
+        let value = self.load_root(src)?;
+        let length = if ENABLED {
+            self.read_bits(count)?
+        } else {
+            length
+        };
         let sig = abi::import_callback(
             self.module,
             &mut self.builder,
@@ -96,20 +121,18 @@ impl BodyLowering<'_> {
             self.pointer,
         );
         let result = self.invoke(sig, callback, &[self.runtime, value, length]);
-        self.require(result, miss);
+        self.require(result, claim.miss);
         self.store_root(dst, result)?;
+        self.finish_claim(claim)?;
         // Unlike a literal, a repeat uses locals and must preserve any
         // partially staged arguments on both the fast and collecting paths.
-        self.recover(miss, |this| this.effect(pc, [Some(count), None], None))
+        self.recover(miss, |this| {
+            this.uncovered_claim();
+            this.effect(pc, [Some(count), None], None)
+        })
     }
 
-    fn reserve_slot(&mut self, plan: &Allocation, miss: Block) -> Value {
-        let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
-        self.require(reserve, miss);
-        if plan.site.requires_host_check {
-            self.require_no_host_handles(miss);
-        }
-
+    fn reserve_slot(&mut self, plan: &Allocation, reserve: Value, miss: Block) -> Value {
         let ready = self.builder.create_block();
         self.builder.append_block_param(ready, self.pointer);
         if let Some(layout) = plan.layout.bitmap {
@@ -121,6 +144,8 @@ impl BodyLowering<'_> {
                 let tag = self.builder.ins().iconst(types::I32, i64::from(tag));
                 let active = self.current_closure_tag(tag, slow);
                 self.require(active, slow);
+                #[cfg(feature = "jit-dump")]
+                self.record_projection(offset_of!(JitBanks, row_read));
             }
             self.take_bit(layout, ready, slow, miss);
             self.enter_local(slow);
@@ -141,6 +166,17 @@ impl BodyLowering<'_> {
             .brif(slot, ready, &[slot.into()], miss, &[]);
         self.enter_local(ready);
         self.builder.block_params(ready)[0]
+    }
+
+    #[cfg(feature = "jit-dump")]
+    fn record_projection(&mut self, offset: usize) {
+        let generation = self.header_word(self.runtime, offset_of!(JitBanks, projection));
+        self.builder.ins().store(
+            MemFlagsData::trusted(),
+            generation,
+            self.runtime,
+            offset as i32,
+        );
     }
 
     fn take_bit(&mut self, layout: BitmapSlot, ready: Block, slow: Block, miss: Block) {
@@ -184,6 +220,19 @@ impl BodyLowering<'_> {
             self.builder
                 .ins()
                 .store(flags, count, self.runtime, i32::from(index));
+            #[cfg(feature = "jit-dump")]
+            {
+                // Snapshot the row read associated with this successful
+                // claim. A later empty-word miss can read a newer row.
+                let row = self.header_word(self.runtime, offset_of!(JitBanks, row_read));
+                self.builder.ins().store(
+                    flags,
+                    row,
+                    self.runtime,
+                    offset_of!(JitBanks, closure_projection) as i32,
+                );
+                self.record_projection(offset_of!(JitBanks, claim_projection));
+            }
         }
         self.builder.ins().jump(ready, &[slot.into()]);
     }

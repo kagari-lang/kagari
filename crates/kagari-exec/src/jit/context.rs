@@ -50,6 +50,8 @@ impl JitVmCtx {
             struct_epoch: u16::MAX,
             constant_owner: u64::MAX,
             reserve: None,
+            stress_probe: None,
+            stress_stop: None,
             new_buffer: None,
             unit_leaf: None,
             short_text: ptr::null(),

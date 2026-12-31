@@ -288,7 +288,7 @@ impl GcPtr {
     }
 
     // The physical tag alone is insufficient. A small array has no tail.
-    unsafe fn card_tail(self) -> Option<(*mut u8, usize)> {
+    pub(in crate::heap) unsafe fn card_tail(self) -> Option<(*mut u8, usize)> {
         // SAFETY: the caller owns the initialized object.
         let header = unsafe { self.0.as_ref() };
         if header.gc_color & GC_LARGE == 0

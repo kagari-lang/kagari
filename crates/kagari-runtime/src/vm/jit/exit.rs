@@ -1,6 +1,8 @@
 //! Capture the generated frame before Rust can change FP. A tail branch
 //! preserves the C return address, all arguments, alignment and Win64 home
 //! space. These stubs never allocate a frame or borrow an AOT stack.
+#[cfg(feature = "gc-stress")]
+use super::preflight::stop;
 use super::{Invocation, effect::native_effect, native_call};
 use std::{arch::naked_asm, ffi::c_void, mem::offset_of};
 
@@ -51,4 +53,12 @@ pub(super) unsafe extern "C" fn call(_: *mut c_void, _: usize, _: *const u64, _:
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn effect(_: *mut c_void, _: usize) -> i32 {
     suspend!(native_effect);
+}
+
+/// # Safety
+/// As for effect, with one additional allocation pressure or completion word.
+#[cfg(feature = "gc-stress")]
+#[unsafe(naked)]
+pub(super) unsafe extern "C" fn stress_stop(_: *mut c_void, _: usize, _: usize) -> i32 {
+    suspend!(stop);
 }

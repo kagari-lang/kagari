@@ -5,9 +5,12 @@ use kagari_exec::{
     jit::{
         Allocation, AllocationLayout, BitmapSlot, Constructor, ConstructorKind, JitClosureRow,
         JitInstruction::{Allocate, ArrayRepeat},
+        preflight::{ENABLED, READY, Shape},
     },
     layout::storage::ArrayStorage,
+    roots::{LocalRoots, Point, RootFacts, Run, Usage},
 };
+use std::sync::Arc;
 
 fn constructor(kind: ConstructorKind, layout: AllocationLayout) -> JitBody {
     JitBody {
@@ -46,6 +49,45 @@ fn constructor(kind: ConstructorKind, layout: AllocationLayout) -> JitBody {
     }
 }
 
+fn repeat_body(requires_host_check: bool) -> JitBody {
+    let item = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            homes: Box::new([Scalar(0), Root(0), Root(1)]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![U64],
+        param_count: 1,
+        ref_count: 1,
+        refs: Box::new([
+            SlotType::Value(item.clone()),
+            SlotType::Value(Ty::array(Box::new(item))),
+        ]),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![ArrayRepeat {
+                pc: 7,
+                storage: ArrayStorage::plain(ArrayKind::Ref),
+                requires_host_check,
+                dst: 2,
+                value: JitSlot::Root(1),
+                count: 0,
+            }],
+            terminator: Return {
+                pc: 8,
+                value: JitSlot::Root(2),
+            },
+        }],
+    }
+}
+
 #[test]
 fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
     #[repr(C)]
@@ -75,44 +117,7 @@ fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
         JIT_STATUS_ENGINE_FAULT
     }
 
-    let bodies = [false, true].map(|requires_host_check| {
-        let item = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
-        Some(JitBody {
-            group_result: None,
-            scalar_receiver: false,
-            export_leaf: None,
-            ssa: NativeSsa {
-                homes: Box::new([Scalar(0), Root(0), Root(1)]),
-                ..NativeSsa::default()
-            },
-            overflow: Default::default(),
-            slots: vec![U64],
-            param_count: 1,
-            ref_count: 1,
-            refs: Box::new([
-                SlotType::Value(item.clone()),
-                SlotType::Value(Ty::array(Box::new(item))),
-            ]),
-            outgoing_refs: 0,
-            outgoing_scalars: 0,
-            blocks: vec![JitBlock {
-                parameters: Default::default(),
-                staged_entry: 0,
-                instructions: vec![ArrayRepeat {
-                    pc: 7,
-                    storage: ArrayStorage::plain(ArrayKind::Ref),
-                    requires_host_check,
-                    dst: 2,
-                    value: JitSlot::Root(1),
-                    count: 0,
-                }],
-                terminator: Return {
-                    pc: 8,
-                    value: JitSlot::Root(2),
-                },
-            }],
-        })
-    });
+    let bodies = [false, true].map(|check| Some(repeat_body(check)));
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
@@ -152,6 +157,166 @@ fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
             assert_eq!(roots, [source, ptr::null_mut()]);
             assert_eq!(scalar, count);
         }
+    }
+}
+
+#[test]
+fn preflight_reloads_last_use_repeat_inputs_from_relocated_banks() {
+    if !ENABLED {
+        return;
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Event {
+        Probe(bool, ArrayKind, u64),
+        Stop(usize, usize, [*mut c_void; 3], u64),
+        Repeat(*mut c_void, u64),
+    }
+
+    #[repr(C)]
+    struct Trace {
+        banks: JitBanks,
+        fresh: *mut *mut c_void,
+        count: *mut u64,
+        hit: bool,
+        events: Vec<Event>,
+    }
+
+    unsafe extern "C" fn probe(
+        runtime: *mut c_void,
+        shape: Shape,
+        kind: ArrayKind,
+        count: u64,
+    ) -> usize {
+        // SAFETY: the entry owns its exclusive trace until return.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        trace
+            .events
+            .push(Event::Probe(matches!(shape, Shape::Array), kind, count));
+        0
+    }
+
+    unsafe extern "C" fn stop(runtime: *mut c_void, pc: usize, bytes: usize) -> i32 {
+        // SAFETY: either bank contains two local roots, an outgoing
+        // argument and the count. Both banks remain allocated throughout.
+        unsafe {
+            let trace = &mut *runtime.cast::<Trace>();
+            let roots = trace.banks.roots;
+            let count = trace.banks.scalars;
+            trace.events.push(Event::Stop(
+                pc,
+                bytes,
+                roots.cast::<[*mut c_void; 3]>().read(),
+                count.read(),
+            ));
+            if bytes == READY {
+                roots.add(1).write(trace.banks.heap);
+            } else {
+                // Poison the old bank. The fresh bank also uses distinct
+                // sentinels to distinguish a stale SSA read from a reload.
+                roots.write(ptr::null_mut());
+                count.write(UNWRITTEN);
+                trace.banks.roots = trace.fresh;
+                trace.banks.scalars = trace.count;
+                trace.banks.stress_traced = size_of::<usize>();
+            }
+        }
+        JIT_STATUS_OK
+    }
+
+    unsafe extern "C" fn repeat(runtime: *mut c_void, seed: *mut c_void, count: u64) -> *mut u8 {
+        // SAFETY: the trace and opaque result stay live through publication.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        trace.events.push(Event::Repeat(seed, count));
+        if trace.hit {
+            trace.banks.heap.cast()
+        } else {
+            ptr::null_mut()
+        }
+    }
+
+    let mut body = repeat_body(false);
+    body.outgoing_refs = 1;
+    body.blocks[0]
+        .instructions
+        .insert(0, StageRoot { dst: 2, src: 1 });
+    body.ssa.local_roots = Some(RootFacts {
+        map: Arc::new(LocalRoots {
+            locals: 2,
+            lanes: Box::new([Box::new([
+                Run {
+                    through: Point::before(7),
+                    live: 0b01,
+                },
+                Run {
+                    through: Point::before(8),
+                    live: 0b10,
+                },
+            ])]),
+        }),
+        usage: Box::new([
+            Usage {
+                reads: 2,
+                writes: 0,
+            },
+            Usage {
+                reads: 1,
+                writes: 1,
+            },
+        ]),
+    });
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    for hit in [true, false] {
+        let mut original = 0u64;
+        let mut changed = 0u64;
+        let seed = ptr::from_mut(&mut original).cast::<c_void>();
+        let replacement = ptr::from_mut(&mut changed).cast();
+        let null = ptr::null_mut();
+        let mut old = [seed, null, null];
+        let mut fresh = [replacement, null, seed];
+        let mut first = UNWRITTEN;
+        let mut second = 3;
+        let mut result = [replacement; 3];
+        let slot = result.as_mut_ptr().cast();
+        let mut trace = Trace {
+            banks: JitBanks {
+                roots: old.as_mut_ptr(),
+                scalars: &mut first,
+                heap: slot,
+                ..Default::default()
+            },
+            fresh: fresh.as_mut_ptr(),
+            count: &mut second,
+            hit,
+            events: Vec::with_capacity(4),
+        };
+        let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
+        ctx.repeat_ref = Some(repeat);
+        ctx.stress_probe = Some(probe);
+        ctx.stress_stop = Some(stop);
+        let mut out = UNWRITTEN;
+        // SAFETY: all banks and inert root identities outlive the generated
+        // entry. The callbacks never dereference an object payload.
+        let status = unsafe { entry.invoke(&mut ctx, &2, &mut out) };
+        assert_eq!(status, JIT_STATUS_OK);
+        let mut expected = vec![
+            Event::Probe(true, ArrayKind::Ref, 2),
+            Event::Stop(7, 0, [seed, null, seed], 2),
+            Event::Repeat(replacement, 3),
+        ];
+        if !hit {
+            expected.push(Event::Stop(7, READY, [replacement, null, seed], 3));
+        }
+        assert_eq!(trace.events, expected);
+        assert_eq!(trace.banks.stress_hits, [0, usize::from(hit)]);
+        assert_eq!(trace.banks.stress_uncovered, 0);
+        assert_eq!((first, second), (UNWRITTEN, 3));
+        assert_eq!(old, [null, null, seed]);
+        assert_eq!(fresh, [replacement, slot, seed]);
     }
 }
 

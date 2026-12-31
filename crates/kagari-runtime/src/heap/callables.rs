@@ -83,9 +83,24 @@ pub(super) struct CallableTable {
     untagged: WeakTable<Generated, FxBuildHasher>,
     index: Vec<JitClosureRow>,
     shared: Vec<Binding>,
+    #[cfg(test)]
+    panic_on_insert: bool,
 }
 
 impl GcHeap {
+    #[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
+    pub(crate) fn relocate_callable_index(&mut self) {
+        assert!(!self.callables.index.is_empty());
+        // Allocate while the old backing is still owned. Capacity growth
+        // alone would allow an in-place resize.
+        self.callables.index = self.callables.index.clone();
+    }
+
+    #[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
+    pub(crate) fn panic_on_next_binding(&mut self) {
+        self.callables.panic_on_insert = true;
+    }
+
     pub(crate) fn project_callables(&self, banks: &mut JitBanks) {
         banks.closure_rows = self.callables.index.as_ptr();
         banks.closure_row_count = self.callables.index.len();
@@ -229,6 +244,11 @@ impl CallableTable {
     }
 
     pub(super) fn insert_new(&mut self, slot: GcSlot, tag: u16, lease: Selection) {
+        #[cfg(test)]
+        assert!(
+            !mem::take(&mut self.panic_on_insert),
+            "injected binding failure"
+        );
         debug_assert_ne!(tag, NAMED_CALLABLE_TAG);
         debug_assert!(self.row(tag).is_none() && self.has_space(tag));
         let image = lease.image_id();

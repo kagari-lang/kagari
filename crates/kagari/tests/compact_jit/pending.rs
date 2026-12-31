@@ -7,16 +7,222 @@ use crate::{edit::editor, release_lowering};
 use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    native::jit,
     verify::VerifiedCompactProgram,
     wire,
     word::{Opcode, Operands, encode},
 };
+use kagari_exec::jit::JitInstruction;
 use kagari_runtime::{
     compact::{ArrayRoot, ExecutionError, RuntimeLimits, gc_stress::Schedule},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
 use std::num::NonZeroU64;
+
+// Reuse the last-use child's local for its enclosing variant. Only the
+// deferred argument carries the child across the second allocation.
+fn aliased_preflight(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let product = compile(
+        "memory:///preflight.kgr",
+        include_str!("../fixtures/embedding/jit/preflight.kgr"),
+        cancel,
+    );
+    let id = function_ref(&product, "nested");
+    let code = product.instructions(id).unwrap();
+    let home = code
+        .iter()
+        .find_map(|op| match (op.opcode, op.operands) {
+            (Opcode::MoveToOutRef, Operands::Ab { b, .. }) => Some(b),
+            _ => None,
+        })
+        .unwrap();
+    let mut draft = product.program().clone();
+    let words = &mut draft.functions[id.index()].words;
+    for mut op in code.iter().copied() {
+        match (op.opcode, &mut op.operands) {
+            (
+                Opcode::MakeEnum,
+                Operands::Construct {
+                    variant: Some(1),
+                    dst,
+                    ..
+                },
+            ) => *dst = home,
+            (Opcode::ArrayRepeatRef, Operands::Abc { b, .. }) => *b = home,
+            _ => continue,
+        }
+        let encoded = encode(op.opcode, op.operands).unwrap();
+        words[op.start_pc..op.next_pc].copy_from_slice(encoded.as_words());
+    }
+    let product = VerifiedCompactProgram::new(draft, cancel).unwrap();
+    let body = jit::project(&product, id, cancel).unwrap();
+    let site = body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .find_map(|op| match op {
+            JitInstruction::Construct(site) if site.args.roots == 1 => Some(site),
+            _ => None,
+        })
+        .unwrap();
+    let [child] = site.args.deferred_roots(&body.ssa.operands) else {
+        panic!("expected a sole deferred child")
+    };
+    assert_ne!(*child, site.dst);
+    assert_eq!(
+        body.ssa.homes[*child as usize],
+        body.ssa.homes[site.dst as usize]
+    );
+    product
+}
+
+#[test]
+fn preflight_completes_a_cold_wide_literal_from_its_scalar_window() {
+    let cancel = CancellationToken::default();
+    let product = aliased_preflight(&cancel);
+    opcode_pc(&product, "wide", Opcode::MakeArrayRef);
+    let program = link_jit(product, &cancel);
+    let wide = program.bind::<(u64, u64), u64>("wide").unwrap();
+    for (index, expected) in [(0, u64::MAX), (1, 0)] {
+        let mut actor = program.runtime(RuntimeLimits::default());
+        actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        assert_eq!(actor.call(wide, (u64::MAX, index)).unwrap(), expected);
+        let stats = actor.gc_stress_statistics().unwrap();
+        assert_eq!((stats.opportunities, stats.completed), (1, 1));
+        assert_eq!(
+            (stats.page_misses, stats.fallback, stats.uncovered),
+            (1, 1, 0)
+        );
+    }
+}
+
+#[test]
+fn preflight_counts_a_cold_miss_once_and_preserves_a_deferred_child() {
+    let cancel = CancellationToken::default();
+    let product = aliased_preflight(&cancel);
+    let repeat_pc = opcode_pc(&product, "nested", Opcode::ArrayRepeatRef);
+    let program = link_jit(product, &cancel);
+    let save = program.bind::<(i32, u64), ()>("save").unwrap();
+    let size = program.bind::<(), u64>("size").unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    let mut inactive = program.runtime(RuntimeLimits::default());
+    let mut active = program.runtime(RuntimeLimits::default());
+    assert_eq!(inactive.call(size, ()).unwrap(), 0);
+    inactive.call(save, (24, 3)).unwrap();
+    // Initialize only the empty 16-byte static. The 32-byte class is
+    // cold on this actor even though the sibling already used it.
+    assert_eq!(active.call(size, ()).unwrap(), 0);
+    active.set_gc_stress(Schedule::Every(NonZeroU64::new(2).unwrap()));
+    active.start_backend_observation();
+    active.call(save, (1, 3)).unwrap();
+    let seen = active.take_backend_observation().unwrap();
+    assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 1, 0));
+    let first = active.gc_stress_statistics().unwrap();
+    assert_eq!(
+        (first.opportunities, first.requested, first.completed),
+        (3, 1, 1)
+    );
+    assert_eq!(
+        (first.deferred, first.uncovered, first.over_limit),
+        (0, 0, 0)
+    );
+    assert!(first.page_misses >= 1);
+    assert_eq!(first.hits + first.fallback, 3);
+    assert_eq!(active.call(inspect, ()).unwrap(), 19);
+    assert_eq!(inactive.call(inspect, ()).unwrap(), 42);
+    assert!(inactive.gc_stress_statistics().is_none());
+
+    // Install and reset after warmup. Vary both the seed and nonconstant
+    // repeat count and keep the static as the sole surviving root.
+    for interval in [1, 2] {
+        active.set_gc_stress(Schedule::Every(NonZeroU64::new(interval).unwrap()));
+        assert_eq!(active.gc_stress_statistics().unwrap(), Default::default());
+        for i in 0..16 {
+            let count = 2 + (i % 2) as u64;
+            active.call(save, (i, count)).unwrap();
+            assert_eq!(active.call(size, ()).unwrap(), count);
+            assert_eq!(active.call(inspect, ()).unwrap(), i + 18);
+        }
+        let stats = active.gc_stress_statistics().unwrap();
+        assert_eq!(stats.opportunities, 48);
+        assert_eq!(stats.hits + stats.fallback, 48);
+        assert_eq!(
+            (stats.deferred, stats.uncovered, stats.over_limit),
+            (0, 0, 0)
+        );
+        assert_eq!(stats.requested, 48 / interval);
+        assert_eq!(stats.requested, stats.completed);
+        assert!(stats.post_trace_hits > 0);
+        if interval == 2 {
+            assert!(stats.hits > stats.post_trace_hits);
+        } else {
+            assert_eq!(stats.hits, stats.post_trace_hits);
+        }
+    }
+
+    // The length fault precedes its poll, and cannot overwrite SERIES.
+    active.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    let error = active.call(save, (0, u64::MAX)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), repeat_pc);
+    let failed = active.gc_stress_statistics().unwrap();
+    assert_eq!(
+        (failed.opportunities, failed.completed, failed.uncovered),
+        (2, 2, 1)
+    );
+    assert_eq!(active.call(inspect, ()).unwrap(), 33);
+}
+
+#[test]
+fn preflight_quota_failure_at_the_alias_preserves_the_cold_miss_ordinal() {
+    let cancel = CancellationToken::default();
+    let product = aliased_preflight(&cancel);
+    let parent_pc = instructions(&product, "nested")
+        .iter()
+        .rfind(|op| op.opcode == Opcode::MakeEnum)
+        .unwrap()
+        .start_pc;
+    let repeat_pc = opcode_pc(&product, "nested", Opcode::ArrayRepeatRef);
+    let program = link_jit(product, &cancel);
+    let save = program.bind::<(i32, u64), ()>("save").unwrap();
+    let size = program.bind::<(), u64>("size").unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    // Empty static, two boxed variants and a three-element array cost
+    // 16 + 32 + 32 + 32. Each deficit requires a fresh trace.
+    for (limit, stop, polls) in [
+        (79, Some(parent_pc), 2),
+        (111, Some(repeat_pc), 3),
+        (112, None, 3),
+    ] {
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: limit,
+            ..Default::default()
+        });
+        assert_eq!(actor.call(size, ()).unwrap(), 0);
+        actor.set_gc_stress(Schedule::Every(NonZeroU64::new(2).unwrap()));
+        let result = actor.call(save, (24, 3));
+        let stats = actor.gc_stress_statistics().unwrap();
+        assert_eq!(
+            (stats.opportunities, stats.requested, stats.completed),
+            (polls, 1, 1)
+        );
+        assert_eq!((stats.deferred, stats.uncovered), (0, 0));
+        assert_eq!(stats.over_limit, u64::from(stop.is_some()));
+        if let Some(pc) = stop {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+            assert_eq!(error.location().unwrap().word_pc(), pc);
+            assert_eq!(actor.call(size, ()).unwrap(), 0);
+            if pc == parent_pc {
+                assert_eq!((stats.hits, stats.fallback, stats.page_misses), (0, 1, 1));
+            }
+        } else {
+            result.unwrap();
+            assert_eq!(actor.call(inspect, ()).unwrap(), 42);
+        }
+    }
+}
 
 #[test]
 fn collecting_recursion_keeps_one_distinct_array_per_suspended_caller() {

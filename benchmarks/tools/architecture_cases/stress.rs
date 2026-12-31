@@ -1,4 +1,5 @@
 //! Cold and warm dispatch with actual actors and API stress requests.
+mod projection;
 use kagari::{Engine, advanced::CancellationToken};
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::{
@@ -7,7 +8,8 @@ use kagari_runtime::compact::{
 };
 use std::{num::NonZeroU64, thread::Builder};
 
-fn exercise(control: &str, policy: &str, count: u64, bytes: &[u8]) {
+fn exercise(control: &str, policy: &str, count: u64, bytes: &[u8]) -> [u64; 2] {
+    let mut digests = Vec::new();
     let engine = if control == "vm" {
         Engine::builder()
     } else {
@@ -34,6 +36,7 @@ fn exercise(control: &str, policy: &str, count: u64, bytes: &[u8]) {
         match policy {
             "off" => (),
             "every" => actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN)),
+            "spaced" => actor.set_gc_stress(Schedule::Every(NonZeroU64::new(2).unwrap())),
             "seed" => actor.set_gc_stress(Schedule::Seeded(42)),
             _ => unreachable!(),
         }
@@ -85,6 +88,12 @@ fn exercise(control: &str, policy: &str, count: u64, bytes: &[u8]) {
             interleaved_minors,
             sweeping_minors,
             decisions,
+            hits,
+            post_trace_hits,
+            page_misses,
+            over_limit,
+            fallback,
+            uncovered,
         } = stats.unwrap_or_default();
         let sum = actor.call(verify, ()).unwrap();
         let expected = if task == "fixed" {
@@ -97,30 +106,51 @@ fn exercise(control: &str, policy: &str, count: u64, bytes: &[u8]) {
         assert_eq!(bytes as u64, count * if task == "fixed" { 16 } else { 32 });
         if policy == "off" {
             assert_eq!((opportunities, requested, completed), (0, 0, 0));
-        } else if control != "jit" {
+        } else {
             assert_eq!(opportunities, count);
+            if policy == "every" {
+                assert_eq!(completed, count);
+            } else if policy == "spaced" {
+                assert_eq!(completed, count / 2);
+            } else if count == 1024 {
+                assert_eq!(completed, 240);
+            }
+            if control == "jit" {
+                assert_eq!(hits + fallback, count);
+                assert!(post_trace_hits > 0 && post_trace_hits <= completed);
+                assert_eq!((uncovered, over_limit), (0, 0));
+                if policy != "every" {
+                    assert!(hits > post_trace_hits);
+                }
+            } else {
+                assert_eq!(hits, 0);
+            }
         }
+        digests.push(decisions);
         assert_eq!(requested, completed);
         assert_eq!(deferred, 0);
         println!(
-            "{task} calls={calls} objects={objs} bytes={bytes} helpers={helpers} commits={commits} opportunities={opportunities} requested={requested} completed={completed} minors={minors} interleaved={interleaved_minors} sweeping={sweeping_minors} decisions={decisions}"
+            "{task} calls={calls} objects={objs} bytes={bytes} helpers={helpers} commits={commits} opportunities={opportunities} requested={requested} completed={completed} minors={minors} interleaved={interleaved_minors} sweeping={sweeping_minors} decisions={decisions} hits={hits} traced_hits={post_trace_hits} page_miss={page_misses} over_limit={over_limit} fallback={fallback} uncovered={uncovered}"
         );
     }
+    digests.try_into().unwrap()
 }
 
 fn main() {
     Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
+            projection::run();
             let bytes = Engine::builder()
                 .build()
                 .unwrap()
                 .export_bytes(include_str!("h2.kgr"))
                 .unwrap();
             for count in [32, 1024] {
-                for policy in ["off", "every", "seed"] {
-                    for control in ["vm", "public", "jit"] {
-                        exercise(control, policy, count, &bytes);
+                for policy in ["off", "every", "spaced", "seed"] {
+                    let expected = exercise("vm", policy, count, &bytes);
+                    for control in ["public", "jit"] {
+                        assert_eq!(exercise(control, policy, count, &bytes), expected);
                     }
                 }
             }

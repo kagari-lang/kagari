@@ -260,6 +260,11 @@ impl BodyLowering<'_> {
         self.reload_roots(Point::after(pc as u32))
     }
 
+    pub(super) fn refresh_inputs(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        self.renew_base();
+        self.reload_roots(Point::before(pc as u32))
+    }
+
     fn renew_base(&mut self) {
         if self.out.is_none() || !self.flow.body.banked() {
             return;

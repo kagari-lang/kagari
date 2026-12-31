@@ -24,6 +24,13 @@ pub struct Statistics {
     pub sweeping_minors: u64,
     /// Rolling digest of realized stress collection opportunity ordinals.
     pub decisions: u64,
+    /// Optimized generated allocations, including successful leaf calls.
+    pub hits: u64,
+    pub post_trace_hits: u64,
+    pub page_misses: u64,
+    pub over_limit: u64,
+    pub fallback: u64,
+    pub uncovered: u64,
 }
 
 pub(crate) struct Stress {
@@ -41,13 +48,25 @@ impl Stress {
         }
     }
 
+    fn selected(&self, ordinal: u64) -> bool {
+        match self.schedule {
+            Schedule::Every(interval) => ordinal.is_multiple_of(interval.get()),
+            Schedule::Seeded(seed) => mix(seed.wrapping_add(ordinal)) & 3 == 0,
+        }
+    }
+
+    pub(crate) fn needs_roots(&self) -> bool {
+        self.pending || self.selected(self.statistics.opportunities + 1)
+    }
+
+    pub(crate) fn counters(&mut self) -> &mut Statistics {
+        &mut self.statistics
+    }
+
     pub(crate) fn poll(&mut self, admissible: bool) -> bool {
+        let selected = self.selected(self.statistics.opportunities + 1);
         let stats = &mut self.statistics;
         stats.opportunities += 1;
-        let selected = match self.schedule {
-            Schedule::Every(interval) => stats.opportunities.is_multiple_of(interval.get()),
-            Schedule::Seeded(seed) => mix(seed.wrapping_add(stats.opportunities)) & 3 == 0,
-        };
         stats.requested += u64::from(selected);
         self.pending |= selected;
         if self.pending && !admissible {

@@ -8,7 +8,7 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     jit::{
         Assumption, DirectCall, EnumOp, EnumPayload, InstalledOp, JitImage,
-        JitInstruction::{Direct, Enum, Literal, Primitive},
+        JitInstruction::{BindArrayLength, Direct, Enum, Literal, Primitive},
         JitTrapOrigin, TagStorage,
         text::LiteralSource,
     },
@@ -950,6 +950,13 @@ unsafe extern "C" fn remember_buffer(runtime: *mut c_void, parent: *mut u8) {
 
 #[test]
 fn installed_buffer_checks_retention_before_committing_a_reference() {
+    check_buffer_store(129, false);
+    // Inject a shorter bound into the synthetic lowering input. Both
+    // stores are legal in this view. Its end is still a physical slot.
+    check_buffer_store(193, true);
+}
+
+fn check_buffer_store(len: usize, short_view: bool) {
     let mut owner = host_module();
     let element = Ty::array(Box::new(Ty::builtin(BuiltinType::String)));
     let write = |pc, first| Primitive {
@@ -967,6 +974,14 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             },
         },
     };
+    let mut instructions = Vec::new();
+    if short_view {
+        instructions.push(BindArrayLength {
+            root: 2,
+            length: Immediate(129),
+        });
+    }
+    instructions.extend([write(3, 0), write(5, 3)]);
     let [entry] = compile(
         &mut owner,
         [JitBody {
@@ -991,7 +1006,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             blocks: vec![JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
-                instructions: vec![write(3, 0), write(5, 3)],
+                instructions,
                 terminator: Return {
                     pc: 7,
                     value: JitSlot::Scalar(1),
@@ -1003,8 +1018,8 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let mut empty = header;
     let child = ptr::from_mut(&mut empty).cast::<c_void>();
     for clear in [false, true] {
-        let mut object = [0u64; 131];
-        object[0] = header | (129u64 << 32) | u64::from(heap::BARRIER | heap::LARGE);
+        let mut object = vec![0u64; len + 2];
+        object[0] = header | ((len as u64) << 32) | u64::from(heap::BARRIER | heap::LARGE);
         let initial = object[0];
         let receiver = object.as_mut_ptr().cast();
         let mut roots = [receiver, child, ptr::null_mut(), ptr::null_mut()];
@@ -1035,14 +1050,15 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             // Both stores are in one block. The first append suppresses a
             // second callback but cannot cover the other destination card.
             assert_eq!(object[129], child.addr() as u64);
-            assert_eq!(object[130], 0x01_00_01);
+            assert!(object[130..len + 1].iter().all(|&v| v == 0));
+            assert_eq!(object[len + 1], 0x01_00_01);
             assert_eq!(banks.ceiling, 1);
         } else {
             // Even on a hit for all other guards the canonical adapter must
             // see both original inputs and an unchanged destination.
             assert_eq!(result, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN));
             assert_eq!(object[0], initial);
-            assert_eq!(object[1..], [0; 130]);
+            assert!(object[1..].iter().all(|&v| v == 0));
             assert_eq!(banks.ceiling, 0);
             assert_eq!(scalars[2], 0);
             assert_eq!(roots[2..], [receiver, child]);

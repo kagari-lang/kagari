@@ -1,42 +1,12 @@
 # GC red-team findings
 
-Source audit of `d104d5099..932662f43` at `44d723d6a` / `5b5226e2a`.
-The IDs below identify review findings, not reproduced failures or release
-verdicts. **H1–H6 and M2, M4–M9 remain open for adjudication.** M3 has
-a subsequent code change and regression witness. Neither that change nor
-[W6 measurements](../plans/native-workloads.md#w6-generational-and-incremental-gc)
-clear any other finding. Use the [collector invariants and independent checks](../architecture/gc.md#independent-checks)
-as controls, including rollback and finalizer failure.
+The [collector invariants and independent checks](../architecture/gc.md#independent-checks)
+define the controls for these findings, including rollback and finalizer failure.
+The allocator and promotion counterexamples below are derived from those
+invariants and the current owners. They are acceptance cases for proposed
+changes, not observed failures of K=1.
 
 ## High priority
-
-[Integrated controls at 5400d80c9](../performance/architecture/memory.md#what-the-stress-and-lifetime-probes-actually-exercised)
-passed six H1 Rust sequences under both borrow models. Generated-code coverage remains open.
-The [H2 witness](../../benchmarks/architecture.md#integrated-witnesses) measured only four
-and thirteen stress opportunities per 1,024 optimized calls versus 1,024 on the VM.
-
-### H1. Write provenance after JIT reservation
-
-In [reserve](../../crates/kagari-runtime/src/vm/jit.rs), `leaf` renews the
-writable heap projection, then `project_callables` reborrows the heap before
-generated code changes `active.free` and `live_bytes`. The audit flags a
-potential aliasing violation, not an observed crash. Compare the order in
-`refresh_jit_banks`. Exercise reservation, closure-table projection and the
-next inline `take_bit` together. Check the raw-write sequence under both
-Stacked and Tree Borrows with a Rust witness, separately from actual JIT
-execution. Establish that the final writable projection follows any
-conflicting borrow, including failure and helper-return paths.
-
-### H2. Stress bypass on a warm page
-
-[reservation_ceiling](../../crates/kagari-runtime/src/heap.rs) excludes
-quarantine and missing write records but not an active stress schedule.
-After attaching a page, inline [take_bit](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
-and `reserve_existing` can avoid a rooted poll. Compare `Every(1)` and seeded
-runs against actual publication and collection counts on both routes. A
-stress-enabled build alone proves neither path was exercised. Check whether
-forcing the ceiling to zero during stress restores the intended coverage
-without changing ordinary builds.
 
 ### H3. Literal growth uses an absolute threshold
 
@@ -121,29 +91,6 @@ excludes `Ref` and `Product`. Trace all producers and exercise malformed
 lowering input before deciding whether the precondition needs enforcing
 elsewhere. No reference-copy failure was shown on the admitted route.
 
-### M5. Card base and logical bounds
-
-[Shared lowering](../../crates/kagari-codegen/src/compact/physical/access.rs)
-uses `index.limit` to locate cards. Prove every exact and bound-length
-producer equals immutable physical `aux`, not merely a smaller valid bound.
-Exercise short views and final partial cards. If that proof fails, derive
-the base from the physical length; an in-bounds element alone is insufficient.
-
-### M6. Generated recorder boundary
-
-[remember](../../crates/kagari-runtime/src/vm/jit.rs) lacks the unwind wrapper
-of other helpers. [remember_generated](../../crates/kagari-runtime/src/heap/barrier.rs)
-relies on a live old, not-yet-queued parent and prior card marking. Verify
-these preconditions and the no-unwind ABI, including failed log growth.
-Any containment must preserve the committed store and required full trace.
-
-### M7. Independent oracle gaps
-
-Check [verify.rs](../../crates/kagari-runtime/src/heap/verify.rs) against
-an unreachable old object with a stale `REMEMBERED` bit and no log entry.
-Require agreement for every old object, including those outside the
-surviving graph.
-
 ### M8. Backend and helper details
 
 - [GcPtr](../../crates/kagari-runtime/src/heap/storage.rs): compare `card_tail`
@@ -161,3 +108,57 @@ before rejection; and whether sweep threshold updates are overwritten by
 object estimates with the array path before changing pacing. Recheck effective
 LOC at `heap/tests.rs`, `heap/storage.rs` and `vm/jit.rs` when modifying
 those owners; historic counts do not establish current compliance.
+
+## Allocator counterexamples (I1–I12)
+
+These controls derive from the [collector invariants](../architecture/gc.md),
+[idle inputs](../performance/architecture/idle.md) and
+[slot geometry](../performance/native-workloads.md#independent-reservation-controls).
+Compare the same rooted objects, K=1 schedule, per-object charges and quota on
+each allocator. Repeat with 128 and 256 B lines. Record attached backing,
+metadata, stranded bytes and largest usable hole separately from live charge.
+Require the [independent inventory](../../crates/kagari-runtime/src/heap/verify.rs)
+to reconcile extents, age, object marks, line coverage and charge after each
+decision. A line with a survivor can still contain a dead object.
+
+| ID | Minimal input or transition | Rejection condition |
+| --- | --- | --- |
+| I1 | Keep one 16 B object per actor through Full, then repeat at 1,024 actors. | One 32 KiB block each costs 32 MiB against 4 MiB of W6 pages. Reject increased sparse backing even at equal charge. |
+| I2 | Per actor on x64 keep one length-8 and one length-10 reference array. Compare W6 with and without 80/96 B classes. | Report the split from one page to two separately from the 256 → 176 B charge. A charge reduction alone cannot establish a memory win. |
+| I3 | Allocate 512 × 248 eight-byte strings per actor. Retain the first 512 or every 248th, Full, then refill half the burst on the same actor or a peer. | Reject missing survivors, cross-actor supply, or worse sparse backing at equal live bytes. Include a zero-survivor idle control and a different-class refill. |
+| I4 | Put two small objects in one line. Root only one, give the other a Native destructor, then Full twice. | Reject a missed or duplicate drop, charging both objects, or making the survivor's bytes reusable. |
+| I5 | Start an object near the end of a line so it spans three. Kill both neighbors and refill the holes. | Reject an overlap on any covered line, including the partial last one. Alternate live and dead lines and request two contiguous lines to detect using total free space as one hole. |
+| I6 | Claim a Future with two captures, clearing `aux`, then Full with a live neighbor. Repeat with a Native payload requiring extra alignment and a struct carrying an epoch. | Reject a changed physical extent, a misaligned slot, or an incorrect refund. Header tags and current edge counts cannot recover allocation size. |
+| I7 | Allocate dynamic 8 and 9 B strings with exact quota and one byte less. Inject a failed backing allocation with sufficient quota. | Reject line billing, quota-dependent placement, partial publication or `LimitExceeded` for physical failure. Retry after a failed fill with unchanged charge. |
+| I8 | Freeze a block with a pre-existing hole and a dead object. Request space before its sweep turn, then sweep and refill. | Reject a stale cursor into any frozen region, early refund, or a later sweep reclaiming the new allocation. |
+| I9 | After Finish store young children into slots 0 and 128 of a surviving frozen array. Sweep its owner, then Minor. | Reject cleared post-freeze cards, lost registration or either missing child. Repeat with Minor before that sweep. |
+| I10 | In a 65-slot reference Buffer move the sole edge from slot 63 to 64 and clear slot 63. Compare 63 and 64 physical slots and a shorter logical view. | Reject a card base derived from view length, missing tail padding or failure to visit the second card when small-object supply expands. |
+| I11 | Force mark-stack or retirement failure after touching two objects in different lines. Retry with only one rooted. Repeat a failed Minor beside a frozen block. | Reject surviving tentative marks, loss of frozen decisions, changed supply or charge, or address reuse before weak detachment and finalization. |
+| I12 | Sweep a frozen prefix under repeated replacements, first in 4 KiB pages, then in uniform 32 KiB blocks. Interleave an individual allocation and a new small allocation. | Reject silently increasing one 2,048-page slice from 8 to 64 MiB, lost young suffixes, unbounded backlog or double subtraction from the frozen charge. |
+
+## Promotion counterexamples (K1–K15)
+
+The [runtime contract](../spec/runtime.md#collection-pressure-and-failure)
+requires K=1. These are prospective failures if a first Minor leaves a survivor
+young while other owners still assume promotion. Number consecutive Minors
+M1, M2 and M3. Use a single strong path unless stated otherwise. Check the
+current K=1 control against fresh Full reachability, allowing floating old
+garbage until Full. A future age change must close each case before adoption.
+
+| ID | Minimal input or transition | Required property |
+| --- | --- | --- |
+| K1 | Keep an external lease as the sole root of Y through M1 and M2, without reinsertion. | Clearing `RootSlab::recent` at M1 cannot hide Y while still young. |
+| K2 | Store Y into one old field, run M1 and M2 with no further writes. | The old parent still protects Y at M2. Consuming its log entry at M1 requires another way to find that edge. |
+| K3 | Put Y in slot 64 of an old array. After M1 write only slot 0, then M2. | Requeueing the parent for card 0 alone loses card 1. Both live children must survive. |
+| K4 | Root P through M1, then assign a fresh Y to P. M2 promotes P alone. Run M3 without writes. | Promotion must cover P → Y even though the original store needed no old-parent barrier. Repeat with a carded P. |
+| K5 | In K4 force remembered-set growth failure at M2 with a dead weak key and Native payload pending. | Reserve before irreversible commit. Failure preserves ages, logs, owners and charge, with no detach or drop. Retry must retain Y. |
+| K6 | Keep a full page of objects and an individual object through M1. Drop one page root and the individual root, then run M2 with no intervening allocations. | A clean page or an advanced `old_individual` boundary cannot exclude still-young objects. Reclaim dead young extents exactly once. |
+| K7 | Keep a Native payload through M1, drop it before M2, reuse its slot and destroy the actor. | `old_finalizers` must never skip a dead young registration. Detach before reuse, drop once and drain siblings even on panic. |
+| K8 | Retain an untagged closure across M1 and reload, invoke it, drop it before M2 and reuse its address. | Preserve the selected body while live. The young weak-key index must permit detaching the old binding before reuse. |
+| K9 | Retain two cold Futures across M1 and reload. Claim one, abandon the other and run M2. | Transfer the claimed selection once, tolerate its absent table entry and retire the unclaimed owner exactly once. Reserve for all remaining young entries before commit. |
+| K10 | Allocate a struct at epoch 65,535, keep through M1, drop before M2 and reuse the slot at epoch 65,536. | Prune the overflow `StructureOrigins` key before reuse. Only the new epoch may resolve. |
+| K11 | Start Major immediately after M1 with just a young root Y → old O and no pending old work. | The old-only start may drain instantly. Fast Finish must still protect Y and O before freezing storage. |
+| K12 | During Mark let a white old parent be the sole path to Y → white old W. Run Minor, then close without rewriting the parent. | `YoungDuringMark` must submit W before consuming the write. A tentative Major mark cannot suppress the next young traversal or retain a dangling old work item. |
+| K13 | Keep a shared closure and an escaped literal only through a first-survival young holder. Reload and finish Major. | Preserve the exact binding and literal table through the holder, then reclaim after its last edge disappears and a fresh Full runs. |
+| K14 | Commit M1, then fail M2 during Mark after discovering an old child. Retry from Idle. | `MarkCycle` discards tentative discovery, preserving M1's age and deaths and M2's unconsumed roots and writes. No resurrection or second aging on failure. |
+| K15 | Keep one 16 B survivor through M1, allocate one more, then drop the first and run M2. Repeat during Sweep with one frozen refund. | Track carried young charge separately from new volume. Count each allocation once, never subtract the same bytes twice and enforce exact-fit and one-byte-short limits. |

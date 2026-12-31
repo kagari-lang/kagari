@@ -782,10 +782,9 @@ impl GcPtr {
     }
 
     /// An ordinary parent needs no further recording until commit.
-    pub(super) unsafe fn remember(self) {
+    pub(super) unsafe fn remember(self, carded: bool) {
         // SAFETY: a live old parent owns its layout throughout registration.
         unsafe {
-            let carded = self.card_bytes().is_some();
             let flags = &mut (*self.0.as_ptr()).gc_color;
             *flags |= REMEMBERED;
             if !carded {

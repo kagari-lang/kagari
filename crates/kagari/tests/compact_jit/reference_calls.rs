@@ -6,9 +6,11 @@ use kagari::engine::{core_engine, with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_runtime::{
-    compact::{ArrayRoot, ErrorSource, IndexedRoot, RuntimeLimits},
+    compact::{ArrayRoot, ErrorSource, IndexedRoot, RuntimeLimits, gc_stress::Schedule},
     error::RuntimeErrorKind,
 };
+
+use std::num::NonZeroU64;
 
 const CONTROL: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/control.kgr");
 const VALUES: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/values.kgr");
@@ -470,6 +472,22 @@ fn installed_buffer_preserves_packed_inputs_and_each_native_failure_pc() {
             .unwrap(),
         -128
     );
+    let mut scheduled = program.runtime(limits);
+    // Retain a small survivor so that a trace can reopen its page.
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let held = scheduled.call(make, (42,)).unwrap();
+    scheduled.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    for n in [2, 2, 2, 2, 2, 2, 2, 2, 2048] {
+        assert_eq!(scheduled.call(from_buffer, (n, 1, -128)).unwrap(), -128);
+    }
+    let stats = scheduled.gc_stress_statistics().unwrap();
+    assert_eq!((stats.opportunities, stats.completed), (9, 9));
+    assert_eq!(stats.hits + stats.fallback, 9);
+    assert!(
+        stats.post_trace_hits > 0 && stats.fallback >= 2,
+        "{stats:?}"
+    );
+    drop(held);
     // A populated page must not turn an oversized capacity into a small Buffer.
     let oversized = actor
         .call_with_cancel(from_buffer, ((1u64 << 32) + 2, 1, -128), &cancel)

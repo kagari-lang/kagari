@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = []
+gc-stress = []
 cancellation = []
 jit-entry-counts = []
 jit-dump = []

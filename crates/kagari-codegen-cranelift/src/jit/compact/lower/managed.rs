@@ -16,12 +16,12 @@ use kagari_exec::{
     heap,
     jit::{
         CallArgs, ClosureInputs, InstalledOp, Intrinsic, JitBanks, JitSlot, JitVmCtx, NativeEffect,
-        ScalarOperand, ScalarSnapshot, origins::Transition, text::LiteralSource,
+        ScalarOperand, ScalarSnapshot, origins::Transition, preflight::Shape, text::LiteralSource,
     },
     layout::transport::ScalarGroup,
 };
 
-use super::{BodyLowering, Captures, Output, Root, abi};
+use super::{BodyLowering, Captures, Output, Root, abi, preflight::Inputs};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -435,6 +435,12 @@ impl BodyLowering<'_> {
                 let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, new_buffer));
                 self.require(leaf, miss);
                 let count = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+                let claim = self.preflight(
+                    pc,
+                    Inputs::Window(args),
+                    (Shape::Buffer, *kind, count),
+                    miss,
+                )?;
                 let kind = self.builder.ins().iconst(types::I16, *kind as i64);
                 let sig = abi::import_callback(
                     self.module,
@@ -443,8 +449,9 @@ impl BodyLowering<'_> {
                     self.pointer,
                 );
                 let result = self.invoke(sig, leaf, &[self.runtime, kind, count]);
-                self.require(result, miss);
+                self.require(result, claim.miss);
                 self.store_root(dst, result)?;
+                self.finish_claim(claim)?;
             }
             (InstalledOp::UnitLeaf(slot), JitSlot::Empty) => {
                 self.unit_leaf(*slot, args, miss.expect("leaf can miss"))?;
@@ -462,6 +469,9 @@ impl BodyLowering<'_> {
         self.retire_staged()?;
         if let Some(miss) = miss {
             self.recover(miss, |this| {
+                if matches!(kind, InstalledOp::NewBuffer(_)) {
+                    this.uncovered_claim();
+                }
                 this.replay(pc, args, result, false, this.cancel)
             })?;
         }
