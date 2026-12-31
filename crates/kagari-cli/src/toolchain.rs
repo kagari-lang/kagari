@@ -1,9 +1,9 @@
 //! Bind captured SDK inputs to the running compiler and effective output options.
 
-use crate::{CliError, args::ScriptBuild, embedding_error};
+use crate::{CliError, args::ScriptBuild, delivery::Delivery, embedding_error};
 use blake3::{Hash, Hasher};
 use kagari::{
-    engine::source::driver::{Profile, incremental::QueryInputs},
+    engine::source::{ArtifactOptions, driver::incremental::QueryInputs},
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
@@ -78,30 +78,27 @@ impl Toolchain {
         Ok(Self(hash.finalize()))
     }
 
+    fn base_key(&self, domain: &'static str, script: ScriptBuild) -> Hasher {
+        let mut hash = Hasher::new_derive_key(domain);
+        hash.update(self.0.as_bytes());
+        for value in [consts::ARCH, consts::OS, script.profile_name()] {
+            field(&mut hash, value);
+        }
+        hash
+    }
+
     pub(super) fn key(
         &self,
         domain: &'static str,
         package: &str,
         script: ScriptBuild,
         format: &'static str,
-        retain_source: bool,
-        cancel: &CancellationToken,
+        options: &ArtifactOptions,
     ) -> Hasher {
-        let mut hash = Hasher::new_derive_key(domain);
-        hash.update(self.0.as_bytes());
-        let profile = match script.profile() {
-            Profile::Dev => "dev",
-            Profile::Release => "release",
-        };
-        for value in [consts::ARCH, consts::OS, package, profile, format] {
-            field(&mut hash, value);
-        }
-        let options = script.options(cancel);
-        hash.update(&[
-            u8::from(options.lowering.overflow.is_checked()),
-            u8::from(retain_source),
-        ]);
-
+        let mut hash = self.base_key(domain, script);
+        field(&mut hash, package);
+        field(&mut hash, format);
+        hash.update(&options.cache_policy(Delivery::ADMISSION));
         hash
     }
 
@@ -112,14 +109,10 @@ impl Toolchain {
         cancel: &CancellationToken,
     ) -> QueryInputs<'a> {
         // The semantic domain is independent of the requested envelope.
-        let key = self.key(
-            "kagari CLI package queries v1",
-            "workspace",
-            script,
-            "source",
-            false,
-            cancel,
-        );
+        let mut key = self.base_key("kagari CLI package queries v1", script);
+        key.update(&[u8::from(
+            script.options(cancel).lowering.overflow.is_checked(),
+        )]);
         QueryInputs {
             toolchain: *key.finalize().as_bytes(),
             previous: Default::default(),
@@ -133,8 +126,9 @@ impl Toolchain {
         package: &str,
         script: ScriptBuild,
         kind: ArtifactKind,
-        cancel: &CancellationToken,
+        options: &ArtifactOptions,
     ) -> Result<String, CliError> {
+        let cancel = &options.lowering.cancel;
         let _stage = observe::span("input.match");
         check(cancel)?;
         let mut hash = self.key(
@@ -142,8 +136,7 @@ impl Toolchain {
             package,
             script,
             kind.extension(),
-            script.options(cancel).retain_source,
-            cancel,
+            options,
         );
 
         inputs
@@ -251,7 +244,7 @@ mod tests {
                     &package,
                     ScriptBuild::default(),
                     ArtifactKind::Package,
-                    &cancel,
+                    &ScriptBuild::default().options(&cancel),
                 )
                 .unwrap()
         };

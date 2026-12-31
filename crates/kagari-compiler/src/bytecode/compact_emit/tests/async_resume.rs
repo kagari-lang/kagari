@@ -6,7 +6,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, contract::BodyRole},
+    program::{CompactProgram, LocalKind, contract::BodyRole},
     verify::VerifiedCompactProgram,
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
@@ -158,7 +158,18 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
             let count = at_await("count").unwrap();
             assert_eq!(count.bank, SlotBank::Ref);
             assert_eq!(resume.refs[usize::from(count.slot)], cell);
-            assert!(at_await("before").is_some());
+            for (name, kind, mutable, depth) in [
+                ("watched", LocalKind::Parameter, false, 0),
+                ("count", LocalKind::Local, true, 1),
+                ("bump", LocalKind::Local, false, 2),
+                ("before", LocalKind::Local, false, 3),
+            ] {
+                let watch = at_await(name).unwrap();
+                assert_eq!(
+                    (watch.kind, watch.mutable, watch.depth),
+                    (kind, mutable, depth)
+                );
+            }
             assert!(at_await("after").is_none());
             let after = resume
                 .debug

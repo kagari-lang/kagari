@@ -36,7 +36,9 @@ use crate::{
     patch::{Operands, Reference},
     program::contract::{Call, Layout, Native, Row, Static, Table},
     program::sections::CheckedSections,
-    program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
+    program::{
+        CompactFunction, CompactProgram, CompactVTable, LocalKind, ModuleRef, Origin, SwitchTable,
+    },
     wire::decode::DebugSection,
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
 };
@@ -46,11 +48,14 @@ use kagari_base::{
     parallel::try_for_each_ordered,
 };
 use kagari_exec::{
-    abi::representation::SlotType,
+    abi::representation::{SlotBank, SlotType},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::{
     collections::{HashMap, HashSet},
     fmt, mem,
@@ -276,6 +281,7 @@ struct NativeInput {
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
     diagnostics_preserved: bool,
+    editable_homes: HashMap<FunctionRef, Box<[usize]>>,
     lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
     program: CompactProgram,
     groups: HashMap<FunctionRef, groups::Groups>,
@@ -306,6 +312,9 @@ pub struct VerifiedCompactProgram {
 #[non_exhaustive]
 pub struct VerifiedCompactParts {
     pub program: CompactProgram,
+    /// Host-authorized indices into each original body's verified Watch intervals.
+    /// Missing bodies and records are read-only. Never serialized.
+    pub editable_homes: HashMap<FunctionRef, Box<[usize]>>,
     /// Execution-only origins keyed by original function index, before relocation.
     pub lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
     /// Linked by-value homes and call windows, keyed by verified wire body.
@@ -629,6 +638,7 @@ impl VerifiedCompactProgram {
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
         Ok(Self {
             diagnostics_preserved: diagnostics == Diagnostics::Complete,
+            editable_homes: HashMap::new(),
             lazy_diagnostics: None,
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
@@ -678,6 +688,35 @@ impl VerifiedCompactProgram {
     /// Materializing trap origins never restores the missing Watch information.
     pub fn diagnostics_preserved(&self) -> bool {
         self.diagnostics_preserved
+    }
+
+    /// Authorize dedicated mutable debugger homes in a fresh compiler result.
+    ///
+    /// This is an explicit **host grant**, not verification of producer identity.
+    /// Only a trusted compiler that just emitted this exact program may attest
+    /// that every mutable Watch denotes its writable source binding's dedicated
+    /// slot (or shared Cell payload), with the exact type and visibility interval.
+    /// Never call for decoded, cached, rewritten or otherwise independent input.
+    /// F6 alone cannot establish these facts. Linking and live access may impose
+    /// further restrictions; this does not authorize writing a running frame.
+    pub fn authorize_dedicated_debug_homes(
+        mut self,
+        cancel: &CancellationToken,
+    ) -> Result<Self, VerifyError> {
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+        if self.diagnostics_preserved {
+            for (index, body) in self.program.functions.iter().enumerate() {
+                cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                let homes = editable_homes(body, self.closures[index].as_ref(), cancel)?;
+                if !homes.is_empty() {
+                    self.editable_homes
+                        .try_reserve(1)
+                        .map_err(|_| VerifyError::Limit("debug home directory"))?;
+                    self.editable_homes.insert(FunctionRef::new(index), homes);
+                }
+            }
+        }
+        Ok(self)
     }
 
     /// Array and Buffer layouts for this exact verified product.
@@ -745,6 +784,7 @@ impl VerifiedCompactProgram {
     pub fn into_parts(self) -> VerifiedCompactParts {
         VerifiedCompactParts {
             program: self.program,
+            editable_homes: self.editable_homes,
             lazy_diagnostics: self.lazy_diagnostics,
             groups: self.groups,
             frames: self.frames,
@@ -934,6 +974,85 @@ impl VerifiedCompactProgram {
     pub fn park_liveness(&self, function: FunctionRef) -> Option<&[ParkLiveness]> {
         self.park_liveness.get(function.index()).map(Box::as_ref)
     }
+}
+
+/// Admission already proved reachability, initialization, bounds and instruction
+/// boundaries throughout each interval. An index binds the grant to that exact
+/// record, not to all uses of the slot or all bindings of the same name.
+fn editable_homes(
+    body: &CompactFunction,
+    closure: Option<&ClosureEntry>,
+    cancel: &CancellationToken,
+) -> Result<Box<[usize]>, VerifyError> {
+    let locals = &body.debug.locals;
+    if locals.is_empty() {
+        return Ok(Box::default());
+    }
+    let (refs, scalars) = body.param_counts();
+    let (captured_refs, captured_scalars) = closure.map_or((0, 0), ClosureEntry::capture_counts);
+    let mut eligible = allocate(locals.len(), "debug home eligibility")?;
+    let mut order = allocate(locals.len(), "debug home order")?;
+    for (index, local) in locals.iter().enumerate() {
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+        let (bank, captures, params) = match local.bank {
+            SlotBank::Ref => (&body.refs, captured_refs, refs),
+            SlotBank::Scalar => (&body.scalars, captured_scalars, scalars),
+        };
+        let slot = usize::from(local.slot);
+        let storage = &bank[slot];
+        let dedicated = match local.kind {
+            LocalKind::Capture => slot < captures && matches!(storage, SlotType::Cell(_)),
+            LocalKind::Parameter => (captures..captures + params).contains(&slot),
+            LocalKind::Local => slot >= captures + params,
+        };
+        let supported = match storage.semantic_type().kind() {
+            TyKind::Builtin(ty) => !matches!(ty, BuiltinType::Unit | BuiltinType::Never),
+            TyKind::Struct(_) | TyKind::Array(_) => true,
+            _ => false,
+        };
+        eligible.push(local.mutable && !local.name.is_empty() && dedicated && supported);
+        order.push(index);
+    }
+    // A dedicated slot can reappear after shadowing, never under another
+    // declaration. Reject conflicting aliases even across disjoint intervals.
+    let home = |i: usize| (locals[i].bank == SlotBank::Ref, locals[i].slot);
+    order.sort_unstable_by_key(|&i| home(i));
+    for group in order.chunk_by(|&a, &b| home(a) == home(b)) {
+        let first = &locals[group[0]];
+        let mut conflict = false;
+        for &i in group {
+            cancel.check().map_err(|_| VerifyError::Cancelled)?;
+            let other = &locals[i];
+            conflict |= other.name != first.name
+                || other.kind != first.kind
+                || other.depth != first.depth
+                || other.mutable != first.mutable;
+        }
+        if conflict {
+            for &i in group {
+                eligible[i] = false;
+            }
+        }
+    }
+    // In start order the furthest end detects every overlapping record, even
+    // when one long interval contains several shorter, disjoint intervals.
+    order.sort_unstable_by_key(|&i| (&locals[i].name, locals[i].pcs.start));
+    let mut furthest = order[0];
+    for &i in &order[1..] {
+        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+        let prior = &locals[furthest];
+        let current = &locals[i];
+        if current.name == prior.name && current.pcs.start < prior.pcs.end {
+            eligible[i] = false;
+            eligible[furthest] = false;
+            if current.pcs.end <= prior.pcs.end {
+                continue;
+            }
+        }
+        furthest = i;
+    }
+    order.retain(|&i| eligible[i]);
+    Ok(order.into_boxed_slice())
 }
 
 struct Budget<'a> {

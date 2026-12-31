@@ -194,6 +194,7 @@ fn run(blocks: Vec<BasicBlock>) -> MirFunction {
                 name: "last".into(),
                 span: Span::default(),
                 is_parameter: false,
+                mutable: false,
                 ty: ValueType::I32,
             }],
             lexical_scopes: vec![

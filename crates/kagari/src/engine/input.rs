@@ -1,6 +1,8 @@
 //! Per-request artifact inputs. Only the explicitly supplied file may be read.
 use crate::{Engine, Error, Program, Result};
 use kagari_base::cancellation::CancellationToken;
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_bytecode::{
     artifact::{AdmissionMode, ArtifactKind, MAX_ENVELOPE_BYTES, admit},
     verify::VerifiedCompactProgram,
@@ -72,6 +74,15 @@ impl<'a> ArtifactInput<'a> {
     }
 
     pub(crate) fn verify(self, cancel: &CancellationToken) -> Result<VerifiedCompactProgram> {
+        Ok(admit(
+            &self.read(cancel)?,
+            self.dependencies,
+            self.mode,
+            cancel,
+        )?)
+    }
+
+    fn read(self, cancel: &CancellationToken) -> Result<Cow<'a, [u8]>> {
         cancel.check()?;
         // Bound acquisition before allocating a file buffer. Bytecode applies
         // the same limits independently to all callers during graph resolution.
@@ -91,7 +102,7 @@ impl<'a> ArtifactInput<'a> {
                 Cow::Owned(bytes)
             }
         };
-        Ok(admit(&bytes, self.dependencies, self.mode, cancel)?)
+        Ok(bytes)
     }
 }
 
@@ -128,12 +139,29 @@ impl Engine {
         input: ArtifactInput<'_>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        let inner = self.0.engine.link(input.verify(cancel)?, cancel)?;
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+        let (verified, attachment) = if self.0.debug_server.is_some() {
+            // Tooling uses the same eager Watch verification as Debuggable and
+            // also validates the optional source tail against this exact graph.
+            CompactArtifact::from_bytes_with_dependencies(
+                &input.read(cancel)?,
+                input.dependencies,
+                cancel,
+            )?
+            .into_parts()
+        } else {
+            (input.verify(cancel)?, None)
+        };
+        #[cfg(not(all(feature = "debug-server", not(target_family = "wasm"))))]
+        let verified = input.verify(cancel)?;
+        let inner = self.0.engine.link(verified, cancel)?;
         Ok(Program::new(
             inner,
-            self.0.limits,
+            self,
             #[cfg(feature = "source")]
             None,
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            attachment,
         ))
     }
 

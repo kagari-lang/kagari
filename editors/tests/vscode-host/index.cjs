@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const vscode = require('vscode');
+const { checkDebugger } = require('./debugger.cjs');
 
 const extensionId = 'kagari-lang.kagari-language';
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -393,11 +394,13 @@ exports.run = async function run() {
   assert.deepEqual(folders?.map((folder) => folder.name), ['first', 'second']);
   assert.ok((await vscode.languages.getLanguages()).includes('kagari'));
 
+  const kg = vscode.workspace.getConfiguration('kagari').get('debug.kgPath');
+  const debugChecks = kg && await checkDebugger(extension, folders[0], runDirectory, kg, record);
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(samplePath));
   assert.equal(document.languageId, 'kagari', 'Recognize .kgr without overriding its language');
   await record(`[kagari-host] mode=${mode} vscode=${vscode.version} loadOrigin=${mode === 'dev' ? 'development-source' : 'isolated-installed-vsix'}`);
   await record(`[kagari-host] extensionPath=${loadedPath}`);
-  // Showing Kagari invokes the actual extension's onLanguage activation.
+  // Without --kg this is the first activation, through onLanguage.
   await vscode.window.showTextDocument(document, { preview: false });
   await waitFor('Kagari activation', () => extension.isActive);
   if (mode === 'dev') {
@@ -427,7 +430,7 @@ exports.run = async function run() {
       mode, vscode: vscode.version, extensionId, extensionPath: loadedPath,
       loadOrigin: mode === 'dev' ? 'development-source' : 'isolated-installed-vsix',
       standaloneLanguageId: document.languageId,
-      extensionActive: extension.isActive, themes,
+      extensionActive: extension.isActive, themes, debugger: debugChecks,
       workspaceDefinitions: folders.map((folder) => folder.name), incrementalDefinition: true, codeLens: true,
       callableCompletion: true, indentation: true, formatting: true,
       limits: 'No public TextMate token-scope API. Automated editing checks do not establish visual or token-inspector acceptance.',

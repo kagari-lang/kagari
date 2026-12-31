@@ -6,6 +6,8 @@ mod policy;
 mod reentry;
 mod slices;
 
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use std::thread;
 use std::{assert_matches, cell::Cell, slice, sync::Arc};
 
 use kagari_base::{
@@ -63,6 +65,10 @@ use crate::{
 };
 
 use super::{assert_idle, core_native, function, interpolation::root_string};
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use crate::debugger::{
+    Breakpoint, DebugCommand, DebugError, DebugEvent, InspectQuery, InspectReply, Page, StopReason,
+};
 
 const URI: &str = "compact-kernel-native.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-native.kgr");
@@ -429,6 +435,8 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut collect),
     };
     execution
@@ -719,6 +727,90 @@ fn link_reentry<const N: usize>(
     (linked, entries)
 }
 
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+#[rstest]
+#[case::skip_sibling_callbacks(false)]
+#[case::pre_cleanup_traps(true)]
+fn debugger_reentry_distinguishes_siblings_and_nested_initializer_failures(#[case] traps: bool) {
+    let cancel = CancellationToken::default();
+    let (linked, [run, dive]) = link_reentry(["run", "dive"], &cancel);
+    let run = linked.bind_named(&run).unwrap();
+    let site = Breakpoint {
+        image_id: linked.revision.image_id(),
+        body_index: linked
+            .revision
+            .body_index(linked.function_ref(&dive).unwrap())
+            .unwrap()
+            .index(),
+        pc: 0,
+    };
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+    let endpoint = vm.listen_debugger(Default::default());
+    endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint
+        .send(if traps {
+            DebugCommand::SetBreakOnTrap(true)
+        } else {
+            DebugCommand::SetBreakpoints(vec![site])
+        })
+        .unwrap();
+    let worker = thread::spawn(move || {
+        let Value::Ref(result) = vm.run_named(&run, &[], &cancel).unwrap() else {
+            panic!()
+        };
+        let slot = vm.heap.root_slot(result.root()).unwrap();
+        // SAFETY: the recovered initializer returned a rooted String.
+        assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), "outer: 40+2=42");
+    });
+    let mut first = None;
+    for expected in if traps {
+        ["overflow", "dive"]
+    } else {
+        ["dive", "dispatch"]
+    } {
+        let DebugEvent::Stopped { id, reason, .. } = endpoint.recv().unwrap() else {
+            panic!()
+        };
+        let InspectReply::Stack { frames, .. } = endpoint
+            .inspect(
+                id,
+                InspectQuery::Stack(Page {
+                    start: 0,
+                    count: 128,
+                }),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(frames[0].function, expected);
+        let outer = frames
+            .iter()
+            .find(|frame| frame.function == "dispatch")
+            .unwrap();
+        if let Some(first) = first {
+            assert_eq!(first, outer.activation);
+        } else {
+            first = Some(outer.activation);
+        }
+        if traps {
+            assert_eq!(reason, StopReason::Trap);
+            assert!(frames.len() > 64);
+            endpoint.send(DebugCommand::Continue(id)).unwrap();
+        } else if expected == "dive" {
+            assert_eq!(reason, StopReason::Breakpoint);
+            endpoint.send(DebugCommand::SetBreakpoints(vec![])).unwrap();
+            endpoint.send(DebugCommand::StepOut(id)).unwrap();
+        } else {
+            // The first callback trapped. Neither subsequent callback is its ancestor.
+            assert_eq!(reason, StopReason::Step);
+            endpoint.send(DebugCommand::Continue(id)).unwrap();
+        }
+    }
+    assert_eq!(endpoint.recv(), Err(DebugError::Closed));
+    worker.join().unwrap();
+}
+
 #[test]
 fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
     let cancel = CancellationToken::default();
@@ -757,6 +849,8 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     }
     .run(run, &[])

@@ -13,7 +13,7 @@ use crate::{
     artifact::{AdmissionMode, CompactArtifact, CompactArtifactError, admit, framing},
     disassembly::PreparedDisassembly,
     program::{
-        CompactProgram, ConstantOperand, ModuleRef, TypedConstant,
+        CompactProgram, ConstantOperand, LocalKind, ModuleRef, TypedConstant,
         contract::{BodyRole, Shape, nominal},
         sections::{Item, Reload, Subject},
     },
@@ -549,7 +549,7 @@ fn optional_records_cannot_change_execution_or_authenticate_each_other() {
     assert_eq!(admitted.program().reload, Some(Reload::default()));
 }
 
-fn with_sections(sections: &[u8], policy: DebugPolicy) -> Result<archive::Linked, Error> {
+fn standalone_with_sections(sections: &[u8]) -> Vec<u8> {
     // Replace chapter 14's zero section count. Only the four enclosing
     // lengths grow (delivery, graph, expanded manifest and raw block).
     let mut bytes = standalone();
@@ -557,6 +557,11 @@ fn with_sections(sections: &[u8], policy: DebugPolicy) -> Result<archive::Linked
     for offset in [4, 0x19, 0x23, 0x27] {
         bytes[offset] += u8::try_from(sections.len() - 1).unwrap();
     }
+    bytes
+}
+
+fn with_sections(sections: &[u8], policy: DebugPolicy) -> Result<archive::Linked, Error> {
+    let bytes = standalone_with_sections(sections);
     archive::decode_with_debug(
         framing::decode(&bytes)?.0,
         &[],
@@ -599,13 +604,56 @@ fn all_debug_policies_require_complete_outer_framing() {
 }
 
 #[test]
+fn independent_source_free_watches_roundtrip_without_changing_execution() {
+    let cancel = CancellationToken::default();
+    let plain = CompactArtifact::from_bytes(&standalone(), &cancel).unwrap();
+    // F6 describes the initialized scalar at ReturnScalar. Even a parameter
+    // or capture label here is just a claim; the entry still takes no inputs.
+    let bytes = standalone_with_sections(&[
+        1, 1, 33, 0, 1, 0, 0, 3, // Debug, no documents, F0, no origins, three watches
+        1, 1, 0, 1, 2, 0, 1, 255, 255, 255, 255, 15, // Local, mutable, max depth
+        1, 1, 0, 1, 2, 1, 0, 0, // Parameter
+        1, 1, 0, 1, 2, 2, 1, 0, // Capture
+    ]);
+    let first = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    let encoded = first.to_bytes(&cancel).unwrap();
+    let second = CompactArtifact::from_bytes(&encoded, &cancel).unwrap();
+    for artifact in [&first, &second] {
+        assert_eq!(
+            artifact.executable_fingerprint(&cancel).unwrap(),
+            plain.executable_fingerprint(&cancel).unwrap()
+        );
+        let locals = &artifact.program().program().functions[0].debug.locals;
+        assert_eq!(locals.len(), 3);
+        for (local, expected) in locals.iter().zip([
+            (LocalKind::Local, true, u32::MAX),
+            (LocalKind::Parameter, false, 0),
+            (LocalKind::Capture, true, 0),
+        ]) {
+            assert_eq!((local.kind, local.mutable, local.depth), expected);
+            assert_eq!(local.name, "main");
+            assert_eq!(local.bank, SlotBank::Scalar);
+            assert_eq!(local.slot, 0);
+            assert_eq!(local.pcs, 1..2);
+        }
+    }
+    let listing = PreparedDisassembly::from_bytes(&encoded, &cancel).unwrap();
+    let mut text = vec![];
+    listing.write_disassembly(&mut text, None).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("scalar[0] words 1..2 kind=Local mutable=true depth=4294967295"));
+    assert!(text.contains("kind=Parameter mutable=false depth=0"));
+    assert!(text.contains("kind=Capture mutable=true depth=0"));
+}
+
+#[test]
 fn deferred_debug_outlives_delivery_and_retries_without_watch_names() {
     let cancel = CancellationToken::default();
     // Document "p", one location and a scalar Watch named "main". Follow
     // Debug with an independent reflection item and an empty reload record.
-    let mut sections = vec![3, 1, 48, 1, 0, 4];
+    let mut sections = vec![3, 1, 51, 1, 0, 4];
     sections.extend([42; 32]);
-    sections.extend([1, 0, 1, 1, 0, 2, 4, 1, 1, 1, 0, 1, 2]);
+    sections.extend([1, 0, 1, 1, 0, 2, 4, 1, 1, 1, 0, 1, 2, 0, 1, 2]);
     sections.extend([2, 5, 1, 1, 0, 1, 0, 3, 2, 0, 0]);
     let eager = with_sections(&sections, DebugPolicy::Eager).unwrap();
     assert!(matches!(eager.debug, DebugSection::Complete));
@@ -614,6 +662,9 @@ fn deferred_debug_outlives_delivery_and_retries_without_watch_names() {
     assert_eq!(expected.locals[0].name, "main");
     assert_eq!(expected.locals[0].bank, SlotBank::Scalar);
     assert_eq!(expected.locals[0].pcs, 1..2);
+    assert_eq!(expected.locals[0].kind, LocalKind::Local);
+    assert!(expected.locals[0].mutable);
+    assert_eq!(expected.locals[0].depth, 2);
     expected.locals[0].name.clear();
     let lazy = with_sections(&sections, DebugPolicy::Defer).unwrap();
     let discarded = with_sections(&sections, DebugPolicy::Discard).unwrap();
@@ -642,12 +693,32 @@ fn malformed_debug_is_local_and_only_decoded_on_demand() {
     for (bytes, expected) in [
         (&[0, 1, 1, 0, 0][..], Error::Invalid("function index")),
         (
-            &[0, 1, 0, 0, 1, 2, 1, 0, 0, 2],
+            &[0, 1, 0, 0, 1, 2, 1, 0, 0, 2, 0, 0, 0],
             Error::Invalid("string index"),
         ),
         (
-            &[0, 1, 0, 0, 1, 1, 2, 0, 0, 2],
+            &[0, 1, 0, 0, 1, 1, 2, 0, 0, 2, 0, 0, 0],
             Error::Invalid("invalid flag"),
+        ),
+        (
+            &[0, 1, 0, 0, 1, 1, 1, 0, 1, 2, 3, 0, 0],
+            Error::Invalid("watch kind"),
+        ),
+        (
+            &[0, 1, 0, 0, 1, 1, 1, 0, 1, 2, 0, 2, 0],
+            Error::Invalid("invalid flag"),
+        ),
+        (
+            &[0, 1, 0, 0, 1, 1, 1, 0, 1, 2],
+            Error::Invalid("truncated fixed field"),
+        ),
+        (
+            &[0, 1, 0, 0, 1, 1, 1, 0, 1, 2, 0, 1, 128, 0],
+            Error::Invalid("nonminimal unsigned LEB128"),
+        ),
+        (
+            &[0, 1, 0, 0, 1, 1, 1, 0, 1, 2, 0, 1, 255, 255, 255, 255, 16],
+            Error::Invalid("overflowing unsigned LEB128"),
         ),
         (&[0, 0, 0], Error::TrailingBytes),
     ] {
@@ -674,7 +745,10 @@ fn malformed_debug_is_local_and_only_decoded_on_demand() {
 fn deferred_watch_names_charge_the_original_independent_allowance_per_attempt() {
     let cancel = CancellationToken::default();
     let mut program = decode(&standalone(), &cancel).unwrap();
-    let sections = [1, 1, 15, 0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 1, 0, 1, 2];
+    let sections = [
+        1, 1, 21, 0, 1, 0, 0, 2, // F0, two watches sharing one dictionary entry
+        0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 2, 0, 0, 1,
+    ];
     for size in [128, 129] {
         let budget = Budget::new(0);
         budget.credit(1);

@@ -11,6 +11,13 @@ pub use kagari_runtime::compact::{
     Outcome, SharedHost, StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot,
     TypeMetadata, UniqueHost, Watchdog,
 };
+#[cfg(feature = "debugger")]
+pub use kagari_runtime::debugger::{
+    Breakpoint, BreakpointRule, BreakpointTarget, DebugBodyLifetime, DebugCommand, DebugEndpoint,
+    DebugError, DebugEvent, DebugSites, DebugSources, DebugState, DebugThread, EditValue,
+    HitCondition, InspectHandle, InspectPolicy, InspectQuery, InspectReply, Page, SiteSource,
+    SourceBreakpoint, StopId, StopReason, ThreadId, ThreadKind, ThreadState,
+};
 pub use kagari_runtime::native::provider::BoxFuture;
 
 #[cfg(feature = "source")]

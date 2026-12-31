@@ -107,6 +107,8 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     })
     .run(entry, &[]) else {
@@ -194,6 +196,8 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 limits: RuntimeLimits::default(),
                 cancel: &cancel,
                 host: None,
+                #[cfg(feature = "debugger")]
+                debugger: None,
                 before_instruction: Some(&mut observe),
             }
             .run(
@@ -542,6 +546,8 @@ fn observe_fault(
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     };
     execution

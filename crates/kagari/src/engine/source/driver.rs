@@ -383,6 +383,9 @@ pub(super) fn emit(
         let _release = observe::span("driver.release_mir");
         drop(mir);
     }
+    // Only fresh emission owns the dedicated lexical slot assignment. Never
+    // infer this permission when admitting a delivery, even a local cache hit.
     VerifiedCompactProgram::with_jobs(program, driver.jobs.unwrap_or(NonZeroUsize::MIN), cancel)
+        .and_then(|product| product.authorize_dedicated_debug_homes(cancel))
         .map_err(|error| compact_error("verification", error, cancel))
 }

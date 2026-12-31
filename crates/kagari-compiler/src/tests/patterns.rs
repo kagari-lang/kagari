@@ -266,6 +266,13 @@ fn nested_irrefutable_alternatives_merge_chosen_values_before_capture_allocation
         })
         .collect::<Vec<_>>();
     assert_eq!(values.len(), 2);
+    let mut declarations = function
+        .debug
+        .locals
+        .iter()
+        .filter(|local| local.name == "picked");
+    assert!(declarations.next().unwrap().mutable);
+    assert!(declarations.next().is_none());
     let mut indices = values
         .iter()
         .map(|value| {

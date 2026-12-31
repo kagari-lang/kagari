@@ -13,7 +13,8 @@ mod call_arities;
 mod api;
 mod code;
 pub mod compact;
-
+#[cfg(feature = "debugger")]
+pub mod debugger;
 pub mod error;
 mod heap;
 pub mod host;

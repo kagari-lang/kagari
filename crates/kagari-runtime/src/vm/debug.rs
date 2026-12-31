@@ -3,11 +3,15 @@
 
 use std::{slice, sync::Arc};
 
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     program::{DebugLocal, Origin},
     word::Opcode,
 };
-use kagari_exec::{abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    exec_types::ConcreteFunctionIdentity,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -22,6 +26,144 @@ use super::{
     CallFrame, Execution, ExecutionError, Fault, Location, TypedRoot, Value, driver::TaskHandle,
     frame::value::Value as Snapshot, poll_heap,
 };
+
+#[cfg(feature = "debugger")]
+use crate::{
+    api::runtime::diagnostics::fault_kind,
+    code::{ExecPc, ProgramImage},
+    debugger::Breakpoint,
+    error::RuntimeErrorKind,
+    vm::{Vm, inspect::Inspection},
+};
+
+#[cfg(feature = "debugger")]
+impl Vm {
+    pub(crate) fn debug_image(&self) -> &ProgramImage {
+        &self.view.revision.code
+    }
+}
+
+#[cfg(feature = "debugger")]
+impl Execution<'_> {
+    #[inline]
+    pub(super) fn debug_boundary(&mut self, body: &PreparedFunc, pc: ExecPc) -> Result<(), Fault> {
+        let Some(controller) = &mut self.debugger else {
+            return Ok(());
+        };
+        controller
+            .sync_frames(self.scratch.frames.len())
+            .map_err(|_| Fault::AllocationFailure)?;
+        if !controller.interested() {
+            return Ok(());
+        }
+        let frame = self.publish_pc(pc);
+        let site = Breakpoint {
+            image_id: body.symbols.image.image_id,
+            body_index: self.resolved(frame).body.local().index(),
+            pc: body.word_pc(pc),
+        };
+        self.debug_site(site, None)
+    }
+
+    /// Stop before the owner converts the failure or retires any of its banks.
+    /// An already located callback or producer failed on its own live stack.
+    /// Returns true if cancellation interrupted the wait. A reentry owner
+    /// must then make the original fault terminal before returning to Host.
+    pub(super) fn debug_trap(&mut self, mut fault: &Fault, floor: usize) -> bool {
+        if self.debugger.is_none()
+            || self.scratch.frames.len() <= floor
+            || self.cancel.check().is_err()
+        {
+            return false;
+        }
+        while let Fault::Conversion { cause, .. } | Fault::DtoMember { cause, .. } = fault {
+            fault = cause;
+        }
+        match fault {
+            Fault::NativeCallback(error) if error.location.is_some() => return false,
+            Fault::PairBranch(error) if error.location.is_some() => return false,
+            Fault::TaskDependency(error) if error.original.location.is_some() => return false,
+            _ => {}
+        }
+        let kind = fault_kind(fault);
+        if kind == RuntimeErrorKind::Cancelled {
+            return false;
+        }
+        let frame = *self.scratch.frames.last().expect("failing frame");
+        let frame = self.publish_pc(frame.pc);
+        let selected = self.resolved(frame);
+        let body = selected.function();
+        let site = Breakpoint {
+            image_id: body.symbols.image.image_id,
+            body_index: selected.body.local().index(),
+            pc: body.word_pc(frame.pc),
+        };
+        matches!(
+            self.debug_site(site, Some(kind.code())),
+            Err(Fault::Cancelled)
+        )
+    }
+
+    fn debug_site(&mut self, site: Breakpoint, trap: Option<&'static str>) -> Result<(), Fault> {
+        let cancel = self.cancel;
+        let count = self.scratch.frames.len();
+        let controller = self.debugger.take().expect("listening activation");
+        let policy = controller.policy();
+        if controller.needs_registration(site) {
+            let frame = *self.scratch.frames.last().expect("selected debugger frame");
+            if controller
+                .register(site, self.resolved(frame).body, cancel)
+                .is_err()
+            {
+                self.debugger = Some(controller);
+                return Err(Fault::Cancelled);
+            }
+        }
+        // Trap synchronization assigns stack identities even to a child whose
+        // capture conversion failed before its first instruction boundary.
+        let unpublished = count.saturating_sub(controller.published_depth());
+        let result = if let Some(code) = trap {
+            controller
+                .sync_frames(count)
+                .map(|()| controller.trap(site, code))
+                .map_err(|_| Fault::AllocationFailure)
+        } else {
+            controller
+                .before_instruction(
+                    site,
+                    count,
+                    cancel,
+                    |expr| expr.condition(self, 0, policy),
+                    |template| template.evaluate(self, 0, policy),
+                )
+                .map_err(|_| Fault::Cancelled)
+        };
+        self.debugger = Some(controller);
+        if let Some(stop) = result? {
+            let inspection = Inspection::new(
+                stop.id,
+                stop.thread,
+                trap.is_some(),
+                unpublished,
+                stop.policy,
+                &stop.interrupt,
+            );
+            let request = stop
+                .serve(
+                    cancel,
+                    &mut (&mut *self, inspection),
+                    |(exec, inspection), query| inspection.prepare(exec, query),
+                    |(exec, inspection), prepared| prepared.finish(exec, inspection),
+                )
+                .map_err(|_| Fault::Cancelled)?;
+            self.debugger
+                .as_mut()
+                .expect("listening activation")
+                .resumed(request);
+        }
+        Ok(())
+    }
+}
 
 pub(crate) type Observer<'a> = dyn FnMut(&mut DebugPoint<'_, '_>) + 'a;
 
@@ -111,6 +253,20 @@ impl DebugPoint<'_, '_> {
         })
     }
 
+    /// Resolve this frame's exact origin, including deferred diagnostic maps.
+    /// Cancellation permits retry; a missing frame or mapping returns `Ok(None)`.
+    pub fn resolve_origin(
+        &self,
+        depth: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&Origin>, Cancelled> {
+        let Some(frame) = self.frame(depth) else {
+            return Ok(None);
+        };
+        let body = self.execution.body(frame);
+        body.symbols.resolve_origin(body.word_pc(frame.pc), cancel)
+    }
+
     /// Request an owned location to keep after the drive.
     pub fn location(&self, depth: usize) -> Option<Location> {
         let frame = self.frame(depth)?;
@@ -129,8 +285,12 @@ impl DebugPoint<'_, '_> {
         let Some((local, binding)) = binding(self.execution.body(frame), frame, name) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
+        // A Cell root is not a root of its payload type.
+        let SlotType::Value(ty) = &binding.storage else {
+            return Ok(WatchValue::UNAVAILABLE);
+        };
         let slot = usize::from(local.slot);
-        let ty = binding.ty.clone();
+        let ty = ty.clone();
         match local.bank {
             SlotBank::Scalar => Ok(WatchValue::scalar_value(
                 ty,
@@ -188,8 +348,8 @@ impl DebugPoint<'_, '_> {
     }
 }
 
-/// Only the exact verified interval participates in Watch. Compact metadata
-/// has no lexical priority to distinguish simultaneous bindings of one name.
+/// Only the exact verified interval participates in Watch. Descriptive
+/// lexical depth cannot disambiguate simultaneous homes for the same name.
 pub(super) fn binding<'a>(
     body: &'a PreparedFunc,
     frame: CallFrame,
@@ -202,7 +362,7 @@ pub(super) fn binding<'a>(
         .enumerate()
         .filter(|(_, local)| local.name == name && local.pcs.contains(&word));
     let (index, local) = matches.next()?;
-    let ty = body.debug_local_type(index)?;
+    let ty = body.debug_local_type(index);
     matches
         .all(|(_, other)| (other.bank, other.slot) == (local.bank, local.slot))
         .then_some((local, ty))

@@ -3,7 +3,7 @@ use crate::bytecode::compact_emit::{
     slots::{Slot, Slots},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::DebugLocal;
+use kagari_bytecode::program::{DebugLocal, LocalKind};
 use kagari_mir::{
     analysis::{PointAnalysis, SlotSet},
     debug::MirLocalDebugInfo,
@@ -20,7 +20,7 @@ pub(super) struct Watches<'a> {
     locals: Vec<Watch<'a>>,
     previous: Option<Observation<'a>>,
     shadowing: Option<Shadowing<'a>>,
-    intervals: Vec<WatchInterval<'a>>,
+    intervals: Vec<WatchInterval>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,12 +33,13 @@ struct Watch<'a> {
     local: &'a MirLocalDebugInfo,
     name: &'a str,
     slot: Slot,
+    kind: LocalKind,
+    depth: u32,
     start: Option<usize>,
 }
 
-struct WatchInterval<'a> {
-    name: &'a str,
-    slot: Slot,
+struct WatchInterval {
+    watch: usize,
     points: Range<usize>,
 }
 
@@ -89,13 +90,17 @@ impl<'a> Watches<'a> {
         captures: usize,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
-        let mut capture_names = HashMap::new();
-        for (param, binding) in function.params[..captures]
-            .iter()
-            .zip(&function.debug.captured_bindings)
-        {
+        // Sealed scopes are parent-first. Depth belongs to the declaration,
+        // even when its visible intervals span deeper scopes or split at a shadow.
+        let scopes = &function.debug.lexical_scopes;
+        let mut depths = vec![0_u32; function.locals.len()];
+        for scope in scopes.iter().skip(1) {
             check_cancel(cancel)?;
-            capture_names.insert(param.local, binding.name.as_str());
+            let parent = &scopes[scope.parent.expect("sealed non-root scope")];
+            let depth = parent.local.map_or(0, |id| depths[id.index()]);
+            depths[scope.local.expect("sealed declaration").index()] = depth
+                .checked_add(1)
+                .ok_or(EmitError::UnsupportedMetadata("compact watch depth"))?;
         }
         let mut locals = Vec::new();
         let mut names = vec![""; function.locals.len()];
@@ -103,20 +108,32 @@ impl<'a> Watches<'a> {
         let mut has_shadowing = false;
         for local in &function.debug.locals {
             check_cancel(cancel)?;
-            let name = capture_names
-                .get(&local.local)
-                .copied()
-                .unwrap_or(&local.name);
+            // MIR parameters occupy the local prefix, with captures first.
+            let index = local.local.index();
+            let (kind, name) = if index < captures {
+                let name = function
+                    .debug
+                    .captured_bindings
+                    .get(index)
+                    .map_or(local.name.as_str(), |binding| binding.name.as_str());
+                (LocalKind::Capture, name)
+            } else if local.is_parameter {
+                (LocalKind::Parameter, local.name.as_str())
+            } else {
+                (LocalKind::Local, local.name.as_str())
+            };
             if name.is_empty() {
                 continue;
             }
-            names[local.local.index()] = name;
+            names[index] = name;
             has_shadowing |= !seen.insert(name);
             if let Some(slot) = slots.local_if_materialized(local.local) {
                 locals.push(Watch {
                     local,
                     name,
                     slot,
+                    kind,
+                    depth: depths[index],
                     start: None,
                 });
             }
@@ -168,7 +185,7 @@ impl<'a> Watches<'a> {
         }
         // Emit only lexical winners. Compact's backward Watch liveness still
         // retains hidden refs needed by an interval after the shadow ends.
-        for watch in &mut self.locals {
+        for (index, watch) in self.locals.iter_mut().enumerate() {
             check_cancel(cancel)?;
             if observed.is_some_and(|point| point.visible.contains_local(watch.local.local))
                 && self.shadowing.as_ref().is_none_or(|shadowing| {
@@ -186,8 +203,7 @@ impl<'a> Watches<'a> {
                 )
                 .map_err(|error| function_error(self.function, watch.local.span, error))?;
                 self.intervals.push(WatchInterval {
-                    name: watch.name,
-                    slot: watch.slot,
+                    watch: index,
                     points: start..end,
                 });
             }
@@ -205,13 +221,17 @@ impl<'a> Watches<'a> {
         // Relative transfers can widen after the instruction layout is built.
         self.intervals
             .into_iter()
-            .map(|local| {
+            .map(|interval| {
                 check_cancel(cancel)?;
+                let watch = &self.locals[interval.watch];
                 Ok(DebugLocal {
-                    name: local.name.to_owned(),
-                    bank: local.slot.bank,
-                    slot: local.slot.index as u16,
-                    pcs: pcs[local.points.start] as u32..pcs[local.points.end] as u32,
+                    name: watch.name.to_owned(),
+                    bank: watch.slot.bank,
+                    slot: watch.slot.index as u16,
+                    pcs: pcs[interval.points.start] as u32..pcs[interval.points.end] as u32,
+                    kind: watch.kind,
+                    mutable: watch.local.mutable,
+                    depth: watch.depth,
                 })
             })
             .collect()
@@ -221,9 +241,67 @@ impl<'a> Watches<'a> {
 #[cfg(all(test, feature = "source"))]
 mod tests {
     use super::{Slots, Watches};
-    use crate::tests::common;
+    use crate::{
+        bytecode::compact_emit::emit_with_level,
+        source::{lower::instances::MirLoweringOptions, program::lower_program},
+        tests::common,
+    };
     use kagari_base::cancellation::CancellationToken;
+    use kagari_bytecode::program::LocalKind;
+    use kagari_exec::abi::representation::SlotBank;
+    use kagari_mir::passes::OptLevel;
     use std::iter;
+
+    #[test]
+    fn shadowed_watches_keep_dedicated_homes_and_declaration_depth() {
+        let cancel = CancellationToken::default();
+        let checked = common::bare_program(include_str!(
+            "../../../tests/fixtures/debug-shadowed-watches.kgr"
+        ));
+        let input = common::bare_compilation(&checked);
+        for level in [OptLevel::None, OptLevel::Debug] {
+            let mut options = MirLoweringOptions::default();
+            options.optimization.level = level;
+            let mir = lower_program(&input, &options).unwrap();
+            let emitted = emit_with_level(&mir, level, &cancel).unwrap();
+            let product = common::source_free_product(emitted, &cancel);
+            let main = product
+                .program()
+                .functions
+                .iter()
+                .find(|body| body.identity.declaration.name() == Some("main"))
+                .unwrap();
+            let mut values: Vec<_> = main
+                .debug
+                .locals
+                .iter()
+                .filter(|w| w.name == "value")
+                .collect();
+            values.sort_by_key(|w| w.pcs.start);
+            let [before, inner, after] = values.as_slice() else {
+                panic!("{values:?}")
+            };
+            for watch in [before, inner, after] {
+                assert_eq!(watch.kind, LocalKind::Local);
+                assert_eq!(watch.bank, SlotBank::Scalar);
+            }
+            assert_eq!((before.mutable, before.depth), (true, 1));
+            assert_eq!((inner.mutable, inner.depth), (false, 2));
+            assert_eq!((after.mutable, after.depth), (true, 1));
+            assert_eq!(before.slot, after.slot);
+            assert_ne!(before.slot, inner.slot);
+            assert_eq!(before.pcs.end, inner.pcs.start);
+            assert_eq!(inner.pcs.end, after.pcs.start);
+            let result = main
+                .debug
+                .locals
+                .iter()
+                .find(|w| w.name == "result")
+                .unwrap();
+            assert_eq!(result.depth, 2);
+            assert_ne!(result.slot, inner.slot);
+        }
+    }
 
     #[test]
     fn lexical_watches_span_a_widened_branch_and_its_edge_copies() {

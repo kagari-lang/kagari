@@ -146,8 +146,8 @@ impl<'a, 'c> Builder<'a, 'c> {
         for capture in captures {
             self.check()?;
             let ty = self.valid_type(capture.ty, Some(capture.span))?;
-            let by_cell =
-                matches!(capture.id, BindingId::Local(_)) && capture.writeability.is_var();
+            let mutable = capture.writeability.is_var();
+            let by_cell = matches!(capture.id, BindingId::Local(_)) && mutable;
             if let BindingId::Local(id) = capture.id
                 && by_cell
             {
@@ -158,6 +158,7 @@ impl<'a, 'c> Builder<'a, 'c> {
                 name: capture.name.to_owned(),
                 span: capture.span,
                 ty,
+                mutable,
                 by_cell,
             });
         }

@@ -362,6 +362,8 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window(
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: None,
     };
     execution

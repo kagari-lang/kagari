@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
+debugger = ["kagari/debugger"]
 gc-stats = ["kagari-runtime/gc-stats"]
 diagnostics = []
 jit-call-controls = ["kagari-runtime/jit-call-controls", "kagari-codegen-cranelift/jit-call-controls"]

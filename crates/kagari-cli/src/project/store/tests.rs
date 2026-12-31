@@ -2,15 +2,95 @@ use super::{MANIFEST, OWNER, Owner, Reuse, Sessions, Target, clean, digest, sess
 use crate::{
     args::{ProjectAction, ProjectArgs, ScriptBuild},
     checking,
-    compact::source_session,
+    compact::{runtime_engine, source_session},
     delivery::Delivery,
     progress::{Operation, Request},
     project::{Acquisition, CaptureMode, tests::fixture},
+    toolchain::Toolchain,
 };
-use kagari::engine::source::driver::Driver;
+use kagari::{DriveStatus, engine::source::driver::Driver};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
+use rstest::rstest;
 use std::{fs, num::NonZeroUsize, thread};
+
+#[rstest]
+#[case::release_first(false)]
+#[case::debug_first(true)]
+fn exact_run_cache_preserves_the_requested_watches(#[case] debug_first: bool) {
+    let workspace = fixture();
+    fs::write(
+        workspace.join("app/src/lib.kgr"),
+        include_str!("../../../tests/fixtures/cache-watch.kgr"),
+    )
+    .unwrap();
+    let script = ScriptBuild::default();
+    let request = Request::new(Operation::Build(script), Default::default());
+    let cancel = &request.cancel;
+    let acquired = Acquisition::load(
+        &Default::default(),
+        &workspace,
+        &request,
+        CaptureMode::Check,
+    )
+    .unwrap();
+    let inputs = acquired.project.roots["app"].program.as_ref().unwrap();
+    let session = source_session(cancel).unwrap();
+    let package = session.package_fingerprint(inputs, cancel).unwrap();
+    let engine = runtime_engine(cancel).unwrap();
+    let target = Target::open(&workspace, None, script).unwrap();
+    let toolchain = Toolchain::capture(cancel).unwrap();
+    let kind = ArtifactKind::Package;
+    for debug in [debug_first, !debug_first, debug_first] {
+        for warm in [false, true] {
+            let options = script.options(cancel);
+            let options = if debug { options.debuggable() } else { options };
+            let input = toolchain
+                .fingerprint(inputs, &package, script, kind, &options)
+                .unwrap();
+            let ticket = target
+                .begin(inputs, ProjectAction::Run, NonZeroUsize::MIN, cancel)
+                .unwrap();
+            let published = ticket
+                .build(input, None, Reuse::Exact, false, cancel, |_, ticket, _| {
+                    assert!(!warm, "unchanged delivery must hit");
+                    let mut product = Driver::default()
+                        .build_package(&session, inputs, options, None)
+                        .unwrap();
+                    let (delivery, _) =
+                        Delivery::project(inputs, &mut product, kind, false, cancel)?;
+                    ticket.program = Some(product.into_artifact().into_parts().0);
+                    Ok((delivery, None))
+                })
+                .unwrap();
+            assert_eq!(published.reused, warm);
+            published.export.unwrap();
+            let program = engine.link(published.program.unwrap(), cancel).unwrap();
+            let mut actor = program.runtime(Default::default());
+            let task = actor.start_entry(cancel).unwrap();
+            let mut observed = false;
+            let mut watched = false;
+            let status = actor
+                .drive_observed(&mut |point| {
+                    observed = true;
+                    let score = point.watch(0, "score").unwrap();
+                    if score.ty().is_some() {
+                        assert_eq!(score.scalar::<i32>(), Some(42));
+                        watched = true;
+                    }
+                })
+                .unwrap();
+            assert_eq!(status, DriveStatus::Idle);
+            assert!(observed);
+            assert_eq!(watched, debug);
+            assert_eq!(
+                task.outcome().unwrap().result().unwrap().scalar::<i32>(),
+                Some(43)
+            );
+        }
+    }
+    fs::remove_dir_all(workspace).unwrap();
+}
 
 #[test]
 fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() {

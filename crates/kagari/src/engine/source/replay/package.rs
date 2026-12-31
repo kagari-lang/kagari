@@ -1,5 +1,5 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
-use super::{Edit, Origin, SourceSession, SourceState};
+use super::{ArtifactOptions, Edit, Origin, SourceSession, SourceState};
 use crate::{
     Error, Result,
     engine::source::{
@@ -12,6 +12,7 @@ use crate::{
 };
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::AdmissionMode;
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,
@@ -194,11 +195,11 @@ impl SourceState {
         let cache = if location.directory == location.original {
             Request::open(
                 &location.cache,
-                overflow,
+                &ArtifactOptions::with_policy(overflow, cancel),
                 &location.directory,
                 &session,
                 provenance,
-                cancel,
+                AdmissionMode::Tooling,
             )?
         } else {
             None

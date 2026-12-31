@@ -1,7 +1,14 @@
 //! Host-facing observation using the VM's existing step and Watch contracts.
 
+#[cfg(feature = "debugger")]
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
+#[cfg(feature = "debugger")]
+use crate::debugger::{
+    Breakpoint, DebugBodyLifetime, DebugEndpoint, DebugSites, DebugSources, InspectPolicy,
+    SiteSource,
+};
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType as _},
     scalar::Scalar,
@@ -15,6 +22,49 @@ use crate::{
 use super::{Runtime, Task, entry::EntryTask, reflection::IndexedRoot};
 
 impl Runtime {
+    /// Enable listening at construction or between top-level calls with no active
+    /// execution frames, closing any previous endpoint. Exclusive access to the
+    /// actor prevents changing dispatch underneath a live stack.
+    ///
+    /// Listening disables JIT, AOT entry and the ARM64 fast segment for this
+    /// actor even before attach. Service the endpoint on another thread: a stop
+    /// blocks the original caller without releasing Host loans.
+    #[cfg(feature = "debugger")]
+    pub fn listen_debugger(&mut self) -> DebugEndpoint {
+        self.listen_debugger_with(InspectPolicy::default())
+    }
+
+    /// Select inspection rights for the lifetime of the new endpoint.
+    #[cfg(feature = "debugger")]
+    pub fn listen_debugger_with(&mut self, policy: InspectPolicy) -> DebugEndpoint {
+        self.vm.listen_debugger(policy)
+    }
+
+    /// Listen with an actor-local source index initialized from `debug_sites`.
+    /// Subsequent adoption and retained-body selection update that same index.
+    /// As with `listen_debugger`, enable only while idle. Listening disables
+    /// JIT, AOT and ARM64 fast segments even before a client attaches.
+    #[cfg(feature = "debugger")]
+    pub fn listen_debugger_with_sources(
+        &mut self,
+        policy: InspectPolicy,
+        sources: impl DebugSources,
+    ) -> DebugEndpoint {
+        self.vm.listen_debugger_with_sources(policy, sources)
+    }
+
+    /// Visit executable word starts in this actor's adopted revision, without
+    /// adopting updates or enabling control. Resolves deferred origins but does
+    /// not recover watches. Discard partial results on cancellation.
+    #[cfg(feature = "debugger")]
+    pub fn debug_sites(
+        &self,
+        cancel: &CancellationToken,
+        visit: impl FnMut(Breakpoint, Option<SiteSource<'_>>, &DebugBodyLifetime),
+    ) -> Result<(), Cancelled> {
+        DebugSites::adopted(self.vm.debug_image()).visit(cancel, visit)
+    }
+
     /// Observe host-owned roots while driving ready work to completion or waiting.
     /// The observer sees pre-instruction points; matching a step does not pause the drive.
     pub fn drive_observed(

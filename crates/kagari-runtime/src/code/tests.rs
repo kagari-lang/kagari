@@ -1,3 +1,4 @@
+mod debug_homes;
 pub(crate) mod patch;
 pub(crate) mod projection;
 mod range;
@@ -389,6 +390,10 @@ fn replacement_preserves_slot_shape_and_omission_retains_the_exact_body() {
 const INTERFACES: &str = include_str!("../../tests/fixtures/compact-kernel-interfaces.kgr");
 
 pub(crate) fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgram {
+    wire_draft(fresh(uri, source, cancel))
+}
+
+fn fresh(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgram {
     let file = Arc::new(SourceFile::new(uri, source));
     let root = file.id();
     let snapshot = SemanticDb::default()
@@ -397,7 +402,7 @@ pub(crate) fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> C
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
-    wire_draft(compact_emit::emit(&mir, cancel).unwrap())
+    compact_emit::emit(&mir, cancel).unwrap()
 }
 
 #[test]

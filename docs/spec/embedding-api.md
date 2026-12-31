@@ -1206,9 +1206,62 @@ observer exclusion and AOT fallback selection are unchanged.
 
 ## Debugger API
 
+The SDK `debugger` feature enables in-process debugging without transport.
+Use `kagari::advanced::{DebugCommand, DebugEvent, InspectQuery, InspectReply}`
+with the endpoint returned by the actor.
+On non-Wasm targets `debug-server` adds the DAP adapter. TCP is off by
+default. `EngineBuilder::with_debug_server(addr)` selects a loopback address.
+Call `Program::debug_actor()` to bind and obtain `(actor, server)`; keep the
+server alive and read `server.local_addr()` for port zero. For a custom
+transport `Program::debug_target()` returns `(actor, target)` without binding.
+Ordinary sibling actors remain disabled. Binding errors are reported to the host. Closing the server releases any stop and never exits
+the embedding process.
+
+Debug launches use `Debuggable` admission and `OptLevel::Debug` for source,
+retaining the configured integer overflow policy. They do not reconstruct
+missing watches in Release artifacts or recover write permissions from
+serialized metadata. Only captured source or verified matching attachments
+may map offsets to lines. Artifact URIs are labels, not permissions to read
+host files. Missing or mismatched text leaves instruction coordinates usable.
+Publishing from another thread during a stop does not adopt the update.
+A debug actor follows ordinary [call selection](module-activation.md#live-installations-and-call-selection)
+with [revision-specific source references](debugger.md#publication-and-source-references).
+Inspect parked tasks at a live stop through the endpoint, not through an
+additional borrow of the actor. `ThreadId` identifies an execution within an attachment;
+`ThreadKind` distinguishes a synchronous execution from a stable scheduler task.
+
+For a custom catalog, initialize `Runtime::listen_debugger_with_sources` from
+`Runtime::debug_sites`. `DebugSources` callbacks run synchronously on the actor,
+not on a transport thread. Keep only detached locations and weak body liveness
+indicators. A dead body needs no further breakpoint mapping; a source reference
+can still serve its captured text. Use `BreakpointTarget::Source` for logical
+positions and `BreakpointTarget::Instruction` for exact image-relative stops.
+A closed endpoint no longer accepts new source adoption callbacks. Transports
+can check whether a stop remains current without issuing an inspection or
+borrowing the actor. For partial replacements, `BreakpointRule::counter_id`
+may identify one unchanged rule within the current attachment. Use a fresh
+ID for a changed rule. Omitted IDs reset hit counts on replacement.
+
+With Runtime's `debugger` feature use `Runtime::listen_debugger()` only at
+construction or a top-level idle boundary without active execution frames.
+Listening allows late attach but disables JIT, AOT entry and ARM64 fast
+segments for that actor even without a client. Service the owned endpoint on
+a separate thread: a [stop](debugger.md#actor-control) blocks the original
+caller, retaining its Host loans. No debug operation terminates the host.
+The host controls access to private Script fields and Host getters separately;
+clients cannot grant themselves access. Use the current stop's opaque handles
+for [inspection and editing](debugger.md#stopped-frames-and-edits), never as
+roots. A retained watch and a live inspection have different lifetimes.
+Interactive steps and trap handling belong to the endpoint, independently of
+observer `Step`. [Tier 1](debugger.md#tier-1-evaluation) is compiler-free and
+does not invoke Host getters, even when explicit inspection permits them.
+
 An actor can observe pre-instruction points with `drive_observed(observer)` and
 inspect await-parked frames using debug targets. Observing or matching a `Step`
-does not pause a drive. Observations stay bound to the executing body's verified
+does not pause a drive. `DebugPoint::resolve_origin(depth, cancel)` can also
+resolve deferred artifact origins without acquiring local inspection rights.
+Diagnostic products distinguish admission and optimization policy even when
+executable content is identical. Observations stay bound to the executing body's verified
 locations and source availability. A source-free program can provide positions,
 stack frames and runtime state from its verified metadata.
 

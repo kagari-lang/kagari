@@ -583,7 +583,18 @@ impl FunctionLowerer<'_, '_> {
                 .contains(&binding.id)
                 .then_some(MirCarrier::Cell);
             let semantic = self.semantic_type(&binding.ty)?;
-            let local = self.alloc_local(binding.name, semantic.clone(), binding.span, carrier);
+            let local = self.alloc_local(
+                binding.name,
+                semantic.clone(),
+                binding.span,
+                binding
+                    .writeability
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "canonical pattern binding",
+                    ))?
+                    .is_var(),
+                carrier,
+            );
             self.locals.insert(binding.id, local);
             let value = if carrier.is_some() {
                 let cell = self.alloc_carried_temp(semantic, carrier)?;

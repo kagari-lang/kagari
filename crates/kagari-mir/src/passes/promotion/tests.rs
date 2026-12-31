@@ -216,6 +216,7 @@ fn live_join_extends_both_branch_arms_without_overwriting_existing_arguments() {
         span: Span::default(),
         ty: ValueType::I32,
         is_parameter: false,
+        mutable: false,
     });
     debug.lexical_scopes.push(MirLexicalScope {
         parent: Some(0),
@@ -498,6 +499,7 @@ fn add_parameter(f: &mut MirFunction) {
         span: Span::default(),
         ty: ValueType::I32,
         is_parameter: true,
+        mutable: false,
     });
 }
 

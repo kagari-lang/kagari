@@ -422,7 +422,7 @@ for full entry criteria:
 | Proposal | Boundary before implementation |
 | --- | --- |
 | [Interface downcast](plans/proposals/interface-downcast.md) · DC01–04 | Settle nominal identity, applied args, invalid handles, Host exclusion and cross-version provenance. |
-| [Debugger](plans/proposals/debugger.md) (`D01`–`D02` converged; `D03`–`D04` deferred), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Separate observed driving from interactive DAP/pause (`kagari-dap`), keep `D03` Tier 2 eval & `D04` mixed JIT deferred, and separate CT3/Serde and RF access. |
+| [Debugger extensions](plans/proposals/debugger.md), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Keep `D03` Tier 2 evaluation and `D04` mixed JIT deferred; separate observability, CT3/Serde and RF access. |
 | Fixed-size value arrays & async/Host extensions | Specify length-in-type copy cost (keeping shared arrays); keep TaskScope/async closures/generated views separate. |
 | [Bytecode protection](plans/proposals/bytecode-protection.md) · BP01–05 | Host owns sealing/opening while preserving independent verification, cancellation and reload. |
 | [Transient scripts](plans/proposals/transient-scripts.md) · TS01–05 | Separate overlay lifetime from global publication; wait for checked symbols without syntax replay. |

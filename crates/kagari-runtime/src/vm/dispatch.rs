@@ -5,6 +5,9 @@ mod arm64;
 mod effects;
 mod keys;
 
+#[cfg(feature = "debugger")]
+use std::mem;
+
 use kagari_bytecode::word::{
     Opcode::{self, JumpIfTrue, JumpIfTrueLong, ReturnRef, ReturnScalar, ReturnUnit},
     read::{Dispatch::Word, PreparedInstruction},
@@ -22,6 +25,8 @@ use kagari_types::{
     scalar::{BuiltinType, error::ScalarError},
 };
 
+#[cfg(feature = "debugger")]
+use super::ReturnTo;
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, Reply, ScriptCall},
@@ -100,7 +105,15 @@ impl<'image> Execution<'image> {
         entry: Option<&PreparedFunc>,
         output: Option<GroupLayout>,
     ) -> Result<RunOutcome<Reply>, Fault> {
-        let native_enabled = debug.is_none() && self.native_enabled(fresh_frame, entry);
+        let instrumented = debug.is_some();
+        #[cfg(feature = "debugger")]
+        let instrumented = instrumented || self.debugger.is_some();
+        // Reentry and newly admitted children must inherit interpreter-only
+        // execution even when they do not inherit the drive's observer.
+        if instrumented {
+            self.native = None;
+        }
+        let native_enabled = !instrumented && self.native_enabled(fresh_frame, entry);
         #[cfg(feature = "jit-dump")]
         let _metrics = (!native_enabled && floor == 0).then(jit_metrics::begin);
         if fresh_frame
@@ -108,7 +121,11 @@ impl<'image> Execution<'image> {
         {
             return Ok(RunOutcome::Complete(returned));
         }
-        self.interpret(floor, fault_origin, debug, native_enabled, entry, output)
+        if instrumented {
+            self.interpret::<true>(floor, fault_origin, debug, false, entry, output)
+        } else {
+            self.interpret::<false>(floor, fault_origin, None, native_enabled, entry, output)
+        }
     }
 
     // A newly admitted frame either completes here or starts interpretation.
@@ -133,7 +150,7 @@ impl<'image> Execution<'image> {
         Ok(None)
     }
 
-    fn interpret(
+    fn interpret<const INSTRUMENTED: bool>(
         &mut self,
         floor: usize,
         fault_origin: &mut FaultOrigin,
@@ -143,13 +160,15 @@ impl<'image> Execution<'image> {
         output: Option<GroupLayout>,
     ) -> Result<RunOutcome<Reply>, Fault> {
         let observing = self.observation.is_some();
-        let (call, effect) = if debug.is_some() {
+        #[cfg(feature = "debugger")]
+        let mut completing_static = false;
+        let (call, effect) = if INSTRUMENTED {
             (RootSite::All, RootSite::All)
         } else {
             (RootSite::Suspended, RootSite::Inputs)
         };
         let batch = {
-            let eligible = debug.is_none();
+            let eligible = !INSTRUMENTED;
             #[cfg(test)]
             let eligible = eligible && self.before_instruction.is_none();
             eligible
@@ -223,8 +242,14 @@ impl<'image> Execution<'image> {
                         };
                     }
 
-                    if let Some(debug) = &mut debug {
-                        self.observe_dispatch(debug, body, pc!());
+                    if INSTRUMENTED {
+                        #[cfg(feature = "debugger")]
+                        if !mem::take(&mut completing_static) {
+                            self.debug_boundary(body, pc!())?;
+                        }
+                        if let Some(debug) = &mut debug {
+                            self.observe_dispatch(debug, body, pc!());
+                        }
                         registers = self.scratch.registers(current!());
                     }
                     #[cfg(test)]
@@ -470,7 +495,7 @@ impl<'image> Execution<'image> {
                                 ScriptCall::direct(image, slot).expect("linked direct target");
                             let bases = [instruction.a(), instruction.b()];
                             if instruction.is_self_tail()
-                                && debug.is_none()
+                                && !INSTRUMENTED
                                 && let Some(entry) = self.restart_self_tail(
                                     caller,
                                     body,
@@ -564,6 +589,13 @@ impl<'image> Execution<'image> {
                                     continue 'frame;
                                 };
                                 resume!(caller.pc, target)
+                            }
+                            // Initializer return resumes the same access, not a new
+                            // visit. Consume this flag on exactly the next dispatch.
+                            #[cfg(feature = "debugger")]
+                            if INSTRUMENTED {
+                                completing_static =
+                                    matches!(current!().destination(), ReturnTo::Static(_));
                             }
                             match self.return_boundary(
                                 pc!(),

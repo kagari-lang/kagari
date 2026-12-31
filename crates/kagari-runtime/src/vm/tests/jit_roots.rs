@@ -198,6 +198,8 @@ fn interpreted_repeat(
         tasks: None,
         native: None,
         observation: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     };
     execution

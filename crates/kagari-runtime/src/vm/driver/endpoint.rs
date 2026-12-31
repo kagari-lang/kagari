@@ -44,6 +44,8 @@ impl Endpoint {
                     &self.pending,
                     outcome,
                     allow_jit,
+                    #[cfg(feature = "debugger")]
+                    ticket,
                 ));
             }
             Ok(None) => {}
@@ -72,6 +74,7 @@ fn materialize(
     pending: &PendingFuture,
     outcome: PendingOutcome,
     allow_jit: bool,
+    #[cfg(feature = "debugger")] ticket: &Ticket,
 ) -> TaskOutcome {
     match outcome {
         PendingOutcome::Unit => Ok(Value::Unit),
@@ -83,6 +86,10 @@ fn materialize(
         PendingOutcome::Owned(reply) => vm.with_execution([0, 0], cancel, |execution| {
             // Collection conversion can call script. Preserve the driver's
             // interpreter-only policy for observed drives and AOT images.
+            #[cfg(feature = "debugger")]
+            if let Some(debugger) = &mut execution.debugger {
+                debugger.scheduled(ticket.id());
+            }
             if !allow_jit {
                 execution.native = None;
             }

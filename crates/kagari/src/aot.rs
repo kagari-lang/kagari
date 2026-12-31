@@ -177,8 +177,10 @@ impl Engine {
         let inner = bundle.link(&self.0.engine, policy, cancel)?;
         Ok(Program::new(
             inner,
-            self.0.limits,
+            self,
             #[cfg(feature = "source")]
+            None,
+            #[cfg(feature = "debug-server")]
             None,
         ))
     }

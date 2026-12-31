@@ -338,6 +338,14 @@ pub enum Origin {
     },
 }
 
+/// Declaration category reported by an F6 Watch, not proof of storage ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalKind {
+    Local,
+    Parameter,
+    Capture,
+}
+
 /// A named local's half-open visibility interval in function word PCs.
 /// Multiple intervals may describe a name that changes slots or goes out of scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,4 +354,9 @@ pub struct DebugLocal {
     pub bank: SlotBank,
     pub slot: u16,
     pub pcs: Range<u32>,
+    pub kind: LocalKind,
+    /// Declared writeability, not permission to edit the slot.
+    pub mutable: bool,
+    /// Lexical parent links to the root; zero for parameters and captures.
+    pub depth: u32,
 }

@@ -56,6 +56,7 @@ live receiver and an authorized loan on the calling actor.
 | `kagari-bytecode` | Editable executable records, wire formats, relocation, independent verification, inspection and native projection. |
 | `kagari-codegen`, `kagari-codegen-cranelift`, `kagari-codegen-llvm` | Build a working graph from the projection, lower physical operations and produce Cranelift JIT/AOT or LLVM AOT target code. |
 | `kagari-runtime` | Link verified products, publish updates, drive the VM and tasks, trace actor state and enforce Native and Host access. |
+| `kagari-dap` | Frame DAP messages and map wire IDs to one Runtime debugger endpoint. Embedders select the actor and authorize source snapshots. |
 | `kagari-image-data`, `kagari-core-image`, `kagari-stdlib` | Supply immutable bundled platform bytes, Core/Alloc image evidence and optional Std providers without coupling consumers to a compiler. |
 | `kagari`, `kagari-derive` | SDK composition (provider selection, source sessions, preparation, linking, actor defaults, coordinated updates) and procedural macros for typed Host/DTO bindings. |
 | `kagari-analyzer`, `kagari-format`, `kagari-lint`, `kagari-reflect` | Source tooling: LSP analysis and editing, syntax-only formatting, semantic linting and compile-time source reflection. |
@@ -726,8 +727,31 @@ is not proof of a clean project. See the [editing and replay guide](architecture
 [`Runtime::drive_observed`](../crates/kagari-runtime/src/api/runtime/debug.rs)
 exposes borrowed pre-instruction points. A step match does not stop execution.
 Between drives, `parked_location` and `watch_parked` inspect a real suspended
-chain in its selected image, not the latest source. [Observation](spec/debugger.md)
-provides neither interactive pause/resume nor a debugger protocol transport.
+chain in its selected image, not the latest source. This observer is independent
+of [interactive control](spec/debugger.md#actor-control). An opt-in actor lends
+its controller to each execution. One specialized interpreter loop separates
+ordinary dispatch from instrumented dispatch before native selection. Stops
+retain the original thread and frame banks; the transport exchanges bounded,
+owned messages with the actor, never VM or Host storage. The [adapter](../crates/kagari-dap/src/lib.rs)
+keeps protocol state and wire IDs outside Runtime.
+
+`interpret::<false>` has no debugger checks in the opcode loop. Listening
+selects `interpret::<true>` for the whole activation tree, including private
+branches and Host reentry, without changing shared native dispatch. A separate
+activation stack travels with suspended tasks; the 24-byte `CallFrame` has no
+debugger state. Cancellation wakes the stop's condition variable directly.
+The actor validates stop-local paths and commits edits under the control lock;
+allocating or calling an authorized Host getter happens outside that lock.
+[Parked inspection](../crates/kagari-runtime/src/vm/inspect/threads.rs) polls
+through the active execution and reacquires saved storage after collection.
+
+The [SDK catalog](../crates/kagari/src/program/debug.rs) joins exact body IDs
+and word PCs to validated source spans. Publication stores text, not code.
+Only adoption updates the active paths. A selected retained body can register
+its own locations without replacing them. Weak unit liveness controls retirement
+of anchors; bounded text history can outlive executable storage. The actor
+binds logical rules for the selected body while preserving hit counts. See
+[debugger measurements](performance/debugger.md) for dispatch and stop costs.
 
 ### Browser hosting
 

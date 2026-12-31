@@ -275,6 +275,7 @@ fn unused_parameter_does_not_erase_a_reachable_trap_or_debug_assignment() {
         span: Span::new(2, 3),
         ty: ValueType::I32,
         is_parameter: false,
+        mutable: false,
     });
     body.debug.lexical_scopes.push(MirLexicalScope {
         parent: Some(0),
@@ -331,6 +332,7 @@ fn generated(owner: &ConcreteFunctionIdentity, index: usize, kind: ClosureKind) 
         span: Default::default(),
         ty: ValueType::I32,
         is_parameter: true,
+        mutable: false,
     });
     body.semantic
         .params

@@ -1,3 +1,6 @@
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+mod threads;
+
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;

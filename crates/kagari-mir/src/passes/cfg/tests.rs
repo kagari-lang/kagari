@@ -173,6 +173,7 @@ fn debug_local(function: &mut MirFunction) -> LocalId {
         ty: ValueType::I32,
         span: Span::new(9, 10),
         is_parameter: false,
+        mutable: false,
     });
     function.debug.lexical_scopes.push(MirLexicalScope {
         parent: Some(0),

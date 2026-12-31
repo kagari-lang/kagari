@@ -23,15 +23,23 @@ pub(crate) fn run(
     cancel: &CancellationToken,
 ) -> Result<i32, CliError> {
     let mut runtime = program.runtime(Default::default());
-    let value = runtime.run_entry(cancel).map_err(execution_error)?;
-    if let Some(failure) = runtime.entry_failure(&value).map_err(execution_error)? {
-        let payload = render_value(&runtime, &failure.payload)?;
-        return Err(CliError::message(1, format!("Result::Err: {payload}")));
-    }
+    let value = run_actor(&mut runtime, cancel)?;
     if report_native_value {
         println!("Some(Native): {}", render_value(&runtime, &value)?);
     }
     Ok(value.scalar::<i32>().unwrap_or(0))
+}
+
+pub(crate) fn run_actor(
+    runtime: &mut Runtime,
+    cancel: &CancellationToken,
+) -> Result<EntryValue, CliError> {
+    let value = runtime.run_entry(cancel).map_err(execution_error)?;
+    if let Some(failure) = runtime.entry_failure(&value).map_err(execution_error)? {
+        let payload = render_value(runtime, &failure.payload)?;
+        return Err(CliError::message(1, format!("Result::Err: {payload}")));
+    }
+    Ok(value)
 }
 
 fn execution_error(error: ExecutionError) -> CliError {

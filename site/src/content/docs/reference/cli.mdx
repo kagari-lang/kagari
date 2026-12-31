@@ -120,15 +120,45 @@ lint levels for the whole team. `kg fmt` also supports piping via `--stdin` (or 
 - **AOT** (requires `--features aot`, x86_64 Windows MSVC): `kg build --aot file.kgr -o bundle`
   creates a trusted native bundle, loaded with `kg run --aot bundle`.
 
-## Debugging status
+## Interactive debugging
+
+Build with `cargo build -p kagari-cli --features debug-server`. Start `kg dap`
+from the workspace root for DAP launch over stdio. The launch `program` must
+be a `.kgr`, `.kbc` or `.kapp` file under that directory. Script output is
+sent as DAP events. For attach, run `kg debug main.kgr --listen 127.0.0.1:0`
+and connect to the address printed on stderr. Only use trusted local clients.
+
+In a trusted VS Code workspace, install the Kagari extension and put this
+build of `kg` on `PATH` or set `kagari.debug.kgPath` to its absolute path.
+The extension bundles the analyzer, not `kg`. Press F5 in a Kagari file or
+add these entries to `configurations` in `.vscode/launch.json`. Replace the
+attach address with the loopback endpoint printed by `kg debug`.
+
+```json
+[
+  { "type": "kagari", "request": "launch", "name": "Launch", "program": "${file}" },
+  { "type": "kagari", "request": "attach", "name": "Attach", "address": "127.0.0.1:4711" }
+]
+```
+
+At a stop, select a waiting task in Call Stack to inspect its saved locals
+read-only. Only the active execution can step or resume. After a reload,
+older frames show their captured source when available, not the latest disk
+contents. Conditions and logpoints accept restricted expressions, not calls.
+
+In the SDK, select `debug-server`, call `Engine::builder().with_debug_server(addr)`
+before building the engine, and keep the server from `program.debug_actor()`
+alive while driving the returned actor. Listening disables JIT and the ARM64
+fast segment for that actor even before attach. Enable it only at construction
+or between top-level calls, never with active frames. Release artifacts have
+no named watches. Source launches use debug optimization.
 
 Rust hosts can use `Runtime::drive_observed` to inspect a host-owned task or
 entry before an instruction executes. In the callback, `point.site(0)` locates
 the innermost frame and `point.watch(0, "score")` reads a named local if available.
 For a task already waiting, use `task.debug_target()` with `parked_location` or
 `watch_parked` to inspect saved state without resuming it. A local that was not
-retained is unavailable. Observation does not pause execution; interactive
-breakpoints and an editor DAP adapter are not available.
+retained is unavailable. Observation alone does not pause execution.
 
 ## Further reading
 

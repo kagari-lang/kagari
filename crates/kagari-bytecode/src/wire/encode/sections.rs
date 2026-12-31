@@ -1,7 +1,7 @@
 use super::Writer;
 use crate::{
     program::{
-        CompactFunction, CompactProgram, Origin,
+        CompactFunction, CompactProgram, LocalKind, Origin,
         sections::{Diagnostics, Item, Recipe, Reload, Subject},
     },
     wire::{Error, check_cancel, relocation::Relocation},
@@ -117,6 +117,13 @@ impl Writer<'_, '_> {
                 self.out.u(watch.slot.into())?;
                 self.out.u(watch.pcs.start)?;
                 self.out.u(watch.pcs.end)?;
+                self.out.b(match watch.kind {
+                    LocalKind::Local => 0,
+                    LocalKind::Parameter => 1,
+                    LocalKind::Capture => 2,
+                })?;
+                self.out.flag(watch.mutable)?;
+                self.out.u(watch.depth)?;
             }
         }
         Ok(())

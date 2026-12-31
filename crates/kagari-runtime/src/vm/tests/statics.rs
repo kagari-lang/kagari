@@ -1,3 +1,6 @@
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+mod debugger;
+
 use crate::{code::tests::patch, compact::patch::Error};
 use kagari_bytecode::{
     edit::rewrite,
@@ -106,6 +109,8 @@ fn observed(
         limits: vm.limits,
         cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     }
     .run(function, &[]);

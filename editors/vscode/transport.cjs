@@ -2,13 +2,13 @@ const { existsSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
-function loopbackEndpoint(address) {
-  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(address);
+function loopbackEndpoint(address, setting = 'Address') {
+  const match = typeof address === 'string' && /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(address);
   const host = match?.[1] === '[::1]' ? '::1' : match?.[1] === 'localhost' ? '127.0.0.1' : match?.[1];
   const port = Number(match?.[2]);
   if (!host || !(host === '::1' || (net.isIPv4(host) && host.startsWith('127.')))
     || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('kagari.server.debugTcpAddress requires a loopback IP and a port from 1 to 65535');
+    throw new Error(`${setting} requires a loopback IP and a port from 1 to 65535`);
   }
   return { host, port };
 }
@@ -31,7 +31,7 @@ function socketStreams(endpoint) {
 function serverOptions(settings, directory = __dirname) {
   const address = settings.get('server.debugTcpAddress', '').trim();
   if (address) {
-    const endpoint = loopbackEndpoint(address);
+    const endpoint = loopbackEndpoint(address, 'kagari.server.debugTcpAddress');
     return () => socketStreams(endpoint);
   }
   const bundled = path.join(directory, process.platform === 'win32' ? 'kagari-analyzer.exe' : 'kagari-analyzer');

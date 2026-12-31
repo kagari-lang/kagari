@@ -1,6 +1,7 @@
 const { availableParallelism } = require('node:os');
 const vscode = require('vscode');
 const { LanguageClient, RevealOutputChannelOn } = require('vscode-languageclient/node');
+const { registerDebugger } = require('./debugger.cjs');
 const { serverOptions } = require('./transport.cjs');
 
 // vscode-languageclient advertises only the built-in modifiers. Include
@@ -194,6 +195,8 @@ function peekReferences(uri, position, locations) {
 }
 
 function activate(context) {
+  if (!vscode.workspace.isTrusted) return;
+  registerDebugger(context);
   const output = vscode.window.createOutputChannel('Kagari Language Server');
   const files = vscode.workspace.createFileSystemWatcher('**/{*.kgr,Kagari.toml,Kagari.lock}');
   const restart = async () => {

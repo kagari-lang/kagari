@@ -578,7 +578,7 @@ impl Execution<'_> {
 
     // Both operands are rooted, with the exact verified element type.
     #[inline]
-    unsafe fn store_array_element(
+    pub(super) unsafe fn store_array_element(
         &mut self,
         array: GcSlot,
         index: usize,
@@ -767,7 +767,7 @@ pub(super) fn tail_index(bits: u64) -> Result<usize, Fault> {
 }
 
 // `array` must stay live and `storage` must be its verified element layout.
-unsafe fn load_array_element(
+pub(super) unsafe fn load_array_element(
     heap: &GcHeap,
     array: GcSlot,
     storage: ArrayStorage,

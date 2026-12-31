@@ -28,7 +28,7 @@ checks. The review recommends discussion order, not a migration schedule.
 
 - **Tooling & frontend:** [Frontend, Sema and LSP](proposals/frontend-sema-lsp.md),
   [10M-LOC build scale](proposals/ten-million-loc-build-scale.md),
-  [Debugger](proposals/debugger.md), [REPL](proposals/repl.md),
+  [Debugger extensions](proposals/debugger.md), [REPL](proposals/repl.md),
   [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
 - **Language & runtime:** [Host interop and async](proposals/host-interop-and-async.md),

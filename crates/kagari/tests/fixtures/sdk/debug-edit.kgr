@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    var score = 40;
+    val read = || score;
+    read() + 2
+}

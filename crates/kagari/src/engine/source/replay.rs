@@ -16,10 +16,13 @@ use crate::{
     module,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::{CompactArtifact, PackageBytes};
+use kagari_bytecode::artifact::{AdmissionMode, CompactArtifact, PackageBytes};
 use kagari_compiler::source::admission::Baseline;
+use kagari_mir::passes::OptLevel;
 use kagari_sema::db::ProjectView;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use kagari_source::source_database::SourceSnapshot;
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
@@ -66,7 +69,8 @@ impl Capture {
             .compilation_input(NonZeroUsize::MIN, cancel)?
             .baseline(cancel)
             .map_err(CheckedModule::admission_error)?;
-        Ok(Arc::new(candidate.installed(admission)))
+        let level = ArtifactOptions::default().lowering.optimization.level;
+        Ok(Arc::new(candidate.installed(admission, level)))
     }
 }
 
@@ -75,6 +79,7 @@ pub(crate) struct Replay {
     origin: Origin,
     snapshot: ProjectView,
     admission: Baseline,
+    level: OptLevel,
 }
 
 pub(crate) struct Edit {
@@ -104,6 +109,15 @@ impl Edit {
 struct Candidate(CheckedModule, Origin, ProjectView);
 
 impl Engine {
+    fn artifact_options(&self, cancel: &CancellationToken) -> ArtifactOptions {
+        let options = ArtifactOptions::with_policy(self.0.overflow, cancel);
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+        if self.0.debug_server.is_some() {
+            return options.debuggable();
+        }
+        options
+    }
+
     /// Open an independent analysis session with this engine's provider profile.
     pub fn source_session(&self, root: Option<&str>) -> Result<SourceSession> {
         Ok(SourceSession::new(root, self.0.providers.clone())?)
@@ -217,16 +231,22 @@ impl Engine {
         cancel.check()?;
         let mut location = Location::project(path.as_ref())?;
         location.cache = self.0.cache.clone();
+        // Serialized deliveries cannot carry compiler-authorized local edits.
+        // Keep the policy on the location so disk reloads also skip this store.
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+        if self.0.debug_server.is_some() {
+            location.cache = Default::default();
+        }
         let session = self.source_session(Some("/"))?;
         let inputs =
             PackageBuildInput::capture(&session, &location.capture(None, cancel)?, cancel)?;
         let mut cache = Request::open(
             &location.cache,
-            self.0.overflow,
+            &self.artifact_options(cancel),
             &location.directory,
             &session,
             &inputs,
-            cancel,
+            AdmissionMode::Tooling,
         )?;
         if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
             let inner = self.0.engine.link(verified, cancel)?;
@@ -235,7 +255,13 @@ impl Engine {
                 inputs,
                 providers: session.source_providers,
             }));
-            return Ok(Program::new(inner, self.0.limits, Some(source)));
+            return Ok(Program::new(
+                inner,
+                self,
+                Some(source),
+                #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+                None,
+            ));
         }
         cancel.check()?;
         let queries = cache
@@ -273,7 +299,7 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         Ok(self
             .document(text, cancel)?
-            .artifact(self.0.overflow, cancel)?
+            .artifact(self.artifact_options(cancel))?
             .to_bytes(cancel)?)
     }
 
@@ -291,7 +317,7 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         Ok(self
             .document(text, cancel)?
-            .artifact(self.0.overflow, cancel)?
+            .artifact(self.artifact_options(cancel))?
             .to_application_bytes(cancel)?)
     }
 
@@ -309,7 +335,7 @@ impl Engine {
     ) -> Result<Vec<PackageBytes>> {
         Ok(self
             .project(manifest.as_ref(), cancel)?
-            .artifact(self.0.overflow, cancel)?
+            .artifact(self.artifact_options(cancel))?
             .to_packages(cancel)?)
     }
 
@@ -326,26 +352,24 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         Ok(self
             .project(manifest.as_ref(), cancel)?
-            .artifact(self.0.overflow, cancel)?
+            .artifact(self.artifact_options(cancel))?
             .to_application_bytes(cancel)?)
     }
 }
 
 impl Candidate {
-    fn artifact(
-        self,
-        overflow: OverflowPolicy,
-        cancel: &CancellationToken,
-    ) -> Result<CompactArtifact> {
+    fn artifact(self, options: ArtifactOptions) -> Result<CompactArtifact> {
         drop(self.2);
-        Ok(exports::export(
-            &self.0,
-            ArtifactOptions::with_policy(overflow, cancel),
-        )?)
+        Ok(exports::export(&self.0, options)?)
     }
 }
 
 impl Replay {
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    pub(crate) fn debug_sources(&self) -> &SourceSnapshot {
+        self.snapshot.physical_sources()
+    }
+
     fn edited(
         &self,
         edits: impl IntoIterator<Item = SourceEdit>,

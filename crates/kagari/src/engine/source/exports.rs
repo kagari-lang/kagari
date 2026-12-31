@@ -15,7 +15,7 @@ use kagari_base::{
 };
 use kagari_bytecode::source_package::{SourceDocument, SourcePackage};
 use kagari_bytecode::{
-    artifact::{CompactArtifact, CompactArtifactError, PackageBytes},
+    artifact::{AdmissionMode, CompactArtifact, CompactArtifactError, PackageBytes},
     source_package::SourcePackageError,
     verify::VerifiedCompactProgram,
 };
@@ -26,7 +26,7 @@ use kagari_exec::{
     declarations::executable::ExecutableModule,
     source::{checked_text_fingerprint, manifest::SourceManifest},
 };
-use kagari_mir::passes::PassOptions;
+use kagari_mir::passes::{OptLevel, PassOptions};
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -75,6 +75,24 @@ impl ArtifactOptions {
         options.lowering.overflow = overflow;
         options.lowering.cancel = cancel.clone();
         options
+    }
+
+    /// Preserve inspectable locals without changing overflow checks or retaining source text.
+    #[must_use]
+    pub fn debuggable(mut self) -> Self {
+        self.lowering.optimization.level = OptLevel::Debug;
+        self
+    }
+
+    /// Effective output policy for local delivery caches, not executable identity
+    /// or a substitute for checking the delivery on admission.
+    pub fn cache_policy(&self, admission: AdmissionMode) -> [u8; 4] {
+        [
+            u8::from(self.lowering.overflow.is_checked()),
+            self.lowering.optimization.level as u8,
+            u8::from(self.retain_source),
+            admission as u8,
+        ]
     }
 
     /// Override the script profile for ordinary integer arithmetic.

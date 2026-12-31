@@ -201,6 +201,7 @@ fn release_bypasses_authored_copies_only_when_the_leader_dominates() {
         span: Span::new(1, 3),
         ty: int(1).ty,
         is_parameter: false,
+        mutable: false,
     });
     function.debug.lexical_scopes.push(MirLexicalScope {
         parent: Some(0),

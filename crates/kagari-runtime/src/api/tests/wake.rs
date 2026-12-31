@@ -21,6 +21,8 @@ use crate::{
 };
 
 use super::{compile, stripped};
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use crate::debugger::{DebugCommand, DebugError, DebugEvent, InspectQuery, Page, StopReason};
 
 const URI: &str = "compact-kernel-async-reload.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-async-reload.kgr");
@@ -48,6 +50,113 @@ fn delayed_program() -> (Program, Delayed) {
         .bind_async::<(FutureRoot<i32>, bool), i32>("delayed")
         .unwrap();
     (program, delayed)
+}
+
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+#[test]
+fn debugger_watchdog_interrupts_only_the_stopped_drive_on_shared_code() {
+    let (program, delayed) = delayed_program();
+    let shared = program.into_shared();
+    let [mut watched, mut peer] = [(); 2].map(|()| shared.runtime(RuntimeLimits::default()));
+    let [(active, first), (queued, second)] = [(); 2].map(|()| {
+        let (gate, done) = watched.pending::<i32>().unwrap();
+        (watched.submit(delayed, (&gate, false)).unwrap(), done)
+    });
+    let (gate, finish_peer) = peer.pending::<i32>().unwrap();
+    let sibling = peer.submit(delayed, (&gate, false)).unwrap();
+    for actor in [&mut watched, &mut peer] {
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    }
+    assert!(first.complete(1).unwrap());
+    assert!(second.complete(2).unwrap());
+    assert!(finish_peer.complete(3).unwrap());
+
+    let left = watched.listen_debugger();
+    let right = peer.listen_debugger();
+    left.send(DebugCommand::Attach).unwrap();
+    left.send(DebugCommand::Pause).unwrap();
+    let watchdog = watched.arm_watchdog();
+    let interrupted = thread::spawn(move || {
+        assert!(
+            matches!(watched.drive_ready(), Err(error) if matches!(error.fault, Fault::Cancelled))
+        );
+        watched
+    });
+    let DebugEvent::Stopped {
+        id,
+        reason,
+        site,
+        thread: active_thread,
+        ..
+    } = left.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
+    assert_eq!(reason, StopReason::Pause);
+    right.send(DebugCommand::Attach).unwrap();
+    right
+        .send(DebugCommand::SetBreakpoints(vec![site]))
+        .unwrap();
+    let other = thread::spawn(move || peer.drive_ready());
+    let DebugEvent::Stopped {
+        id: peer_id,
+        reason,
+        site: peer_site,
+        thread: peer_thread,
+        ..
+    } = right.recv().unwrap()
+    else {
+        panic!("unexpected log output")
+    };
+    assert_eq!((reason, peer_site), (StopReason::Breakpoint, site));
+    assert_ne!(id, peer_id);
+    assert_eq!(active_thread.kind(), peer_thread.kind());
+    assert_ne!(active_thread, peer_thread);
+    assert!(matches!(
+        left.inspect(
+            id,
+            InspectQuery::ThreadStack {
+                thread: peer_thread,
+                page: Page { start: 0, count: 1 }
+            }
+        ),
+        Err(DebugError::Unavailable)
+    ));
+    assert_eq!(
+        left.send(DebugCommand::Continue(peer_id)),
+        Err(DebugError::StaleStop)
+    );
+    assert_eq!(
+        right.send(DebugCommand::Continue(id)),
+        Err(DebugError::StaleStop)
+    );
+    assert!(active.outcome().is_none() && queued.outcome().is_none());
+    watchdog.expire();
+    let mut watched = interrupted.join().unwrap();
+    let outcome = active.outcome().unwrap();
+    let error = outcome.result().unwrap_err();
+    assert!(matches!(error.fault, Fault::Cancelled));
+    let origin = error.location().unwrap();
+    assert_eq!(
+        (origin.image_id(), origin.body_index(), origin.word_pc()),
+        (site.image_id, site.body_index, site.pc)
+    );
+    assert_eq!(
+        left.send(DebugCommand::Continue(id)),
+        Err(DebugError::StaleStop)
+    );
+    assert!(queued.outcome().is_none());
+
+    // Only the peer has this breakpoint. A fresh drive crosses the same PC
+    // without inheriting either the breakpoint or the previous watchdog.
+    let recovery = thread::spawn(move || watched.drive_ready());
+    assert_eq!(left.recv(), Err(DebugError::Closed));
+    assert_eq!(recovery.join().unwrap().unwrap(), DriveStatus::Idle);
+    assert_eq!(queued.outcome().unwrap().result().unwrap(), 112);
+    assert!(sibling.outcome().is_none());
+    right.send(DebugCommand::Continue(peer_id)).unwrap();
+    assert_eq!(other.join().unwrap().unwrap(), DriveStatus::Idle);
+    assert_eq!(sibling.outcome().unwrap().result().unwrap(), 113);
 }
 
 #[test]

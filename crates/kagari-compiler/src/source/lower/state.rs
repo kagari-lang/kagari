@@ -163,15 +163,16 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
                 name: param.name.clone(),
                 ty,
             });
+            let binding = input
+                .and_then(|input| input.binding(BindingId::Parameter(param.id)))
+                .ok_or(MirLoweringError::MissingBinding("parameter source binding"))?;
             function.debug.locals.push(MirLocalDebugInfo {
                 local,
-                name: param.name.clone(),
-                span: input
-                    .and_then(|input| input.binding(BindingId::Parameter(param.id)))
-                    .ok_or(MirLoweringError::MissingBinding("parameter source binding"))?
-                    .span,
+                name: binding.name.to_owned(),
+                span: binding.span,
                 ty,
                 is_parameter: true,
+                mutable: binding.writeability.is_var(),
             });
             function.params.push(MirParameter {
                 name: param.name.clone(),
@@ -389,6 +390,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         name: String,
         semantic: Ty,
         span: Span,
+        mutable: bool,
         carrier: Option<MirCarrier>,
     ) -> LocalId {
         let ty = slot_representation(&semantic, carrier);
@@ -403,6 +405,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             span,
             ty,
             is_parameter: false,
+            mutable,
         });
         self.function.semantic.locals.insert(id.index(), semantic);
         if let Some(carrier) = carrier {
@@ -416,9 +419,10 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         name: String,
         semantic: Ty,
         span: Span,
+        mutable: bool,
         carrier: Option<MirCarrier>,
     ) -> LocalId {
-        let local = self.alloc_local(name.clone(), semantic.clone(), span, carrier);
+        let local = self.alloc_local(name.clone(), semantic.clone(), span, mutable, carrier);
         self.function.debug.locals[local.index()].is_parameter = true;
         self.function
             .semantic

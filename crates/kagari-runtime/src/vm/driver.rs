@@ -44,6 +44,8 @@ use super::{
 };
 #[cfg(test)]
 use super::{InstructionObserver, scratch::Scratch};
+#[cfg(feature = "debugger")]
+use crate::debugger::{DebugController, DebugError, DebugRun, ThreadState};
 use crate::{
     code::{PreparedFunc, Selection},
     heap::{GcHeap, GcSlot, roots::Root},
@@ -195,6 +197,8 @@ struct ParkedWait {
     // registration is gone. A script Task wait never retires its producer.
     _registration: Option<Registration>,
     pending: PendingAwait,
+    #[cfg(feature = "debugger")]
+    debug: Option<Box<DebugRun>>,
 }
 
 enum SliceOutcome {
@@ -454,6 +458,51 @@ impl TaskRuntime {
         } else {
             DriveStatus::Waiting
         }
+    }
+}
+
+#[cfg(feature = "debugger")]
+impl TaskRuntime {
+    // The driver removes the executing ticket before lending us to Execution.
+    pub(super) fn debug_tasks(&self) -> impl ExactSizeIterator<Item = (TaskId, ThreadState)> + '_ {
+        self.tasks.iter().map(|(&id, task)| {
+            let state = match task
+                .phase
+                .as_ref()
+                .expect("scheduler owns an inactive task")
+            {
+                Phase::Entry(_) | Phase::Cold(_) => ThreadState::Cold,
+                Phase::Endpoint(_) => ThreadState::Endpoint,
+                Phase::Pair(_) => ThreadState::Pair,
+                Phase::Waiting { .. } => ThreadState::Waiting,
+            };
+            (id, state)
+        })
+    }
+
+    pub(super) fn debug_chain(&self, id: TaskId) -> Option<&ParkedChain> {
+        match self.tasks.get(&id)?.phase.as_ref()? {
+            Phase::Waiting { chain, .. } => Some(chain),
+            _ => None,
+        }
+    }
+
+    pub(super) fn debug_stack(
+        &mut self,
+        id: TaskId,
+    ) -> Result<Option<(&ParkedChain, &DebugRun)>, DebugError> {
+        let phase = self
+            .tasks
+            .get_mut(&id)
+            .and_then(|task| task.phase.as_mut())
+            .ok_or(DebugError::Unavailable)?;
+        let Phase::Waiting { chain, wait } = phase else {
+            return Ok(None);
+        };
+        // Listening may have started between drives, after this task parked.
+        let run = wait.debug.get_or_insert_default();
+        run.sync_frames(chain.requirements().1)?;
+        Ok(Some((chain, run)))
     }
 }
 
@@ -736,7 +785,7 @@ impl Task {
         };
         let phase = dispatch
             .phase
-            .as_ref()
+            .as_mut()
             .expect("task dispatched once per turn");
         if cancel.check().is_err() {
             return SliceOutcome::Terminal(Err(ExecutionError {
@@ -766,6 +815,8 @@ impl Task {
             } else {
                 None
             },
+            #[cfg(feature = "debugger")]
+            debugger: DebugController::active(&mut vm.debugger),
             observation: vm.observation.as_mut(),
             limits: vm.limits,
             cancel,
@@ -774,6 +825,15 @@ impl Task {
                 .as_mut()
                 .map(|observe| observe as &mut InstructionObserver<'_>),
         };
+        #[cfg(feature = "debugger")]
+        if let Some(debugger) = &mut execution.debugger {
+            debugger.scheduled(self.ticket.id());
+            if let Phase::Waiting { wait, .. } = phase
+                && let Some(run) = wait.debug.take()
+            {
+                debugger.restore(*run);
+            }
+        }
         let mut origin = FaultOrigin::Instruction;
         if let Err(fault) = self.resume(&mut execution, phase) {
             return SliceOutcome::Terminal(Err(execution_error(
@@ -842,6 +902,14 @@ impl Task {
             Phase::Waiting { chain, wait } => {
                 chain.restore(execution)?;
                 execution.cancel.check().map_err(|_| Fault::Cancelled)?;
+                // A late listener may have no saved activations. The restored banks
+                // are published even if the await traps before the next instruction.
+                #[cfg(feature = "debugger")]
+                if let Some(debugger) = &mut execution.debugger {
+                    debugger
+                        .sync_frames(execution.scratch.frames.len())
+                        .map_err(|_| Fault::AllocationFailure)?;
+                }
                 // Resume at the saved destination without re-running Await.
                 execution.resume_await(&wait.pending)
             }
@@ -878,6 +946,8 @@ impl Task {
             wait: ParkedWait {
                 _registration: registration,
                 pending,
+                #[cfg(feature = "debugger")]
+                debug: execution.debugger.as_deref_mut().map(DebugController::park),
             },
         })
     }
@@ -1065,6 +1135,8 @@ fn execution_error(
     origin: FaultOrigin,
     fallback: Option<Location>,
 ) -> ExecutionError {
+    #[cfg(feature = "debugger")]
+    execution.debug_trap(&fault, 0);
     let error = ExecutionError::at(fault, execution.location(origin).or(fallback));
     execution.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
     error

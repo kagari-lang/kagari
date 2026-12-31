@@ -4,6 +4,8 @@ mod checking;
 mod compact;
 mod contracts;
 mod create;
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+mod debugger;
 mod delivery;
 mod disassembly;
 mod explain;
@@ -141,6 +143,10 @@ fn run_cli(cli: Cli) -> Result<i32, CliError> {
         Command::ListRules => explain::list_rules(),
         Command::Explain { query } => explain::run(&query),
         Command::Compile(compiler) => compiler.run(cli.output),
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+        Command::Dap => debugger::stdio(),
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+        Command::Debug { path, listen } => debugger::tcp(&path, listen),
         Command::RunSource { source, script } => {
             require_run_target(&source, false)?;
             return compact::run_source(

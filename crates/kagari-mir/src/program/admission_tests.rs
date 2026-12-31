@@ -580,6 +580,7 @@ fn host_field_modules() -> [MirModule; 2] {
         name: "arg0".into(),
         ty,
         is_parameter: true,
+        mutable: false,
         span: Default::default(),
     });
     function.semantic.params.insert(0, host.clone());

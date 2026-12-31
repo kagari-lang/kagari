@@ -12,7 +12,7 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(manifest.license, 'MIT OR Apache-2.0');
   assert.equal(manifest.engines.vscode, '^1.142.0');
   assert.equal(manifest.main, './dist/extension.cjs');
-  assert.deepEqual(manifest.activationEvents, ['onLanguage:kagari']);
+  assert.deepEqual(manifest.activationEvents, ['onLanguage:kagari', 'onDebugResolve:kagari']);
   assert.deepEqual(manifest.extensionKind, ['workspace']);
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false);
   assert.ok(manifest.dependencies['vscode-languageclient']);
@@ -66,6 +66,32 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(settings['kagari.codeLens.references'].default, false);
   assert.equal(settings['kagari.codeLens.implementations'].default, false);
   assert.equal(settings['kagari.checkOnSave.mode'].default, 'inProcess');
+});
+
+test('debug configurations launch local programs or attach to a separate DAP endpoint', async () => {
+  const { categories, contributes } = await json('package.json');
+  assert.ok(categories.includes('Debuggers'));
+  assert.deepEqual(contributes.breakpoints, [{ language: 'kagari' }]);
+  const [adapter] = contributes.debuggers;
+  assert.equal(adapter.type, 'kagari');
+  assert.deepEqual(adapter.languages, ['kagari']);
+  const { launch, attach } = adapter.configurationAttributes;
+  assert.deepEqual(launch.required, ['program']);
+  assert.equal(launch.properties.program.default, '${file}');
+  assert.equal(launch.properties.stopOnEntry.type, 'boolean');
+  assert.equal(launch.properties.stopOnEntry.default, false);
+  assert.deepEqual(attach.required, ['address']);
+  assert.equal(attach.properties.address.type, 'string');
+  const [run, connect] = adapter.initialConfigurations;
+  assert.deepEqual(run, { name: 'Kagari: Launch Current File', type: 'kagari', request: 'launch',
+    program: '${file}', stopOnEntry: false });
+  assert.deepEqual(connect, { name: 'Kagari: Attach', type: 'kagari', request: 'attach', address: '127.0.0.1:4711' });
+  const snippets = adapter.configurationSnippets.map(({ body }) => body);
+  assert.deepEqual(snippets, [{ ...run, program: '^"\\${file}"' }, { ...connect, address: '${1:127.0.0.1:4711}' }]);
+  const settings = contributes.configuration.properties;
+  assert.equal(settings['kagari.debug.kgPath'].scope, 'machine');
+  assert.equal(settings['kagari.debug.kgPath'].default, '');
+  assert.match(settings['kagari.server.debugTcpAddress'].description, /LSP only/);
 });
 
 test('editing configuration pairs only supported delimiters and respects lexical categories', async () => {

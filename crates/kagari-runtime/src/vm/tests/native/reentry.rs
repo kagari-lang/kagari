@@ -301,6 +301,8 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     })
     .reenter_named(run, &[])
@@ -389,6 +391,8 @@ fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
         cancel: &cancel,
         host: None,
         tasks: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     };
     let base = execution.heap.scoped_base();

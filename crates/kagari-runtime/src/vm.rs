@@ -14,6 +14,8 @@ mod frame;
 pub(crate) mod futures;
 mod hashing;
 mod host;
+#[cfg(feature = "debugger")]
+pub(crate) mod inspect;
 mod interfaces;
 mod jit;
 pub(crate) mod native;
@@ -77,6 +79,8 @@ use super::{
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
 };
+#[cfg(feature = "debugger")]
+use crate::debugger::{DebugController, DebugEndpoint, DebugSources, InspectPolicy};
 
 /// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
@@ -462,6 +466,8 @@ pub(super) struct Vm {
     host: Option<HostStore>,
     tasks: Option<Box<driver::TaskRuntime>>,
     native: ActorNative,
+    #[cfg(feature = "debugger")]
+    debugger: Option<Box<DebugController>>,
     observation: Option<BackendCounts>,
     limits: RuntimeLimits,
     pub(super) conversion_limits: ConversionLimits,
@@ -498,6 +504,25 @@ impl ActorData {
 }
 
 impl Vm {
+    #[cfg(feature = "debugger")]
+    pub(crate) fn listen_debugger(&mut self, policy: InspectPolicy) -> DebugEndpoint {
+        let (controller, endpoint) = DebugController::listen(policy);
+        self.debugger = Some(controller);
+        endpoint
+    }
+
+    #[cfg(feature = "debugger")]
+    pub(crate) fn listen_debugger_with_sources(
+        &mut self,
+        policy: InspectPolicy,
+        sources: impl DebugSources,
+    ) -> DebugEndpoint {
+        let (mut controller, endpoint) = DebugController::listen(policy);
+        controller.set_sources(sources);
+        self.debugger = Some(controller);
+        endpoint
+    }
+
     pub(super) fn actor(shared: Arc<SharedProgram>, limits: RuntimeLimits) -> Self {
         let active = shared.snapshot();
         let host = active.host_bindings().map(HostStore::new);
@@ -509,6 +534,8 @@ impl Vm {
             shared: Some(shared),
             statics: StaticCells::default(),
             dedicated: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             host,
             tasks: None,
             native: ActorNative::default(),
@@ -530,6 +557,8 @@ impl Vm {
             shared: None,
             statics: StaticCells::default(),
             dedicated: Some(Box::default()),
+            #[cfg(feature = "debugger")]
+            debugger: None,
             host,
             tasks: None,
             native: ActorNative::default(),
@@ -646,6 +675,10 @@ impl Vm {
                 revision,
                 native: None,
             };
+            #[cfg(feature = "debugger")]
+            if let Some(controller) = &mut self.debugger {
+                controller.adopt(&self.view.revision.code);
+            }
         }
         if let Some(cache) = self.view.revision.compiled.backend() {
             cache.refresh(&mut self.view.native);
@@ -717,6 +750,8 @@ impl Vm {
             host: self.host.as_mut().map(HostStore::access),
             tasks: self.tasks.as_deref_mut(),
             native: self.native.begin(&self.view),
+            #[cfg(feature = "debugger")]
+            debugger: DebugController::active(&mut self.debugger),
             observation: self.observation.as_mut(),
             #[cfg(test)]
             before_instruction: None,
@@ -858,7 +893,7 @@ enum RunOutcome<T = Value> {
     Waiting(PendingAwait),
 }
 
-struct Execution<'a> {
+pub(crate) struct Execution<'a> {
     actor_data: &'a mut ActorData,
     image: &'a Revision,
     scratch: &'a mut Scratch,
@@ -872,6 +907,8 @@ struct Execution<'a> {
     // Synchronous entries and unobserved JIT scheduler drives carry this
     // capability through reentry. Only fresh synchronous frames may use it.
     native: Option<NativeActivation<'a>>,
+    #[cfg(feature = "debugger")]
+    debugger: Option<&'a mut DebugController>,
     observation: Option<&'a mut BackendCounts>,
     #[cfg(test)]
     before_instruction: Option<&'a mut InstructionObserver<'a>>,
@@ -938,6 +975,8 @@ impl<'a> Execution<'a> {
             .and_then(|()| self.run_sync(0, &mut fault_origin, Some(body)))
             .and_then(|returned| self.finish(returned));
         result.map_err(|fault| {
+            #[cfg(feature = "debugger")]
+            self.debug_trap(&fault, 0);
             let error = ExecutionError::at(fault, self.location(fault_origin));
             self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
             // Discard failed frames after recording the real initializer

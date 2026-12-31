@@ -9,6 +9,8 @@ mod arrays_strings;
 pub(super) mod async_execution;
 mod closures;
 mod control;
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+mod debugger;
 mod diagnostics;
 mod host;
 mod interfaces;
@@ -686,6 +688,8 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
         limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     };
     execution.enter(entry, &[Argument::Ref(&value)]).unwrap();
@@ -760,6 +764,8 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: None,
     };
     execution.enter(entry, &args).unwrap();
@@ -858,6 +864,8 @@ fn cancelled_reference_entry_obeys_execution_policy() {
         limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     };
     let result = execution.run(entry, &[Argument::Ref(&value)]);

@@ -4,7 +4,7 @@
 `SnippetCompiler` is available. The [roadmap](../../implementation-roadmap.md)
 owns activation of R01–R02. The proposed incremental console would share
 its snippet compiler with the
-[interactive debugger's Tier 2 expression evaluator](debugger.md#5-tier-1-and-deferred-tier-2-evaluation).
+[debugger's proposed Tier 2 evaluator](debugger.md#key-decisions-and-invariants).
 
 ## 1. Goals & Experience Target
 

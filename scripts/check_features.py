@@ -58,11 +58,7 @@ def check_library_source_boundaries(output: Path) -> None:
     print("Library source, project acquisition and source-free dependency graphs pass", flush=True)
 
 
-def check_shared_layer_boundaries(output: Path) -> None:
-    metadata = json.loads(subprocess.check_output([
-        "cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
-    ], cwd=ROOT, text=True))
-    workspace = {item["name"] for item in metadata["packages"]}
+def check_shared_layer_boundaries(output: Path, workspace: dict[str, dict]) -> None:
     base_tools = {"syntax", "source", "package", "format", "core-source", "std-source", "syntax-fuzz"}
     base_layer = base_tools | {"base"}
     hir_layer = {"base", "types", "syntax", "source", "hir"}
@@ -92,13 +88,13 @@ def check_shared_layer_boundaries(output: Path) -> None:
             output, label, f"kagari-{crate}", edges="normal,build",
             features=features, all_targets=True, offline=False,
         )
-        restricted = (packages & workspace) | {name for name in packages if name.startswith("kagari-")}
+        restricted = (packages & workspace.keys()) | {name for name in packages if name.startswith("kagari-")}
         # Sema already persists checked bodies with the slice-only codec.
         # Its consumers may reach that dependency only through Sema.
         if crate != "exec" and "kagari-sema" not in packages:
             restricted |= packages & {"postcard"}
         if crate not in {"sema", "exec"}:
-            owner = next(item for item in metadata["packages"] if item["name"] == f"kagari-{crate}")
+            owner = workspace[f"kagari-{crate}"]
             assert not any(d["name"] == "postcard" and d["kind"] != "dev" for d in owner["dependencies"]), crate
         unexpected = restricted - {f"kagari-{name}" for name in allowed_crates}
         if unexpected:
@@ -145,6 +141,101 @@ def check_semantic_feature_boundaries(output: Path) -> None:
     print(f"{len(cases)} semantic feature and test dependency graphs pass", flush=True)
 
 
+def read_feature_graph(
+    output: Path, label: str, package: str | None, features: tuple[str, ...], *,
+    target: str = "all", edges: str = "normal,build,features",
+) -> dict[str, set[str]]:
+    # No package selector resolves default-members together, including feature unification.
+    selection = ["-p", package] if package is not None else []
+    graph = subprocess.check_output([
+        "cargo", "tree", "--locked", "--offline", *selection, *features, "--target", target,
+        "--edges", edges, "--prefix", "none", "--format", "{p}|{f}",
+    ], cwd=ROOT, text=True, timeout=120)
+    (output / f"{label}-graph.log").write_text(graph)
+    enabled: dict[str, set[str]] = {}
+    for line in graph.splitlines():
+        owner, separator, names = line.partition("|")
+        if separator:
+            enabled.setdefault(owner.split()[0], set()).update(
+                filter(None, names.removesuffix(" (*)").split(",")))
+    roots = (package,) if package is not None else ("kagari-cli", "kagari")
+    for root in roots:
+        if root not in enabled:
+            raise AssertionError(f"{label}: missing graph root {root}")
+    return enabled
+
+
+def check_dap_boundary(output: Path, workspace: dict[str, dict]) -> None:
+    # Inspect declarations too: a tree alone misses inactive edges and merges duplicates.
+    if "kagari-dap" not in workspace:
+        raise AssertionError("missing kagari-dap workspace member")
+    deps = workspace["kagari-dap"]["dependencies"]
+    expected = {"kagari-runtime", "serde", "serde_json"}
+    if len(deps) != len(expected) or {d["name"] for d in deps} != expected:
+        raise AssertionError(f"kagari-dap: unexpected direct dependencies {deps}")
+    for dep in deps:
+        if dep["kind"] is not None or dep["optional"] or dep["target"] is not None:
+            raise AssertionError(f"kagari-dap: expected unconditional normal dependency {dep}")
+        if dep["name"] == "kagari-runtime" and set(dep["features"]) != {"debugger"}:
+            raise AssertionError(f"kagari-dap: expected only kagari-runtime/debugger, got {dep['features']}")
+    enabled = read_feature_graph(output, "dap-all", "kagari-dap", ("--all-features",),
+                                 edges="normal,build,dev,features")
+    leaked = {"kagari", "kagari-cli", "kagari-compiler", "kagari-stdlib"} & enabled.keys()
+    if leaked:
+        raise AssertionError(f"kagari-dap: forbidden dependencies {sorted(leaked)}")
+    runtime = enabled.get("kagari-runtime", set())
+    if runtime - {"default"} != {"debugger"}:
+        raise AssertionError(f"kagari-dap: expected resolved kagari-runtime/debugger only, got {sorted(runtime)}")
+
+
+def check_debugger_isolation(
+    label: str, enabled: dict[str, set[str]], *, mode: str | None = None,
+    wasm: bool = False, cancellation: bool = False,
+) -> None:
+    needs_dap = mode == "debug-server" and not wasm
+    if ("kagari-dap" in enabled) != needs_dap:
+        problem = "missing" if needs_dap else "unexpected"
+        raise AssertionError(f"{label}: {problem} kagari-dap dependency")
+    if "kagari-runtime" not in enabled:
+        raise AssertionError(f"{label}: kagari-runtime missing package")
+    expected = {}
+    if mode:
+        expected = {"kagari": {"debugger", mode}, "kagari-runtime": {"debugger"}}
+        if "kagari-cli" in enabled:
+            expected["kagari-cli"] = {mode}
+    for name, required in expected.items():
+        missing = required - enabled.get(name, set())
+        if missing:
+            raise AssertionError(f"{label}: {name} missing features {sorted(missing)}")
+
+    controlled = {"debugger", "debug-server"}
+    if not cancellation:
+        controlled.add("cancellation")
+    for name, features in enabled.items():
+        if name == "kagari" or name.startswith("kagari-"):
+            for feature in sorted((features & controlled) - expected.get(name, set())):
+                raise AssertionError(f"{label}: {name} {feature} unexpectedly enabled")
+
+
+def check_debugger_consumers(output: Path, host: str, frontend: set[str]) -> None:
+    # An all-target union catches default leaks, but cannot prove native-only transport.
+    for label, package in (("cli", "kagari-cli"), ("sdk", "kagari"), ("workspace", None)):
+        default = f"{label}-default"
+        check_debugger_isolation(default, read_feature_graph(output, default, package, ()))
+    for platform, target in (("native", host), ("wasm", "wasm32-unknown-unknown")):
+        for package, mode in (("kagari", "debugger"), ("kagari", "debug-server"), ("kagari-cli", "debug-server")):
+            label = f"{package}-{mode}-{platform}"
+            features = ("--features", mode)
+            if package == "kagari":
+                features = ("--no-default-features", *features)
+            enabled = read_feature_graph(output, label, package, features, target=target)
+            check_debugger_isolation(label, enabled, mode=mode, wasm=platform == "wasm")
+            if package == "kagari":
+                leaked = enabled.keys() & (frontend | {"kagari-cli", "kagari-stdlib", "kagari-format", "kagari-lint"})
+                if leaked:
+                    raise AssertionError(f"{label}: forbidden dependencies {sorted(leaked)}")
+
+
 def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: set[str]) -> None:
     shared = {"kagari-runtime", "kagari-core-image", "kagari-image-data", "kagari-bytecode", "kagari-exec"}
     backend = {"kagari-codegen", "kagari-codegen-cranelift"}
@@ -154,10 +245,15 @@ def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: se
         ("source-free-jit", ("--features", "jit"), backend | {"cranelift-jit"}, (compiling - backend) | {"libloading"}),
     )
     for label, features, required, forbidden in cases:
-        packages = read_workspace_graph(
-            output, f"sdk-{label}", "kagari", edges="normal,build",
-            features=("--no-default-features", *features), all_targets=True, offline=False,
-        )
+        if label == "interpreted":
+            enabled = read_feature_graph(output, "sdk-interpreted", "kagari", ("--no-default-features",))
+            check_debugger_isolation("sdk-interpreted", enabled)
+            packages = set(enabled)
+        else:
+            packages = read_workspace_graph(
+                output, f"sdk-{label}", "kagari", edges="normal,build",
+                features=("--no-default-features", *features), all_targets=True, offline=False,
+            )
         missing = (shared | required) - packages
         unexpected = packages & (source | forbidden | {"kagari-stdlib", "kagari-format", "kagari-lint"})
         if label != "source-free-jit":
@@ -174,25 +270,15 @@ def check_web_cancellation_boundaries(output: Path) -> None:
         "kagari-codegen-llvm",
     }
     cases = (
-        ("source", ("--features", "source"), False, True),
-        ("artifact-only", (), False, False),
-        ("source-cancellation", ("--features", "source,cancellation"), True, True),
-        ("artifact-only-cancellation", ("--features", "cancellation"), True, False),
+        ("source", ("--no-default-features", "--features", "source"), False, True),
+        ("artifact-only", ("--no-default-features",), False, False),
+        ("source-cancellation", ("--no-default-features", "--features", "source,cancellation"), True, True),
+        ("artifact-only-cancellation", ("--no-default-features", "--features", "cancellation"), True, False),
+        ("default", (), False, True),
     )
     for label, features, expect_cancel, expect_source in cases:
-        graph = subprocess.check_output([
-            "cargo", "tree", "--locked", "--offline", "-p", "kagari-web",
-            "--no-default-features", *features, "--target", "wasm32-unknown-unknown",
-            "--edges", "normal,build,features", "--prefix", "none", "--format", "{p}|{f}",
-        ], cwd=ROOT, text=True, timeout=120)
-        (output / f"web-{label}-cancellation-graph.log").write_text(graph)
-        enabled: dict[str, set[str]] = {}
-        for line in graph.splitlines():
-            package, separator, feature_names = line.partition("|")
-            if separator:
-                enabled.setdefault(package.split()[0], set()).update(
-                    feature_names.removesuffix(" (*)").split(","))
-        assert "kagari-web" in enabled, (label, "missing Web graph root")
+        enabled = read_feature_graph(output, f"web-{label}-cancellation", "kagari-web", features,
+                                     target="wasm32-unknown-unknown")
         required = ["kagari-runtime", "kagari-exec", "kagari-stdlib"]
         if expect_source:
             required.append("kagari")
@@ -203,6 +289,7 @@ def check_web_cancellation_boundaries(output: Path) -> None:
                 assert has_cancel, (label, package, "cancellation disabled")
             else:
                 assert not has_cancel, (label, package, "cancellation unexpectedly enabled")
+        check_debugger_isolation(f"web-{label}", enabled, cancellation=expect_cancel)
         if expect_source:
             assert {"kagari", "kagari-compiler", "kagari-source"} <= enabled.keys(), (label, "missing source graph")
         else:
@@ -222,15 +309,21 @@ def check_executable_boundaries(output: Path = OUTPUT) -> set[str]:
             output, f"{crate}-all-production", f"kagari-{crate}", edges="normal,build",
             features=("--all-features",), all_targets=True,
         )
-        leaked = packages & (source | {"kagari-mir", "kagari-compiler", "kagari-format", "kagari-lint"})
+        leaked = packages & (source | {"kagari-mir", "kagari-compiler", "kagari-format", "kagari-lint", "kagari-dap"})
         if leaked:
-            raise RuntimeError(f"{crate} links frontend crates {sorted(leaked)}")
+            raise RuntimeError(f"{crate} links forbidden crates {sorted(leaked)}")
     return source
 
 
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
     source = check_executable_boundaries(output)
-    check_shared_layer_boundaries(output)
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
+    ], cwd=ROOT, text=True))
+    workspace = {item["name"]: item for item in metadata["packages"]}
+    check_dap_boundary(output, workspace)
+
+    check_shared_layer_boundaries(output, workspace)
     check_semantic_feature_boundaries(output)
     check_library_source_boundaries(output)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
@@ -259,6 +352,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     host = next(line.removeprefix("host: ") for line in subprocess.check_output(
         ["rustc", "-vV"], cwd=ROOT, text=True,
     ).splitlines() if line.startswith("host: "))
+    check_debugger_consumers(output, host, source | compiling)
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
         "--filter-platform", host,
@@ -297,7 +391,10 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
     ]
     minimal = mode in {"numeric", "core", "conversions", "standard", "native-enums", "jit"}
     if mode == "jit":
-        lines += ['jit = ["kagari/jit"]', 'cancellation = ["kagari/cancellation"]']
+        # jit_artifact asserts both the Runtime entry and the private machine
+        # call to answer. Only this diagnostic consumer counts private calls.
+        lines += ['jit = ["kagari/jit", "kagari/jit-entry-counts"]',
+                  'cancellation = ["kagari/cancellation"]']
     if mode == "conversions":
         lines += ['stdlib = ["kagari/source", "kagari/stdlib", "dep:kagari-source"]']
     if mode == "native-enums":

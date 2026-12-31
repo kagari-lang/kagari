@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    val score = 40;
+    score + 2
+}

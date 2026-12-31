@@ -232,7 +232,12 @@ impl Compiler {
             .contracts
             .bind(&mut session, Path::new("."), None, cancel)?;
         let libraries = self.libraries.capture(cancel)?;
-        let options = self.script.options(cancel);
+        let mut options = self.script.options(cancel);
+        let primary = self.kind.primary();
+        options.retain_source = primary != Emit::Unit
+            && paths.contains_key(&primary)
+            && !self.single_file
+            && !self.strip_debug;
         let overflow = options.lowering.overflow;
         let capture = unit
             .capture_driver()
@@ -247,7 +252,7 @@ impl Compiler {
             && paths.keys().any(|slot| slot.cacheable())
         {
             let fingerprint = capture.fingerprint(cancel).map_err(embedding_error)?;
-            Some(Cache::open(dir, self, &fingerprint, paths, cancel)?)
+            Some(Cache::open(dir, self, &fingerprint, paths, &options)?)
         } else {
             None
         };
@@ -307,7 +312,7 @@ impl Compiler {
                 && let Some(kind) = self.kind.artifact()
             {
                 let artifact = lowered
-                    .into_artifact(!self.single_file && !self.strip_debug)
+                    .into_artifact(options.retain_source)
                     .map_err(embedding_error)?;
                 let delivery = Delivery::standalone(
                     &artifact,

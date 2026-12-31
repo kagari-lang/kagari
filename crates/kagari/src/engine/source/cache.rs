@@ -4,7 +4,9 @@
 mod identity;
 mod store;
 
-use super::{SourceSession, driver::incremental::QueryInputs, exports::exact_packages};
+use super::{
+    ArtifactOptions, SourceSession, driver::incremental::QueryInputs, exports::exact_packages,
+};
 use crate::{Result, engine::packages::PackageBuildInput};
 use identity::Identity;
 use kagari_base::cancellation::CancellationToken;
@@ -13,7 +15,6 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
 };
 use kagari_sema::db::persistence::BodySession;
-use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -43,28 +44,31 @@ impl Policy {
 pub(crate) struct Request {
     ticket: Ticket,
     identity: Identity,
+    admission: AdmissionMode,
     generation: Vec<u8>,
 }
 
 impl Request {
     pub(super) fn open(
         policy: &Policy,
-        overflow: OverflowPolicy,
+        options: &ArtifactOptions,
         directory: &Path,
         session: &SourceSession,
         inputs: &PackageBuildInput,
-        cancel: &CancellationToken,
+        admission: AdmissionMode,
     ) -> Result<Option<Self>> {
         let root = match policy {
             Policy::Disabled => return Ok(None),
             Policy::Workspace => &directory.join("target/kagari"),
             Policy::Directory(root) => root,
         };
-        let identity = Identity::capture(session, inputs, overflow, cancel)?;
+        let identity = Identity::capture(session, inputs, options, admission)?;
+        let cancel = &options.lowering.cancel;
         Ok(
             Ticket::open(root, identity.scope, identity.exact, cancel)?.map(|ticket| Self {
                 ticket,
                 identity,
+                admission,
                 generation: Vec::new(),
             }),
         )
@@ -108,7 +112,7 @@ impl Request {
             input = tail;
         }
         let (root, deps) = packages.split_first()?;
-        admit(root, deps, AdmissionMode::Tooling, cancel).ok()
+        admit(root, deps, self.admission, cancel).ok()
     }
 
     pub(super) fn needs_refresh(&self) -> bool {

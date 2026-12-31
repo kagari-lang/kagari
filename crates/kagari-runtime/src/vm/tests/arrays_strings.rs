@@ -1,7 +1,7 @@
 use crate::code::tests::patch;
 use std::sync::Arc;
 
-use kagari_bytecode::program::{ConstantOperand, DebugLocal, TypedConstant};
+use kagari_bytecode::program::{ConstantOperand, DebugLocal, LocalKind, TypedConstant};
 
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
 
@@ -158,6 +158,9 @@ fn empty_product_reads_keep_faults_and_materialize_only_observable_results() {
         bank: SlotBank::Ref,
         slot: c as u16,
         pcs: get.next_pc as u32..body.words.len() as u32,
+        kind: LocalKind::Local,
+        mutable: false,
+        depth: 0,
     });
     let watched = verify(watched);
     assert_eq!(

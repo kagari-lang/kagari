@@ -20,7 +20,7 @@ use crate::{
     edit::rewrite,
     program::{
         CompactFunction, CompactModule, CompactProgram, ConstantOperand, DebugLocal, FuncDebugInfo,
-        ModuleRef, Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant,
+        LocalKind, ModuleRef, Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant,
         contract::{BodyRole, HostField, Key, Layout, ServiceRole, Shape},
         sections::{Diagnostics, Document},
     },
@@ -900,6 +900,9 @@ fn wide_loop() -> (CompactProgram, u32, u32, u32) {
         bank: SlotBank::Scalar,
         slot: 256,
         pcs: lp..ret + 1,
+        kind: LocalKind::Local,
+        mutable: true,
+        depth: 2,
     });
     (program, lp, ext, ret)
 }

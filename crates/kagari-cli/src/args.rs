@@ -21,6 +21,8 @@ use kagari_lint::{
     policy::{Level, Policy},
     registry::LintId,
 };
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use std::net::SocketAddr;
 use std::{
     ffi::{OsStr, OsString},
     num::NonZeroUsize,
@@ -144,6 +146,13 @@ pub(crate) enum Command {
     },
     Compile(Compiler),
     Watch(ProjectArgs),
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    Dap,
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    Debug {
+        path: PathBuf,
+        listen: SocketAddr,
+    },
     RunSource {
         source: PathBuf,
         script: ScriptBuild,
@@ -290,6 +299,19 @@ enum Operation {
     },
     /// Run a project, source file, bytecode package or application.
     Run(RunArgs),
+    /// Serve one DAP launch over stdio for a file under the current directory.
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    Dap,
+    /// Wait for a local debugger to attach and configure execution.
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    Debug {
+        /// A .kgr source, .kbc package or .kapp application.
+        #[arg(value_parser = file_path())]
+        path: PathBuf,
+        /// Loopback address. Port zero picks a free port and reports it on stderr.
+        #[arg(long, default_value = "127.0.0.1:0", value_name = "IP:PORT")]
+        listen: SocketAddr,
+    },
     /// Compile to a linkable bytecode package or a runnable application.
     Build(BuildArgs),
     /// Compile one explicit root without workspace or lockfile discovery.
@@ -794,6 +816,18 @@ impl Cli {
                 },
             ),
             Operation::Run(args) => return args.into_cli(),
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            Operation::Dap => (OutputOptions::default(), Command::Dap),
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            Operation::Debug { path, listen } => {
+                if !listen.ip().is_loopback() {
+                    return Err(Error::raw(
+                        ErrorKind::InvalidValue,
+                        "--listen requires a loopback address",
+                    ));
+                }
+                (OutputOptions::default(), Command::Debug { path, listen })
+            }
             Operation::Build(args) => (args.diagnostics, args.into_command()?),
             Operation::Compile {
                 compiler,

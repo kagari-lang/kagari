@@ -21,6 +21,8 @@ pub(super) struct StaticCells {
     cells: Vec<Cell>,
     #[cfg(test)]
     pub(super) fail_root_reserve: bool,
+    #[cfg(all(test, feature = "debugger"))]
+    pub(super) inspected_initializer: Option<u32>,
 }
 
 enum Cell {
@@ -92,6 +94,16 @@ impl Vm {
 }
 
 impl Execution<'_> {
+    #[cfg(all(test, feature = "debugger"))]
+    pub(super) fn record_inspected_initializer(&mut self) {
+        self.statics.inspected_initializer = self.scratch.frames.last().and_then(|frame| {
+            let ReturnTo::Static(slot) = frame.destination() else {
+                return None;
+            };
+            matches!(self.statics.cells[slot as usize], Cell::Initializing).then_some(slot)
+        });
+    }
+
     /// True when the access finished. Otherwise the caller stays at this PC
     /// until the admitted initializer returns and commits its Ready cell.
     pub(super) fn access_static(

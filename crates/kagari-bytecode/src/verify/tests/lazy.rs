@@ -2,7 +2,7 @@ use super::{call_fixture, wide_loop};
 use crate::{
     artifact::{AdmissionMode, admit},
     patch::Patch,
-    program::{CompactProgram, FuncDebugInfo, Origin},
+    program::{CompactProgram, FuncDebugInfo, LocalKind, Origin},
     verify::VerifiedCompactProgram,
     wire::{self, archive},
 };
@@ -186,6 +186,13 @@ fn malformed_positions_discard_even_an_independent_function_permanently() {
     for pcs in [0..lp, lp..lp, lp..poll, poll..ret, lp..ret + 2] {
         let mut bad = program.clone();
         bad.functions[1].debug.locals[0].pcs = pcs;
+        check(&bad);
+    }
+    for kind in [LocalKind::Parameter, LocalKind::Capture] {
+        let mut bad = program.clone();
+        let local = &mut bad.functions[1].debug.locals[0];
+        local.kind = kind;
+        local.depth = 1;
         check(&bad);
     }
     for (bank, slot) in [(SlotBank::Scalar, 257), (SlotBank::Ref, 0)] {

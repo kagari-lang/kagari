@@ -110,6 +110,8 @@ fn invalid_struct_store_reports_the_field_instruction_without_mutating_the_owner
         limits: vm.limits,
         cancel: &CancellationToken::default(),
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: None,
     };
     execution
@@ -229,6 +231,8 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             limits: vm.limits,
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: None,
         };
         execution
@@ -291,6 +295,8 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
             limits: vm.limits,
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: Some(&mut inject),
         };
         execution

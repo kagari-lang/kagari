@@ -106,6 +106,8 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
             limits,
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: Some(&mut observe),
         }
         .run(rotate, &args);
@@ -165,6 +167,8 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
             },
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: None,
         };
         execution

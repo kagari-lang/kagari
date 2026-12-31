@@ -14,7 +14,7 @@ use kagari_bytecode::{
 use kagari_compiler::source::admission::{Baseline, CheckedCompilation};
 use kagari_exec::ids::FunctionRef;
 use kagari_hir::hir::item::Item;
-use kagari_mir::program::MirChanges;
+use kagari_mir::{passes::OptLevel, program::MirChanges};
 use kagari_runtime::compact::{LinkError, Update, patch::PatchBase};
 use kagari_sema::resolver::resolved::ResolvedName;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -48,12 +48,13 @@ impl Candidate {
         error.into()
     }
 
-    pub(super) fn installed(self, admission: Baseline) -> Replay {
+    pub(super) fn installed(self, admission: Baseline, level: OptLevel) -> Replay {
         Replay {
             checked: self.0,
             origin: self.1,
             snapshot: self.2,
             admission,
+            level,
         }
     }
 
@@ -63,7 +64,7 @@ impl Candidate {
         cache: Option<Request>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        let options = ArtifactOptions::with_policy(engine.0.overflow, cancel);
+        let options = engine.artifact_options(cancel);
         self.2 = self.2.into_edit_base(cancel)?;
         let lowered = self.0.lower(&options.lowering)?;
         let admission = lowered
@@ -80,8 +81,15 @@ impl Candidate {
         if let Some(pending) = pending {
             pending.publish(cancel)?;
         }
-        let source = SourceState::checked(self.installed(admission));
-        Ok(Program::new(inner, engine.0.limits, Some(source)))
+        let source =
+            SourceState::checked(self.installed(admission, options.lowering.optimization.level));
+        Ok(Program::new(
+            inner,
+            engine,
+            Some(source),
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            None,
+        ))
     }
 }
 
@@ -94,7 +102,8 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<(Update, Replay)> {
         let (checked, changes) = edit.analysis.check_update(self.checked.program(), cancel)?;
-        let options = ArtifactOptions::with_policy(overflow, cancel);
+        let mut options = ArtifactOptions::with_policy(overflow, cancel);
+        options.lowering.optimization.level = self.level;
         let compilation = checked.admit_change(&self.admission, &changes, &options.lowering)?;
         // No caller can substitute a different row or grant between
         // the checked compiler's selection and its verification here.
@@ -116,7 +125,7 @@ impl Replay {
                 edit.origin,
                 edit.analysis.snapshot.into_edit_base(cancel)?,
             )
-            .installed(next),
+            .installed(next, self.level),
         ))
     }
 }

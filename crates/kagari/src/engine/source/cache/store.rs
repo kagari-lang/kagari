@@ -297,7 +297,27 @@ fn optional<T>(operation: impl FnOnce() -> Result<T, StoreError>) -> SdkResult<O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        ArtifactInput, DriveStatus, Engine, Runtime,
+        engine::{
+            packages::PackageBuildInput,
+            source::{ArtifactOptions, cache::Request, driver::Driver},
+        },
+    };
+    use kagari_bytecode::artifact::AdmissionMode;
+    #[cfg(feature = "debugger")]
+    use kagari_bytecode::program::Origin;
+    use kagari_mir::passes::OptLevel;
+    use kagari_package::{modules::VirtualSources, project::ProjectInputs};
+    #[cfg(feature = "debugger")]
+    use kagari_runtime::debugger::{
+        Breakpoint, DebugCommand, DebugError, DebugEvent, FrameOrigin, InspectQuery, InspectReply,
+        Page,
+    };
+    use rstest::rstest;
     use std::{fs, process};
+    #[cfg(feature = "debugger")]
+    use std::{ops::Range, thread};
 
     fn store_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -306,6 +326,209 @@ mod tests {
             .unwrap()
             .join("target")
             .join(format!("sdk-store-{}-{}", process::id(), fastrand::u64(..)))
+    }
+
+    fn run_observed(
+        mut actor: Runtime,
+        mode: AdmissionMode,
+        visible: bool,
+        cancel: &CancellationToken,
+    ) {
+        let task = actor.start_entry(cancel).unwrap();
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        let mut observed = false;
+        let mut watched = false;
+        #[cfg(feature = "debugger")]
+        let mut boundary = None;
+        let status = actor
+            .drive_observed(&mut |point| {
+                assert!(point.is_for(task.debug_target()));
+                assert!(point.resolve_origin(0, &cancelled).is_err());
+                let origin = point.resolve_origin(0, cancel).unwrap();
+                observed |= origin.is_some();
+                if mode == AdmissionMode::Execution {
+                    assert!(point.site(0).unwrap().origin.is_none());
+                } else {
+                    assert_eq!(origin, point.site(0).unwrap().origin);
+                }
+                #[cfg(feature = "debugger")]
+                let source = match origin {
+                    Some(Origin::Source { file, span }) => {
+                        let site = point.site(0).unwrap();
+                        let at = Breakpoint {
+                            image_id: site.image_id,
+                            body_index: site.body_index(),
+                            pc: site.pc,
+                        };
+                        Some((at, *file, span.clone()))
+                    }
+                    _ => None,
+                };
+                let score = point.watch(0, "score").unwrap();
+                #[cfg(feature = "debugger")]
+                if source.is_some() && (!visible || score.ty().is_some()) {
+                    boundary = source;
+                }
+                if score.ty().is_some() {
+                    assert_eq!(score.scalar::<i32>(), Some(40));
+                    watched = true;
+                }
+            })
+            .unwrap();
+        assert_eq!(status, DriveStatus::Idle);
+        assert!(observed);
+        assert_eq!(watched, visible);
+        assert_eq!(
+            task.outcome().unwrap().result().unwrap().scalar::<i32>(),
+            Some(42)
+        );
+        #[cfg(feature = "debugger")]
+        run_stopped(actor, boundary.expect("source boundary"), visible);
+    }
+
+    #[cfg(feature = "debugger")]
+    fn run_stopped(mut actor: Runtime, boundary: (Breakpoint, u32, Range<u32>), visible: bool) {
+        let (at, file, span) = boundary;
+        let endpoint = actor.listen_debugger();
+        endpoint.send(DebugCommand::Attach).unwrap();
+        endpoint
+            .send(DebugCommand::SetBreakpoints(vec![at]))
+            .unwrap();
+        let worker = thread::spawn(move || {
+            actor
+                .run_entry(&CancellationToken::default())
+                .unwrap()
+                .scalar::<i32>()
+        });
+        let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap() else {
+            panic!("expected a breakpoint");
+        };
+        assert_eq!(site, at);
+        let page = Page { start: 0, count: 1 };
+        let InspectReply::Stack { frames, .. } =
+            endpoint.inspect(id, InspectQuery::Stack(page)).unwrap()
+        else {
+            panic!("missing stack");
+        };
+        assert_eq!(frames[0].site, at);
+        assert!(
+            matches!(&frames[0].origin, Some(FrameOrigin::Source { file: f, span: s, .. }) if *f == file && *s == span)
+        );
+        let InspectReply::Variables { total, variables } = endpoint
+            .inspect(id, InspectQuery::Locals { depth: 0, page })
+            .unwrap()
+        else {
+            panic!("missing locals");
+        };
+        assert_eq!(total, usize::from(visible));
+        let score = endpoint.inspect(
+            id,
+            InspectQuery::Evaluate {
+                depth: 0,
+                expression: "score".into(),
+            },
+        );
+        if visible {
+            assert_eq!(variables[0].name, "score");
+            assert_eq!(variables[0].value, "40");
+            assert!(matches!(score, Ok(InspectReply::Evaluated(v)) if v == "40"));
+        } else {
+            assert!(variables.is_empty());
+            assert!(
+                matches!(score, Err(DebugError::Evaluation(e)) if e == "unknown or unavailable local")
+            );
+        }
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        assert_eq!(worker.join().unwrap(), Some(42));
+    }
+
+    #[rstest]
+    #[case::execution_first(false)]
+    #[case::debuggable_first(true)]
+    fn cached_delivery_isolates_optimization_and_admission(#[case] reverse: bool) {
+        let root = store_root();
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .with_compile_cache_dir(&root)
+            .build()
+            .unwrap();
+        let session = engine.source_session(Some("/")).unwrap();
+        let sources = VirtualSources::new(
+            [
+                (
+                    "Kagari.toml".into(),
+                    "[package]\nname='game'\nversion='1.0.0'".into(),
+                ),
+                (
+                    "src/lib.kgr".into(),
+                    include_str!("../../../../tests/fixtures/sdk/cache-watch.kgr").into(),
+                ),
+            ],
+            &cancel,
+        )
+        .unwrap()
+        .with_source_id("cache-watch")
+        .unwrap();
+        let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
+        let inputs = project.programs().values().next().unwrap();
+        let capture = PackageBuildInput::capture(&session, inputs, &cancel).unwrap();
+        let compile = |level| {
+            let mut options = ArtifactOptions::default();
+            options.lowering.optimization.level = level;
+            let artifact = Driver::default()
+                .build_package(&session, inputs, options, None)
+                .unwrap()
+                .into_artifact();
+            let bytes = artifact.to_bytes(&cancel).unwrap();
+            (level, artifact, bytes)
+        };
+        let release = compile(OptLevel::Release);
+        let debug = compile(OptLevel::Debug);
+        let mut cases = [
+            (&release, AdmissionMode::Execution),
+            (&debug, AdmissionMode::Execution),
+            (&release, AdmissionMode::Debuggable),
+            (&debug, AdmissionMode::Debuggable),
+        ];
+        if reverse {
+            cases.reverse();
+        }
+        let open = |level, mode| {
+            let mut options = ArtifactOptions::default();
+            options.lowering.optimization.level = level;
+            Request::open(&engine.0.cache, &options, &root, &session, &capture, mode)
+                .unwrap()
+                .unwrap()
+        };
+        let mut installed = Vec::new();
+        for ((level, artifact, bytes), mode) in cases {
+            let mut request = open(*level, mode);
+            assert!(request.load(&cancel).is_none());
+            let input = ArtifactInput::bytes(bytes);
+            let input = if mode == AdmissionMode::Debuggable {
+                input.debuggable()
+            } else {
+                input
+            };
+            let program = engine.load(input).unwrap();
+            let visible = *level == OptLevel::Debug && mode == AdmissionMode::Debuggable;
+            run_observed(program.actor(), mode, visible, &cancel);
+            installed.push((program, visible));
+            request.refresh(artifact, &cancel).unwrap();
+        }
+        for (((level, _, _), mode), (program, visible)) in cases.into_iter().zip(installed) {
+            let mut request = open(*level, mode);
+            let cached = request.load(&cancel).expect("independent warm delivery");
+            assert_eq!(
+                cached.diagnostics_preserved(),
+                mode == AdmissionMode::Debuggable
+            );
+            let linked = engine.0.engine.link(cached, &cancel).unwrap();
+            run_observed(linked.runtime(Default::default()), mode, visible, &cancel);
+            run_observed(program.actor(), mode, visible, &cancel);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

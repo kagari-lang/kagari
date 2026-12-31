@@ -99,6 +99,8 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             tasks: None,
             native: None,
             observation: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: Some(&mut observe),
         }
         .run(float, &args)

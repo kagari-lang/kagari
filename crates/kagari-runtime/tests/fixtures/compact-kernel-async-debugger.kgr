@@ -24,3 +24,19 @@ pub async fn components(pending: Future<i32>, tag: i32) -> i32 {
     val selection = Selection::Empty;
     pending.await + tag
 }
+
+fn operand(pending: Future<i32>, effects: [i32]) -> Future<i32> {
+    effects[0] += 1;
+    components(pending, 11)
+}
+
+pub async fn counted(pending: Future<i32>) -> i32 {
+    val effects = [0];
+    val result = operand(pending, effects).await;
+    result + effects[0] * 100
+}
+
+pub fn running(tag: i32) -> i32 {
+    val live = [tag, 19];
+    helper(live[0]) + live[1]
+}

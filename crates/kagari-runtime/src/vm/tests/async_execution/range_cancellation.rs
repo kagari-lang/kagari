@@ -59,6 +59,8 @@ fn range_cancellation_observes_only_taken_transfers_even_at_max() {
                     limits: RuntimeLimits::default(),
                     cancel: &token,
                     host: None,
+                    #[cfg(feature = "debugger")]
+                    debugger: None,
                     before_instruction: Some(&mut observe),
                 }
                 .run(entry, &args.map(Argument::Scalar));

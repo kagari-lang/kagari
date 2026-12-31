@@ -257,6 +257,7 @@ impl InterfaceBridges {
                             span,
                             ty: semantic_representation(&param.ty),
                             is_parameter: true,
+                            mutable: param.mutable,
                         })
                         .collect(),
                     captured_bindings: Vec::new(),
