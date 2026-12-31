@@ -9,6 +9,7 @@ license.workspace = true
 [features]
 gc-stats = []
 default = []
+debugger = []
 gc-stress = ["kagari-exec/gc-stress"]
 jit-call-controls = []
 jit-dump = ["kagari-exec/jit-entry-counts", "kagari-exec/jit-dump"]

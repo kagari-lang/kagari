@@ -1,3 +1,5 @@
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+mod debugger;
 mod entry;
 mod host;
 mod wake;

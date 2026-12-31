@@ -2,9 +2,30 @@
 
 The [Runtime API](../../crates/kagari-runtime/src/api/runtime/debug.rs)
 can observe a drive and inspect a task parked at an await. Neither operation
-creates a debugger stop. Interactive breakpoints, pause/resume, variable
-editing, expression evaluation, DAP and mixed native debugging are
-[design work](../plans/debugger.md), not available requests.
+creates a debugger stop. Interactive control is a separate, opt-in API.
+
+## Actor control
+
+`Runtime::listen_debugger()` (Runtime feature `debugger`) selects one idle
+actor and returns a `DebugEndpoint`. Disabled actors keep normal JIT/AOT and
+fast interpreter dispatch. Only construction or an exclusive top-level idle
+boundary with no active frames can enable listening. Listening disables JIT,
+AOT entry and the ARM64 fast segment on this actor, including reentry and
+private branches. Attach and detach can then change control state during a
+call without changing dispatch. Detach resumes into Listening. Closing the
+endpoint releases a stop; never switch an active stack to native execution.
+
+The endpoint exchanges bounded owned messages only. Pause stops before a
+verified instruction. Breakpoints are keyed by image, body and executable
+word PC. Continue admits that occurrence once: recursion and the next loop
+visit are new occurrences, completing the same static access is not. A stop
+blocks the actor's executing thread in place with all live banks published,
+including during a synchronous Host loan or static initialization. It never
+parks, unwinds, drives other tasks or adopts new code. Other threads may
+publish. Commands, effective cancellation, watchdog, detach and endpoint
+closure wake the wait without polling or depending on event queue capacity.
+Cancellation follows ordinary failure cleanup. A disconnected client cannot
+resume or inspect an old stop.
 
 Select `Debuggable` before loading an artifact for local inspection using
 `ArtifactInput::debuggable()`. Ordinary artifact `Execution` retains checked
@@ -124,8 +145,6 @@ uninitialized, initializing, ready and failed states without running code.
 
 ## Adapter boundary
 
-These are Rust host operations, not a script API or a runtime protocol
-session. Tools own presentation and transport. They cannot use a location
-as a resumable continuation or a watch as permission to mutate a frame.
-The [interactive design](../plans/debugger.md#remaining-steps-and-acceptance)
-requires separate stop lifetimes, cancellation and publication controls.
+Tools own presentation and transport. A location is not a continuation;
+an observed watch grants no permission to mutate a frame. Never transfer VM
+borrows, Host access, scratch storage or raw heap slots across the endpoint.

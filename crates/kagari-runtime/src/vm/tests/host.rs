@@ -523,6 +523,8 @@ fn scoped_host_at_await_omits_watches_but_rejects_live_player_and_range_capture(
                     limits: vm.limits,
                     cancel: &cancel,
                     host: Some(access),
+                    #[cfg(feature = "debugger")]
+                    debugger: None,
                     before_instruction: Some(&mut observe),
                 };
                 execution
@@ -1048,6 +1050,8 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             limits: vm.limits,
             cancel: &during_store,
             host: Some(vm.host.as_mut().unwrap().access()),
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: None,
         };
         // Unlike a transparent tuple, the stored range's closure can hold

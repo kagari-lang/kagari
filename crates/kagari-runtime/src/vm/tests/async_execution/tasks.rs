@@ -1,15 +1,121 @@
 use std::sync::Arc;
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use std::thread;
 
 use kagari_base::cancellation::CancellationToken;
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use kagari_bytecode::word::Opcode;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus};
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use crate::{
+    debugger::{Breakpoint, DebugCommand, DebugError, DebugEvent, StopReason},
+    vm::{
+        debug::DebugPoint,
+        driver::join::{ColdJoin, JoinValue},
+        tests::resume_of,
+    },
+};
 
 use super::{assert_scalar_outcome, compile, link, read_first, run_root};
 
 const URI: &str = "compact-kernel-async-tasks.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-async-tasks.kgr");
+
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+#[test]
+fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points() {
+    let cancel = CancellationToken::default();
+    let product = compile(URI, SOURCE, OptLevel::None, &cancel);
+    let [producer, branch] = ["produce", "observe"].map(|name| {
+        let body = resume_of(&product, name);
+        let pc = product
+            .instructions(body)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::Await)
+            .unwrap()
+            .next_pc;
+        (body.index() as u32, pc)
+    });
+    let (image, [input, read, produce, observe]) = link(
+        product,
+        ["input", "read_first", "produce", "observe"],
+        &cancel,
+    );
+    let [producer, branch] = [producer, branch].map(|(body_index, pc)| Breakpoint {
+        image_id: image.revision.image_id(),
+        body_index,
+        pc,
+    });
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
+    let (gate, done) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+    let value = run_root(&mut vm, &input, &[Argument::Scalar(3)], &cancel);
+    let cold = run_root(
+        &mut vm,
+        &produce,
+        &[Argument::Ref(&gate), Argument::Ref(&value)],
+        &cancel,
+    );
+    let scope = vm.open_task_scope();
+    let task = vm.start_script_task(&scope, &cold).unwrap();
+    let [(left, a), (right, b)] = [(); 2].map(|()| {
+        let flag = run_root(&mut vm, &input, &[Argument::Scalar(0)], &cancel);
+        let future = run_root(
+            &mut vm,
+            &observe,
+            &[Argument::Ref(&task), Argument::Ref(&flag)],
+            &cancel,
+        );
+        (future, flag)
+    });
+    let joined = vm.start_join(ColdJoin::new([&left, &right])).unwrap();
+    let endpoint = vm.listen_debugger();
+    endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint
+        .send(DebugCommand::SetBreakpoints(vec![producer, branch]))
+        .unwrap();
+    let worker = thread::spawn(move || {
+        let mut reject =
+            |_: &mut DebugPoint<'_, '_>| panic!("private work leaked to drive_observed");
+        assert_eq!(
+            vm.drive_observed(&mut reject, None).unwrap(),
+            DriveStatus::Waiting
+        );
+        assert!(done.complete(Value::Scalar(41)).unwrap());
+        assert_eq!(
+            vm.drive_observed(&mut reject, None).unwrap(),
+            DriveStatus::Idle
+        );
+        for flag in [&a, &b] {
+            assert_eq!(read_first(&mut vm, &read, flag, &cancel), 41);
+        }
+        vm.close_task_scope(&scope).unwrap();
+    });
+    for expected in [producer, branch, branch] {
+        let DebugEvent::Stopped {
+            id,
+            reason,
+            site,
+            frame_count,
+        } = endpoint.recv().unwrap();
+        assert_eq!(
+            (reason, site, frame_count),
+            (StopReason::Breakpoint, expected, 1)
+        );
+        assert!(joined.outcome().is_none());
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+    }
+    assert_eq!(endpoint.recv(), Err(DebugError::Closed));
+    worker.join().unwrap();
+    let outcome = joined.outcome().unwrap();
+    assert!(matches!(
+        outcome.as_ref(),
+        Ok(JoinValue::Pair([Value::Ref(_), Value::Ref(_)]))
+    ));
+}
 
 #[test]
 fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {

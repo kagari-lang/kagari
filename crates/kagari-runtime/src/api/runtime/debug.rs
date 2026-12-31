@@ -2,6 +2,8 @@
 
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
+#[cfg(feature = "debugger")]
+use crate::debugger::DebugEndpoint;
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType as _},
     scalar::Scalar,
@@ -15,6 +17,18 @@ use crate::{
 use super::{Runtime, Task, entry::EntryTask, reflection::IndexedRoot};
 
 impl Runtime {
+    /// Enable listening at construction or between top-level calls with no active
+    /// execution frames, closing any previous endpoint. Exclusive access to the
+    /// actor prevents changing dispatch underneath a live stack.
+    ///
+    /// Listening disables JIT, AOT entry and the ARM64 fast segment for this
+    /// actor even before attach. Service the endpoint on another thread: a stop
+    /// blocks the original caller without releasing Host loans.
+    #[cfg(feature = "debugger")]
+    pub fn listen_debugger(&mut self) -> DebugEndpoint {
+        self.vm.listen_debugger()
+    }
+
     /// Observe host-owned roots while driving ready work to completion or waiting.
     /// The observer sees pre-instruction points; matching a step does not pause the drive.
     pub fn drive_observed(

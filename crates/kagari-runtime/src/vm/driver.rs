@@ -44,6 +44,8 @@ use super::{
 };
 #[cfg(test)]
 use super::{InstructionObserver, scratch::Scratch};
+#[cfg(feature = "debugger")]
+use crate::debugger::DebugController;
 use crate::{
     code::{PreparedFunc, Selection},
     heap::{GcHeap, GcSlot, roots::Root},
@@ -766,6 +768,8 @@ impl Task {
             } else {
                 None
             },
+            #[cfg(feature = "debugger")]
+            debugger: DebugController::active(&mut vm.debugger),
             observation: vm.observation.as_mut(),
             limits: vm.limits,
             cancel,

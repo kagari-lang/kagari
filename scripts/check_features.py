@@ -297,7 +297,10 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
     ]
     minimal = mode in {"numeric", "core", "conversions", "standard", "native-enums", "jit"}
     if mode == "jit":
-        lines += ['jit = ["kagari/jit"]', 'cancellation = ["kagari/cancellation"]']
+        # jit_artifact asserts both the Runtime entry and the private machine
+        # call to answer. Only this diagnostic consumer counts private calls.
+        lines += ['jit = ["kagari/jit", "kagari/jit-entry-counts"]',
+                  'cancellation = ["kagari/cancellation"]']
     if mode == "conversions":
         lines += ['stdlib = ["kagari/source", "kagari/stdlib", "dep:kagari-source"]']
     if mode == "native-enums":

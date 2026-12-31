@@ -88,38 +88,8 @@ flowchart TD
   queues/payloads, and binds **one selected actor per DAP session** so
   `all_threads_stopped: true` is exact.
 
-### 2. Actor-level `DebugController` and three operating states
+See [actor control](../spec/debugger.md#actor-control) for dispatch and stop lifetime.
 
-- **Own at `Vm`, preserve `drive_observed`:** attach optional `DebugController`
-  to [`Vm`](../../crates/kagari-runtime/src/vm.rs) so every `Execution` path
-  is covered uniformly — typed/dynamic sync `call`, `run_entry`, scoped Host
-  invocations, Host/Script/Join async tasks, endpoint result conversions,
-  synchronous Host reentry (`vm/reentry.rs`) and cold static initializers
-  (`vm/statics.rs`) — while keeping `Runtime::drive_observed` intact as an
-  independent lightweight observer API.
-- **Borrow-safe in-place pause (`StopLoop`):** pause synchronously on the
-  executing host thread without unwinding Rust frames, releasing outer Host
-  borrow reservations, or parking/yielding. Static initializers may pause
-  synchronously (never park; distinguish resumed caller static-access PCs from
-  new dynamic visits; keep static cells read-only: Uninitialized /
-  Initializing / Ready / Failed). Wake the stop wait from commands, effective
-  `Execution::cancel` / Watchdog tokens, disconnect, or endpoint shutdown
-  without timeout polling.
-- **Single-source specialized dispatch (`interpret<const INSTRUMENTED: bool>`):**
-  compile one authoritative opcode loop into a clean fast path and an
-  instrumented path, leaving ARM64 [`segment.s`](../../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
-  unchanged for fast dispatch and bypassed when instrumented. Distinguish three
-  actor operating states:
-  1. **Disabled:** existing fast interpreter, ARM64 segment and normal JIT/AOT;
-     zero breakpoint/pause checks inside the loop.
-  2. **Listening** (explicit host opt-in for live attach): debugger-aware
-     interpreted execution so an already-running zero-poll loop can respond to
-     asynchronous `Pause` and late attach.
-  3. **Attached:** instrumented interpreter with sparse per-exact-body
-     `(image_id, body_index)` `BreakpointIndex`, full `RootSite::All`
-     publication, pending-control checks and dynamic occurrence tracking (so
-     `Continue` runs the stopped instruction once while the next loop iteration
-     or recursive call still hits).
 - **Trap breakpoints:** pause before `Reentry` cleanup, `fail_initializers` or
   scheduler result retirement when a valid published frame exists; continuing
   propagates the original `Fault` without retrying committed effects.
@@ -188,7 +158,6 @@ before changing behavior. Keep `D03` and `D04` deferred.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **D01.2 · Actor control & dual dispatch** | `Vm::DebugController` across all 10 execution paths (preserving `drive_observed`); `interpret<const INSTRUMENTED: bool>` keeping fast x64/ARM64 clean; `Disabled`/`Listening`/`Attached`; borrow-safe `StopLoop`, cancellation/Watchdog wakeup, reentry & static-init pause. | Reentry, static-init pause/cancel, loop revisit vs static-access resume, disconnect with full output queue, and two-actor isolation tests pass; measure feature-off vs actor-disabled x64 code shape & ARM64 fast segment. |
 | **D01.3 · Inspection & editing** | Stop-scoped `InspectHandle`; private Script field inspection via `StructFieldLayout` (explicit policy); Cell & supported enum decoding; live non-retaining scoped Host inspection with explicit getter authorization; read-only flattened `value struct`s; verified v1 `setVariable` + write barriers; pagination & root budgets. | Scoped Host readable vs exclusive-loan `<unavailable: borrowed>`, revoked Host proxy, forged mutable Watch rejection, flattened value edit rejection, old->young write-barrier survival and stale-handle rejection pass. |
 | **D01.4 · Stepping, traps & Tier 1** | Activation-aware `StepInto`/`StepOver`/`StepOut` (24 B `CallFrame` intact); pre-unwind trap breakpoints; Tier 1 evaluator, conditional breakpoints, hit counts, logpoints and `RunToCursor`. | Recursive `StepOver`, reentry step, unrelated-branch breakpoint isolation, condition-error stop, and zero Runtime dependency on DAP/compiler/Std pass. |
 | **D02.1 · `kagari-dap` crate** | Standalone DAP crate (`Content-Length` framing, capabilities, integer wire ID maps, stdio & loopback TCP transports, request/queue budgets, shutdown/detach). | In-memory protocol transcript tests and `check_features.py` isolation (minimal SDK, `debugger`, `debug-server`, Web, Runtime) pass. |

@@ -138,6 +138,8 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     };
     assert!(matches!(
@@ -311,6 +313,8 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut inspect),
     };
     for i in 0..5 {

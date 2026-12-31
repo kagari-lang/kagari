@@ -27,6 +27,33 @@ use super::{
     frame::value::Value as Snapshot, poll_heap,
 };
 
+#[cfg(feature = "debugger")]
+use crate::{code::ExecPc, debugger::Breakpoint};
+
+#[cfg(feature = "debugger")]
+impl Execution<'_> {
+    #[inline]
+    pub(super) fn debug_boundary(&mut self, body: &PreparedFunc, pc: ExecPc) -> Result<(), Fault> {
+        let Some(controller) = &mut self.debugger else {
+            return Ok(());
+        };
+        if !controller.interested() {
+            return Ok(());
+        }
+        let frame = self.publish_pc(pc);
+        let site = Breakpoint {
+            image_id: body.symbols.image.image_id,
+            body_index: self.resolved(frame).body.local().index(),
+            pc: body.word_pc(pc),
+        };
+        self.debugger
+            .as_mut()
+            .expect("listening activation")
+            .before_instruction(site, self.scratch.frames.len(), self.cancel)
+            .map_err(|_| Fault::Cancelled)
+    }
+}
+
 pub(crate) type Observer<'a> = dyn FnMut(&mut DebugPoint<'_, '_>) + 'a;
 
 pub(super) struct DebugDispatch<'a, 'observer> {

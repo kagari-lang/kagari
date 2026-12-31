@@ -166,6 +166,8 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     }
     .run(protocol, &[Argument::Scalar(1)]);

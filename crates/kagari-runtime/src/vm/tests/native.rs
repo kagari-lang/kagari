@@ -429,6 +429,8 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut collect),
     };
     execution
@@ -757,6 +759,8 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut observe),
     }
     .run(run, &[])

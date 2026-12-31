@@ -7,6 +7,8 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::ids::FunctionRef;
 use kagari_types::ty::{Ty, TyKind};
 
+#[cfg(feature = "debugger")]
+use crate::debugger::DebugController;
 use crate::{
     heap::{GcError, GcHeap, GcSlot},
     host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
@@ -137,6 +139,8 @@ impl Vm {
                     host: Some(access),
                     tasks: self.tasks.as_deref_mut(),
                     native: self.native.begin(&self.view),
+                    #[cfg(feature = "debugger")]
+                    debugger: DebugController::active(&mut self.debugger),
                     observation: self.observation.as_mut(),
                     #[cfg(test)]
                     before_instruction: None,

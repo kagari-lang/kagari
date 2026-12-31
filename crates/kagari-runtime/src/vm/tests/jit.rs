@@ -3,7 +3,10 @@ use crate::{
     compact::patch::Error,
 };
 mod aot;
+mod branches;
 mod calls;
+#[cfg(feature = "debugger")]
+mod debugger;
 mod groups;
 
 use std::{
@@ -20,13 +23,6 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_compiler::{
-    bytecode::compact_emit,
-    source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions, program::lower_program,
-    },
-};
-use kagari_core_source::include_foundation;
 use kagari_exec::{
     abi::{
         native::NativeCodeOwner,
@@ -44,9 +40,6 @@ use kagari_exec::{
     },
     native_import::binding_id,
 };
-use kagari_mir::passes::OptLevel;
-use kagari_sema::db::SemanticDb;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
@@ -67,10 +60,7 @@ use crate::{
         Argument, Fault, Returned, RuntimeLimits, Value, Vm,
         call::Reply,
         debug::DebugTarget,
-        driver::{
-            DriveStatus,
-            join::{ColdJoin, JoinValue},
-        },
+        driver::{DriveStatus, join::JoinValue},
         native::NativeCtx,
     },
 };
@@ -1120,57 +1110,11 @@ unsafe extern "C" fn branch_identity(ctx: *mut JitVmCtx, args: *const u64, out: 
 
 #[test]
 fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames() {
-    let cancel = CancellationToken::default();
-    let file = Arc::new(SourceFile::new(
-        "scheduler-jit.kgr",
-        include_str!("../../../tests/fixtures/compact-kernel-scheduler-jit.kgr"),
-    ));
-    let root = file.id();
-    let sources = include_foundation(SourceSnapshot::single_file(file), &cancel).unwrap();
-    let checked = SemanticDb::default()
-        .snapshot(sources, &cancel)
-        .unwrap()
-        .check_program(root, &cancel)
-        .unwrap();
-    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
-    let verified = VerifiedCompactProgram::new(
-        compact_emit::emit_with_level(&mir, OptLevel::None, &cancel).unwrap(),
-        &cancel,
-    )
-    .unwrap();
-    let (identity, _) = function(&verified, "identity");
-    let jit = JitPreparationConfig::eager(Arc::new(BranchIdentityShim(identity)), false);
-    let staged = Published::link_initial(
-        verified,
-        Bindings {
-            native: Some(Arc::new(core_native(&cancel))),
-            ..Bindings::default()
-        },
-        &jit,
-        &cancel,
-    )
-    .unwrap();
+    let (staged, _) = branches::program();
     let factory = staged.bind_export("branch").unwrap();
     let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
-    let branches = [17, 25].map(|seed| {
-        let (pending, complete) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
-        let Value::Ref(future) = vm
-            .run_named(
-                &factory,
-                &[Argument::Ref(&pending), Argument::Scalar(seed)],
-                &cancel,
-            )
-            .unwrap()
-        else {
-            panic!("expected a cold branch");
-        };
-        (future, complete)
-    });
-    let [(left, left_done), (right, right_done)] = branches;
-    let joined = vm.start_join(ColdJoin::new([&left, &right])).unwrap();
-    drop((left, right));
+    let (joined, [left_done, right_done]) = branches::start_pair(&mut vm, &factory);
     let abi_before = ABI_CALLS.with(Cell::get);
     let jit_before = vm.jit_entries();
     vm.start_backend_observation();

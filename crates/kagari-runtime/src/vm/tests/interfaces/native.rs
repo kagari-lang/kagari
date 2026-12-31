@@ -626,6 +626,8 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
             limits: vm.limits,
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: Some(&mut observe),
         }
         .run(invoke_slot, &args(2))

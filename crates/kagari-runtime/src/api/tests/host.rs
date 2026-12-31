@@ -1,3 +1,6 @@
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+mod debugger;
+
 use std::{slice, sync::Arc};
 
 use kagari_base::{

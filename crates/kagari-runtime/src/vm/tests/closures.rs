@@ -253,6 +253,8 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
         limits: vm.limits,
         cancel: &cancel,
         host: None,
+        #[cfg(feature = "debugger")]
+        debugger: None,
         before_instruction: Some(&mut collect),
     }
     .run(function, &[])
@@ -311,6 +313,8 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
             limits: vm.limits,
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: Some(&mut interrupt),
         };
         execution.enter(call_slot, &args).unwrap();

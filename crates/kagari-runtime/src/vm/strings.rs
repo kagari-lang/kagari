@@ -512,6 +512,8 @@ mod tests {
             limits: vm.limits,
             cancel: &cancel,
             host: None,
+            #[cfg(feature = "debugger")]
+            debugger: None,
             before_instruction: None,
         };
         assert!(matches!(

@@ -61,7 +61,8 @@ class FeatureTests(unittest.TestCase):
         manifest_path = output / "Cargo.toml"
         manifest = tomllib.loads(manifest_path.read_text())
         self.assertEqual(manifest["features"], {
-            "default": [], "jit": ["kagari/jit"], "cancellation": ["kagari/cancellation"],
+            "default": [], "jit": ["kagari/jit", "kagari/jit-entry-counts"],
+            "cancellation": ["kagari/cancellation"],
         })
         self.assertEqual(set(manifest["dependencies"]), {
             "kagari", "kagari-base", "kagari-bytecode", "kagari-exec",

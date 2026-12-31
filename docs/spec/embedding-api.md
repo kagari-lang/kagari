@@ -1206,6 +1206,13 @@ observer exclusion and AOT fallback selection are unchanged.
 
 ## Debugger API
 
+With Runtime's `debugger` feature use `Runtime::listen_debugger()` only at
+construction or a top-level idle boundary without active execution frames.
+Listening allows late attach but disables JIT, AOT entry and ARM64 fast
+segments for that actor even without a client. Service the owned endpoint on
+a separate thread: a [stop](debugger.md#actor-control) blocks the original
+caller, retaining its Host loans. No debug operation terminates the host.
+
 An actor can observe pre-instruction points with `drive_observed(observer)` and
 inspect await-parked frames using debug targets. Observing or matching a `Step`
 does not pause a drive. `DebugPoint::resolve_origin(depth, cancel)` can also

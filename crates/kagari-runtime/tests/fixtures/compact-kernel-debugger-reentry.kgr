@@ -1,0 +1,13 @@
+pub host struct Player {
+    pub var hp: i32,
+}
+
+native fn reentrant(player: Player) -> i32;
+
+pub fn outer(player: Player) -> i32 {
+    reentrant(player) + player.hp
+}
+
+pub fn read(player: Player) -> i32 {
+    player.hp
+}
