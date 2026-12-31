@@ -9,7 +9,6 @@ shipped behavior; [architecture](../architecture.md) and the
 
 | Plan | Scope |
 | --- | --- |
-| [Interactive debugger](debugger.md) | Actor control, inspection, stepping and DAP (D01–D02). |
 | [Incremental compilation](incremental-compilation.md) | Target reuse, invalidation and bounded parallel execution for Steps 20–23. |
 | [Native execution](native-execution.md) | NA05–09 design, large-project acceptance and compiled async resumption. |
 | [Native workloads](native-workloads.md) | JIT/GC workload priorities (W1–W6) and measurement protocol. |

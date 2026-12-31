@@ -6,7 +6,10 @@ use rstest::rstest;
 
 use crate::{
     code::Published,
-    debugger::{Breakpoint, DebugCommand, DebugError, DebugEvent, StopReason},
+    debugger::{
+        Breakpoint, DebugCommand, DebugError, DebugEvent, InspectQuery, InspectReply, Page,
+        StopReason, ThreadKind, ThreadState,
+    },
     vm::{
         Fault, RuntimeLimits, Value, Vm,
         tests::{assert_idle, compile_as, function},
@@ -70,6 +73,8 @@ fn cold_static_stops_once_per_access_and_settles_once(#[case] cancel_at_return: 
     let token = cancel.clone();
     let worker = thread::spawn(move || {
         let result = vm.run_named(&update, &[], &token);
+        // Only the initializer stop services inspection, before commit or cancellation.
+        assert_eq!(vm.statics.inspected_initializer, Some(slot as u32));
         assert_idle(vm.dedicated.as_ref().unwrap());
         if cancel_at_return {
             let Err(error) = result else {
@@ -127,6 +132,7 @@ fn cold_static_stops_once_per_access_and_settles_once(#[case] cancel_at_return: 
             reason,
             site,
             frame_count,
+            thread,
             ..
         } = endpoint.recv().unwrap()
         else {
@@ -136,11 +142,33 @@ fn cold_static_stops_once_per_access_and_settles_once(#[case] cancel_at_return: 
             (reason, site, frame_count),
             (StopReason::Breakpoint, expected_site, depth)
         );
-        if cancel_at_return && site == returning {
-            cancel.cancel();
-        } else {
-            endpoint.send(DebugCommand::Continue(id)).unwrap();
+        if site == returning {
+            assert!(matches!(thread.kind(), ThreadKind::Sync(_)));
+            let page = Page { start: 0, count: 2 };
+            let InspectReply::Threads { total, threads } =
+                endpoint.inspect(id, InspectQuery::Threads(page)).unwrap()
+            else {
+                panic!("expected the active synchronous execution")
+            };
+            assert_eq!((total, threads.len()), (1, 1));
+            assert_eq!(
+                (threads[0].id, threads[0].state),
+                (thread, ThreadState::Active)
+            );
+            let InspectReply::Stack { total, frames } = endpoint
+                .inspect(id, InspectQuery::ThreadStack { thread, page })
+                .unwrap()
+            else {
+                panic!("expected live initializer and caller frames")
+            };
+            assert_eq!((total, frames.len()), (2, 2));
+            assert_eq!([frames[0].site, frames[1].site], [returning, access]);
+            if cancel_at_return {
+                cancel.cancel();
+                continue;
+            }
         }
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
     }
     assert_eq!(endpoint.recv(), Err(DebugError::Closed));
     worker.join().unwrap();

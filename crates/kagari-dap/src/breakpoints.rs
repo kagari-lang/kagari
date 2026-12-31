@@ -20,6 +20,7 @@ pub(crate) struct Breakpoints {
     sets: BTreeMap<Option<Source>, Vec<BreakpointRule>>,
     pub references: References,
     known: BTreeSet<Breakpoint>,
+    next_counter: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +189,13 @@ impl Breakpoints {
             rule.condition = field("condition")?.map(str::to_owned);
             rule.hit_condition = field("hitCondition")?.map(parse_hit).transpose()?;
             rule.log_message = field("logMessage")?.map(str::to_owned);
+            if rule.hit_condition.is_some() {
+                self.next_counter = self
+                    .next_counter
+                    .checked_add(1)
+                    .ok_or("counter IDs exhausted")?;
+                rule.counter_id = Some(self.next_counter);
+            }
             rules.push(rule);
         }
         all.extend_from_slice(&rules);

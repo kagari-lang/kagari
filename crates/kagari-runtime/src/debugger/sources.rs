@@ -3,7 +3,8 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use std::sync::Arc;
 
 use super::{
-    Breakpoint, DebugBodyLifetime, DebugController, DebugSites, DebugSources, SiteSource, Sites,
+    Breakpoint, DebugBodyLifetime, DebugController, DebugSites, DebugSources, DebugState,
+    SiteSource, Sites,
 };
 use crate::code::{BodyRef, ProgramImage};
 
@@ -52,6 +53,9 @@ impl DebugController {
 
     pub(crate) fn adopt(&mut self, image: &ProgramImage) {
         if let Some(sources) = &mut self.sources {
+            if self.channel.lock().state == DebugState::Disabled {
+                return;
+            }
             self.selected = None;
             self.breakpoints.invalidate();
             sources.adopt(DebugSites::adopted(image));

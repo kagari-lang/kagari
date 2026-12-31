@@ -96,7 +96,7 @@ fn capabilities() -> Value {
         "supportsEvaluateForHovers":true,"supportsConditionalBreakpoints":true,
         "supportsHitConditionalBreakpoints":true,"supportsLogPoints":true,
         "supportsInstructionBreakpoints":true,"supportsSteppingGranularity":true,
-        "supportsDelayedStackTraceLoading":true,"supportsGotoTargetsRequest":true,
+        "supportsDelayedStackTraceLoading":true,
         "supportsExceptionInfoRequest":true,"supportsCancelRequest":true,
         "exceptionBreakpointFilters":[{"filter":"trap","label":"Kagari traps","default":false}]
     })
@@ -150,12 +150,7 @@ impl Session {
         if ok {
             match command {
                 "attach" => self.channel.send(event("initialized", json!({})))?,
-                "continue" | "next" | "stepIn" | "stepOut" | "goto" | "runToCursor" => {
-                    self.channel.send(event(
-                        "continued",
-                        json!({"threadId":self.threads.active_id(),"allThreadsContinued":true}),
-                    ))?;
-                }
+                "continue" | "next" | "stepIn" | "stepOut" | "runToCursor" => self.continued()?,
                 "setVariable" if self.invalidated => {
                     self.channel
                         .send(event("invalidated", json!({"areas":["variables"]})))?;
@@ -268,11 +263,8 @@ impl Session {
                 Ok(json!({}))
             }
             "threads" => {
-                if let Some(stop) = &self.stop
-                    && let Err(error) = stop.validate()
-                {
-                    self.stop = None;
-                    return Err(error.to_string());
+                if let Some(stop) = &self.stop {
+                    stop.validate().map_err(|e| e.to_string())?;
                 }
                 self.threads.list(self.stop.is_some())
             }
@@ -297,7 +289,7 @@ impl Session {
                 send(DebugCommand::Pause)?;
                 Ok(json!({}))
             }
-            "continue" | "next" | "stepIn" | "stepOut" | "goto" | "runToCursor" => {
+            "continue" | "next" | "stepIn" | "stepOut" | "runToCursor" => {
                 self.threads.require_active(args)?;
                 let stop = self.stop.as_ref().ok_or("actor not stopped")?;
                 let motion = match command {
@@ -305,7 +297,7 @@ impl Session {
                     "next" => Motion::Over,
                     "stepIn" => Motion::Into,
                     "stepOut" => Motion::Out,
-                    "goto" => Motion::Cursor(stop.cursor(args)?),
+
                     _ => Motion::Cursor(self.sites.cursor(target, coords, args)?),
                 };
                 stop.resume(motion)?;
@@ -317,38 +309,36 @@ impl Session {
                 let thread = self.threads.resolve(args)?;
                 stop.stack_trace(thread, args, &mut self.ids, target, coords, &mut self.sites)
             }
-            "scopes" | "variables" | "setVariable" | "evaluate" | "gotoTargets"
-            | "exceptionInfo" => {
+            "scopes" | "variables" | "setVariable" | "evaluate" | "exceptionInfo" => {
                 let stop = self.stop.as_mut().ok_or("actor not stopped")?;
                 if command == "exceptionInfo"
                     || (command == "evaluate" && args.get("threadId").is_some())
                 {
                     self.threads.require_active(args)?;
                 }
-                if matches!(
-                    command,
-                    "exceptionInfo" | "scopes" | "gotoTargets" | "variables"
-                ) && let Err(e) = stop.validate()
-                {
-                    self.stop = None;
-                    return Err(e.to_string());
-                }
-                stop.inspect(
-                    command,
-                    args,
-                    &mut self.ids,
-                    target,
-                    coords,
-                    &mut self.sites,
-                )
+                stop.validate().map_err(|e| e.to_string())?;
+                stop.inspect(command, args, &mut self.ids)
             }
             _ => Err("unsupported or out-of-order request".into()),
         }
     }
 
+    fn continued(&mut self) -> io::Result<()> {
+        self.channel.send(event(
+            "continued",
+            json!({"threadId":self.threads.active_id(),"allThreadsContinued":true}),
+        ))
+    }
+
     fn poll(&mut self) -> io::Result<()> {
         self.complete_launch()?;
         let mut finished = self.channel.notices.finished.load(Ordering::Acquire);
+        // A watchdog can release a stop without a client motion. Retire it
+        // before publishing any successor, even when no request is pending.
+        if !finished && self.stop.as_ref().is_some_and(|stop| !stop.is_current()) {
+            self.stop = None;
+            self.continued()?;
+        }
         let Some(target) = &self.target else {
             return Ok(());
         };
@@ -401,7 +391,7 @@ impl Session {
                     let name = match reason {
                         StopReason::Pause => "pause",
                         StopReason::Step => "step",
-                        StopReason::RunToCursor => "goto",
+                        StopReason::RunToCursor => "step",
                         StopReason::Trap => "exception",
                         StopReason::Breakpoint | StopReason::Diagnostic => "breakpoint",
                     };

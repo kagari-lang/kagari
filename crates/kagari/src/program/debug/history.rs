@@ -90,6 +90,16 @@ struct Retired {
 
 #[cfg(feature = "source")]
 impl History {
+    #[cfg(test)]
+    pub(super) fn churn_retired(&mut self) {
+        // Publish revisions of an unrelated input, leaving current program text intact.
+        for n in 0..=MAX_RETIRED_DOCUMENTS {
+            let text = n.to_string();
+            let versions = Versions::from([(text_fingerprint(&text), Arc::from(text))]);
+            Change::Single("memory:///pressure.kgr".into(), versions).install(self);
+        }
+    }
+
     // Restoring a revision must not charge it to both current and retired
     // storage, or evict a different revision to make room for its successor.
     fn remove_restored(&mut self) {

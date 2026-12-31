@@ -1,7 +1,7 @@
 //! Sparse exact-site index. Parsing and replacement are atomic from the
 //! actor's perspective; a rejected replacement cannot reset live hit counts.
 
-use std::iter;
+use std::{iter, sync::Weak};
 
 use crate::vm::inspect::eval::{Expression, Template};
 
@@ -16,6 +16,8 @@ type Binding = (Breakpoint, usize);
 pub(super) struct BreakpointIndex {
     entries: Box<[Entry]>,
     exact: Vec<Binding>,
+    counters: Vec<(u64, usize)>,
+    session: Weak<()>,
     logical: Vec<(SourceBreakpoint, usize)>,
     resolved: Vec<Binding>,
     selected: Option<(u64, u32)>,
@@ -59,9 +61,14 @@ impl BreakpointIndex {
             .try_reserve_exact(rules.len())
             .map_err(|_| DebugError::Budget)?;
         let mut exact = Vec::new();
+        let mut counters = Vec::new();
         let mut logical = Vec::new();
         for rule in rules {
             let ordinal = entries.len();
+            if let Some(id) = rule.counter_id {
+                counters.try_reserve(1).map_err(|_| DebugError::Budget)?;
+                counters.push((id, ordinal));
+            }
             match rule.target {
                 BreakpointTarget::Instruction(site) => {
                     exact.try_reserve(1).map_err(|_| DebugError::Budget)?;
@@ -119,17 +126,43 @@ impl BreakpointIndex {
             });
         }
         exact.sort_unstable();
+        counters.sort_unstable();
+        if counters.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(DebugError::Evaluation(
+                "duplicate breakpoint counter ID".into(),
+            ));
+        }
         let mut resolved = Vec::new();
         resolved
             .try_reserve_exact(logical.len())
             .map_err(|_| DebugError::Budget)?;
         Ok(Self {
             entries: entries.into_boxed_slice(),
+            counters,
+            session: Weak::new(),
             exact,
             logical,
             resolved,
             selected: None,
         })
+    }
+
+    // Detach and replacement may coalesce before the actor runs again.
+    pub(super) fn inherit(&mut self, previous: &Self, session: &Weak<()>) {
+        if self.counters.is_empty() {
+            return;
+        }
+        self.session = session.clone();
+        if !previous.session.ptr_eq(session) {
+            return;
+        }
+        let mut old = previous.counters.iter().peekable();
+        for &(id, index) in &self.counters {
+            while old.next_if(|&&(key, _)| key < id).is_some() {}
+            if let Some(&(_, from)) = old.next_if(|&&(key, _)| key == id) {
+                self.entries[index].hits = previous.entries[from].hits;
+            }
+        }
     }
 
     pub(super) fn invalidate(&mut self) {

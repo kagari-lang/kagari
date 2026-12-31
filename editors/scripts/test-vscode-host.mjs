@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { access, copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveCliArgsFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
@@ -179,7 +179,7 @@ async function createWorkspace(directory) {
   return workspace;
 }
 
-async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
+async function runMode(mode, executable, cli, vsix, analyzer, kg, timeoutMs) {
   const directory = await mkdtemp(path.join(artifacts, `vscode-host-${mode}-`));
   const userData = path.join(directory, 'user-data');
   const extensions = path.join(directory, 'extensions');
@@ -189,6 +189,15 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
   await copyFile(path.join(fixtures, 'standalone.kgr'), sample);
   await copyFile(formattingFixture, path.join(directory, 'formatting-draft.kgr'));
   const workspace = await createWorkspace(directory);
+  if (kg) {
+    const fixture = path.join(repository, 'crates/kagari-cli/tests/fixtures/debugger.kgr');
+    const source = path.join(directory, 'source free.kgr');
+    await copyFile(fixture, source);
+    await boundedProcess(kg, ['compile', source, '--single-file', '--release', '--kind', 'app',
+      '-o', path.join(directory, 'source free.kapp')], { timeoutMs: 60000 });
+    await unlink(source);
+    await copyFile(fixture, path.join(directory, 'attach.kgr'));
+  }
   await writeFile(path.join(userData, 'User', 'settings.json'), JSON.stringify({
     'telemetry.telemetryLevel': 'off',
     'update.mode': 'none',
@@ -214,6 +223,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
     'chat.agent.enabled': false,
     ...(mode === 'dev' && { 'kagari.server.path': path.join(directory, 'missing-analyzer') }),
     'kagari.checkOnSave.mode': 'off',
+    'kagari.debug.kgPath': kg,
   }, null, 2) + '\n');
   console.log(`[kagari-host] ${mode} isolated artifacts: ${directory}`);
   if (mode === 'installed') {
@@ -248,7 +258,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
     // remains the CLI-installed VSIX and the launch contains no development flags.
     const staged = path.join(directory, 'harness-package');
     await mkdir(staged);
-    await Promise.all(['package.json', 'harness.cjs', 'index.cjs', 'README.md'].map((name) =>
+    await Promise.all(['package.json', 'harness.cjs', 'index.cjs', 'debugger.cjs', 'README.md'].map((name) =>
       copyFile(path.join(path.dirname(hostTests), name), path.join(staged, name))));
     const licenses = await Promise.all(['LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE'].map((name) =>
       readFile(path.join(extensionSource, name), 'utf8')));
@@ -290,6 +300,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
   assert.equal(result.loadOrigin, mode === 'dev' ? 'development-source' : 'isolated-installed-vsix');
   assert.equal(result.standaloneLanguageId, 'kagari');
   assert.equal(result.extensionActive, true);
+  if (kg) assert.deepEqual(result.debugger, ['source-free launch', 'current-file launch', 'loopback attach']);
   assert.deepEqual(result.workspaceDefinitions, ['first', 'second']);
   assert.equal(result.incrementalDefinition, true);
   assert.equal(result.codeLens, true);
@@ -314,12 +325,12 @@ async function main() {
     });
   }
   if (args.includes('--help')) {
-    console.log('node editors/scripts/test-vscode-host.mjs [both|dev|installed] [--vscode=/absolute/executable] [--vsix=/absolute/package.vsix] [--analyzer=/absolute/kagari-analyzer] [--timeout-ms=120000]');
+    console.log('node editors/scripts/test-vscode-host.mjs [both|dev|installed] [--vscode=/absolute/executable] [--vsix=/absolute/package.vsix] [--analyzer=/absolute/kagari-analyzer] [--kg=/absolute/debug-server/kg] [--timeout-ms=120000]');
     return;
   }
   const mode = args.find((arg) => !arg.startsWith('--')) ?? 'both';
   assert.ok(['both', 'dev', 'installed'].includes(mode), `Unknown host mode: ${mode}`);
-  const known = ['--vscode=', '--vsix=', '--analyzer=', '--timeout-ms='];
+  const known = ['--vscode=', '--vsix=', '--analyzer=', '--kg=', '--timeout-ms='];
   for (const arg of args.filter((arg) => arg.startsWith('--'))) {
     assert.ok(known.some((option) => arg.startsWith(option)), `Unknown option: ${arg}`);
   }
@@ -331,6 +342,8 @@ async function main() {
   const vsix = path.resolve(option('vsix') ?? path.join(artifacts, `${manifest.name}-${manifest.version}-${platform}.vsix`));
   const analyzer = path.resolve(option('analyzer') ?? path.join(repository, 'target', 'release',
     process.platform === 'win32' ? 'kagari-analyzer.exe' : 'kagari-analyzer'));
+  const kg = option('kg') === undefined ? undefined : path.resolve(option('kg'));
+  if (kg) await access(kg);
   if (mode !== 'installed') await access(analyzer);
   const executable = await executablePath(option('vscode'));
   const cli = await cliInvocation(executable);
@@ -344,7 +357,7 @@ async function main() {
     await boundedProcess(process.execPath, [path.join(path.dirname(script), 'package-vscode.mjs'), '--build-only'], { timeoutMs: 60000 });
   }
   for (const selected of mode === 'both' ? ['dev', 'installed'] : [mode]) {
-    await runMode(selected, executable, cli, vsix, analyzer, timeoutMs);
+    await runMode(selected, executable, cli, vsix, analyzer, kg, timeoutMs);
   }
 }
 

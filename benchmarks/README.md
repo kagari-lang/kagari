@@ -28,6 +28,7 @@ do not combine them into a language score.
 | What changes with a bare JIT, Host registration or reload? | [JIT isolation controls](#jit-isolation-controls) |
 | Which operations account for a difference? | [Fast interpreter micro runs](#fast-interpreter-micro-runs), [instruction counts](#instruction-counts) |
 | What does it cost to admit tasks, share code or reload? | [Runtime](#runtime) |
+| How much does each debugger state cost? | [Debugger matrix](examples/debugger_matrix/README.md) |
 | How do collection implementations and provider boundaries compare? | [Standard library](#standard-library) |
 | How much work does parsing, lowering or an editor request take? | [Frontend](#frontend) |
 | Where does the interpreter spend time? | [Profiling](#profiling) |

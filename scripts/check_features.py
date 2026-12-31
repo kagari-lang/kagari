@@ -142,11 +142,13 @@ def check_semantic_feature_boundaries(output: Path) -> None:
 
 
 def read_feature_graph(
-    output: Path, label: str, package: str, features: tuple[str, ...], *,
+    output: Path, label: str, package: str | None, features: tuple[str, ...], *,
     target: str = "all", edges: str = "normal,build,features",
 ) -> dict[str, set[str]]:
+    # No package selector resolves default-members together, including feature unification.
+    selection = ["-p", package] if package is not None else []
     graph = subprocess.check_output([
-        "cargo", "tree", "--locked", "--offline", "-p", package, *features, "--target", target,
+        "cargo", "tree", "--locked", "--offline", *selection, *features, "--target", target,
         "--edges", edges, "--prefix", "none", "--format", "{p}|{f}",
     ], cwd=ROOT, text=True, timeout=120)
     (output / f"{label}-graph.log").write_text(graph)
@@ -156,8 +158,10 @@ def read_feature_graph(
         if separator:
             enabled.setdefault(owner.split()[0], set()).update(
                 filter(None, names.removesuffix(" (*)").split(",")))
-    if package not in enabled:
-        raise AssertionError(f"{label}: missing graph root {package}")
+    roots = (package,) if package is not None else ("kagari-cli", "kagari")
+    for root in roots:
+        if root not in enabled:
+            raise AssertionError(f"{label}: missing graph root {root}")
     return enabled
 
 
@@ -196,18 +200,14 @@ def check_debugger_isolation(
         raise AssertionError(f"{label}: kagari-runtime missing package")
     expected = {}
     if mode:
-        expected = {"kagari": {"debugger"}, "kagari-runtime": {"debugger"}}
+        expected = {"kagari": {"debugger", mode}, "kagari-runtime": {"debugger"}}
         if "kagari-cli" in enabled:
             expected["kagari-cli"] = {mode}
-        else:
-            expected["kagari"].add(mode)
     for name, required in expected.items():
         missing = required - enabled.get(name, set())
         if missing:
             raise AssertionError(f"{label}: {name} missing features {sorted(missing)}")
-    # The CLI can own its adapter directly or also select the SDK server.
-    if mode == "debug-server":
-        expected["kagari"].add(mode)
+
     controlled = {"debugger", "debug-server"}
     if not cancellation:
         controlled.add("cancellation")
@@ -219,7 +219,7 @@ def check_debugger_isolation(
 
 def check_debugger_consumers(output: Path, host: str, frontend: set[str]) -> None:
     # An all-target union catches default leaks, but cannot prove native-only transport.
-    for label, package in (("cli", "kagari-cli"), ("sdk", "kagari")):
+    for label, package in (("cli", "kagari-cli"), ("sdk", "kagari"), ("workspace", None)):
         default = f"{label}-default"
         check_debugger_isolation(default, read_feature_graph(output, default, package, ()))
     for platform, target in (("native", host), ("wasm", "wasm32-unknown-unknown")):

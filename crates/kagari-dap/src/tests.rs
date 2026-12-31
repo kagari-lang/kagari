@@ -1,3 +1,5 @@
+mod variables;
+
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Cursor, Read, Write},
@@ -58,6 +60,9 @@ struct Fake {
     motions: Mutex<Vec<Motion>>,
     stops: Mutex<VecDeque<PendingStop>>,
     edits: Mutex<Vec<String>>,
+    released: AtomicBool,
+    large_scope: AtomicBool,
+    budget: AtomicBool,
     log: AtomicBool,
     detached: Mutex<Option<Sender<()>>>,
     filter_ack: Mutex<Option<Sender<()>>>,
@@ -153,6 +158,15 @@ struct PendingStop {
 struct Paused(Arc<Fake>, Vec<(ThreadKind, ThreadState)>);
 
 impl Inspection for Paused {
+    fn is_current(&self) -> bool {
+        self.0.stopped.load(Ordering::SeqCst)
+    }
+
+    fn release_handles(&mut self) -> Result<(), DebugError> {
+        self.0.released.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn resume(&self, motion: Motion) -> Result<(), DebugError> {
         if !self.0.stopped.swap(false, Ordering::SeqCst) {
             return Err(DebugError::StaleStop);
@@ -216,44 +230,75 @@ impl Inspection for Paused {
         parent: Parent,
         page: Page,
         getters: bool,
-    ) -> Result<Vec<Row>, DebugError> {
+    ) -> Result<(usize, Vec<Row>), DebugError> {
         assert!(!getters);
-        let rows = match parent {
+        assert!(page.count <= MAX_PAGE);
+        if self.0.budget.swap(false, Ordering::SeqCst) {
+            return Err(DebugError::Budget);
+        }
+        let edits = self.0.edits.lock().unwrap();
+        let mut rows = match parent {
             Parent::Locals(FrameKey { thread, depth: 0 }) if thread != self.1[0].0 => {
-                vec![("x", "i32", "13", 0), ("saved", "[i32]", "array", 1)]
+                vec![
+                    row(0, "x", "i32", "13", 0),
+                    row(1, "saved", "[i32]", "array", 1),
+                ]
             }
-            Parent::Children(1) => vec![("[0]", "i32", "37", 0)],
-            Parent::Locals(FrameKey { depth: 0, .. }) => vec![
-                ("x", "i32", "3", 0),
-                ("s", "String", "hi", 0),
-                ("a", "[i32]", "array", 200),
-            ],
-            Parent::Children(2) => {
-                assert_eq!((page.start, page.count), (199, 1));
-                vec![("[199]", "i32", "4", 0)]
+            Parent::Children(1) => vec![row(6, "[0]", "i32", "37", 0)],
+            Parent::Locals(FrameKey { depth: 0, .. }) => {
+                let mut locals = vec![
+                    row(0, "x", "i32", edits.first().map_or("3", String::as_str), 0),
+                    row(
+                        1,
+                        "s",
+                        "String",
+                        &format!("{:?}", edits.get(1).map_or("hi", String::as_str)),
+                        0,
+                    ),
+                    row(2, "a", "[i32]", &format!("[{ARRAY_LEN}]"), ARRAY_LEN),
+                    row(3, "holder", "Holder", "Holder", 1),
+                    row(4, "empty", "[i32]", "[0]", 0),
+                ];
+                if self.0.large_scope.load(Ordering::SeqCst) {
+                    locals.extend(
+                        (5..=MAX_PAGE).map(|i| row(ARRAY_LEN + i, &format!("x{i}"), "i32", "0", 0)),
+                    );
+                }
+                locals
+            }
+            Parent::Children(3) => {
+                let len = match edits.last().map(String::as_str) {
+                    Some("empty") => 0,
+                    Some("a") => ARRAY_LEN,
+                    _ => 1,
+                };
+                vec![row(5, "items", "[i32]", &format!("[{len}]"), len)]
+            }
+            Parent::Children(2 | 5) => {
+                let rows = (page.start..ARRAY_LEN)
+                    .take(page.count)
+                    .map(|i| row(6 + i, &format!("[{i}]"), "i32", "4", 0))
+                    .collect();
+                return Ok((ARRAY_LEN, rows));
             }
             _ => return Err(DebugError::StaleHandle),
         };
-        Ok(rows
-            .into_iter()
-            .enumerate()
-            .map(|(handle, (name, ty, value, children))| Row {
-                name: name.into(),
-                ty: ty.into(),
-                value: value.into(),
-                handle,
-                children,
-                indexed: children > 0,
-                writable: true,
-            })
-            .collect())
+        let total = rows.len();
+        rows.truncate(page.start.saturating_add(page.count));
+        Ok((total, rows.into_iter().skip(page.start).collect()))
     }
 
     fn edit(&mut self, handle: usize, value: Edit) -> Result<(), DebugError> {
         match (handle, value) {
-            (0, Edit::Scalar(text)) | (1, Edit::String(text)) => {
-                self.0.edits.lock().unwrap().push(text)
-            }
+            (0, Edit::Scalar(text)) => self
+                .0
+                .edits
+                .lock()
+                .unwrap()
+                .push(text.parse::<i32>().unwrap().to_string()),
+            (1, Edit::String(text)) => self.0.edits.lock().unwrap().push(text),
+            (5, Edit::Reference(4)) => self.0.edits.lock().unwrap().push("empty".into()),
+            (5, Edit::Reference(2)) => self.0.edits.lock().unwrap().push("a".into()),
             _ => return Err(DebugError::TypeMismatch),
         }
         Ok(())
@@ -266,6 +311,20 @@ impl Inspection for Paused {
         } else {
             Err(DebugError::Unavailable)
         }
+    }
+}
+
+const ARRAY_LEN: usize = MAX_HANDLES + MAX_PAGE;
+
+fn row(handle: usize, name: &str, ty: &str, value: &str, children: usize) -> Row {
+    Row {
+        name: name.into(),
+        ty: ty.into(),
+        value: value.into(),
+        handle,
+        children,
+        indexed: ty.starts_with('['),
+        writable: true,
     }
 }
 
@@ -415,6 +474,7 @@ fn launch_admission_configuration_breakpoint_transactions_and_output() {
         json!({"linesStartAt1":false,"columnsStartAt1":false}),
     );
     assert_eq!(caps["supportsLogPoints"], true);
+    assert_ne!(caps["supportsGotoTargetsRequest"], true);
     client.reject("attach", json!({}));
     client.ok("launch", json!({"program":"例"}));
     client.event("initialized");
@@ -436,6 +496,8 @@ fn launch_admission_configuration_breakpoint_transactions_and_output() {
         json!({"source":{"path":"../../Cargo.toml"},"breakpoints":[{"line":3}]}),
     );
     assert_eq!(unknown["breakpoints"][0]["verified"], false);
+    assert!(rule.counter_id.is_some());
+    assert_eq!(actor.rules.lock().unwrap()[0].counter_id, rule.counter_id);
     assert_eq!(
         actor.rules.lock().unwrap()[0].condition.as_deref(),
         Some("x > 0")
@@ -459,10 +521,10 @@ fn launch_admission_configuration_breakpoint_transactions_and_output() {
     client.event("continued");
     actor.stop(StopReason::Breakpoint);
     client.event("stopped");
-    let targets = client.ok("gotoTargets", json!({"source":{"path":PATH},"line":3}));
+    client.reject("goto", json!({"threadId":1,"targetId":1}));
     client.ok(
-        "goto",
-        json!({"threadId":1,"targetId":targets["targets"][0]["id"]}),
+        "runToCursor",
+        json!({"threadId":1,"source":{"path":PATH},"line":3}),
     );
     client.event("continued");
     notices.terminated();
@@ -516,14 +578,16 @@ fn source_free_controls_paging_edits_and_expired_ids() {
         "4"
     );
     client.reject("evaluate", json!({"frameId":id,"expression":"f()"}));
-    client.ok(
+    let edited = client.ok(
         "setVariable",
-        json!({"variablesReference":scope,"name":"x","value":"8"}),
+        json!({"variablesReference":scope,"name":"x","value":"008"}),
     );
-    client.ok(
+    assert_eq!(edited["value"], "8");
+    let edited = client.ok(
         "setVariable",
         json!({"variablesReference":scope,"name":"s","value":"\"new\""}),
     );
+    assert_eq!(edited["value"], "\"new\"");
     assert_eq!(*actor.edits.lock().unwrap(), ["8", "new"]);
     for stale in [array, scope] {
         client.reject("variables", json!({"variablesReference":stale}));
@@ -550,6 +614,9 @@ fn source_free_controls_paging_edits_and_expired_ids() {
     assert_ne!(fresh, id);
     client.reject("continue", json!({"threadId":1,"stopId":stop_id}));
     actor.stopped.store(false, Ordering::SeqCst);
+    let continued = client.event("continued");
+    assert_eq!(continued["threadId"], 1);
+    assert_eq!(continued["allThreadsContinued"], true);
     client.reject("scopes", json!({"frameId":fresh}));
     client.disconnect();
 }

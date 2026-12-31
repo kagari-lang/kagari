@@ -128,6 +128,24 @@ be a `.kgr`, `.kbc` or `.kapp` file under that directory. Script output is
 sent as DAP events. For attach, run `kg debug main.kgr --listen 127.0.0.1:0`
 and connect to the address printed on stderr. Only use trusted local clients.
 
+In a trusted VS Code workspace, install the Kagari extension and put this
+build of `kg` on `PATH` or set `kagari.debug.kgPath` to its absolute path.
+The extension bundles the analyzer, not `kg`. Press F5 in a Kagari file or
+add these entries to `configurations` in `.vscode/launch.json`. Replace the
+attach address with the loopback endpoint printed by `kg debug`.
+
+```json
+[
+  { "type": "kagari", "request": "launch", "name": "Launch", "program": "${file}" },
+  { "type": "kagari", "request": "attach", "name": "Attach", "address": "127.0.0.1:4711" }
+]
+```
+
+At a stop, select a waiting task in Call Stack to inspect its saved locals
+read-only. Only the active execution can step or resume. After a reload,
+older frames show their captured source when available, not the latest disk
+contents. Conditions and logpoints accept restricted expressions, not calls.
+
 In the SDK, select `debug-server`, call `Engine::builder().with_debug_server(addr)`
 before building the engine, and keep the server from `program.debug_actor()`
 alive while driving the returned actor. Listening disables JIT and the ARM64

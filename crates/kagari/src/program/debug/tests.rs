@@ -6,8 +6,10 @@ use crate::{
     Engine, Error, Program, Result, Runtime,
     engine::source::{ArtifactOptions, export},
 };
+use kagari_base::cancellation::Cancelled;
 use kagari_dap::instruction_reference;
 use kagari_exec::source::text_fingerprint;
+use kagari_runtime::debugger::{DebugSites, DebugSources, SourceBreakpoint};
 use kagari_source::{source::SourceFile, source_database::normalize_source_name};
 use serde_json::{Value, json};
 use std::{
@@ -271,6 +273,43 @@ fn sites_match_dispatch_including_closure_entries_and_utf16_columns() -> Result<
     Ok(())
 }
 
+struct ClosedCatalog;
+
+impl DebugSources for ClosedCatalog {
+    fn adopt(&mut self, _: DebugSites<'_>) {
+        panic!("adoption after close");
+    }
+
+    fn register(
+        &mut self,
+        _: Breakpoint,
+        _: DebugSites<'_>,
+        _: &CancellationToken,
+    ) -> std::result::Result<(), Cancelled> {
+        panic!("registration after close");
+    }
+
+    fn resolve(&self, _: u64, _: u32, _: &SourceBreakpoint) -> Option<usize> {
+        panic!("resolution after close");
+    }
+}
+
+#[test]
+fn closed_endpoint_does_not_observe_the_next_adoption() -> Result<()> {
+    let program = Engine::builder().build()?.compile(SOURCE)?;
+    let mut actor = program.actor();
+    let endpoint = actor.listen_debugger_with_sources(Default::default(), ClosedCatalog);
+    endpoint.close();
+    program.reload_source(&SOURCE.replace("40", "41"))?;
+    assert_eq!(
+        actor
+            .run_entry(&CancellationToken::default())?
+            .scalar::<i32>(),
+        Some(43)
+    );
+    Ok(())
+}
+
 #[test]
 fn patch_preserves_debug_policy_and_rejects_stale_sources() -> Result<()> {
     let program = Engine::builder()
@@ -392,6 +431,24 @@ fn reload_stops_in_retained_and_adopted_bodies_with_exact_sources() -> Result<()
     let reference = original["sourceReference"].as_i64().unwrap();
     assert!(reference > 0);
     program.reload_source(&new)?;
+    let history = program
+        .debug
+        .as_ref()
+        .unwrap()
+        .subscribers
+        .lock()
+        .unwrap()
+        .upgrade()
+        .unwrap();
+    {
+        let mut history = history.lock().unwrap();
+        let hash = text_fingerprint(old);
+        assert!(history.source(URI, &hash).is_some());
+        history.churn_retired();
+        assert!(history.source(URI, &hash).is_none());
+    }
+    let stopped = client.request("source", json!({"sourceReference":reference}));
+    assert_eq!(stopped["content"], old);
     assert_eq!(client.request("setBreakpoints", rules), installed);
     let log = client.request(
         "setInstructionBreakpoints",
@@ -433,22 +490,20 @@ fn reload_stops_in_retained_and_adopted_bodies_with_exact_sources() -> Result<()
         );
         assert_eq!(reply["content"], text);
     }
-    let old_target = client.request(
-        "gotoTargets",
-        json!({"source":original,"line":3,"column":13}),
-    );
-    assert_eq!(
-        old_target["targets"][0]["instructionPointerReference"],
-        *exact
-    );
-    let new_target = client.request(
-        "gotoTargets",
-        json!({"source":current,"line":3,"column":13}),
-    );
-    assert_ne!(
-        new_target["targets"][0]["instructionPointerReference"],
-        *exact
-    );
+    let mut resolve = |source: &Value| {
+        let reply = client.request(
+            "setBreakpoints",
+            json!({"source":source,"breakpoints":[{"line":3,"column":13}]}),
+        );
+        assert_eq!(reply["breakpoints"][0]["verified"], true);
+        let site = reply["breakpoints"][0]["instructionReference"].clone();
+        // Leave only the original path rule to stop the next invocation.
+        client.request("setBreakpoints", json!({"source":source,"breakpoints":[]}));
+        site
+    };
+    assert_eq!(resolve(original), *exact);
+    let new_target = resolve(current);
+    assert_ne!(new_target, *exact);
     for invalid in [
         json!({"sourceReference":0}),
         json!({"sourceReference":99999}),
@@ -463,10 +518,7 @@ fn reload_stops_in_retained_and_adopted_bodies_with_exact_sources() -> Result<()
     let (_, fresh) = client.stopped_stack();
     assert_eq!(fresh[0]["line"], 3);
     assert_eq!(fresh[0]["source"], *current);
-    assert_eq!(
-        fresh[0]["instructionPointerReference"],
-        new_target["targets"][0]["instructionPointerReference"]
-    );
+    assert_eq!(fresh[0]["instructionPointerReference"], new_target);
     assert_eq!(
         client.request("source", json!({"sourceReference":reference}))["content"],
         old
@@ -530,6 +582,8 @@ fn targets_share_text_not_replay_or_adoption() -> Result<()> {
         catalog.source(URI, &text_fingerprint(SOURCE)).as_deref(),
         Some(SOURCE)
     );
+    catalog.history.lock().unwrap().churn_retired();
+    assert!(catalog.source(URI, &text_fingerprint(SOURCE)).is_none());
     drop((catalog, sibling));
     assert!(subscription.upgrade().is_some());
     drop(target);

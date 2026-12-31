@@ -723,6 +723,24 @@ retain the original thread and frame banks; the transport exchanges bounded,
 owned messages with the actor, never VM or Host storage. The [adapter](../crates/kagari-dap/src/lib.rs)
 keeps protocol state and wire IDs outside Runtime.
 
+`interpret::<false>` has no debugger checks in the opcode loop. Listening
+selects `interpret::<true>` for the whole activation tree, including private
+branches and Host reentry, without changing shared native dispatch. A separate
+activation stack travels with suspended tasks; the 24-byte `CallFrame` has no
+debugger state. Cancellation wakes the stop's condition variable directly.
+The actor validates stop-local paths and commits edits under the control lock;
+allocating or calling an authorized Host getter happens outside that lock.
+[Parked inspection](../crates/kagari-runtime/src/vm/inspect/threads.rs) polls
+through the active execution and reacquires saved storage after collection.
+
+The [SDK catalog](../crates/kagari/src/program/debug.rs) joins exact body IDs
+and word PCs to validated source spans. Publication stores text, not code.
+Only adoption updates the active paths. A selected retained body can register
+its own locations without replacing them. Weak unit liveness controls retirement
+of anchors; bounded text history can outlive executable storage. The actor
+binds logical rules for the selected body while preserving hit counts. See
+[debugger measurements](performance/debugger.md) for dispatch and stop costs.
+
 ### Browser hosting
 
 [`kagari-web`](../crates/kagari-web/README.md) runs the compiler and interpreter

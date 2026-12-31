@@ -1,11 +1,15 @@
-use std::{collections::BTreeSet, thread};
+use std::thread;
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
     api::engine::Engine,
-    debugger::{Breakpoint, DebugCommand, DebugError, DebugEvent, DebugState, StopReason},
+    debugger::{
+        Breakpoint, DebugCommand, DebugError, DebugEvent, DebugState, InspectQuery, InspectReply,
+        StopReason,
+    },
     vm::{Fault, RuntimeLimits},
 };
 
@@ -24,12 +28,20 @@ fn sync_pause_and_continue_admit_only_one_dynamic_visit() {
         .iter()
         .position(|f| f.identity.declaration.name() == Some("scalar_loop"))
         .unwrap();
-    let pcs: Vec<_> = verified
-        .instructions(FunctionRef::new(wire))
-        .unwrap()
+    let code = verified.instructions(FunctionRef::new(wire)).unwrap();
+    let entry = code[0].start_pc;
+    let edge = code
         .iter()
-        .map(|op| op.start_pc)
-        .collect();
+        .find(|op| op.opcode == Opcode::JumpBack)
+        .unwrap();
+    let Operands::Jump { offset } = edge.operands else {
+        panic!("expected a relative loop backedge")
+    };
+    let latch = edge.start_pc;
+    let header = latch
+        .checked_add_signed(offset.try_into().unwrap())
+        .unwrap();
+    assert!(entry < header && header < latch);
     let program = Engine::default().link(verified, &cancel).unwrap();
     let sum = program.bind::<(i64, i64), i64>("scalar_loop").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
@@ -50,15 +62,17 @@ fn sync_pause_and_continue_admit_only_one_dynamic_visit() {
     };
     assert_eq!(reason, StopReason::Pause);
     assert_eq!(frame_count, 1);
-    assert_eq!(site.pc, pcs[0]);
+    assert_eq!((site.body_index as usize, site.pc), (wire, entry));
     endpoint
         .send(DebugCommand::SetBreakpoints(
-            pcs.iter().map(|&pc| Breakpoint { pc, ..site }).collect(),
+            [entry, header, latch]
+                .map(|pc| Breakpoint { pc, ..site })
+                .into(),
         ))
         .unwrap();
-    endpoint.send(DebugCommand::Continue(first)).unwrap();
-    let mut visits = BTreeSet::from([site.pc]);
-    loop {
+    let mut previous = first;
+    for (pc, left, total) in [(header, 4, 0), (latch, 3, 4), (header, 3, 4)] {
+        endpoint.send(DebugCommand::Continue(previous)).unwrap();
         let DebugEvent::Stopped {
             id,
             site: hit,
@@ -69,20 +83,25 @@ fn sync_pause_and_continue_admit_only_one_dynamic_visit() {
             panic!("unexpected log output")
         };
         assert_eq!(reason, StopReason::Breakpoint);
-        assert_eq!(hit, Breakpoint { pc: hit.pc, ..site });
-        assert!(pcs.contains(&hit.pc));
-        assert_ne!(id, first);
+        assert_eq!(hit, Breakpoint { pc, ..site });
+        assert_ne!(id, previous);
         assert_eq!(
-            endpoint.send(DebugCommand::Continue(first)),
+            endpoint.send(DebugCommand::Continue(previous)),
             Err(DebugError::StaleStop)
         );
-        if !visits.insert(hit.pc) {
-            assert!(visits.len() > 1, "Continue repeated the paused instruction");
-            endpoint.send(DebugCommand::Detach).unwrap();
-            break;
+        for (name, expected) in [("left", left), ("total", total)] {
+            let query = InspectQuery::Evaluate {
+                depth: 0,
+                expression: name.into(),
+            };
+            let InspectReply::Evaluated(value) = endpoint.inspect(id, query).unwrap() else {
+                panic!("expected loop binding {name}")
+            };
+            assert_eq!(value, expected.to_string(), "{name} at PC {pc}");
         }
-        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        previous = id;
     }
+    endpoint.send(DebugCommand::Detach).unwrap();
     assert_eq!(worker.join().unwrap().unwrap(), 10);
     assert_eq!(endpoint.state(), DebugState::Disabled);
 }

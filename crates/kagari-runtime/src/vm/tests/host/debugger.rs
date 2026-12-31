@@ -12,16 +12,16 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::{
     debugger::{
         DebugCommand, DebugEndpoint, DebugEvent, InspectPolicy, InspectQuery, InspectReply, Page,
-        ThreadState,
+        StopReason, ThreadState,
     },
-    host::HostFault,
+    host::{HostBorrow, HostFault, store::loans::HostLoans},
     vm::{
-        Argument, Execution, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus,
-        parking::ParkedChain,
+        Argument, Execution, Fault, RuntimeLimits, TypedRoot, Value, Vm, driver::DriveStatus,
+        parking::ParkedChain, scratch::Scratch,
     },
 };
 
-use super::{link_fixture, retention_fixture, run_ref};
+use super::{AuthoredHost, link_fixture, retention_fixture, run_ref};
 
 pub(super) fn inspect_restored(
     exec: &mut Execution<'_>,
@@ -72,6 +72,110 @@ pub(super) fn inspect_restored(
     });
     exec.debug_trap(&Fault::InvalidCompletion, 0);
     client.join().unwrap();
+}
+
+#[test]
+fn scoped_proxy_is_borrowed_only_while_the_unique_host_loan_is_live() {
+    let cancel = CancellationToken::default();
+    let authored = AuthoredHost::compile(&cancel);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let calls = reads.clone();
+    let (bindings, schema) = authored.install(
+        move |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+        },
+        |_, _| panic!("unexpected setter"),
+    );
+    let linked = link_fixture(authored.verify(&cancel), bindings, &cancel);
+    let read = linked.bind_export("read").unwrap();
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+    let read = vm.select_named(&read, &cancel).unwrap();
+    let endpoint = vm.listen_debugger(InspectPolicy {
+        host_getters: true,
+        ..Default::default()
+    });
+    endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint.send(DebugCommand::Pause).unwrap();
+    let worker = thread::spawn(move || {
+        let mut hp = 73_i32;
+        vm.host
+            .as_mut()
+            .unwrap()
+            .scope_host(&schema, &mut hp, |access, scoped| {
+                let handle = access.admit_scoped(&scoped, schema.ty()).unwrap();
+                let slot = vm.heap.alloc_host_handle(handle).unwrap();
+                // SAFETY: the scoped proxy is freshly allocated on this actor, before any poll.
+                let proxy = TypedRoot {
+                    ty: schema.ty().clone(),
+                    root: unsafe { vm.heap.root(slot) }.unwrap(),
+                };
+                // Hold the same reservation as a reentrant Host call without ever
+                // exporting the scoped argument as a durable HostRoot.
+                let mut loans = HostLoans::new(1).unwrap();
+                loans
+                    .admit(&access, handle, schema.ty(), Some(HostBorrow::Unique))
+                    .unwrap();
+                let mut exec = Execution {
+                    actor_data: &mut vm.actor_data,
+                    conversion_limits: vm.conversion_limits,
+                    native: None,
+                    observation: None,
+                    tasks: None,
+                    image: &vm.view.revision,
+                    scratch: &mut Scratch::default(),
+                    heap: &mut vm.heap,
+                    statics: &mut vm.statics,
+                    limits: vm.limits,
+                    cancel: &cancel,
+                    host: Some(access),
+                    debugger: vm.debugger.as_deref_mut(),
+                    before_instruction: None,
+                };
+                let args = [Argument::Ref(&proxy)];
+                let Err(error) = exec.run(read, &args) else {
+                    panic!("scoped read bypassed the unique loan")
+                };
+                assert!(matches!(
+                    error.fault,
+                    Fault::Host(HostFault::BorrowConflict)
+                ));
+                loans.release(exec.host.as_ref().unwrap());
+                assert!(matches!(exec.run(read, &args), Ok(Value::Scalar(73))));
+            })
+            .unwrap();
+        assert_eq!(hp, 73);
+    });
+    let DebugEvent::Stopped {
+        id,
+        reason: StopReason::Pause,
+        ..
+    } = endpoint.recv().unwrap()
+    else {
+        panic!("expected a pause before the scoped read")
+    };
+    let page = Page { start: 0, count: 4 };
+    let InspectReply::Variables { variables, .. } = endpoint
+        .inspect(id, InspectQuery::Locals { depth: 0, page })
+        .unwrap()
+    else {
+        panic!("expected scoped locals")
+    };
+    let player = variables.iter().find(|v| v.name == "player").unwrap();
+    assert_eq!(player.value, "<unavailable: borrowed>");
+    assert!(!player.writable && player.children == 0);
+    let query = InspectQuery::Children {
+        parent: player.handle,
+        page,
+        invoke_getters: true,
+    };
+    assert!(matches!(
+        endpoint.inspect(id, query),
+        Ok(InspectReply::Variables { total: 0, variables }) if variables.is_empty()
+    ));
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    endpoint.send(DebugCommand::Continue(id)).unwrap();
+    worker.join().unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
 }
 
 #[test]

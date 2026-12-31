@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
+const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
 const Module = require('node:module');
+const path = require('node:path');
 const { mock, test } = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { AbstractMessageReader, AbstractMessageWriter, Emitter } = require('vscode-languageserver-protocol/node');
@@ -12,6 +14,7 @@ const diagnostics = new Set();
 const log = [];
 const noop = () => {};
 const disposable = { dispose: noop };
+let provider, factory;
 const vscode = {
   version: '1.142.0', env: { appName: 'Code', language: 'en' },
   CancellationError: Error, EventEmitter: Emitter, CodeActionKind: {},
@@ -19,6 +22,24 @@ const vscode = {
   Diagnostic: class {}, DocumentLink: class {}, InlayHint: class {}, TypeHierarchyItem: class {},
   SymbolInformation: class {},
   commands: { registerCommand: () => disposable },
+  debug: {
+    registerDebugConfigurationProvider(type, value) {
+      assert.equal(type, 'kagari');
+      provider = value;
+      return { dispose() { provider = undefined; } };
+    },
+    registerDebugAdapterDescriptorFactory(type, value) {
+      assert.equal(type, 'kagari');
+      factory = value;
+      return { dispose() { factory = undefined; } };
+    },
+  },
+  DebugAdapterExecutable: class {
+    constructor(command, args, options) { Object.assign(this, { command, args, options }); }
+  },
+  DebugAdapterServer: class {
+    constructor(port, host) { Object.assign(this, { port, host }); }
+  },
   languages: {
     createDiagnosticCollection() {
       const collection = { dispose: () => diagnostics.delete(collection) };
@@ -31,6 +52,7 @@ const vscode = {
     showErrorMessage: async () => {},
   },
   workspace: {
+    isTrusted: true,
     textDocuments: [], onDidOpenTextDocument: noop, onDidChangeTextDocument: noop, onDidCloseTextDocument: noop,
     createFileSystemWatcher: () => ({ onDidCreate: noop, onDidChange: noop, onDidDelete: noop, dispose: noop }),
     getConfiguration: () => ({ get: (key, fallback) => settings[key] ?? fallback }),
@@ -120,9 +142,78 @@ function activate(t) {
     assert.equal(listeners.size, 0);
     assert.equal(diagnostics.size, 0);
     for (const subscription of subscriptions) subscription.dispose();
+    assert.equal(provider, undefined);
+    assert.equal(factory, undefined);
   });
-  return extension.activate({ subscriptions });
+  return extension.activate({ subscriptions, extension: { packageJSON: require('./package.json') } });
 }
+
+test('untrusted activation starts neither analyzer nor debugger', async t => {
+  vscode.workspace.isTrusted = false;
+  t.after(() => { vscode.workspace.isTrusted = true; });
+  await activate(t);
+  assert.equal(listeners.size, 0);
+  assert.equal(factory, undefined);
+});
+
+test('debugger stays available without an analyzer and separates launch, attach and LSP settings', async t => {
+  connect = async () => { throw new Error('missing analyzer'); };
+  settings['server.debugTcpAddress'] = '127.0.0.1:9257';
+  vscode.window.activeTextEditor = { document: { languageId: 'kagari' } };
+  t.after(() => {
+    delete settings['server.debugTcpAddress'];
+    delete settings['debug.kgPath'];
+    delete vscode.window.activeTextEditor;
+    vscode.workspace.isTrusted = true;
+  });
+  await activate(t);
+  const defaults = provider.resolveDebugConfiguration(undefined, {});
+  assert.equal(defaults.program, '${file}');
+  const root = path.resolve('workspace');
+  const resolve = config => provider.resolveDebugConfigurationWithSubstitutedVariables({ uri: { fsPath: root } }, config);
+  const descriptor = configuration => factory.createDebugAdapterDescriptor({ configuration });
+  const source = resolve({ ...defaults, program: 'nested/main.kgr' });
+  assert.equal(source.program, path.join(root, 'nested', 'main.kgr'));
+  let fallback = 'kg';
+  if (process.platform === 'win32') {
+    const artifacts = path.resolve(__dirname, '../../target/editors');
+    await mkdir(artifacts, { recursive: true });
+    const tools = await mkdtemp(path.join(artifacts, 'kg tools '));
+    const savedPath = process.env.PATH;
+    t.after(() => {
+      process.env.PATH = savedPath;
+      return rm(tools, { recursive: true, force: true });
+    });
+    process.env.PATH = '.';
+    await assert.rejects(descriptor(source), /No kg.exe on PATH/);
+    fallback = path.join(tools, 'kg.exe');
+    await writeFile(fallback, 'test executable');
+    process.env.PATH = `.;"${tools}"`;
+  }
+  assert.deepEqual(await descriptor(source), new vscode.DebugAdapterExecutable(fallback, ['dap'], { cwd: path.join(root, 'nested') }));
+  const kg = path.resolve('my tools', 'kg');
+  settings['debug.kgPath'] = kg;
+  for (const ext of ['kbc', 'kapp']) {
+    const program = path.resolve('outside folder', `app.${ext}`);
+    assert.deepEqual(await descriptor(resolve({ ...defaults, program, kgPath: 'ignored' })),
+      new vscode.DebugAdapterExecutable(kg, ['dap'], { cwd: path.dirname(program) }));
+  }
+  settings['debug.kgPath'] = './kg';
+  await assert.rejects(descriptor(source), /absolute path/);
+  for (const program of ['', undefined, 1, 'app.txt']) await assert.rejects(descriptor(resolve({ ...defaults, program })), /\.kgr/);
+  const attach = address => descriptor({ request: 'attach', address });
+  assert.deepEqual(await attach('localhost:5555'), new vscode.DebugAdapterServer(5555, '127.0.0.1'));
+  assert.deepEqual(await attach('[::1]:65535'), new vscode.DebugAdapterServer(65535, '::1'));
+  for (const bad of [undefined, ['127.0.0.1:4711'], 'host:123', '192.0.2.1:4711', '[::]:1', '127.0.0.1:0', '127.0.0.1:65536']) {
+    await assert.rejects(attach(bad), /Kagari attach address requires a loopback/);
+  }
+  assert.throws(() => resolve({ ...source, debugServer: 4711 }), /debugServer/);
+  assert.throws(() => resolve({ ...source, noDebug: true }), /Start Debugging/);
+  await assert.rejects(descriptor({ request: 'unknown' }), /launch or attach/);
+  vscode.workspace.isTrusted = false;
+  await assert.rejects(descriptor(source), /trusted workspace/);
+  await assert.rejects(attach('127.0.0.1:5555'), /trusted workspace/);
+});
 
 test('settings follow initialized on startup, automatic recovery and explicit replacement', { timeout: 5000 }, async t => {
   const first = connection();

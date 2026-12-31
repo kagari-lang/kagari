@@ -305,10 +305,19 @@ mod tests {
         },
     };
     use kagari_bytecode::artifact::AdmissionMode;
+    #[cfg(feature = "debugger")]
+    use kagari_bytecode::program::Origin;
     use kagari_mir::passes::OptLevel;
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
+    #[cfg(feature = "debugger")]
+    use kagari_runtime::debugger::{
+        Breakpoint, DebugCommand, DebugError, DebugEvent, FrameOrigin, InspectQuery, InspectReply,
+        Page,
+    };
     use rstest::rstest;
     use std::{fs, process};
+    #[cfg(feature = "debugger")]
+    use std::{ops::Range, thread};
 
     fn store_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -330,6 +339,8 @@ mod tests {
         cancelled.cancel();
         let mut observed = false;
         let mut watched = false;
+        #[cfg(feature = "debugger")]
+        let mut boundary = None;
         let status = actor
             .drive_observed(&mut |point| {
                 assert!(point.is_for(task.debug_target()));
@@ -341,7 +352,24 @@ mod tests {
                 } else {
                     assert_eq!(origin, point.site(0).unwrap().origin);
                 }
+                #[cfg(feature = "debugger")]
+                let source = match origin {
+                    Some(Origin::Source { file, span }) => {
+                        let site = point.site(0).unwrap();
+                        let at = Breakpoint {
+                            image_id: site.image_id,
+                            body_index: site.body_index(),
+                            pc: site.pc,
+                        };
+                        Some((at, *file, span.clone()))
+                    }
+                    _ => None,
+                };
                 let score = point.watch(0, "score").unwrap();
+                #[cfg(feature = "debugger")]
+                if source.is_some() && (!visible || score.ty().is_some()) {
+                    boundary = source;
+                }
                 if score.ty().is_some() {
                     assert_eq!(score.scalar::<i32>(), Some(40));
                     watched = true;
@@ -355,6 +383,64 @@ mod tests {
             task.outcome().unwrap().result().unwrap().scalar::<i32>(),
             Some(42)
         );
+        #[cfg(feature = "debugger")]
+        run_stopped(actor, boundary.expect("source boundary"), visible);
+    }
+
+    #[cfg(feature = "debugger")]
+    fn run_stopped(mut actor: Runtime, boundary: (Breakpoint, u32, Range<u32>), visible: bool) {
+        let (at, file, span) = boundary;
+        let endpoint = actor.listen_debugger();
+        endpoint.send(DebugCommand::Attach).unwrap();
+        endpoint
+            .send(DebugCommand::SetBreakpoints(vec![at]))
+            .unwrap();
+        let worker = thread::spawn(move || {
+            actor
+                .run_entry(&CancellationToken::default())
+                .unwrap()
+                .scalar::<i32>()
+        });
+        let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap() else {
+            panic!("expected a breakpoint");
+        };
+        assert_eq!(site, at);
+        let page = Page { start: 0, count: 1 };
+        let InspectReply::Stack { frames, .. } =
+            endpoint.inspect(id, InspectQuery::Stack(page)).unwrap()
+        else {
+            panic!("missing stack");
+        };
+        assert_eq!(frames[0].site, at);
+        assert!(
+            matches!(&frames[0].origin, Some(FrameOrigin::Source { file: f, span: s, .. }) if *f == file && *s == span)
+        );
+        let InspectReply::Variables { total, variables } = endpoint
+            .inspect(id, InspectQuery::Locals { depth: 0, page })
+            .unwrap()
+        else {
+            panic!("missing locals");
+        };
+        assert_eq!(total, usize::from(visible));
+        let score = endpoint.inspect(
+            id,
+            InspectQuery::Evaluate {
+                depth: 0,
+                expression: "score".into(),
+            },
+        );
+        if visible {
+            assert_eq!(variables[0].name, "score");
+            assert_eq!(variables[0].value, "40");
+            assert!(matches!(score, Ok(InspectReply::Evaluated(v)) if v == "40"));
+        } else {
+            assert!(variables.is_empty());
+            assert!(
+                matches!(score, Err(DebugError::Evaluation(e)) if e == "unknown or unavailable local")
+            );
+        }
+        endpoint.send(DebugCommand::Continue(id)).unwrap();
+        assert_eq!(worker.join().unwrap(), Some(42));
     }
 
     #[rstest]

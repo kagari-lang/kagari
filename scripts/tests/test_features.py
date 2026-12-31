@@ -188,6 +188,7 @@ kagari-runtime v0.0.0|default
         cases = [
             ("kagari-cli", (), "all", cli),
             ("kagari", (), "all", sdk),
+            (None, (), "all", cli),
             ("kagari", ("--no-default-features", "--features", "debugger"), host, debugger),
             ("kagari", ("--no-default-features", "--features", "debug-server"), host, server + dap),
             ("kagari-cli", ("--features", "debug-server"), host, cli_server + dap),
@@ -199,8 +200,9 @@ kagari-runtime v0.0.0|default
             check_features.check_debugger_consumers(self.output, host, {"kagari-compiler"})
         self.assertEqual(tree.call_count, len(cases))
         for call, (package, flags, target, _) in zip(tree.call_args_list, cases):
+            selection = ["-p", package] if package else []
             self.assertEqual(call.args[0], [
-                "cargo", "tree", "--locked", "--offline", "-p", package, *flags, "--target", target,
+                "cargo", "tree", "--locked", "--offline", *selection, *flags, "--target", target,
                 "--edges", "normal,build,features", "--prefix", "none", "--format", "{p}|{f}",
             ])
 
@@ -209,8 +211,12 @@ kagari-runtime v0.0.0|default
         debugger = {"kagari": {"debugger"}, "kagari-runtime": {"debugger"}}
         server = debugger | {"kagari": {"debugger", "debug-server"}}
         cli = server | {"kagari-cli": {"debug-server"}}
+        missing_server = cli | {"kagari": {"debugger"}}
+        workspace = sdk | {"kagari-cli": {"default", "jit"}}
         dap = {"kagari-dap": set()}
         cases = (
+            ("workspace-default", workspace | dap, "unexpected kagari-dap"),
+            ("workspace-default", workspace | {"kagari-runtime": {"debugger"}}, "kagari-runtime debugger unexpectedly"),
             ("sdk-default", sdk | dap, "unexpected kagari-dap"),
             ("sdk-default", sdk | {"kagari": {"debug-server"}}, "debug-server unexpectedly"),
             ("sdk-default", sdk | {"kagari-exec": {"cancellation"}}, "cancellation unexpectedly"),
@@ -221,6 +227,8 @@ kagari-runtime v0.0.0|default
             ("kagari-debug-server-native", server | dap | {"kagari-stdlib": set()}, "forbidden.*kagari-stdlib"),
             ("kagari-debug-server-wasm", server | dap, "unexpected kagari-dap"),
             ("kagari-debug-server-wasm", server | {"kagari": {"debug-server"}}, "missing features.*debugger"),
+            ("kagari-cli-debug-server-native", missing_server | dap, "kagari missing features.*debug-server"),
+            ("kagari-cli-debug-server-wasm", missing_server, "kagari missing features.*debug-server"),
             ("kagari-cli-debug-server-native", cli, "missing kagari-dap"),
             ("kagari-cli-debug-server-native", cli | dap | {"kagari-cli": {"jit"}}, "missing features.*debug-server"),
             ("kagari-cli-debug-server-wasm", cli | {"kagari-runtime": set()}, "missing features.*debugger"),
@@ -232,6 +240,8 @@ kagari-runtime v0.0.0|default
             def graph(output, name, package, features, *, target="all"):
                 if name == label:
                     return broken
+                if name == "workspace-default":
+                    return workspace
                 if not features:
                     return sdk
                 if features[-1] == "debugger":

@@ -24,8 +24,9 @@ including during a synchronous Host loan or static initialization. It never
 parks, unwinds, drives other tasks or adopts new code. Other threads may
 publish. Commands, effective cancellation, watchdog, detach and endpoint
 closure wake the wait without polling or depending on event queue capacity.
-Cancellation follows ordinary failure cleanup. A disconnected client cannot
-resume or inspect an old stop.
+Cancellation follows ordinary failure cleanup. Invalidate the client's stop
+and report continuation if the attached actor remains live. A disconnected
+client cannot resume or inspect an old stop.
 
 Select `Debuggable` before loading an artifact for local inspection using
 `ArtifactInput::debuggable()`. Ordinary artifact `Execution` retains checked
@@ -80,8 +81,9 @@ caller runs; Out requires return to an ancestor. Recursion and synchronous
 Host reentry create distinct activations. Await preserves identity across
 drives. Another task can hit a breakpoint without consuming this step.
 Run-to-cursor selects a temporary exact instruction on the chosen execution.
-Continue consumes only the current occurrence. A return with no successor
-does not manufacture a stop.
+Continue consumes only the current occurrence. Run-to-cursor executes all
+intervening effects; it is not DAP `goto` (changing the instruction pointer).
+A return with no successor does not manufacture a stop.
 
 When enabled, trap stops expose a published failing frame before reentry,
 initializer or task cleanup. The stop is read-only. Continuing propagates
@@ -101,7 +103,8 @@ errors, not false. Neither evaluation nor interpolation can modify a binding.
 
 For each dynamic site match, increment its hit count, apply the hit filter,
 then evaluate its boolean condition. A matching logpoint emits bounded
-output instead of stopping. A condition or interpolation error stops with
+output instead of stopping. Replacing an unrelated source's breakpoint set
+must not reset these counters. A condition or interpolation error stops with
 a diagnostic. Log traffic must not prevent stop delivery or detach.
 
 ## Safe Debug Points
@@ -173,7 +176,11 @@ Return owned summaries and opaque `InspectHandle`s. Resume, cancellation,
 detach and closure invalidate the stop. Recheck every request, including
 child access and replacement through aliases. Bound request and response
 sizes, live handles and retained roots; page intrinsic arrays. A page never
-requires traversing or materializing the entire collection.
+requires traversing or materializing the entire collection. Advertise scope
+sizes, reject oversized requests rather than silently truncating them and
+permit reclamation of inspection handles without resuming execution. Expired
+wire IDs cannot refer to new values. Reference replacement identifies its
+source independently of child count and reports the committed value.
 
 Use verified layouts and active enum tags, not Script methods, formatting,
 iterators or reflection aliases. Reading private Script fields requires host
@@ -229,7 +236,10 @@ waiting task can still execute a retired body and call adopted code inside it.
 Use a session-local positive `sourceReference` for a captured revision rather
 than substituting current disk text. Resolve `source` only from verified
 snapshots, including retired sources, without retaining executable images.
-Reject unknown references. No source match means no invented line or local.
+Keep the selected revision's source available during a stop even under
+publication pressure. Retired history may evict unused snapshots; never
+advertise missing text as available. Reject unknown references. No source
+match means no invented line or local.
 
 ## Adapter boundary
 

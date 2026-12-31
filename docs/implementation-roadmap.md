@@ -2,8 +2,6 @@
 
 ## Implementation order
 
-[Interactive debugger](plans/debugger.md): D01 actor-local control and D02 adapter integration.
-
 **Resume Step 20: integrate the 1M-line application on all three build routes.**
 The pre-20 review has local evidence, and the split game ran on the VM at ~10M
 lines (a sizing check, not full integration). Next isolate fresh-process output
@@ -424,7 +422,7 @@ for full entry criteria:
 | Proposal | Boundary before implementation |
 | --- | --- |
 | [Interface downcast](plans/proposals/interface-downcast.md) · DC01–04 | Settle nominal identity, applied args, invalid handles, Host exclusion and cross-version provenance. |
-| [Debugger extensions](plans/proposals/debugger.md), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Separate observed driving from interactive DAP/pause (`kagari-dap`), keep `D03` Tier 2 eval & `D04` mixed JIT deferred, and separate CT3/Serde and RF access. |
+| [Debugger extensions](plans/proposals/debugger.md), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Keep `D03` Tier 2 evaluation and `D04` mixed JIT deferred; separate observability, CT3/Serde and RF access. |
 | Fixed-size value arrays & async/Host extensions | Specify length-in-type copy cost (keeping shared arrays); keep TaskScope/async closures/generated views separate. |
 | [Bytecode protection](plans/proposals/bytecode-protection.md) · BP01–05 | Host owns sealing/opening while preserving independent verification, cancellation and reload. |
 | [Transient scripts](plans/proposals/transient-scripts.md) · TS01–05 | Separate overlay lifetime from global publication; wait for checked symbols without syntax replay. |

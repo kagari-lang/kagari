@@ -137,6 +137,8 @@ impl<'a> Inspection<'a> {
         query: InspectQuery,
     ) -> Result<Prepared> {
         self.check()?;
+        #[cfg(test)]
+        exec.record_inspected_initializer();
         self.remaining = MAX_RESPONSE_BYTES - size_of::<InspectReply>();
         let checkpoint = self.paths.len();
         let result = match query {

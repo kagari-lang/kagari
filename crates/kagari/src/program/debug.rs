@@ -18,14 +18,12 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::source_package::SourcePackage;
 use kagari_dap::{Location, Sources, Target, transport::TcpServer};
 use kagari_runtime::debugger::{Breakpoint, DebugBodyLifetime, FrameOrigin, SiteSource};
-#[cfg(feature = "source")]
-use std::sync::Weak;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
     net::SocketAddr,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 type Subscription = Arc<Mutex<History>>;
@@ -131,8 +129,7 @@ struct Registration {
 }
 
 struct Document {
-    identity: Arc<Identity>,
-    text: Arc<str>,
+    snapshot: Snapshot,
     sites: Vec<(Breakpoint, u32, Range<u32>)>,
 }
 
@@ -154,18 +151,19 @@ impl Registration {
                 .or_insert_with(|| {
                     let text = catalog.source(source.uri, &source.fingerprint)?;
                     Some(Document {
-                        identity: Arc::new(Identity {
+                        snapshot: Snapshot {
                             uri: source.uri.into(),
                             fingerprint: source.fingerprint,
-                        }),
-                        text,
+                            text,
+                        },
                         sites: Vec::new(),
                     })
                 });
             if let Some(doc) = doc
-                && doc.identity.uri == source.uri
-                && doc.identity.fingerprint == source.fingerprint
+                && doc.snapshot.uri == source.uri
+                && doc.snapshot.fingerprint == source.fingerprint
                 && doc
+                    .snapshot
                     .text
                     .get(source.span.start as usize..source.span.end as usize)
                     .is_some()
@@ -181,32 +179,32 @@ impl Registration {
 type Position = (u32, u32);
 
 struct Anchor {
-    document: Arc<Identity>,
+    document: Arc<Snapshot>,
     file: u32,
     span: Range<u32>,
     position: Position,
 }
 
-#[derive(PartialEq, Eq)]
-struct Identity {
+struct Snapshot {
     uri: String,
     fingerprint: [u8; 32],
+    text: Arc<str>,
 }
 
 type Positions = BTreeMap<Position, Breakpoint>;
-type Paths = BTreeMap<Arc<str>, Option<(Arc<Identity>, Positions)>>;
+type Paths = BTreeMap<Arc<str>, Option<(Arc<Snapshot>, Positions)>>;
 
 fn positions_for<'a>(
     paths: &'a mut Paths,
     key: &Arc<str>,
-    document: &Arc<Identity>,
+    document: &Arc<Snapshot>,
 ) -> Option<&'a mut Positions> {
     let entry = paths
         .entry(key.clone())
         .or_insert_with(|| Some((document.clone(), Positions::new())));
     if entry
         .as_ref()
-        .is_some_and(|(identity, _)| identity != document)
+        .is_some_and(|(snapshot, _)| !Arc::ptr_eq(snapshot, document))
     {
         // Never guess between different revisions at one client path.
         *entry = None;
@@ -226,6 +224,9 @@ fn resolve_position(positions: &Positions, line: u32, column: Option<u32>) -> Op
 
 struct Catalog {
     history: Subscription,
+    // Anchors own the text for as long as their defining bodies survive.
+    // Wire references and this lookup index must not extend that lifetime.
+    snapshots: BTreeMap<String, BTreeMap<[u8; 32], Weak<Snapshot>>>,
     lifetimes: Lifetimes,
     sites: BTreeMap<Breakpoint, Option<Anchor>>,
     paths: Paths,
@@ -236,6 +237,7 @@ impl Catalog {
     fn new(history: Subscription) -> Self {
         Self {
             history,
+            snapshots: BTreeMap::new(),
             lifetimes: Lifetimes::new(),
             sites: BTreeMap::new(),
             paths: BTreeMap::new(),
@@ -244,6 +246,14 @@ impl Catalog {
     }
 
     fn source(&self, uri: &str, fingerprint: &[u8; 32]) -> Option<Arc<str>> {
+        if let Some(snapshot) = self
+            .snapshots
+            .get(uri)
+            .and_then(|versions| versions.get(fingerprint))
+            .and_then(Weak::upgrade)
+        {
+            return Some(snapshot.text.clone());
+        }
         self.history.lock().unwrap().source(uri, fingerprint)
     }
 
@@ -266,6 +276,10 @@ impl Catalog {
             self.lifetimes
                 .contains_key(&(site.image_id, site.body_index))
         });
+        self.snapshots.retain(|_, versions| {
+            versions.retain(|_, snapshot| snapshot.strong_count() != 0);
+            !versions.is_empty()
+        });
         self.register(selected, true);
     }
 
@@ -282,7 +296,15 @@ impl Catalog {
     }
 
     fn index(&mut self, mut doc: Document, adopted: bool) {
-        let document = doc.identity;
+        // Multiple defining images can share a revision. Intern once so any
+        // surviving anchor keeps the same URI/fingerprint lookup alive.
+        let versions = self.snapshots.entry(doc.snapshot.uri.clone()).or_default();
+        let slot = versions.entry(doc.snapshot.fingerprint).or_default();
+        let document = slot.upgrade().unwrap_or_else(|| {
+            let snapshot = Arc::new(doc.snapshot);
+            *slot = Arc::downgrade(&snapshot);
+            snapshot
+        });
         // Scan UTF-8 once in byte order. DAP uses one-based UTF-16 columns.
         // The first word at an identical position wins deterministically.
         doc.sites
@@ -296,7 +318,7 @@ impl Catalog {
         let (mut offset, mut line, mut column) = (0, 1usize, 1usize);
         for (site, file, span) in doc.sites {
             let start = span.start as usize;
-            for ch in doc.text[offset..start].chars() {
+            for ch in document.text[offset..start].chars() {
                 if ch == '\n' {
                     line += 1;
                     column = 1;

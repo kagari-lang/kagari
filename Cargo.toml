@@ -60,7 +60,6 @@ default-members = [
     "crates/kagari-codegen-cranelift",
     "crates/kagari-codegen-llvm",
     "crates/kagari-runtime",
-    "crates/kagari-dap",
     "crates/kagari-derive",
     "crates/kagari-syntax",
 ]

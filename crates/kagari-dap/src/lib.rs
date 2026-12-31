@@ -11,11 +11,14 @@
 //! requests: echo `stopId` to reject control of a different occurrence.
 //!
 //! `runToCursor` accepts `threadId` and either an `instructionReference` or
-//! `source`, `line` and optional `column`. `gotoTargets` / `goto` use the same
-//! execution semantics. Hit filters accept `N`, `== N`, `>= N` and `% N`.
-//! Page variables before editing by name. `valueReference` selects a live
-//! variablesReference for an exact reference edit; `invokeGetters` on a child
-//! request still requires the host's independent permission.
+//! `source`, `line` and optional `column`. Hit filters accept `N`, `== N`,
+//! `>= N` and `% N`. Use `namedVariables` and `indexedVariables` to page
+//! variables before editing by name. On handle exhaustion, refetch the stack,
+//! scopes and desired page at the same stop as directed by the error.
+//! Pass a row's opaque `valueReference` to `setVariable` for a reference
+//! edit, even for an empty array. The runtime checks the exact source and
+//! target. Replacement expires previous variable IDs, including aliases.
+//! `invokeGetters` on a child request requires independent host permission.
 
 mod actor;
 mod breakpoints;

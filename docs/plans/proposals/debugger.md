@@ -2,15 +2,14 @@
 
 ## Status and links
 
-Deferred beyond [interactive debugging](../debugger.md). See the [current contract](../../spec/debugger.md).
+Deferred beyond the [interactive debugging contract](../../spec/debugger.md).
+See [runtime ownership](../../architecture.md#debugger-and-tooling).
 
 ## Goal and non-goals
 
 Extend evaluation and native coexistence without weakening isolation.
 
 ## Key decisions and invariants
-
-### 5. Tier 1 and deferred Tier 2 evaluation
 
 - **Deferred `D03` (Tier 2 full expression compiler):** shares `SnippetCompiler`
   with [REPL](repl.md) above Runtime; deferred until lexical/generic recovery,

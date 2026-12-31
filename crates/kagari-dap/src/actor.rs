@@ -72,6 +72,12 @@ pub(crate) enum Edit {
 pub(crate) type ThreadPage = (usize, Vec<(ThreadKind, ThreadState)>);
 
 pub(crate) trait Inspection {
+    fn is_current(&self) -> bool {
+        true
+    }
+
+    fn release_handles(&mut self) -> Result<(), DebugError>;
+
     fn resume(&self, motion: Motion) -> Result<(), DebugError>;
 
     fn threads(&mut self, page: Page) -> Result<ThreadPage, DebugError>;
@@ -85,7 +91,7 @@ pub(crate) trait Inspection {
         parent: Parent,
         page: Page,
         getters: bool,
-    ) -> Result<Vec<Row>, DebugError>;
+    ) -> Result<(usize, Vec<Row>), DebugError>;
 
     fn edit(&mut self, handle: usize, value: Edit) -> Result<(), DebugError>;
 }
@@ -149,6 +155,20 @@ impl Live {
 }
 
 impl Inspection for Live {
+    fn is_current(&self) -> bool {
+        self.endpoint.is_current(self.stop)
+    }
+
+    fn release_handles(&mut self) -> Result<(), DebugError> {
+        match self.query(InspectQuery::ReleaseHandles)? {
+            InspectReply::Updated => {
+                self.handles.clear();
+                Ok(())
+            }
+            _ => Err(DebugError::Unavailable),
+        }
+    }
+
     fn resume(&self, motion: Motion) -> Result<(), DebugError> {
         self.endpoint.send(match motion {
             Motion::Continue => DebugCommand::Continue(self.stop),
@@ -215,7 +235,7 @@ impl Inspection for Live {
         parent: Parent,
         page: Page,
         getters: bool,
-    ) -> Result<Vec<Row>, DebugError> {
+    ) -> Result<(usize, Vec<Row>), DebugError> {
         let query = match parent {
             Parent::Locals(frame) => InspectQuery::ThreadLocals {
                 thread: self.thread(frame.thread)?,
@@ -228,10 +248,10 @@ impl Inspection for Live {
                 invoke_getters: getters,
             },
         };
-        let InspectReply::Variables { variables, .. } = self.query(query)? else {
+        let InspectReply::Variables { total, variables } = self.query(query)? else {
             return Err(DebugError::Unavailable);
         };
-        variables
+        let rows = variables
             .into_iter()
             .map(|v| {
                 let handle = if let Some(index) = self.handles.iter().position(|&h| h == v.handle) {
@@ -253,7 +273,8 @@ impl Inspection for Live {
                     writable: v.writable,
                 })
             })
-            .collect()
+            .collect::<Result<_, DebugError>>()?;
+        Ok((total, rows))
     }
 
     fn edit(&mut self, index: usize, value: Edit) -> Result<(), DebugError> {

@@ -1,0 +1,21 @@
+use core::cmp::PartialOrd;
+
+fn prepare() -> [i32] {
+    val data = [7; 1048576];
+    data[0] = 11;
+    data[1048575] = 23;
+    data
+}
+
+static val DATA: [i32] = prepare();
+
+pub fn run(n: i32) -> i32 {
+    val items = DATA;
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += i;
+        i += 1;
+    }
+    total + items[1048575]
+}

@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 
-use kagari_runtime::debugger::{
-    Breakpoint, DebugError, MAX_HANDLES, MAX_PAGE, Page, StopReason, ThreadKind,
-};
+use kagari_runtime::debugger::{DebugError, MAX_HANDLES, MAX_PAGE, Page, StopReason, ThreadKind};
 use serde_json::{Value, from_str, json};
 
 use crate::{
     Target,
-    actor::{Edit, FrameKey, Inspection, Motion, Parent},
+    actor::{Edit, FrameKey, Inspection, Motion, Parent, Row},
     breakpoints::{Breakpoints, Coordinates},
     instruction_reference,
     wire::{self, Response},
@@ -27,17 +25,17 @@ impl Ids {
     }
 }
 
-struct Entry {
-    handle: usize,
-    writable: bool,
-    string: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    frame: FrameKey,
+    total: usize,
 }
 
-#[derive(PartialEq, Eq)]
-struct Child {
-    handle: usize,
-    indexed: bool,
+struct Entry {
+    parent: i32,
+    position: usize,
     thread: ThreadKind,
+    row: Row,
 }
 
 pub(crate) struct Stop {
@@ -46,10 +44,9 @@ pub(crate) struct Stop {
     inspection: Box<dyn Inspection>,
     exception: Option<String>,
     frames: BTreeMap<i32, FrameKey>,
-    scopes: BTreeMap<i32, FrameKey>,
-    children: BTreeMap<i32, Child>,
-    entries: BTreeMap<(i32, String), Entry>,
-    cursors: BTreeMap<i32, Breakpoint>,
+    scopes: BTreeMap<i32, Scope>,
+    names: BTreeMap<(i32, String), i32>,
+    entries: BTreeMap<i32, Entry>,
 }
 
 fn page(args: &Value, start: &str, count: &str) -> Result<Page, String> {
@@ -65,22 +62,23 @@ fn page(args: &Value, start: &str, count: &str) -> Result<Page, String> {
     if count > MAX_PAGE {
         return Err(format!("page exceeds {MAX_PAGE}"));
     }
-    Ok(Page {
-        start,
-        count: if count == 0 { MAX_PAGE } else { count },
-    })
+    Ok(Page { start, count })
 }
 
-fn intern<T: Eq>(map: &mut BTreeMap<i32, T>, ids: &mut Ids, value: T) -> Result<i32, String> {
+fn intern<T: Eq>(
+    map: &mut BTreeMap<i32, T>,
+    ids: &mut Ids,
+    value: T,
+) -> Result<Option<i32>, String> {
     if let Some((&key, _)) = map.iter().find(|(_, v)| **v == value) {
-        return Ok(key);
+        return Ok(Some(key));
     }
     if map.len() >= MAX_HANDLES {
-        return Err("wire table full".into());
+        return Ok(None);
     }
     let key = ids.next()?;
     map.insert(key, value);
-    Ok(key)
+    Ok(Some(key))
 }
 
 impl Stop {
@@ -99,28 +97,37 @@ impl Stop {
                 .then(|| diagnostic.unwrap_or_else(|| "trap".into())),
             frames: BTreeMap::new(),
             scopes: BTreeMap::new(),
-            children: BTreeMap::new(),
+            names: BTreeMap::new(),
             entries: BTreeMap::new(),
-            cursors: BTreeMap::new(),
         }
     }
 
     // Runtime cancellation can invalidate the stop without a new endpoint event.
+    pub fn is_current(&self) -> bool {
+        self.inspection.is_current()
+    }
+
     pub fn validate(&self) -> Result<(), DebugError> {
-        self.inspection
-            .stack(self.active, Page { start: 0, count: 0 })
-            .map(|_| ())
+        self.is_current().then_some(()).ok_or(DebugError::StaleStop)
     }
 
     pub fn resume(&self, motion: Motion) -> Result<(), String> {
         self.inspection.resume(motion).map_err(|e| e.to_string())
     }
 
-    pub fn cursor(&self, args: &Value) -> Result<Breakpoint, String> {
-        self.cursors
-            .get(&wire::id(args, "targetId")?)
-            .copied()
-            .ok_or_else(|| "unknown targetId".into())
+    fn invalidate_variables(&mut self) {
+        self.entries.clear();
+        self.names.clear();
+        self.scopes.clear();
+    }
+
+    fn exhausted(&mut self) -> String {
+        if let Err(error) = self.inspection.release_handles() {
+            return error.to_string();
+        }
+        self.invalidate_variables();
+        self.frames.clear();
+        "inspection budget exceeded; handles released, refetch stackTrace, scopes and a smaller page".into()
     }
 
     fn frame(&self, args: &Value) -> Result<FrameKey, String> {
@@ -139,20 +146,33 @@ impl Stop {
         coords: Coordinates,
         sites: &mut Breakpoints,
     ) -> Response {
+        let mut page = page(args, "startFrame", "levels")?;
+        let unpaged = page.count == 0;
+        if unpaged {
+            page.count = MAX_PAGE;
+        }
         let (total, frames) = self
             .inspection
-            .stack(thread, page(args, "startFrame", "levels")?)
+            .stack(thread, page)
             .map_err(|e| e.to_string())?;
+        if unpaged && total.saturating_sub(page.start) > MAX_PAGE {
+            return Err(format!(
+                "stack has {total} frames; request at most {MAX_PAGE} levels"
+            ));
+        }
         let mut rows = Vec::new();
         for frame in frames {
-            let id = intern(
+            let Some(id) = intern(
                 &mut self.frames,
                 ids,
                 FrameKey {
                     thread,
                     depth: frame.depth,
                 },
-            )?;
+            )?
+            else {
+                return Err(self.exhausted());
+            };
             sites.observe(frame.site);
             let mut row = json!({"id":id,"name":frame.name,"line":0,"column":0,
                         "instructionPointerReference":instruction_reference(frame.site)});
@@ -168,25 +188,22 @@ impl Stop {
         Ok(json!({"stackFrames":rows,"totalFrames":total}))
     }
 
-    pub fn inspect(
-        &mut self,
-        command: &str,
-        args: &Value,
-        ids: &mut Ids,
-        target: &Target,
-        coords: Coordinates,
-        sites: &mut Breakpoints,
-    ) -> Response {
+    pub fn inspect(&mut self, command: &str, args: &Value, ids: &mut Ids) -> Response {
         match command {
             "scopes" => {
                 let frame = self.frame(args)?;
-                let id = intern(&mut self.scopes, ids, frame)?;
+                let (total, _) =
+                    self.fetch(Parent::Locals(frame), Page { start: 0, count: 0 }, false)?;
+                let Some(id) = intern(&mut self.scopes, ids, Scope { frame, total })? else {
+                    return Err(self.exhausted());
+                };
                 Ok(
-                    json!({"scopes":[{"name":"Locals","presentationHint":"locals","variablesReference":id,"expensive":false}]}),
+                    json!({"scopes":[{"name":"Locals","presentationHint":"locals",
+                    "variablesReference":id,"namedVariables":total,"expensive":false}]}),
                 )
             }
             "variables" => self.variables(args, ids),
-            "setVariable" => self.set(args),
+            "setVariable" => self.set(args, ids),
             "evaluate" => {
                 let depth = if args.get("frameId").is_some() {
                     let frame = self.frame(args)?;
@@ -208,28 +225,94 @@ impl Stop {
                 let code = self.exception.as_ref().ok_or("not a trap stop")?;
                 Ok(json!({"exceptionId":code,"breakMode":"always"}))
             }
-            "gotoTargets" => {
-                let site = sites.cursor(target, coords, args)?;
-                let id = intern(&mut self.cursors, ids, site)?;
-                Ok(
-                    json!({"targets":[{"id":id,"label":"Run to cursor","line":args["line"].as_u64().unwrap_or(0),"instructionPointerReference":instruction_reference(site)}]}),
-                )
-            }
+
             _ => Err("unsupported request".into()),
         }
     }
 
+    fn fetch(
+        &mut self,
+        parent: Parent,
+        page: Page,
+        getters: bool,
+    ) -> Result<(usize, Vec<Row>), String> {
+        self.inspection
+            .variables(parent, page, getters)
+            .map_err(|error| match error {
+                DebugError::Budget => self.exhausted(),
+                error => error.to_string(),
+            })
+    }
+
+    fn parent(&self, reference: i32) -> Result<(Parent, ThreadKind, bool, usize), String> {
+        if let Some(scope) = self.scopes.get(&reference) {
+            return Ok((
+                Parent::Locals(scope.frame),
+                scope.frame.thread,
+                false,
+                scope.total,
+            ));
+        }
+        let entry = self
+            .entries
+            .get(&reference)
+            .filter(|e| e.row.children > 0)
+            .ok_or("unknown variablesReference")?;
+        Ok((
+            Parent::Children(entry.row.handle),
+            entry.thread,
+            entry.row.indexed,
+            entry.row.children,
+        ))
+    }
+
+    fn register(
+        &mut self,
+        ids: &mut Ids,
+        parent: i32,
+        position: usize,
+        thread: ThreadKind,
+        mut row: Row,
+    ) -> Result<i32, String> {
+        let key = (parent, row.name.clone());
+        let id = if let Some(&id) = self.names.get(&key) {
+            id
+        } else {
+            if self.entries.len() >= MAX_HANDLES {
+                return Err(self.exhausted());
+            }
+            let id = ids.next()?;
+            self.names.insert(key, id);
+            id
+        };
+        row.writable &= thread == self.active;
+        self.entries.insert(
+            id,
+            Entry {
+                parent,
+                position,
+                thread,
+                row,
+            },
+        );
+        Ok(id)
+    }
+
+    fn describe(&self, id: i32) -> Value {
+        let row = &self.entries[&id].row;
+        let mut value = json!({"value":row.value,"type":row.ty,"valueReference":id,
+            "variablesReference":if row.children > 0 { id } else { 0 }});
+        value[if row.indexed {
+            "indexedVariables"
+        } else {
+            "namedVariables"
+        }] = row.children.into();
+        value
+    }
+
     fn variables(&mut self, args: &Value, ids: &mut Ids) -> Response {
         let reference = wire::id(args, "variablesReference")?;
-        let (parent, indexed, thread) = if let Some(&frame) = self.scopes.get(&reference) {
-            (Parent::Locals(frame), false, frame.thread)
-        } else {
-            let child = self
-                .children
-                .get(&reference)
-                .ok_or("unknown variablesReference")?;
-            (Parent::Children(child.handle), child.indexed, child.thread)
-        };
+        let (parent, thread, indexed, total) = self.parent(reference)?;
         if let Some(filter) = args.get("filter") {
             if !matches!(filter.as_str(), Some("named" | "indexed")) {
                 return Err("invalid filter".into());
@@ -242,93 +325,115 @@ impl Stop {
         if getters && thread != self.active {
             return Err("inactive frames cannot invoke getters".into());
         }
-        let page = page(args, "start", "count")?;
-        let rows = self
-            .inspection
-            .variables(parent, page, getters)
-            .map_err(|e| e.to_string())?;
-        let new = rows
-            .iter()
-            .filter(|r| !self.entries.contains_key(&(reference, r.name.clone())))
-            .count();
-        if new > MAX_HANDLES - self.entries.len() {
-            return Err("variable table full".into());
+        let mut page = page(args, "start", "count")?;
+        if page.count == 0 {
+            page.count = total.saturating_sub(page.start);
+            if page.count > MAX_PAGE {
+                return Err(format!(
+                    "{total} variables; request start and count at most {MAX_PAGE}"
+                ));
+            }
         }
-        let mut variables = Vec::new();
-        for row in rows {
-            let child = if row.children > 0 {
-                intern(
-                    &mut self.children,
-                    ids,
-                    Child {
-                        handle: row.handle,
-                        indexed: row.indexed,
-                        thread,
-                    },
-                )?
-            } else {
-                0
-            };
-            let mut value =
-                json!({"name":row.name,"type":row.ty,"value":row.value,"variablesReference":child});
-            value[if row.indexed {
-                "indexedVariables"
-            } else {
-                "namedVariables"
-            }] = row.children.into();
-            let writable = thread == self.active && row.writable;
-            if !writable {
+        let (_, rows) = self.fetch(parent, page, getters)?;
+        let mut variables = Vec::with_capacity(rows.len());
+        for (offset, row) in rows.into_iter().enumerate() {
+            let id = self.register(ids, reference, page.start + offset, thread, row)?;
+            let mut value = self.describe(id);
+            let row = &self.entries[&id].row;
+            value["name"] = json!(row.name);
+            if !row.writable {
                 value["presentationHint"] = json!({"attributes":["readOnly"]});
             }
-            self.entries.insert(
-                (reference, row.name),
-                Entry {
-                    handle: row.handle,
-                    writable,
-                    string: row.ty == "String",
-                },
-            );
             variables.push(value);
         }
         Ok(json!({"variables":variables}))
     }
 
-    fn set(&mut self, args: &Value) -> Response {
+    fn set(&mut self, args: &Value, ids: &mut Ids) -> Response {
         let reference = wire::id(args, "variablesReference")?;
         let name = wire::text(args, "name")?;
-        let entry = self
-            .entries
+        let id = self
+            .names
             .get(&(reference, name.into()))
             .ok_or("unknown variable; fetch its page first")?;
-        if !entry.writable {
+        let entry = &self.entries[id];
+        if !entry.row.writable {
             return Err(DebugError::ReadOnly.to_string());
         }
         let text = wire::text(args, "value")?;
-        let edit = if args.get("valueReference").is_some() {
+        let (edit, fallback) = if args.get("valueReference").is_some() {
             let source = wire::id(args, "valueReference")?;
-            let child = self.children.get(&source).ok_or("unknown valueReference")?;
-            if child.thread != self.active {
+            let source = self.entries.get(&source).ok_or("unknown valueReference")?;
+            if source.thread != self.active {
                 return Err(DebugError::ReadOnly.to_string());
             }
-            Edit::Reference(child.handle)
-        } else if entry.string {
-            Edit::String(if text.starts_with('"') {
+            (Edit::Reference(source.row.handle), source.row.value.clone())
+        } else if entry.row.ty == "String" {
+            let value: String = if text.starts_with('"') {
                 from_str(text).map_err(|_| "invalid string literal")?
             } else {
                 text.into()
-            })
+            };
+            let summary = format!("{value:?}");
+            (Edit::String(value), summary)
         } else {
-            Edit::Scalar(text.into())
+            (Edit::Scalar(text.into()), text.into())
         };
         let replaced = !matches!(edit, Edit::Scalar(_));
+        let position = entry.position;
         self.inspection
-            .edit(entry.handle, edit)
+            .edit(entry.row.handle, edit)
             .map_err(|e| e.to_string())?;
-        if replaced {
-            self.entries.clear();
-            self.children.clear();
-            self.scopes.clear();
+
+        // The store has committed. A lost stop during readback must not turn it
+        // into a failed edit or echo unrelated client text for a reference.
+        let refreshed = if replaced {
+            self.refresh_path(ids, reference, position)
+        } else {
+            self.refresh_one(ids, reference, position)
+        };
+        Ok(match refreshed {
+            Ok(id) => self.describe(id),
+            Err(_) => json!({"value":fallback,"variablesReference":0}),
+        })
+    }
+
+    fn refresh_one(&mut self, ids: &mut Ids, parent: i32, start: usize) -> Result<i32, String> {
+        let (query, thread, _, _) = self.parent(parent)?;
+        let (_, mut rows) = self.fetch(query, Page { start, count: 1 }, false)?;
+        self.register(
+            ids,
+            parent,
+            start,
+            thread,
+            rows.pop().ok_or("missing variable")?,
+        )
+    }
+
+    fn refresh_path(
+        &mut self,
+        ids: &mut Ids,
+        mut parent: i32,
+        position: usize,
+    ) -> Result<i32, String> {
+        // Only the selected ordinals survive replacement, never VM handles.
+        let mut path = vec![position];
+        while let Some(entry) = self.entries.get(&parent) {
+            path.push(entry.position);
+            parent = entry.parent;
         }
-        Ok(json!({"value":text,"variablesReference":0}))
+        let scope = self.scopes[&parent];
+        self.invalidate_variables();
+        // A cycle could make the store redirect an earlier edge of this path.
+        // Do not issue a fresh expansion ID for a potentially different object.
+        if path.len() > 2 && path[1..path.len() - 1].contains(&position) {
+            return Err("potentially redirected path".into());
+        }
+        let mut id = ids.next()?;
+        self.scopes.insert(id, scope);
+        for index in path.into_iter().rev() {
+            id = self.refresh_one(ids, id, index)?;
+        }
+        Ok(id)
     }
 }

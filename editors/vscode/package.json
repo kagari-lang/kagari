@@ -2,7 +2,7 @@
   "name": "kagari-language",
   "displayName": "Kagari",
   "icon": "icon.png",
-  "description": "Syntax highlighting and language server support for Kagari.",
+  "description": "Syntax highlighting, language server support and debugging for Kagari.",
   "version": "0.1.0",
   "publisher": "kagari-lang",
   "license": "MIT OR Apache-2.0",
@@ -14,13 +14,13 @@
   "engines": {
     "vscode": "^1.142.0"
   },
-  "categories": ["Programming Languages"],
+  "categories": ["Programming Languages", "Debuggers"],
   "keywords": ["kagari", "syntax", "highlighting"],
   "main": "./dist/extension.cjs",
   "extensionKind": ["workspace"],
-  "activationEvents": ["onLanguage:kagari"],
+  "activationEvents": ["onLanguage:kagari", "onDebugResolve:kagari"],
   "capabilities": {
-    "untrustedWorkspaces": { "supported": false, "description": "Kagari starts an analyzer and can run configured workspace check commands." },
+    "untrustedWorkspaces": { "supported": false, "description": "Kagari starts an analyzer and can run workspace checks and debug programs." },
     "virtualWorkspaces": false
   },
   "scripts": {
@@ -50,6 +50,54 @@
         "path": "./syntaxes/kagari.tmLanguage.json"
       }
     ],
+    "breakpoints": [{ "language": "kagari" }],
+    "debuggers": [
+      {
+        "type": "kagari",
+        "label": "Kagari",
+        "languages": ["kagari"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string", "default": "${file}", "minLength": 1,
+                "description": "Local .kgr, .kbc or .kapp file to launch with kg dap. Relative paths use the workspace folder."
+              },
+              "stopOnEntry": {
+                "type": "boolean", "default": false,
+                "description": "Pause before executing the first instruction."
+              }
+            }
+          },
+          "attach": {
+            "required": ["address"],
+            "properties": {
+              "address": {
+                "type": "string", "default": "127.0.0.1:4711", "minLength": 1,
+                "description": "Loopback DAP address printed by kg debug, for example 127.0.0.1:4711 or [::1]:4711."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "kagari", "request": "launch", "name": "Kagari: Launch Current File", "program": "${file}", "stopOnEntry": false },
+          { "type": "kagari", "request": "attach", "name": "Kagari: Attach", "address": "127.0.0.1:4711" }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Kagari: Launch Current File",
+            "description": "Launch the active file with kg dap over stdio.",
+            "body": { "type": "kagari", "request": "launch", "name": "Kagari: Launch Current File", "program": "^\"\\${file}\"", "stopOnEntry": false }
+          },
+          {
+            "label": "Kagari: Attach",
+            "description": "Connect to the loopback address printed by kg debug.",
+            "body": { "type": "kagari", "request": "attach", "name": "Kagari: Attach", "address": "${1:127.0.0.1:4711}" }
+          }
+        ]
+      }
+    ],
     "commands": [
       { "command": "kagari.refreshDeclarations", "title": "Refresh Host Declarations", "category": "Kagari" },
       { "command": "kagari.runCheck", "title": "Check Workspace", "category": "Kagari" }
@@ -57,13 +105,17 @@
     "configuration": {
       "title": "Kagari",
       "properties": {
+        "kagari.debug.kgPath": {
+          "type": "string", "default": "", "scope": "machine",
+          "description": "Absolute path to kg built with debug-server for local debug launches. Leave empty to find kg on PATH."
+        },
         "kagari.server.path": {
           "type": "string", "default": "", "scope": "machine",
           "description": "Override the analyzer executable. Leave empty to use the bundled analyzer, or PATH for a development build without one."
         },
         "kagari.server.debugTcpAddress": {
           "type": "string", "default": "", "scope": "machine",
-          "description": "Connect to an existing analyzer on a loopback address such as 127.0.0.1:9257 or [::1]:9257. Leave empty to start the analyzer over stdio."
+          "description": "Connect to an existing language server (LSP only, not the debugger) on a loopback address such as 127.0.0.1:9257 or [::1]:9257. Leave empty to start the analyzer over stdio."
         },
         "kagari.server.trace": {
           "type": "string", "default": "off", "scope": "machine",
