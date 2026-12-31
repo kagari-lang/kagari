@@ -93,7 +93,7 @@ fn failed_remark_retains_unconsumed_records_and_a_full_retry_uses_fresh_liveness
     unsafe {
         let old = heap.alloc_leaf(0, &[4]).unwrap();
         let tail = heap.alloc_edge(0, old).unwrap();
-        let holder = heap.alloc(0, &[old, tail], &[]).unwrap();
+        let holder = heap.alloc_struct(0, &[old, tail], &[]).unwrap();
         heap.minor(&[holder]).unwrap();
         heap.start_mark(&[holder], 1).unwrap();
         heap.fail_mark_growth = true;
@@ -130,7 +130,10 @@ fn failed_remark_retains_unconsumed_records_and_a_full_retry_uses_fresh_liveness
         heap.start_mark(&[holder], 1).unwrap();
         heap.fail_next_dirty_append();
         let replacement = heap.alloc_leaf(0, &[5]).unwrap();
+        assert!(!heap.try_set_struct_ref(holder, 0, replacement));
+        assert_eq!(heap.refs(holder).unwrap(), [young, tail]);
         heap.set_ref(holder, 0, replacement).unwrap();
+        assert!(heap.dirty.full_required);
         assert_eq!(heap.reservation_ceiling(), 0);
         heap.fail_mark_growth = true;
         assert_eq!(
@@ -143,6 +146,7 @@ fn failed_remark_retains_unconsumed_records_and_a_full_retry_uses_fresh_liveness
         heap.collect_due(&[holder], 0).unwrap();
         assert_eq!(heap.live_bytes(), before);
         assert!(heap.reservation_ceiling() > 0);
+        assert!(!heap.dirty.full_required);
         assert_eq!(heap.scalars(replacement).unwrap(), [5]);
     }
 }
@@ -201,15 +205,16 @@ fn failed_drain_keeps_the_closing_minor_and_forgets_only_the_mark() {
         let tail = heap.alloc_edge(0, leaf).unwrap();
         let moved = heap.alloc_edge(0, tail).unwrap();
         let holder = heap
-            .alloc(0, &[GcSlot::NULL, GcSlot::NULL, moved], &[])
+            .alloc_struct(0, &[GcSlot::NULL, GcSlot::NULL, moved], &[])
             .unwrap();
         let roots = [holder];
         heap.minor(&roots).unwrap();
         heap.start_mark(&roots, 1).unwrap();
         let young = heap.alloc_leaf(0, &[37]).unwrap();
+        assert!(!heap.try_set_struct_ref(holder, 0, moved));
         heap.set_ref(holder, 0, moved).unwrap();
-        heap.set_ref(holder, 1, young).unwrap();
-        heap.set_ref(holder, 2, GcSlot::NULL).unwrap();
+        assert!(heap.try_set_struct_ref(holder, 1, young));
+        assert!(heap.try_set_struct_ref(holder, 2, GcSlot::NULL));
         let charge = heap.live_bytes();
         heap.run_stop(&roots, Stop::Mark(2), |_| {}).unwrap();
         heap.run_stop(&roots, Stop::Remark, |_| {}).unwrap();

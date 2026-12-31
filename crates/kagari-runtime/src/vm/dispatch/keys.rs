@@ -74,6 +74,7 @@ keys! {
     GET_STRUCT_FIELD_REF = GetStructFieldRef,
     GET_ENUM_PAYLOAD_SCALAR = GetEnumPayloadScalar,
     SET_STRUCT_FIELD_SCALAR = SetStructFieldScalar,
+    SET_STRUCT_FIELD_REF = SetStructFieldRef,
     ARRAY_GET_SCALAR = ArrayGetScalar,
     ARRAY_GET_REF = ArrayGetRef,
     ARRAY_SET_SCALAR = ArraySetScalar,

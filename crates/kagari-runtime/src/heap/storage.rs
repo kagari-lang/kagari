@@ -380,6 +380,36 @@ impl GcHeap {
         }
     }
 
+    /// Commit only when the parent needs no post-store recording.
+    /// Every miss leaves the original edge intact for effect dispatch.
+    ///
+    /// # Safety
+    /// Both slots must be live in this heap or leased. For a mutable struct
+    /// the caller must establish the field type and permit retaining the child.
+    #[inline]
+    pub(crate) unsafe fn try_set_struct_ref(
+        &mut self,
+        parent: GcSlot,
+        index: usize,
+        child: GcSlot,
+    ) -> bool {
+        let Some(ptr) = parent.ptr() else {
+            return false;
+        };
+        // SAFETY: the rooted receiver has an initialized header.
+        let header = unsafe { &*ptr.0.as_ptr() };
+        if !matches!(header.kind, ObjKind::Fields)
+            || header.gc_color & (heap::STRUCT | TUPLE_VALUE | GC_IMMORTAL | BARRIER)
+                != heap::STRUCT
+            || index >= FieldCounts(header.aux).refs()
+        {
+            return false;
+        }
+        // SAFETY: the exclusive heap loan covers the checked compact tail.
+        unsafe { ptr.at::<GcSlot>(DIRECT_REFS).add(index).write(child) };
+        true
+    }
+
     /// Borrow a compact struct or the requested boxed variant. A wider
     /// allocation or failed tag check takes the general effect path.
     ///

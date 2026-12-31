@@ -3,9 +3,9 @@ use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 
 use super::{
-    Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Opcode,
-    Published, RuntimeLimits, Scratch, TypedRoot, Value, Vm, assert_idle, compile_with_level,
-    entry_bytes, function,
+    Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, GcSlot,
+    Opcode, Published, RuntimeLimits, Scratch, TypedRoot, Value, Vm, assert_idle,
+    compile_with_level, entry_bytes, function,
 };
 
 const URI: &str = "compact-kernel-mutations.kgr";
@@ -86,6 +86,46 @@ fn local_reads_keep_their_snapshots_when_a_later_argument_stores_the_local() {
     for (plain, release) in moves[0].into_iter().zip(moves[1]) {
         assert!(release < plain, "stable reads can share local slots");
     }
+}
+
+#[test]
+fn invalid_struct_store_reports_the_field_instruction_without_mutating_the_owner() {
+    let (mut vm, [item, holder, replace, current]) =
+        setup(OptLevel::Release, ["item", "holder", "replace", "current"]);
+    let old = reference(&mut vm, item, &[Argument::Scalar(10)]);
+    let next = reference(&mut vm, item, &[Argument::Scalar(20)]);
+    let root = reference(&mut vm, holder, &[Argument::Ref(&old)]);
+    let image = &vm.view.revision;
+    let body = image.function(replace).unwrap();
+    let mut execution = Execution {
+        actor_data: &mut Default::default(),
+        conversion_limits: Default::default(),
+        native: None,
+        observation: None,
+        tasks: None,
+        image,
+        scratch: &mut Scratch::default(),
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &CancellationToken::default(),
+        host: None,
+        before_instruction: None,
+    };
+    execution
+        .enter(replace, &[Argument::Ref(&root), Argument::Ref(&next)])
+        .unwrap();
+    // Corrupt only the receiver after typed entry, without an observer
+    // publishing the instruction position on behalf of the dispatcher.
+    execution.scratch.refs[0] = GcSlot::NULL;
+    assert!(matches!(
+        execution.run_loop(&mut FaultOrigin::Instruction),
+        Err(Fault::InvalidAggregateLayout)
+    ));
+    let frame = execution.scratch.frames[0];
+    assert_eq!(body.record(frame.pc).opcode(), Opcode::SetStructFieldRef);
+    drop(execution);
+    assert_eq!(field(&mut vm, current, &root), 10);
 }
 
 #[test]

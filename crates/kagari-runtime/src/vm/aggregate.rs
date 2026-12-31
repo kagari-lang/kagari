@@ -677,6 +677,21 @@ impl Registers<'_> {
         Ok(())
     }
 
+    // Keep receiver checks off the scalar dispatch loop's instruction footprint.
+    #[inline(never)]
+    pub(super) fn try_set_struct_ref(
+        &self,
+        instruction: &PreparedInstruction,
+        heap: &mut GcHeap,
+    ) -> bool {
+        let (_, offset) = field_operand(instruction);
+        let parent = self.refs[instruction.a() as usize];
+        let child = self.refs[instruction.b() as usize];
+        // SAFETY: the verified bank roots both operands and proves field
+        // mutability and type. Dispatch has excluded Host retention checks.
+        unsafe { heap.try_set_struct_ref(parent, offset, child) }
+    }
+
     /// Non-allocating field transfers only. A failed tag or bounds check
     /// leaves both banks untouched for precise faults in effect dispatch.
     /// Inline so each dispatch arm can specialize the transfer by opcode.

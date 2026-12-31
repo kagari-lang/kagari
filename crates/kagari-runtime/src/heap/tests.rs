@@ -963,7 +963,10 @@ fn leased_literals_are_marked_without_joining_the_heap() {
     // SAFETY: the source table is gone. A clean old holder is the
     // only script path to the escaped string across both Minor stops.
     unsafe {
-        let holder = heap.alloc(0, &[GcSlot::NULL, escaped], &[]).unwrap();
+        let holder = heap.alloc_struct(0, &[GcSlot::NULL; 2], &[]).unwrap();
+        heap.minor(&[holder]).unwrap();
+        assert!(!heap.try_set_struct_ref(holder, 1, escaped));
+        heap.set_ref(holder, 1, escaped).unwrap();
         heap.minor(&[holder]).unwrap();
         heap.start_mark(&[holder], 1).unwrap();
         heap.minor(&[holder]).unwrap();
@@ -982,6 +985,7 @@ fn leased_literals_are_marked_without_joining_the_heap() {
         unsafe {
             heap.collect_with_weak(&[slot], |marked| assert!(marked.is_marked(slot)))
                 .unwrap();
+            assert!(!heap.try_set_struct_ref(slot, 0, GcSlot::NULL));
             assert_eq!(heap.set_scalar(slot, 0, 42), Err(GcError::InvalidSlot));
             assert_eq!(heap.string(slot), Ok(text));
             assert_eq!(heap.refs(slot), Ok(&[][..]));

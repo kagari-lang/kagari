@@ -19,6 +19,49 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
+fn compact_struct_store_checks_receiver_offset_and_barrier_before_commit() {
+    let mut heap = GcHeap::new();
+    // SAFETY: all receivers are live and no raw child outlives its root.
+    unsafe {
+        let parent = heap.alloc_struct(0, &[GcSlot::NULL], &[]).unwrap();
+        let other = heap.alloc_struct(0, &[parent], &[]).unwrap();
+        let tuple = heap.alloc_tuple(&[other], &[]).unwrap();
+        let wide = heap.alloc_struct(0, &vec![other; 65_537], &[]).unwrap();
+        let boxed = heap.alloc_edge(0, other).unwrap();
+        for receiver in [tuple, wide, boxed] {
+            assert!(!heap.try_set_struct_ref(receiver, 0, parent));
+            assert_eq!(heap.refs(receiver).unwrap()[0], other);
+        }
+        assert!(!heap.try_set_struct_ref(wide, 65_536, parent));
+        heap.set_ref(wide, 65_536, parent).unwrap();
+        assert_eq!(heap.refs(wide).unwrap()[65_536], parent);
+        assert_eq!(heap.refs(wide).unwrap()[0], other);
+        assert!(!heap.try_set_struct_ref(GcSlot::NULL, 0, other));
+        for index in [1, 65_536, usize::MAX] {
+            assert!(!heap.try_set_struct_ref(parent, index, other));
+            assert_eq!(heap.refs(parent).unwrap(), [GcSlot::NULL]);
+        }
+        if let Some(tag) = GcSlot::inline_enum(7, None) {
+            assert!(!heap.try_set_struct_ref(tag, 0, parent));
+            assert!(heap.try_set_struct_ref(parent, 0, tag));
+            assert_eq!(heap.refs(parent).unwrap(), [tag]);
+        }
+        assert!(heap.try_set_struct_ref(parent, 0, parent));
+        assert_eq!(heap.refs(parent).unwrap(), [parent]);
+        assert!(heap.try_set_struct_ref(parent, 0, other));
+        heap.minor(&[parent]).unwrap();
+        assert!(!heap.try_set_struct_ref(parent, 0, GcSlot::NULL));
+        assert_eq!(heap.refs(parent).unwrap(), [other]);
+        assert!(heap.dirty.parents.is_empty());
+        heap.set_ref(parent, 0, GcSlot::NULL).unwrap();
+        assert!(heap.try_set_struct_ref(parent, 0, other));
+        assert_eq!(heap.dirty.parents, [parent.ptr().unwrap()]);
+        heap.minor(&[parent]).unwrap();
+        assert_eq!(heap.refs(other).unwrap(), [parent]);
+    }
+}
+
+#[test]
 fn minor_shares_reuse_across_classes_without_counting_old_holes_twice() {
     let mut heap = GcHeap::new();
     let mut roots = Vec::new();

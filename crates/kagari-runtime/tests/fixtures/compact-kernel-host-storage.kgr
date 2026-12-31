@@ -1,5 +1,5 @@
 pub host struct Player {
-    pub var hp: i32
+    pub var hp: i32,
 }
 
 pub fn read(player: Player) -> i32 {
@@ -18,7 +18,7 @@ pub fn store_nested(player: Player) {
 }
 
 pub enum Record {
-    Entry((Player, i32))
+    Entry((Player, i32)),
 }
 
 pub fn wrap(player: Player) -> Record {
@@ -35,7 +35,7 @@ pub fn call_opaque(player: Player) -> i32 {
 
 pub enum Label {
     Original,
-    Replacement
+    Replacement,
 }
 
 pub fn repeat_array(player: Player) {
@@ -53,6 +53,16 @@ pub fn saved() -> [Label] {
 pub fn mutate_element(player: Player) {
     player.hp = 31;
     SAVED[0] = Label::Replacement;
+}
+
+struct Holder {
+    var labels: [Label],
+}
+
+pub fn mutate_field(player: Player) {
+    val holder = Holder { labels: [Label::Original] };
+    player.hp = 33;
+    holder.labels = [Label::Replacement];
 }
 
 pub fn overwrite_static(player: Player) {

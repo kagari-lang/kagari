@@ -32,6 +32,7 @@ use kagari_types::{
 
 use crate::{
     code::{Bindings, BodyIndex, LinkError, NamedEntry, Published, units::Unit},
+    heap::GcHeap,
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
@@ -674,6 +675,22 @@ fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects
 }
 
 #[test]
+fn struct_store_rejects_a_transparent_host_tuple_at_the_exact_instruction() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [store, read], schema) =
+        storage_fixture(&cancel).link(["mutate_field", "read"], &cancel);
+    let handle = vm.insert_host(&schema, 10_i32).unwrap();
+    let player = vm.host_root(handle, schema.ty()).unwrap();
+    let op = Opcode::SetStructFieldRef;
+    let result = probe_storage_operand(&mut vm, &store, op, &player, &cancel);
+    assert_host_storage(entry_code(&vm, &store), result, op);
+    assert_eq!(
+        run_scalar(&mut vm, &read, &[Argument::Ref(&player)], &cancel),
+        33
+    );
+}
+
+#[test]
 fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() {
     let cancel = CancellationToken::default();
     let (mut vm, [saved, mutate, overwrite, read], schema) = storage_fixture(&cancel).link(
@@ -976,7 +993,7 @@ fn probe_storage_operand(
     let function = vm.view.revision.resolve_named(entry).unwrap();
     let host_slot = vm.heap.root_slot(player.root()).unwrap();
     let mut scratch = Scratch::default();
-    let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
+    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         if op == opcode {
             let instruction = vm
                 .view
@@ -988,11 +1005,17 @@ fn probe_storage_operand(
             let src = match op {
                 Opcode::ArraySetRef => instruction.c(),
                 Opcode::StoreStaticRef => instruction.a(),
+                Opcode::SetStructFieldRef => instruction.b(),
                 _ => unreachable!("expected a storage operation"),
             };
             // Populated targets cannot start with Host contents. Exercise the
             // guard with a live proxy at the value operand after admission.
-            scratch.refs[(frame.ref_base + src) as usize] = host_slot;
+            scratch.refs[(frame.ref_base + src) as usize] = if op == Opcode::SetStructFieldRef {
+                // SAFETY: player roots the proxy until the tuple is in the bank.
+                unsafe { heap.alloc_tuple(&[host_slot], &[]).unwrap() }
+            } else {
+                host_slot
+            };
         }
     };
     let result = Execution {

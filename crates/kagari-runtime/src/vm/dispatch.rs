@@ -643,6 +643,9 @@ impl<'image> Execution<'image> {
                                 return Err(fault);
                             }
                         }
+                        keys::SET_STRUCT_FIELD_REF
+                            if !needs_host_checks
+                                && registers.try_set_struct_ref(instruction, self.heap) => {}
                         keys::GET_STRUCT_FIELD_SCALAR
                         | keys::GET_STRUCT_FIELD_REF
                         | keys::GET_ENUM_PAYLOAD_SCALAR
