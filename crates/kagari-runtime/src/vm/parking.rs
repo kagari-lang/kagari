@@ -102,11 +102,19 @@ impl ParkedChain {
             top_ends = frame.bank_ends(body)?;
             max_ends[0] = max_ends[0].max(top_ends[0]);
             max_ends[1] = max_ends[1].max(top_ends[1]);
-            locals = if body.values.is_some() {
-                top_ends
-            } else {
-                [bases[0] + body.local_refs, bases[1] + body.local_scalars]
-            };
+            let [roots, words] = body.component_banks();
+            locals = [
+                if roots {
+                    top_ends[0]
+                } else {
+                    bases[0] + body.local_refs
+                },
+                if words {
+                    top_ends[1]
+                } else {
+                    bases[1] + body.local_scalars
+                },
+            ];
             save_refs(
                 &mut refs,
                 bases[0],

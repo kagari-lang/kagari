@@ -21,3 +21,9 @@ pub async fn watched(pending: Future<i32>, text: String, count: i32) -> i32 {
     val not_here = count;
     not_here
 }
+
+pub async fn scalar_homes(seed: i32, pending: Future<i32>) -> i32 {
+    val pair = (seed, seed + 1);
+    val first = narrow(seed, pending).await;
+    first + pair[0] + pair[1]
+}

@@ -321,11 +321,17 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
     }
 }
 
-#[test]
-fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
+#[rstest]
+#[case::wide("wide_caller", OptLevel::Release, 46)]
+#[case::scalar_homes("scalar_homes", OptLevel::None, 32)]
+fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window(
+    #[case] name: &str,
+    #[case] level: OptLevel,
+    #[case] expected: u64,
+) {
     let cancel = CancellationToken::default();
-    let product = compile_parking(OptLevel::Release, &cancel);
-    let resume = resume_of(&product, "wide_caller").index();
+    let product = compile_parking(level, &cancel);
+    let resume = resume_of(&product, name).index();
     let entry = BodyIndex::new(u32::try_from(resume).unwrap());
     let image = link_core_fixture(product, &cancel);
     let factory = image
@@ -333,7 +339,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
         .body_index(
             image
                 .revision
-                .resolve_named(&image.bind_export("wide_caller").unwrap())
+                .resolve_named(&image.bind_export(name).unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -375,10 +381,20 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     };
     let caller_end = caller.bank_ends(execution.body(caller)).unwrap()[1];
     let top_end = callee.bank_ends(execution.body(callee)).unwrap()[1];
-    assert!(caller_end > top_end);
+    let body = execution.body(caller);
+    assert_eq!(
+        callee.ref_base as usize,
+        caller.ref_base as usize + body.local_refs
+    );
+    if name == "wide_caller" {
+        assert!(caller_end > top_end);
+    } else {
+        assert_eq!(body.component_banks(), [false, true]);
+        assert_eq!(callee.scalar_base as usize, caller_end);
+    }
 
     let saved = ParkedChain::capture(&mut execution, pending.slot).unwrap();
-    assert_eq!(saved.requirements().0[1], caller_end);
+    assert_eq!(saved.requirements().0[1], caller_end.max(top_end));
     drop(gate);
     execution.scratch.clear();
     // SAFETY: capture roots the awaited operand and all live saved values.
@@ -390,7 +406,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     execution.resume_await(&pending).unwrap();
     assert!(matches!(
         execution.drive_loop(&mut origin),
-        Ok(RunOutcome::Complete(Value::Scalar(46)))
+        Ok(RunOutcome::Complete(Value::Scalar(value))) if value == expected
     ));
 }
 

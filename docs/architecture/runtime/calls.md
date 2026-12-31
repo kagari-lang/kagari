@@ -53,10 +53,13 @@ their own results. The native projection sees the underlying operation.
 For a type with a [component home](../../plans/value-layout.md#canonical-vm-frame-layout),
 the logical reference position also names disjoint root and scalar
 spans. The caller stages the value there. The linker records both
-bank ends including all additional positions. A child of a caller
-with component locals starts beyond the complete caller. It binds
-each incoming position once and clears the two outgoing root ranges,
-preserving every caller local between them. For example,
+bank ends including all additional positions. The child starts beyond
+each bank with component storage and overlaps outgoing arguments in
+each ordinary bank. A scalar pair can therefore keep its words across
+a call while the child consumes reference arguments in place. A vacant
+reference input may still require a copy from the scalar stage. Parked
+frames use the same two independent boundaries. Admission clears
+unused outgoing roots and preserves the caller's live homes. For example,
 `Result<Player, Enemy>` moves one tag and one active edge. A pair
 of those two objects moves two edges.
 A return supplies the whole value before guard cleanup and child
