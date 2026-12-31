@@ -59,12 +59,16 @@ fn check_capture_materialization(
     program: &Program,
     schema: &Arc<HostSchema>,
     pure_pc: usize,
+    array_pc: usize,
+    host_array_pc: usize,
     cell_pc: usize,
     cancel: &CancellationToken,
 ) {
     let pure = program.bind::<(StringRoot,), i32>("pure_capture").unwrap();
     let cell = program.bind::<(i32,), i32>("cell_capture").unwrap();
-    // Only the input string or the mutable cell fits, never its closure too.
+    let array = program.bind::<(i32,), i32>("array_capture").unwrap();
+    let host_array = program.bind::<(), i32>("host_array_capture").unwrap();
+    // Only the string, array or cell fits, never its closure too.
     let tiny = || {
         program.runtime(RuntimeLimits {
             max_heap_bytes: 16,
@@ -82,6 +86,29 @@ fn check_capture_materialization(
     let before = actor.jit_entries();
     assert_eq!(actor.call(pure, (&text,)).unwrap(), 3);
     assert_eq!(actor.jit_entries() - before, 1);
+    actor.remove_host(&host).unwrap();
+
+    let mut actor = tiny();
+    let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+    actor.set_public_jit_entries(true);
+    let error = actor.call(array, (42,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), array_pc);
+    actor.set_public_jit_entries(false);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(array, (42,)).unwrap(), 42);
+    assert_eq!(actor.jit_entries() - before, 1);
+    actor.remove_host(&host).unwrap();
+
+    // An empty [Player] has no current edges, but its type cannot discharge retention.
+    let mut actor = tiny();
+    assert_eq!(actor.call(host_array, ()).unwrap(), 0);
+    let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+    let before = actor.jit_entries();
+    let error = actor.call(host_array, ()).unwrap_err();
+    assert_eq!(actor.jit_entries() - before, 1);
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), host_array_pc);
     actor.remove_host(&host).unwrap();
 
     // Identical empty traversal, but issuance must force the residual
@@ -203,6 +230,8 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     };
     let capture_pc = capture_site("rejected_capture", false, true);
     let pure_pc = capture_site("pure_capture", false, false);
+    let array_pc = capture_site("array_capture", false, false);
+    let host_array_pc = capture_site("host_array_capture", false, true);
     opcode_pc(&product, "cell_capture", Opcode::MakeCellScalar);
     let cell_pc = capture_site("cell_capture", false, true);
     capture_site("named_reader", true, true);
@@ -267,7 +296,15 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     .unwrap();
     let engine = super::mixed_engine(engine, &product, "middle");
     let program = engine.link(product, &cancel).unwrap();
-    check_capture_materialization(&program, &schema, pure_pc, cell_pc, &cancel);
+    check_capture_materialization(
+        &program,
+        &schema,
+        pure_pc,
+        array_pc,
+        host_array_pc,
+        cell_pc,
+        &cancel,
+    );
     let scoped = program
         .bind_scoped::<i32, (), i32>("scoped", &schema)
         .unwrap();

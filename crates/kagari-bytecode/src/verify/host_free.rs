@@ -70,14 +70,12 @@ impl<'a> Graph<'a> {
                         self.visit(item, Some(index))?;
                     }
                 }
+                // Aliased writes preserve the verified element or field type.
+                TyKind::Array(element) => self.visit(element, Some(index))?,
                 TyKind::Struct(_) | TyKind::ValueStruct(_) => {
                     if let Some(layout) = lookup(ty).and_then(Layout::structure) {
                         for field in &layout.fields {
                             check(cancel)?;
-                            if field.mutable {
-                                self.nodes[index].dynamic = true;
-                                break;
-                            }
                             self.visit(&field.ty, Some(index))?;
                         }
                     } else {
@@ -97,8 +95,7 @@ impl<'a> Graph<'a> {
                         self.nodes[index].dynamic = true;
                     }
                 }
-                // Arrays are mutable even through a readonly view. Functions
-                // have no exact capture prefix here; Native includes Futures.
+                // Functions have no exact capture prefix here; Native includes Futures.
                 _ => self.nodes[index].dynamic = true,
             }
             index += 1;

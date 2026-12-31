@@ -76,6 +76,7 @@ pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession
     SourceSession::with_std_modules(None, groups().iter(), cancel).map_err(embedding_error)
 }
 
+#[cfg(any(feature = "aot", test))]
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
     install(groups(), cancel)
 }
@@ -217,7 +218,7 @@ pub(crate) fn link_project(
     jit: JitMode,
     cancel: &CancellationToken,
 ) -> Result<Program, CliError> {
-    let engine = runtime_engine(cancel)?;
+    let engine = install(artifact_groups(&program), cancel)?;
     driver
         .stage(CompileStage::Linking, cancel)
         .map_err(embedding_error)?;

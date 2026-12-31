@@ -197,10 +197,11 @@ reservations and live guards before parking. A revoked durable proxy
 does not regain authority by remaining reachable. A scoped capability
 cannot survive suspension. Check these conditions before committing.
 A separate transitive proof may exclude a verified edge from the Host walk,
-never from GC liveness. Follow all reachable applied fields and variants;
-recursive graphs qualify only if no path reaches a possible capability.
-Treat Host, open interfaces, cells, Futures, opaque Native payloads, unknown
-closures and mutable aliases conservatively. A closure constructor can use
+never from GC liveness. Follow tuple elements, all applied fields (including
+mutable fields), array elements and every variant payload. Aliased writes
+must preserve these types. Recursive graphs qualify only if no path reaches
+a possible capability. Host, open interfaces, cells, Futures, opaque Native
+payloads and unknown closures remain dynamic. A closure constructor can use
 only its exact generated target's verified capture prefix. Recompute on
 patch admission; retained bodies and frames keep their own facts.
 
@@ -535,7 +536,9 @@ and private resume-body signatures, output type and suspension capability. Await
 encodes operand and typed destination; the following PC resumes only after output
 initialization. Independent verification derives initialized live slots, rejects
 direct resume-body calls and non-suspendable resources, and permits rooted cursors.
-Runtime also checks actual reachable mutable/host state.
+Before parking, Runtime checks reachable Host state on edges not proved
+transitively Host-free. Mutable fields and arrays with Host-free contents
+still participate in ordinary GC tracing.
 
 Independent verification derives one `ParkLiveness` record per `Await`, ordered by
 the instruction's starting word PC (including a `Wide` prefix). Each record

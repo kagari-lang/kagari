@@ -37,6 +37,17 @@ pub fn pure_capture(text: String) -> i32 {
     read()
 }
 
+pub fn array_capture(value: i32) -> i32 {
+    val values = [value];
+    val read = || values[0];
+    read()
+}
+
+pub fn host_array_capture() -> i32 {
+    val players: [Player] = [];
+    maybe_read(false, || players.len() as i32)
+}
+
 pub fn cell_capture(value: i32) -> i32 {
     var held = value;
     val result =

@@ -23,6 +23,19 @@ pub async fn park_strings(player: Player, live: String, watched: String, pending
     pair[1]
 }
 
+struct Counter {
+    var value: i32,
+}
+
+pub async fn park_mutable(pending: Future<i32>) -> i32 {
+    val counter = Counter { value: 12 };
+    val values = [23];
+    val delta = pending.await;
+    counter.value += delta;
+    values[0] += counter.value;
+    values[0]
+}
+
 pub async fn watch_only(player: Player, marker: i32, pending: Future<i32>) -> i32 {
     val wrapped = ((marker, true), player);
     pending.await;

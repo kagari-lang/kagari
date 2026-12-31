@@ -7,9 +7,13 @@ use std::fs;
 
 #[cfg(feature = "full-stdlib")]
 #[test]
-fn std_log_writes_only_to_stderr_from_a_stripped_application() {
+fn std_log_writes_only_to_stderr_from_source_and_a_stripped_application() {
     let project = Project::new();
     project.write("main.kgr", include_str!("fixtures/std-log.kgr"));
+    let source = project.run(&["run", "main.kgr", "--quiet"]);
+    assert!(source.status.success(), "{source:?}");
+    assert!(source.stdout.is_empty());
+    assert_eq!(source.stderr, b"Info \"app\" \"ready\" []\n");
     let built = project.run(&[
         "compile",
         "main.kgr",

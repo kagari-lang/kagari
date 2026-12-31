@@ -241,6 +241,10 @@ ordinary storage from retention by a computation.
   reachable graph, including cells, captures and boxed receivers, with
   cycle detection. Check Script Future captures at construction and entry,
   and live program edges again before parking: an alias can change them.
+  The [transitive proof](bytecode.md#gc-and-safepoint-metadata) may
+  skip a Host walk, never a GC root. A mutable field or array is safe only
+  if every value its verified type admits is transitively Host-free. For
+  example, `[String]` qualifies, but `[fn() -> i32]` and cells do not.
   A scoped capability or a durable one under reservation cannot be retained.
   A debugger-only reference that would violate this rule may be omitted;
   a required program edge cannot be silently dropped.

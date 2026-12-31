@@ -22,15 +22,15 @@ use kagari_exec::{
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
 };
 use kagari_types::{
-    scalar::BuiltinType::{String, Unit},
+    scalar::BuiltinType::{I32, String, Unit},
     ty::{Ty, TyKind},
     variant::VariantShape,
     visibility::Visibility,
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
-// Node<T> -> Link<T> -> (Node<T>, T). The back edge precedes the exit
-// from the cycle, so a traversal that assumes visited means pure is unsound.
+// Node<T> -> Link<T> -> (Node<T>, T). In the mutable case the field
+// holds [Link<T>]. The back edge precedes the possible Host exit.
 fn chain(module: &mut CompactModule, payload: Ty, mutable: bool) -> (Ty, Ty) {
     let root = DefinitionId::root(module.identity.clone()).unwrap();
     let node = root.child(DefinitionKind::Struct, "Node", 0).unwrap();
@@ -45,7 +45,11 @@ fn chain(module: &mut CompactModule, payload: Ty, mutable: bool) -> (Ty, Ty) {
                 declaration: node.child(DefinitionKind::Field, "link", 0).unwrap(),
                 name: "link".into(),
                 visibility: Visibility::Private,
-                ty: link_ty.clone(),
+                ty: if mutable {
+                    Ty::array(Box::new(link_ty.clone()))
+                } else {
+                    link_ty.clone()
+                },
                 mutable,
             }],
             declaration: node,
@@ -127,23 +131,39 @@ fn host_free_cycles_are_applied_and_shared_without_changing_gc_demand() {
     let (pure, pure_link) = chain(module, text.clone(), false);
     let (dynamic, dynamic_link) = chain(module, host.clone(), false);
     let (mutable, mutable_link) = chain(module, Ty::builtin(Unit), true);
+    let (escaping, escaping_link) =
+        chain(module, Ty::tuple(vec![host.clone(), text.clone()]), true);
+    let interface = Ty::interface(view);
+    let function = Ty::new(TyKind::Function {
+        params: vec![],
+        result: Box::new(text.clone()),
+    });
+    let array = |ty| SlotType::Value(Ty::array(Box::new(ty)));
     let body = &mut program.functions[0];
     body.refs.insert(0, SlotType::Value(pure.clone()));
-    body.signature.result = pure;
+    body.signature.result = pure.clone();
     body.refs.extend([
         SlotType::Value(pure_link),
         SlotType::Value(dynamic),
         SlotType::Value(dynamic_link),
-        SlotType::Value(host),
-        SlotType::Value(mutable),
+        SlotType::Value(host.clone()),
+        SlotType::Value(mutable.clone()),
         SlotType::Value(mutable_link),
-        SlotType::Value(Ty::interface(view)),
-        SlotType::Value(opaque),
-        SlotType::Value(Ty::array(Box::new(text.clone()))),
-        SlotType::Value(Ty::new(TyKind::Function {
-            params: vec![],
-            result: Box::new(text.clone()),
-        })),
+        SlotType::Value(interface.clone()),
+        SlotType::Value(opaque.clone()),
+        array(text.clone()),
+        SlotType::Value(function.clone()),
+        array(Ty::builtin(I32)),
+        array(pure),
+        array(mutable),
+        array(host),
+        array(function),
+        array(interface),
+        array(opaque),
+        SlotType::Value(escaping.clone()),
+        SlotType::Value(escaping_link.clone()),
+        array(escaping_link),
+        array(escaping),
     ]);
     body.refs.resize(64, SlotType::Cell(text.clone()));
     body.refs.push(SlotType::Value(text));
@@ -167,7 +187,7 @@ fn host_free_cycles_are_applied_and_shared_without_changing_gc_demand() {
         for local in (0..=65).chain([usize::MAX]) {
             assert_eq!(
                 park.definitely_host_free(local),
-                matches!(local, 0 | 2 | 64),
+                matches!(local, 0 | 2 | 6 | 7 | 10 | 12..=14 | 64),
                 "r{local}"
             );
         }

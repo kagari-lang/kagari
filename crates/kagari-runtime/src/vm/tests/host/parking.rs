@@ -10,6 +10,13 @@ use crate::vm::{
 
 use super::{retention_fixture, run_ref};
 
+// Ignore the separate, dynamic retention checks at Future creation and entry.
+fn observe_await(point: &mut DebugPoint<'_, '_>) {
+    if point.opcode() == Opcode::Await {
+        RETENTION_VISITS.set(Some(Vec::new()));
+    }
+}
+
 #[test]
 fn host_free_park_edges_skip_retention_but_keep_component_aliases_and_watches() {
     let cancel = CancellationToken::default();
@@ -27,14 +34,8 @@ fn host_free_park_edges_skip_retention_but_keep_component_aliases_and_watches() 
     let task = vm.start_task(&future).unwrap();
     drop(future);
 
-    // Ignore the separate, dynamic retention checks at Future creation and entry.
-    let mut observe = |point: &mut DebugPoint<'_, '_>| {
-        if point.opcode() == Opcode::Await {
-            RETENTION_VISITS.set(Some(Vec::new()));
-        }
-    };
     assert_eq!(
-        vm.drive_observed(&mut observe, None).unwrap(),
+        vm.drive_observed(&mut observe_await, None).unwrap(),
         DriveStatus::Waiting
     );
     let visits = RETENTION_VISITS.take().expect("reached Await");
@@ -100,6 +101,49 @@ fn host_free_park_edges_skip_retention_but_keep_component_aliases_and_watches() 
         panic!("expected the original string");
     };
     assert_eq!(vm.heap.root_slot(result.root()).unwrap(), text);
+}
+
+#[test]
+fn mutable_host_free_objects_skip_the_walk_but_survive_parked_collection() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [factory], schema) = retention_fixture(&cancel).link(["park_mutable"], &cancel);
+    let handle = vm.insert_host(&schema, 12_i32).unwrap();
+    let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+    let awaited = vm.heap.root_slot(pending.root()).unwrap();
+    let future = run_ref(&mut vm, &factory, &[Argument::Ref(&pending)], &cancel);
+    let task = vm.start_task(&future).unwrap();
+    drop((future, pending));
+    assert_eq!(
+        vm.drive_observed(&mut observe_await, None).unwrap(),
+        DriveStatus::Waiting
+    );
+    let visits = RETENTION_VISITS.take().expect("reached Await");
+    assert!(visits.contains(&(awaited, false)));
+    let slots = ["counter", "values"].map(|name| {
+        let watch = vm.watch_parked(&task, 0, name).unwrap();
+        let slot = vm.heap.root_slot(watch.root().unwrap().root()).unwrap();
+        assert!(
+            !visits.iter().any(|&(visited, _)| visited == slot),
+            "{name}"
+        );
+        slot
+    });
+    // SAFETY: the watches have dropped. Inspect the parked slots only during marking.
+    unsafe {
+        vm.heap.collect_with_weak(&[], |marked| {
+            for slot in slots {
+                assert!(marked.is_marked(slot));
+            }
+        })
+    }
+    .unwrap();
+    assert!(completion.complete(Value::Scalar(7)).unwrap());
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+    assert!(matches!(
+        task.outcome().unwrap().as_ref(),
+        Ok(Value::Scalar(42))
+    ));
+    vm.remove_host(handle).unwrap();
 }
 
 #[test]
