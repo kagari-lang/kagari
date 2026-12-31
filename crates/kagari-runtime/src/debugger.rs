@@ -4,8 +4,10 @@
 
 mod rules;
 mod service;
+mod sources;
 
 use std::{
+    cell::OnceCell,
     collections::VecDeque,
     mem,
     ops::Range,
@@ -23,7 +25,11 @@ use self::{
     rules::BreakpointIndex,
     service::{Exchange, Stop},
 };
-use crate::vm::inspect::eval::{Expression, Template};
+use crate::{
+    code::{BodyRef, ProgramImage, units::Unit},
+    task::ready::TaskId,
+    vm::inspect::eval::{Expression, Template},
+};
 
 /// The host, never the client, selects these permissions at the idle boundary.
 #[derive(Debug, Clone, Copy, Default)]
@@ -51,8 +57,62 @@ pub const MAX_TEXT: usize = 4096;
 pub const MAX_HANDLES: usize = 4096;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
+/// Stable for one execution within this attachment. Compare the whole ID,
+/// not just the scheduler number (which is local to an actor).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ThreadId {
+    session: StopId,
+    kind: ThreadKind,
+}
+
+impl ThreadId {
+    pub fn kind(self) -> ThreadKind {
+        self.kind
+    }
+
+    pub(crate) fn task(self, id: TaskId) -> Self {
+        Self {
+            kind: ThreadKind::Task(id),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThreadKind {
+    Sync(u64),
+    Task(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadState {
+    Active,
+    Cold,
+    Waiting,
+    Endpoint,
+    Pair,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DebugThread {
+    pub id: ThreadId,
+    pub state: ThreadState,
+}
+
 #[derive(Debug)]
 pub enum InspectQuery {
+    /// Active execution first, followed by the other live scheduler tasks.
+    Threads(Page),
+    ThreadStack {
+        thread: ThreadId,
+        page: Page,
+    },
+    /// Saved bindings and all their descendants are read-only.
+    ThreadLocals {
+        thread: ThreadId,
+        depth: usize,
+        page: Page,
+    },
     Stack(Page),
     /// Evaluate without Script calls or Host getters, even on a fault stop.
     Evaluate {
@@ -89,6 +149,10 @@ pub enum EditValue {
 
 #[derive(Debug)]
 pub enum InspectReply {
+    Threads {
+        total: usize,
+        threads: Vec<DebugThread>,
+    },
     Evaluated(String),
     Stack {
         total: usize,
@@ -176,9 +240,61 @@ pub enum HitCondition {
     Every(u64),
 }
 
+/// One-based logical coordinates. A fingerprint restricts a request to one
+/// captured revision; path-only requests follow the actor across reloads.
+#[derive(Clone, Debug)]
+pub struct SourceBreakpoint {
+    pub path: String,
+    pub fingerprint: Option<[u8; 32]>,
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub enum BreakpointTarget {
+    Instruction(Breakpoint),
+    Source(SourceBreakpoint),
+}
+
+/// A non-owning retirement signal. It cannot select or recover a body.
+#[derive(Clone)]
+pub struct DebugBodyLifetime(Weak<Unit>);
+
+impl DebugBodyLifetime {
+    pub fn retired(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
+/// A synchronous, actor-local view. Only detached coordinates and document
+/// identities may be copied into a catalog, never executable storage.
+pub struct DebugSites<'a>(Sites<'a>);
+
+enum Sites<'a> {
+    Adopted(&'a ProgramImage),
+    Selected(&'a BodyRef),
+}
+
+/// Host-side indexing on the actor thread, outside the debugger mailbox.
+/// Do not reenter the actor or wait for transport. Registration adds one
+/// selected definition without changing the adopted path selection.
+pub trait DebugSources: Send + 'static {
+    fn adopt(&mut self, sites: DebugSites<'_>);
+
+    fn register(
+        &mut self,
+        site: Breakpoint,
+        sites: DebugSites<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled>;
+
+    /// Return a word PC in this exact defining image and local body only.
+    fn resolve(&self, image: u64, body: u32, source: &SourceBreakpoint) -> Option<usize>;
+}
+
 #[derive(Clone, Debug)]
 pub struct BreakpointRule {
-    pub site: Breakpoint,
+    pub target: BreakpointTarget,
     pub hit_condition: Option<HitCondition>,
     pub condition: Option<String>,
     /// A matching template emits output instead of requesting a stop.
@@ -187,8 +303,12 @@ pub struct BreakpointRule {
 
 impl BreakpointRule {
     pub fn new(site: Breakpoint) -> Self {
+        Self::at(BreakpointTarget::Instruction(site))
+    }
+
+    pub fn at(target: BreakpointTarget) -> Self {
         Self {
-            site,
+            target,
             hit_condition: None,
             condition: None,
             log_message: None,
@@ -253,6 +373,7 @@ pub enum DebugEvent {
     },
     Stopped {
         id: StopId,
+        thread: ThreadId,
         reason: StopReason,
         site: Breakpoint,
         frame_count: usize,
@@ -404,6 +525,7 @@ impl Drop for DebugEndpoint {
 struct Mailbox {
     state: DebugState,
     session: Arc<()>,
+    first_stop: Option<StopId>,
     pause: bool,
     traps: bool,
     faulted: bool,
@@ -526,7 +648,10 @@ impl DebugRun {
 pub(crate) struct DebugController {
     channel: Arc<Channel>,
     breakpoints: BreakpointIndex,
+    sources: Option<Box<dyn DebugSources>>,
+    selected: Option<(u64, u32)>,
     run: DebugRun,
+    thread: OnceCell<ThreadKind>,
     policy: InspectPolicy,
 }
 
@@ -538,7 +663,10 @@ impl DebugController {
         let controller = Box::new(Self {
             channel,
             breakpoints: BreakpointIndex::default(),
+            sources: None,
+            selected: None,
             run: DebugRun::default(),
+            thread: OnceCell::new(),
             policy,
         });
         (controller, endpoint)
@@ -551,7 +679,14 @@ impl DebugController {
         }
         let controller = slot.as_deref_mut()?;
         controller.run = DebugRun::default();
+        controller.thread.take();
         Some(controller)
+    }
+
+    pub(crate) fn scheduled(&mut self, id: TaskId) {
+        self.thread
+            .set(ThreadKind::Task(id))
+            .expect("one task per dispatch");
     }
 
     pub(crate) fn park(&mut self) -> Box<DebugRun> {
@@ -570,8 +705,22 @@ impl DebugController {
     }
 
     pub(crate) fn sync_frames(&mut self, count: usize) -> Result<(), DebugError> {
+        self.run.sync_frames(count)
+    }
+
+    pub(crate) fn published_depth(&self) -> usize {
+        self.run.frames.len()
+    }
+
+    pub(crate) fn activation(&self, depth: usize) -> ActivationId {
+        self.run.activation(depth)
+    }
+}
+
+impl DebugRun {
+    pub(crate) fn sync_frames(&mut self, count: usize) -> Result<(), DebugError> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let frames = &mut self.run.frames;
+        let frames = &mut self.frames;
         frames.truncate(count);
         if frames.len() < count {
             let additional = count - frames.len();
@@ -588,14 +737,12 @@ impl DebugController {
         Ok(())
     }
 
-    pub(crate) fn published_depth(&self) -> usize {
-        self.run.frames.len()
-    }
-
     pub(crate) fn activation(&self, depth: usize) -> ActivationId {
-        self.run.frames[self.run.frames.len() - 1 - depth]
+        self.frames[self.frames.len() - 1 - depth]
     }
+}
 
+impl DebugController {
     pub(crate) fn resumed(&mut self, request: Option<StepRequest>) {
         self.run.step = request.map(|request| (self.activation(0), request));
     }
@@ -620,11 +767,11 @@ impl DebugController {
         mut interpolate: impl FnMut(&Template) -> Result<String, String>,
     ) -> Result<Option<Stop>, Cancelled> {
         let channel = &self.channel;
-        if !channel.pending.load(Ordering::Acquire)
-            && self.run.matches(site).is_none()
-            && !self.breakpoints.contains(site)
-        {
-            return Ok(None);
+        if !channel.pending.load(Ordering::Acquire) {
+            self.breakpoints.bind(site, self.sources.as_deref());
+            if self.run.matches(site).is_none() && !self.breakpoints.contains(site) {
+                return Ok(None);
+            }
         }
         let mut inbox = channel.lock();
         if let Some(index) = inbox.replacement.take() {
@@ -646,6 +793,8 @@ impl DebugController {
         let session = Arc::downgrade(&inbox.session);
         let mut reason = mem::take(&mut inbox.pause).then_some(StopReason::Pause);
         drop(inbox);
+        // A replacement can arrive on the first word of an already selected body.
+        self.breakpoints.bind(site, self.sources.as_deref());
         let current = || -> Result<bool, Cancelled> {
             let attached = session.strong_count() != 0;
             cancel.check()?;
@@ -756,12 +905,19 @@ impl DebugController {
             return None;
         };
         let id = StopId(next);
-        let stop = Stop::new(id, channel.clone(), self.policy);
+        // Reuse globally unique stop numbers for the attachment and for the
+        // first observed stop of a synchronous execution, including reentry.
+        let thread = ThreadId {
+            session: *inbox.first_stop.get_or_insert(id),
+            kind: *self.thread.get_or_init(|| ThreadKind::Sync(next)),
+        };
+        let stop = Stop::new(id, thread, channel.clone(), self.policy);
         inbox.interrupt = Some(stop.interrupt.clone());
         inbox.stopped = Some(id);
         inbox.faulted = reason == StopReason::Trap;
         inbox.event = Some(DebugEvent::Stopped {
             id,
+            thread,
             reason,
             site,
             frame_count,

@@ -1,32 +1,24 @@
 use std::collections::BTreeMap;
 
-use kagari_runtime::debugger::{Breakpoint, DebugError, MAX_HANDLES, MAX_PAGE, Page, StopReason};
+use kagari_runtime::debugger::{
+    Breakpoint, DebugError, MAX_HANDLES, MAX_PAGE, Page, StopReason, ThreadKind,
+};
 use serde_json::{Value, from_str, json};
 
 use crate::{
     Target,
-    actor::{Edit, Inspection, Motion, Parent},
+    actor::{Edit, FrameKey, Inspection, Motion, Parent},
     breakpoints::{Breakpoints, Coordinates},
     instruction_reference,
     wire::{self, Response},
 };
-
-pub(crate) const THREAD: i32 = 1;
-
-pub(crate) fn thread(args: &Value) -> Result<(), String> {
-    if wire::id(args, "threadId")? == THREAD {
-        Ok(())
-    } else {
-        Err("unknown threadId".into())
-    }
-}
 
 /// Never recycle wire IDs, even when a stop or an entire handle generation expires.
 pub(crate) struct Ids(i32);
 
 impl Ids {
     pub fn new() -> Self {
-        Self(THREAD)
+        Self(0)
     }
 
     pub fn next(&mut self) -> Result<i32, String> {
@@ -41,13 +33,21 @@ struct Entry {
     string: bool,
 }
 
+#[derive(PartialEq, Eq)]
+struct Child {
+    handle: usize,
+    indexed: bool,
+    thread: ThreadKind,
+}
+
 pub(crate) struct Stop {
     pub id: i32,
+    active: ThreadKind,
     inspection: Box<dyn Inspection>,
     exception: Option<String>,
-    frames: BTreeMap<i32, usize>,
-    scopes: BTreeMap<i32, usize>,
-    children: BTreeMap<i32, (usize, bool)>,
+    frames: BTreeMap<i32, FrameKey>,
+    scopes: BTreeMap<i32, FrameKey>,
+    children: BTreeMap<i32, Child>,
     entries: BTreeMap<(i32, String), Entry>,
     cursors: BTreeMap<i32, Breakpoint>,
 }
@@ -86,12 +86,14 @@ fn intern<T: Eq>(map: &mut BTreeMap<i32, T>, ids: &mut Ids, value: T) -> Result<
 impl Stop {
     pub fn new(
         id: i32,
+        active: ThreadKind,
         inspection: Box<dyn Inspection>,
         reason: StopReason,
         diagnostic: Option<String>,
     ) -> Self {
         Self {
             id,
+            active,
             inspection,
             exception: (reason == StopReason::Trap)
                 .then(|| diagnostic.unwrap_or_else(|| "trap".into())),
@@ -106,7 +108,7 @@ impl Stop {
     // Runtime cancellation can invalidate the stop without a new endpoint event.
     pub fn validate(&self) -> Result<(), DebugError> {
         self.inspection
-            .stack(Page { start: 0, count: 0 })
+            .stack(self.active, Page { start: 0, count: 0 })
             .map(|_| ())
     }
 
@@ -121,11 +123,49 @@ impl Stop {
             .ok_or_else(|| "unknown targetId".into())
     }
 
-    fn depth(&self, args: &Value) -> Result<usize, String> {
+    fn frame(&self, args: &Value) -> Result<FrameKey, String> {
         self.frames
             .get(&wire::id(args, "frameId")?)
             .copied()
             .ok_or_else(|| "unknown frameId".into())
+    }
+
+    pub fn stack_trace(
+        &mut self,
+        thread: ThreadKind,
+        args: &Value,
+        ids: &mut Ids,
+        target: &Target,
+        coords: Coordinates,
+        sites: &mut Breakpoints,
+    ) -> Response {
+        let (total, frames) = self
+            .inspection
+            .stack(thread, page(args, "startFrame", "levels")?)
+            .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        for frame in frames {
+            let id = intern(
+                &mut self.frames,
+                ids,
+                FrameKey {
+                    thread,
+                    depth: frame.depth,
+                },
+            )?;
+            sites.observe(frame.site);
+            let mut row = json!({"id":id,"name":frame.name,"line":0,"column":0,
+                        "instructionPointerReference":instruction_reference(frame.site)});
+            coords.location(
+                target,
+                frame.site,
+                frame.origin.as_ref(),
+                &mut row,
+                &mut sites.references,
+            );
+            rows.push(row);
+        }
+        Ok(json!({"stackFrames":rows,"totalFrames":total}))
     }
 
     pub fn inspect(
@@ -138,26 +178,9 @@ impl Stop {
         sites: &mut Breakpoints,
     ) -> Response {
         match command {
-            "stackTrace" => {
-                thread(args)?;
-                let (total, frames) = self
-                    .inspection
-                    .stack(page(args, "startFrame", "levels")?)
-                    .map_err(|e| e.to_string())?;
-                let mut rows = Vec::new();
-                for frame in frames {
-                    let id = intern(&mut self.frames, ids, frame.depth)?;
-                    sites.observe(frame.site);
-                    let mut row = json!({"id":id,"name":frame.name,"line":0,"column":0,
-                        "instructionPointerReference":instruction_reference(frame.site)});
-                    coords.location(target, frame.site, frame.origin.as_ref(), &mut row);
-                    rows.push(row);
-                }
-                Ok(json!({"stackFrames":rows,"totalFrames":total}))
-            }
             "scopes" => {
-                let depth = self.depth(args)?;
-                let id = intern(&mut self.scopes, ids, depth)?;
+                let frame = self.frame(args)?;
+                let id = intern(&mut self.scopes, ids, frame)?;
                 Ok(
                     json!({"scopes":[{"name":"Locals","presentationHint":"locals","variablesReference":id,"expensive":false}]}),
                 )
@@ -166,7 +189,11 @@ impl Stop {
             "setVariable" => self.set(args),
             "evaluate" => {
                 let depth = if args.get("frameId").is_some() {
-                    self.depth(args)?
+                    let frame = self.frame(args)?;
+                    if frame.thread != self.active {
+                        return Err("cannot evaluate in an inactive frame".into());
+                    }
+                    frame.depth
                 } else {
                     0
                 };
@@ -178,7 +205,6 @@ impl Stop {
                 Ok(json!({"result":result,"variablesReference":0}))
             }
             "exceptionInfo" => {
-                thread(args)?;
                 let code = self.exception.as_ref().ok_or("not a trap stop")?;
                 Ok(json!({"exceptionId":code,"breakMode":"always"}))
             }
@@ -195,14 +221,14 @@ impl Stop {
 
     fn variables(&mut self, args: &Value, ids: &mut Ids) -> Response {
         let reference = wire::id(args, "variablesReference")?;
-        let (parent, indexed) = if let Some(&depth) = self.scopes.get(&reference) {
-            (Parent::Locals(depth), false)
+        let (parent, indexed, thread) = if let Some(&frame) = self.scopes.get(&reference) {
+            (Parent::Locals(frame), false, frame.thread)
         } else {
-            let &(index, indexed) = self
+            let child = self
                 .children
                 .get(&reference)
                 .ok_or("unknown variablesReference")?;
-            (Parent::Children(index), indexed)
+            (Parent::Children(child.handle), child.indexed, child.thread)
         };
         if let Some(filter) = args.get("filter") {
             if !matches!(filter.as_str(), Some("named" | "indexed")) {
@@ -213,6 +239,9 @@ impl Stop {
             }
         }
         let getters = wire::flag(args, "invokeGetters", false)?;
+        if getters && thread != self.active {
+            return Err("inactive frames cannot invoke getters".into());
+        }
         let page = page(args, "start", "count")?;
         let rows = self
             .inspection
@@ -228,7 +257,15 @@ impl Stop {
         let mut variables = Vec::new();
         for row in rows {
             let child = if row.children > 0 {
-                intern(&mut self.children, ids, (row.handle, row.indexed))?
+                intern(
+                    &mut self.children,
+                    ids,
+                    Child {
+                        handle: row.handle,
+                        indexed: row.indexed,
+                        thread,
+                    },
+                )?
             } else {
                 0
             };
@@ -239,14 +276,15 @@ impl Stop {
             } else {
                 "namedVariables"
             }] = row.children.into();
-            if !row.writable {
+            let writable = thread == self.active && row.writable;
+            if !writable {
                 value["presentationHint"] = json!({"attributes":["readOnly"]});
             }
             self.entries.insert(
                 (reference, row.name),
                 Entry {
                     handle: row.handle,
-                    writable: row.writable,
+                    writable,
                     string: row.ty == "String",
                 },
             );
@@ -268,12 +306,11 @@ impl Stop {
         let text = wire::text(args, "value")?;
         let edit = if args.get("valueReference").is_some() {
             let source = wire::id(args, "valueReference")?;
-            Edit::Reference(
-                self.children
-                    .get(&source)
-                    .ok_or("unknown valueReference")?
-                    .0,
-            )
+            let child = self.children.get(&source).ok_or("unknown valueReference")?;
+            if child.thread != self.active {
+                return Err(DebugError::ReadOnly.to_string());
+            }
+            Edit::Reference(child.handle)
         } else if entry.string {
             Edit::String(if text.starts_with('"') {
                 from_str(text).map_err(|_| "invalid string literal")?

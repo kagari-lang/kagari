@@ -1223,6 +1223,19 @@ missing watches in Release artifacts or recover write permissions from
 serialized metadata. Only captured source or verified matching attachments
 may map offsets to lines. Artifact URIs are labels, not permissions to read
 host files. Missing or mismatched text leaves instruction coordinates usable.
+Publishing from another thread during a stop does not adopt the update.
+A debug actor follows ordinary [call selection](module-activation.md#live-installations-and-call-selection)
+with [revision-specific source references](debugger.md#publication-and-source-references).
+Inspect parked tasks at a live stop through the endpoint, not through an
+additional borrow of the actor. `ThreadId` addresses a thread within a stop;
+`ThreadKind` distinguishes a synchronous execution from a stable scheduler task.
+
+For a custom catalog, initialize `Runtime::listen_debugger_with_sources` from
+`Runtime::debug_sites`. `DebugSources` callbacks run synchronously on the actor,
+not on a transport thread. Keep only detached locations and weak body liveness
+indicators. A dead body needs no further breakpoint mapping; a source reference
+can still serve its captured text. Use `BreakpointTarget::Source` for logical
+positions and `BreakpointTarget::Instruction` for exact image-relative stops.
 
 With Runtime's `debugger` feature use `Runtime::listen_debugger()` only at
 construction or a top-level idle boundary without active execution frames.

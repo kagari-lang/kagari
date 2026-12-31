@@ -13,7 +13,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 use super::{
     Channel, DebugEndpoint, DebugError, DebugState, EditValue, InspectPolicy, InspectQuery,
-    InspectReply, MAX_PAGE, MAX_TEXT, StepRequest, StopId,
+    InspectReply, MAX_PAGE, MAX_TEXT, StepRequest, StopId, ThreadId,
 };
 
 type Reply = Result<InspectReply, DebugError>;
@@ -37,7 +37,10 @@ impl DebugEndpoint {
     fn submit(&self, stop: StopId, mut query: InspectQuery) -> Result<Receiver<Reply>, DebugError> {
         let fits = match &mut query {
             InspectQuery::ReleaseHandles => true,
-            InspectQuery::Stack(page)
+            InspectQuery::Threads(page)
+            | InspectQuery::ThreadStack { page, .. }
+            | InspectQuery::ThreadLocals { page, .. }
+            | InspectQuery::Stack(page)
             | InspectQuery::Locals { page, .. }
             | InspectQuery::Children { page, .. } => page.count <= MAX_PAGE,
             InspectQuery::Evaluate {
@@ -105,15 +108,22 @@ impl Wake for Interrupt {
 pub(crate) struct Stop {
     signal: Arc<Interrupt>,
     pub(crate) id: StopId,
+    pub(crate) thread: ThreadId,
     pub(crate) policy: InspectPolicy,
     pub(crate) interrupt: Arc<CancellationToken>,
 }
 
 impl Stop {
-    pub(super) fn new(id: StopId, channel: Arc<Channel>, policy: InspectPolicy) -> Self {
+    pub(super) fn new(
+        id: StopId,
+        thread: ThreadId,
+        channel: Arc<Channel>,
+        policy: InspectPolicy,
+    ) -> Self {
         Self {
             signal: Arc::new(Interrupt { channel, id }),
             id,
+            thread,
             policy,
             interrupt: Arc::default(),
         }

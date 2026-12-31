@@ -49,24 +49,9 @@ See [actor control](../spec/debugger.md#actor-control) for dispatch and stop lif
 
 See [stopped frames and edits](../spec/debugger.md#stopped-frames-and-edits) for inspection authority.
 
-- **Critical D02 GC invariant (parked inspection during a live stop):**
-  never call `Vm::watch_parked` unchanged while another task is paused in live
-  banks (it polls GC with `&[]`). Route parked inspection through the **active
-  `Execution`** so any materialization poll traces both running and parked
-  roots.
-### 4. Phase 7 admission, source catalog, async threads and hot reload
-
-- **Async threads & stepping:** derive DAP threads from checked actor + sync
-  execution ID + scheduler `TaskId` (covering active, Waiting/`ParkedChain`,
-  Cold, Endpoint, Pair; retiring on terminal). Track `StepInto`/`StepOver`/
-  `StepOut` via debugger-only activation IDs (preserving 24-byte `CallFrame`)
-  across recursion, Host reentry and `await`.
-- **Hot reload:** publication may occur on another host thread while paused;
-  **adoption never occurs inside `StopLoop`**. Re-resolve logical source
-  breakpoints on adoption and retained-body entry; serve exact retired sources
-  via session-scoped `sourceReference` without pinning full obsolete code
-  images. Preserve eager/Debuggable metadata on patches without upgrading
-  previously prepared `Execution`-only frames in place.
+See [parked inspection](../spec/debugger.md#threads-and-parked-inspection) and
+[publication](../spec/debugger.md#publication-and-source-references) for task
+roots, breakpoint rebinding and captured sources.
 
 ## Remaining steps and acceptance
 
@@ -76,7 +61,7 @@ before changing behavior. Keep `D03` and `D04` deferred.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **D02.3 · Async threads & reload** | Active + parked task threads (`TaskId`/sync ID), step preservation across `await`, **active-`Execution` parked inspection** (forced-GC safe), reload breakpoint re-resolution without mid-stop adoption, session `sourceReference` catalog. | Forced GC while inspecting parked aggregate from a live stop, await resume without repeated operand effects, and live reload while stopped pass. |
+
 | **D02.4 · Editor & acceptance** | VS Code `package.json` launch/attach wiring, loopback TCP & source-free smoke tests, 8-configuration performance matrix, plus local `check_structure.py`, `check_docs.py`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`. | All mandatory adversarial scenarios and performance gates below pass; promote shipped contracts to `spec/debugger.md` and `architecture.md`. |
 
 ### Mandatory adversarial scenarios and performance gates

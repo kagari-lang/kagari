@@ -22,7 +22,7 @@ use crate::{
 
 use super::{compile, stripped};
 #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
-use crate::debugger::{DebugCommand, DebugError, DebugEvent, StopReason};
+use crate::debugger::{DebugCommand, DebugError, DebugEvent, InspectQuery, Page, StopReason};
 
 const URI: &str = "compact-kernel-async-reload.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-async-reload.kgr");
@@ -83,7 +83,11 @@ fn debugger_watchdog_interrupts_only_the_stopped_drive_on_shared_code() {
         watched
     });
     let DebugEvent::Stopped {
-        id, reason, site, ..
+        id,
+        reason,
+        site,
+        thread: active_thread,
+        ..
     } = left.recv().unwrap()
     else {
         panic!("unexpected log output")
@@ -98,6 +102,7 @@ fn debugger_watchdog_interrupts_only_the_stopped_drive_on_shared_code() {
         id: peer_id,
         reason,
         site: peer_site,
+        thread: peer_thread,
         ..
     } = right.recv().unwrap()
     else {
@@ -105,6 +110,18 @@ fn debugger_watchdog_interrupts_only_the_stopped_drive_on_shared_code() {
     };
     assert_eq!((reason, peer_site), (StopReason::Breakpoint, site));
     assert_ne!(id, peer_id);
+    assert_eq!(active_thread.kind(), peer_thread.kind());
+    assert_ne!(active_thread, peer_thread);
+    assert!(matches!(
+        left.inspect(
+            id,
+            InspectQuery::ThreadStack {
+                thread: peer_thread,
+                page: Page { start: 0, count: 1 }
+            }
+        ),
+        Err(DebugError::Unavailable)
+    ));
     assert_eq!(
         left.send(DebugCommand::Continue(peer_id)),
         Err(DebugError::StaleStop)

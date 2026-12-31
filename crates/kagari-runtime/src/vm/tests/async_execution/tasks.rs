@@ -13,7 +13,7 @@ use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus};
 use crate::{
     debugger::{
         Breakpoint, DebugCommand, DebugError, DebugEvent, InspectQuery, InspectReply, Page,
-        StopReason,
+        StopReason, ThreadKind, ThreadState,
     },
     vm::{
         debug::DebugPoint,
@@ -100,9 +100,14 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
         vm.close_task_scope(&scope).unwrap();
     });
     let mut parked = None;
-    for expected in [park, other, other, producer, branch, branch] {
+    let mut branches = Vec::new();
+    for (index, expected) in [park, other, other, producer, branch, branch]
+        .into_iter()
+        .enumerate()
+    {
         let DebugEvent::Stopped {
             id,
+            thread,
             reason,
             site,
             frame_count,
@@ -118,6 +123,28 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
         };
         assert_eq!((reason, site, frame_count), (expected_reason, expected, 1));
         assert!(joined.outcome().is_none());
+        let InspectReply::Threads { total, threads } = endpoint
+            .inspect(id, InspectQuery::Threads(Page { start: 0, count: 8 }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(total, [3, 3, 3, 3, 2, 1][index]);
+        assert_eq!(threads.len(), total);
+        assert_eq!(
+            (threads[0].id, threads[0].state),
+            (thread, ThreadState::Active)
+        );
+        assert!(matches!(thread.kind(), ThreadKind::Task(_)));
+        if site == park {
+            assert!(threads[1..].iter().all(|t| t.state == ThreadState::Cold));
+        } else if site == other {
+            assert!(!branches.contains(&thread));
+            branches.push(thread);
+        } else if site == branch {
+            let position = branches.iter().position(|&other| other == thread).unwrap();
+            branches.remove(position);
+        }
         let InspectReply::Stack { frames, .. } = endpoint
             .inspect(id, InspectQuery::Stack(Page { start: 0, count: 1 }))
             .unwrap()
@@ -126,10 +153,10 @@ fn debugger_stops_private_script_and_join_resumes_without_exposing_debug_points(
         };
         let activation = frames[0].activation;
         if site == park {
-            parked = Some(activation);
+            parked = Some((thread, activation));
             endpoint.send(DebugCommand::StepOver(id)).unwrap();
         } else {
-            assert_eq!(Some(activation) == parked, site == producer);
+            assert_eq!(Some((thread, activation)) == parked, site == producer);
             endpoint.send(DebugCommand::Continue(id)).unwrap();
         }
     }

@@ -80,7 +80,7 @@ use super::{
     native::binding::NativeFault,
 };
 #[cfg(feature = "debugger")]
-use crate::debugger::{DebugController, DebugEndpoint, InspectPolicy};
+use crate::debugger::{DebugController, DebugEndpoint, DebugSources, InspectPolicy};
 
 /// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
@@ -511,6 +511,18 @@ impl Vm {
         endpoint
     }
 
+    #[cfg(feature = "debugger")]
+    pub(crate) fn listen_debugger_with_sources(
+        &mut self,
+        policy: InspectPolicy,
+        sources: impl DebugSources,
+    ) -> DebugEndpoint {
+        let (mut controller, endpoint) = DebugController::listen(policy);
+        controller.set_sources(sources);
+        self.debugger = Some(controller);
+        endpoint
+    }
+
     pub(super) fn actor(shared: Arc<SharedProgram>, limits: RuntimeLimits) -> Self {
         let active = shared.snapshot();
         let host = active.host_bindings().map(HostStore::new);
@@ -663,6 +675,10 @@ impl Vm {
                 revision,
                 native: None,
             };
+            #[cfg(feature = "debugger")]
+            if let Some(controller) = &mut self.debugger {
+                controller.adopt(&self.view.revision.code);
+            }
         }
         if let Some(cache) = self.view.revision.compiled.backend() {
             cache.refresh(&mut self.view.native);

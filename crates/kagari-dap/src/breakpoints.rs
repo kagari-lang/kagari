@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kagari_runtime::debugger::{
-    Breakpoint, BreakpointRule, DebugCommand, FrameOrigin, HitCondition, MAX_HANDLES, MAX_TEXT,
+    Breakpoint, BreakpointRule, BreakpointTarget, DebugCommand, FrameOrigin, HitCondition,
+    MAX_HANDLES, MAX_TEXT,
 };
 use serde_json::{Value, json};
 
 use crate::{
     Target, instruction_reference,
+    sources::{References, Source},
     wire::{self, Response},
 };
 
@@ -15,7 +17,8 @@ const MAX_RULES: usize = 1024;
 #[derive(Default)]
 pub(crate) struct Breakpoints {
     // None identifies the instruction set. Each source owns its own replacement.
-    sets: BTreeMap<Option<String>, Vec<BreakpointRule>>,
+    sets: BTreeMap<Option<Source>, Vec<BreakpointRule>>,
+    pub references: References,
     known: BTreeSet<Breakpoint>,
 }
 
@@ -32,6 +35,7 @@ impl Coordinates {
         site: Breakpoint,
         origin: Option<&FrameOrigin>,
         obj: &mut Value,
+        references: &mut References,
     ) {
         if let Some(source) = &target.sources
             && let Some(loc) = source.location(site, origin)
@@ -39,28 +43,21 @@ impl Coordinates {
             && loc.path.len() <= MAX_TEXT
             && loc.line > 0
             && loc.column > 0
+            && let Some(description) = references.describe(&loc)
         {
-            obj["source"] = json!({"path":loc.path});
+            obj["source"] = description;
             obj["line"] = (loc.line - u32::from(!self.lines)).into();
             obj["column"] = (loc.column - u32::from(!self.columns)).into();
         }
     }
 
-    fn resolve(
-        self,
-        target: &Target,
-        path: &str,
-        item: &Value,
-    ) -> Result<Option<Breakpoint>, String> {
+    fn position(self, item: &Value) -> Result<(u32, Option<u32>), String> {
         let line = coordinate(&item["line"], self.lines)?;
         let column = item
             .get("column")
             .map(|v| coordinate(v, self.columns))
             .transpose()?;
-        Ok(target
-            .sources
-            .as_ref()
-            .and_then(|s| s.resolve(path, line, column)))
+        Ok((line, column))
     }
 }
 
@@ -71,17 +68,6 @@ fn coordinate(value: &Value, one_based: bool) -> Result<u32, String> {
         .and_then(|v| v.checked_add(u32::from(!one_based)))
         .filter(|&v| v > 0)
         .ok_or_else(|| "invalid source coordinates".into())
-}
-
-fn source(args: &Value) -> Result<&str, String> {
-    let source = &args["source"];
-    if source
-        .get("sourceReference")
-        .is_some_and(|v| v.as_i64() != Some(0))
-    {
-        return Err("unknown sourceReference".into());
-    }
-    wire::text(source, "path")
 }
 
 fn parse_hit(text: &str) -> Result<HitCondition, String> {
@@ -140,7 +126,8 @@ impl Breakpoints {
         if args.get("instructionReference").is_some() {
             self.instruction(target, args)?
         } else {
-            coords.resolve(target, source(args)?, args)?
+            let (line, column) = coords.position(args)?;
+            self.references.parse(args)?.resolve(target, line, column)
         }
         .ok_or_else(|| "no verified instruction at target".into())
     }
@@ -155,7 +142,7 @@ impl Breakpoints {
         let path = if instructions {
             None
         } else {
-            Some(source(args)?.to_owned())
+            Some(self.references.parse(args)?)
         };
         let items = match args.get("breakpoints") {
             Some(Value::Array(items)) => items.as_slice(),
@@ -174,22 +161,34 @@ impl Breakpoints {
         let mut rules = Vec::new();
         let mut statuses = Vec::new();
         for item in items {
-            let site = match &path {
-                Some(path) => coords.resolve(target, path, item)?,
-                None => self.instruction(target, item)?,
+            let (site, logical) = if let Some(source) = &path {
+                let (line, column) = coords.position(item)?;
+                let live = target.sources.as_ref().is_some_and(|s| s.tracks_reload());
+                (
+                    source.resolve(target, line, column),
+                    live.then(|| source.logical(line, column)),
+                )
+            } else {
+                (self.instruction(target, item)?, None)
             };
-            let Some(site) = site else {
-                statuses.push(json!({"verified":false,"message":"no verified instruction"}));
-                continue;
+            statuses.push(match site {
+                Some(site) => {
+                    json!({"verified":true,"instructionReference":instruction_reference(site)})
+                }
+                None => json!({"verified":false,"message":"no verified instruction"}),
+            });
+            // A path can acquire an executable position on a later adoption.
+            // Parse even pending rules now, before committing the replacement.
+            let mut rule = match (logical, site) {
+                (Some(source), _) => BreakpointRule::at(BreakpointTarget::Source(source)),
+                (None, Some(site)) => BreakpointRule::new(site),
+                (None, None) => continue,
             };
             let field = |name| item.get(name).map(|_| wire::text(item, name)).transpose();
-            let mut rule = BreakpointRule::new(site);
             rule.condition = field("condition")?.map(str::to_owned);
             rule.hit_condition = field("hitCondition")?.map(parse_hit).transpose()?;
             rule.log_message = field("logMessage")?.map(str::to_owned);
             rules.push(rule);
-            statuses
-                .push(json!({"verified":true,"instructionReference":instruction_reference(site)}));
         }
         all.extend_from_slice(&rules);
         // Commit only after the runtime has parsed *all* conditions and templates.

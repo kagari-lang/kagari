@@ -3,8 +3,11 @@
 //! No client path is opened by this crate.
 //!
 //! Use [`transport::stdio`] with [`Adapter::launch`] or bind a Listening
-//! [`Target`] with [`transport::TcpServer::bind`]. The thread represents the
-//! whole actor. A stopped event includes an optional guard for subsequent
+//! [`Target`] with [`transport::TcpServer::bind`]. A stop covers the actor;
+//! only the active thread can step, resume or evaluate. Task IDs survive
+//! await, but frames and their variables belong to one stop. Before the
+//! first stop, thread 1 addresses the actor for pause.
+//! A stopped event includes an optional guard for subsequent
 //! requests: echo `stopId` to reject control of a different occurrence.
 //!
 //! `runToCursor` accepts `threadId` and either an `instructionReference` or
@@ -18,6 +21,8 @@ mod actor;
 mod breakpoints;
 mod inspection;
 mod session;
+mod sources;
+mod threads;
 pub mod transport;
 mod wire;
 
@@ -37,6 +42,8 @@ use crate::actor::Actor;
 /// One-based DAP coordinates in a host-verified source snapshot.
 pub struct Location {
     pub path: String,
+    /// Exact captured text, if available through `Sources::source`.
+    pub fingerprint: Option<[u8; 32]>,
     pub line: u32,
     pub column: u32,
 }
@@ -47,6 +54,26 @@ pub trait Sources: Send + Sync + 'static {
     fn location(&self, site: Breakpoint, origin: Option<&FrameOrigin>) -> Option<Location>;
 
     fn resolve(&self, path: &str, line: u32, column: Option<u32>) -> Option<Breakpoint>;
+
+    /// True only when the actor has a matching Runtime `DebugSources` index.
+    fn tracks_reload(&self) -> bool {
+        false
+    }
+
+    /// Only the captured text for this exact URI and fingerprint, never disk.
+    fn source(&self, _uri: &str, _fingerprint: &[u8; 32]) -> Option<Arc<str>> {
+        None
+    }
+
+    fn resolve_revision(
+        &self,
+        _uri: &str,
+        _fingerprint: &[u8; 32],
+        _line: u32,
+        _column: Option<u32>,
+    ) -> Option<Breakpoint> {
+        None
+    }
 
     /// Authorize additional executable word PCs, even without source. Sites
     /// observed directly on this actor's stack are already known to be valid.

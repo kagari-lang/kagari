@@ -25,6 +25,9 @@ pub(in crate::vm) struct Edit {
 impl Inspection<'_> {
     fn resolve_edit(&self, exec: &Execution<'_>, handle: InspectHandle) -> Result<Node> {
         let path = self.path(handle)?;
+        if path.parked.is_some() {
+            return Err(DebugError::ReadOnly);
+        }
         let frame = frame_at(exec, path.depth)?;
         View::new(exec, frame, self.policy, self.interrupt).resolve(path, false)
     }

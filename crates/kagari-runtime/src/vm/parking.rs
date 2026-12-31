@@ -7,7 +7,10 @@
 
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::verify::{ParkLiveness, frame::Frame};
+use kagari_bytecode::{
+    program::DebugLocal,
+    verify::{ParkLiveness, frame::Frame},
+};
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     layout::frame::{Layout, Offset},
@@ -53,6 +56,13 @@ pub(super) enum ParkedWatch {
     Pack(WatchPack),
 }
 
+pub(super) enum SavedHome {
+    Scalar(u64),
+    Ref(GcSlot),
+    Pack(WatchPack),
+    Missing,
+}
+
 /// Only coordinates and immutable metadata cross the actor's poll.
 pub(super) struct WatchPack {
     pub(super) bytes: usize,
@@ -63,15 +73,39 @@ pub(super) struct WatchPack {
 }
 
 impl WatchPack {
+    #[cfg(feature = "debugger")]
+    pub(super) fn inspection_bytes(&self, chain: &ParkedChain) -> Result<usize, Fault> {
+        if self.bytes != 0 {
+            return Ok(self.bytes);
+        }
+        // Unlimited heaps skip GC precharge. Use the allocator's finite-limit
+        // sizing path for the selected case and all nested tails, without
+        // changing the actor's quota or allocating any managed objects.
+        thread_local! {
+            static SIZING: GcHeap = GcHeap::with_limit(0);
+        }
+        let words = chain.snapshot(self.start, &self.layout);
+        SIZING.with(|heap| words.charge(heap, &self.layout))
+    }
+
     pub(super) fn finish(
         self,
         chain: &ParkedChain,
         heap: &mut GcHeap,
     ) -> Result<WatchValue, Fault> {
-        let words = chain.snapshot(self.start, &self.layout);
-        let value = words.pack(heap, &self.layout, self.epoch)?;
+        let value = self.materialize(chain, heap)?;
         // SAFETY: no collection separates the fresh allocation from registration.
         Ok(WatchValue::reference(self.ty, unsafe { heap.root(value) }?))
+    }
+
+    pub(super) fn materialize(
+        &self,
+        chain: &ParkedChain,
+        heap: &mut GcHeap,
+    ) -> Result<GcSlot, Fault> {
+        chain
+            .snapshot(self.start, &self.layout)
+            .pack(heap, &self.layout, self.epoch)
     }
 }
 
@@ -175,6 +209,12 @@ impl ParkedChain {
         Ok(())
     }
 
+    #[cfg(feature = "debugger")]
+    pub(super) fn debug_frame(&self, depth: usize) -> Option<(CallFrame, &Selection)> {
+        let saved = self.frames.iter().rev().nth(depth)?;
+        Some((saved.frame, &saved.lease))
+    }
+
     pub(super) fn prepare_watch(
         &self,
         heap: &mut GcHeap,
@@ -193,40 +233,87 @@ impl ParkedChain {
         let SlotType::Value(ty) = &binding.storage else {
             return Ok(unavailable);
         };
+        Ok(match self.saved_home(heap, saved, local, ty)? {
+            SavedHome::Missing => unavailable,
+            SavedHome::Pack(pack) => ParkedWatch::Pack(pack),
+            SavedHome::Scalar(bits) => {
+                ParkedWatch::Ready(WatchValue::scalar_value(ty.clone(), bits))
+            }
+            SavedHome::Ref(value) => {
+                // SAFETY: the chain's registered root protects the saved edge.
+                let root = unsafe { heap.root(value) }?;
+                ParkedWatch::Ready(WatchValue::reference(ty.clone(), root))
+            }
+        })
+    }
+
+    #[cfg(feature = "debugger")]
+    pub(super) fn debug_home(
+        &self,
+        heap: &GcHeap,
+        depth: usize,
+        record: usize,
+    ) -> Result<SavedHome, Fault> {
+        let saved = self
+            .frames
+            .iter()
+            .rev()
+            .nth(depth)
+            .ok_or(Fault::InvalidEntry)?;
+        let body = saved.lease.body.function();
+        let pc = body.word_pc(saved.frame.pc) as u32;
+        let local = body
+            .debug_locals()
+            .get(record)
+            .filter(|local| local.pcs.contains(&pc))
+            .ok_or(Fault::InvalidEntry)?;
+        self.saved_home(
+            heap,
+            saved,
+            local,
+            body.debug_local_type(record).storage.semantic_type(),
+        )
+    }
+
+    fn saved_home(
+        &self,
+        heap: &GcHeap,
+        saved: &ParkedFrame,
+        local: &DebugLocal,
+        ty: &Ty,
+    ) -> Result<SavedHome, Fault> {
+        let frame = saved.frame;
+        let body = saved.lease.body.function();
         let slot = usize::from(local.slot);
-        let ty = ty.clone();
         if local.bank == SlotBank::Scalar {
-            let bits = self.scalars[frame.scalar_base as usize + slot];
-            return Ok(ParkedWatch::Ready(WatchValue::scalar_value(ty, bits)));
+            return Ok(SavedHome::Scalar(
+                self.scalars[frame.scalar_base as usize + slot],
+            ));
         }
         if let Some(home) = body.values.as_ref().and_then(|map| map.home(slot)) {
             let mask = body.park(frame.pc).expect("verified Await site");
             let [program, watched] = mask.words(slot / 64);
             if (program | watched) & (1 << (slot % 64)) == 0 {
-                return Ok(unavailable);
+                return Ok(SavedHome::Missing);
             }
             let start = frame.absolute(home.start);
             let words = self.snapshot(start, &home.layout);
             let bytes = match words.charge(heap, &home.layout) {
                 Ok(bytes) => bytes,
-                Err(Fault::InvalidAggregateLayout) => return Ok(unavailable),
+                Err(Fault::InvalidAggregateLayout) => return Ok(SavedHome::Missing),
                 Err(fault) => return Err(fault),
             };
-            return Ok(ParkedWatch::Pack(WatchPack {
+            return Ok(SavedHome::Pack(WatchPack {
                 bytes,
                 start,
                 layout: Arc::clone(&home.layout),
                 epoch: saved.lease.descriptors.epoch(),
-                ty,
+                ty: ty.clone(),
             }));
         }
-        let Some(value) = self.edge(frame.ref_base as usize + slot) else {
-            return Ok(unavailable);
-        };
-        // SAFETY: this chain's aggregate root protects the saved edge
-        // in the same actor heap until registration succeeds.
-        let root = unsafe { heap.root(value) }?;
-        Ok(ParkedWatch::Ready(WatchValue::reference(ty, root)))
+        Ok(self
+            .edge(frame.ref_base as usize + slot)
+            .map_or(SavedHome::Missing, SavedHome::Ref))
     }
 
     fn edge(&self, index: usize) -> Option<GcSlot> {

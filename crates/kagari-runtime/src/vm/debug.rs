@@ -109,6 +109,16 @@ impl Execution<'_> {
         let count = self.scratch.frames.len();
         let controller = self.debugger.take().expect("listening activation");
         let policy = controller.policy();
+        if controller.needs_registration(site) {
+            let frame = *self.scratch.frames.last().expect("selected debugger frame");
+            if controller
+                .register(site, self.resolved(frame).body, cancel)
+                .is_err()
+            {
+                self.debugger = Some(controller);
+                return Err(Fault::Cancelled);
+            }
+        }
         // Trap synchronization assigns stack identities even to a child whose
         // capture conversion failed before its first instruction boundary.
         let unpublished = count.saturating_sub(controller.published_depth());
@@ -132,6 +142,7 @@ impl Execution<'_> {
         if let Some(stop) = result? {
             let inspection = Inspection::new(
                 stop.id,
+                stop.thread,
                 trap.is_some(),
                 unpublished,
                 stop.policy,

@@ -126,7 +126,8 @@ impl Channel {
     pub fn send(&mut self, mut value: Value) -> io::Result<()> {
         // Reserve half the queue for stops and responses. A client that also
         // saturates control traffic loses the session, not the actor.
-        if value["event"] == "output"
+        // Thread exits are also reflected in the next full threads response.
+        if matches!(value["event"].as_str(), Some("output" | "thread"))
             && self.seq as usize - self.written.load(Ordering::Acquire) >= QUEUE / 2
         {
             return Ok(());

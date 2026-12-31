@@ -1,11 +1,12 @@
 //! The only runtime boundary. Keep opaque runtime stop and handle tokens here;
 //! each inspection object owns exactly one generation of coordinates.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use kagari_runtime::debugger::{
     Breakpoint, DebugCommand, DebugEndpoint, DebugError, DebugEvent, EditValue, FrameOrigin,
-    InspectHandle, InspectQuery, InspectReply, MAX_HANDLES, Page, StopId, StopReason,
+    InspectHandle, InspectQuery, InspectReply, MAX_HANDLES, Page, StopId, StopReason, ThreadId,
+    ThreadKind, ThreadState,
 };
 
 pub(crate) trait Actor: Send + Sync {
@@ -17,6 +18,7 @@ pub(crate) trait Actor: Send + Sync {
 pub(crate) enum Event {
     Log(Breakpoint, String),
     Stop {
+        thread: ThreadKind,
         reason: StopReason,
         diagnostic: Option<String>,
         site: Breakpoint,
@@ -50,8 +52,14 @@ pub(crate) enum Motion {
     Cursor(Breakpoint),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameKey {
+    pub thread: ThreadKind,
+    pub depth: usize,
+}
+
 pub(crate) enum Parent {
-    Locals(usize),
+    Locals(FrameKey),
     Children(usize),
 }
 
@@ -61,10 +69,14 @@ pub(crate) enum Edit {
     Reference(usize),
 }
 
+pub(crate) type ThreadPage = (usize, Vec<(ThreadKind, ThreadState)>);
+
 pub(crate) trait Inspection {
     fn resume(&self, motion: Motion) -> Result<(), DebugError>;
 
-    fn stack(&self, page: Page) -> Result<(usize, Vec<Frame>), DebugError>;
+    fn threads(&mut self, page: Page) -> Result<ThreadPage, DebugError>;
+
+    fn stack(&self, thread: ThreadKind, page: Page) -> Result<(usize, Vec<Frame>), DebugError>;
 
     fn evaluate(&self, depth: usize, expression: String) -> Result<String, DebugError>;
 
@@ -81,6 +93,7 @@ pub(crate) trait Inspection {
 struct Live {
     endpoint: Arc<DebugEndpoint>,
     stop: StopId,
+    threads: HashMap<ThreadKind, ThreadId>,
     handles: Vec<InspectHandle>,
 }
 
@@ -94,17 +107,20 @@ impl Actor for DebugEndpoint {
             DebugEvent::Output { site, text } => Event::Log(site, text),
             DebugEvent::Stopped {
                 id,
+                thread,
                 reason,
                 diagnostic,
                 site,
                 ..
             } => Event::Stop {
+                thread: thread.kind(),
                 reason,
                 diagnostic,
                 site,
                 inspection: Box::new(Live {
                     endpoint: self,
                     stop: id,
+                    threads: HashMap::from([(thread.kind(), thread)]),
                     handles: Vec::new(),
                 }),
             },
@@ -115,6 +131,13 @@ impl Actor for DebugEndpoint {
 impl Live {
     fn query(&self, query: InspectQuery) -> Result<InspectReply, DebugError> {
         self.endpoint.inspect(self.stop, query)
+    }
+
+    fn thread(&self, kind: ThreadKind) -> Result<ThreadId, DebugError> {
+        self.threads
+            .get(&kind)
+            .copied()
+            .ok_or(DebugError::Unavailable)
     }
 
     fn handle(&self, index: usize) -> Result<InspectHandle, DebugError> {
@@ -136,8 +159,34 @@ impl Inspection for Live {
         })
     }
 
-    fn stack(&self, page: Page) -> Result<(usize, Vec<Frame>), DebugError> {
-        let InspectReply::Stack { total, frames } = self.query(InspectQuery::Stack(page))? else {
+    fn threads(&mut self, page: Page) -> Result<ThreadPage, DebugError> {
+        let InspectReply::Threads { total, threads } = self.query(InspectQuery::Threads(page))?
+        else {
+            return Err(DebugError::Unavailable);
+        };
+        if total > MAX_HANDLES {
+            return Err(DebugError::Budget);
+        }
+        let mut rows = Vec::with_capacity(threads.len());
+        for thread in threads {
+            let kind = thread.id.kind();
+            if thread.state == ThreadState::Active {
+                if self.thread(kind)? != thread.id {
+                    return Err(DebugError::Unavailable);
+                }
+            } else if self.threads.insert(kind, thread.id).is_some() {
+                return Err(DebugError::Unavailable);
+            }
+            rows.push((kind, thread.state));
+        }
+        Ok((total, rows))
+    }
+
+    fn stack(&self, kind: ThreadKind, page: Page) -> Result<(usize, Vec<Frame>), DebugError> {
+        let thread = self.thread(kind)?;
+        let InspectReply::Stack { total, frames } =
+            self.query(InspectQuery::ThreadStack { thread, page })?
+        else {
             return Err(DebugError::Unavailable);
         };
         Ok((
@@ -168,7 +217,11 @@ impl Inspection for Live {
         getters: bool,
     ) -> Result<Vec<Row>, DebugError> {
         let query = match parent {
-            Parent::Locals(depth) => InspectQuery::Locals { depth, page },
+            Parent::Locals(frame) => InspectQuery::ThreadLocals {
+                thread: self.thread(frame.thread)?,
+                depth: frame.depth,
+                page,
+            },
             Parent::Children(index) => InspectQuery::Children {
                 parent: self.handle(index)?,
                 page,

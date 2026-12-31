@@ -62,15 +62,27 @@ impl Program {
         let mut current = self.current();
         // Runtime checks the exact installation and predecessor under its
         // publication lock. A stale draft need not retain the old source.
-        self.inner
-            .publish_with_cancel(draft.update, cancel)
-            .map_err(|error| {
-                if error.kind() == RuntimeErrorKind::StaleHandle {
-                    Error::UpdateConflict
-                } else {
-                    error.into()
-                }
-            })?;
+        let commit = || {
+            self.inner
+                .publish_with_cancel(draft.update, cancel)
+                .map_err(|error| {
+                    if error.kind() == RuntimeErrorKind::StaleHandle {
+                        Error::UpdateConflict
+                    } else {
+                        error.into()
+                    }
+                })
+        };
+        #[cfg(all(
+            feature = "source",
+            feature = "debug-server",
+            not(target_family = "wasm")
+        ))]
+        let commit = || match &self.debug {
+            Some(server) => server.publish(current.as_ref(), draft.replay.as_ref(), cancel, commit),
+            None => commit(),
+        };
+        commit()?;
         #[cfg(feature = "source")]
         {
             let retired = mem::replace(&mut *current, draft.replay);

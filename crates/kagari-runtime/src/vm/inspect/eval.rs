@@ -249,6 +249,7 @@ impl<'a, 'vm> Frame<'a, 'vm> {
                 let record = self.record(name)?.ok_or("unknown or unavailable local")?;
                 self.view
                     .local(&Path {
+                        parked: None,
                         depth: self.depth,
                         record,
                         children: Vec::new(),

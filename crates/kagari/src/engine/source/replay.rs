@@ -21,6 +21,8 @@ use kagari_compiler::source::admission::Baseline;
 use kagari_mir::passes::OptLevel;
 use kagari_sema::db::ProjectView;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use kagari_source::source_database::SourceSnapshot;
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
@@ -364,11 +366,8 @@ impl Candidate {
 
 impl Replay {
     #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-    pub(crate) fn debug_documents(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.checked
-            .inputs()
-            .documents()
-            .map(|file| (file.name(), file.text()))
+    pub(crate) fn debug_sources(&self) -> &SourceSnapshot {
+        self.snapshot.physical_sources()
     }
 
     fn edited(

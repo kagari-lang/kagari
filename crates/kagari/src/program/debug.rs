@@ -1,52 +1,64 @@
-//! A target owns coordinates, never a live installation or filesystem access.
+//! A target owns actor-local coordinates and shares only detached source text.
+
+mod bridge;
+mod history;
 
 #[cfg(all(test, feature = "source"))]
 mod tests;
 
+use self::{
+    bridge::Live,
+    history::{Documents, History},
+};
 use super::Program;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::SourceState;
 use crate::{Error, Result, Runtime};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::source_package::SourcePackage;
 use kagari_dap::{Location, Sources, Target, transport::TcpServer};
-use kagari_exec::source::text_fingerprint;
-use kagari_runtime::debugger::{Breakpoint, FrameOrigin};
-use std::{borrow::Cow, collections::BTreeMap, net::SocketAddr, ops::Range, sync::Arc};
+use kagari_runtime::debugger::{Breakpoint, DebugBodyLifetime, FrameOrigin, SiteSource};
+#[cfg(feature = "source")]
+use std::sync::Weak;
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    net::SocketAddr,
+    ops::Range,
+    sync::{Arc, Mutex},
+};
 
-impl Program {
-    /// Create one Listening actor and bind the configured loopback address.
-    /// Keep the returned server alive while driving the actor on the host thread.
-    pub fn debug_actor(&self) -> Result<(Runtime, TcpServer)> {
-        let (actor, target, addr) = self.listening_actor()?;
-        Ok((actor, TcpServer::bind(addr, target)?))
+type Subscription = Arc<Mutex<History>>;
+
+pub(super) struct Server {
+    addr: SocketAddr,
+    attachment: Option<SourcePackage>,
+    #[cfg(feature = "source")]
+    subscribers: Mutex<Weak<Mutex<History>>>,
+}
+
+impl Server {
+    pub(super) fn new(addr: SocketAddr, attachment: Option<SourcePackage>) -> Self {
+        Self {
+            addr,
+            attachment,
+            #[cfg(feature = "source")]
+            subscribers: Mutex::default(),
+        }
     }
 
-    /// Create one Listening actor and its DAP target without opening a socket.
-    /// Requires `EngineBuilder::with_debug_server` at preparation time. The
-    /// target describes the actor's initial revision, not future publications.
-    pub fn debug_target(&self) -> Result<(Runtime, Target)> {
-        let (actor, target, _) = self.listening_actor()?;
-        Ok((actor, target))
-    }
-
-    fn listening_actor(&self) -> Result<(Runtime, Target, SocketAddr)> {
-        let addr = self.debug_server.ok_or_else(|| {
-            Error::Configuration("select with_debug_server before compiling or loading".into())
-        })?;
-        // Capture the actor and replay under the same publication coordinator.
-        // Build the detached index after releasing the lock.
+    fn subscribe(&self, #[cfg(feature = "source")] current: Option<&SourceState>) -> Subscription {
         #[cfg(feature = "source")]
-        let (mut actor, replay) = {
-            let current = self.current();
-            (self.actor(), current.clone())
-        };
-        #[cfg(not(feature = "source"))]
-        let mut actor = self.actor();
+        let mut subscribers = self.subscribers.lock().unwrap();
+        #[cfg(feature = "source")]
+        if let Some(history) = subscribers.upgrade() {
+            return history;
+        }
         let mut documents = Documents::default();
         #[cfg(feature = "source")]
-        if let Some(SourceState::Checked(source)) = &replay {
-            for (uri, text) in source.debug_documents() {
-                documents.add(uri, text);
+        if let Some(SourceState::Checked(source)) = current {
+            for file in source.debug_sources().files() {
+                documents.add(file.name(), file.text());
             }
         }
         if let Some(package) = &self.attachment {
@@ -54,68 +66,115 @@ impl Program {
                 documents.add(&doc.uri, &doc.text);
             }
         }
-        let catalog = documents.capture(&actor)?;
-        let target = Target::new(actor.listen_debugger()).with_sources(catalog);
-        Ok((actor, target, addr))
+        let history = Arc::new(Mutex::new(History::new(documents)));
+        #[cfg(feature = "source")]
+        {
+            *subscribers = Arc::downgrade(&history);
+        }
+        history
     }
 }
 
-#[derive(Default)]
-struct Documents<'a>(BTreeMap<&'a str, Option<Document<'a>>>);
+impl Program {
+    /// Create one Listening actor and bind the configured loopback address.
+    /// Listening disables JIT and ARM64 fast segments even before attachment.
+    /// Keep the returned server alive while driving the actor on the host thread.
+    pub fn debug_actor(&self) -> Result<(Runtime, TcpServer)> {
+        let (actor, target, addr) = self.listening_actor()?;
+        Ok((actor, TcpServer::bind(addr, target)?))
+    }
 
-struct Document<'a> {
-    text: &'a str,
-    fingerprint: [u8; 32],
+    /// Create one Listening actor and its DAP target without opening a socket.
+    /// Listening disables JIT and ARM64 fast segments even before attachment.
+    /// Requires `EngineBuilder::with_debug_server` at preparation time.
+    /// Publishing source does not change the actor's selected sites.
+    pub fn debug_target(&self) -> Result<(Runtime, Target)> {
+        let (actor, target, _) = self.listening_actor()?;
+        Ok((actor, target))
+    }
+
+    fn listening_actor(&self) -> Result<(Runtime, Target, SocketAddr)> {
+        let server = self.debug.as_ref().ok_or_else(|| {
+            Error::Configuration("select with_debug_server before compiling or loading".into())
+        })?;
+        let (mut actor, catalog) = self.debug_catalog(server)?;
+        let target = Live::listen(&mut actor, catalog);
+        Ok((actor, target, server.addr))
+    }
+
+    fn debug_catalog(&self, server: &Server) -> Result<(Runtime, Catalog)> {
+        // Establish the subscription and take the initial actor snapshot in
+        // one publication interval. Only text leases escape the coordinator.
+        #[cfg(feature = "source")]
+        let current = self.current();
+        let actor = self.actor();
+        let history = server.subscribe(
+            #[cfg(feature = "source")]
+            current.as_ref(),
+        );
+        let mut catalog = Catalog::new(history);
+        let sites = catalog.collect(&actor)?;
+        #[cfg(feature = "source")]
+        drop(current);
+        catalog.adopt(sites);
+        Ok((actor, catalog))
+    }
+}
+
+type Lifetimes = BTreeMap<(u64, u32), DebugBodyLifetime>;
+
+#[derive(Default)]
+struct Registration {
+    lifetimes: Lifetimes,
+    documents: BTreeMap<(u64, u32), Option<Document>>,
+    unmapped: Vec<Breakpoint>,
+}
+
+struct Document {
+    identity: Arc<Identity>,
+    text: Arc<str>,
     sites: Vec<(Breakpoint, u32, Range<u32>)>,
 }
 
-impl<'a> Documents<'a> {
-    fn add(&mut self, uri: &'a str, text: &'a str) {
-        let fingerprint = text_fingerprint(text);
-        self.0
-            .entry(uri)
-            .and_modify(|existing| {
-                // A client path cannot distinguish conflicting document versions.
-                if existing
-                    .as_ref()
-                    .is_some_and(|doc| doc.fingerprint != fingerprint)
-                {
-                    *existing = None;
-                }
-            })
-            .or_insert_with(|| {
-                Some(Document {
-                    text,
-                    fingerprint,
-                    sites: Vec::new(),
-                })
-            });
-    }
-
-    fn capture(mut self, actor: &Runtime) -> Result<Catalog> {
-        let mut catalog = Catalog::default();
-        actor.debug_sites(&CancellationToken::default(), |site, source| {
-            if let Some(source) = source
-                && let Some(Some(doc)) = self.0.get_mut(source.uri)
-                && doc.fingerprint == source.fingerprint
+impl Registration {
+    fn add(
+        &mut self,
+        catalog: &Catalog,
+        site: Breakpoint,
+        source: Option<SiteSource<'_>>,
+        lifetime: &DebugBodyLifetime,
+    ) {
+        self.lifetimes
+            .entry((site.image_id, site.body_index))
+            .or_insert_with(|| lifetime.clone());
+        if let Some(source) = source {
+            let doc = self
+                .documents
+                .entry((site.image_id, source.file))
+                .or_insert_with(|| {
+                    let text = catalog.source(source.uri, &source.fingerprint)?;
+                    Some(Document {
+                        identity: Arc::new(Identity {
+                            uri: source.uri.into(),
+                            fingerprint: source.fingerprint,
+                        }),
+                        text,
+                        sites: Vec::new(),
+                    })
+                });
+            if let Some(doc) = doc
+                && doc.identity.uri == source.uri
+                && doc.identity.fingerprint == source.fingerprint
                 && doc
                     .text
                     .get(source.span.start as usize..source.span.end as usize)
                     .is_some()
             {
                 doc.sites.push((site, source.file, source.span));
-            } else {
-                catalog.sites.insert(site, None);
-            }
-        })?;
-        for (uri, doc) in self.0 {
-            if let Some(doc) = doc
-                && !doc.sites.is_empty()
-            {
-                catalog.index(uri, doc);
+                return;
             }
         }
-        Ok(catalog)
+        self.unmapped.push(site);
     }
 }
 
@@ -128,30 +187,112 @@ struct Anchor {
     position: Position,
 }
 
+#[derive(PartialEq, Eq)]
 struct Identity {
     uri: String,
     fingerprint: [u8; 32],
 }
 
 type Positions = BTreeMap<Position, Breakpoint>;
+type Paths = BTreeMap<Arc<str>, Option<(Arc<Identity>, Positions)>>;
 
-#[derive(Default)]
+fn positions_for<'a>(
+    paths: &'a mut Paths,
+    key: &Arc<str>,
+    document: &Arc<Identity>,
+) -> Option<&'a mut Positions> {
+    let entry = paths
+        .entry(key.clone())
+        .or_insert_with(|| Some((document.clone(), Positions::new())));
+    if entry
+        .as_ref()
+        .is_some_and(|(identity, _)| identity != document)
+    {
+        // Never guess between different revisions at one client path.
+        *entry = None;
+    }
+    entry.as_mut().map(|(_, positions)| positions)
+}
+
+fn resolve_position(positions: &Positions, line: u32, column: Option<u32>) -> Option<Breakpoint> {
+    match column {
+        Some(column) => positions.get(&(line, column)).copied(),
+        None => positions
+            .range((line, 1)..=(line, u32::MAX))
+            .next()
+            .map(|(_, site)| *site),
+    }
+}
+
 struct Catalog {
+    history: Subscription,
+    lifetimes: Lifetimes,
     sites: BTreeMap<Breakpoint, Option<Anchor>>,
-    paths: BTreeMap<String, Option<Positions>>,
+    paths: Paths,
+    bodies: BTreeMap<(u64, u32), Paths>,
 }
 
 impl Catalog {
-    fn index(&mut self, uri: &str, mut doc: Document<'_>) {
-        let document = Arc::new(Identity {
-            uri: uri.into(),
-            fingerprint: doc.fingerprint,
+    fn new(history: Subscription) -> Self {
+        Self {
+            history,
+            lifetimes: Lifetimes::new(),
+            sites: BTreeMap::new(),
+            paths: BTreeMap::new(),
+            bodies: BTreeMap::new(),
+        }
+    }
+
+    fn source(&self, uri: &str, fingerprint: &[u8; 32]) -> Option<Arc<str>> {
+        self.history.lock().unwrap().source(uri, fingerprint)
+    }
+
+    fn collect(&self, actor: &Runtime) -> Result<Registration> {
+        let mut batch = Registration::default();
+        actor.debug_sites(&CancellationToken::default(), |site, source, lifetime| {
+            batch.add(self, site, source, lifetime)
+        })?;
+        Ok(batch)
+    }
+
+    // A complete adopted snapshot replaces path selection, not the locations
+    // of retained frames. A publication alone never reaches this boundary.
+    fn adopt(&mut self, selected: Registration) {
+        self.paths.clear();
+        self.lifetimes.retain(|_, body| !body.retired());
+        self.bodies
+            .retain(|key, _| self.lifetimes.contains_key(key));
+        self.sites.retain(|site, _| {
+            self.lifetimes
+                .contains_key(&(site.image_id, site.body_index))
         });
+        self.register(selected, true);
+    }
+
+    fn register(&mut self, batch: Registration, adopted: bool) {
+        self.lifetimes.extend(batch.lifetimes);
+        for site in batch.unmapped {
+            self.sites.entry(site).or_insert(None);
+        }
+        for doc in batch.documents.into_values().flatten() {
+            if !doc.sites.is_empty() {
+                self.index(doc, adopted);
+            }
+        }
+    }
+
+    fn index(&mut self, mut doc: Document, adopted: bool) {
+        let document = doc.identity;
         // Scan UTF-8 once in byte order. DAP uses one-based UTF-16 columns.
         // The first word at an identical position wins deterministically.
         doc.sites
             .sort_unstable_by_key(|(site, _, span)| (span.start, *site));
-        let mut positions = BTreeMap::new();
+        let key: Arc<str> = path_key(&document.uri).into();
+        let mut path = if adopted {
+            positions_for(&mut self.paths, &key, &document)
+        } else {
+            None
+        };
         let (mut offset, mut line, mut column) = (0, 1usize, 1usize);
         for (site, file, span) in doc.sites {
             let start = span.start as usize;
@@ -169,7 +310,16 @@ impl Catalog {
                 continue;
             };
             let position = (line, column);
-            positions.entry(position).or_insert(site);
+            if let Some(positions) = &mut path {
+                positions.entry(position).or_insert(site);
+            }
+            let files = self
+                .bodies
+                .entry((site.image_id, site.body_index))
+                .or_default();
+            if let Some(positions) = positions_for(files, &key, &document) {
+                positions.entry(position).or_insert(site);
+            }
             self.sites.insert(
                 site,
                 Some(Anchor {
@@ -180,10 +330,6 @@ impl Catalog {
                 }),
             );
         }
-        self.paths
-            .entry(path_key(uri).into_owned())
-            .and_modify(|ambiguous| *ambiguous = None)
-            .or_insert(Some(positions));
     }
 }
 
@@ -228,20 +374,15 @@ impl Sources for Catalog {
         }
         Some(Location {
             path: anchor.document.uri.clone(),
+            fingerprint: Some(anchor.document.fingerprint),
             line: anchor.position.0,
             column: anchor.position.1,
         })
     }
 
     fn resolve(&self, path: &str, line: u32, column: Option<u32>) -> Option<Breakpoint> {
-        let positions = self.paths.get(path_key(path).as_ref())?.as_ref()?;
-        match column {
-            Some(column) => positions.get(&(line, column)).copied(),
-            None => positions
-                .range((line, 1)..=(line, u32::MAX))
-                .next()
-                .map(|(_, site)| *site),
-        }
+        let (_, positions) = self.paths.get(path_key(path).as_ref())?.as_ref()?;
+        resolve_position(positions, line, column)
     }
 
     fn executable(&self, site: Breakpoint) -> bool {

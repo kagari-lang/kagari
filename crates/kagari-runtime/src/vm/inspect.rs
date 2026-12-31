@@ -3,6 +3,7 @@
 
 mod edit;
 pub(crate) mod eval;
+mod threads;
 mod value;
 
 use std::{collections::HashMap, mem::size_of, ops::Range, result};
@@ -17,9 +18,14 @@ use self::{
     value::{Data, Node, View},
 };
 use super::{CallFrame, Execution};
-use crate::debugger::{
-    Binding, Breakpoint, DebugError, FrameOrigin, InspectHandle, InspectPolicy, InspectQuery,
-    InspectReply, MAX_HANDLES, MAX_RESPONSE_BYTES, MAX_TEXT, Page, StackFrame, StopId, Variable,
+use crate::{
+    code::Resolved,
+    debugger::{
+        ActivationId, Binding, Breakpoint, DebugError, FrameOrigin, InspectHandle, InspectPolicy,
+        InspectQuery, InspectReply, MAX_HANDLES, MAX_RESPONSE_BYTES, MAX_TEXT, Page, StackFrame,
+        StopId, ThreadId, Variable,
+    },
+    task::ready::TaskId,
 };
 
 type Result<T> = result::Result<T, DebugError>;
@@ -27,6 +33,7 @@ const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Path {
+    parked: Option<TaskId>,
     depth: usize,
     record: usize,
     children: Vec<usize>,
@@ -52,6 +59,7 @@ impl Prepared {
 
 pub(super) struct Inspection<'a> {
     stop: StopId,
+    active: ThreadId,
     read_only: bool,
     unpublished: usize,
     policy: InspectPolicy,
@@ -64,6 +72,7 @@ pub(super) struct Inspection<'a> {
 impl<'a> Inspection<'a> {
     pub(super) fn new(
         stop: StopId,
+        active: ThreadId,
         read_only: bool,
         unpublished: usize,
         policy: InspectPolicy,
@@ -71,6 +80,7 @@ impl<'a> Inspection<'a> {
     ) -> Self {
         Self {
             stop,
+            active,
             read_only,
             unpublished,
             policy,
@@ -130,13 +140,18 @@ impl<'a> Inspection<'a> {
         self.remaining = MAX_RESPONSE_BYTES - size_of::<InspectReply>();
         let checkpoint = self.paths.len();
         let result = match query {
-            InspectQuery::Stack(page) => self.stack(exec, page),
-            InspectQuery::Locals { depth, .. } | InspectQuery::Evaluate { depth, .. }
-                if depth < self.unpublished =>
-            {
+            InspectQuery::Threads(page) => self.threads(exec, page),
+            InspectQuery::ThreadStack { thread, page } => self.thread_stack(exec, thread, page),
+            InspectQuery::Stack(page) => self.thread_stack(exec, self.active, page),
+            InspectQuery::ThreadLocals {
+                thread,
+                depth,
+                page,
+            } => self.locals(exec, thread, depth, page),
+            InspectQuery::Evaluate { depth, .. } if depth < self.unpublished => {
                 Err(DebugError::Unavailable)
             }
-            InspectQuery::Locals { depth, page } => self.locals(exec, depth, page),
+            InspectQuery::Locals { depth, page } => self.locals(exec, self.active, depth, page),
             InspectQuery::Children {
                 parent,
                 page,
@@ -176,14 +191,17 @@ impl<'a> Inspection<'a> {
         Ok(())
     }
 
-    fn stack(&mut self, exec: &Execution<'_>, page: Page) -> Result<InspectReply> {
-        let total = exec.scratch.frames.len();
+    fn stack<'frame>(
+        &mut self,
+        total: usize,
+        page: Page,
+        select: impl Fn(usize) -> Result<(CallFrame, Resolved<'frame>, ActivationId)>,
+    ) -> Result<InspectReply> {
         let range = page_range(page, total);
         let mut frames = Vec::with_capacity(range.len());
         for depth in range {
             self.check()?;
-            let frame = frame_at(exec, depth)?;
-            let selected = exec.resolved(frame);
+            let (frame, selected, activation) = select(depth)?;
             let body = selected.function();
             let symbols = &body.symbols;
             let pc = body.word_pc(frame.pc);
@@ -212,11 +230,7 @@ impl<'a> Inspection<'a> {
                 None => None,
             };
             frames.push(StackFrame {
-                activation: exec
-                    .debugger
-                    .as_ref()
-                    .expect("stopped actor")
-                    .activation(depth),
+                activation,
                 depth,
                 site,
                 epoch: symbols.image.epoch,
@@ -227,37 +241,63 @@ impl<'a> Inspection<'a> {
         Ok(InspectReply::Stack { total, frames })
     }
 
-    fn locals(&mut self, exec: &Execution<'_>, depth: usize, page: Page) -> Result<InspectReply> {
-        let frame = frame_at(exec, depth)?;
-        let body = exec.body(frame);
+    fn locals(
+        &mut self,
+        exec: &mut Execution<'_>,
+        thread: ThreadId,
+        depth: usize,
+        page: Page,
+    ) -> Result<InspectReply> {
+        let parked = self.inactive(thread)?;
+        // Keep only immutable code metadata while each saved value is admitted.
+        let (frame, lease) = if let Some(task) = parked {
+            let (frame, lease) = Self::chain(exec, task)?
+                .debug_frame(depth)
+                .ok_or(DebugError::Unavailable)?;
+            (frame, lease.clone())
+        } else {
+            if depth < self.unpublished {
+                return Err(DebugError::Unavailable);
+            }
+            let frame = frame_at(exec, depth)?;
+            (frame, exec.resolved(frame).capture())
+        };
+        let body = lease.body.function();
         let pc = body.word_pc(frame.pc) as u32;
         let locals = body.debug_locals();
         // Same ambiguity rule as DebugPoint::watch, but one pass for all names.
-        let mut homes = HashMap::new();
+        let mut homes = HashMap::<&str, Option<usize>>::new();
         for (index, local) in locals.iter().enumerate() {
             self.check()?;
             if !local.pcs.contains(&pc) {
                 continue;
             }
-            homes.try_reserve(1).map_err(|_| DebugError::Budget)?;
-            let entry = homes.entry(local.name.as_str()).or_insert(Some(index));
-            if let Some(first) = *entry
-                && (locals[first].bank, locals[first].slot) != (local.bank, local.slot)
-            {
-                *entry = None;
+            if let Some(home) = homes.get_mut(local.name.as_str()) {
+                if let Some(first) = *home
+                    && (locals[first].bank, locals[first].slot) != (local.bank, local.slot)
+                {
+                    *home = None;
+                }
+            } else {
+                // Bound the per-request name index, including ambiguous names.
+                // Inactive ranges and repeated records need no extra scratch.
+                if homes.len() >= MAX_HANDLES {
+                    return Err(DebugError::Budget);
+                }
+                homes.try_reserve(1).map_err(|_| DebugError::Budget)?;
+                homes.insert(local.name.as_str(), Some(index));
             }
         }
         let total = homes.values().flatten().count();
         let range = page_range(page, total);
         let mut variables = Vec::with_capacity(range.len());
-        let view = View::new(exec, frame, self.policy, self.interrupt);
         let mut seen = 0;
         for (record, local) in locals.iter().enumerate() {
             if seen == range.end {
                 break;
             }
             self.check()?;
-            if homes.get(local.name.as_str()) != Some(&Some(record)) {
+            if !local.pcs.contains(&pc) || homes.get(local.name.as_str()) != Some(&Some(record)) {
                 continue;
             }
             seen += 1;
@@ -265,6 +305,7 @@ impl<'a> Inspection<'a> {
                 continue;
             }
             let path = Path {
+                parked,
                 depth,
                 record,
                 children: Vec::new(),
@@ -278,7 +319,8 @@ impl<'a> Inspection<'a> {
             };
             // Parking can omit an individual watch-only edge. Keep its row and
             // type, but never turn the missing home into an editable place.
-            let node = match view.local(&path) {
+            let (view, local_node) = self.local_node(exec, &path)?;
+            let node = match local_node {
                 Err(DebugError::Unavailable) => Node {
                     ty: storage.semantic_type().clone(),
                     data: Data::Missing("<unavailable>"),
@@ -293,7 +335,7 @@ impl<'a> Inspection<'a> {
 
     fn children(
         &mut self,
-        exec: &Execution<'_>,
+        exec: &mut Execution<'_>,
         parent: InspectHandle,
         page: Page,
         getters: bool,
@@ -302,13 +344,8 @@ impl<'a> Inspection<'a> {
         if path.children.len() >= MAX_DEPTH {
             return Err(DebugError::Budget);
         }
-        let view = View::new(
-            exec,
-            frame_at(exec, path.depth)?,
-            self.policy,
-            self.interrupt,
-        );
-        let node = view.resolve(&path, getters)?;
+        let (view, local) = self.local_node(exec, &path)?;
+        let node = view.descendant(local?, &path, getters)?;
         let total = view.count(&node)?;
         let range = page_range(page, total);
         let mut variables = Vec::with_capacity(range.len());

@@ -5,6 +5,8 @@ pub mod aot;
 mod debug;
 pub(crate) mod reload;
 
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use self::debug::Server;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::SourceState;
 use crate::{Engine, Result, Runtime, RuntimeLimits};
@@ -17,8 +19,6 @@ use kagari_runtime::compact::{
     TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
-#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-use std::net::SocketAddr;
 #[cfg(any(
     feature = "source",
     all(feature = "debug-server", not(target_family = "wasm"))
@@ -41,9 +41,7 @@ pub(crate) struct Limits {
 pub struct Program {
     inner: compact::SharedProgram,
     #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-    debug_server: Option<SocketAddr>,
-    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-    attachment: Option<Arc<SourcePackage>>,
+    debug: Option<Arc<Server>>,
     #[cfg(feature = "source")]
     replay: Arc<Mutex<Option<SourceState>>>,
     limits: Limits,
@@ -64,9 +62,10 @@ impl Program {
             replay: Arc::new(Mutex::new(replay)),
             limits: engine.0.limits,
             #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-            debug_server: engine.0.debug_server,
-            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-            attachment: attachment.map(Arc::new),
+            debug: engine
+                .0
+                .debug_server
+                .map(|addr| Arc::new(Server::new(addr, attachment))),
         }
     }
 

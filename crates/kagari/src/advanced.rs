@@ -13,9 +13,10 @@ pub use kagari_runtime::compact::{
 };
 #[cfg(feature = "debugger")]
 pub use kagari_runtime::debugger::{
-    Breakpoint, BreakpointRule, DebugCommand, DebugEndpoint, DebugError, DebugEvent, DebugState,
-    EditValue, HitCondition, InspectHandle, InspectPolicy, InspectQuery, InspectReply, Page,
-    StopId, StopReason,
+    Breakpoint, BreakpointRule, BreakpointTarget, DebugBodyLifetime, DebugCommand, DebugEndpoint,
+    DebugError, DebugEvent, DebugSites, DebugSources, DebugState, DebugThread, EditValue,
+    HitCondition, InspectHandle, InspectPolicy, InspectQuery, InspectReply, Page, SiteSource,
+    SourceBreakpoint, StopId, StopReason, ThreadId, ThreadKind, ThreadState,
 };
 pub use kagari_runtime::native::provider::BoxFuture;
 

@@ -203,6 +203,34 @@ does not permit parking an active initializer. There is no static-name watch,
 force/reset command or static-scope UI. A future inspector must distinguish
 uninitialized, initializing, ready and failed states without running code.
 
+## Threads and parked inspection
+
+One DAP session represents one actor. At a stop enumerate the active execution
+as well as scheduler-owned tasks, including cold, waiting, endpoint and pair
+states. A synchronous execution has a distinct identity; a scheduled task
+keeps its identity and pending step across await. Exclude retired tasks and
+reject foreign or stale coordinates. Waiting stacks expose saved frames and
+read-only bindings. Other inactive states need not have a stack. Resume or
+step only the active execution. Never repeat an await operand to inspect it.
+
+During a live stop the executing actor services parked reads. Any allocation
+must trace the published running banks **and** the registered parked chains.
+Reacquire parked storage after collection. The between-drive empty-bank path
+cannot be used. Inaccessible bindings remain unavailable.
+
+## Publication and source references
+
+A new publication cannot replace a stopped frame or change its breakpoints.
+Adopt only at the ordinary outer boundary. Resolve logical source breakpoints
+against exact adopted and retained bodies before their next relevant visit.
+Keep word-PC breakpoints specific to their original image. An old closure or
+waiting task can still execute a retired body and call adopted code inside it.
+
+Use a session-local positive `sourceReference` for a captured revision rather
+than substituting current disk text. Resolve `source` only from verified
+snapshots, including retired sources, without retaining executable images.
+Reject unknown references. No source match means no invented line or local.
+
 ## Adapter boundary
 
 Tools own presentation and transport. A location is not a continuation;

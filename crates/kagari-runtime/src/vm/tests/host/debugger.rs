@@ -12,6 +12,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::{
     debugger::{
         DebugCommand, DebugEndpoint, DebugEvent, InspectPolicy, InspectQuery, InspectReply, Page,
+        ThreadState,
     },
     host::HostFault,
     vm::{
@@ -87,6 +88,7 @@ fn resumed_proxy_cannot_inspect_the_replacement_after_revocation() {
     );
     let linked = link_fixture(authored.verify(&cancel), bindings, &cancel);
     let update = linked.bind_export("update_after_wait").unwrap();
+    let probe = linked.bind_export("park_mutable").unwrap();
     let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let handle = vm.insert_host(&schema, 13_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
@@ -100,21 +102,87 @@ fn resumed_proxy_cannot_inspect_the_replacement_after_revocation() {
     let task = vm.start_task(&cold).unwrap();
     drop((cold, gate, player));
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
-    vm.remove_host(handle).unwrap();
-    let replacement = vm.insert_host(&schema, 99_i32).unwrap();
-    assert_ne!(replacement, handle);
-    assert!(done.complete(Value::Scalar(7)).unwrap());
     let endpoint = vm.listen_debugger(InspectPolicy {
         host_getters: true,
         ..Default::default()
     });
     endpoint.send(DebugCommand::Attach).unwrap();
     endpoint.send(DebugCommand::Pause).unwrap();
-    let worker = thread::spawn(move || vm.drive_watched(None));
+    let worker = thread::spawn(move || {
+        let (gate, _done) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+        drop(run_ref(&mut vm, &probe, &[Argument::Ref(&gate)], &cancel));
+        vm
+    });
     let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
-        panic!("unexpected log output")
+        panic!()
     };
     let page = Page { start: 0, count: 8 };
+    let InspectReply::Threads { threads, .. } =
+        endpoint.inspect(id, InspectQuery::Threads(page)).unwrap()
+    else {
+        panic!()
+    };
+    let waiting = threads
+        .iter()
+        .find(|t| t.state == ThreadState::Waiting)
+        .unwrap()
+        .id;
+    let stack = |id| {
+        let InspectReply::Stack { frames, .. } = endpoint
+            .inspect(
+                id,
+                InspectQuery::ThreadStack {
+                    thread: waiting,
+                    page,
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        frames[0].activation
+    };
+    let activation = stack(id);
+    let InspectReply::Variables { variables, .. } = endpoint
+        .inspect(
+            id,
+            InspectQuery::ThreadLocals {
+                thread: waiting,
+                depth: 0,
+                page,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let player = variables.iter().find(|v| v.name == "player").unwrap();
+    assert_eq!(player.value, "<unavailable: host>");
+    assert!(matches!(
+        endpoint.inspect(
+            id,
+            InspectQuery::Children {
+                parent: player.handle,
+                page,
+                invoke_getters: true
+            }
+        ),
+        Ok(InspectReply::Variables { total: 0, .. })
+    ));
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    endpoint.send(DebugCommand::Continue(id)).unwrap();
+    let mut vm = worker.join().unwrap();
+    vm.remove_host(handle).unwrap();
+    let replacement = vm.insert_host(&schema, 99_i32).unwrap();
+    assert_ne!(replacement, handle);
+    assert!(done.complete(Value::Scalar(7)).unwrap());
+    endpoint.send(DebugCommand::Pause).unwrap();
+    let worker = thread::spawn(move || vm.drive_watched(None));
+    let DebugEvent::Stopped { id, thread, .. } = endpoint.recv().unwrap() else {
+        panic!("unexpected log output")
+    };
+    assert_eq!(thread, waiting);
+    assert_eq!(stack(id), activation);
     let InspectReply::Variables { variables, .. } = endpoint
         .inspect(id, InspectQuery::Locals { depth: 0, page })
         .unwrap()

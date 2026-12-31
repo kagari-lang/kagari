@@ -5,7 +5,10 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[cfg(feature = "debugger")]
-use crate::debugger::{Breakpoint, DebugEndpoint, InspectPolicy, SiteSource};
+use crate::debugger::{
+    Breakpoint, DebugBodyLifetime, DebugEndpoint, DebugSites, DebugSources, InspectPolicy,
+    SiteSource,
+};
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType as _},
     scalar::Scalar,
@@ -37,6 +40,19 @@ impl Runtime {
         self.vm.listen_debugger(policy)
     }
 
+    /// Listen with an actor-local source index initialized from `debug_sites`.
+    /// Subsequent adoption and retained-body selection update that same index.
+    /// As with `listen_debugger`, enable only while idle. Listening disables
+    /// JIT, AOT and ARM64 fast segments even before a client attaches.
+    #[cfg(feature = "debugger")]
+    pub fn listen_debugger_with_sources(
+        &mut self,
+        policy: InspectPolicy,
+        sources: impl DebugSources,
+    ) -> DebugEndpoint {
+        self.vm.listen_debugger_with_sources(policy, sources)
+    }
+
     /// Visit executable word starts in this actor's adopted revision, without
     /// adopting updates or enabling control. Resolves deferred origins but does
     /// not recover watches. Discard partial results on cancellation.
@@ -44,25 +60,9 @@ impl Runtime {
     pub fn debug_sites(
         &self,
         cancel: &CancellationToken,
-        mut visit: impl FnMut(Breakpoint, Option<SiteSource<'_>>),
+        visit: impl FnMut(Breakpoint, Option<SiteSource<'_>>, &DebugBodyLifetime),
     ) -> Result<(), Cancelled> {
-        cancel.check()?;
-        for selected in self.vm.debug_image().debug_bodies() {
-            let id = selected.id();
-            let body = selected.function();
-            let mut cursor = body.entry_pc;
-            for _ in body.suffix(cursor) {
-                let pc = body.word_pc(cursor);
-                let site = Breakpoint {
-                    image_id: id.image,
-                    body_index: id.local,
-                    pc,
-                };
-                visit(site, body.symbols.site_source(pc, cancel)?);
-                cursor = cursor.next();
-            }
-        }
-        cancel.check()
+        DebugSites::adopted(self.vm.debug_image()).visit(cancel, visit)
     }
 
     /// Observe host-owned roots while driving ready work to completion or waiting.

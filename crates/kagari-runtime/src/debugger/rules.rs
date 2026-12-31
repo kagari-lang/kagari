@@ -1,18 +1,27 @@
 //! Sparse exact-site index. Parsing and replacement are atomic from the
 //! actor's perspective; a rejected replacement cannot reset live hit counts.
 
+use std::iter;
+
 use crate::vm::inspect::eval::{Expression, Template};
 
 use super::{
-    Breakpoint, BreakpointRule, DebugError, HitCondition, MAX_BREAKPOINTS, MAX_RESPONSE_BYTES,
-    MAX_TEXT,
+    Breakpoint, BreakpointRule, BreakpointTarget, DebugError, DebugSources, HitCondition,
+    MAX_BREAKPOINTS, MAX_RESPONSE_BYTES, MAX_TEXT, SourceBreakpoint,
 };
 
+type Binding = (Breakpoint, usize);
+
 #[derive(Default)]
-pub(super) struct BreakpointIndex(Box<[Entry]>);
+pub(super) struct BreakpointIndex {
+    entries: Box<[Entry]>,
+    exact: Vec<Binding>,
+    logical: Vec<(SourceBreakpoint, usize)>,
+    resolved: Vec<Binding>,
+    selected: Option<(u64, u32)>,
+}
 
 struct Entry {
-    site: Breakpoint,
     hits: u64,
     filter: Option<HitCondition>,
     actions: Option<Box<Actions>>,
@@ -21,6 +30,11 @@ struct Entry {
 struct Actions {
     condition: Option<Expression>,
     log: Option<Template>,
+}
+
+fn matches_at(bindings: &[Binding], site: Breakpoint) -> &[Binding] {
+    let tail = &bindings[bindings.partition_point(|b| b.0 < site)..];
+    &tail[..tail.partition_point(|b| b.0 == site)]
 }
 
 impl BreakpointIndex {
@@ -44,7 +58,30 @@ impl BreakpointIndex {
         entries
             .try_reserve_exact(rules.len())
             .map_err(|_| DebugError::Budget)?;
+        let mut exact = Vec::new();
+        let mut logical = Vec::new();
         for rule in rules {
+            let ordinal = entries.len();
+            match rule.target {
+                BreakpointTarget::Instruction(site) => {
+                    exact.try_reserve(1).map_err(|_| DebugError::Budget)?;
+                    exact.push((site, ordinal));
+                }
+                BreakpointTarget::Source(mut source) => {
+                    if source.path.is_empty() || source.line == 0 || source.column == Some(0) {
+                        return Err(DebugError::Unavailable);
+                    }
+                    if source.path.len() > MAX_TEXT {
+                        return Err(DebugError::Budget);
+                    }
+                    budget = budget
+                        .checked_sub(source.path.len())
+                        .ok_or(DebugError::Budget)?;
+                    source.path.shrink_to_fit();
+                    logical.try_reserve(1).map_err(|_| DebugError::Budget)?;
+                    logical.push((source, ordinal));
+                }
+            }
             for text in rule.condition.iter().chain(&rule.log_message) {
                 if text.len() > MAX_TEXT {
                     return Err(DebugError::Budget);
@@ -76,41 +113,79 @@ impl BreakpointIndex {
                 None
             };
             entries.push(Entry {
-                site: rule.site,
                 hits: 0,
                 filter: rule.hit_condition,
                 actions,
             });
         }
-        // Multiple rules at one instruction fire in installation order.
-        entries.sort_by_key(|entry| entry.site);
-        Ok(Self(entries.into_boxed_slice()))
+        exact.sort_unstable();
+        let mut resolved = Vec::new();
+        resolved
+            .try_reserve_exact(logical.len())
+            .map_err(|_| DebugError::Budget)?;
+        Ok(Self {
+            entries: entries.into_boxed_slice(),
+            exact,
+            logical,
+            resolved,
+            selected: None,
+        })
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.selected = None;
+    }
+
+    // Only one definition executes at a time. Rebind the logical slots in
+    // place, keeping both parsed actions and hit counters across selections.
+    pub(super) fn bind(&mut self, site: Breakpoint, sources: Option<&dyn DebugSources>) {
+        let body = (site.image_id, site.body_index);
+        if self.logical.is_empty() || self.selected == Some(body) {
+            return;
+        }
+        let Some(sources) = sources else { return };
+        self.resolved.clear();
+        for (source, ordinal) in &self.logical {
+            if let Some(pc) = sources.resolve(body.0, body.1, source) {
+                self.resolved.push((Breakpoint { pc, ..site }, *ordinal));
+            }
+        }
+        self.resolved.sort_unstable();
+        self.selected = Some(body);
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.entries.is_empty()
     }
 
     pub(super) fn contains(&self, site: Breakpoint) -> bool {
-        self.0
-            .binary_search_by_key(&site, |entry| entry.site)
-            .is_ok()
+        self.exact.binary_search_by_key(&site, |b| b.0).is_ok()
+            || self.resolved.binary_search_by_key(&site, |b| b.0).is_ok()
     }
 
     pub(super) fn hits(
         &mut self,
         site: Breakpoint,
     ) -> impl Iterator<Item = (Option<&Expression>, Option<&Template>)> {
-        let start = self.0.partition_point(|entry| entry.site < site);
-        let tail = &mut self.0[start..];
-        let count = tail.partition_point(|entry| entry.site == site);
-        let entries = &mut tail[..count];
+        let mut exact = matches_at(&self.exact, site);
+        let mut resolved = matches_at(&self.resolved, site);
         // Budget exhaustion may stop evaluation early, but every rule at this
         // site has already observed the same dynamic occurrence.
-        for entry in &mut *entries {
+        for &(_, index) in exact.iter().chain(resolved) {
+            let entry = &mut self.entries[index];
             entry.hits = entry.hits.saturating_add(1);
         }
-        entries.iter().filter_map(|entry| {
+        // Merge by installation ordinal, even when both kinds hit one word.
+        let entries = &self.entries;
+        iter::from_fn(move || {
+            let next = match (exact.first(), resolved.first()) {
+                (Some(a), Some(b)) if a < b => &mut exact,
+                (_, Some(_)) => &mut resolved,
+                _ => &mut exact,
+            };
+            Some(&entries[next.split_off_first()?.1])
+        })
+        .filter_map(|entry| {
             let matches = match entry.filter {
                 None => true,
                 Some(HitCondition::Equal(n)) => entry.hits == n,

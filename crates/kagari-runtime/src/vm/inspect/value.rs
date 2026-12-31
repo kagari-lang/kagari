@@ -90,7 +90,7 @@ pub(super) struct Node {
 
 pub(super) struct View<'a, 'vm> {
     exec: &'a Execution<'vm>,
-    frame: CallFrame,
+    active: Option<CallFrame>,
     descriptors: &'a Descriptors,
     policy: InspectPolicy,
     interrupt: &'a CancellationToken,
@@ -105,15 +105,45 @@ impl<'a, 'vm> View<'a, 'vm> {
     ) -> Self {
         Self {
             exec,
-            frame,
+            active: Some(frame),
             descriptors: exec.resolved(frame).descriptors,
             policy,
             interrupt,
         }
     }
 
+    pub(super) fn parked(
+        exec: &'a Execution<'vm>,
+        descriptors: &'a Descriptors,
+        policy: InspectPolicy,
+        interrupt: &'a CancellationToken,
+    ) -> Self {
+        Self {
+            exec,
+            active: None,
+            descriptors,
+            policy: InspectPolicy {
+                host_getters: false,
+                ..policy
+            },
+            interrupt,
+        }
+    }
+
+    pub(super) fn saved(&self, storage: &SlotType, data: Data) -> Result<Node> {
+        let ty = storage.semantic_type();
+        let data = match (storage, data) {
+            (SlotType::Cell(_), Data::Ref(cell)) => self.cell(cell, ty)?,
+            (_, data) => data,
+        };
+        self.node(ty, data, None)
+    }
+
     pub(super) fn resolve(&self, path: &Path, getters: bool) -> Result<Node> {
-        let mut node = self.local(path)?;
+        self.descendant(self.local(path)?, path, getters)
+    }
+
+    pub(super) fn descendant(&self, mut node: Node, path: &Path, getters: bool) -> Result<Node> {
         for &index in &path.children {
             self.interrupt.check().map_err(|_| DebugError::StaleStop)?;
             node = self.child(&node, index, getters)?.1;
@@ -123,6 +153,9 @@ impl<'a, 'vm> View<'a, 'vm> {
 
     fn node(&self, ty: &Ty, data: Data, place: Option<Place>) -> Result<Node> {
         let data = match (ty.kind(), data) {
+            // A parked path cannot borrow the running execution's Host authority,
+            // even when a mutable Script alias now points at a Host proxy.
+            (TyKind::Host(_), _) if self.active.is_none() => Data::Missing("<unavailable: host>"),
             (TyKind::Host(_), Data::Ref(proxy)) => {
                 // SAFETY: the admitted binding or checked field keeps this proxy live.
                 let handle = unsafe { self.exec.heap.host_handle(proxy) }.ok_or(Unavailable)?;
@@ -154,7 +187,7 @@ impl<'a, 'vm> View<'a, 'vm> {
     }
 
     pub(super) fn local(&self, path: &Path) -> Result<Node> {
-        let frame = self.frame;
+        let frame = self.active.ok_or(Unavailable)?;
         let body = self.exec.body(frame);
         let local = body.debug_locals().get(path.record).ok_or(Unavailable)?;
         if !local.pcs.contains(&(body.word_pc(frame.pc) as u32)) {

@@ -12,18 +12,19 @@ use std::{
 };
 
 use kagari_runtime::debugger::{
-    BreakpointRule, DebugCommand, DebugError, HitCondition, MAX_OUTPUT_EVENTS, MAX_PAGE, Page,
-    StopReason,
+    BreakpointRule, DebugCommand, DebugError, HitCondition, MAX_HANDLES, MAX_OUTPUT_EVENTS,
+    MAX_PAGE, Page, StopReason, ThreadKind, ThreadState,
 };
 use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    actor::{Edit, Event, Frame, Inspection, Motion, Parent, Row},
+    actor::{Edit, Event, Frame, FrameKey, Inspection, Motion, Parent, Row, ThreadPage},
     transport::TcpServer,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
+const ACTIVE: ThreadKind = ThreadKind::Sync(1);
 const SITE: Breakpoint = Breakpoint {
     image_id: u64::MAX,
     body_index: 3,
@@ -37,6 +38,7 @@ impl Sources for Map {
     fn location(&self, site: Breakpoint, _: Option<&FrameOrigin>) -> Option<Location> {
         (site == SITE).then(|| Location {
             path: PATH.into(),
+            fingerprint: None,
             line: 4,
             column: 2,
         })
@@ -54,7 +56,7 @@ struct Fake {
     traps: AtomicBool,
     rules: Mutex<Vec<BreakpointRule>>,
     motions: Mutex<Vec<Motion>>,
-    stops: Mutex<VecDeque<StopReason>>,
+    stops: Mutex<VecDeque<PendingStop>>,
     edits: Mutex<Vec<String>>,
     log: AtomicBool,
     detached: Mutex<Option<Sender<()>>>,
@@ -72,7 +74,14 @@ impl Fake {
     }
 
     fn stop(&self, reason: StopReason) {
-        self.stops.lock().unwrap().push_back(reason);
+        self.stop_with(reason, vec![(ACTIVE, ThreadState::Active)]);
+    }
+
+    fn stop_with(&self, reason: StopReason, threads: Vec<(ThreadKind, ThreadState)>) {
+        self.stops
+            .lock()
+            .unwrap()
+            .push_back(PendingStop { reason, threads });
     }
 
     fn detached(&self) -> Receiver<()> {
@@ -122,20 +131,26 @@ impl Actor for Fake {
         if self.log.swap(false, Ordering::SeqCst) {
             return Ok(Some(Event::Log(SITE, "hit 1".into())));
         }
-        let reason = self.stops.lock().unwrap().pop_front();
-        Ok(reason.map(|reason| {
+        let pending = self.stops.lock().unwrap().pop_front();
+        Ok(pending.map(|PendingStop { reason, threads }| {
             self.stopped.store(true, Ordering::SeqCst);
             Event::Stop {
+                thread: threads[0].0,
                 site: SITE,
                 reason,
                 diagnostic: (reason == StopReason::Trap).then(|| "E101".into()),
-                inspection: Box::new(Paused(self)),
+                inspection: Box::new(Paused(self, threads)),
             }
         }))
     }
 }
 
-struct Paused(Arc<Fake>);
+struct PendingStop {
+    reason: StopReason,
+    threads: Vec<(ThreadKind, ThreadState)>,
+}
+
+struct Paused(Arc<Fake>, Vec<(ThreadKind, ThreadState)>);
 
 impl Inspection for Paused {
     fn resume(&self, motion: Motion) -> Result<(), DebugError> {
@@ -146,13 +161,35 @@ impl Inspection for Paused {
         Ok(())
     }
 
-    fn stack(&self, page: Page) -> Result<(usize, Vec<Frame>), DebugError> {
+    fn threads(&mut self, page: Page) -> Result<ThreadPage, DebugError> {
+        assert!(page.count <= MAX_PAGE);
+        Ok((
+            self.1.len(),
+            self.1
+                .iter()
+                .skip(page.start)
+                .take(page.count)
+                .copied()
+                .collect(),
+        ))
+    }
+
+    fn stack(&self, thread: ThreadKind, page: Page) -> Result<(usize, Vec<Frame>), DebugError> {
         if let Some((entered, release)) = self.0.inspecting.lock().unwrap().take() {
             entered.send(()).unwrap();
             release.recv_timeout(WAIT).unwrap();
         }
         if !self.0.stopped.load(Ordering::SeqCst) {
             return Err(DebugError::StaleStop);
+        }
+        let state = self
+            .1
+            .iter()
+            .find(|t| t.0 == thread)
+            .ok_or(DebugError::Unavailable)?
+            .1;
+        if !matches!(state, ThreadState::Active | ThreadState::Waiting) {
+            return Ok((0, Vec::new()));
         }
         Ok((
             1,
@@ -161,7 +198,12 @@ impl Inspection for Paused {
             } else {
                 vec![Frame {
                     depth: 0,
-                    name: "main".into(),
+                    name: if state == ThreadState::Waiting {
+                        "saved"
+                    } else {
+                        "main"
+                    }
+                    .into(),
                     site: SITE,
                     origin: None,
                 }]
@@ -177,7 +219,11 @@ impl Inspection for Paused {
     ) -> Result<Vec<Row>, DebugError> {
         assert!(!getters);
         let rows = match parent {
-            Parent::Locals(0) => vec![
+            Parent::Locals(FrameKey { thread, depth: 0 }) if thread != self.1[0].0 => {
+                vec![("x", "i32", "13", 0), ("saved", "[i32]", "array", 1)]
+            }
+            Parent::Children(1) => vec![("[0]", "i32", "37", 0)],
+            Parent::Locals(FrameKey { depth: 0, .. }) => vec![
                 ("x", "i32", "3", 0),
                 ("s", "String", "hi", 0),
                 ("a", "[i32]", "array", 200),
@@ -505,6 +551,164 @@ fn source_free_controls_paging_edits_and_expired_ids() {
     client.reject("continue", json!({"threadId":1,"stopId":stop_id}));
     actor.stopped.store(false, Ordering::SeqCst);
     client.reject("scopes", json!({"frameId":fresh}));
+    client.disconnect();
+}
+
+#[test]
+fn task_survives_await_while_frames_and_retired_threads_expire() {
+    let actor = Arc::<Fake>::default();
+    let mut client = Client::attach(&actor);
+    let task = ThreadKind::Task(1);
+    actor.stop_with(StopReason::Breakpoint, vec![(task, ThreadState::Active)]);
+    let first = client.event("stopped");
+    let task_id = first["threadId"].as_i64().unwrap();
+    assert!(task_id > 0);
+    let stack = client.ok("stackTrace", json!({"threadId":task_id}));
+    let before = &stack["stackFrames"][0]["id"];
+    client.ok("next", json!({"threadId":task_id}));
+    assert_eq!(client.event("continued")["threadId"], task_id);
+
+    // Same numeric payload, different execution kind. Both frames have depth zero.
+    actor.stop_with(
+        StopReason::Breakpoint,
+        vec![(ACTIVE, ThreadState::Active), (task, ThreadState::Waiting)],
+    );
+    let second = client.event("stopped");
+    let sync = second["threadId"].as_i64().unwrap();
+    assert_ne!(task_id, sync);
+    let threads = client.ok("threads", json!({}));
+    assert_eq!(
+        threads["threads"],
+        json!([{"id":sync,"name":"Sync 1 (Active)"},{"id":task_id,"name":"Task 1 (Waiting)"}])
+    );
+    client.reject("scopes", json!({"frameId":before}));
+    client.reject("stackTrace", json!({"threadId":second["stopId"]}));
+    client.reject(
+        "stackTrace",
+        json!({"threadId":task_id,"stopId":first["stopId"]}),
+    );
+    for motion in ["continue", "stepIn", "next", "stepOut", "runToCursor"] {
+        client.reject(
+            motion,
+            json!({"threadId":task_id,"instructionReference":instruction_reference(SITE)}),
+        );
+    }
+    let active = client.ok("stackTrace", json!({"threadId":sync}));
+    let active_frame = &active["stackFrames"][0]["id"];
+    let parked = client.ok("stackTrace", json!({"threadId":task_id}));
+    assert_eq!(parked["stackFrames"][0]["name"], "saved");
+    let saved = &parked["stackFrames"][0]["id"];
+    assert_ne!(active_frame, saved);
+    assert_ne!(before, saved);
+    let scopes = client.ok("scopes", json!({"frameId":saved}));
+    let saved_scope = &scopes["scopes"][0]["variablesReference"];
+    let scopes = client.ok("scopes", json!({"frameId":active_frame}));
+    let live_scope = &scopes["scopes"][0]["variablesReference"];
+    assert_ne!(saved_scope, live_scope);
+    let vars = client.ok("variables", json!({"variablesReference":saved_scope}));
+    assert_eq!(vars["variables"][0]["value"], "13");
+    let child = &vars["variables"][1]["variablesReference"];
+    let values = client.ok("variables", json!({"variablesReference":child}));
+    assert_eq!(values["variables"][0]["value"], "37");
+    for (rows, reference, name) in [(&vars, saved_scope, "x"), (&values, child, "[0]")] {
+        assert_eq!(
+            rows["variables"][0]["presentationHint"]["attributes"],
+            json!(["readOnly"])
+        );
+        client.reject(
+            "setVariable",
+            json!({"variablesReference":reference,"name":name,"value":"0"}),
+        );
+    }
+    assert!(actor.edits.lock().unwrap().is_empty());
+    client.reject(
+        "variables",
+        json!({"variablesReference":child,"invokeGetters":true}),
+    );
+    client.reject("evaluate", json!({"frameId":saved,"expression":"x + 1"}));
+    client.reject("evaluate", json!({"threadId":task_id,"expression":"x + 1"}));
+    assert_eq!(
+        client.ok(
+            "evaluate",
+            json!({"frameId":active_frame,"expression":"x + 1"})
+        )["result"],
+        "4"
+    );
+    assert_eq!(
+        client.ok("variables", json!({"variablesReference":live_scope}))["variables"][0]["value"],
+        "3"
+    );
+    client.ok("continue", json!({"threadId":sync}));
+    assert_eq!(client.event("continued")["threadId"], sync);
+
+    actor.stop_with(StopReason::Step, vec![(task, ThreadState::Active)]);
+    assert_eq!(
+        client.event("thread"),
+        json!({"reason":"exited","threadId":sync})
+    );
+    let resumed = client.event("stopped");
+    assert_eq!(resumed["threadId"], task_id);
+    assert_eq!(resumed["reason"], "step");
+    client.reject("stackTrace", json!({"threadId":sync}));
+    client.reject("continue", json!({"threadId":sync}));
+    client.reject("variables", json!({"variablesReference":child}));
+    client.reject("scopes", json!({"frameId":saved}));
+    client.ok("continue", json!({"threadId":task_id}));
+    client.event("continued");
+    actor.stop_with(
+        StopReason::Pause,
+        vec![(ThreadKind::Sync(2), ThreadState::Active)],
+    );
+    assert_eq!(
+        client.event("thread"),
+        json!({"reason":"exited","threadId":task_id})
+    );
+    let last = client.event("stopped");
+    assert_ne!(last["threadId"], sync);
+    client.reject("stackTrace", json!({"threadId":task_id}));
+    assert_eq!(
+        *actor.motions.lock().unwrap(),
+        [Motion::Over, Motion::Continue, Motion::Continue]
+    );
+    client.disconnect();
+}
+
+#[test]
+fn thread_pages_include_stackless_tasks_and_overflow_preserves_control() {
+    let actor = Arc::<Fake>::default();
+    let mut client = Client::attach(&actor);
+    let mut rows = vec![(ACTIVE, ThreadState::Active)];
+    rows.extend((1..=MAX_PAGE).map(|id| (ThreadKind::Task(id as u64), ThreadState::Cold)));
+    rows.push((ThreadKind::Task(u64::MAX - 1), ThreadState::Endpoint));
+    rows.push((ThreadKind::Task(u64::MAX), ThreadState::Pair));
+    actor.stop_with(StopReason::Pause, rows.clone());
+    let active = client.event("stopped")["threadId"].clone();
+    let threads = client.ok("threads", json!({}));
+    let threads = threads["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), rows.len());
+    for index in [1, MAX_PAGE + 1, MAX_PAGE + 2] {
+        let thread = &threads[index];
+        assert!(
+            thread["name"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{:?}", rows[index].1))
+        );
+        let stack = client.ok("stackTrace", json!({"threadId":thread["id"]}));
+        assert_eq!(stack, json!({"stackFrames":[],"totalFrames":0}));
+    }
+    client.ok("continue", json!({"threadId":active}));
+    client.event("continued");
+    rows.extend(
+        (MAX_PAGE + 1..=MAX_HANDLES).map(|id| (ThreadKind::Task(id as u64), ThreadState::Cold)),
+    );
+    actor.stop_with(StopReason::Pause, rows);
+    assert_eq!(client.event("stopped")["threadId"], active);
+    client.reject("threads", json!({}));
+    client.reject("stackTrace", json!({"threadId":threads[1]["id"]}));
+    client.ok("stackTrace", json!({"threadId":active}));
+    client.ok("continue", json!({"threadId":active}));
+    client.event("continued");
     client.disconnect();
 }
 

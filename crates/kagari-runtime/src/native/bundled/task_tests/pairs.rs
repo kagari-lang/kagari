@@ -1,3 +1,6 @@
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use std::thread;
+
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -11,6 +14,10 @@ use crate::{
 };
 
 use super::authored_product;
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+use crate::debugger::{
+    DebugCommand, DebugError, DebugEvent, InspectQuery, InspectReply, Page, ThreadState,
+};
 
 const URI: &str = "compact-kernel-task-pairs.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-task-pairs.kgr");
@@ -114,6 +121,105 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
             assert_eq!(outer.outcome().unwrap().result().unwrap(), 123);
         }
     }
+}
+
+#[cfg(all(feature = "debugger", not(target_family = "wasm")))]
+#[test]
+fn debugger_lists_frameless_nested_pairs_and_endpoints_until_scope_exit() {
+    let cancel = CancellationToken::default();
+    let (bindings, product) = authored_product(URI, SOURCE, &cancel);
+    let program = Engine::new(bindings).link(product, &cancel).unwrap();
+    let scoped = program
+        .bind_async::<(
+            TaskScopeRoot,
+            FutureRoot<i32>,
+            FutureRoot<i32>,
+            FutureRoot<i32>,
+        ), i32>("scoped")
+        .unwrap();
+    let take = program
+        .bind_async::<(FutureRoot<i32>,), i32>("take")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let scope = actor.task_scope();
+    let handle = scope.handle(&mut actor).unwrap();
+    let [(a, _a), (b, _b), (c, _c), (gate, done)] =
+        [(); 4].map(|()| actor.pending::<i32>().unwrap());
+    let parent = actor.submit(scoped, (&handle, &a, &b, &c)).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    let probe = actor.submit(take, (&gate,)).unwrap();
+    let endpoint = actor.listen_debugger();
+    endpoint.send(DebugCommand::Attach).unwrap();
+    endpoint.send(DebugCommand::Pause).unwrap();
+    let worker = thread::spawn(move || {
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+        scope.close(&mut actor).unwrap();
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+        actor
+    });
+    let DebugEvent::Stopped {
+        id, thread: active, ..
+    } = endpoint.recv().unwrap()
+    else {
+        panic!()
+    };
+    let page = Page {
+        start: 0,
+        count: 10,
+    };
+    let InspectReply::Threads { total, threads } =
+        endpoint.inspect(id, InspectQuery::Threads(page)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(total, 7);
+    let count = |state| threads.iter().filter(|t| t.state == state).count();
+    assert_eq!(count(ThreadState::Pair), 2);
+    assert_eq!(count(ThreadState::Endpoint), 3);
+    assert_eq!(count(ThreadState::Waiting), 1);
+    for t in &threads[1..] {
+        let thread = t.id;
+        let InspectReply::Stack { total, .. } = endpoint
+            .inspect(id, InspectQuery::ThreadStack { thread, page })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(total, usize::from(t.state == ThreadState::Waiting));
+        if total == 0 {
+            assert!(matches!(
+                endpoint.inspect(
+                    id,
+                    InspectQuery::ThreadLocals {
+                        thread,
+                        depth: 0,
+                        page
+                    }
+                ),
+                Err(DebugError::Unavailable)
+            ));
+        }
+    }
+    endpoint.send(DebugCommand::Continue(id)).unwrap();
+    let mut actor = worker.join().unwrap();
+    assert!(
+        matches!(&parent.outcome().unwrap().result().unwrap_err().fault,
+        Fault::TaskDependency(error) if matches!(error.original.fault, Fault::Cancelled))
+    );
+    assert!(done.complete(9).unwrap());
+    endpoint.send(DebugCommand::Pause).unwrap();
+    let worker = thread::spawn(move || actor.drive_ready().unwrap());
+    let DebugEvent::Stopped { id, thread, .. } = endpoint.recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(thread, active);
+    assert!(matches!(
+        endpoint.inspect(id, InspectQuery::Threads(page)),
+        Ok(InspectReply::Threads { total: 1, .. })
+    ));
+    endpoint.send(DebugCommand::Continue(id)).unwrap();
+    assert_eq!(worker.join().unwrap(), DriveStatus::Idle);
+    assert_eq!(probe.outcome().unwrap().result().unwrap(), 9);
 }
 
 #[test]

@@ -15,7 +15,8 @@ use crate::{
     Adapter, Launch, Mode, Notifications, Target,
     actor::{Event, Motion},
     breakpoints::{Breakpoints, Coordinates},
-    inspection::{self, Ids, Stop, THREAD},
+    inspection::{Ids, Stop},
+    threads::Threads,
     transport::Channel,
     wire::{self, Request, Response, event, response},
 };
@@ -39,6 +40,7 @@ struct Session {
     configured: bool,
     stop: Option<Stop>,
     ids: Ids,
+    threads: Threads,
     sites: Breakpoints,
     invalidated: bool,
 }
@@ -54,6 +56,7 @@ pub(crate) fn run(adapter: Adapter, channel: Channel, task: Option<Task>) -> io:
         configured: false,
         stop: None,
         ids: Ids::new(),
+        threads: Threads::default(),
         sites: Breakpoints::default(),
         invalidated: false,
     };
@@ -150,7 +153,7 @@ impl Session {
                 "continue" | "next" | "stepIn" | "stepOut" | "goto" | "runToCursor" => {
                     self.channel.send(event(
                         "continued",
-                        json!({"threadId":THREAD,"allThreadsContinued":true}),
+                        json!({"threadId":self.threads.active_id(),"allThreadsContinued":true}),
                     ))?;
                 }
                 "setVariable" if self.invalidated => {
@@ -264,7 +267,16 @@ impl Session {
                 self.configured = true;
                 Ok(json!({}))
             }
-            "threads" => Ok(json!({"threads":[{"id":THREAD,"name":"Kagari actor"}]})),
+            "threads" => {
+                if let Some(stop) = &self.stop
+                    && let Err(error) = stop.validate()
+                {
+                    self.stop = None;
+                    return Err(error.to_string());
+                }
+                self.threads.list(self.stop.is_some())
+            }
+            "source" => self.sites.references.read(target, args),
             "setBreakpoints" | "setInstructionBreakpoints" => {
                 self.sites
                     .replace(target, coords, args, command == "setInstructionBreakpoints")
@@ -281,12 +293,12 @@ impl Session {
                 Ok(json!({}))
             }
             "pause" => {
-                inspection::thread(args)?;
+                self.threads.require_active(args)?;
                 send(DebugCommand::Pause)?;
                 Ok(json!({}))
             }
             "continue" | "next" | "stepIn" | "stepOut" | "goto" | "runToCursor" => {
-                inspection::thread(args)?;
+                self.threads.require_active(args)?;
                 let stop = self.stop.as_ref().ok_or("actor not stopped")?;
                 let motion = match command {
                     "continue" => Motion::Continue,
@@ -300,9 +312,19 @@ impl Session {
                 self.stop = None;
                 Ok(json!({"allThreadsContinued":true}))
             }
-            "stackTrace" | "scopes" | "variables" | "setVariable" | "evaluate" | "gotoTargets"
+            "stackTrace" => {
+                let stop = self.stop.as_mut().ok_or("actor not stopped")?;
+                let thread = self.threads.resolve(args)?;
+                stop.stack_trace(thread, args, &mut self.ids, target, coords, &mut self.sites)
+            }
+            "scopes" | "variables" | "setVariable" | "evaluate" | "gotoTargets"
             | "exceptionInfo" => {
                 let stop = self.stop.as_mut().ok_or("actor not stopped")?;
+                if command == "exceptionInfo"
+                    || (command == "evaluate" && args.get("threadId").is_some())
+                {
+                    self.threads.require_active(args)?;
+                }
                 if matches!(
                     command,
                     "exceptionInfo" | "scopes" | "gotoTargets" | "variables"
@@ -344,15 +366,37 @@ impl Session {
                 Err(e) => return Err(Error::other(e)),
                 Ok(Some(Event::Log(site, text))) => {
                     let mut body = json!({"category":"console","output":text});
-                    self.coords.unwrap().location(target, site, None, &mut body);
+                    self.coords.unwrap().location(
+                        target,
+                        site,
+                        None,
+                        &mut body,
+                        &mut self.sites.references,
+                    );
                     self.channel.send(event("output", body))?;
                 }
                 Ok(Some(Event::Stop {
+                    thread,
                     reason,
                     diagnostic,
                     site,
-                    inspection,
+                    mut inspection,
                 })) => {
+                    self.stop = None;
+                    let Some(exited) = self
+                        .threads
+                        .refresh(&mut self.ids, thread, inspection.as_mut())
+                        .map_err(Error::other)?
+                    else {
+                        continue;
+                    };
+                    if self.channel.notices.is_cancelled() {
+                        return Ok(());
+                    }
+                    for id in exited {
+                        self.channel
+                            .send(event("thread", json!({"reason":"exited","threadId":id})))?;
+                    }
                     self.sites.observe(site);
                     let name = match reason {
                         StopReason::Pause => "pause",
@@ -362,11 +406,11 @@ impl Session {
                         StopReason::Breakpoint | StopReason::Diagnostic => "breakpoint",
                     };
                     let id = self.ids.next().map_err(Error::other)?;
-                    let mut body = json!({"reason":name,"threadId":THREAD,"stopId":id,"allThreadsStopped":true});
+                    let mut body = json!({"reason":name,"threadId":self.threads.active_id(),"stopId":id,"allThreadsStopped":true});
                     if let Some(text) = &diagnostic {
                         body["description"] = text.clone().into();
                     }
-                    self.stop = Some(Stop::new(id, inspection, reason, diagnostic));
+                    self.stop = Some(Stop::new(id, thread, inspection, reason, diagnostic));
                     self.channel.send(event("stopped", body))?;
                     break;
                 }

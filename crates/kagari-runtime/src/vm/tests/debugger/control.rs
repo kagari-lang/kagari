@@ -25,6 +25,7 @@ fn stopped(endpoint: &DebugEndpoint, expected: StopReason) -> (StopId, Vec<Stack
         reason,
         frame_count,
         diagnostic,
+        thread,
     } = endpoint.recv().unwrap()
     else {
         panic!("unexpected log output")
@@ -34,8 +35,9 @@ fn stopped(endpoint: &DebugEndpoint, expected: StopReason) -> (StopId, Vec<Stack
         diagnostic.is_some_and(|text| !text.is_empty()),
         matches!(expected, StopReason::Diagnostic | StopReason::Trap)
     );
-    let InspectReply::Stack { total, frames } =
-        endpoint.inspect(id, InspectQuery::Stack(PAGE)).unwrap()
+    let InspectReply::Stack { total, frames } = endpoint
+        .inspect(id, InspectQuery::ThreadStack { thread, page: PAGE })
+        .unwrap()
     else {
         panic!("missing stack")
     };
