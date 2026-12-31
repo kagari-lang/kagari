@@ -173,13 +173,11 @@ Check every such concrete addition, including its children and required
 transitive dependencies. An approval that justified one lowering supplies
 no authority for a different lowering.
 
-For example, a new fixed `RangeInclusive<U64>.iter` needs approval of
-that application, its value and cursor layouts and its resolved Script
-dependencies, including `end_bound`. A proved `iter`/`next` slot pair
-can be reused only within the same unchanged fixed installation. A new
-application cannot inherit another pair's proof. After B2 authorization,
-missing optimization evidence means ordinary Script execution, not a
-publication failure.
+For example, replacing a concrete integer loop with explicit
+`RangeInclusive<U64>.iter` and `next` calls can introduce their first uses.
+Require approval of the new fixed applications, value and cursor layouts
+and resolved Script dependencies, including `end_bound`. Prior use of the
+range layout alone grants no such authority.
 
 **First use of an installed dependency.** M1 admits an operand edge
 from the original executable or from an independent selection for this
@@ -330,7 +328,7 @@ body cannot justify breaking an existing call or changing a recipe.
    about the receiver set until stable. Preserve [native eligibility
    checks](../jit.md) separately from portable validity. A conservative
    ordinary call whose contract still holds needs no new analysis.
-3. Build instruction, iteration, root and frame plans only where inputs
+3. Build instruction, root and frame plans only where inputs
    changed. Check tool data against the supplied bodies' final PCs and
    proven states. Failure of optional watch analysis discards the
    affected watch information independently. No diagnostic input can
@@ -410,7 +408,7 @@ calls, module operands, grants, commitments or tools.
   B3 even with identical fields.
 * Replace a fixed `end_bound` or redirect a new fixed `iter` dependency
   to a same-signature local method. P4/B2 rejects the transaction even
-  if the loop could run without optimization. The old closure, fixed
+  if a concrete integer loop has no dependency on that method. The old closure, fixed
   bindings and predecessor remain usable. In contrast, a compatible
   edit to an ordinary script callee is visible inside a retained closure.
 * Grant fresh `next<Bool>` access to the cell of granted `next<I32>`.

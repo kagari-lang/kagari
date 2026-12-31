@@ -937,7 +937,7 @@ fn example() -> (Bound<u64>, Bound<char>, Bound<char>) {
 
 Of the six types, only `Range<T>` and `RangeInclusive<T>` implement Core
 `Iterable`, with the private `RangeStep` bound on `T`: `i8`, `i16`, `i32`, `i64`,
-`u8`, `u16`, `u32`, `u64`. The item type is `T`. Each `iter()` constructs a
+`u8`, `u16`, `u32`, `u64`. The item type is `T`. Each explicit `iter()` constructs a
 fresh `core::ops::RangeCursor<T>` directly with `current: Some(self.start)`
 and `end: self.end_bound()`. Both starts are included; only the upper bound
 policy differs. The cursor is a public ordinary mutable Script object with
@@ -956,11 +956,28 @@ first.next();   // None
 second.next();  // Some(254u8)
 ```
 
-A reversed range yields nothing. `n..n` is empty; `n..=n` yields one item.
+For a checked `for`, use integer traversal exactly when the statically
+selected iterable type after concrete substitution is one of these two
+Core types with one of the eight builtin integer arguments above. Evaluate
+the entire expression once, including conversions and any struct update
+base, then snapshot `start` and `end`. Visit consecutive values in ascending
+order at that width, including the start and including the end only for
+`RangeInclusive`. Reassigning the source variable cannot change this traversal.
+Each iteration binds its own item. Normal completion and `continue` advance
+after the body. `break` exits immediately. The loop result is `()`.
+
+A reversed range yields nothing. `n..n` is empty and `n..=n` yields one item.
 An included maximum is yielded once without computing its successor, even
-with checked overflow. `for` uses the [ordinary protocol](#iteration-protocols):
-`for x in 1.. { }` and `for x in 1.0..2.0 { }` fail for lack of `Iterable`,
-not because either range is invalid data.
+on `continue` with checked overflow. For example, `for x in span { }` above
+visits 254 and 255 without an implicit Script call or cursor allocation.
+[Cancellation](execution.md#opt-in-execution-cancellation) follows actual
+calls and taken back edges. There are no implicit open or pull polls.
+
+Explicit `iter()` and `next()`, interface values, adapters, other step types
+and other iterables use the [ordinary protocol](#iteration-protocols).
+A handwritten cursor loop can allocate a `RangeCursor` against the ordinary
+heap quota. Both `for x in 1.. { }` and `for x in 1.0..2.0 { }` fail for
+lack of `Iterable` even though the range values themselves are valid.
 
 ## Iteration protocols
 
@@ -1087,8 +1104,9 @@ the result type. For example, the
 [script-only collection consumer](../../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr)
 selects `Bag` with `val collected: Bag = bag.iter().map(|x| x * 2).collect();`.
 
-`for pattern in expression` requires the source to satisfy `Iterable`. It
-evaluates the expression once, calls `iter` once, and repeatedly calls `next` on
+`for pattern in expression` requires the source to satisfy `Iterable` and
+evaluates the expression once. Except for [concrete integer traversal](#range-values-and-bounds),
+it calls `iter` once and repeatedly calls `next` on
 the returned cursor. `Some` supplies the next item and `None` ends the loop.
 Continue proceeds to the next call. Break and return perform normal
 resource cleanup. A custom cursor's `next` is an ordinary call, with the same
@@ -1103,7 +1121,8 @@ implementations for the concrete adapters and for the applied interface
 including the existing box for the interface. Copies share progress.
 
 Core arrays return `core::array::ArrayCursor<T>`, a public cursor with private
-state. [Bounded integer ranges](#range-values-and-bounds) return `RangeCursor<T>`.
+state. Calling
+`iter` on a [bounded integer range](#range-values-and-bounds) returns `RangeCursor<T>`.
 String does not implement `Iterable`; its
 [explicit traversal methods](#explicit-string-traversal) return cursors. Optional Std
 collections and their concrete cursors implement `Iterable`. Each library

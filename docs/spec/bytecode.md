@@ -215,16 +215,10 @@ to [native projections](codegen-backend.md). No live handle, machine
 address, heap content, prepared dispatch tag or backend cache is a
 portable input.
 
-For example, replacing private range iteration with a counted loop
-requires evidence for both the installed Core protocol and the caller.
-Match the exact bounded value declaration (which determines inclusivity),
-integer width and signedness, ordered fields and closed `iter` and `next`
-targets, including their code and transitive dependencies such as
-`end_bound`. Prove which staged slots supply the endpoints at construction
-and that the range and cursor uses permit the substitution. Preserve
-snapshots, independent opens, faults, roots and cancellation polls.
-These are installation facts, not wire hints or conditions of portable
-validity. Without proof, keep ordinary execution subject to B2.
+[Concrete integer traversal](builtins.md#range-values-and-bounds) uses
+ordinary verified field, arithmetic and control-flow instructions. Verify
+these like any other loop. No range witness, overflow proof or installation
+hint is carried by the package.
 
 ## Linking
 
@@ -264,11 +258,9 @@ for a fixed optimization. Visit pairs once to handle cycles. Refuse
 unauthorized platform bindings. If only an optimization lacks evidence,
 use normal checked execution. Pool identity never suffices for either.
 
-For example, authorize a fixed integer range implementation **before**
-considering a counted loop. A changed transitive call or layout after
-relocation fails B2 even with an unchanged pool, ordinal and signature.
-An authorized local Script implementation instead runs its own code.
-Offline verification needs neither Core source nor an optimization witness.
+For example, changing a fixed `iter` dependency after relocation fails B2
+even with an unchanged pool, ordinal and signature. An authorized local
+Script implementation runs its own code at explicit call sites.
 
 **B3.** A fresh installation may run without a reload contract. Only a
 base with [eligible evidence](bytecode/patches.md#eligibility) can accept
@@ -509,9 +501,10 @@ slot types, outgoing bank sizes, words, switches and interface call sites.
 Debug locations and watches are optional. Runtime prepares links and
 native witnesses from independently verified facts.
 
-### Iteration and installed optimization
+### Iteration
 
-A `for` loop calls the selected `Iterable::iter` once and keeps its
+A [concrete integer loop](bytecode/instructions.md#ranges) has no implicit
+iterator calls. A protocol loop calls the selected `Iterable::iter` once and keeps its
 `Iter` result live across pulls. Each method uses its own ordinary direct
 or interface call. For a closed view returning a concrete cursor this can
 be a dynamic conversion followed by a direct `next`. Sema checks sibling constraints.

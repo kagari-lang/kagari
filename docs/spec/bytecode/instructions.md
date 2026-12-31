@@ -300,6 +300,10 @@ zero. All three write a reference local.
 Script methods read fields with 2f or 30 and construct the selected
 `Bound<T>` variant with 2e. For `RangeFull`, the closed method or
 `RangeBounds<T>` view supplies T, not the receiver. Use ordinary direct
-or interface calls (18 or 4f) for bound access and iteration. Neither
-construction nor projection requires an iterator or a Native import.
+or interface calls (18 or 4f) for bound access and protocol iteration.
+For example, `for i in a..b` over I32 can read the two fields once, test
+`i < end` before the body and add one before jumping back. For `a..=b`
+skip a reversed input and exit on equality before adding, including on
+`continue`. Apply [I4](#control-flow) to the emitted edges. Construction
+and field reads alone require no iterator or Native import.
 See the [word vectors](conformance.md#range-values).

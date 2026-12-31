@@ -148,12 +148,16 @@ declaration, an ordinary or Native struct, `T: Ord`, swapped declarations,
 a private `end`, a `var` field, a fixed `i32` field or an extra flag. An
 unrelated user `Range` is neither a substitute nor a binding error.
 
-These are type bindings, not trait roles or Native registrations. The
-`RangeBounds` implementations construct `Bound<T>` in Script. Construction,
-projection and iteration require only ordinary checked fields, enum variants
-and Script calls. A helper name grants no import authority. The binding check
-is a source requirement, not a demand for Core source when loading an
-independently authored executable.
+Sema checks every `for` against the declared `Iterable` and `Iterator`
+contracts, including the associated item and cursor types. After concrete
+substitution the exact bounded declarations with fixed-width builtin integer
+endpoints select [integer traversal](builtins.md#range-values-and-bounds).
+A generic parameter instantiated with `Range<i32>` qualifies. An interface
+value holding that same range retains its interface contract.
+
+`RangeBounds` implementations construct `Bound<T>` in Script. Explicit
+iteration uses the declared methods. No helper name grants import authority.
+Independent executables need no Core source to verify their instructions.
 
 ### Core image and bindings
 

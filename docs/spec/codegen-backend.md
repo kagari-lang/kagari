@@ -107,9 +107,10 @@ the physical adapter offset. Reference declarations distinguish a
 Each local write defines a new ID, including a temporary array written
 before the final string. An effect preserves the position of each input.
 [Range construction](../architecture.md#range-construction-and-iteration)
-uses the declared fields only. A counted projection must preserve the
-verified staging sources and poll origins, not infer them from physical
-outgoing indices.
+uses the declared fields only. Integer loops present ordinary scalar
+comparisons, additions and edges. Derive any step proof from the checked
+graph. Preserve verified staging sources and poll origins independently
+of physical outgoing indices.
 
 A local reference parameter joins definitions of the same home.
 A staged root instead records its evaluated source and its absolute
