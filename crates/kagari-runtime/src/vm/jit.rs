@@ -861,7 +861,11 @@ impl<'run, 'vm> Invocation<'run, 'vm> {
                     if request.is_some() && !self.context.is_null() {
                         return Err(Fault::InvalidEntry);
                     }
-                    run(self.execution, &mut origin, false)?
+                    let status = run(self.execution, &mut origin, false)?;
+                    if let Some(frame) = self.execution.scratch.frames.last() {
+                        self.execution.publish_pc(frame.pc);
+                    }
+                    status
                 };
                 self.sync_guards();
                 // Successful self-tail restarts also reborrow the scalar

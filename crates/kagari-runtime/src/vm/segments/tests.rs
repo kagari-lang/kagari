@@ -466,3 +466,158 @@ fn root_runs_borrow_adjacent_slots_and_exclude_the_gap() {
         });
     });
 }
+
+#[test]
+fn wide_pool_root_runs_borrow_high_frame_slots() {
+    #[repr(C, align(16))]
+    struct WideRecord {
+        low: [GcSlot; 32],
+        high: [GcSlot; 3],
+        tail: u64,
+        parent: usize,
+        pc: usize,
+    }
+
+    #[repr(C, align(16))]
+    struct FramePair {
+        child: Record,
+        wide: WideRecord,
+        adapter: Record,
+    }
+
+    execute(|e, _| {
+        let mut wide_roots = Vec::new();
+        let wide_map = StackMap::encode(&[0, 32 * 8, 33 * 8, 34 * 8], &mut wide_roots).unwrap();
+        assert_eq!(wide_roots, [4, 0, 32 * 8, 33 * 8, 34 * 8]);
+        let functions = vec![
+            Function {
+                start: CHILD - 4,
+                bytes: 4,
+                body: 1,
+                runtime_body: 1,
+                part: Part::Core,
+                returns: Box::new([ReturnSite {
+                    offset: 4,
+                    transition: Transition::Effect(2),
+                    map: StackMap::EMPTY,
+                }]),
+                frame_span: 48,
+                tail_slot: Some(40),
+                wide_roots: Box::default(),
+                faults: Box::default(),
+                positions: Box::default(),
+            },
+            Function {
+                start: RUNS - 4,
+                bytes: 4,
+                body: 0,
+                runtime_body: 0,
+                part: Part::Core,
+                returns: Box::new([ReturnSite {
+                    offset: 4,
+                    transition: Transition::Private(0),
+                    map: wide_map,
+                }]),
+                frame_span: 36 * 8,
+                tail_slot: Some(35 * 8),
+                wide_roots: wide_roots.into_boxed_slice(),
+                faults: Box::default(),
+                positions: Box::default(),
+            },
+            Function {
+                start: ADAPTER - 4,
+                bytes: 4,
+                body: 0,
+                runtime_body: 0,
+                part: Part::Adapter,
+                returns: Box::new([ReturnSite {
+                    offset: 4,
+                    transition: Transition::Adapter,
+                    map: StackMap::EMPTY,
+                }]),
+                frame_span: 48,
+                tail_slot: None,
+                wide_roots: Box::default(),
+                faults: Box::default(),
+                positions: Box::default(),
+            },
+        ];
+        // SAFETY: disjoint synthetic ranges covering only the local FramePair below.
+        let image = unsafe {
+            let entries = (0..2)
+                .map(|_| Some(JitEntry::new(unused, 16384, 16)))
+                .collect();
+            JitImage::new(entries, Arc::new(Code)).with_functions(functions)
+        };
+        let mut pair = FramePair {
+            child: Record {
+                root: GcSlot::NULL,
+                extra: [GcSlot::NULL; 4],
+                tail: 0,
+                parent: usize::MAX,
+                pc: STOP,
+            },
+            wide: WideRecord {
+                low: [GcSlot::NULL; 32],
+                high: [GcSlot::NULL; 3],
+                tail: 1,
+                parent: usize::MAX,
+                pc: STOP,
+            },
+            adapter: Record {
+                root: GcSlot::NULL,
+                extra: [GcSlot::NULL; 4],
+                tail: 0,
+                parent: usize::MAX,
+                pc: STOP,
+            },
+        };
+        pair.child.parent = ptr::addr_of_mut!(pair.wide.parent).expose_provenance();
+        pair.child.pc = RUNS;
+        pair.wide.parent = ptr::addr_of_mut!(pair.adapter.parent).expose_provenance();
+        pair.wide.pc = ADAPTER;
+        let first = ptr::addr_of!(pair.wide.low[0]).addr();
+        let high = ptr::addr_of!(pair.wide.high[0]).addr();
+        let low_bound = ptr::addr_of_mut!(pair).expose_provenance();
+        let high_bound = low_bound + size_of::<FramePair>();
+        let exit = ptr::addr_of_mut!(pair.child.parent).expose_provenance();
+        let entry = ptr::addr_of_mut!(pair.adapter.parent).expose_provenance();
+        let mut segment = NativeSegment::new(e.scratch, &image, low_bound, high_bound);
+        // SAFETY: synchronous stack local unlinked before returning.
+        unsafe { segment.push(e.scratch) };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: synthetic records initialize every mapped root and tail word.
+            let _guard = unsafe {
+                e.scratch
+                    .suspend_segment(entry, STOP, exit, CHILD, Transition::Effect(2))
+            }
+            .unwrap();
+            let mut runs = vec![];
+            e.scratch
+                .segments
+                .visit(&mut |slots| {
+                    runs.push((slots.as_ptr().addr(), slots.len()));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(runs, [(first, 1), (high, 3)]);
+            let mut seen = vec![];
+            e.scratch
+                .segments
+                .iter()
+                .next()
+                .unwrap()
+                .visit_scripts(|_, body, word, tail| {
+                    seen.push((body.index(), word, tail));
+                    Some(())
+                })
+                .unwrap();
+            assert_eq!(seen, [(1, 2, false), (0, 0, true)]);
+        }));
+        // SAFETY: matching unlink for the push above.
+        unsafe { segment.pop(e.scratch) };
+        if let Err(payload) = result {
+            resume_unwind(payload);
+        }
+    });
+}

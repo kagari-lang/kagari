@@ -8,8 +8,6 @@ use crate::jit_metrics;
 #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
 use std::time::Instant;
 
-#[cfg(feature = "gc-stats")]
-use super::metrics::Metrics;
 #[cfg(any(test, feature = "gc-stress"))]
 use super::verify::Graph;
 use super::{
@@ -17,6 +15,8 @@ use super::{
     roots::RootProvider,
     weak::{Releases, Retirement},
 };
+#[cfg(feature = "gc-stats")]
+use super::{metrics::Metrics, roots::MachineWalk};
 
 mod sweep;
 mod trace;
@@ -405,6 +405,8 @@ impl GcHeap {
             // Even a Native callback in the independent walk may unwind.
             cycle.graph = unsafe { cycle.heap.snapshot(roots, kind)? };
         }
+        #[cfg(feature = "gc-stats")]
+        let _ = MachineWalk::take();
         // SAFETY: every root and edge belongs to this stopped actor.
         let _vm_roots = if matches!(stop, Stop::Finish) {
             debug_assert!(matches!(&cycle.heap.phase, Phase::Mark(mark) if mark.drained()));
@@ -554,6 +556,8 @@ struct MarkCycle<'a> {
 impl Drop for MarkCycle<'_> {
     fn drop(&mut self) {
         let Some(kind) = self.rollback else { return };
+        #[cfg(feature = "gc-stats")]
+        let _ = MachineWalk::take();
         self.heap.abort(kind);
         #[cfg(any(test, feature = "gc-stress"))]
         if let Some(graph) = &self.graph {

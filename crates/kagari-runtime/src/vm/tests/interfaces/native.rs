@@ -1,11 +1,13 @@
-use std::{assert_matches, convert::Infallible, sync::Arc};
+use std::{assert_matches, convert::Infallible, num::NonZeroUsize, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::{CompactModule, CompactProgram, CompactTarget, CompactVTable, contract::Row},
+    program::{
+        CompactModule, CompactProgram, CompactTarget, CompactVTable, ModuleRef, contract::Row,
+    },
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands, ResultSlot, encode},
@@ -14,6 +16,7 @@ use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program},
 };
+use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
@@ -38,20 +41,27 @@ use crate::{
     },
     compact::jit::JitPreparationConfig,
     heap::{
-        GcHeap,
+        GcHeap, InterfaceReceiver,
         storage::native::{NativeEdges, NativePayload},
     },
-    native::binding::{
-        Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
-        ReferenceType, Script, storage::StorageType, typed,
+    native::{
+        binding::{
+            Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault,
+            NativeRef, ReferenceType, Script, storage::StorageType, typed,
+        },
+        bundled::CompactProviders,
+        managed::{ExactTarget, NativeIdentity},
     },
-    native::managed::{ExactTarget, NativeIdentity},
     vm::{
-        Argument, CallFrame, Execution, Fault, RuntimeLimits, Scratch, SharedProgram, Value, Vm,
+        Argument, CallFrame, Execution, Fault, Returned, RuntimeLimits, Scratch, SharedProgram,
+        Value, Vm,
         call::Reply,
         dto::types::Dto,
         interfaces::{InterfaceDispatch, InterfaceMode},
-        native::NativeCtx,
+        native::{
+            NativeCtx,
+            guard::{GuardOperation, GuardOwner},
+        },
         roots::RootSite,
         tests::{assert_idle, function},
     },
@@ -739,4 +749,138 @@ fn native_method_commits_a_complete_tuple_for_vm_and_machine_callers() {
             assert_eq!(execution.scratch.frames[0].pc, frame.pc);
         });
     }
+}
+
+#[test]
+fn interface_native_guard_honors_machine_floor_and_rejects_stale_floor() {
+    let cancel = CancellationToken::default();
+    let source = r#"
+use alloc::buffer::Guard;
+
+pub trait Locker {
+    fn lock(self);
+}
+
+impl Locker for Guard {
+    fn lock(self) {
+        self.probe();
+    }
+}
+
+pub fn make() -> Locker {
+    Guard::new()
+}
+
+pub fn call_lock(locker: Locker) {
+    locker.lock();
+}
+"#;
+    let main = Arc::new(SourceFile::new(
+        "compact-interface-native-guard.kgr",
+        source,
+    ));
+    let root = main.id();
+    let sources = include_foundation(SourceSnapshot::single_file(main), &cancel).unwrap();
+    let checked = SemanticDb::default()
+        .snapshot(sources, &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let platform = [CORE_PACKAGE_ID, ALLOC_PACKAGE_ID]
+        .map(PackageId::new)
+        .into();
+    let input = CheckedCompilation::from_program(&checked, &cancel)
+        .unwrap()
+        .with_bundled_platform(&platform);
+    let mir = lower_program(&input, &Default::default()).unwrap();
+    let mut program = compact_emit::emit(&mir, &cancel).unwrap();
+    let probe_row = program
+        .modules
+        .iter()
+        .enumerate()
+        .find_map(|(m, module)| {
+            module
+                .native_imports
+                .iter()
+                .position(|import| import.instance.declaration.name() == Some("probe"))
+                .map(|i| Row {
+                    owner: ModuleRef::new(m),
+                    index: i as u32,
+                })
+        })
+        .expect("Guard::probe native import");
+    let vtable = program
+        .modules
+        .iter_mut()
+        .flat_map(|module| &mut module.vtables)
+        .find_map(|vtable| match vtable {
+            CompactVTable::Definition(table) if table.targets.len() == 1 => Some(table),
+            _ => None,
+        })
+        .expect("Locker vtable");
+    vtable.targets[0] = CompactTarget::Native(probe_row);
+    let product = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let (wire, caller) = function(&product, "call_lock");
+    let (_, make) = function(&product, "make");
+    let pc = product
+        .instructions(wire)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::CallInterface)
+        .unwrap()
+        .start_pc;
+    let bindings = Bindings {
+        native: Some(Arc::new(
+            CompactProviders::core(&cancel).unwrap().into_native(),
+        )),
+        ..Bindings::default()
+    };
+    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let staged = Published::link_initial(product, bindings, &config, &cancel).unwrap();
+    let caller = staged.function_ref(&caller).unwrap();
+    let make = staged.bind_named(&make).unwrap();
+    let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());
+    let banks = vm.view.revision.function(caller).unwrap().bank_extents;
+    let boxed = rooted(vm.run_named(&make, &[], &cancel).unwrap());
+    vm.with_execution(banks, &cancel, |execution| {
+        execution.enter(caller, &[Argument::Ref(&boxed)]).unwrap();
+        let body = execution.image.function(caller).unwrap();
+        let frame = execution.publish_site(body.exec_pc(pc), RootSite::Suspended);
+        let op = body.instruction(pc);
+        execution.scratch.refs[op.a() as usize] = execution.scratch.refs[0];
+        let parent = execution.scratch.guard_mark();
+        let reply = execution
+            .call_interface(frame, &op, InterfaceMode::Native(Some(parent)))
+            .unwrap();
+        assert!(matches!(
+            reply,
+            InterfaceDispatch::CompletedNative(Reply::Value(Returned::Unit))
+        ));
+        assert!(execution.scratch.frames[0].plain_caller_return());
+        let owner = {
+            let receiver = execution.scratch.refs[0];
+            // SAFETY: boxed Locker is a live Interface object whose payload is Guard.
+            let (_, InterfaceReceiver::Ref(slot)) =
+                (unsafe { execution.heap.interface(receiver).unwrap() })
+            else {
+                panic!("expected reference Guard payload")
+            };
+            slot
+        };
+        // SAFETY: Guard is a live Struct with one u64 state word.
+        assert_eq!(unsafe { execution.heap.scalars(owner).unwrap()[0] }, 1);
+        let vm_owner = GuardOwner::Vm(NonZeroUsize::new(1).unwrap());
+        assert!(
+            execution
+                .guard_at(owner, GuardOperation::Leave, vm_owner, parent)
+                .is_err()
+        );
+        let inner = execution.scratch.guard_mark();
+        execution.scratch.guard_floor = inner;
+        let stale = execution.call_interface(frame, &op, InterfaceMode::Native(Some(parent)));
+        assert!(matches!(stale, Err(Fault::InvalidEntry)));
+        execution.scratch.guard_floor = parent;
+        execution.release_guards_to(parent);
+        assert_eq!(unsafe { execution.heap.scalars(owner).unwrap()[0] }, 0);
+    });
 }

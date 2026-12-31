@@ -607,10 +607,11 @@ require separate trusted deployment and admission. See [native execution](archit
 
 Runtime checks eligibility, bindings, capacity and machine headroom before entry.
 An optional miss keeps the original evaluated arguments and call PC. A required
-entry cannot silently fall back. Publish pending frames and roots before exposure;
-renew borrowed addresses after transfer. Never restart a body after effects.
-Unobserved JIT drives can use eligible synchronous entries. Observed drives and
-AOT scheduling use the interpreter. No native stack survives suspension.
+entry cannot silently fall back. Stop the active segment and publish live roots
+before exposure; renew borrowed addresses after transfer. Never restart a body
+after effects. Unobserved JIT drives can use eligible synchronous entries.
+Observed drives and AOT scheduling use the interpreter. No native stack survives
+suspension.
 
 ## Live installations and publication
 
