@@ -9,7 +9,7 @@ use kagari::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, observe};
-use kagari_bytecode::artifact::verify_executable;
+use kagari_bytecode::artifact::{AdmissionMode, admit};
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
@@ -395,7 +395,8 @@ fn run_artifact(path: &Path, opts: &Options) -> Value {
     drop(read);
     let stage = observe::span("host.verify");
     let verify = Instant::now();
-    let verified = verify_executable(&disk, &inputs, &cancel).expect("verify executable");
+    let verified =
+        admit(&disk, &inputs, AdmissionMode::Execution, &cancel).expect("verify executable");
     let verify_ms = ms(verify);
     drop(stage);
     drop(deps);

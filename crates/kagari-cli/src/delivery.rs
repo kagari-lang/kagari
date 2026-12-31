@@ -7,7 +7,7 @@ use kagari::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::PackageId, observe};
 use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifact, PackageBytes, verify_delivery},
+    artifact::{AdmissionMode, ArtifactKind, CompactArtifact, PackageBytes, verify_delivery},
     verify::VerifiedCompactProgram,
 };
 use kagari_package::snapshot::ProgramInputs;
@@ -123,8 +123,9 @@ impl Delivery {
             .iter()
             .map(|(_, bytes)| bytes.as_slice())
             .collect();
-        let (actual, result) = verify_delivery(&self.root, &deps, jobs, cancel)
-            .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
+        let (actual, result) =
+            verify_delivery(&self.root, &deps, AdmissionMode::Tooling, jobs, cancel)
+                .map_err(|error| failure(cancel, format!("invalid build delivery: {error}")))?;
         if actual != kind {
             return Err(CliError::message(1, "unexpected build delivery kind"));
         }

@@ -967,7 +967,6 @@ impl PreparedFunc {
                 }
             }
         }
-        let wire = BodyIndex::from_wire(facts.wire);
         let groups = facts.groups;
         let decoded = facts.decoded;
         let native_roots = facts.native_roots.take();
@@ -1023,14 +1022,20 @@ impl PreparedFunc {
             scalar_param_count: frame.scalar_params,
             boundary,
             closure_tag: None,
-            address: BodyAddress::Vm(wire),
+            address: BodyAddress::Vm(BodyIndex::from_wire(wire)),
             aot: OnceLock::new(),
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
                 [refs, scalars]
             }),
             signature: body.signature,
-            symbols: MethodSymbols::new(body.identity, link.symbols, body.debug.origins, cancel)?,
+            symbols: MethodSymbols::new(
+                body.identity,
+                link.symbols,
+                wire.index(),
+                body.debug.origins,
+                cancel,
+            )?,
             entry_pc: projection.start(entry_pc),
             is_async: body.role == BodyRole::Resume,
             overflow: link.overflow,

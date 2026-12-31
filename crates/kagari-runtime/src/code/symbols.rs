@@ -3,7 +3,10 @@
 use std::{mem::size_of_val, ops::Range, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::{Origin, PcOrigin, sections::Document as SourceDocument};
+use kagari_bytecode::{
+    program::{Origin, PcOrigin, sections::Document as SourceDocument},
+    verify::lazy::LazyDiagnostics,
+};
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use super::{LinkError, poll};
@@ -24,6 +27,10 @@ pub(crate) struct Document {
     pub(crate) fingerprint: [u8; 32],
 }
 
+fn bounded_uri(source: &SourceDocument) -> Arc<str> {
+    source.uri[..source.uri.floor_char_boundary(MAX_SOURCE_URI_BYTES)].into()
+}
+
 /// Keep only bounded URI labels and fingerprints, indexed by verified file ID.
 pub(super) fn documents(
     manifest: Vec<SourceDocument>,
@@ -32,9 +39,8 @@ pub(super) fn documents(
     let mut labels = Vec::with_capacity(manifest.len());
     for source in manifest {
         poll(cancel)?;
-        let end = source.uri.floor_char_boundary(MAX_SOURCE_URI_BYTES);
         labels.push(Document {
-            uri: source.uri[..end].into(),
+            uri: bounded_uri(&source),
             fingerprint: source.fingerprint,
         });
     }
@@ -47,6 +53,7 @@ pub(crate) struct ImageSymbols {
     pub(crate) image_id: u64,
     pub(crate) epoch: u64,
     pub(super) documents: Box<[Document]>,
+    pub(crate) lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
 }
 
 /// A body and its captured frames share one detached version and PC map.
@@ -61,13 +68,18 @@ impl MethodSymbols {
     pub(super) fn new(
         function: ConcreteFunctionIdentity,
         image: &Arc<ImageSymbols>,
+        wire: usize,
         origins: Vec<PcOrigin>,
         cancel: &CancellationToken,
     ) -> Result<Arc<Self>, LinkError> {
         Ok(Arc::new(Self {
             function: Arc::new(function),
             image: Arc::clone(image),
-            origins: Origins::new(origins, cancel)?,
+            origins: if image.lazy_diagnostics.is_some() {
+                Origins::Lazy { wire }
+            } else {
+                Origins::new(origins, cancel)?
+            },
         }))
     }
 
@@ -79,14 +91,48 @@ impl MethodSymbols {
         self.image.documents.get(file as usize)
     }
 
-    pub(crate) fn source(&self, pc: usize) -> Option<ErrorSource> {
-        let Origin::Source { file, span } = self.origin(pc)? else {
+    pub(crate) fn diagnostic_origin(
+        &self,
+        pc: usize,
+        cancel: &CancellationToken,
+    ) -> Option<&Origin> {
+        match self.origins {
+            Origins::Lazy { wire } => {
+                let diagnostics = self.image.lazy_diagnostics.as_ref()?;
+                // Like an eager map, a checked lookup requires no decoding even
+                // when the fault itself was a cancellation at a loop poll.
+                if diagnostics.is_materialized() {
+                    diagnostics.origin(wire, pc, &CancellationToken::default())
+                } else {
+                    diagnostics.origin(wire, pc, cancel)
+                }
+                .ok()
+                .flatten()
+            }
+            _ => self.origin(pc),
+        }
+    }
+
+    /// A detached inspection is a new request, independent of the original drive.
+    pub(crate) fn detached_source(&self, pc: usize) -> Option<ErrorSource> {
+        let origin = self.diagnostic_origin(pc, &CancellationToken::default())?;
+        self.source(origin)
+    }
+
+    pub(crate) fn source(&self, origin: &Origin) -> Option<ErrorSource> {
+        let Origin::Source { file, span } = origin else {
             return None;
         };
-        let document = self.document(*file).expect("verified origin document");
+        let (uri, fingerprint) = if let Some(lazy) = &self.image.lazy_diagnostics {
+            let document = lazy.document(*file)?;
+            (bounded_uri(document), document.fingerprint)
+        } else {
+            let document = self.document(*file)?;
+            (Arc::clone(&document.uri), document.fingerprint)
+        };
         Some(ErrorSource {
-            uri: Arc::clone(&document.uri),
-            fingerprint: document.fingerprint,
+            uri,
+            fingerprint,
             span: span.clone(),
         })
     }
@@ -96,6 +142,10 @@ impl MethodSymbols {
 /// Source runs can cross holes, but a hole never returns an origin.
 #[derive(Debug)]
 enum Origins {
+    // The original verified function index, never a relocated call slot.
+    Lazy {
+        wire: usize,
+    },
     Sparse(Box<[PcOrigin]>),
     Indexed {
         blocks: Box<[Block]>,
@@ -159,6 +209,8 @@ impl Origins {
 
     fn get(&self, pc: usize) -> Option<&Origin> {
         match self {
+            // Debugger inspection cannot upgrade execution-only admission.
+            Self::Lazy { .. } => None,
             Self::Sparse(entries) => {
                 let at = entries
                     .binary_search_by_key(&pc, |entry| entry.pc as usize)

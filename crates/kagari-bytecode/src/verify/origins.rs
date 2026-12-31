@@ -4,10 +4,10 @@ use super::{
     structure::control::Starts,
 };
 use crate::{
-    program::{CompactFunction, CompactProgram, FuncDebugInfo, Origin},
+    program::{CompactFunction, CompactProgram, FuncDebugInfo, Origin, sections::Document},
     word::DecodedInstruction,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::abi::representation::SlotBank;
 use std::{iter, ops::Range};
 
@@ -27,13 +27,10 @@ impl Diagnostics {
         program: &CompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
-        if let Some(manifest) = &program.source_manifest {
-            for doc in &manifest.documents {
-                cancel.check().map_err(|_| VerifyError::Cancelled)?;
-                if doc.uri.len() > 4096 {
-                    return Ok(Self::Discard);
-                }
-            }
+        if let Some(manifest) = &program.source_manifest
+            && !valid_documents(&manifest.documents, cancel).map_err(|_| VerifyError::Cancelled)?
+        {
+            return Ok(Self::Discard);
         }
         Ok(Self::Complete)
     }
@@ -46,10 +43,31 @@ impl Diagnostics {
         decoded: &[DecodedInstruction],
         budget: &mut Budget<'_>,
     ) -> Result<Watches, VerifyError> {
-        if *self == Self::Discard {
+        if *self == Self::Discard || (body.debug.origins.is_empty() && body.debug.locals.is_empty())
+        {
             return Ok(Watches::default());
         }
-        if !valid_positions(program, body, starts, decoded, budget.cancel)? {
+        let documents = program
+            .source_manifest
+            .as_ref()
+            .map_or(&[][..], |m| &m.documents);
+        let poll = |pc: u32| {
+            let pc = pc as usize;
+            let p = decoded.partition_point(|op| op.start_pc <= pc);
+            p.checked_sub(1)
+                .and_then(|index| decoded[index].for_loop_back_edge_origin_pc())
+                == Some(pc)
+        };
+        if !valid_positions(
+            documents,
+            &body.debug,
+            Bounds::new(body),
+            starts,
+            poll,
+            budget.cancel,
+        )
+        .map_err(|_| VerifyError::Cancelled)?
+        {
             *self = Self::Discard;
             return Ok(Watches::default());
         }
@@ -110,49 +128,74 @@ impl Diagnostics {
     }
 }
 
-fn valid_positions(
-    program: &CompactProgram,
-    body: &CompactFunction,
-    starts: &Starts,
-    decoded: &[DecodedInstruction],
+pub(super) fn valid_documents(
+    documents: &[Document],
     cancel: &CancellationToken,
-) -> Result<bool, VerifyError> {
-    let documents = program.source_manifest.as_ref().map(|m| &m.documents);
+) -> Result<bool, Cancelled> {
+    for doc in documents {
+        cancel.check()?;
+        if doc.uri.len() > 4096 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Bounds {
+    refs: u32,
+    scalars: u32,
+    words: u32,
+}
+
+impl Bounds {
+    pub(super) fn new(body: &CompactFunction) -> Self {
+        // V-WORD has already bounded both banks and the body word count.
+        Self {
+            refs: body.refs.len() as u32,
+            scalars: body.scalars.len() as u32,
+            words: body.words.len() as u32,
+        }
+    }
+}
+
+/// F6 static checks apply to the entire map, even when watches will never be read.
+pub(super) fn valid_positions(
+    documents: &[Document],
+    debug: &FuncDebugInfo,
+    bounds: Bounds,
+    starts: &Starts,
+    poll: impl Fn(u32) -> bool,
+    cancel: &CancellationToken,
+) -> Result<bool, Cancelled> {
     let executable = |pc| !starts.before_entry(pc) && starts.contains(pc);
     let mut prior = None;
-    for point in &body.debug.origins {
-        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+    for point in &debug.origins {
+        cancel.check()?;
         let pc = point.pc as usize;
-        let origin_site = executable(pc) || {
-            let p = decoded.partition_point(|op| op.start_pc <= pc);
-            p.checked_sub(1)
-                .and_then(|index| decoded[index].for_loop_back_edge_origin_pc())
-                == Some(pc)
-        };
-        if prior.is_some_and(|previous| previous >= pc) || !origin_site {
+        if prior.is_some_and(|previous| previous >= pc) || !(executable(pc) || poll(point.pc)) {
             return Ok(false);
         }
         prior = Some(pc);
         if let Origin::Source { file, span } = &point.origin
             && (span.start > span.end
                 || documents
-                    .and_then(|docs| docs.get(*file as usize))
+                    .get(*file as usize)
                     .is_none_or(|doc| span.end > doc.byte_length))
         {
             return Ok(false);
         }
     }
-    for local in &body.debug.locals {
-        cancel.check().map_err(|_| VerifyError::Cancelled)?;
+    for local in &debug.locals {
+        cancel.check()?;
         let limit = match local.bank {
-            SlotBank::Ref => body.refs.len(),
-            SlotBank::Scalar => body.scalars.len(),
+            SlotBank::Ref => bounds.refs,
+            SlotBank::Scalar => bounds.scalars,
         };
-        let end = local.pcs.end as usize;
-        if usize::from(local.slot) >= limit
+        if u32::from(local.slot) >= limit
             || local.pcs.is_empty()
             || !executable(local.pcs.start as usize)
-            || (end != body.words.len() && !executable(end))
+            || (local.pcs.end != bounds.words && !executable(local.pcs.end as usize))
         {
             return Ok(false);
         }

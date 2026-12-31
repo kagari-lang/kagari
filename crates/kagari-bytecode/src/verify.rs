@@ -8,6 +8,7 @@ pub mod groups;
 mod host_free;
 pub mod iteration;
 pub mod layout;
+pub mod lazy;
 mod lifetimes;
 mod liveness;
 pub(crate) mod operands;
@@ -26,6 +27,7 @@ mod tests;
 use self::{
     iteration::Iteration,
     layout::{EnumStorage, ModuleLayout},
+    lazy::LazyDiagnostics,
     origins::Diagnostics,
     positions::InstructionStarts,
     product::Product,
@@ -37,6 +39,7 @@ use crate::{
     program::contract::{Call, Layout, Native, Row, Static, Table},
     program::sections::CheckedSections,
     program::{CompactFunction, CompactProgram, CompactVTable, ModuleRef, Origin, SwitchTable},
+    wire::decode::DebugSection,
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
 };
 use kagari_base::{
@@ -276,6 +279,7 @@ struct NativeInput {
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
     diagnostics_preserved: bool,
+    lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
     program: CompactProgram,
     iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
@@ -306,6 +310,8 @@ pub struct VerifiedCompactProgram {
 #[non_exhaustive]
 pub struct VerifiedCompactParts {
     pub program: CompactProgram,
+    /// Execution-only origins keyed by original function index, before relocation.
+    pub lazy_diagnostics: Option<Arc<LazyDiagnostics>>,
     /// Execution-only private iteration plans indexed by original body.
     pub iterations: HashMap<FunctionRef, Iteration>,
     /// Linked by-value homes and call windows, keyed by verified wire body.
@@ -629,6 +635,7 @@ impl VerifiedCompactProgram {
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
         Ok(Self {
             diagnostics_preserved: diagnostics == Diagnostics::Complete,
+            lazy_diagnostics: None,
             iterations: HashMap::new(),
             groups: HashMap::new(),
             native_inputs: HashMap::new(),
@@ -653,8 +660,29 @@ impl VerifiedCompactProgram {
         })
     }
 
-    /// Whether this admission kept all supplied origins and local watches.
-    /// The result describes this input only and is never serialized.
+    pub(crate) fn attach_debug(
+        &mut self,
+        debug: DebugSection,
+        cancel: &CancellationToken,
+    ) -> Result<(), VerifyError> {
+        match debug {
+            DebugSection::Complete => return Ok(()),
+            DebugSection::Discarded => (),
+            DebugSection::Deferred(input) => {
+                self.lazy_diagnostics = Some(Arc::new(LazyDiagnostics::new(self, input, cancel)?));
+            }
+        }
+        self.diagnostics_preserved = false;
+        Ok(())
+    }
+
+    /// Execution-only diagnostic attachment, if supplied by this image.
+    pub fn lazy_diagnostics(&self) -> Option<&LazyDiagnostics> {
+        self.lazy_diagnostics.as_deref()
+    }
+
+    /// Whether the admitted graph kept all supplied origins and local watches.
+    /// Materializing trap origins never restores the missing Watch information.
     pub fn diagnostics_preserved(&self) -> bool {
         self.diagnostics_preserved
     }
@@ -750,6 +778,7 @@ impl VerifiedCompactProgram {
     pub fn into_parts(self) -> VerifiedCompactParts {
         VerifiedCompactParts {
             program: self.program,
+            lazy_diagnostics: self.lazy_diagnostics,
             iterations: self.iterations,
             groups: self.groups,
             frames: self.frames,

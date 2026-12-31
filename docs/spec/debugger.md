@@ -6,6 +6,13 @@ creates a debugger stop. Interactive breakpoints, pause/resume, variable
 editing, expression evaluation, DAP and mixed native debugging are
 [design work](../plans/proposals/debugger.md), not available requests.
 
+Select `Debuggable` before loading an artifact for local inspection using
+`ArtifactInput::debuggable()`. Ordinary artifact `Execution` retains checked
+trap coordinates on demand but not Watch-only values. Observation cannot
+upgrade an already prepared body: projection and suspension may have discarded
+those values. Re-admit the original input for inspection. Tooling admission
+also checks all local information before preparation.
+
 ## Observing a drive
 
 `Runtime::drive_observed(&mut observer)` drives ready work to completion or

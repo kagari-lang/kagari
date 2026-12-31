@@ -6,7 +6,10 @@ use kagari::engine::{
     source::{ArtifactOptions, CheckedModule, SourceSession, export},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
+use kagari_bytecode::{
+    artifact::{AdmissionMode, CompactArtifact, admit},
+    word::Opcode,
+};
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
     compact::{
@@ -29,10 +32,14 @@ const HELPER_ENTRIES: u64 = if cfg!(all(feature = "jit", not(target_family = "wa
 
 fn link(checked: &CheckedModule, options: ArtifactOptions, cancel: &CancellationToken) -> Program {
     let bytes = export(checked, options).unwrap().to_bytes(cancel).unwrap();
-    let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
-        .unwrap()
-        .into_parts();
-    assert!(source.is_none());
+    assert!(
+        CompactArtifact::from_bytes(&bytes, cancel)
+            .unwrap()
+            .source_package()
+            .is_none()
+    );
+    let product = admit(&bytes, &[], AdmissionMode::Debuggable, cancel).unwrap();
+    assert!(product.lazy_diagnostics().is_none());
     let engine = core_engine(cancel).unwrap();
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
     let engine = with_jit(engine).unwrap();

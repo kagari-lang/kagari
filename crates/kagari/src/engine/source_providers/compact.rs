@@ -10,7 +10,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, observe};
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_core_image as core_image;
+use kagari_core_image::{self as core_image, SourceImage};
 use kagari_exec::{
     declarations::executable::{ExecutableModule, bundled},
     source::checked_text_fingerprint,
@@ -62,7 +62,7 @@ impl SourceProviders {
             selection,
             |group| {
                 Ok((
-                    portable::verified(group, cancel)
+                    portable::source_image(group, cancel)
                         .map_err(|error| staging_error(error, cancel))?,
                     portable::pair(group).1,
                 ))
@@ -73,9 +73,9 @@ impl SourceProviders {
 
     #[cfg(feature = "std-modules")]
     fn capture_standard<'a>(
-        (core, map): (&CompactArtifact, &str),
+        (core, map): (SourceImage<'_>, &str),
         selection: Selection,
-        lookup: impl Fn(StdModule) -> CompileResult<(&'a CompactArtifact, &'a str)>,
+        lookup: impl Fn(StdModule) -> CompileResult<(SourceImage<'a>, &'a str)>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let (foundation, mut evidence) = project_core(core, map, cancel)?;
@@ -84,12 +84,12 @@ impl SourceProviders {
             let (standard, map) = lookup(group)?;
             let members = group.selection();
             let expected = core_owners().chain(members.iter().flat_map(documents::owners));
-            check_owners(standard, expected, cancel)?;
-            check_shared_contracts(core, standard, core_owners(), cancel)?;
+            check_owners(standard.artifact, expected, cancel)?;
+            check_shared_contracts(core.artifact, standard.artifact, core_owners(), cancel)?;
             for dependency in members.iter().filter(|&other| other != group) {
                 check_shared_contracts(
-                    lookup(dependency)?.0,
-                    standard,
+                    lookup(dependency)?.0.artifact,
+                    standard.artifact,
                     documents::owners(dependency),
                     cancel,
                 )?;
@@ -134,18 +134,18 @@ impl SourceProviders {
     }
 }
 
-fn embedded_core(cancel: &CancellationToken) -> CompileResult<&'static CompactArtifact> {
-    core_image::verified(cancel).map_err(|error| staging_error(error, cancel))
+fn embedded_core(cancel: &CancellationToken) -> CompileResult<SourceImage<'static>> {
+    core_image::source(cancel).map_err(|error| staging_error(error, cancel))
 }
 
 fn project_core(
-    artifact: &CompactArtifact,
+    image: SourceImage<'_>,
     map: &str,
     cancel: &CancellationToken,
 ) -> CompileResult<(SourceSnapshot, Vec<ExecutableModule>)> {
-    check_owners(artifact, core_owners(), cancel)?;
+    check_owners(image.artifact, core_owners(), cancel)?;
     let source = core_sources(cancel)?;
-    let evidence = project(artifact, map, core_owners(), &source, cancel)?;
+    let evidence = project(image, map, core_owners(), &source, cancel)?;
     Ok((source, evidence))
 }
 
@@ -189,7 +189,7 @@ fn check_owners<'a>(
 }
 
 fn project<'a>(
-    artifact: &CompactArtifact,
+    image: SourceImage<'_>,
     map: &str,
     owners: impl Iterator<Item = &'a ModuleIdentity>,
     source: &SourceSnapshot,
@@ -198,25 +198,22 @@ fn project<'a>(
     let owners: Vec<_> = owners.collect();
     let evidence = bundled::read(
         map,
-        artifact
+        image
+            .artifact
             .executable_fingerprint(cancel)
             .map_err(|error| staging_error(error, cancel))?,
         owners.iter().copied(),
         cancel,
     )
     .map_err(|error| staging_error(error, cancel))?;
-    let manifest = artifact
-        .program()
-        .program()
-        .source_manifest
-        .as_ref()
-        .ok_or_else(|| staging_error("missing library source anchors", cancel))?;
+
     for owner in owners {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let document = source
             .module(owner)
             .ok_or_else(|| staging_error(format_args!("missing source for {owner}"), cancel))?;
-        let mut anchors = manifest
+        let mut anchors = image
+            .anchors
             .documents
             .iter()
             .filter(|anchor| anchor.uri == document.name());
@@ -284,7 +281,7 @@ fn staging_error(error: impl Display, cancel: &CancellationToken) -> EmbeddingEr
 
 #[cfg(all(test, feature = "stdlib"))]
 mod tests {
-    use super::project;
+    use super::{SourceImage, project};
     use crate::{
         engine::{
             bundled_image::generate_compact,
@@ -306,6 +303,18 @@ mod tests {
     const URI: &str = "memory://compact-sdk-task.kgr";
     const SOURCE: &str = include_str!("../../../tests/fixtures/compact-sdk-task.kgr");
 
+    fn candidate(artifact: &CompactArtifact) -> SourceImage<'_> {
+        SourceImage {
+            artifact,
+            anchors: artifact
+                .program()
+                .program()
+                .source_manifest
+                .as_ref()
+                .unwrap(),
+        }
+    }
+
     #[test]
     fn staged_sdk_source_spawns_an_evaluated_future_from_stripped_artifact() {
         let cancel = CancellationToken::default();
@@ -325,6 +334,7 @@ mod tests {
         let bytes = {
             let core_map = core.map.as_str();
             let core = CompactArtifact::from_bytes(&core.bytes, &cancel).unwrap();
+            let core = candidate(&core);
             let standard = pairs
                 .iter()
                 .map(|(group, (bytes, _))| {
@@ -332,19 +342,21 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert!(matches!(
-                SourceProviders::capture_standard((&core,core_map), Selection::all(), |_| Ok((&core,core_map)), &cancel),
+                SourceProviders::capture_standard((core, core_map), Selection::all(), |_| Ok((core, core_map)), &cancel),
                 Err(EmbeddingError::Source { message }) if message.contains("missing library image owner")
             ));
             let providers = SourceProviders::capture_standard(
-                (&core, core_map),
+                (core, core_map),
                 Selection::all(),
                 |group| {
                     Ok((
-                        &standard
-                            .iter()
-                            .find(|(other, _)| *other == group)
-                            .unwrap()
-                            .1,
+                        candidate(
+                            &standard
+                                .iter()
+                                .find(|(other, _)| *other == group)
+                                .unwrap()
+                                .1,
+                        ),
                         pairs.iter().find(|(other, _)| *other == group).unwrap().1.1,
                     ))
                 },
@@ -386,7 +398,7 @@ mod tests {
                     }
                     assembly.add_files([replacement]);
                     let staged = assembly.finish(&cancel).unwrap();
-                    let error = project(&core, core_map, super::core_owners(), &staged, &cancel)
+                    let error = project(core, core_map, super::core_owners(), &staged, &cancel)
                         .unwrap_err();
                     let EmbeddingError::Source { message } = error else {
                         panic!("unexpected staging failure: {error:?}");

@@ -13,6 +13,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
+    artifact::{AdmissionMode, admit},
     patch::Patch,
     program::{CompactProgram, contract::Native},
     verify::{VerifiedCompactProgram, VerifyError},
@@ -42,6 +43,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
+use rstest::rstest;
 
 use crate::{
     api::{
@@ -521,11 +523,16 @@ fn ordinary_native_words_require_exact_local_import_and_call_carriers() {
     reject(forged, "uninitialized or mistyped native call argument");
 }
 
-#[test]
-fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disappears() {
+#[rstest]
+#[case::eager(AdmissionMode::Debuggable)]
+#[case::lazy(AdmissionMode::Execution)]
+fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disappears(
+    #[case] mode: AdmissionMode,
+) {
     let cancel = CancellationToken::default();
     let draft = compile(SOURCE, &cancel);
-    let verified = verify(&draft, &cancel);
+    let execution_only = matches!(mode, AdmissionMode::Execution);
+    let verified = admit(&wire::encode(&draft, &cancel).unwrap(), &[], mode, &cancel).unwrap();
     let [make, invoke, run, text] =
         ["make", "invoke", "run", "text"].map(|name| function(&verified, name).1);
     let owner = &draft.modules[draft.root.index()].identity;
@@ -574,6 +581,11 @@ fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disapp
         // Replace the caller too so one trace spans two source versions.
         .replace("f(left)", "f(left + 0)");
     let before = shared.snapshot();
+    let caller = before
+        .function(before.resolve_named(&invoke).unwrap())
+        .unwrap();
+    let lazy = caller.symbols.image.lazy_diagnostics.as_ref();
+    assert_eq!(lazy.is_some(), execution_only);
     let base = shared.committed();
     let patch = provider_edit(&base, URI, SOURCE, &source, provider, &cancel);
     let part = patch
@@ -599,9 +611,11 @@ fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disapp
     // Resolve only after the callback returned. The retained closure and its
     // caller have the same URI but belong to different source versions.
     let trace = TRACE.take().unwrap();
+    assert!(lazy.is_none_or(|map| !map.is_materialized()));
     let [closure, caller] = trace.frames() else {
         panic!("expected the retained closure and current invoke frame")
     };
+    assert!(lazy.is_none_or(|map| map.is_materialized()));
     assert_eq!(trace.omitted_frames(), 0);
     assert_eq!(closure.image_id(), before.image_id());
     assert_eq!(caller.image_id(), shared.snapshot().image_id());

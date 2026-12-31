@@ -13,7 +13,7 @@ use self::{
     directory::{Directory, Role},
     header::{Header, Subject},
 };
-use super::{Error, check_cancel, io::Budget, require};
+use super::{Error, check_cancel, decode::DebugSection, io::Budget, require};
 use crate::{
     artifact::{self, ArtifactKind},
     program::{
@@ -104,7 +104,9 @@ impl<'a> Platform<'a> {
         let expanded = manifest::unpack(directory.graph, cancel)?;
         let budget = Budget::new(expanded.len());
         budget.credit(directory.expanded_len());
-        let (header, _) = Header::read(&expanded, &directory, cancel, &budget)?;
+        let (header, mut extras) = Header::read(&expanded, &directory, cancel, &budget)?;
+        extras.section_frames(|_, _| Ok(()))?;
+        extras.finish()?;
         let mut subjects = vec![None; directory.entries.len()];
         for (subject, location) in header.records() {
             check_cancel(cancel)?;
@@ -249,8 +251,17 @@ pub(crate) fn encode_verified(
     emit::encode(Input::Verified(program), delivery, catalog, cancel)
 }
 
+/// Local admission choice for F6 Debug, never an attribute of the delivery.
+#[derive(Clone, Copy)]
+pub(crate) enum DebugPolicy {
+    Eager,
+    Defer,
+    Discard,
+}
+
 pub(crate) struct Linked {
     pub(crate) program: CompactProgram,
+    pub(crate) debug: DebugSection,
     pub(crate) kind: ArtifactKind,
     pub(crate) provider: Option<String>,
     pub(crate) summary: Vec<String>,
@@ -262,7 +273,17 @@ pub(crate) fn decode(
     catalog: &Catalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<Linked, Error> {
-    link::decode(bytes, deps, catalog, cancel)
+    decode_with_debug(bytes, deps, catalog, DebugPolicy::Eager, cancel)
+}
+
+pub(crate) fn decode_with_debug(
+    bytes: &[u8],
+    deps: &[&[u8]],
+    catalog: &Catalog<'_>,
+    policy: DebugPolicy,
+    cancel: &CancellationToken,
+) -> Result<Linked, Error> {
+    link::decode(bytes, deps, catalog, policy, cancel)
 }
 
 fn check_application(program: &CompactProgram) -> Result<(), Error> {

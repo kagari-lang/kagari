@@ -55,6 +55,7 @@ impl Batch<'_> {
             image_id,
             epoch,
             documents,
+            lazy_diagnostics: parts.lazy_diagnostics.take(),
         });
 
         let ProjectionFacts {

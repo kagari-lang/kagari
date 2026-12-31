@@ -71,7 +71,7 @@ impl CapturedFrame {
             function: Arc::clone(&self.symbols.function),
             pc: self.pc as usize,
             tail_calls_elided: self.tail_calls_elided,
-            source: self.symbols.source(self.pc as usize),
+            source: self.symbols.detached_source(self.pc as usize),
         }
     }
 }
@@ -158,7 +158,7 @@ impl Execution<'_> {
             if function.declaration.module().package().as_str() == "kagari-core" {
                 return ControlFlow::Continue(());
             }
-            location = Some(Location::at(lease, pc, pc, tail));
+            location = Some(Location::at(lease, pc, pc, tail, Some(self.cancel)));
             ControlFlow::Break(())
         })
         .ok()?;

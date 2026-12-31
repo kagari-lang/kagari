@@ -2,6 +2,7 @@ mod access;
 mod async_cases;
 mod control;
 mod host_free;
+mod lazy;
 mod numeric_cases;
 mod park_cases;
 mod tail_cases;
@@ -858,8 +859,7 @@ fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
     );
 }
 
-#[test]
-fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
+fn wide_loop() -> (CompactProgram, u32, u32, u32) {
     let mut program = fixture(
         &[BuiltinType::I32; 256],
         &[BuiltinType::I32],
@@ -901,6 +901,12 @@ fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
         slot: 256,
         pcs: lp..ret + 1,
     });
+    (program, lp, ext, ret)
+}
+
+#[test]
+fn a_wide_loop_may_describe_its_taken_poll_at_the_non_executable_extension() {
+    let (program, lp, ext, ret) = wide_loop();
     let code = check(&program).unwrap();
     assert_eq!(code[2].for_loop_back_edge_origin_pc(), Some(ext as usize));
     assert_eq!(code[2].next_pc, ret as usize);

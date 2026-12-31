@@ -148,6 +148,13 @@ has no manifest. Every pool item has a minimal unsigned LEB128 byte length follo
 a tag and exactly one module or function body. The graph directory
 assigns its owner and relocation maps.
 
+The [diagnostic purpose](bytecode.md#executable-origins-and-final-pcs) is
+local admission policy, not a producer flag. Ordinary CLI and SDK artifact
+execution need no retained source text. A lazy map owns its inputs after the
+caller releases the delivery. Inspection, re-encoding, image generation and
+rebuild use full tooling admission. Installing provider evidence alone needs
+no Debug map, but still verifies the entire independent pair and its bindings.
+
 The manifest starts with `KBC2` and little-endian u16 ISA 2. The remaining
 manifest and the pool each have an expanded u32 length followed by independent
 blocks of up to 64 KiB expanded. A u32 stored length with the high bit set

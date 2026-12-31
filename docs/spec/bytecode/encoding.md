@@ -193,6 +193,16 @@ Dictionary-copy amplification disables only the affected feature. Each of
 the defined features checks its own copies against the expanded input.
 Preserve the independently valid offset map if only the text is unusable.
 
+All admission purposes check F6 framing immediately. `Execution` may defer
+section 01 contents until the first diagnostic request. Retain the immutable
+payload, its own dictionary and expansion allowance, original function indices,
+checked instruction and exceptional poll coordinates, entry and local bounds.
+Validate the whole map, including Watch syntax and intervals, before exposing
+any origin. Do not analyze Watch reachability or keep Watch roots in this mode.
+`Debuggable` and `Tooling` check the complete optional content up front.
+Provider-only installation may discard 01 after framing; never do this for
+image-generation acceptance or to bypass executable or supplier checks.
+
 Validate reload evidence independently and discard all partial evidence
 when it is invalid.
 Cancellation still stops verification or staging.

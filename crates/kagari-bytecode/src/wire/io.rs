@@ -24,7 +24,10 @@ impl Budget {
     }
 
     pub(crate) fn new(input: usize) -> Self {
-        let capacity = Self::allowance(input);
+        Self::from_allowance(Self::allowance(input))
+    }
+
+    pub(super) fn from_allowance(capacity: usize) -> Self {
         Self {
             capacity: Cell::new(capacity),
             remaining: Cell::new(capacity),
@@ -39,11 +42,12 @@ impl Budget {
             .set(self.remaining.get().saturating_add(credit));
     }
 
+    pub(super) fn capacity(&self) -> usize {
+        self.capacity.get()
+    }
+
     pub(crate) fn independent(&self) -> Self {
-        Self {
-            capacity: self.capacity.clone(),
-            remaining: self.capacity.clone(),
-        }
+        Self::from_allowance(self.capacity())
     }
 
     pub(crate) fn owned(&self, bytes: usize) -> Result<(), Error> {

@@ -19,7 +19,8 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     artifact::{
-        ArtifactKind, CompactArtifact, CompactArtifactError, PackageBytes, verify_delivery,
+        AdmissionMode, ArtifactKind, CompactArtifact, CompactArtifactError, PackageBytes,
+        verify_delivery,
     },
     patch::Contracts,
     verify::VerifiedCompactProgram,
@@ -97,7 +98,14 @@ impl<'a> Previous<'a> {
         let cancel = &options.cancel;
         let _stage = observe::span("reuse.admit");
         let jobs = self.jobs.unwrap_or(NonZeroUsize::MIN);
-        let (_, verified) = verify_delivery(self.root, self.dependencies, jobs, cancel).ok()?;
+        let (_, verified) = verify_delivery(
+            self.root,
+            self.dependencies,
+            AdmissionMode::Tooling,
+            jobs,
+            cancel,
+        )
+        .ok()?;
         // Fresh emission can restore stripped watches. Never promote a
         // graph which lost optional evidence during independent admission.
         if !verified.diagnostics_preserved()

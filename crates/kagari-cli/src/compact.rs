@@ -22,7 +22,12 @@ use kagari::{
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+#[cfg(feature = "aot")]
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_bytecode::{
+    artifact::{AdmissionMode, admit},
+    verify::VerifiedCompactProgram,
+};
 use kagari_runtime::compact::{Engine, LinkError, Program};
 #[cfg(feature = "full-stdlib")]
 use kagari_stdlib::log;
@@ -227,10 +232,13 @@ pub(crate) fn run_artifact(
 ) -> Result<i32, CliError> {
     let cancel = CancellationToken::default();
     let input = Artifacts::read(path, dependencies)?;
-    let (program, _) =
-        CompactArtifact::from_bytes_with_dependencies(&input.root, &input.dependencies(), &cancel)
-            .map_err(|error| input.diagnostic("load", error))?
-            .into_parts();
+    let program = admit(
+        &input.root,
+        &input.dependencies(),
+        AdmissionMode::Execution,
+        &cancel,
+    )
+    .map_err(|error| input.diagnostic("load", error))?;
     drop(input);
     if program.program().entry.is_none() {
         return Err(CliError::message(

@@ -81,6 +81,23 @@ fn borrow_entry(
 }
 
 #[test]
+fn supplier_index_cannot_skip_outer_section_framing() {
+    let cancel = CancellationToken::default();
+    let mut bytes = standalone();
+    bytes[0x0c..0x10].copy_from_slice(b"KSYS");
+    let index = |bytes: &[u8]| {
+        let catalog = Catalog::new(&[("p", bytes)]);
+        catalog
+            .platform("p", &cancel)
+            .map(|platform| platform.is_some())
+    };
+    assert_eq!(index(&bytes), Ok(true));
+    // The raw manifest ends immediately after the section count.
+    bytes[0x58] = 1;
+    assert_eq!(index(&bytes), Err(Error::Invalid("truncated vector")));
+}
+
+#[test]
 fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
     let cancel = CancellationToken::default();
     let original = application(&cancel);

@@ -9,6 +9,7 @@ mod arrays_strings;
 pub(super) mod async_execution;
 mod closures;
 mod control;
+mod diagnostics;
 mod host;
 mod interfaces;
 mod interpolation;

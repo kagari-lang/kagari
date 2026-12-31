@@ -3,6 +3,7 @@
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
+    program::sections::Diagnostics,
     wire::CompactCodecError,
 };
 use kagari_exec::declarations::executable::{ExecutableModule, bundled};
@@ -23,7 +24,16 @@ static IMAGE: EmbeddedImage = EmbeddedImage::new(PAIR.0);
 pub struct EmbeddedImage {
     bytes: &'static [u8],
     verified: OnceLock<CompactArtifact>,
+    late_anchors: OnceLock<Diagnostics>,
     initializing: Mutex<()>,
+}
+
+/// Source projection needs checked documents from Debug, not just executable evidence.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SourceImage<'a> {
+    pub artifact: &'a CompactArtifact,
+    pub anchors: &'a Diagnostics,
 }
 
 impl EmbeddedImage {
@@ -31,29 +41,78 @@ impl EmbeddedImage {
         Self {
             bytes,
             verified: OnceLock::new(),
+            late_anchors: OnceLock::new(),
             initializing: Mutex::new(()),
         }
     }
 
+    /// Provider installation can reuse a tooling admission, but needs no Debug of its own.
     pub fn verified(
         &self,
         cancel: &CancellationToken,
     ) -> Result<&CompactArtifact, CompactArtifactError> {
+        self.load(&self.verified, cancel, || {
+            CompactArtifact::provider_from_bytes(self.bytes, false, cancel)
+        })
+    }
+
+    pub fn source(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<SourceImage<'_>, CompactArtifactError> {
+        let artifact = self.load(&self.verified, cancel, || tooling_image(self.bytes, cancel))?;
+        let anchors = match &artifact.program().program().source_manifest {
+            Some(anchors) => anchors,
+            // A provider already discarded Debug. Read the original image in full,
+            // but retain only the checked documents, never a second executable seal.
+            None => self.load(&self.late_anchors, cancel, || {
+                let (program, _) = tooling_image(self.bytes, cancel)?.into_parts();
+                program
+                    .into_parts()
+                    .program
+                    .source_manifest
+                    .ok_or(MISSING_ANCHORS.into())
+            })?,
+        };
+        Ok(SourceImage { artifact, anchors })
+    }
+
+    fn load<'a, T>(
+        &self,
+        slot: &'a OnceLock<T>,
+        cancel: &CancellationToken,
+        admit: impl FnOnce() -> Result<T, CompactArtifactError>,
+    ) -> Result<&'a T, CompactArtifactError> {
         cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
-        if let Some(artifact) = self.verified.get() {
-            return Ok(artifact);
+        if let Some(value) = slot.get() {
+            return Ok(value);
         }
         let _initializing = self
             .initializing
             .lock()
             .expect("embedded image lock poisoned");
         cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
-        if let Some(artifact) = self.verified.get() {
-            return Ok(artifact);
+        if let Some(value) = slot.get() {
+            return Ok(value);
         }
-        let artifact = CompactArtifact::from_bytes(self.bytes, cancel)?;
-        Ok(self.verified.get_or_init(|| artifact))
+        let value = admit()?;
+        cancel.check().map_err(|_| CompactCodecError::Cancelled)?;
+        Ok(slot.get_or_init(|| value))
     }
+}
+
+const MISSING_ANCHORS: CompactCodecError =
+    CompactCodecError::Invalid("missing library source anchors");
+
+fn tooling_image(
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<CompactArtifact, CompactArtifactError> {
+    let artifact = CompactArtifact::provider_from_bytes(bytes, true, cancel)?;
+    if artifact.program().program().source_manifest.is_none() {
+        return Err(MISSING_ANCHORS.into());
+    }
+    Ok(artifact)
 }
 
 /// The official Core image. Its selector map and bindings are admitted separately.
@@ -62,6 +121,12 @@ pub fn verified(
     cancel: &CancellationToken,
 ) -> Result<&'static CompactArtifact, CompactArtifactError> {
     IMAGE.verified(cancel)
+}
+
+/// The official Core image and its independently checked source anchors.
+#[doc(hidden)]
+pub fn source(cancel: &CancellationToken) -> Result<SourceImage<'static>, CompactArtifactError> {
+    IMAGE.source(cancel)
 }
 
 /// Recover the official seal only if the installer actually selected it.
@@ -128,5 +193,68 @@ mod tests {
         let cancel = CancellationToken::default();
         let first = image.verified(&cancel).unwrap();
         assert!(ptr::eq(first, image.verified(&cancel).unwrap()));
+        assert!(first.program().program().source_manifest.is_none());
+        assert!(first.program().lazy_diagnostics().is_none());
+        assert!(!first.program().diagnostics_preserved());
+        assert!(matches!(
+            image.source(&cancelled),
+            Err(CompactArtifactError::Codec(CompactCodecError::Cancelled))
+        ));
+        assert!(image.late_anchors.get().is_none());
+        let projected = image.source(&cancel).unwrap();
+        assert!(ptr::eq(first, projected.artifact));
+        assert!(!projected.anchors.documents.is_empty());
+        assert!(ptr::eq(
+            projected.anchors,
+            image.source(&cancel).unwrap().anchors
+        ));
+    }
+
+    #[test]
+    fn source_first_shares_the_full_seal_without_granting_official_identity() {
+        let cancel = CancellationToken::default();
+        let image = EmbeddedImage::new(PAIR.0);
+        let source = image.source(&cancel).unwrap();
+        let provider = image.verified(&cancel).unwrap();
+        assert!(ptr::eq(source.artifact, provider));
+        assert!(ptr::eq(
+            source.anchors,
+            provider
+                .program()
+                .program()
+                .source_manifest
+                .as_ref()
+                .unwrap()
+        ));
+        assert!(image.late_anchors.get().is_none());
+
+        let core = verified(&cancel).unwrap();
+        assert_eq!(
+            provider.executable_fingerprint(&cancel).unwrap(),
+            core.executable_fingerprint(&cancel).unwrap()
+        );
+        assert!(official(provider).is_none());
+        assert!(ptr::eq(official(core).unwrap(), core));
+        assert!(ptr::eq(super::source(&cancel).unwrap().artifact, core));
+        assert!(ptr::eq(official(core).unwrap(), core));
+    }
+
+    #[test]
+    fn embedded_images_cannot_publish_invalid_bytes_or_a_degraded_source_tail() {
+        let cancel = CancellationToken::default();
+        let mut bytes = PAIR.0.to_vec();
+        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+        bytes.push(0xff);
+        let tailed = EmbeddedImage::new(bytes.leak());
+        assert!(tailed.source(&cancel).is_err());
+        assert!(tailed.verified(&cancel).is_err());
+        assert!(tailed.verified.get().is_none());
+
+        let truncated = EmbeddedImage::new(&PAIR.0[..PAIR.0.len() - 1]);
+        assert!(matches!(
+            truncated.verified(&cancel),
+            Err(CompactArtifactError::Codec(CompactCodecError::Invalid(_)))
+        ));
+        assert!(truncated.verified.get().is_none());
     }
 }

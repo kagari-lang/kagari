@@ -194,7 +194,7 @@ impl Location {
 
     /// Source anchor, if the verified product carried one for this location.
     pub fn source(&self) -> Option<&ErrorSource> {
-        self.source.as_deref()
+        self.resolved_source()
     }
 }
 

@@ -1,4 +1,4 @@
-use super::Reader;
+use super::{DebugSection, DeferredDebug, Reader, Tables};
 use crate::{
     patch::{Function, Patch},
     program::{
@@ -6,114 +6,127 @@ use crate::{
         sections::{Diagnostics, Document, Item, Recipe, Reload, Subject},
     },
     wire::{
-        COUNT, Error, check_cancel,
-        io::{Input, reserve},
+        COUNT, Error,
+        archive::DebugPolicy,
+        check_cancel,
+        io::{Budget, Input, Output, reserve},
         relocation::Relocation,
         require,
     },
 };
-use kagari_exec::abi::representation::SlotBank;
-use std::mem;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef};
+use std::{mem, sync::Arc};
+
+type DebugRows = (Diagnostics, Vec<(FunctionRef, FuncDebugInfo)>);
 
 enum Target<'a> {
     Program(&'a mut CompactProgram),
     Patch(&'a mut Patch),
 }
 
-impl Reader<'_, '_, '_> {
-    pub(in crate::wire) fn sections(mut self, program: &mut CompactProgram) -> Result<(), Error> {
-        self.read_sections(Target::Program(program))?;
-        self.finish()
-    }
-
-    pub(super) fn tools(&mut self, patch: &mut Patch) -> Result<(), Error> {
-        self.read_sections(Target::Patch(patch))
-    }
-
-    fn read_sections(&mut self, mut target: Target<'_>) -> Result<(), Error> {
+impl<'a> Input<'a, '_> {
+    /// F6 framing is mandatory even for a directory-only supplier lookup.
+    pub(in crate::wire) fn section_frames(
+        &mut self,
+        mut visit: impl FnMut(u8, Input<'a, '_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut previous = 0;
-        for _ in 0..self.input.count(u8::MAX as usize)? {
-            let kind = self.input.b()?;
+        for _ in 0..self.count(u8::MAX as usize)? {
+            let kind = self.b()?;
             require(
                 kind > previous && (kind <= 3 || kind >= 128),
                 "optional section order or kind",
             )?;
             previous = kind;
-            let bytes = self.input.blob()?;
-            let budget = self.input.budget.independent();
-            let reader = Reader::new(
-                Input::new(bytes, self.input.cancel, &budget),
-                self.tables,
-                Relocation::global(),
-            );
-            // Parse into temporary rows. A failed section leaves only that
-            // feature unavailable. Always propagate cancellation.
-            let section = match (kind, &mut target) {
-                (1, _) => reader.debug(&mut target),
-                (2, Target::Program(p)) => reader.reflection(&mut p.reflection),
-                (2, Target::Patch(p)) => reader.reflection(&mut p.reflection),
-                (3, Target::Program(p)) => reader.reload(p),
-                (3, Target::Patch(_)) => return Err(Error::Invalid("reload section in patch")),
-                _ => Ok(()),
-            };
-            if let Err(Error::Cancelled) = section {
-                return Err(Error::Cancelled);
-            }
-            check_cancel(self.input.cancel)?;
+            let bytes = self.blob()?;
+            let budget = self.budget.independent();
+            visit(kind, Input::new(bytes, self.cancel, &budget))?;
+            check_cancel(self.cancel)?;
         }
         Ok(())
     }
+}
 
-    fn debug(mut self, target: &mut Target<'_>) -> Result<(), Error> {
-        let documents = self.list(COUNT, |r| {
-            Ok(Document {
-                uri: r.text()?,
-                byte_length: r.input.u()?,
-                fingerprint: r.input.fixed()?,
-            })
-        })?;
-        // The directory already bounds every decoded function reference.
-        let mut seen = Vec::new();
-        reserve(&mut seen, self.tables.functions)?;
-        seen.resize(self.tables.functions, false);
-        let maps = self.list(self.tables.functions, |reader| {
-            let id = reader.f()?;
-            if let Target::Patch(patch) = target {
-                require(
-                    patch.functions[id.index()].body().is_some(),
-                    "debug map on reference",
-                )?;
+impl Tables {
+    pub(in crate::wire) fn sections(
+        self,
+        mut input: Input<'_, '_>,
+        program: &mut CompactProgram,
+        policy: DebugPolicy,
+    ) -> Result<DebugSection, Error> {
+        let mut framed = None;
+        input.section_frames(|kind, section| {
+            if kind == 1 {
+                framed = Some(section.bytes);
+                if !matches!(policy, DebugPolicy::Eager) {
+                    return Ok(());
+                }
             }
-            require(
-                !mem::replace(&mut seen[id.index()], true),
-                "duplicate debug map",
-            )?;
-            let origins = reader.list(COUNT, |r| {
-                Ok(PcOrigin {
-                    pc: r.input.u()?,
-                    origin: Origin::Source {
-                        file: r.input.u()?,
-                        span: r.input.u()?..r.input.u()?,
-                    },
-                })
-            })?;
-            let locals = reader.list(COUNT, |r| {
-                Ok(DebugLocal {
-                    name: r.text()?,
-                    bank: if r.input.flag()? {
-                        SlotBank::Scalar
-                    } else {
-                        SlotBank::Ref
-                    },
-                    slot: r.input.short()?,
-                    pcs: r.input.u()?..r.input.u()?,
-                })
-            })?;
-            Ok((id, FuncDebugInfo { origins, locals }))
+            Target::Program(program).section(kind, section, &self)
         })?;
-        self.finish()?;
-        let manifest = Some(Diagnostics { documents });
-        match target {
+        input.finish()?;
+        let Some(bytes) = framed else {
+            return Ok(DebugSection::Complete);
+        };
+        if !matches!(policy, DebugPolicy::Defer) {
+            return Ok(if program.source_manifest.is_some() {
+                DebugSection::Complete
+            } else {
+                DebugSection::Discarded
+            });
+        }
+        let mut payload = Output::new(input.cancel);
+        payload.bytes(bytes)?;
+        check_cancel(input.cancel)?;
+        Ok(DebugSection::Deferred(DeferredDebug {
+            payload: payload.bytes,
+            strings: self.strings,
+            functions: self.functions,
+            allowance: input.budget.capacity(),
+        }))
+    }
+}
+
+impl DeferredDebug {
+    /// Decode syntax only. Keep Watch coordinates for validation, not names.
+    pub(crate) fn decode(&self, cancel: &CancellationToken) -> Result<DebugRows, Error> {
+        let budget = Budget::from_allowance(self.allowance);
+        let input = Input::new(&self.payload, cancel, &budget);
+        let rows = debug(input, &self.strings, self.functions, None);
+        check_cancel(cancel)?;
+        rows
+    }
+}
+
+impl Target<'_> {
+    fn section(&mut self, kind: u8, input: Input<'_, '_>, tables: &Tables) -> Result<(), Error> {
+        let reader = Reader::new(input, tables, Relocation::global());
+        // Only a complete inner section is installed. Invalid outer tags and
+        // cancellation are never downgraded to an unavailable feature.
+        let section = match (kind, self) {
+            (1, target) => debug(
+                reader.input,
+                &tables.strings,
+                tables.functions,
+                Some(target),
+            )
+            .map(|rows| target.install(rows)),
+            (2, Target::Program(p)) => reader.reflection(&mut p.reflection),
+            (2, Target::Patch(p)) => reader.reflection(&mut p.reflection),
+            (3, Target::Program(p)) => reader.reload(p),
+            (3, Target::Patch(_)) => return Err(Error::Invalid("reload section in patch")),
+            _ => Ok(()),
+        };
+        match section {
+            Err(Error::Cancelled) => Err(Error::Cancelled),
+            _ => Ok(()),
+        }
+    }
+
+    fn install(&mut self, (diagnostics, maps): DebugRows) {
+        let manifest = Some(diagnostics);
+        match self {
             Target::Program(program) => {
                 program.source_manifest = manifest;
                 for (id, debug) in maps {
@@ -130,7 +143,81 @@ impl Reader<'_, '_, '_> {
                 }
             }
         }
-        Ok(())
+    }
+}
+
+fn debug(
+    mut input: Input<'_, '_>,
+    strings: &[Arc<str>],
+    functions: usize,
+    target: Option<&Target<'_>>,
+) -> Result<DebugRows, Error> {
+    // F6 references are global. Charge even names omitted by execution-only
+    // admission so the same malformed map is unavailable under both policies.
+    let text = |r: &mut Input<'_, '_>| {
+        let value = strings
+            .get(r.u()? as usize)
+            .ok_or(Error::Invalid("string index"))?;
+        r.budget.owned(value.len())?;
+        Ok(value.as_ref())
+    };
+    let documents = input.list(COUNT, |r| {
+        Ok(Document {
+            uri: text(r)?.to_owned(),
+            byte_length: r.u()?,
+            fingerprint: r.fixed()?,
+        })
+    })?;
+    let mut seen = Vec::new();
+    reserve(&mut seen, functions)?;
+    seen.resize(functions, false);
+    let maps = input.list(functions, |reader| {
+        let index = reader.u()? as usize;
+        require(index < functions, "function index")?;
+        if let Some(Target::Patch(patch)) = target {
+            require(
+                patch.functions[index].body().is_some(),
+                "debug map on reference",
+            )?;
+        }
+        require(!mem::replace(&mut seen[index], true), "duplicate debug map")?;
+        let origins = reader.list(COUNT, |r| {
+            Ok(PcOrigin {
+                pc: r.u()?,
+                origin: Origin::Source {
+                    file: r.u()?,
+                    span: r.u()?..r.u()?,
+                },
+            })
+        })?;
+        let locals = reader.list(COUNT, |r| {
+            let name = text(r)?;
+            Ok(DebugLocal {
+                name: if target.is_some() {
+                    name.to_owned()
+                } else {
+                    String::new()
+                },
+                bank: if r.flag()? {
+                    SlotBank::Scalar
+                } else {
+                    SlotBank::Ref
+                },
+                slot: r.short()?,
+                pcs: r.u()?..r.u()?,
+            })
+        })?;
+        Ok((FunctionRef::new(index), FuncDebugInfo { origins, locals }))
+    })?;
+    input.finish()?;
+    Ok((Diagnostics { documents }, maps))
+}
+
+impl Reader<'_, '_, '_> {
+    pub(super) fn tools(&mut self, patch: &mut Patch) -> Result<(), Error> {
+        let mut target = Target::Patch(patch);
+        self.input
+            .section_frames(|kind, section| target.section(kind, section, self.tables))
     }
 
     fn reflection(mut self, reflection: &mut Option<Vec<Item>>) -> Result<(), Error> {

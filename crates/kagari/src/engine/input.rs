@@ -2,7 +2,7 @@
 use crate::{Engine, Error, Program, Result};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{ArtifactKind, MAX_ENVELOPE_BYTES, verify_executable},
+    artifact::{AdmissionMode, ArtifactKind, MAX_ENVELOPE_BYTES, admit},
     verify::VerifiedCompactProgram,
 };
 use std::{
@@ -26,6 +26,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub struct ArtifactInput<'a> {
     root: Root<'a>,
+    mode: AdmissionMode,
     dependencies: &'a [&'a [u8]],
 }
 
@@ -40,6 +41,7 @@ impl<'a> ArtifactInput<'a> {
     pub fn bytes(bytes: &'a [u8]) -> Self {
         Self {
             root: Root::Bytes(bytes),
+            mode: AdmissionMode::Execution,
             dependencies: &[],
         }
     }
@@ -48,8 +50,17 @@ impl<'a> ArtifactInput<'a> {
     pub fn file(path: &'a (impl AsRef<Path> + ?Sized)) -> Self {
         Self {
             root: Root::File(path.as_ref()),
+            mode: AdmissionMode::Execution,
             dependencies: &[],
         }
+    }
+
+    /// Prepare local watches before projection. Execution-only loads retain
+    /// trap origins but cannot reconstruct Watch-only slots after linking.
+    #[must_use]
+    pub fn debuggable(mut self) -> Self {
+        self.mode = AdmissionMode::Debuggable;
+        self
     }
 
     /// Set the exact dependency inputs for this request. The loader never
@@ -80,7 +91,7 @@ impl<'a> ArtifactInput<'a> {
                 Cow::Owned(bytes)
             }
         };
-        Ok(verify_executable(&bytes, self.dependencies, cancel)?)
+        Ok(admit(&bytes, self.dependencies, self.mode, cancel)?)
     }
 }
 
