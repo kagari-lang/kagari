@@ -11,7 +11,7 @@ name = "kg"
 path = "src/main.rs"
 
 [dependencies]
-mimalloc = "0.1.48"
+mimalloc = "3.7.3"
 anstyle-query = "1"
 terminal_size = "0.4"
 unicode-segmentation = "1"
