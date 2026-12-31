@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use kagari_bytecode::program::{ConstantOperand, DebugLocal, TypedConstant};
 
-use kagari_exec::exec_types::ConcreteFunctionIdentity;
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
 
 use crate::{
     heap::{GcError, arrays::ArrayInit},
-    vm::poll_heap,
+    vm::{FaultOrigin, GcSlot, poll_heap},
 };
 
 use super::{
@@ -433,6 +433,103 @@ fn string_constant(text: &str) -> TypedConstant {
     TypedConstant {
         ty: BuiltinType::String,
         value: ConstantOperand::Str(text.into()),
+    }
+}
+
+#[test]
+fn register_equality_preserves_polarity_fault_position_and_destination() {
+    let mut product = empty_product("register-equality");
+    let string = Ty::builtin(BuiltinType::String);
+    let array = Ty::array(Box::new(string.clone()));
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    let ops = [
+        ("same", Opcode::IdentityEq, &array),
+        ("different", Opcode::IdentityNotEq, &array),
+        ("equal", Opcode::StringEq, &string),
+        ("unequal", Opcode::StringNotEq, &string),
+    ];
+    let [same, different, equal, unequal] = ops.map(|(name, op, ty)| {
+        let index = add_body(&mut product, name, boolean.clone());
+        parameter(&mut product, index, ty);
+        parameter(&mut product, index, ty);
+        let body = &mut product.functions[index];
+        body.refs.push(SlotType::Value(ty.clone()));
+        body.scalars.push(SlotType::Value(boolean.clone()));
+        emit(body, Opcode::MoveRef, Operands::Ab { a: 2, b: 0 });
+        emit(body, op, Operands::Abc { a: 0, b: 2, c: 1 });
+        emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+        FunctionRef::new(index)
+    });
+    let make = add_body(&mut product, "empty", array.clone());
+    let body = &mut product.functions[make];
+    body.refs.push(SlotType::Value(array));
+    emit(
+        body,
+        Opcode::MakeArrayRef,
+        Operands::MakeArray {
+            dst: 0,
+            base: 0,
+            count: 0,
+        },
+    );
+    emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+
+    let cancel = CancellationToken::default();
+    let image = Published::link(verify(product), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
+    let a = rooted(vm.run(FunctionRef::new(make), &[], &cancel).unwrap());
+    let b = rooted(vm.run(FunctionRef::new(make), &[], &cancel).unwrap());
+    let x = root_string(&mut vm, "a\0é");
+    let y = root_string(&mut vm, "a\0é");
+    let z = root_string(&mut vm, "a");
+    for (tests, left, right, expected) in [
+        ([same, different], &a, &a, true),
+        ([same, different], &a, &b, false),
+        ([equal, unequal], &x, &x, true),
+        ([equal, unequal], &x, &y, true),
+        ([equal, unequal], &x, &z, false),
+    ] {
+        for (entry, answer) in tests.into_iter().zip([expected, !expected]) {
+            let result = vm.run(entry, &[Argument::Ref(left), Argument::Ref(right)], &cancel);
+            assert!(matches!(result, Ok(Value::Scalar(bits)) if bits == u64::from(answer)));
+        }
+    }
+
+    let long = "x".repeat(4097);
+    let left = root_string(&mut vm, &long);
+    let right = root_string(&mut vm, &long);
+    for entry in [equal, unequal] {
+        for invalid in 0..=4 {
+            let token = CancellationToken::default();
+            vm.with_execution([0, 0], &token, |execution| {
+                execution.enter(entry, &[Argument::Ref(&left), Argument::Ref(&right)]).unwrap();
+                // Bypass typed ingress after admission. An observer would
+                // publish PC on every step, masking missing fault transfers.
+                for (i, slot) in execution.scratch.refs[..2].iter_mut().enumerate() {
+                    if invalid == 4 {
+                        *slot = execution.heap.root_slot(a.root()).unwrap();
+                    } else if invalid & (1 << i) != 0 {
+                        *slot = GcSlot::NULL;
+                    }
+                }
+                execution.scratch.scalars[0] = 71;
+                token.cancel();
+                let result = execution.run_loop(&mut FaultOrigin::Instruction);
+                if invalid == 0 && !EXECUTION_CANCELLATION {
+                    assert!(matches!(result, Ok(Value::Scalar(bits)) if bits == u64::from(entry == equal)));
+                    return;
+                }
+                if invalid == 0 {
+                    assert!(matches!(result, Err(Fault::Cancelled)));
+                } else {
+                    assert!(matches!(result, Err(Fault::Heap(GcError::InvalidSlot))));
+                }
+                let frame = execution.scratch.frames[0];
+                assert_eq!(execution.image.function(entry).unwrap().record(frame.pc).opcode(),
+                    if entry == equal { Opcode::StringEq } else { Opcode::StringNotEq });
+                assert_eq!(execution.scratch.scalars[0], 71);
+            });
+        }
     }
 }
 

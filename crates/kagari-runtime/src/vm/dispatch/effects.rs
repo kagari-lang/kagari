@@ -12,7 +12,10 @@ use super::FrameEffect;
 use crate::{
     code::{BodyIndex, ClosureTarget, PreparedFunc, aggregate::AggregateSite},
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, aggregate::TailAllocation, futures::Await},
+    vm::{
+        CallFrame, Execution, Fault, aggregate::TailAllocation, futures::Await,
+        strings::string_equal,
+    },
 };
 
 impl Execution<'_> {
@@ -72,7 +75,7 @@ impl Execution<'_> {
             Opcode::StringEq | Opcode::StringNotEq => {
                 let left = self.scratch.refs[r(instruction.b())];
                 let right = self.scratch.refs[r(instruction.c())];
-                let equal = self.string_equal(left, right)?;
+                let equal = string_equal(self.heap, self.cancel, left, right)?;
                 self.scratch.scalars[s(instruction.a())] =
                     u64::from(equal == (op == Opcode::StringEq));
             }

@@ -32,6 +32,7 @@ use super::{
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
+    strings::string_equal,
 };
 use crate::code::{ExecPc, PreparedFunc};
 #[cfg(feature = "jit-dump")]
@@ -289,6 +290,26 @@ impl<'image> Execution<'image> {
                         };
                     }
                     match keys::key(instruction.dispatch) {
+                        key @ (keys::IDENTITY_EQ | keys::IDENTITY_NOT_EQ) => {
+                            let same = registers.refs[instruction.b() as usize]
+                                == registers.refs[instruction.c() as usize];
+                            scalars!(instruction.a()) =
+                                u64::from(same == (key == keys::IDENTITY_EQ));
+                        }
+                        key @ (keys::STRING_EQ | keys::STRING_NOT_EQ) => {
+                            let left = registers.refs[instruction.b() as usize];
+                            let right = registers.refs[instruction.c() as usize];
+                            match string_equal(self.heap, self.cancel, left, right) {
+                                Ok(equal) => {
+                                    scalars!(instruction.a()) =
+                                        u64::from(equal == (key == keys::STRING_EQ))
+                                }
+                                Err(fault) => {
+                                    self.publish_pc(pc!());
+                                    return Err(fault);
+                                }
+                            }
+                        }
                         keys::ADD_F64 => float64!(FloatAdd),
                         keys::MUL_F64 => float64!(FloatMul),
                         keys::SUB_F64 => float64!(FloatSub),

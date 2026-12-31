@@ -2,7 +2,7 @@ mod aggregate;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::formatting::BuiltinFormat;
-use kagari_exec::abi::representation::SlotBank;
+use kagari_exec::{abi::representation::SlotBank, heap::TEXT_BATCH_BYTES};
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 use std::fmt::{self, Write};
 
@@ -117,25 +117,6 @@ impl Execution<'_> {
         Ok(())
     }
 
-    pub(super) fn string_equal(&self, left: GcSlot, right: GcSlot) -> Result<bool, Fault> {
-        let a = self.string_input(left)?;
-        let b = self.string_input(right)?;
-        if left == right {
-            return Ok(true);
-        }
-        if a.len() != b.len() {
-            return Ok(false);
-        }
-        if a.len() == 1 {
-            return Ok(a.as_bytes()[0] == b.as_bytes()[0]);
-        }
-        compare_utf8(a, b, || {
-            // Only check cancellation while borrowing immutable string bytes.
-            self.check_cancel()
-        })
-        .map(|order| order.is_eq())
-    }
-
     pub(super) fn concat_strings(
         &mut self,
         frame: CallFrame,
@@ -209,6 +190,36 @@ impl Execution<'_> {
         // Literal allocations are leased by the current image lineage.
         Ok(unsafe { self.heap.string(slot) }?)
     }
+}
+
+#[inline]
+pub(super) fn string_equal(
+    heap: &GcHeap,
+    cancel: &CancellationToken,
+    left: GcSlot,
+    right: GcSlot,
+) -> Result<bool, Fault> {
+    // SAFETY: both operands are rooted by the verified register bank or
+    // leased literals. Neither validation nor cancellation can collect.
+    let (a, b) = unsafe { (heap.string(left)?, heap.string(right)?) };
+    if left == right {
+        return Ok(true);
+    }
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    if a.len() == 1 {
+        return Ok(a.as_bytes()[0] == b.as_bytes()[0]);
+    }
+    if a.len() <= TEXT_BATCH_BYTES {
+        return Ok(a == b);
+    }
+    equal_long(cancel, a, b)
+}
+
+#[inline(never)]
+fn equal_long(cancel: &CancellationToken, a: &str, b: &str) -> Result<bool, Fault> {
+    compare_utf8(a, b, || check_execution_cancel(cancel)).map(|order| order.is_eq())
 }
 
 enum StringInput<'a> {
@@ -335,7 +346,10 @@ fn string_len(text: &str) -> Result<u32, Fault> {
 #[cfg(test)]
 mod tests {
     use kagari_base::cancellation::CancellationToken;
+    use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
     use std::sync::Arc;
+
+    use super::string_equal;
 
     use crate::{
         code::{
@@ -361,15 +375,54 @@ mod tests {
             let nul = StringLiteralPool::default().intern("\0").unwrap();
             for (text, equal) in [("\0", true), ("a", false), ("", false)] {
                 let other = ShortLiteral::lookup(text).unwrap().slot();
-                assert_eq!(execution.string_equal(nul.slot(), other).unwrap(), equal);
+                assert_eq!(
+                    string_equal(execution.heap, &cancel, nul.slot(), other).unwrap(),
+                    equal
+                );
             }
             for left in [GcSlot::NULL, literal.slot()] {
                 assert!(matches!(
-                    execution.string_equal(left, GcSlot::NULL),
+                    string_equal(execution.heap, &cancel, left, GcSlot::NULL),
                     Err(Fault::Heap(GcError::InvalidSlot))
                 ));
             }
         });
+    }
+
+    #[test]
+    fn only_equal_prefixes_beyond_the_first_batch_poll() {
+        let cancel = CancellationToken::default();
+        cancel.cancel();
+        let pool = StringLiteralPool::default();
+        let mut heap = GcHeap::new();
+        for n in [0, 1, 4095, 4096, 4097] {
+            let text = "x".repeat(n);
+            let literal = pool.intern(&text).unwrap();
+            let mut builder = StringBuilder::new(n as u32).unwrap();
+            builder.push(&text);
+            let other = heap.finish_string(builder).unwrap();
+            let left = literal.slot();
+            assert_ne!(left, other);
+            assert!(string_equal(&heap, &cancel, left, left).unwrap());
+            let result = string_equal(&heap, &cancel, left, other);
+            if n > 4096 && EXECUTION_CANCELLATION {
+                assert!(matches!(result, Err(Fault::Cancelled)));
+            } else {
+                assert!(result.unwrap());
+            }
+        }
+        let a = pool.intern(&"a".repeat(4097)).unwrap();
+        for index in [4095, 4096] {
+            let mut text = "a".repeat(4097);
+            text.replace_range(index..=index, "b");
+            let b = pool.intern(&text).unwrap();
+            let result = string_equal(&heap, &cancel, a.slot(), b.slot());
+            if index == 4096 && EXECUTION_CANCELLATION {
+                assert!(matches!(result, Err(Fault::Cancelled)));
+            } else {
+                assert!(!result.unwrap());
+            }
+        }
     }
 
     #[test]
