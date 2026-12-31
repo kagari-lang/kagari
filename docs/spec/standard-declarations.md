@@ -33,6 +33,12 @@ Array literals construct builtin fixed-length arrays independently of Std.
 Script collections and cursors, math, random streams, JSON, debugging and
 separately selected text output. [Structured logging](builtins.md#structured-logs)
 is an independent group, not part of the six-group `stdlib` profile.
+
+For CLI artifact execution, demand comes from the entire independently
+verified executable closure, including installed Native and storage contracts
+even without a surviving call or an active publication. Select only authorized
+groups and their authorized dependencies. This does not narrow the SDK's
+explicit installation or its authority for subsequent publication.
 The collections use private fields and the same
 [backing storage](builtins.md#backing-storage-and-guards) as other Script code.
 

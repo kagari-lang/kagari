@@ -234,6 +234,10 @@ lock it refreshes a convenience copy such as `server.kapp`, then any explicit
 `-o` copy. Keep explicit outputs outside the managed store. Use paths from
 one report together and copy them before cleaning if they must outlive the
 build. Running an existing artifact never searches these directories.
+After complete independent verification, `kg run` installs only the required
+[Std groups](standard-declarations.md) and their dependencies. It supplies
+output and Log sinks only with their respective groups. A Core-only delivery
+installs no Std groups; file names and source imports cannot authorize more.
 
 A failed export returns a nonzero status with `KG_OUTPUT` and the destination.
 The committed products remain available under their immutable paths. Retry

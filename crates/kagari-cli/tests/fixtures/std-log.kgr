@@ -1,0 +1,5 @@
+use std::log;
+
+fn main() {
+    log::info("ready").expect("log delivery");
+}

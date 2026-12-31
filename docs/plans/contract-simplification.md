@@ -2,7 +2,7 @@
 
 ## Status and links
 
-- **Status:** Active user-authorized multi-phase plan (**Phases 3–7** ready
+- **Status:** Active user-authorized multi-phase plan (**Phases 4–7** ready
   for phased implementation; **Phases 8–9** measurement-gated follow-ups).
 - **Related proposals:** [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Host interop and async](proposals/host-interop-and-async.md),
@@ -27,8 +27,6 @@ Remove high-cost over-strict internal rules without weakening Kagari's
 memory safety, Host capability authority, hot-reload continuity or zero-trust
 external artifact verification:
 
-2. **CLI demand-driven Std selection (Phase 3):** stop installing unused Std
-   groups for CLI .kbc runs.
 3. **Concrete Host diagnostics & two-proof `no_host_handles` cliff removal
    (Phases 4–6):** catch concrete direct/tuple-exposed Host storage in Sema
    and eliminate actor-wide fast-path collapse once any Host handle is issued.
@@ -52,19 +50,6 @@ external artifact verification:
   objects from parked GC root sets.
 
 ## Key decisions and invariants
-
-### 2. CLI provider selection (Phase 3)
-
-- **Phase 3 (CLI demand-driven Std selection):** in
-  [`kagari-cli/src/compact.rs`](../../crates/kagari-cli/src/compact.rs),
-  completely verify the external `.kbc`/`.kapp` first, extract required
-  installed provider groups from its full verified executable closure
-  (preserving eliminated-call and dormant-publication Native/storage
-  contracts), intersect with the CLI-authorized provider set, close
-  dependencies via [`selection.rs`](../../crates/kagari-stdlib/src/selection.rs),
-  and supply matching output/Log options to
-  [`portable.rs`](../../crates/kagari-stdlib/src/portable.rs). Leave SDK
-  installation and reload authority unchanged.
 
 ### 3. Concrete Host diagnostics and split Host-free proofs (Phases 4–6)
 
@@ -131,7 +116,7 @@ external artifact verification:
 
 ## Remaining steps and acceptance
 
-Execute Phases 3–7 in order, one independently reviewable commit per phase,
+Execute Phases 4–7 in order, one independently reviewable commit per phase,
 updating owning specs before behavior changes and running local acceptance
 (`check_structure.py`, `check_docs.py`, `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`)
@@ -139,7 +124,6 @@ plus targeted regressions at every checkpoint.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **3** | CLI demand-driven Std provider selection | Genuinely Std-free CLI `.kbc` installs zero Std groups; required groups + dependency closure + output/Log options verified; eliminated-call/dormant-publication contracts & SDK installation unchanged. |
 | **4** | Layout-independent Sema concrete Host diagnostics (`host-interop.md`) | Direct & tuple-nested concrete Host in Script structs/enums/statics/non-empty arrays/repeats rejected in Sema; generic definitions, `Option<Host>`/`Result<Host, E>` signatures, temporary tuples & empty `[]` valid; runtime `HostStorage` effect-before-trap (`21..24`, failed static init, source-free Compact) preserved via generic/source-free fixtures. |
 | **5** | Proof A ordinary-storage reuse across VM stores, enum construction & JIT `ArrayRepeatRef` (`bytecode.md`, `jit.md`) | Host issuance no longer disables proven-safe VM stores, `DirectRef`/`NestedEnum` or JIT `repeat_ref`; `PreparedInstruction` remains 12 B; AArch64 `segment.s` synced; `vm/tests/host.rs:986–1019` updated to use valid potentially Host-bearing carriers while keeping dynamic guard tests. |
 | **6** | Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & `check_parkable` | Pure-script closures scalar-replace with live `HostHandle`s; recursive Host-free types proven; `Cell`/open `Interface`/unknown closure/mutable alias stay dynamic; parked GC roots keep all Host-free edges; hot-reload patch recomputes changed closure proofs without leaking across versions. |

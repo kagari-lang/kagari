@@ -1,11 +1,22 @@
 #[cfg(feature = "jit")]
 use super::{JitMode, link, runtime_engine};
+use super::{LinkError, artifact_groups, install, installation_options};
 use crate::{Cli, CliError, args::DisassemblyMode, delivery::Delivery, disassembly, run_cli};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::{
     artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, encode_unverified},
+    program::{
+        CompactProgram, ModuleRef,
+        contract::{Key, Layout, Native, ServiceRole, Shape, nominal},
+    },
+    verify::VerifiedCompactProgram,
     word::CompactOp,
 };
+use kagari_stdlib::selection::StdModule;
+use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{
     ffi::OsStr,
     fs,
@@ -51,6 +62,148 @@ impl Drop for Directory {
     }
 }
 
+fn assert_groups(program: &VerifiedCompactProgram, expected: &[StdModule]) {
+    let selected = artifact_groups(program);
+    assert_eq!(selected.iter().collect::<Vec<_>>(), expected);
+    let options = installation_options(selected);
+    assert_eq!(options.output.is_some(), expected.contains(&StdModule::Io));
+    #[cfg(feature = "full-stdlib")]
+    assert_eq!(options.log.is_some(), expected.contains(&StdModule::Log));
+}
+
+fn build(dir: &Directory, text: &str) -> CompactArtifact {
+    let source = dir.0.join("main.kgr");
+    fs::write(&source, text).unwrap();
+    cli(&["build".as_ref(), source.as_os_str()]).unwrap();
+    fs::remove_file(&source).unwrap();
+    let bytes = fs::read(source.with_extension("kbc")).unwrap();
+    CompactArtifact::from_bytes(&bytes, &Default::default()).unwrap()
+}
+
+#[test]
+fn artifact_groups_close_random_over_collections() {
+    let dir = Directory::new();
+    let random = build(&dir, include_str!("../../tests/fixtures/std-random.kgr"));
+    let collections = StdModule::Collections.owners();
+    assert!(
+        !random
+            .program()
+            .program()
+            .modules
+            .iter()
+            .flat_map(|m| &m.native_imports)
+            .any(|import| collections.contains(import.instance.module()))
+    );
+    assert_groups(
+        random.program(),
+        &[StdModule::Collections, StdModule::Random],
+    );
+    let path = dir.0.join("main.kbc");
+    assert_eq!(cli(&["run".as_ref(), path.as_os_str()]).unwrap(), 42);
+}
+
+// Keep the scalar entry untouched: root -> companion -> empty binding owner.
+fn dormant(dir: &Directory, group: &str) -> CompactProgram {
+    let scalar = build(dir, SCALAR);
+    assert_groups(scalar.program(), &[]);
+    let mut draft = scalar.program().program().clone();
+    assert_eq!(draft.modules.len(), 1);
+    let mut empty = draft.modules[0].clone();
+    empty.exports.clear();
+    empty.constants.clear();
+    let mut provider = empty.clone();
+    provider.realization_of = Some(empty.package().clone());
+    provider.identity = ModuleIdentity::new("kagari-std", [group]).unwrap();
+    let mut dependency = empty;
+    dependency.identity = ModuleIdentity::new("adapter", ["bridge"]).unwrap();
+    dependency.dependencies.push(ModuleRef::new(2));
+    draft.modules[0].dependencies.push(ModuleRef::new(1));
+    draft.modules.extend([dependency, provider]);
+    draft
+}
+
+#[test]
+fn artifact_groups_bind_dormant_contracts_not_module_names() {
+    let dir = Directory::new();
+    let cancel = CancellationToken::default();
+    let mut draft = dormant(&dir, "math");
+    assert_groups(
+        &VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap(),
+        &[],
+    );
+
+    // No body calls gcd. Only the companion package retains its binding.
+    let mut instance = draft.functions[0].identity.clone();
+    let owner = DefinitionId::root(draft.modules[2].identity.clone()).unwrap();
+    instance.declaration = owner.child(DefinitionKind::Function, "gcd", 0).unwrap();
+    draft.modules[1].native_imports.push(Native {
+        instance,
+        access: Visibility::Public,
+        signature: Signature {
+            params: vec![Ty::builtin(BuiltinType::I64); 2],
+            result: Ty::builtin(BuiltinType::U64),
+        },
+        receiver_access: None,
+        callbacks: vec![],
+        result_adapter: None,
+    });
+    let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
+    assert_groups(&verified, &[StdModule::Math]);
+    let artifact = CompactArtifact::from_verified(verified, &cancel).unwrap();
+    let packages = artifact.to_packages(&cancel).unwrap();
+    assert_eq!(packages.len(), 2);
+    let root = dir.0.join("main.kbc");
+    let dep = dir.0.join("adapter.kbc");
+    fs::write(&root, &packages[0].bytes).unwrap();
+    fs::write(&dep, &packages[1].bytes).unwrap();
+    assert_eq!(
+        cli(&[
+            "run".as_ref(),
+            root.as_os_str(),
+            "--dep".as_ref(),
+            dep.as_os_str()
+        ])
+        .unwrap(),
+        42
+    );
+    let app = dir.0.join("main.kapp");
+    fs::write(&app, artifact.to_application_bytes(&cancel).unwrap()).unwrap();
+    assert_eq!(cli(&["run".as_ref(), app.as_os_str()]).unwrap(), 42);
+}
+
+#[test]
+fn artifact_groups_limit_storage_only_demand_to_cli_authority() {
+    let cancel = CancellationToken::default();
+    let mut draft = dormant(&Directory::new(), "log");
+    let log = draft.modules[2].identity.clone();
+    let owner = DefinitionId::root(log.clone()).unwrap();
+    let id = owner
+        .child(DefinitionKind::NativeType, "Opaque", 0)
+        .unwrap();
+    draft.modules[2].layouts.push(Layout {
+        access: Visibility::Public,
+        shape: Shape::Service {
+            ty: Ty::native_object(nominal(&id, &[])),
+            binding: Key {
+                owner: log,
+                symbol: "Opaque".into(),
+                arguments: vec![],
+            },
+            role: ServiceRole::Traced,
+        },
+    });
+    let storage = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+    #[cfg(feature = "full-stdlib")]
+    assert_groups(&storage, &[StdModule::Log]);
+    #[cfg(not(feature = "full-stdlib"))]
+    assert_groups(&storage, &[]);
+    // Even an authorized group cannot supply an invented storage binding.
+    let engine = install(artifact_groups(&storage), &cancel).unwrap();
+    assert!(
+        matches!(engine.link(storage, &cancel), Err(LinkError::NativeStorage(actual)) if actual == id)
+    );
+}
+
 #[test]
 fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     let dir = Directory::new();
@@ -70,6 +223,7 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     let cancel = CancellationToken::default();
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(decoded.source_package().is_none());
+    assert_groups(decoded.program(), &[StdModule::Io]);
     let mut draft = decoded.program().program().clone();
     let main = draft
         .functions
@@ -128,6 +282,11 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     };
     assert!(cached.verify(kind, NonZeroUsize::MIN, &cancel).is_err());
     fs::write(&artifact, cached.root).unwrap();
+    let error = cli(&["run".as_ref(), artifact.as_os_str()]).unwrap_err();
+    assert!(
+        error.to_string().contains("cannot load Compact artifact"),
+        "{error}"
+    );
     let mut rejected = Vec::new();
     let error = disassembly::run_with_writer(&artifact, &[], &mode, &mut rejected).unwrap_err();
     assert!(

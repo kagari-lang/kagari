@@ -25,9 +25,15 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_runtime::compact::{Engine, LinkError, Program};
 #[cfg(feature = "full-stdlib")]
-use kagari_stdlib::{log, selection::StdModule};
-use kagari_stdlib::{portable, selection::Selection};
-use std::path::{Path, PathBuf};
+use kagari_stdlib::log;
+use kagari_stdlib::{
+    portable,
+    selection::{Selection, StdModule},
+};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 #[cfg(feature = "full-stdlib")]
 use std::{
     io::{self, Write},
@@ -66,18 +72,50 @@ pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession
 }
 
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
-    portable::install(
-        groups(),
-        portable::InstallationOptions {
-            output: Some(output_bindings()),
-            #[cfg(feature = "full-stdlib")]
-            log: Some(Arc::new(Stderr)),
-            ..Default::default()
-        },
-        cancel,
-    )
-    .map(|providers| providers.into_engine())
-    .map_err(|error| embedding_error(EmbeddingError::Registration { error }))
+    install(groups(), cancel)
+}
+
+fn artifact_groups(verified: &VerifiedCompactProgram) -> Selection {
+    let authorized: BTreeMap<_, _> = groups()
+        .iter()
+        .flat_map(|group| group.owners().into_iter().map(move |owner| (owner, group)))
+        .collect();
+    // B2 binds the whole directory, even after call elimination or before
+    // publication. An importer or a module name alone requires no adapter.
+    verified
+        .program()
+        .modules
+        .iter()
+        .flat_map(|module| {
+            let natives = module
+                .native_imports
+                .iter()
+                .map(|import| import.instance.module());
+            let storage = module.layouts.iter().filter_map(|layout| {
+                layout.native_storage()?;
+                Some(layout.declaration()?.module())
+            });
+            natives.chain(storage)
+        })
+        .filter_map(|owner| authorized.get(owner).copied())
+        .collect()
+}
+
+fn installation_options(selection: Selection) -> portable::InstallationOptions {
+    portable::InstallationOptions {
+        output: selection.contains(StdModule::Io).then(output_bindings),
+        #[cfg(feature = "full-stdlib")]
+        log: selection
+            .contains(StdModule::Log)
+            .then(|| Arc::new(Stderr) as Arc<dyn log::Sink>),
+        ..Default::default()
+    }
+}
+
+fn install(selection: Selection, cancel: &CancellationToken) -> Result<Engine, CliError> {
+    portable::install(selection, installation_options(selection), cancel)
+        .map(|providers| providers.into_engine())
+        .map_err(|error| embedding_error(EmbeddingError::Registration { error }))
 }
 
 pub(crate) fn run_source(
@@ -203,7 +241,7 @@ pub(crate) fn run_artifact(
             ),
         ));
     }
-    let engine = runtime_engine(&cancel)?;
+    let engine = install(artifact_groups(&program), &cancel)?;
     let program = link(engine, program, jit, &cancel)?;
     entry::announce(path, options)?;
     entry::run(&program, false, &cancel)

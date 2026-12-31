@@ -1,0 +1,5 @@
+use std::random::Rng;
+
+fn main() -> i32 {
+    Rng::from_seed(7).range_i64(42, 43) as i32
+}
