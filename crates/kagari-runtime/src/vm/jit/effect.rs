@@ -166,6 +166,9 @@ impl Execution<'_> {
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
         match instruction.opcode() {
+            Opcode::CallNative if self.can_copy_slice(frame, instruction) => {
+                return self.finish_slice::<true>(frame, instruction);
+            }
             Opcode::MoveRef
             | Opcode::MoveToOutRef
             | Opcode::MoveToOutScalar

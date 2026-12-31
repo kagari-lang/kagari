@@ -388,7 +388,8 @@ estimate for reaching or crossing this threshold. A zero estimate
 can defer collection until the next poll after the allocation.
 Before a known allocation the
 [hard limit](../spec/runtime.md#collection-pressure-and-failure)
-allows exact fit. Drain any committed sweep under hard pressure.
+allows exact fit. Under [hard pressure](gc.md#pacing-and-resource-limits),
+stop Sweep at the first fit. Mark can try one Minor between old steps.
 In Idle, if the request fits alongside all old storage and a Major
 cannot be due even at complete young survival, try one Minor. Check
 the resulting charge. If more space is needed, run a fresh full trace
@@ -409,7 +410,8 @@ During Mark and Sweep the next wakeup is the earlier of young pressure
 and a step allowance. Each 256 KiB of normal allocation schedules up to
 49,152 old slots or 2,048 storage owners. Each examined page or individual
 block uses one unit of sweep work regardless of survival.
-Run the first sweep slice when marking finishes. A sweep earns at most
+Use [remaining steps](gc.md#pacing-and-resource-limits) on the first sweep
+slice when marking finishes. Sweep work earns at most
 one byte of allocation per four bytes examined. For example, examining
 2,048 individual 16-byte blocks earns 8 KiB. Using the full 256 KiB
 would let a stream of tiny objects outgrow the sweep.
@@ -763,14 +765,14 @@ with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
 
-Individually allocated physical reference tails carry one zeroed byte
+Physical reference tails of at least 64 slots carry one zeroed byte
 per 64 slots after the final element. On 64-bit hosts 63 slots fit a
 512-byte page class, and 64 cost 528 bytes including card and padding.
 Moves log the destination, even if it aliases the source. A swap marks
 both cards. For example, writing slot 0 then slot 128 registers the
 parent once and dirties cards 0 and 2. A failed append leaves the write
 committed and requires full collection, including clearing unlogged
-cards in surviving arrays. Page arrays and scalar tails have no cards.
+cards in surviving arrays. Shorter arrays and scalar tails have no cards.
 
 On 64-bit targets fixed arrays and Buffers whose enum elements have
 empty cases and at most one bool, char or recursively compact enum

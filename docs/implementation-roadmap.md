@@ -168,6 +168,8 @@ only helper calls) with low-heap, stripped and non-inlined controls:
 - **26 · W3 & GC:** at equal live roots measure surviving allocations, page
   reuse, sparse pages, pauses and the 512→520 B transition under W6 before
   considering any heap redesign.
+  [G3](performance/gc-storage.md#g3) remains open for Richards barrier cost
+  and single-slot churn. Track the CD slowdown separately.
 
 Keep VL5 snapshot/replacement controls on `value struct` (ordinary structs keep
 shared identity). Capture-cell elimination, wide `Particle` reads and 128/129

@@ -728,6 +728,21 @@ pub struct BitmapSlot {
     pub counter: Option<u16>,
 }
 
+/// One runtime-derived row per supported repeat length. All offsets
+/// refer to the active heap except the optional bank counter (zero if absent).
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct RepeatSlot {
+    pub header: u64,
+    pub stride: u16,
+    pub live: u16,
+    pub base: u16,
+    pub free: u16,
+    pub counter: u16,
+}
+
+pub const REPEAT_SLOTS: usize = 16;
+
 /// Sealed computation selected for the original call and result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstalledOp {
@@ -761,7 +776,7 @@ pub enum InstalledOp {
     Write(ArrayKind),
     /// A canonical immediate from the root bank creates no managed edge.
     WritePacked(PackedEnum),
-    /// A shared empty or single-byte string, otherwise replay the original slice.
+    /// A shared empty or single-byte string, otherwise a fresh UTF-8 copy.
     StringSlice,
     /// Linked immediate roots in Less, Equal, Greater order.
     StringCompare([usize; 3]),
@@ -1595,7 +1610,7 @@ pub struct JitVmCtx {
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
     /// Pure builtin hash. Takes no execution state and cannot observe roots.
     pub hash_scalar: extern "C" fn(ScalarHash, u64) -> u64,
-    /// Active, unbounded actor only. Immutable short strings in heap layout.
+    /// Active installation only. Immutable short strings in heap layout.
     /// A null table requires the ordinary checked slice.
     pub short_text: *const u8,
     /// Allocate a fresh vacant Buffer. Null leaves the call untouched.
@@ -1633,6 +1648,9 @@ pub struct JitVmCtx {
     /// a side-effect-free miss. Root a non-null result before any transfer.
     /// The leaf cannot collect.
     pub repeat_ref: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut u8>,
+    /// Null disables inline repeats. Otherwise the immutable table covers
+    /// lengths 0..REPEAT_SLOTS and follows the same loan as fixed bitmaps.
+    pub repeat_slots: *const RepeatSlot,
     /// Borrow a complete immutable UTF-8 tail without reentry or collection.
     /// Decoding reports an invalid byte offset as u64::MAX.
     pub decode_char: unsafe extern "C" fn(*const u8, usize, u64) -> u64,
@@ -1651,6 +1669,9 @@ pub struct JitVmCtx {
     /// Installed only for a scheduled actor on a mapped private invocation.
     pub stress_probe: Option<preflight::Probe>,
     pub stress_stop: Option<preflight::Stop>,
+    /// Copy a checked UTF-8 range into existing storage without collection.
+    /// Null leaves the claim untouched. Root a hit before any transfer.
+    pub copy_slice: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut u8>,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference

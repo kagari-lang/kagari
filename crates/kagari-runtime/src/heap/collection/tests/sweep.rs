@@ -166,7 +166,16 @@ fn pressure_drains_before_retracing_and_retries_an_unlogged_store() {
         assert_eq!(heap.check_allocation(garbage), Err(GcError::LimitExceeded));
         heap.fail_mark_growth = true;
         heap.collect_due(&[array], garbage).unwrap();
-        assert!(heap.fail_mark_growth, "drain alone freed the exact charge");
+        assert!(heap.fail_mark_growth, "one block freed the exact charge");
+        // The 65-slot array is a frozen page on 32-bit hosts and an
+        // individual block on 64-bit hosts. Neither has been swept.
+        assert!(heap.phase.sweeping());
+        assert_eq!(
+            heap.phase.frozen_blocks(),
+            usize::from(size_of::<GcSlot>() == 8)
+        );
+        assert_eq!(heap.reservation_ceiling(), retained - 1);
+        heap.sweep_stop(&[array], Stop::DrainSweep).unwrap();
         heap.fail_mark_growth = false;
         assert_eq!(
             heap.check_allocation(garbage + 1),
@@ -179,48 +188,127 @@ fn pressure_drains_before_retracing_and_retries_an_unlogged_store() {
         // Frozen liveness includes floating. Re-evaluate current roots.
         heap.collect_due(&[array], garbage).unwrap();
         assert_eq!(heap.live_bytes(), retained);
-        heap.minor(&[array]).unwrap();
+        // A missing write record overrides the same first-block fit.
+        // The failed fresh trace must preserve that physical refund.
+        let expired = heap.alloc_leaf(0, &[23; 80]).unwrap();
+        heap.minor(&[array, expired]).unwrap();
         heap.start_mark(&[array], 65).unwrap();
+        heap.max_live_bytes += garbage;
         let child = heap.alloc_leaf(0, &[53; 80]).unwrap();
         heap.fail_next_dirty_append();
         heap.array_set_ref(array, 64, child).unwrap();
         heap.fail_mark_growth = true;
         assert_eq!(
-            heap.collect_due(&[array], 0),
+            heap.collect_due(&[array], garbage),
             Err(GcError::AllocationFailure)
         );
+        assert_eq!(heap.live_bytes(), retained + garbage);
         assert!(!heap.phase.sweeping());
         assert_eq!(heap.reservation_ceiling(), 0);
         assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [0, 1]);
         assert!(!child.ptr().unwrap().is_old());
-        heap.collect_due(&[array], 0).unwrap();
+        heap.collect_due(&[array], garbage).unwrap();
         assert_eq!(heap.array_ref(array, 64), Ok(child));
         assert_eq!(heap.scalars(child).unwrap(), [53; 80]);
         assert_eq!(array.ptr().unwrap().card_bytes().unwrap(), [0, 0]);
-        assert_eq!(heap.live_bytes(), heap.max_live_bytes);
+        assert_eq!(heap.live_bytes(), retained + garbage);
+        assert_eq!(heap.check_allocation(garbage), Ok(()));
         assert!(heap.reservation_ceiling() > 0);
+    }
+}
+
+#[test]
+fn repeated_pressure_stops_at_first_physical_fit_and_keeps_overdue_work() {
+    let mut heap = GcHeap::new();
+    let old: Vec<_> = (0..4)
+        .map(|i| heap.alloc_leaf(0, &[i; 64]).unwrap())
+        .collect();
+    let block = heap.live_bytes() / old.len();
+    // SAFETY: only the last old block and the new roots remain live.
+    // Each replacement is published before the next pressure stop.
+    unsafe {
+        heap.minor(&old).unwrap();
+        let mut roots = vec![old[3]];
+        heap.start_mark(&roots, 1).unwrap();
+        heap.set_young_budget(16);
+        roots.push(heap.alloc_leaf(0, &[19]).unwrap());
+        heap.alloc_leaf(0, &[20]).unwrap();
+        heap.max_live_bytes = heap.live_bytes();
+        for remaining in [2, 1] {
+            // First skip one live owner, then stop after exactly one death.
+            let debt = heap.live_bytes() - heap.next_threshold;
+            assert!(debt > 0);
+            heap.collect_due(&roots, block).unwrap();
+            assert_eq!(heap.phase.frozen_blocks(), remaining);
+            assert_eq!(heap.live_bytes(), heap.max_live_bytes - block);
+            assert_eq!(heap.baseline, (remaining + 1) * block);
+            assert_eq!(heap.major_retained, heap.baseline);
+            assert_eq!(heap.live_bytes() - heap.next_threshold, debt);
+            assert!(heap.collection_due());
+            assert!(!roots[1].ptr().unwrap().is_old());
+            assert_eq!(heap.check_allocation(block), Ok(()));
+            assert_eq!(
+                heap.check_allocation(block + 1),
+                Err(GcError::LimitExceeded)
+            );
+            roots.push(heap.alloc_leaf(0, &[31; 64]).unwrap());
+        }
+        heap.collect(&roots).unwrap();
+        assert_eq!(heap.live_bytes(), 3 * block + 16);
+        assert_eq!(heap.scalars(roots[0]).unwrap(), [3; 64]);
+        assert_eq!(heap.scalars(roots[1]).unwrap(), [19]);
+    }
+}
+
+#[test]
+fn pressure_leaves_the_next_dead_page_frozen() {
+    let mut heap = GcHeap::new();
+    let stride = SLOT_SIZES[0];
+    let slots = (PAGE_BYTES - DATA_OFFSET) / stride;
+    let old: Vec<_> = (0..3 * slots)
+        .map(|_| heap.alloc_leaf(0, &[7]).unwrap())
+        .collect();
+    // SAFETY: all old roots expire at freeze. Only the new leaf is
+    // inspected after the remaining pages are drained.
+    unsafe {
+        heap.minor(&old).unwrap();
+        heap.start_mark(&[], 1).unwrap();
+        heap.max_live_bytes = heap.live_bytes();
+        heap.collect_due(&[], slots * stride + 1).unwrap();
+        assert!(heap.phase.sweeping());
+        assert_eq!(heap.live_bytes(), slots * stride);
+        let young = heap.alloc_leaf(0, &[33]).unwrap();
+        heap.collect(&[young]).unwrap();
+        assert_eq!(heap.live_bytes(), stride);
+        assert_eq!(heap.scalars(young).unwrap(), [33]);
     }
 }
 
 #[cfg(feature = "gc-stress")]
 #[test]
 fn stress_request_at_exact_drain_fit_still_traces_current_roots() {
-    let mut heap = GcHeap::new();
-    let dead = heap.alloc_leaf(0, &[1; 64]).unwrap();
-    let frozen = heap.live_bytes();
-    // SAFETY: the first root expires at Major start. The new young leaf
-    // is also unreachable, but the pending sweep cannot collect it.
-    unsafe {
-        heap.minor(&[dead]).unwrap();
-        heap.start_mark(&[], 1).unwrap();
-        heap.alloc_leaf(0, &[2]).unwrap();
-        heap.max_live_bytes = heap.live_bytes();
-        heap.stress = Some(Stress::new(Schedule::Every(NonZeroU64::MIN)));
-        poll_heap(&mut heap, &[], frozen).unwrap();
+    for owners in [1, 2] {
+        let mut heap = GcHeap::new();
+        let dead: Vec<_> = (0..owners)
+            .map(|_| heap.alloc_leaf(0, &[1; 64]).unwrap())
+            .collect();
+        let request = heap.live_bytes() / owners;
+        // SAFETY: the old roots expire at Major start. The new young leaf
+        // is also unreachable, but the pending sweep cannot collect it.
+        unsafe {
+            heap.minor(&dead).unwrap();
+            heap.start_mark(&[], 1).unwrap();
+            heap.alloc_leaf(0, &[2]).unwrap();
+            heap.max_live_bytes = heap.live_bytes();
+            heap.stress = Some(Stress::new(Schedule::Every(NonZeroU64::MIN)));
+            poll_heap(&mut heap, &[], request).unwrap();
+        }
+        let stats = heap.stress.as_ref().unwrap().statistics();
+        assert_eq!((stats.requested, stats.completed, stats.minors), (1, 1, 1));
+        assert_eq!(stats.sweeping_minors, (owners - 1) as u64);
+        assert_eq!(heap.phase.frozen_blocks(), owners - 1);
+        assert_eq!(heap.live_bytes(), (owners - 1) * request);
     }
-    let stats = heap.stress.as_ref().unwrap().statistics();
-    assert_eq!((stats.requested, stats.completed, stats.minors), (1, 1, 1));
-    assert_eq!(heap.live_bytes(), 0);
 }
 
 #[test]
@@ -238,7 +326,7 @@ fn string_poll_freezes_the_last_hole_before_selecting_a_slot() {
             8,
             |heap, _| {
                 heap.minor(&roots)?;
-                heap.start_mark(&roots, 1)
+                heap.start_mark(&roots, 1).map(|_| ())
             },
             |heap, mut out| {
                 assert!(heap.phase.sweeping());
@@ -296,7 +384,7 @@ fn native_preflight_freezes_the_old_page_before_a_single_publication() {
         let mut builder = NativeBuilder::new_with_poll(9, |bytes| {
             assert_eq!(bytes, 20);
             heap.minor(&roots)?;
-            heap.start_mark(&roots, 1)
+            heap.start_mark(&roots, 1).map(|_| ())
         })
         .unwrap();
         assert!(heap.phase.sweeping());

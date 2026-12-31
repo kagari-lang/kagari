@@ -9,6 +9,7 @@ use std::{
     mem::offset_of,
     ptr::{self, NonNull},
     slice,
+    sync::LazyLock,
 };
 
 use crate::{
@@ -21,7 +22,7 @@ use kagari_exec::{
         self, ArrayKind, BARRIER, HAS_PAYLOAD, LARGE as GC_LARGE, OLD, PAYLOAD_SHIFT, REMEMBERED,
         TAG_SHIFT,
     },
-    jit::AllocationLayout,
+    jit::{AllocationLayout, REPEAT_SLOTS, RepeatSlot},
     layout::storage::PackedEnum,
 };
 
@@ -240,12 +241,12 @@ impl GcHeap {
                 }
                 let len = (scalars / 2).try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Wide, len).ok()?;
-                (shape.payload, shape.header(false))
+                (shape.allocation().ok()?, shape.header(false))
             }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
-                (shape.payload, shape.header(false))
+                (shape.allocation().ok()?, shape.header(false))
             }
         };
         if !matches!(tail, NativeTail::WideArray)
@@ -270,6 +271,28 @@ impl GcHeap {
                 _ => Self::bitmap(class),
             },
         })
+    }
+
+    /// Derive immutable rows once from the same native layout as literals.
+    /// The table contains no actor addresses. Reload the heap at each claim.
+    pub(crate) fn repeat_slots() -> *const RepeatSlot {
+        static ROWS: LazyLock<Option<[RepeatSlot; REPEAT_SLOTS]>> = LazyLock::new(|| {
+            let mut rows = [RepeatSlot::default(); REPEAT_SLOTS];
+            for (len, row) in rows.iter_mut().enumerate() {
+                let layout = GcHeap::native_layout(NativeTail::RefArray, [len, 0])?;
+                let bitmap = layout.bitmap?;
+                *row = RepeatSlot {
+                    header: layout.header,
+                    stride: bitmap.stride,
+                    live: bitmap.live,
+                    base: bitmap.base,
+                    free: bitmap.free,
+                    counter: bitmap.counter.unwrap_or(0),
+                };
+            }
+            Some(rows)
+        });
+        ROWS.as_ref().map_or(ptr::null(), |rows| rows.as_ptr())
     }
 
     /// A miss consumes neither weak metadata nor page storage.
@@ -1287,19 +1310,30 @@ pub(super) struct StringWriter {
 }
 
 impl StringWriter {
+    fn placement(len: u32, page_limit: usize) -> Result<Placement, GcError> {
+        let layout = Self::layout(len)?;
+        let class = if len as usize <= page_limit {
+            Classes::string_class(layout)
+        } else {
+            None
+        };
+        Ok(Placement::new(layout, class))
+    }
+
+    pub(super) fn native_page(len: u64) -> Option<usize> {
+        let len = u32::try_from(len).ok()?;
+        match Self::placement(len, INLINE_BYTES).ok()? {
+            Placement::Page { class } => Some(class),
+            Placement::Individual { .. } => None,
+        }
+    }
+
     pub(super) fn prepare<E: From<GcError>>(
         len: u32,
         page_limit: usize,
         poll: impl FnOnce(usize) -> Result<(), E>,
     ) -> Result<StringDraft, E> {
-        let placement = Self::layout(len).map(|layout| {
-            let class = if len as usize <= page_limit {
-                Classes::string_class(layout)
-            } else {
-                None
-            };
-            Placement::new(layout, class)
-        });
+        let placement = Self::placement(len, page_limit);
         // Preserve the pre-allocation safepoint even on layout overflow.
         poll(placement.as_ref().map_or(0, |p| p.bytes()))?;
         Ok(match placement? {

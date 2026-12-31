@@ -99,7 +99,7 @@ impl Inventory {
                 .checked_add(8)
                 .unwrap();
             assert!(base <= extent, "reference slots exceed physical allocation");
-            let carded = base > 512;
+            let carded = array.len >= 64;
             let bytes = if carded { array.len.div_ceil(64) } else { 0 };
             if unsafe { ptr.flags() } & LARGE != 0 {
                 let used = base.checked_add(bytes).unwrap();
@@ -439,6 +439,14 @@ impl Graph {
     /// No allocation or mutator access since the snapshot.
     pub(super) unsafe fn check_sweep(self, heap: &GcHeap, stop: Stop) {
         let inventory = self.check_unchanged(heap);
+        if let Stop::RecoverSweep(request) = stop
+            && heap.phase.sweeping()
+        {
+            assert!(
+                request <= heap.max_live_bytes - heap.live_bytes,
+                "recovery stopped short of physical fit"
+            );
+        }
         if matches!(stop, Stop::DrainSweep) {
             assert!(!heap.phase.sweeping(), "DrainSweep retained a sweep phase");
             assert!(inventory.frozen.is_empty());
@@ -612,6 +620,21 @@ mod tests {
             heap.start_mark(&roots, 1).unwrap();
             let graph = heap.snapshot(&roots, Collection::Minor).unwrap().unwrap();
             graph.check_sweep(&heap, Stop::DrainSweep);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "recovery stopped short of physical fit")]
+    fn detects_a_false_early_fit_with_the_same_live_graph() {
+        let mut heap = GcHeap::with_limit(16);
+        let roots = [heap.alloc_leaf(0, &[1]).unwrap()];
+        // SAFETY: the only page is still frozen. No mutation intervenes
+        // before simulating a premature recovery return one byte short.
+        unsafe {
+            heap.minor(&roots).unwrap();
+            heap.start_mark(&roots, 1).unwrap();
+            let graph = heap.snapshot(&roots, Collection::Minor).unwrap().unwrap();
+            graph.check_sweep(&heap, Stop::RecoverSweep(1));
         }
     }
 

@@ -94,12 +94,19 @@ an actor helper. Reborrowed heap pointers need renewal even on misses.
 * A closed [scalar leaf](../../crates/kagari-exec/src/abi/leaf.rs) has a
   process lifetime, exact carrier types and no access to actor state.
   It is not an arbitrary Rust callback or an offline import replacement.
-* For an eligible unlimited actor a short slice can borrow the immutable
-  empty/ASCII table. Prove ordered byte bounds before subtraction, UTF-8
-  boundaries for empty ranges and ASCII for one byte. At end only empty
-  is possible. Compare bytes then length using the linked ordering tags
-  and wrapper. Use a native compare only for a nonempty common extent
-  within one poll batch; route longer inputs to Runtime before reading.
+* For an installed direct [String slice](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/text.rs),
+  check ordered `u64` bounds and both UTF-8 boundaries before allocation.
+  Invalid ranges replay at the original call PC. Empty and single-byte
+  results use immutable leaves even under finite quotas. For example,
+  `"aé".slice(1, 3)` instead needs a 12-byte slot. Reacquire the source
+  after any [stress stop](gc.md#generated-reservations-and-stress).
+  The [copy leaf](../../crates/kagari-runtime/src/vm/jit/text.rs) fills a
+  free slot and checks cancellation before committing its header, bit
+  and charge. Cold pages, pressure and longer results use a rooted effect
+  with the ordinary Native placement and a single admission decision.
+* Compare bytes then length using the linked ordering tags and wrapper.
+  Use a native compare only for a nonempty common extent within one poll
+  batch. Route longer inputs to Runtime before reading.
 * Buffer construction passes a physical kind and full count. The allocator
   still checks the installed layout, width, charge, vacancy and initialization.
   Empty Buffers have identity. Guard and managed moves retain the slot,

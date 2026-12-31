@@ -36,10 +36,8 @@ impl Remembered {
             if count == 0 {
                 return;
             }
-            if flags & LARGE != 0 {
-                // SAFETY: only large reference arrays own cards.
-                unsafe { parent.dirty_cards(start, count) };
-            }
+            // SAFETY: this range belongs to a physical reference tail.
+            unsafe { parent.dirty_cards(start, count) };
         }
         if flags & REMEMBERED == 0 {
             // SAFETY: this old parent is absent from the current log.
@@ -77,18 +75,23 @@ impl Remembered {
 
     /// Full sweep rewrites individual survivors' flags and cards in place.
     /// Page sweep only touches promoted headers, so reset queued page slots here.
-    pub(super) fn consume(&mut self, collection: Collection) {
+    pub(super) fn consume(&mut self, collection: Collection) -> usize {
+        let mut cleared = 0;
         for parent in self.parents.drain(..) {
             // SAFETY: until consumption, all logged parents remain allocated.
             unsafe {
-                if collection == Collection::Minor {
-                    parent.clear_cards();
-                } else if parent.flags() & LARGE != 0 {
+                if collection == Collection::Full && parent.flags() & LARGE != 0 {
                     continue;
+                }
+                // A missing record requires resetting all surviving
+                // page arrays at sweep, including the logged subset.
+                if !self.full_required {
+                    cleared += parent.clear_cards();
                 }
                 parent.forget();
             }
         }
+        cleared
     }
 }
 

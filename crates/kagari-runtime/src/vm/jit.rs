@@ -12,9 +12,10 @@ mod preflight;
 mod projection;
 #[cfg(test)]
 mod recorder;
+mod text;
 
 #[cfg(feature = "jit-dump")]
-use crate::{compact::jit::InvocationEntry, heap::GcHeap, jit_metrics};
+use crate::{compact::jit::InvocationEntry, jit_metrics};
 use std::{
     any::Any,
     ffi::c_void,
@@ -62,7 +63,7 @@ use crate::{
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
     compact::jit::{BackendCounts, tier::NativeView},
-    heap::{GcSlot, storage::SHORT_TEXT},
+    heap::{GcHeap, GcSlot, storage::SHORT_TEXT},
     native::binding::{INVALID_OFFSET, NativeFault, NativeInvoker},
 };
 
@@ -408,9 +409,11 @@ impl<'drive> Execution<'drive> {
             context.closure_image = lease.descriptors.image_id();
             context.reserve = Some(reserve);
             context.repeat_ref = Some(repeat_ref);
+            context.repeat_slots = GcHeap::repeat_slots();
             context.new_buffer = Some(new_buffer);
             context.unit_leaf = Some(unit_leaf);
             context.short_text = SHORT_TEXT.as_ptr().cast();
+            context.copy_slice = Some(text::copy_slice);
         }
 
         if let Some(code) = bindings {

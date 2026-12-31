@@ -7,7 +7,10 @@ use crate::jit_metrics;
 use kagari_exec::jit::{BitmapSlot, JitBanks};
 use std::{alloc::Layout, mem::offset_of, ops::Range, ptr};
 
-use crate::heap::storage::{Block, GcPtr};
+use crate::heap::{
+    GcSlot,
+    storage::{Block, GcPtr, arrays::CARD_SLOTS},
+};
 
 use super::{GcError, GcHeap, collection::Collection};
 
@@ -587,10 +590,8 @@ impl Classes {
     }
 
     #[inline]
-    pub(super) fn existing(&mut self, class: usize) -> Option<GcPtr> {
-        let slot = self.0[class].slot(class)?;
-        self.consume_slot(class);
-        Some(slot)
+    pub(super) fn peek(&self, class: usize) -> Option<GcPtr> {
+        self.0[class].slot(class)
     }
 
     pub(super) fn allocate(&mut self, class: usize) -> Result<GcPtr, GcError> {
@@ -630,6 +631,34 @@ impl Classes {
             .iter()
             .map(|class| class.range(collection).len())
             .sum()
+    }
+
+    // A missing record may leave a dirty card even without a log entry.
+    // Only old, marked slots survive a fresh Full with a prior write.
+    pub(super) fn clear_surviving_cards(&self) -> usize {
+        let mut cleared = 0;
+        for (class, stride) in self.0.iter().zip(STRIDES) {
+            if stride < size_of::<GcSlot>() * CARD_SLOTS {
+                continue;
+            }
+            for page in &class.pages {
+                let header = page.header();
+                for word in 0..WORDS {
+                    let mut survivors = header.marked[word] & header.old[word];
+                    while survivors != 0 {
+                        let slot = word * MASK_BITS + survivors.trailing_zeros() as usize;
+                        // SAFETY: the page owns this initialized survivor.
+                        cleared += unsafe {
+                            page.block
+                                .slot_ptr(DATA_OFFSET + slot * stride)
+                                .clear_cards()
+                        };
+                        survivors &= survivors - 1;
+                    }
+                }
+            }
+        }
+        cleared
     }
 
     pub(super) fn sweep(

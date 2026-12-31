@@ -97,6 +97,21 @@ compare ordinal digests, charges and actual optimized hits after tracing.
 The Rust projection tests exercise callback loans under Miri separately
 from the generated closure row lookup, claim and publication.
 
+A dynamic reference repeat checks the full length, Host exclusion and
+source before indexing the active installation's immutable table for
+lengths zero through fifteen. Each row derives the array header and
+bitmap offsets from the same native layout as a fixed literal. Only a
+non-last free bit and checked charge below the wakeup permit an inline
+claim. Fill the complete tail before publishing the destination. The last
+bit still belongs to the allocator. A clean miss after stress preflight
+continues without scheduling the operation again.
+
+Installed direct String slices check both unsigned bounds and character
+boundaries before borrowing the input. After a collecting preflight,
+reacquire the input from the rooted window. A short page fill checks
+cancellation before publishing the header, bit and charge. A long slice
+keeps Native block placement. Invalid ranges retain the original fault PC.
+
 ## One write barrier
 
 After a committed mutable reference write, before any transfer, callback,
@@ -120,9 +135,10 @@ still allocated. No failure after a store may return a replayable leaf miss.
 
 ### Arrays and generated stores
 
-[ArrayLayout](../../crates/kagari-runtime/src/heap/storage/arrays.rs) selects
-individual storage before adding metadata. Only large reference arrays and
-Buffers append one initially zero byte per 64 physical slots. Include cards
+[ArrayLayout](../../crates/kagari-runtime/src/heap/storage/arrays.rs) computes
+the complete allocation before choosing storage. Reference arrays and
+Buffers with at least 64 physical slots append one initially zero byte per
+64 slots, rounding up for the last partial card. Include cards
 and padding in checked layout, admission, pressure and reclamation; preserve
 element offsets. On the current 64-bit layout test 63 versus 64 elements.
 Mark the union of committed destinations, including overlaps, both sides of
@@ -330,12 +346,21 @@ and frozen Major charge together; do not hide intervening promotion. Include
 inline allocations. Volume pressure must advance Major even at zero survival.
 Image adoption checks literal growth separately from managed heap quota.
 
-At hard pressure retry after draining committed sweep. A single conservative
-Minor shortcut in Idle is not proof of exhaustion. Use a fresh full trace
+On a Mark to Sweep transition, round consumed old slots up to steps of
+49,152, including external probes, vacancies and partial tails. With n
+steps due and m used, examine up to `max(1, n - m)` Sweep slices and grant
+`min(B(n), B(m) + examined_bytes / 4)`, where `B(0) = 0` and
+`B(n) = 256 KiB + (n - 1) * 768 KiB` otherwise. Forced Drain earns no credit.
+
+At hard pressure stop committed Sweep at the first physical fit and
+preserve any unpaid work. Stress still traces the published roots. If the
+request fits beside the baseline, Mark can try one Minor before restarting
+with a Full. Only real old scanning permits another shortcut. In Idle the
+shortcut also requires no imminent Major. Use a fresh full trace
 before rejecting a request reclamation could satisfy. Required full recovery
 cannot take the shortcut. Never collect from a leaf or unpublished frame.
 Quarantine and failed post-store dirty logging disable reservations. Refresh
-ceilings across transfers. See H3–H6 in the [review](../review/gc.md)
+ceilings across transfers. See the [review](../review/gc.md)
 for stress coverage, pacing and pause risks. Work budgets are not deadlines.
 
 ## Implementation and acceptance

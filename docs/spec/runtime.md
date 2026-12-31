@@ -121,7 +121,7 @@ this does not exempt arbitrary generated strings or authorize dynamic interning.
 Physical layout, target width and optimization can change consumption,
 collection points and the minimum heap quota required by a program.
 This includes the [card bytes and padding](../architecture/runtime.md#arrays-buffers-and-guards)
-of large reference arrays and Buffers.
+of reference arrays and Buffers with at least 64 physical slots, regardless of storage class.
 For example, if `Some(node)` reuses an existing struct reference,
 no wrapper is allocated or charged. Every remaining allocation and
 backing growth must still pass admission. This gives no permission to

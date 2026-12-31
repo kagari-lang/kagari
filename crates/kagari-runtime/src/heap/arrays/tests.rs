@@ -360,10 +360,15 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
             assert_eq!(heap.live_bytes(), 512 + width.max(4) as usize);
         }
     }
+    // On 32-bit hosts the 126-slot payload fits the largest page
+    // class but the two card bytes force an individual allocation.
     #[cfg(target_pointer_width = "64")]
+    let cut = [(63, 512), (64, 528)];
+    #[cfg(target_pointer_width = "32")]
+    let cut = [(125, 512), (126, 516)];
     // SAFETY: vacant reference Buffers have no outgoing edges.
     unsafe {
-        for (slots, charge) in [(63, 512), (64, 528)] {
+        for (slots, charge) in cut {
             let mut short = GcHeap::with_limit(charge - 1);
             assert_eq!(
                 short.alloc_array(ArrayKind::Ref, slots, admit),
@@ -375,7 +380,11 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
             assert_eq!(heap.live_bytes(), charge);
             assert_eq!(
                 array.ptr().unwrap().card_bytes(),
-                (slots == 64).then_some([0].as_slice())
+                match slots {
+                    63 => None,
+                    64 => Some(&[0][..]),
+                    _ => Some(&[0, 0][..]),
+                }
             );
             heap.collect(&[]).unwrap();
             assert_eq!(heap.live_bytes(), 0);
@@ -750,5 +759,44 @@ fn committed_reference_ranges_survive_log_and_mark_failure() {
         assert_eq!(heap.array_ref(buffer, 64).unwrap(), last);
         assert_eq!(heap.scalars(last).unwrap(), &[29]);
         assert_eq!(heap.array_ref(buffer, 127).unwrap(), next);
+    }
+}
+
+#[test]
+fn physical_card_cut_and_sole_edge_move_do_not_depend_on_the_page_cut() {
+    for slots in [63, 64, 65] {
+        let mut heap = GcHeap::new();
+        let buffer = heap.alloc_array(ArrayKind::Ref, slots, admit).unwrap();
+        // SAFETY: the buffer is rooted across every stop. After the
+        // move its last element is the only surviving path to the leaf.
+        unsafe {
+            let ptr = buffer.ptr().unwrap();
+            heap.collect(&[buffer]).unwrap();
+            let leaf = heap.alloc_leaf(0, &[42]).unwrap();
+            let last = slots as usize - 1;
+            heap.array_set_ref(buffer, last - 1, leaf).unwrap();
+            heap.array_swap(buffer, last - 1, last).unwrap();
+            let bytes = match slots {
+                63 => None,
+                64 => Some(&[1][..]),
+                _ => Some(&[1, 1][..]),
+            };
+            assert_eq!(ptr.card_bytes(), bytes);
+            assert_eq!(heap.dirty.parents, [ptr]);
+            heap.minor(&[buffer]).unwrap();
+            assert_eq!(heap.array_ref(buffer, last - 1), Err(GcError::InvalidSlot));
+            assert_eq!(heap.array_ref(buffer, last), Ok(leaf));
+            assert_eq!(heap.scalars(leaf).unwrap(), &[42]);
+            heap.fail_next_dirty_append();
+            heap.array_set_ref(buffer, last, leaf).unwrap();
+            assert!(heap.dirty.full_required);
+            heap.collect(&[buffer]).unwrap();
+            #[cfg(feature = "gc-stats")]
+            assert_eq!(heap.metrics.cleared, bytes.map_or(0, <[u8]>::len));
+            assert!(
+                ptr.card_bytes()
+                    .is_none_or(|cards| cards.iter().all(|&v| v == 0))
+            );
+        }
     }
 }

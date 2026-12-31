@@ -114,6 +114,11 @@ fn aborted_short_fills_preserve_the_last_bit_and_roll_to_a_new_page() {
         assert_eq!(abort(false), Err(GcError::InvalidSlot));
         assert!(catch_unwind(AssertUnwindSafe(|| abort(true))).is_err());
         assert_eq!(heap.live_bytes(), (capacity - 1) * stride);
+        // The generated copy can also be cancelled after writing the
+        // private tail. Neither the header, charge nor bit may commit.
+        let ceiling = heap.reservation_ceiling();
+        assert!(heap.try_slice(&text, ceiling, || false).is_none());
+        assert_eq!(heap.live_bytes(), (capacity - 1) * stride);
         let last = build(&mut heap, &text, stride, true).unwrap();
         assert_eq!(last.ptr().unwrap().addr(), first + (capacity - 1) * stride);
         let next = build(&mut heap, &text, stride, false).unwrap();

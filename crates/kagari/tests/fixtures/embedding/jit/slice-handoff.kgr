@@ -1,5 +1,9 @@
 use alloc::string::String;
 
+pub fn slice_input(text: String, start: u64, end: u64) -> String {
+    text.slice(start, end)
+}
+
 fn trim_edges(source: String) -> String {
     val part = source.slice(1, 8);
     part.slice(0, 6)

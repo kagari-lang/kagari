@@ -582,11 +582,12 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, position: Option<B::V>) {
         return;
     };
     b.when(needs_work, false, |b| {
-        let carded = test(b, heap::LARGE, Comparison::NotEq);
+        // Only the physical header determines card membership and base,
+        // even when a bound describes a shorter logical view.
+        let count = length(b, parent);
+        let minimum = b.int(64, 1 << heap::CARD_SHIFT);
+        let carded = b.cmp(Comparison::Ge, false, count, minimum);
         b.when(carded, false, |b| {
-            // A bound proves access to a slot. Only the physical header
-            // locates the card tail, even for a shorter logical view.
-            let count = length(b, parent);
             let bytes = bin(b, Bin::Shl, count, 3);
             let data = add(b, parent, i64::from(heap::HEADER));
             let tail = b.bin(Bin::Arithmetic(Math::Add), data, bytes);

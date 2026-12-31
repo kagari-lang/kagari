@@ -1,10 +1,141 @@
 use kagari_exec::heap::ArrayKind;
 
-use crate::heap::{GcError, GcHeap, GcSlot};
+use crate::heap::{GcError, GcHeap, GcSlot, storage::StringBuilder};
 
-use super::{STEP_BYTES, Stop};
+use super::{CATCH_UP, STEP_BYTES, STEP_OWNERS, STEP_SLOTS, Stop};
 
 mod sweep;
+
+#[test]
+fn pressure_minor_preserves_the_last_edge_and_requires_real_mark_progress() {
+    for progress in [0, 1] {
+        let mut heap = GcHeap::new();
+        // SAFETY: the only root owns the unscanned edge. Both young
+        // allocations are garbage and are never read after recovery.
+        unsafe {
+            let far = heap.alloc_leaf(0, &[718]).unwrap();
+            let array = heap
+                .alloc_array(ArrayKind::Ref, 65_537, |h, n| h.check_allocation(n))
+                .unwrap();
+            heap.array_set_ref(array, 65_536, far).unwrap();
+            let old = heap.live_bytes();
+            heap.max_live_bytes = old + 32;
+            heap.minor(&[array]).unwrap();
+            heap.start_mark(&[array], 65_535).unwrap();
+            heap.alloc_leaf(0, &[1]).unwrap();
+            heap.collect_due(&[array], 32).unwrap();
+            assert!(heap.phase.marking());
+            assert_eq!(heap.live_bytes(), old);
+            assert!(heap.collection_due());
+            assert!(!far.ptr().unwrap().is_marked());
+            assert_eq!(heap.check_allocation(32), Ok(()));
+            assert_eq!(heap.check_allocation(33), Err(GcError::LimitExceeded));
+
+            heap.minor(&[array]).unwrap();
+            assert_eq!(heap.advance_mark(&[array], 0, progress).unwrap(), progress);
+            heap.alloc_leaf(0, &[2]).unwrap();
+            heap.collect_due(&[array], 32).unwrap();
+            assert_eq!(heap.phase.marking(), progress != 0);
+            if progress != 0 {
+                assert!(!far.ptr().unwrap().is_marked());
+                assert_eq!(heap.advance_mark(&[array], 0, 1).unwrap(), 1);
+                assert!(heap.phase.sweeping());
+            } else {
+                assert_eq!(heap.major_retained, old);
+                assert_eq!(heap.since_major, 0);
+            }
+            assert_eq!(heap.live_bytes(), old);
+            assert_eq!(heap.array_ref(array, 65_536), Ok(far));
+            assert_eq!(heap.scalars(far).unwrap(), [718]);
+        }
+    }
+}
+
+#[test]
+fn late_mark_one_byte_short_needs_fresh_liveness() {
+    for keep in [true, false] {
+        let mut heap = GcHeap::new();
+        // SAFETY: keep the parent live on both paths. The second old
+        // root may expire before recovery even though it is marked.
+        unsafe {
+            let floating = heap.alloc_leaf(0, &[17]).unwrap();
+            let parent = heap.alloc(0, &[GcSlot::NULL; 2], &[]).unwrap();
+            let mut roots = vec![parent, floating];
+            heap.minor(&roots).unwrap();
+            heap.start_mark(&roots, 1).unwrap();
+            assert!(floating.ptr().unwrap().is_marked());
+            let old = heap.live_bytes();
+            heap.max_live_bytes = old + 31;
+            heap.alloc_leaf(0, &[7]).unwrap();
+            if !keep {
+                roots.pop();
+            }
+            heap.collect_due(&roots, 32).unwrap();
+            assert!(!heap.phase.marking());
+            assert_eq!(heap.live_bytes(), if keep { old } else { old - 16 });
+            assert_eq!(heap.major_retained, heap.live_bytes());
+            assert_eq!(
+                heap.check_allocation(32),
+                if keep {
+                    Err(GcError::LimitExceeded)
+                } else {
+                    Ok(())
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn crossing_counts_the_external_position_and_transfers_only_unused_steps() {
+    // One lease position plus the array's slots costs one, two or three
+    // steps. Even the last case opens one slice without extra credit.
+    for (width, slices, mark_credit) in [
+        (STEP_SLOTS - 1, 2, STEP_BYTES),
+        (STEP_SLOTS, 1, STEP_BYTES + CATCH_UP),
+        (2 * STEP_SLOTS, 1, STEP_BYTES + 2 * CATCH_UP),
+    ] {
+        let mut heap = GcHeap::new();
+        // SAFETY: the leases keep both arrays live across every stop.
+        // The small individual blocks die at freeze, the burst at Remark.
+        unsafe {
+            let resident = heap
+                .alloc_array(ArrayKind::U64, 262_144, |h, n| h.check_allocation(n))
+                .unwrap();
+            let array = heap
+                .alloc_array(ArrayKind::Ref, width as u32, |h, n| h.check_allocation(n))
+                .unwrap();
+            let first = heap.root(resident).unwrap();
+            let second = heap.root(array).unwrap();
+            let live = heap.live_bytes();
+            let blocks: Vec<_> = (0..2 * STEP_OWNERS)
+                .map(|_| heap.finish_string(StringBuilder::new(0).unwrap()).unwrap())
+                .collect();
+            let stride = (heap.live_bytes() - live) / blocks.len();
+            heap.minor(&blocks).unwrap();
+            assert_eq!(heap.start_mark(&[], 1).unwrap(), 1);
+            heap.set_young_budget(4 * 1024 * 1024);
+            heap.alloc_array(
+                ArrayKind::U64,
+                ((STEP_BYTES + 2 * CATCH_UP) / 8) as u32,
+                |h, n| h.check_allocation(n),
+            )
+            .unwrap();
+            let debt = heap.live_bytes() - heap.next_threshold;
+            assert_eq!(1 + debt / CATCH_UP, 3);
+            heap.collect_due(&[], 0).unwrap();
+            let swept = slices * STEP_OWNERS;
+            assert_eq!(heap.phase.frozen_blocks(), 2 + blocks.len() - swept);
+            assert_eq!(heap.live_bytes(), live + (blocks.len() - swept) * stride);
+            let credit = (STEP_BYTES + 2 * CATCH_UP).min(mark_credit + swept * stride / 4);
+            assert_eq!(heap.next_threshold, heap.live_bytes() + credit - debt);
+            heap.collect(&[]).unwrap();
+            assert_eq!(heap.live_bytes(), live);
+            assert_eq!(heap.root_slot(&first), Ok(resident));
+            assert_eq!(heap.root_slot(&second), Ok(array));
+        }
+    }
+}
 
 #[test]
 fn one_minor_keeps_white_parents_children_and_repairs_a_scanned_card() {

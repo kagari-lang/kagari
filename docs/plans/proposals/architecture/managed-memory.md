@@ -4,7 +4,7 @@
 
 The [GC architecture](../../../architecture/gc.md) owns the current
 allocation protocol, K=1 pacing, root summaries and idle handling.
-[Topic 2](../gc-heap-and-collections.md) scopes the allocator comparison.
+[Topic 2](../gc-heap-and-collections.md) scopes deferred allocator trials.
 [09a](collection-pacing.md) covers residual pacing questions.
 Keep [W6](../../native-workloads.md#w6-generational-and-incremental-gc)
 as the production control. The historical
@@ -38,11 +38,11 @@ background idle deadline or blanket collection at calls and loop edges.
   [reload cliff](../../../performance/architecture/memory.md#reload-produced-a-second-kind-of-tail)
   with both related and unrelated edits. A fresh object cannot become a
   reused singleton simply because the returned scalar agrees.
-- [Stress witness](../../../performance/architecture/memory.md#interpreted-raw-writes-and-actual-generated-entries):
+- [Pre-preflight stress witness](../../../performance/architecture/memory.md#interpreted-raw-writes-and-actual-generated-entries):
   32 warm calls under `Every(1)` offered **zero** opportunities on either
   optimized route. At 1,024, fixed offered 4, dynamic 13; VM and public-only
-  JIT offered 1,024 each. All requested stops completed. This confirms H2's
-  coverage gap, **not** a wrong ordinary result. H1 is a separate proof.
+  JIT offered 1,024 each. Use the [current controls](../../../performance/gc-storage.md#stress-coverage)
+  to check opportunity counts separately from successful fast claims.
 
 ### A single writer for each heap fact
 
@@ -77,7 +77,8 @@ lifetimes, including below a pending private caller:
 3. **Exclusive initialization.** From bit/charge commitment through header,
    complete tails, binding and result root, allow no collecting exit, reentry,
    cancellation point or replay. `reserve_native` returns a slot to its
-   immediate generated initializer; repeat fills inside Runtime. Read the
+   immediate generated initializer. Short repeats fill inline and the fallback
+   returns a complete array. Read the
    last aliased input before replacing the destination. A committed claim
    grants no right to the next bit. [Fallible string fill](../../../../crates/kagari-runtime/src/heap/strings.rs)
    instead delays bit consumption until success. Publish no partial result.

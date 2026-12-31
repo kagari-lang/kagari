@@ -35,7 +35,7 @@ pub const IMMORTAL: u8 = 1 << 3;
 pub const TUPLE: u8 = 1 << 4;
 /// A struct's tag records its allocation epoch, independent of field layout.
 pub const STRUCT: u8 = 1 << 5;
-/// Large reference arrays append one byte per 64 physical slots.
+/// Reference arrays of at least 64 slots append one byte per 64 physical slots.
 pub const CARD_SHIFT: u32 = 6;
 pub const INLINE: usize = 1;
 pub const HAS_PAYLOAD: usize = 1 << 1;

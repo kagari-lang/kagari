@@ -4,13 +4,14 @@ use std::{ptr, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     heap::ArrayKind,
     jit::{AllocationLayout, JitBanks},
 };
 
 use super::{
     Invocation, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK, JIT_STATUS_TAIL, Stopped, new_buffer,
-    release_guards, repeat_ref, reserve,
+    release_guards, repeat_ref, reserve, text::copy_slice,
 };
 use crate::{
     code::{
@@ -196,6 +197,37 @@ fn repeat_buffer_and_guard_return_each_allow_another_claim() {
             assert_eq!(heap.live_bytes(), 96);
             assert_eq!(heap.array_ref(roots[1], 0), Ok(roots[0]));
             assert_eq!(heap.array_len(roots[3]), Ok(1));
+        }
+    });
+}
+
+#[test]
+fn slice_hit_and_cold_miss_renew_before_the_next_claim() {
+    with_index(|state, _, layout| {
+        let image = state.execution.image.image_id();
+        let mut roots = [GcSlot::NULL; 4];
+        let text = "é🙂";
+        // SAFETY: both ranges are valid UTF-8. The closure in class 16
+        // makes the six-byte copy a hit, while class 12 is still cold.
+        unsafe {
+            let raw = reserve(ptr::from_mut(state).cast(), layout.request as usize);
+            publish(raw, layout.header, 17, &mut roots[0]);
+            assert!(copy_slice(ptr::from_mut(state).cast(), text.as_ptr(), 2).is_null());
+            claim(&state.banks, layout, image, 2, &mut roots[1]);
+            let raw = copy_slice(ptr::from_mut(state).cast(), text.as_ptr(), text.len());
+            assert!(!raw.is_null());
+            ptr::from_mut(&mut roots[2]).cast::<*mut u8>().write(raw);
+            if EXECUTION_CANCELLATION {
+                state.execution.cancel.cancel();
+                let cancelled = copy_slice(ptr::from_mut(state).cast(), text.as_ptr(), text.len());
+                assert!(cancelled.is_null());
+            }
+            claim(&state.banks, layout, image, 2, &mut roots[3]);
+            let heap = &mut *state.execution.heap;
+            assert_eq!(heap.live_bytes(), 80); // Four roots and the unrooted anchor.
+            heap.collect(&roots).unwrap();
+            assert_eq!(heap.live_bytes(), 64);
+            assert_eq!(heap.string(roots[2]).unwrap(), text);
         }
     });
 }

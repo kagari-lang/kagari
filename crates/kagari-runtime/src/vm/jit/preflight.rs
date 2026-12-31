@@ -19,7 +19,7 @@ use kagari_exec::{
 use super::{Invocation, leaf};
 use crate::{
     code::{ClosureTarget, aggregate::AggregateSite},
-    heap::{GcError, arrays::ArrayInit},
+    heap::{GcError, GcHeap, arrays::ArrayInit},
     native::binding::NativeInvoker,
     vm::{Execution, Fault, aggregate::TailAllocation, arrays::allocation_fault, roots::RootSite},
 };
@@ -37,6 +37,7 @@ pub(super) unsafe extern "C" fn probe(
     leaf(state, |state| {
         let heap = &mut *state.execution.heap;
         let bytes = match shape {
+            Shape::StringSlice => GcHeap::upcoming_slice_bytes(size),
             Shape::Tail => heap
                 .upcoming_tail_bytes(size as u16 as usize, (size >> 16) as usize)
                 .ok(),
@@ -103,10 +104,14 @@ pub(super) unsafe extern "C" fn stop(runtime: *mut c_void, pc: usize, bytes: usi
                     .counters()
                     .over_limit += 1;
             }
-            result?;
-            if body.native_site(body.exec_pc(pc)).0.opcode() == Opcode::CallNative {
+            let (op, _) = body.native_site(body.exec_pc(pc));
+            // A failed slice admission still passes its Native exit check.
+            // Buffer keeps the original order on allocation failure.
+            if op.opcode() == Opcode::CallNative && (result.is_ok() || e.can_copy_slice(frame, op))
+            {
                 e.check_cancel()?;
             }
+            result?;
         }
         Ok(JIT_STATUS_OK)
     });
@@ -192,6 +197,9 @@ impl Execution<'_> {
                 let array = unsafe { self.heap.init_array(init, unpolled) }?;
                 self.publish_tail(frame, op.a(), array);
                 Ok(())
+            }
+            Opcode::CallNative if self.can_copy_slice(frame, op) => {
+                self.finish_slice::<false>(frame, op)
             }
             Opcode::CallNative => {
                 let linked = self.image.native_call(ext.function_target());

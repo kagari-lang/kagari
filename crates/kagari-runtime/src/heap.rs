@@ -465,25 +465,37 @@ impl GcHeap {
     // generated bitmap stores. Only a rooted transfer can increase it.
     #[inline]
     fn reserve_existing(&mut self, class: usize, ceiling: usize) -> Option<GcPtr> {
+        // General reservations may never consume a string-only slot.
+        if class >= SLOT_SIZES.len() {
+            return None;
+        }
+        let (ptr, live) = self.peek_existing(class, ceiling)?;
+        self.classes.consume_slot(class);
+        self.live_bytes = live;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::allocation(SLOT_SIZES[class], false);
+        Some(ptr)
+    }
+
+    // The caller selects a valid class. Strings can still cancel their
+    // fill before consuming this bit and committing the proposed charge.
+    #[inline]
+    fn peek_existing(&mut self, class: usize, ceiling: usize) -> Option<(GcPtr, usize)> {
         debug_assert!(ceiling <= self.reservation_ceiling());
-        let bytes = *SLOT_SIZES.get(class)?;
         // A miss leaves collection and failure selection to the ordinary
         // allocator. Check pressure against the charge we would commit.
-        let live = self.live_bytes.checked_add(bytes)?;
+        let live = self.live_bytes.checked_add(Classes::stride(class))?;
         if live > ceiling {
             return None;
         }
-        let Some(ptr) = self.classes.existing(class) else {
+        let Some(ptr) = self.classes.peek(class) else {
             #[cfg(feature = "gc-stress")]
             if let Some(stress) = &mut self.stress {
                 stress.counters().page_misses += 1;
             }
             return None;
         };
-        self.live_bytes = live;
-        #[cfg(feature = "jit-dump")]
-        jit_metrics::allocation(bytes, false);
-        Some(ptr)
+        Some((ptr, live))
     }
 
     // Callers must initialize the returned object before it can be observed.

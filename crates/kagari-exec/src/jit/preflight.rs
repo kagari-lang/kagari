@@ -19,6 +19,8 @@ pub enum Shape {
     Tail,
     Array,
     Buffer,
+    /// Number of bytes between two checked UTF-8 boundaries.
+    StringSlice,
 }
 
 pub type Probe = unsafe extern "C" fn(*mut c_void, Shape, ArrayKind, u64) -> usize;

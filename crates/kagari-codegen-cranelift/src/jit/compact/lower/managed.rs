@@ -405,6 +405,9 @@ impl BodyLowering<'_> {
             return self.retire_staged();
         }
         let receiver = u32::from(args.ref_base);
+        if matches!(kind, InstalledOp::StringSlice) {
+            self.stage_constructor(&mut args)?;
+        }
         // A Native leaf borrows the real bank on both hit and miss.
         // Stage once and retire that prefix on a successful private return.
         if matches!(kind, InstalledOp::UnitLeaf(_)) && args.deferred {
@@ -425,7 +428,7 @@ impl BodyLowering<'_> {
         }
         match (kind, result) {
             (InstalledOp::StringSlice, JitSlot::Root(dst)) => {
-                self.short_slice(args, dst, miss.expect("slice can miss"))?
+                self.short_slice(pc, args, dst, miss.expect("slice can miss"))?
             }
             (InstalledOp::StringCompare(words), JitSlot::Root(dst)) => {
                 self.compare_text(args, dst, *words, miss.expect("comparison can miss"))?

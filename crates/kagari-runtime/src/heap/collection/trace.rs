@@ -68,7 +68,7 @@ pub(super) unsafe fn mark(
     h: &mut GcHeap,
     roots: &dyn RootProvider,
     stop: Stop,
-) -> Result<usize, GcError> {
+) -> Result<(usize, usize), GcError> {
     #[cfg(all(feature = "jit-dump", feature = "gc-stats"))]
     if let Phase::Mark(mark) = &h.phase {
         h.metrics.detail.gray = mark.work.gray.len();
@@ -110,7 +110,7 @@ pub(super) unsafe fn mark(
             debug_assert!(mark.work.tails.is_empty());
             (Scope::Old, &mut mark.work, None)
         }
-        Stop::Finish | Stop::Sweep(_) | Stop::DrainSweep => unreachable!(),
+        Stop::Finish | Stop::Sweep(_) | Stop::RecoverSweep(_) | Stop::DrainSweep => unreachable!(),
     };
     let mut trace = Trace {
         scope,
@@ -125,6 +125,9 @@ pub(super) unsafe fn mark(
         counts: [0; 2],
     };
     let mut vm_roots = 0usize;
+    // Slab probes, occupied positions and empty visits all spend the same
+    // old budget as edges. Count the difference across both walks.
+    let offered = budget;
     if stop.scans_roots() || external.start < external.end {
         if stop.scans_roots() {
             roots.visit(&mut |run| {
@@ -161,10 +164,10 @@ pub(super) unsafe fn mark(
     }
     // SAFETY: only the bounded old walk may leave pending work.
     // All owners remain pinned until this stop commits.
-    unsafe { trace.advance(budget)? };
+    let remaining = unsafe { trace.advance(budget)? };
     #[cfg(feature = "jit-dump")]
     jit_metrics::traced(trace.counts[0], trace.counts[1]);
-    Ok(vm_roots)
+    Ok((vm_roots, offered.map_or(0, |slots| slots - remaining)))
 }
 
 impl Trace<'_> {
@@ -232,7 +235,7 @@ impl Trace<'_> {
         Ok(())
     }
 
-    unsafe fn advance(&mut self, budget: Option<usize>) -> Result<(), GcError> {
+    unsafe fn advance(&mut self, budget: Option<usize>) -> Result<usize, GcError> {
         let mut remaining = budget.unwrap_or(usize::MAX);
         while remaining != 0 {
             let Some((ptr, start)) = self.work.pop() else {
@@ -276,7 +279,7 @@ impl Trace<'_> {
                 remaining -= 1;
             }
         }
-        Ok(())
+        Ok(remaining)
     }
 
     #[inline]

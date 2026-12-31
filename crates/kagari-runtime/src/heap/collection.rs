@@ -43,6 +43,7 @@ pub(super) enum Stop {
     Drain,
     Finish,
     Sweep(usize),
+    RecoverSweep(usize),
     DrainSweep,
 }
 
@@ -52,9 +53,12 @@ impl Stop {
             Self::Trace(kind) => Some(kind),
             Self::Remark => Some(Collection::Minor),
             Self::Finish => Some(Collection::Full),
-            Self::Start(_) | Self::Mark(_) | Self::Drain | Self::Sweep(_) | Self::DrainSweep => {
-                None
-            }
+            Self::Start(_)
+            | Self::Mark(_)
+            | Self::Drain
+            | Self::Sweep(_)
+            | Self::RecoverSweep(_)
+            | Self::DrainSweep => None,
         }
     }
 
@@ -98,6 +102,7 @@ pub(super) struct Mark {
     external: Range<usize>,
     work: trace::Worklist,
     reopened: bool,
+    pressure_minor: bool,
 }
 
 impl Mark {
@@ -113,15 +118,30 @@ const STEP_OWNERS: usize = 2048;
 // additional old slot per 16 excess bytes, in whole slices.
 const CATCH_UP: usize = 16 * STEP_SLOTS;
 
+fn step_credit(steps: usize) -> usize {
+    match steps {
+        0 => 0,
+        n => STEP_BYTES.saturating_add((n - 1) * CATCH_UP),
+    }
+}
+
 impl GcHeap {
+    #[cfg(test)]
     pub(super) fn update_threshold(&mut self) {
-        let young = self.young_threshold();
-        self.next_threshold = match self.phase {
-            Phase::Idle => young,
-            Phase::Mark(_) | Phase::Sweep { .. } => {
-                young.min(self.live_bytes.saturating_add(STEP_BYTES))
-            }
+        self.publish_threshold(0, STEP_BYTES);
+    }
+
+    // Only the completed poll grants credit. At each storage commit rebase
+    // outstanding work first, even if a subsequent release unwinds.
+    fn publish_threshold(&mut self, debt: usize, credit: usize) {
+        let next = if matches!(self.phase, Phase::Idle) {
+            usize::MAX
+        } else if credit >= debt {
+            self.live_bytes.saturating_add(credit - debt)
+        } else {
+            self.live_bytes.saturating_sub(debt - credit)
         };
+        self.next_threshold = self.young_threshold().min(next);
     }
 
     fn stress_active(&self) -> bool {
@@ -163,35 +183,37 @@ impl GcHeap {
         let steps = 1 + debt / CATCH_UP;
         let slots = if stress { 1 } else { steps * STEP_SLOTS };
         let sweeping = self.phase.sweeping();
-        match self.phase {
+        let consumed = match self.phase {
             Phase::Idle => unsafe { self.start_due(roots, slots)? },
             Phase::Mark(_) => unsafe { self.advance_mark(roots, upcoming, slots)? },
-            Phase::Sweep { .. } if self.young_due(upcoming) => unsafe { self.minor(roots)? },
-            Phase::Sweep { .. } => {}
-        }
+            Phase::Sweep { .. } => {
+                if self.young_due(upcoming) {
+                    unsafe { self.minor(roots)? };
+                }
+                0
+            }
+        };
 
         // Each catch-up step pays for CATCH_UP committed bytes. Carry
         // the remainder until it is covered by a normal step.
-        let mut credit = STEP_BYTES.saturating_add((steps - 1) * CATCH_UP);
+        let mut credit = step_credit(steps);
         // Reopen holes immediately on a normal finish. Stress deliberately
         // leaves every phase boundary available for the next mutation.
         if self.phase.sweeping() && (sweeping || !stress) {
-            let owners = if stress { 1 } else { steps * STEP_OWNERS };
+            // A partial old step counts once. Even with no unused steps
+            // reopen one slice, without increasing the poll's total credit.
+            let marked = consumed.div_ceil(STEP_SLOTS);
+            let owners = if stress {
+                1
+            } else {
+                (steps - marked).max(1) * STEP_OWNERS
+            };
             let bytes = unsafe { self.sweep_stop(roots, Stop::Sweep(owners))? };
             // Individual blocks can be much smaller than a page. Grant
             // allocation only in proportion to the storage just examined.
-            credit = credit.min(bytes / 4);
+            credit = credit.min(step_credit(marked).saturating_add(bytes / 4));
         }
-        if !matches!(self.phase, Phase::Idle) {
-            let next = if credit >= debt {
-                self.live_bytes.saturating_add(credit - debt)
-            } else {
-                self.live_bytes.saturating_sub(debt - credit)
-            };
-            // Only the whole poll grants credit. Discovery alone neither
-            // changes the young interval nor publishes a new ceiling.
-            self.next_threshold = self.young_threshold().min(next);
-        }
+        self.publish_threshold(debt, credit);
         #[cfg(feature = "gc-stats")]
         self.record_pace(debt, steps, credit);
         Ok(())
@@ -204,7 +226,7 @@ impl GcHeap {
         upcoming: usize,
     ) -> Result<(), GcError> {
         if self.phase.sweeping() {
-            unsafe { self.sweep_stop(roots, Stop::DrainSweep)? };
+            unsafe { self.sweep_stop(roots, Stop::RecoverSweep(upcoming))? };
             if upcoming <= self.max_live_bytes - self.live_bytes {
                 // Reclamation alone cannot satisfy a stress request to
                 // trace the roots published at this poll.
@@ -217,10 +239,16 @@ impl GcHeap {
         // With less headroom than one young interval, repeated small
         // allocations could otherwise force a full trace on every fill.
         // A Minor retains at least the baseline and at most the live charge.
-        if matches!(self.phase, Phase::Idle)
-            && upcoming <= self.max_live_bytes - self.baseline
-            && !self.major_due()
-        {
+        let can_try_minor = match &self.phase {
+            Phase::Idle => !self.major_due(),
+            Phase::Mark(mark) => !mark.pressure_minor,
+            Phase::Sweep { .. } => unreachable!(),
+        };
+        if can_try_minor && upcoming <= self.max_live_bytes - self.baseline {
+            if let Phase::Mark(mark) = &mut self.phase {
+                // Discovery by this Minor cannot earn another shortcut.
+                mark.pressure_minor = true;
+            }
             unsafe { self.minor(roots) }?;
             if upcoming <= self.max_live_bytes - self.live_bytes {
                 return Ok(());
@@ -231,15 +259,19 @@ impl GcHeap {
     }
 
     // SAFETY: a rooted poll from Idle, with room for the allocation.
-    unsafe fn start_due(&mut self, roots: &dyn RootProvider, slots: usize) -> Result<(), GcError> {
+    unsafe fn start_due(
+        &mut self,
+        roots: &dyn RootProvider,
+        slots: usize,
+    ) -> Result<usize, GcError> {
         // The first Minor commits independently, even if the following
         // root discovery or retirement reservation fails. Its allocation
         // volume includes everything just reclaimed.
         unsafe { self.minor(roots) }?;
         if self.major_due() {
-            unsafe { self.start_mark(roots, slots) }?;
+            return unsafe { self.start_mark(roots, slots) };
         }
-        Ok(())
+        Ok(0)
     }
 
     // In Idle the young delta is zero just after a Minor. Before a
@@ -265,7 +297,7 @@ impl GcHeap {
 
     // Every caller has published all roots and excluded a missing record.
     pub(super) unsafe fn minor(&mut self, roots: &dyn RootProvider) -> Result<(), GcError> {
-        unsafe { self.run_stop(roots, Stop::Trace(Collection::Minor), |_| {}) }
+        unsafe { self.run_stop(roots, Stop::Trace(Collection::Minor), |_| {}) }.map(|_| ())
     }
 
     // SAFETY: the immediately preceding Minor left only old objects.
@@ -274,21 +306,21 @@ impl GcHeap {
         &mut self,
         roots: &dyn RootProvider,
         slots: usize,
-    ) -> Result<(), GcError> {
+    ) -> Result<usize, GcError> {
         debug_assert!(matches!(self.phase, Phase::Idle));
         debug_assert_eq!(self.live_bytes, self.baseline);
         self.phase = Phase::Mark(Mark {
             external: self.roots.extent(),
             ..Mark::default()
         });
-        unsafe { self.run_stop(roots, Stop::Start(slots), |_| {}) }?;
+        let consumed = unsafe { self.run_stop(roots, Stop::Start(slots), |_| {}) }?;
         if let Phase::Mark(mark) = &self.phase
             && mark.drained()
         {
             // The starting Minor already closed this mutator interval.
             unsafe { self.run_stop(roots, Stop::Finish, |_| {}) }?;
         }
-        Ok(())
+        Ok(consumed)
     }
 
     // The only work allowed to cross a safepoint names old allocations.
@@ -298,16 +330,19 @@ impl GcHeap {
         roots: &dyn RootProvider,
         upcoming: usize,
         slots: usize,
-    ) -> Result<(), GcError> {
-        unsafe { self.run_stop(roots, Stop::Mark(slots), |_| {}) }?;
-        let Phase::Mark(mark) = &self.phase else {
+    ) -> Result<usize, GcError> {
+        let consumed = unsafe { self.run_stop(roots, Stop::Mark(slots), |_| {}) }?;
+        let Phase::Mark(mark) = &mut self.phase else {
             unreachable!()
         };
+        if consumed != 0 {
+            mark.pressure_minor = false;
+        }
         if !mark.drained() {
             if self.young_due(upcoming) {
                 unsafe { self.minor(roots) }?;
             }
-            return Ok(());
+            return Ok(consumed);
         }
 
         // Revisit roots and writes together. Do not clear records when
@@ -320,11 +355,12 @@ impl GcHeap {
             // Reopen Mark at most once, while a full step still fits.
             if !mark.reopened && self.max_live_bytes - self.live_bytes >= STEP_BYTES {
                 mark.reopened = true;
-                return Ok(());
+                return Ok(consumed);
             }
             unsafe { self.run_stop(roots, Stop::Drain, |_| {}) }?;
         }
-        unsafe { self.run_stop(roots, Stop::Finish, |_| {}) }
+        unsafe { self.run_stop(roots, Stop::Finish, |_| {}) }?;
+        Ok(consumed)
     }
 
     /// # Safety
@@ -373,17 +409,19 @@ impl GcHeap {
         if self.phase.sweeping() {
             unsafe { self.sweep_stop(roots, Stop::DrainSweep)? };
         }
-        unsafe { self.run_stop(roots, Stop::Trace(Collection::Full), prune) }
+        unsafe { self.run_stop(roots, Stop::Trace(Collection::Full), prune) }.map(|_| ())
     }
 
     // The caller publishes the same complete safepoint as collect_with_weak.
     // Only an explicit fresh trace may supply an external weak callback.
+    // Return the old slot budget spent by Start or Mark. Unsliced work
+    // (including a forced Drain) earns no discretionary steps.
     unsafe fn run_stop(
         &mut self,
         roots: &dyn RootProvider,
         stop: Stop,
         prune: impl FnOnce(&Marked<'_>),
-    ) -> Result<(), GcError> {
+    ) -> Result<usize, GcError> {
         self.check_quarantine()?;
         #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
         let start = Instant::now();
@@ -429,11 +467,11 @@ impl GcHeap {
         #[cfg(feature = "gc-stats")]
         let _ = MachineWalk::take();
         // SAFETY: every root and edge belongs to this stopped actor.
-        let _vm_roots = if matches!(stop, Stop::Finish) {
+        let (_vm_roots, consumed) = if matches!(stop, Stop::Finish) {
             debug_assert!(matches!(&cycle.heap.phase, Phase::Mark(mark) if mark.drained()));
             debug_assert_eq!(cycle.heap.baseline, cycle.heap.live_bytes);
             debug_assert!(cycle.heap.dirty.parents.is_empty());
-            0
+            (0, 0)
         } else {
             unsafe { trace::mark(cycle.heap, roots, stop)? }
         };
@@ -443,7 +481,7 @@ impl GcHeap {
             jit_metrics::gc_stop(start, None, _vm_roots);
             #[cfg(feature = "gc-stats")]
             cycle.heap.record_stop(stop, before, start, None);
-            return Ok(());
+            return Ok(consumed);
         };
 
         #[cfg(any(test, feature = "gc-stress"))]
@@ -521,7 +559,8 @@ impl GcHeap {
             .heap
             .record_stop(stop, before, start, Some((marked_at, sweep)));
         drops.finish();
-        cycle.heap.check_quarantine()
+        cycle.heap.check_quarantine()?;
+        Ok(consumed)
     }
 
     fn abort(&mut self, kind: Collection) {
@@ -529,7 +568,7 @@ impl GcHeap {
         // Discard the whole attempt, retaining earlier committed ages.
         let kind = if self.phase.marking() {
             self.phase = Phase::Idle;
-            self.update_threshold();
+            self.publish_threshold(0, 0);
             Collection::Full
         } else {
             kind

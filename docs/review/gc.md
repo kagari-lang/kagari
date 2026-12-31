@@ -25,22 +25,9 @@ permanent leak; Minor intentionally preserves these leases.
 Sweep further caps credit at one quarter of bytes examined. If debt exceeds
 credit, `next_threshold` can fall below `live_bytes`. Follow a large array
 with 16-byte allocations. Compare inline hits, helper misses, consecutive
-stops and debt in Mark, Sweep and the poll crossing both. The latter can
-spend the step count twice and clamp the whole credit to the sweep result.
-2,048 individual 16-byte blocks earn only 8 KiB. Check any separate debt or
-minimum-progress proposal against sustained large replacements, not just
-small-allocation throughput.
-
-### H5. Hard-pressure recovery cliffs
-
-[recover_space](../../crates/kagari-runtime/src/heap/collection.rs) restricts
-the Minor shortcut to Idle without imminent Major pressure. A small deficit
-late in Mark can discard nearly complete work. During Sweep, `DrainSweep`
-reclaims the entire frozen prefix. Test requests that fit after one young
-collection or a few swept pages, plus exact fit and one byte short. Compare
-interleaved Minor and incremental retries with the current path. Preserve
-fresh full recovery before rejecting a satisfiable request; neither partial
-marking nor a conservative young trace proves exhaustion.
+stops and debt in Mark and Sweep. A pure Sweep of 2,048 individual
+16-byte blocks earns only 8 KiB. Validate any lending against sustained
+large replacements and exact [crossing credit](../architecture/gc.md#pacing-and-resource-limits).
 
 ### H6. Work concentrated in one pause
 

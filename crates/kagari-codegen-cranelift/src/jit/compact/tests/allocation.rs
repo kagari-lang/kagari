@@ -5,6 +5,7 @@ use kagari_exec::{
     jit::{
         Allocation, AllocationLayout, BitmapSlot, Constructor, ConstructorKind, JitClosureRow,
         JitInstruction::{Allocate, ArrayRepeat},
+        REPEAT_SLOTS, RepeatSlot,
         preflight::{ENABLED, READY, Shape},
     },
     layout::storage::ArrayStorage,
@@ -446,6 +447,96 @@ fn closure_bitmap_requires_a_live_selection_and_charge_before_commit() {
             assert_eq!((status, root), (JIT_STATUS_ENGINE_FAULT, ptr::null_mut()));
             assert_eq!((page.live, page.free), (16, free));
             assert_eq!(words, [UNWRITTEN; 4]);
+        }
+    }
+}
+
+#[test]
+fn short_dynamic_repeats_take_one_bit_without_a_leaf_or_partial_fill() {
+    #[repr(C)]
+    struct Page {
+        live: u64,
+        base: *mut u64,
+        free: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct State {
+        banks: JitBanks,
+        leaves: usize,
+    }
+
+    unsafe extern "C" fn miss(runtime: *mut c_void, _: *mut c_void, _: u64) -> *mut u8 {
+        // SAFETY: the call exclusively owns the test state.
+        unsafe { (*runtime.cast::<State>()).leaves += 1 };
+        ptr::null_mut()
+    }
+
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(repeat_body(true))], 1, &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    let rows: [RepeatSlot; REPEAT_SLOTS] = std::array::from_fn(|n| {
+        let stride = [16, 32, 48, 64, 128]
+            .into_iter()
+            .find(|&bytes| bytes >= 8 * (n + 1))
+            .unwrap();
+        RepeatSlot {
+            stride: stride as u16,
+            live: mem::offset_of!(Page, live) as u16,
+            base: mem::offset_of!(Page, base) as u16,
+            free: mem::offset_of!(Page, free) as u16,
+            header: ((n as u64) << 32) | ((ArrayKind::Ref as u64) << 16) | 256,
+            counter: 0,
+        }
+    });
+    for (n, row) in rows.iter().enumerate() {
+        let stride = usize::from(row.stride);
+        for (free, ceiling, hits, calls) in [
+            (6, 16 + stride, true, 0),
+            (2, 16 + stride, false, 1),
+            (6, 15 + stride, false, 0),
+        ] {
+            let mut words = [UNWRITTEN; 48];
+            let mut page = Page {
+                live: 16,
+                base: words.as_mut_ptr(),
+                free,
+            };
+            let mut source = 0u64;
+            let input = ptr::from_mut(&mut source).cast::<c_void>();
+            let mut roots = [input, ptr::null_mut()];
+            let mut scalar = UNWRITTEN;
+            let mut state = State::default();
+            state.banks.roots = roots.as_mut_ptr();
+            state.banks.scalars = &mut scalar;
+            state.banks.heap = ptr::from_mut(&mut page).cast();
+            state.banks.ceiling = ceiling;
+            let mut ctx = isolated_context(ptr::from_mut(&mut state).cast());
+            ctx.repeat_ref = Some(miss);
+            ctx.repeat_slots = rows.as_ptr();
+            ctx.no_host_handles = 1;
+            let mut out = UNWRITTEN;
+            // SAFETY: every row addresses the same live projection. Three
+            // slots of the widest class fit in the initialized page.
+            let status = unsafe { entry.invoke(&mut ctx, &(n as u64), &mut out) };
+            assert_eq!(state.leaves, calls);
+            let mut expected = [UNWRITTEN; 48];
+            if hits {
+                assert_eq!(status, JIT_STATUS_OK);
+                let first = stride / 8;
+                assert_eq!(roots[1], words.as_mut_ptr().wrapping_add(first).cast());
+                assert_eq!((page.free, page.live), (4, ceiling as u64));
+                expected[first] = row.header;
+                expected[first + 1..first + 1 + n].fill(input.addr() as u64);
+            } else {
+                assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
+                assert_eq!(roots, [input, ptr::null_mut()]);
+                assert_eq!((page.free, page.live), (free, 16));
+            }
+            assert_eq!(words, expected);
         }
     }
 }

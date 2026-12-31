@@ -31,16 +31,10 @@ includes reservation and return, not just writes. In the escaping ring, width
 four literal/repeat time was 0.612 at equal charge, but the literal also changed
 supply path, code and misses. Neither number predicts a fill-only speedup.
 
-**Current split.** [Cranelift](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs#L76-L101)
-uses locals, not a literal window. A physical `Ref` can enter the
-[Runtime leaf](../../../../crates/kagari-runtime/src/vm/jit.rs#L827-L837):
-[`try_repeat_ref`](../../../../crates/kagari-runtime/src/heap/arrays.rs#L103-L141)
-checks count and non-vacancy, derives layout, claims existing storage and
-returns a **finished** array. [Page fill](../../../../crates/kagari-runtime/src/heap/storage/arrays.rs#L161-L237)
-already writes whole slots: first/middle/last for 1–3 and overlapping groups
-of four otherwise. Length five can issue eight logical slot writes. Large
-arrays use slice fill and a cleared card tail. Count actual emitted stores
-separately from required bytes. A literal's fixed reservation is not this leaf.
+The [Cranelift path](../../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+uses a bounded inline loop on short physical reference repeats. The
+[Runtime leaf](../../../../crates/kagari-runtime/src/heap/arrays.rs) retains
+the finished-array fallback. See the [reservation protocol](../../../architecture/gc.md#generated-reservations-and-stress).
 
 **Converged decision (cancelled `reserve_repeat_ref` callback).** Replacing
 `repeat_ref` with a separate `extern "C" reserve_repeat_ref` that lends an
@@ -48,15 +42,8 @@ uninitialized tail across the C ABI was tested in a Cranelift 0.139.1 Release
 prototype on Storage's depth-7 tree and yielded only ~0.7% total speedup with
 +50% code growth. The prototype retained the C-ABI call, `catch_unwind`,
 `renew_leaf`, class lookup and 128 B rounding on lengths 8–10. Isolating the
-cost of the ABI crossing requires an equal-charge control. **Cancel the
-`reserve_repeat_ref` uninitialized-tail C-ABI contract.** Keep the existing
-finished Runtime leaf as fallback, and pursue inline JIT dynamic allocation in
-[Topic 2 Stage 2](../gc-heap-and-collections.md#stage-2--core-allocation-competition-json-stringslice-and-streamlined-pacing)
-(comparing enhanced W6 inline class dispatch + 80/96 B classes against full
-non-moving Immix 32 KiB bump blocks, both using the binary 8/4/2/1 fill below).
-
-The preflight, aliasing, initialization-completeness and binary-fill invariants
-below remain the reference contract for any inline dynamic `repeat_ref` lowering:
+cost of the ABI crossing requires an equal-charge control. Keep the finished Runtime fallback.
+Any future unrolling must preserve this contract.
 
 ```text
 clean miss before canonical preflight → ordinary repeat, including its poll
@@ -79,10 +66,7 @@ stopped → Runtime cleanup, never a retry
    active machine credit and checked `ArrayLayout` / extent against the current
    ceiling (not a cached bound). Preserve W6's existing geometry invariants
    when comparing controls (no page attachment, cross-repeat lease or assumed
-   nursery on fast hits); in [Topic 2 Stage 2](../gc-heap-and-collections.md#stage-2--core-allocation-competition-json-stringslice-and-streamlined-pacing),
-   Arm A extends W6's inline class table with 80/96 B classes while Arm B uses
-   non-moving Immix 32 KiB bump blocks — both without a C-ABI Runtime leaf call
-   on fast hits. Unavailable proof, revoked permission, class/line miss or an
+   nursery on fast hits). Unavailable proof, revoked permission, class/line miss or an
    individual allocation takes the clean miss path and consumes neither slot
    nor charge. On a hit, charge exact bytes once, write the ordinary header,
    derive the tail from checked [Exec geometry](../../../../crates/kagari-exec/src/heap.rs)
