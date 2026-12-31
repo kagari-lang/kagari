@@ -170,6 +170,8 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let (value, complete, _) = follow_ups.try_recv().unwrap();
     assert_eq!(value, 22);
+    // The first reply now lives in the parked continuation.
+    actor.collect_idle().unwrap();
     assert!(complete.complete("ack".into()).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let text = peer.outcome().unwrap().result().unwrap();

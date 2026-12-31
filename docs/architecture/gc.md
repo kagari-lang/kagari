@@ -68,6 +68,11 @@ occupied old slots. Individual blocks have an old prefix and young suffix.
 Publish active free words before reading occupancy; restore the projection
 before reentering generated code, including on recovery.
 
+Scalar [Product layouts](../../crates/kagari-exec/src/layout/storage/product.rs)
+assign physical offsets by decreasing alignment, keeping ordinal order
+within each bucket. Use that packing only for a strictly smaller stride.
+Nested children stay intact. Logical bank and traversal order never change.
+
 ### Generated reservations and stress
 
 Every resumed machine segment gets its writable heap projection after the
@@ -164,11 +169,24 @@ Minor reads the half-open interval enclosing insertions since the last
 successful young or full commit, including holes. Older surviving leases
 cannot point directly to young objects; their targets' writes use the
 barrier. Major freezes the initial index extent, not its contents. Scan
-current entries in bounded old steps, charging even holes. Keep no borrowed
+current entries in bounded old steps. Keep no borrowed
 entry across a poll. Insertions behind the cursor or beyond the original
 end, and new young targets skipped ahead of it, reach a consuming Minor
 before closure. A racing drop can only leave floating garbage. Abort
 discards the cursor, not uncommitted insertions. Full scans all leases.
+
+A slab counts live entries per 256 positions at publication and validated
+drain. A missing summary falls back to a linear walk. A probe costs one
+unit and skips only a vacant span. Each inspected position costs one unit,
+including holes. With one unit left, inspect a position directly. Reacquire
+counts and entries on each resume. The stress oracle walks raw entries.
+
+At [explicit idle collection](../spec/runtime.md#gc-heap), publish first
+and complete a fresh Full. Detach only empty, unfrozen spare pages. Drain
+releases before discarding an empty slab with no pending insertions or
+cursor. Its next registration creates a new queue identity. Final slab
+destruction closes the queue under the same lock as last drop and frees
+its buffer even when a stale handle remains elsewhere.
 
 ### Minor in any phase
 
@@ -295,8 +313,18 @@ of an earlier dirty log.
 
 ## Pacing and resource limits
 
+Start the young interval at 2 MiB. A committed Minor with at least 1 MiB
+allocated compares promoted charge with that interval's allocation. Move
+one step up above one third survival, one down at or below one sixth,
+otherwise hold. The levels are 2, 4, 6 and 8 MiB. For example, three
+surviving intervals of 2, 4 and 6 MiB admit an 8 MiB interval. The next
+8 MiB still crosses the independent 16 MiB Major volume floor. Tiny closing
+stops and failed attempts leave the level alone. Hard quota and incremental
+wakes bound admission independently. Keep the Minor spare cap at 2 MiB
+and check adoption against baseline plus a separate fixed 2 MiB allowance.
+
 [Runtime](runtime.md#execution-policy-and-allocation-boundaries)
-owns the thresholds, committed debt and worked accounting examples. Count
+owns committed debt and worked accounting examples. Count
 unswept garbage until reclaimed. Subtract reclamation from usage, baseline
 and frozen Major charge together; do not hide intervening promotion. Include
 inline allocations. Volume pressure must advance Major even at zero survival.

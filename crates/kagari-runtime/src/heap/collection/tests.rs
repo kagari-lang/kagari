@@ -282,7 +282,8 @@ fn suspended_child_failure_rolls_back_and_a_committed_burst_advances_the_retry()
         // Restart through the allocating poll. The old cohort exceeds
         // the growth floor and the surviving young interval exceeds
         // one marking step, so the latter sets the inline ceiling.
-        heap.set_young_budget(128 * 1024);
+        heap.set_young_budget(384 * 1024);
+        heap.major_floor = 1024 * 1024;
         let buffer = heap
             .alloc_array(ArrayKind::U64, 524_288, |h, bytes| {
                 assert!(h.collection_due_for(bytes));
@@ -305,5 +306,51 @@ fn suspended_child_failure_rolls_back_and_a_committed_burst_advances_the_retry()
         assert_eq!(heap.scalars(far).unwrap(), [17]);
         assert_eq!(heap.refs(child).unwrap(), [leaf, fresh]);
         assert_eq!(heap.scalars(fresh).unwrap(), [51]);
+    }
+}
+
+#[test]
+fn committed_minor_samples_drive_the_real_poll_and_inline_ceiling() {
+    const MIB: usize = 1024 * 1024;
+    let mut heap = GcHeap::new();
+    let mut roots = Vec::new();
+    let fill = |h: &mut GcHeap, mib: usize| {
+        h.alloc_array(ArrayKind::U64, (mib * MIB / 8) as u32, |h, n| {
+            h.check_allocation(n)
+        })
+        .unwrap()
+    };
+    // SAFETY: roots retains every surviving array. No discarded array
+    // is read after the next allocating poll.
+    unsafe {
+        for previous in [2, 4, 6] {
+            assert!(!heap.collection_due_for(previous * MIB - 1));
+            assert!(heap.collection_due_for(previous * MIB));
+            roots.push(fill(&mut heap, previous));
+            heap.collect_due(&roots, 0).unwrap();
+            assert_eq!(heap.live_bytes(), heap.baseline);
+            assert_eq!(
+                heap.reservation_ceiling() + 1,
+                heap.baseline + (previous + 2) * MIB
+            );
+            assert!(roots.last().unwrap().ptr().unwrap().is_old());
+        }
+        assert!(!heap.collection_due_for(8 * MIB - 1));
+        assert!(heap.collection_due_for(8 * MIB));
+        assert!(!heap.major_due());
+        // One quarter survives. Stay at 8 MiB, but the independent
+        // volume floor still starts a Major at this stop.
+        roots.push(fill(&mut heap, 2));
+        fill(&mut heap, 6);
+        assert!(heap.major_due());
+        heap.collect_due(&roots, 0).unwrap();
+        assert_eq!(heap.young_threshold() - heap.baseline, 8 * MIB);
+        for next in [6, 4, 2, 2] {
+            fill(&mut heap, 8);
+            heap.minor(&roots).unwrap();
+            assert_eq!(heap.young_threshold() - heap.baseline, next * MIB);
+        }
+        heap.collect(&[]).unwrap();
+        assert_eq!(heap.live_bytes(), 0);
     }
 }

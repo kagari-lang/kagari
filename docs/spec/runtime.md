@@ -106,6 +106,13 @@ including an earlier completed collection. Native destructor failure
 quarantines the actor after mandatory cleanup. Release failures from
 retired code or task owners propagate after their drain finishes.
 
+Between drives, `Runtime::collect_idle` requests a full collection without
+running tasks or adopting a new image. Parked continuations and live handles
+remain rooted. After success the actor releases empty heap pages and can
+discard registration storage when all leases have drained. The next
+registration then uses a fresh owner identity. Ordinary collections may
+retain spare capacity for reuse.
+
 The [managed heap](../architecture/runtime.md) charges each occupied page slot
 at its full stride or an individual allocation at its aligned extent. A finite
 limit changes admission, never placement. Selecting an immutable empty or

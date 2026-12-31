@@ -8,6 +8,8 @@ use crate::jit_metrics;
 #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
 use std::time::Instant;
 
+#[cfg(not(test))]
+use super::MAJOR_FLOOR;
 #[cfg(any(test, feature = "gc-stress"))]
 use super::verify::Graph;
 use super::{
@@ -244,7 +246,10 @@ impl GcHeap {
     // pressure retry use the upper bound where every young slot survives.
     fn major_due(&self) -> bool {
         // Leave room for promotions while marking the previous cohort.
-        let minimum = self.young_budget.saturating_mul(8);
+        #[cfg(test)]
+        let minimum = self.major_floor;
+        #[cfg(not(test))]
+        let minimum = MAJOR_FLOOR;
         let volume = self.major_retained.saturating_mul(4).max(minimum);
         let growth = (self.major_retained / 2).max(minimum);
         self.since_major
@@ -331,6 +336,22 @@ impl GcHeap {
     pub(crate) unsafe fn collect(&mut self, roots: &dyn RootProvider) -> Result<(), GcError> {
         // SAFETY: same safepoint contract as collect_with_weak.
         unsafe { self.collect_with_weak(roots, |_| {}) }
+    }
+
+    /// # Safety
+    /// The actor must be stopped between drives with every live edge
+    /// registered and no external weak keys requiring a prune callback.
+    pub(crate) unsafe fn collect_idle(&mut self) -> Result<(), GcError> {
+        // SAFETY: there are no additional execution roots at this boundary.
+        unsafe { self.collect(&[]) }?;
+        // A successful fresh Full published every active word, drained any
+        // frozen owners and discarded all cursors. No mutator ran since.
+        debug_assert!(matches!(self.phase, Phase::Idle));
+        self.classes.release_spares_after_full();
+        self.roots.reset_idle();
+        #[cfg(feature = "jit-dump")]
+        self.record_storage(false);
+        Ok(())
     }
 
     /// Complete any committed sweep before tracing fresh roots. Process

@@ -133,11 +133,10 @@ write a header first only because no observer can enter the private interval.
 
 ### 1. Physical order is not declaration order
 
-**First storage experiment: scalar Product elements only.** Use the
-[existing recipe](../../../../crates/kagari-exec/src/layout/storage/product.rs)
-and replace only offset assignment. Keep `fields` in logical order. With
-`u8,u64,u8,u32` the current offsets are `0,8,16,20`, stride 24. Candidate
-C gives `12,0,13,8`, stride 16. Field 0 is still the first operand, now at
+The [scalar Product layout](../../../architecture/gc.md#state-and-ownership)
+uses the [Exec recipe](../../../../crates/kagari-exec/src/layout/storage/product.rs)
+in logical traversal order. For `u8,u64,u8,u32`, C gives offsets
+`12,0,13,8` and stride 16. Field 0 is still the first operand at
 byte 12. [Direct code](../../../../crates/kagari-codegen/src/compact/physical/access.rs)
 zips logical IDs with offsets; do not sort that zip by address. Four fields
 are a storage control, **not** proof of three-word grouped calls. Include

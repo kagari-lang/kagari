@@ -11,7 +11,7 @@ changes, not observed failures of K=1.
 ### H3. Literal growth uses an absolute threshold
 
 [Literal growth](../../crates/kagari-runtime/src/heap/strings.rs) starts at zero
-after a whole-heap sweep. `young_threshold()` includes the managed baseline:
+after a whole-heap sweep. The fixed allowance sits above the managed baseline:
 150 MiB retained plus a 2 MiB interval gives 152 MiB, not 2 MiB. With no
 new managed allocation, repeatedly adopt a unique literal, retain one old
 leaf and release the rest. Measure attached tables, leaves and adoption

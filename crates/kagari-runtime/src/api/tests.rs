@@ -210,6 +210,7 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let large = "x".repeat(16 * 1024);
     let kept = first.call(keep, ("first".into(), large.clone())).unwrap();
     let expected = format!("«first|{large}|first»");
+    first.collect_idle().unwrap();
     assert_eq!(first.read_root(&kept).unwrap(), expected);
     assert_eq!(
         sibling.read_root(&kept).unwrap_err().kind(),

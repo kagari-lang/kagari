@@ -4,6 +4,8 @@
 #[cfg(any(feature = "jit-dump", feature = "gc-stats"))]
 use std::time::Instant;
 
+#[cfg(not(test))]
+use crate::heap::SPARE_LIMIT;
 #[cfg(feature = "gc-stats")]
 use crate::heap::metrics::Metrics;
 use crate::heap::{GcError, GcHeap, page::PAGE_BYTES, roots::RootProvider, storage::GcPtr};
@@ -40,7 +42,7 @@ impl GcHeap {
     }
 
     #[cfg(feature = "jit-dump")]
-    fn record_storage(&self, committed: bool) {
+    pub(super) fn record_storage(&self, committed: bool) {
         jit_metrics::retained(
             committed,
             self.live_bytes,
@@ -71,9 +73,13 @@ impl GcHeap {
             self.metrics.cleared = self.metrics.cards;
         }
         let marking = self.phase.marking();
+        #[cfg(test)]
+        let spare_limit = self.spare_limit;
+        #[cfg(not(test))]
+        let spare_limit = SPARE_LIMIT;
         let small = self
             .classes
-            .sweep(kind, allocated.min(self.young_budget), marking);
+            .sweep(kind, allocated.min(spare_limit), marking);
         self.live_bytes -= small;
         let first = self.first_block(kind);
         let reset_cards = self.dirty.full_required;
@@ -98,6 +104,9 @@ impl GcHeap {
             }
         }
         self.old_individual = self.individual.len();
+        if kind == Collection::Minor {
+            self.observe_minor(allocated);
+        }
     }
 
     pub(super) fn finish_quarantine(&mut self) {

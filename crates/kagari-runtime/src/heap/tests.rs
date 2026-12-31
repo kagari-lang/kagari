@@ -1268,6 +1268,7 @@ fn pressure_is_relative_to_each_committed_live_set() {
 
     // A fully surviving interval extends the next one past the hard
     // limit. Both poll paths must still allow exact fit and no more.
+    heap.set_young_budget(48);
     let a = heap.alloc_leaf(0, &[1]).unwrap();
     let b = heap.alloc_leaf(0, &[2]).unwrap();
     let retained = [roots[0], a, b];
@@ -1279,12 +1280,12 @@ fn pressure_is_relative_to_each_committed_live_set() {
     for _ in 0..5 {
         heap.alloc_leaf(0, &[3]).unwrap();
     }
-    // SAFETY: no new slot survives. Cumulative survival is now 32/112.
+    // SAFETY: no new slot survives. The last interval had zero survival.
     unsafe { heap.minor(&retained).unwrap() };
     assert_eq!(heap.live_bytes(), 48);
-    assert!(!heap.collection_due_for(31));
-    assert!(heap.collection_due_for(32));
-    assert_eq!(heap.reservation_ceiling(), 79);
+    assert!(!heap.collection_due_for(47));
+    assert!(heap.collection_due_for(48));
+    assert_eq!(heap.reservation_ceiling(), 95);
 }
 
 #[test]

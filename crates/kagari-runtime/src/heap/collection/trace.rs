@@ -75,14 +75,15 @@ pub(super) unsafe fn mark(
         h.metrics.detail.tails = mark.work.tails.len();
     }
     let mut local = Worklist::default();
-    let mut external = 0..0;
-    let (scope, work, budget) = match stop {
+    let mut current = 0..0;
+    let mut external = &mut current;
+    let (scope, work, mut budget) = match stop {
         Stop::Trace(Collection::Full) => {
-            external = h.roots.extent();
+            *external = h.roots.extent();
             (Scope::Full, &mut local, None)
         }
         Stop::Trace(Collection::Minor) | Stop::Remark => {
-            external = h.roots.recent();
+            *external = h.roots.recent();
             let scope = match &mut h.phase {
                 Phase::Mark(mark) => Scope::YoungDuringMark(&mut mark.work.gray),
                 Phase::Idle | Phase::Sweep { .. } => Scope::Young,
@@ -96,11 +97,9 @@ pub(super) unsafe fn mark(
             // Do not accumulate a wide queue of handles' children.
             // Finish previous work before opening another root interval.
             if mark.work.is_empty() {
-                let end = mark.external.start + slots.min(mark.external.len());
-                external = mark.external.start..end;
-                mark.external.start = end;
+                external = &mut mark.external;
             }
-            (Scope::Old, &mut mark.work, Some(slots - external.len()))
+            (Scope::Old, &mut mark.work, Some(slots))
         }
         Stop::Drain => {
             let Phase::Mark(mark) = &mut h.phase else {
@@ -126,7 +125,7 @@ pub(super) unsafe fn mark(
         counts: [0; 2],
     };
     let mut vm_roots = 0usize;
-    if stop.scans_roots() || !external.is_empty() {
+    if stop.scans_roots() || external.start < external.end {
         if stop.scans_roots() {
             roots.visit(&mut |run| {
                 if cfg!(feature = "jit-dump") {
@@ -140,7 +139,9 @@ pub(super) unsafe fn mark(
         }
         // SAFETY: an occupied entry stays live until release drain.
         // Its target is reloaded from the current slab for each visit.
-        unsafe { trace.roots(h.roots.slots(external))? };
+        budget = h
+            .roots
+            .scan(external, budget, |slot| unsafe { trace.root(slot) })?;
         #[cfg(feature = "gc-stats")]
         {
             trace.metrics.roots_end = Some(Instant::now());
@@ -169,14 +170,21 @@ pub(super) unsafe fn mark(
 impl Trace<'_> {
     unsafe fn roots(&mut self, slots: impl Iterator<Item = GcSlot>) -> Result<(), GcError> {
         for slot in slots {
-            #[cfg(feature = "gc-stats")]
-            {
-                self.metrics.roots += 1;
-            }
-            if let Some(ptr) = slot.ptr() {
-                // SAFETY: the caller supplied rooted slots of this heap.
-                unsafe { self.discover(ptr)? };
-            }
+            // SAFETY: the caller supplied rooted slots of this heap.
+            unsafe { self.root(slot)? };
+        }
+        Ok(())
+    }
+
+    #[inline]
+    unsafe fn root(&mut self, slot: GcSlot) -> Result<(), GcError> {
+        #[cfg(feature = "gc-stats")]
+        {
+            self.metrics.roots += 1;
+        }
+        if let Some(ptr) = slot.ptr() {
+            // SAFETY: the caller supplied a rooted slot of this heap.
+            unsafe { self.discover(ptr)? };
         }
         Ok(())
     }

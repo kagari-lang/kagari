@@ -9,7 +9,7 @@ use std::{
 #[cfg(any(test, feature = "gc-stress"))]
 use super::storage::ShortLiteral;
 use super::{
-    GcError, GcHeap, GcSlot,
+    GcError, GcHeap, GcSlot, LITERAL_ALLOWANCE,
     page::Classes,
     storage::{
         Block, GcPtr, NativeBuilder, StringBuilder, StringDraft, StringOutput, StringWriter,
@@ -170,7 +170,7 @@ pub(super) struct LoadedLiterals {
 
 impl GcHeap {
     pub(crate) fn literal_collection_due(&self) -> bool {
-        self.literals.growth >= self.young_threshold()
+        self.literals.growth >= self.baseline.saturating_add(LITERAL_ALLOWANCE)
     }
 
     /// Attach the table before publishing its slots to this heap. A literal

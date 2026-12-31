@@ -72,39 +72,17 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
      comparing `extern "C"` and inline JIT paths with the same checks, size
      classes, fill and publication. Keep this comparison separate from the
      Stage 2 allocator trials.
-2. **Allocator-slot `max_live_bytes` quota & M1 short-string classes:**
-   - Quota-independent `Placement::{Page, Individual}` slot charging and
-     bounded 129-entry empty/ASCII literal sharing under finite quotas are
-     already shipped (`ef8613436`), and M1's four string-only classes
-     (`12/20/24/28 B`) are shipped (`e3ebf4671`).
-   - Remaining Stage 1 check: benchmark general-only vs `20/24 B`-only vs all
-     four M1 classes on JSON, Storage (checking whether scanning 4 extra string
-     classes accounts for its +1.59% M1 delta) and sparse multi-actor
-     footprints, since `12 B` gains only +3.2% slots/page under the 256-slot
-     page bitmap cap (`20 B` +59.7%, `24 B` +33.1%, `28 B` +13.7%).
-3. **W6's `young_budget` is coupled, and K=1 is a core transactional invariant:**
-   - W6 already scales its young interval from 2 MiB to 6 MiB when cumulative
-     promotion exceeds `since_major / 3`, but `young_budget` also drives Major
-     minimum growth/volume (`8x`), idle page retention and literal adoption.
-   - Changing K=1 (`docs/spec/runtime.md`: every young survivor becomes old at
-     Minor commit) to non-moving K=2 breaks 10 live invariants: `RootSlab::recent`
-     clearing on stable external roots, old-parent remembered/card retention
-     across two Minors without new writes, promotion-time remset reservation
-     before irreversible commit, `old_individual` / touched-page boundaries,
-     `old_finalizers` dangling/missed drops, `WeakTable::young` pruning
-     (closures, Futures, overflow `StructureOrigins` across reload),
-     `Scope::YoungDuringMark` and `start_mark` fast Finish, shared-closure /
-     literal liveness, `MarkCycle::drop` rollback, and `baseline` accounting.
-   - Decoupling and tuning **K=1 adaptive young intervals (2 → 4 → 6 → 8 MiB)**
-     captures most phase-local survival gains (e.g. `Havlak`) without breaking
-     Kagari's generational transaction model (note: the 8 MiB upper step still
-     requires integrated Runtime verification).
-4. **AWFY vs Std collections:**
+2. **Slot charging and young pacing:** Keep the
+   [four string classes](../../performance/gc-storage.md#string-only-page-classes),
+   finite-quota static sharing and [independent pacing](../../architecture/gc.md#pacing-and-resource-limits).
+   K=1 remains the transactional boundary across weak keys, finalizers,
+   generation prefixes, write logs and rollback.
+3. **AWFY vs Std collections:**
    - AWFY `Havlak` and `JSON` use SOM containers (`SomVector`, `SomDictionary`,
      `SomSet`), not `Std::Vec`/`Std::HashMap`. Std improvements (`HashTable`
      singleton `u == 1` reset, deferred lazy/SoA experiments) must be measured
      on real Std workloads rather than credited to AWFY.
-5. **Hard requirements for any non-moving Immix candidate:**
+4. **Hard requirements for any non-moving Immix candidate:**
    - **Deterministic per-object `live_bytes`:** Never bill by coarse 128 B line;
      charge each object's deterministic aligned physical extent (consistent
      with allocator-slot quota accounting) and track `attached_bytes`,
@@ -148,28 +126,13 @@ Verified Exec Layout -> Runtime Allocation Policy (exact live_bytes, >=64-slot c
 
 The [reservation and stress contract](../../architecture/gc.md#generated-reservations-and-stress)
 and [allocator and promotion counterexamples](../../review/gc.md#allocator-counterexamples-i1i12)
-apply to both remaining stages.
+apply to the allocator comparison.
 
-### Stage 1 · Low-risk, independent wins (preserve K=1 GC model)
+### Stage 1 · Runtime ownership
 
-1. **Decouple K=1 adaptive young budget:** Separate young interval (`2 → 4 → 6 → 8 MiB`
-   with hysteresis, bounded by quota and pause controls; integrated
-   verification required for the 8 MiB step) from Major growth/volume
-   minimums, idle page retention and literal adoption.
-2. **M1 short-string class pruning benchmark:** Compare general-only,
-   `20/24 B`-only and all four M1 classes (`12/20/24/28 B`) on JSON, Storage
-   and sparse multi-actor footprints; prune `12 B` / `28 B` only if paired
-   measurements improve or preserve JSON while recovering Storage/page scan
-   overhead. (Unified slot-charged `max_live_bytes` and finite-quota static
-   short-literal sharing are already shipped in `ef8613436`.)
-3. **`RootSlab` summary & idle capacity release:** Add 256-entry live counts
-   with linear fallback and progress at budget 1; release empty pages, fully
-   idle drained slabs (minting fresh queue identity) and closed retired-actor
-   queues separately.
-4. **`Product` scalar layout reordering & `Std::HashTable` singleton reset:**
-   Sort scalar `Product` physical offsets by descending alignment (keep logical
-   order and intact children); clear only `positions[slots[0]] = 0` when
-   `length == 0 && used == 1` in `library/std/std/collections/hash.kgr`.
+See [pacing and limits](../../architecture/gc.md#pacing-and-resource-limits),
+[roots](../../architecture/gc.md#root-coverage) and the
+[idle contract](../../spec/runtime.md#gc-heap).
 
 ### Stage 2 · Core allocation competition, JSON `String::slice` and streamlined pacing
 

@@ -48,7 +48,10 @@ mod weak;
 #[cfg(test)]
 mod tests;
 
-const YOUNG_BUDGET: usize = 2048 * 1024;
+const YOUNG_STEP: usize = 2 * 1024 * 1024;
+const LITERAL_ALLOWANCE: usize = 2 * 1024 * 1024;
+const MAJOR_FLOOR: usize = 16 * 1024 * 1024;
+const SPARE_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Placement {
@@ -155,7 +158,13 @@ pub(super) struct GcHeap {
     quarantined: bool,
     live_bytes: usize,
     max_live_bytes: usize,
-    young_budget: usize,
+    young_level: u8,
+    #[cfg(test)]
+    young_step: usize,
+    #[cfg(test)]
+    major_floor: usize,
+    #[cfg(test)]
+    spare_limit: usize,
     next_threshold: usize,
     // Post-collection managed charges. No allocation-side debt updates.
     baseline: usize,
@@ -205,8 +214,14 @@ impl GcHeap {
             quarantined: false,
             live_bytes: 0,
             max_live_bytes,
-            young_budget: YOUNG_BUDGET,
-            next_threshold: YOUNG_BUDGET,
+            young_level: 1,
+            #[cfg(test)]
+            young_step: YOUNG_STEP,
+            #[cfg(test)]
+            major_floor: MAJOR_FLOOR,
+            #[cfg(test)]
+            spare_limit: SPARE_LIMIT,
+            next_threshold: YOUNG_STEP,
             baseline: 0,
             major_retained: 0,
             since_major: 0,
@@ -830,7 +845,8 @@ impl GcHeap {
 
     #[cfg(test)]
     pub(super) fn set_young_budget(&mut self, threshold: usize) {
-        self.young_budget = threshold;
+        self.young_step = threshold;
+        self.young_level = 1;
         self.update_threshold();
     }
 
@@ -882,17 +898,34 @@ impl GcHeap {
             .is_some_and(|stress| stress.poll(admissible))
     }
 
+    fn young_step(&self) -> usize {
+        #[cfg(test)]
+        return self.young_step;
+        #[cfg(not(test))]
+        YOUNG_STEP
+    }
+
     fn young_threshold(&self) -> usize {
-        // Between Major commits only promotions increase the old charge.
-        // When more than a third survives, give short-lived references
-        // longer to expire. Keep the Major triggers and spare cap fixed.
-        let promoted = self.baseline - self.major_retained;
-        let interval = if promoted > self.since_major / 3 {
-            self.young_budget.saturating_mul(3)
-        } else {
-            self.young_budget
-        };
+        // The hard ceiling is applied independently at both admission sites.
+        // Exact quota fits remain admissible below the soft threshold.
+        let interval = self
+            .young_step()
+            .saturating_mul(usize::from(self.young_level));
         self.baseline.saturating_add(interval)
+    }
+
+    fn observe_minor(&mut self, allocated: usize) {
+        // Ignore tiny closing stops. Only a committed Minor has the
+        // promotion delta for this interval (before resetting baseline).
+        if allocated < self.young_step() / 2 || allocated == 0 {
+            return;
+        }
+        let promoted = self.live_bytes - self.baseline;
+        if promoted > allocated / 3 {
+            self.young_level = (self.young_level + 1).min(4);
+        } else if promoted <= allocated / 6 {
+            self.young_level = (self.young_level - 1).max(1);
+        }
     }
 }
 

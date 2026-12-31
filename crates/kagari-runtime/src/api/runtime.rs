@@ -63,6 +63,16 @@ impl Runtime {
         self
     }
 
+    /// Run a full collection between drives and release empty heap pages and
+    /// unused root storage. Parked tasks and live handles remain protected.
+    /// Reports collection failures without running tasks or adopting new code.
+    pub fn collect_idle(&mut self) -> Result<(), ExecutionError> {
+        // SAFETY: the exclusive Runtime borrow excludes execution and raw
+        // loans. Static cells, parked state and public handles are registered.
+        unsafe { self.vm.heap.collect_idle() }.map_err(Fault::from)?;
+        Ok(())
+    }
+
     /// Start an actor-local schedule at the normal collection safepoints.
     #[cfg(feature = "gc-stress")]
     pub fn set_gc_stress(&mut self, schedule: Schedule) {
@@ -441,5 +451,58 @@ impl<R: ValueType> Outcome<R> {
     /// Read the typed result or borrow the original execution failure.
     pub fn result(&self) -> Result<R, &ExecutionError> {
         self.outcome.as_ref().as_ref().cloned().map(R::read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_source::source::SourceFile;
+
+    use crate::{
+        api::{compact_fixture::compile_fixture, tests::stripped},
+        compact::{ArrayRoot, RuntimeLimits},
+        native::bundled::CompactProviders,
+    };
+
+    #[test]
+    fn retained_script_arrays_reach_the_eight_mib_poll() {
+        const MIB: usize = 1024 * 1024;
+        let cancel = CancellationToken::default();
+        let source = include_str!("../../tests/fixtures/young-interval.kgr");
+        let draft = compile_fixture(
+            SourceFile::new("young-interval.kgr", source),
+            None,
+            &[],
+            &cancel,
+        );
+        let program = CompactProviders::core(&cancel)
+            .unwrap()
+            .into_engine()
+            .link(stripped(draft, &cancel), &cancel)
+            .unwrap();
+        let fill = program.bind::<(u64,), ArrayRoot<u64>>("fill").unwrap();
+        let mut actor = program.runtime(RuntimeLimits::default());
+        let mut roots = Vec::new();
+        let mut carry = 0;
+        for mib in [2, 4, 6] {
+            let count = (mib * MIB - carry - 1024 - 8) / 8;
+            let data = actor.call(fill, (count as u64,)).unwrap();
+            assert!(!actor.vm.heap.collection_due_for(1023));
+            assert!(actor.vm.heap.collection_due_for(1024));
+            // An individual 1 KiB request has a known estimate. It is
+            // committed only after the poll, in the following interval.
+            let trigger = actor.call(fill, (127,)).unwrap();
+            carry = 1024;
+            let room = (mib + 2) * MIB - carry;
+            assert!(!actor.vm.heap.collection_due_for(room - 1));
+            assert!(actor.vm.heap.collection_due_for(room));
+            roots.push((data, trigger, count));
+        }
+        actor.collect_idle().unwrap();
+        for (data, trigger, count) in roots {
+            assert_eq!(actor.array_slice(&data).unwrap()[count - 1], count as u64);
+            assert_eq!(actor.array_slice(&trigger).unwrap(), &[127; 127]);
+        }
     }
 }

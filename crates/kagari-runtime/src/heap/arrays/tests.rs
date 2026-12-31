@@ -11,7 +11,11 @@ use kagari_exec::{
     heap::HEADER,
     layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType::{self, F64, I8, U8, U32, Unit},
+    ty::Ty,
+    visibility::Visibility,
+};
 
 use std::collections::HashMap;
 
@@ -64,6 +68,63 @@ fn products(records: &[StructLayout]) -> StorageLayouts {
     StorageLayouts::default()
         .with_products(&applications, &cancel)
         .unwrap()
+}
+
+#[test]
+fn product_offsets_pack_whole_children_and_preserve_logical_word_order() {
+    let packed = record("Packed", [I8, F64, U8, U32].map(Ty::builtin));
+    let outer = record(
+        "Outer",
+        [Ty::builtin(U8), packed.application(), Ty::builtin(U8)],
+    );
+    let wrapper = record("Wrapper", [packed.application()]);
+    let tied = record("Tie", [U8, U32].map(Ty::builtin));
+    let empty = record("Empty", []);
+    let sparse = record(
+        "Sparse",
+        [empty.application(), Ty::builtin(Unit), Ty::builtin(U32)],
+    );
+    let records = [packed, outer, wrapper, tied, empty, sparse];
+    let layouts = products(&records);
+    let [packed, outer, wrapper, tied, _, sparse] = records
+        .each_ref()
+        .map(|row| layouts.product_for(&row.application()).unwrap());
+    assert_eq!((packed.stride(), packed.alignment()), (16, 8));
+    assert_eq!(
+        packed.scalar_fields().unwrap().collect::<Vec<_>>(),
+        [
+            (12, ArrayKind::I8),
+            (0, ArrayKind::F64),
+            (13, ArrayKind::U8),
+            (8, ArrayKind::U32)
+        ]
+    );
+    assert!(std::ptr::eq(packed, wrapper));
+    assert_eq!(
+        tied.scalar_fields().unwrap().collect::<Vec<_>>(),
+        [(0, ArrayKind::U8), (4, ArrayKind::U32)]
+    );
+    assert_eq!((sparse.words(), sparse.stride()), (2, 4));
+    assert_eq!(
+        sparse.scalar_fields().unwrap().collect::<Vec<_>>(),
+        [(0, ArrayKind::Unit), (0, ArrayKind::U32)]
+    );
+    assert_eq!((outer.words(), outer.stride()), (6, 24));
+    assert!(outer.scalar_fields().is_none());
+
+    // Verify actual bytes independently of read(), including a negative i8,
+    // a NaN payload, child padding and the guards on both adjacent rows.
+    let words = [3, (-2i64) as u64, 0x7ff8_0000_0000_4321, 9, 0x1234_5678, 5];
+    let mut expected = [0xa5; 72];
+    expected[24..32].copy_from_slice(&words[2].to_le_bytes());
+    expected[32..38].copy_from_slice(&[0x78, 0x56, 0x34, 0x12, 0xfe, 9]);
+    expected[40..42].copy_from_slice(&[3, 5]);
+    let mut bytes = [0xa5; 72];
+    outer.write(&mut bytes[24..48], &words);
+    assert_eq!(bytes, expected);
+    let mut actual = [0; 6];
+    outer.read(&expected[24..48], &mut actual);
+    assert_eq!(actual, words);
 }
 
 #[test]

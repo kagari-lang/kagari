@@ -18,7 +18,37 @@ pub fn edit_map(edit: i32) -> bool {
         return write.remove(1) == Some(10) && read.len() == 0 && read.get(1) == None;
     }
     write.clear();
+    if edit >= 3 {
+        val cursor = read.iter();
+        if cursor.next().is_some() {
+            return false;
+        }
+        MAP_CURSOR = Some(cursor);
+        if edit == 3 {
+            write[1] = 42;
+            return read.len() == 1 && read.get(1) == Some(42);
+        }
+        write.clear();
+    }
     read.len() == 0 && read.get(1) == None
+}
+
+pub fn reuse_set(insert: bool) -> bool {
+    val set: HashSet<i32> = HashSet::new();
+    set.insert(1);
+    if !set.remove(1) {
+        return false;
+    }
+    val cursor = set.iter();
+    if cursor.next().is_some() {
+        return false;
+    }
+    SET_CURSOR = Some(cursor);
+    if insert {
+        return set.insert(1) && set.len() == 1 && set.contains(1);
+    }
+    set.clear();
+    set.len() == 0
 }
 
 pub fn remove_set() -> bool {

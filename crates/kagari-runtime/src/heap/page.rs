@@ -657,6 +657,26 @@ impl Classes {
             .sum()
     }
 
+    // A fresh Full partitions the available prefix as [spares | holes].
+    // Inspect only proven empty owners before the first live hole. The
+    // active word may itself refer to the last spare.
+    pub(super) fn release_spares_after_full(&mut self) {
+        for class in &mut self.0 {
+            debug_assert_eq!(class.unswept, 0);
+            debug_assert_eq!(class.available, class.touched_end);
+            let empty = class.pages[..class.available]
+                .iter()
+                .take_while(|page| page.header().occupied == [0; WORDS])
+                .count();
+            if empty != 0 {
+                class.pages.drain(..empty);
+                class.available -= empty;
+                class.touched_end -= empty;
+                class.activate();
+            }
+        }
+    }
+
     pub(super) fn freeze(&mut self) {
         for class in &mut self.0 {
             class.freeze();

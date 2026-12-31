@@ -381,11 +381,8 @@ cancellation check either. Garbage left after the final allocation can persist
 until a later allocating boundary collects or the heap is dropped; pure computation
 promises no prompt Native finalization.
 
-After a successful collection the [actor heap](../../crates/kagari-runtime/src/heap.rs)
-adds a 2 MiB base budget to the committed charge. If more than a third
-of the allocation volume since the last Major was promoted, extend
-the next young interval to 6 MiB. Only promotions grow the old charge
-between Majors. Reuse that difference without any per-object counter.
+After a successful collection the actor adds the
+[adaptive young interval](gc.md#pacing-and-resource-limits) to committed charge.
 The next collecting poll tests the current charge plus its
 estimate for reaching or crossing this threshold. A zero estimate
 can defer collection until the next poll after the allocation.
@@ -406,7 +403,7 @@ half the previous retained charge or total allocation reaches four
 times that charge. Each trigger has a 16 MiB minimum. Volume pressure
 also collects a dropped old graph when no young object survives.
 Trigger arithmetic saturates. Admission stays checked. Adoption tests
-literal growth separately against the young threshold.
+literal growth separately against a fixed allowance above the baseline.
 
 During Mark and Sweep the next wakeup is the earlier of young pressure
 and a step allowance. Each 256 KiB of normal allocation schedules up to
@@ -502,7 +499,7 @@ Only the active page can contain young objects and still have space.
 It and the adjacent run of newly full pages form the Minor scan range.
 Only a previously full page can become an empty spare.
 During Minor, reuse at most one young interval's charged bytes up to
-one base budget across all classes. Count every untouched available page
+2 MiB across all classes. Count every untouched available page
 against that allowance, including partial pages, from the existing
 partition boundaries. Add no spares ahead of untouched holes. Excess
 old spares can stay until the next full sweep, when they compete for

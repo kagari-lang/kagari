@@ -179,11 +179,17 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         // Clear retains storage. While empty no read consults positions, so
         // even an interrupted reset is safe to repeat before the first write.
         if self.length == 0u64 && self.used != 0u64 {
-            val size = self.positions.len();
-            var i = 0u64;
-            while i < size {
-                self.positions[i] = 0u32;
-                i += 1u64;
+            if self.used == 1u64 {
+                // Last erase copies the sole slot to itself and clear leaves
+                // slots intact. Only this bucket can hold a stale index.
+                self.positions[self.slots[0u64] as u64] = 0u32;
+            } else {
+                val size = self.positions.len();
+                var i = 0u64;
+                while i < size {
+                    self.positions[i] = 0u32;
+                    i += 1u64;
+                }
             }
             self.used = 0u64;
         }

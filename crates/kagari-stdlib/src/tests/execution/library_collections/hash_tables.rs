@@ -250,7 +250,8 @@ fn hash_nc03_collisions_preserve_entries_and_original_keys_across_edits_and_grow
         value.scalar::<i32>(),
         Some(42),
         "1 = initial entries, 2 = remove, 3 = insert after remove, 4 = hits after growth, \
-         5 = miss after growth, 6 = overwrite/alias probe, 7–9 = retained entries, 10 = set no-op"
+         5 = miss after growth, 6 = overwrite/alias probe, 7–9 = retained entries, \
+         10 = set no-op, 11 = empty reuse"
     );
 }
 
@@ -373,7 +374,13 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
     );
     let edit_map = program.bind::<(i32,), bool>("edit_map").unwrap();
     let read_map = program.bind::<(), ()>("read_map_cursor").unwrap();
-    for (edit, operation) in [(0, "map insert"), (1, "map remove"), (2, "map clear")] {
+    for (edit, operation) in [
+        (0, "map insert"),
+        (1, "map remove"),
+        (2, "map clear"),
+        (3, "map reinsert after clear"),
+        (4, "map clear when empty"),
+    ] {
         let mut actor = program.runtime(Default::default());
         assert!(
             actor.call_with_cancel(edit_map, (edit,), &cancel).unwrap(),
@@ -393,6 +400,22 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
         actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
         "set remove",
     );
+    let reuse_set = program.bind::<(bool,), bool>("reuse_set").unwrap();
+    for (insert, operation) in [
+        (true, "set reinsert after erase"),
+        (false, "set clear when empty"),
+    ] {
+        let mut actor = program.runtime(Default::default());
+        assert!(
+            actor
+                .call_with_cancel(reuse_set, (insert,), &cancel)
+                .unwrap()
+        );
+        assert_invalidated_cursor(
+            actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
+            operation,
+        );
+    }
 }
 
 #[test]
