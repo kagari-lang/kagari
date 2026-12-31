@@ -1,6 +1,8 @@
 //! The active root maps compact addresses to all reachable bodies.
 //! Only native-enabled images use them for machine code. A later root
 //! can reuse holes without disturbing exact selections in older roots.
+#[cfg(feature = "debugger")]
+use super::ProgramImage;
 use super::{
     BodyIndex, BodyRef, LinkError, PreparedFunc, StaticBinding, WireSlots, patch::ChangedFacts,
     poll, slots::Pages, units::Unit,
@@ -47,6 +49,16 @@ pub(super) struct Addresses {
 
 fn head(unit: &Unit) -> BodyIndex {
     unit.members()[0].1.active_index()
+}
+
+#[cfg(feature = "debugger")]
+impl ProgramImage {
+    /// The active directory includes lexical children and static recipes.
+    /// Addresses can be reused; report only the defining unit's identity.
+    pub(crate) fn debug_bodies(&self) -> impl Iterator<Item = &BodyRef> {
+        let rows = &self.addresses.rows;
+        (0..rows.len()).filter_map(|i| Some(&rows.get(i)?.as_ref()?.target))
+    }
 }
 
 impl Addresses {

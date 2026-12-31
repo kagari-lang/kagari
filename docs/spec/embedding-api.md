@@ -1206,6 +1206,24 @@ observer exclusion and AOT fallback selection are unchanged.
 
 ## Debugger API
 
+The SDK `debugger` feature enables in-process debugging without transport.
+Use `kagari::advanced::{DebugCommand, DebugEvent, InspectQuery, InspectReply}`
+with the endpoint returned by the actor.
+On non-Wasm targets `debug-server` adds the DAP adapter. TCP is off by
+default. `EngineBuilder::with_debug_server(addr)` selects a loopback address.
+Call `Program::debug_actor()` to bind and obtain `(actor, server)`; keep the
+server alive and read `server.local_addr()` for port zero. For a custom
+transport `Program::debug_target()` returns `(actor, target)` without binding.
+Ordinary sibling actors remain disabled. Binding errors are reported to the host. Closing the server releases any stop and never exits
+the embedding process.
+
+Debug launches use `Debuggable` admission and `OptLevel::Debug` for source,
+retaining the configured integer overflow policy. They do not reconstruct
+missing watches in Release artifacts or recover write permissions from
+serialized metadata. Only captured source or verified matching attachments
+may map offsets to lines. Artifact URIs are labels, not permissions to read
+host files. Missing or mismatched text leaves instruction coordinates usable.
+
 With Runtime's `debugger` feature use `Runtime::listen_debugger()` only at
 construction or a top-level idle boundary without active execution frames.
 Listening allows late attach but disables JIT, AOT entry and ARM64 fast

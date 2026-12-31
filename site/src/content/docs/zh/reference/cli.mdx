@@ -99,9 +99,13 @@ kg explain unnecessary_var
 - **JIT**（CLI 默认编入 `jit` feature）：`kg run --jit=tiered file.kgr` 以解释器起步并按需编译热点函数；`--jit=eager` 要求入口原生编译。默认为 `--jit=off`。
 - **AOT**（需 `--features aot`，x86_64 Windows MSVC）：`kg build --aot file.kgr -o bundle` 构建受信任原生包，通过 `kg run --aot bundle` 加载执行。
 
-## 调试器现状
+## 交互式调试
 
-Rust 宿主可用 `Runtime::drive_observed` 在指令执行前观察宿主持有的任务或入口。回调中，`point.site(0)` 定位最内层调用帧，`point.watch(0, "score")` 按名称读取可用的局部变量。若任务已挂起等待，可将 `task.debug_target()` 传给 `parked_location` 或 `watch_parked`，无需恢复执行即可查看保存的位置或变量。未保留的局部变量不可用。观察不会暂停执行，目前不支持交互式断点或编辑器 DAP 适配器。
+用 `cargo build -p kagari-cli --features debug-server` 构建。在工作区根目录运行 `kg dap`，通过标准输入输出接受 DAP 启动请求。`program` 必须是该目录下的 `.kgr`、`.kbc` 或 `.kapp` 文件。脚本输出通过 DAP 事件传递。若要附加调试，运行 `kg debug main.kgr --listen 127.0.0.1:0`，连接标准错误输出中显示的地址。只允许可信的本地客户端连接。
+
+在 SDK 中启用 `debug-server`，构建引擎前调用 `Engine::builder().with_debug_server(addr)`。驱动 `program.debug_actor()` 返回的 actor 时，须保留一同返回的服务器。即使客户端尚未连接，`Listening` 也会关闭该 actor 的 JIT 和 ARM64 快速段。只能在构建或顶层调用之间、没有活跃帧时启用。源码启动使用调试优化；Release 制品没有具名局部变量可供检视。
+
+Rust 宿主可用 `Runtime::drive_observed` 在指令执行前观察宿主持有的任务或入口。回调中，`point.site(0)` 定位最内层调用帧，`point.watch(0, "score")` 按名称读取可用的局部变量。若任务已挂起等待，可将 `task.debug_target()` 传给 `parked_location` 或 `watch_parked`，无需恢复执行即可查看保存的位置或变量。未保留的局部变量不可用。单独使用观察接口不会暂停执行。
 
 ## 延伸阅读
 

@@ -32,6 +32,8 @@ use kagari_stdlib::{
 };
 #[cfg(feature = "source")]
 use kagari_types::arithmetic::OverflowPolicy;
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use std::net::SocketAddr;
 #[cfg(feature = "source")]
 use std::path::Path;
 #[cfg(feature = "std-io")]
@@ -45,6 +47,8 @@ pub struct Engine(pub(crate) Arc<Installation>);
 pub(crate) struct Installation {
     pub(crate) engine: compact::Engine,
     pub(crate) limits: Limits,
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    pub(crate) debug_server: Option<SocketAddr>,
     #[cfg(feature = "source")]
     pub(super) providers: Arc<SourceProviders>,
     #[cfg(feature = "source")]
@@ -72,6 +76,8 @@ pub struct EngineBuilder {
     dtos: Vec<DtoAuthorization>,
     async_spawner: Option<AsyncSpawner>,
     limits: Limits,
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    debug_server: Option<SocketAddr>,
     #[cfg(feature = "source")]
     overflow: OverflowPolicy,
     #[cfg(feature = "source")]
@@ -189,6 +195,18 @@ impl EngineBuilder {
     /// Manual completion callbacks do not require an executor.
     pub fn with_async_spawner(mut self, spawn: impl Fn(BoxFuture) + Send + Sync + 'static) -> Self {
         self.async_spawner = Some(Arc::new(spawn));
+        self
+    }
+
+    /// Prepare source and artifacts for debugging. Only `Program::debug_actor`
+    /// binds this address (loopback only); `Program::debug_target` needs no socket.
+    /// Source launches bypass serialized deliveries to retain compiler edit rights.
+    /// Both debug constructors select Listening before the first frame. This
+    /// disables JIT and ARM64 fast segments for that actor even before attach.
+    /// Ordinary actors are unaffected. Never enable debugging on an active stack.
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    pub fn with_debug_server(mut self, addr: SocketAddr) -> Self {
+        self.debug_server = Some(addr);
         self
     }
 
@@ -372,6 +390,8 @@ impl EngineBuilder {
         Ok(Engine(Arc::new(Installation {
             engine,
             limits: self.limits,
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            debug_server: self.debug_server,
             #[cfg(feature = "source")]
             providers,
             #[cfg(feature = "source")]

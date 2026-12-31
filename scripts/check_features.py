@@ -184,16 +184,56 @@ def check_dap_boundary(output: Path, workspace: dict[str, dict]) -> None:
         raise AssertionError(f"kagari-dap: expected resolved kagari-runtime/debugger only, got {sorted(runtime)}")
 
 
-def check_debugger_isolation(label: str, enabled: dict[str, set[str]], *, cancellation: bool = False) -> None:
-    if "kagari-dap" in enabled:
-        raise AssertionError(f"{label}: unexpected kagari-dap dependency")
+def check_debugger_isolation(
+    label: str, enabled: dict[str, set[str]], *, mode: str | None = None,
+    wasm: bool = False, cancellation: bool = False,
+) -> None:
+    needs_dap = mode == "debug-server" and not wasm
+    if ("kagari-dap" in enabled) != needs_dap:
+        problem = "missing" if needs_dap else "unexpected"
+        raise AssertionError(f"{label}: {problem} kagari-dap dependency")
     if "kagari-runtime" not in enabled:
         raise AssertionError(f"{label}: kagari-runtime missing package")
-    forbidden = {"debugger"} if cancellation else {"debugger", "cancellation"}
+    expected = {}
+    if mode:
+        expected = {"kagari": {"debugger"}, "kagari-runtime": {"debugger"}}
+        if "kagari-cli" in enabled:
+            expected["kagari-cli"] = {mode}
+        else:
+            expected["kagari"].add(mode)
+    for name, required in expected.items():
+        missing = required - enabled.get(name, set())
+        if missing:
+            raise AssertionError(f"{label}: {name} missing features {sorted(missing)}")
+    # The CLI can own its adapter directly or also select the SDK server.
+    if mode == "debug-server":
+        expected["kagari"].add(mode)
+    controlled = {"debugger", "debug-server"}
+    if not cancellation:
+        controlled.add("cancellation")
     for name, features in enabled.items():
         if name == "kagari" or name.startswith("kagari-"):
-            for feature in sorted(features & forbidden):
+            for feature in sorted((features & controlled) - expected.get(name, set())):
                 raise AssertionError(f"{label}: {name} {feature} unexpectedly enabled")
+
+
+def check_debugger_consumers(output: Path, host: str, frontend: set[str]) -> None:
+    # An all-target union catches default leaks, but cannot prove native-only transport.
+    for label, package in (("cli", "kagari-cli"), ("sdk", "kagari")):
+        default = f"{label}-default"
+        check_debugger_isolation(default, read_feature_graph(output, default, package, ()))
+    for platform, target in (("native", host), ("wasm", "wasm32-unknown-unknown")):
+        for package, mode in (("kagari", "debugger"), ("kagari", "debug-server"), ("kagari-cli", "debug-server")):
+            label = f"{package}-{mode}-{platform}"
+            features = ("--features", mode)
+            if package == "kagari":
+                features = ("--no-default-features", *features)
+            enabled = read_feature_graph(output, label, package, features, target=target)
+            check_debugger_isolation(label, enabled, mode=mode, wasm=platform == "wasm")
+            if package == "kagari":
+                leaked = enabled.keys() & (frontend | {"kagari-cli", "kagari-stdlib", "kagari-format", "kagari-lint"})
+                if leaked:
+                    raise AssertionError(f"{label}: forbidden dependencies {sorted(leaked)}")
 
 
 def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: set[str]) -> None:
@@ -282,8 +322,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     ], cwd=ROOT, text=True))
     workspace = {item["name"]: item for item in metadata["packages"]}
     check_dap_boundary(output, workspace)
-    cli = read_feature_graph(output, "cli-default", "kagari-cli", ())
-    check_debugger_isolation("cli-default", cli)
+
     check_shared_layer_boundaries(output, workspace)
     check_semantic_feature_boundaries(output)
     check_library_source_boundaries(output)
@@ -313,6 +352,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     host = next(line.removeprefix("host: ") for line in subprocess.check_output(
         ["rustc", "-vV"], cwd=ROOT, text=True,
     ).splitlines() if line.startswith("host: "))
+    check_debugger_consumers(output, host, source | compiling)
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
         "--filter-platform", host,

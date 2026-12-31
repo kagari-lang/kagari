@@ -12,7 +12,7 @@ use kagari_runtime::debugger::{DebugCommand, DebugError, MAX_OUTPUT_EVENTS, Stop
 use serde_json::{Value, json};
 
 use crate::{
-    Adapter, Launch, Mode, Target,
+    Adapter, Launch, Mode, Notifications, Target,
     actor::{Event, Motion},
     breakpoints::{Breakpoints, Coordinates},
     inspection::{self, Ids, Stop, THREAD},
@@ -21,6 +21,7 @@ use crate::{
 };
 
 type LaunchResult = Receiver<Result<Launch, String>>;
+pub(crate) type Task = Box<dyn FnOnce(Notifications) + Send>;
 
 struct Pending {
     request: Request,
@@ -34,7 +35,7 @@ struct Session {
     coords: Option<Coordinates>,
     pending: Option<Pending>,
     target: Option<Target>,
-    task: Option<Box<dyn FnOnce() + Send>>,
+    task: Option<Task>,
     configured: bool,
     stop: Option<Stop>,
     ids: Ids,
@@ -42,14 +43,14 @@ struct Session {
     invalidated: bool,
 }
 
-pub(crate) fn run(adapter: Adapter, channel: Channel) -> io::Result<()> {
+pub(crate) fn run(adapter: Adapter, channel: Channel, task: Option<Task>) -> io::Result<()> {
     let mut session = Session {
         channel,
         mode: Some(adapter.0),
         coords: None,
         pending: None,
         target: None,
-        task: None,
+        task,
         configured: false,
         stop: None,
         ids: Ids::new(),
@@ -225,7 +226,7 @@ impl Session {
                 return Err(error.to_string());
             }
             self.target = Some(launch.target);
-            self.task = Some(launch.run);
+            self.task = Some(Box::new(move |_| (launch.run)()));
             Ok(json!({}))
         });
         let ok = result.is_ok();
@@ -253,11 +254,12 @@ impl Session {
         let send = |cmd| target.actor.command(cmd).map_err(|e| e.to_string());
         match command {
             "configurationDone" if !self.configured => {
-                if let Some(run) = self.task.take()
-                    && let Err(error) = Builder::new().spawn(run)
-                {
-                    self.channel.notices.terminated();
-                    return Err(error.to_string());
+                if let Some(run) = self.task.take() {
+                    let notices = self.channel.notices.clone();
+                    if let Err(error) = Builder::new().spawn(move || run(notices)) {
+                        self.channel.notices.terminated();
+                        return Err(error.to_string());
+                    }
                 }
                 self.configured = true;
                 Ok(json!({}))

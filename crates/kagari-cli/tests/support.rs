@@ -49,7 +49,7 @@ impl Project {
         fs::write(path, text).unwrap();
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kg"));
         command
             .current_dir(&self.0)
@@ -101,7 +101,7 @@ impl Drop for Project {
     }
 }
 
-struct Running(Child);
+pub(super) struct Running(pub(super) Child);
 
 impl Drop for Running {
     fn drop(&mut self) {

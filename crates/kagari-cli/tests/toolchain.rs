@@ -18,6 +18,8 @@ use std::{fs, path::Path};
 
 mod contracts;
 mod create;
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+mod debugger;
 mod libraries;
 mod managed;
 mod output;

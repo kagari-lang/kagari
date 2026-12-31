@@ -56,18 +56,6 @@ See [stopped frames and edits](../spec/debugger.md#stopped-frames-and-edits) for
   roots.
 ### 4. Phase 7 admission, source catalog, async threads and hot reload
 
-- **Admission & optimization:** `kg debug`, `kg dap` and
-  `EngineBuilder::with_debug_server` select `ArtifactInput::debuggable()` by
-  default **and** select `OptLevel::Debug` for debugger source launches
-  (preserving arithmetic overflow policy; `OptLevel::Release` emits no watches).
-  Keep executable and diagnostic cache identities separate.
-- **Lazy origins & source catalog:** add an explicit cancellable debugger
-  origin-resolution API over both eager and Phase 7 `Origins::Lazy` symbols
-  (keeping `DebugPoint::site()` lightweight). F6 stores byte spans, not line
-  tables, and `admit()` currently discards source tails — retain a validated
-  debugger source catalog in SDK/CLI without treating artifact URIs as host
-  filesystem permissions. Source-free `.kbc` supports instruction stepping,
-  traps and available locals.
 - **Async threads & stepping:** derive DAP threads from checked actor + sync
   execution ID + scheduler `TaskId` (covering active, Waiting/`ParkedChain`,
   Cold, Endpoint, Pair; retiring on terminal). Track `StepInto`/`StepOver`/
@@ -88,7 +76,6 @@ before changing behavior. Keep `D03` and `D04` deferred.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **D02.2 · SDK & CLI integration** | Optional `kagari/{debugger,debug-server}`, `EngineBuilder::with_debug_server`, default `Debuggable` + `OptLevel::Debug` launch policy, validated source catalog, `kg dap` / `kg debug` with isolated stdio output. | Launch & loopback TCP attach tests pass; artifact URIs never read arbitrary host paths; `Execution`-only vs `Debuggable` vs `Release` capabilities verified. |
 | **D02.3 · Async threads & reload** | Active + parked task threads (`TaskId`/sync ID), step preservation across `await`, **active-`Execution` parked inspection** (forced-GC safe), reload breakpoint re-resolution without mid-stop adoption, session `sourceReference` catalog. | Forced GC while inspecting parked aggregate from a live stop, await resume without repeated operand effects, and live reload while stopped pass. |
 | **D02.4 · Editor & acceptance** | VS Code `package.json` launch/attach wiring, loopback TCP & source-free smoke tests, 8-configuration performance matrix, plus local `check_structure.py`, `check_docs.py`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `git diff --check`. | All mandatory adversarial scenarios and performance gates below pass; promote shipped contracts to `spec/debugger.md` and `architecture.md`. |
 

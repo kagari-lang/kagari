@@ -112,6 +112,16 @@ pub struct StackFrame {
     pub origin: Option<FrameOrigin>,
 }
 
+/// Exact document identity and UTF-8 byte interval for an executable site.
+/// The URI is a diagnostic label, not permission to open a file.
+#[derive(Debug)]
+pub struct SiteSource<'a> {
+    pub file: u32,
+    pub uri: &'a str,
+    pub fingerprint: [u8; 32],
+    pub span: Range<u32>,
+}
+
 #[derive(Debug)]
 pub enum FrameOrigin {
     Synthetic,

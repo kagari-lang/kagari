@@ -1,0 +1,9 @@
+use std::io::println;
+
+fn show(answer: i32) {
+    println("λ = {answer}");
+}
+
+fn main() {
+    show(42);
+}

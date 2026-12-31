@@ -14,6 +14,16 @@ fn parse(args: &[&str]) -> Result<Cli, Error> {
     Cli::parse(iter::once("kg").chain(args.iter().copied()))
 }
 
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+#[test]
+fn debugger_rejects_non_loopback_before_loading() {
+    for addr in ["0.0.0.0:0", "[::]:1234", "192.0.2.1:2345"] {
+        let error = parse(&["debug", "main.kgr", "--listen", addr]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert!(error.to_string().contains("loopback"));
+    }
+}
+
 #[rstest]
 #[case::default(&[], DisassemblyMode::All)]
 #[case::list(&["--list-functions"], DisassemblyMode::ListFunctions)]

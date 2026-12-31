@@ -14,6 +14,23 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Interactive debugger
+
+Build `kagari-cli` with `--features debug-server` on a non-Wasm host. `kg dap`
+accepts a local DAP launch over stdio. Its stdout contains protocol frames
+only. Script output uses DAP output events and Script input never consumes
+protocol stdin. Launch accepts a regular `.kgr`, `.kbc` or `.kapp` file under
+its working directory. `kg debug PATH [--listen IP:PORT]` waits for a single
+loopback attach, defaulting to `127.0.0.1:0` and reporting the bound address
+on stderr. Both start execution after `configurationDone`. TCP is otherwise
+off. Use only trusted local clients.
+
+Both select [debug admission](embedding-api.md#debugger-api) before linking.
+Even before attach, Listening disables JIT and the ARM64 fast segment for
+that actor. It cannot be enabled on a running stack. A Release artifact can
+still be stepped by instruction, but has no local watches. An artifact URI
+does not authorize reading a source file from disk.
+
 ## Creating a package
 
 Use `kg new PATH` to create a directory and its missing parents. Use

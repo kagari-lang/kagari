@@ -42,6 +42,10 @@ full-stdlib = ["kagari/std-log"]
 cancellation = ["kagari/cancellation", "kagari-runtime/cancellation", "kagari-stdlib/cancellation"]
 aot = ["kagari/aot-build"]
 jit = ["kagari/jit"]
+debug-server = ["kagari/debug-server", "dep:kagari-dap"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+kagari-dap = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }

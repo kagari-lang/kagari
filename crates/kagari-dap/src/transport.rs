@@ -186,7 +186,31 @@ pub fn serve(
     output: impl Write + Send + 'static,
     adapter: Adapter,
 ) -> io::Result<()> {
-    run(input, output, adapter, Arc::default())
+    run(input, output, adapter, Arc::default(), None)
+}
+
+/// Serve one loopback attach, starting a host task only after configurationDone.
+/// Unlike a reconnectable `TcpServer`, this session owns the task and its output.
+pub fn serve_attached(
+    stream: TcpStream,
+    target: Target,
+    start: impl FnOnce(Notifications) + Send + 'static,
+) -> io::Result<()> {
+    if !stream.local_addr()?.ip().is_loopback() || !stream.peer_addr()?.ip().is_loopback() {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "DAP requires loopback",
+        ));
+    }
+    let result = run(
+        stream.try_clone()?,
+        stream.try_clone()?,
+        Adapter::attach(target),
+        Arc::default(),
+        Some(Box::new(start)),
+    );
+    let _ = stream.shutdown(Shutdown::Both);
+    result
 }
 
 /// Reserve stdin and stdout exclusively for protocol traffic. Route script
@@ -200,6 +224,7 @@ fn run(
     mut output: impl Write + Send + 'static,
     adapter: Adapter,
     control: Arc<Control>,
+    task: Option<session::Task>,
 ) -> io::Result<()> {
     let _release = Release(control.clone());
     let (requests, input_rx) = sync_channel(QUEUE);
@@ -237,7 +262,7 @@ fn run(
         progress: (0, Instant::now()),
         seq: 0,
     };
-    let status = session::run(adapter, channel);
+    let status = session::run(adapter, channel, task);
     control.interrupt();
     control.check()?;
     status?;
@@ -298,7 +323,13 @@ impl TcpServer {
                     }
                     *client = Some((stream, control.clone()));
                 }
-                let _ = run(input, output, Adapter::attach(target.clone()), control);
+                let _ = run(
+                    input,
+                    output,
+                    Adapter::attach(target.clone()),
+                    control,
+                    None,
+                );
                 if let Some((socket, _)) = shared.client.lock().unwrap().take() {
                     let _ = socket.shutdown(Shutdown::Both);
                 }

@@ -6,6 +6,8 @@ license.workspace = true
 
 [features]
 default = ["source", "native"]
+debugger = ["kagari-runtime/debugger"]
+debug-server = ["debugger", "dep:kagari-dap"]
 cancellation = ["kagari-exec/cancellation", "kagari-runtime/cancellation", "kagari-compiler?/cancellation", "kagari-codegen?/cancellation", "kagari-codegen-cranelift?/cancellation", "kagari-codegen-llvm?/cancellation", "kagari-stdlib?/cancellation"]
 source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:blake3", "dep:postcard", "dep:serde"]
 aot-load = ["dep:libloading", "dep:blake3"]
@@ -28,6 +30,7 @@ jit-entry-counts = ["jit", "kagari-exec/jit-entry-counts"]
 jit-unoptimized = ["jit", "kagari-codegen-cranelift/jit-unoptimized"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+kagari-dap = { workspace = true, optional = true }
 kagari-codegen-cranelift = { workspace = true, optional = true }
 kagari-codegen-llvm = { workspace = true, optional = true }
 libloading = { version = "0.9", optional = true }

@@ -10,6 +10,8 @@ use kagari_bytecode::{
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use super::{LinkError, poll};
+#[cfg(feature = "debugger")]
+use crate::debugger::SiteSource;
 
 const MAX_SOURCE_URI_BYTES: usize = 4096;
 
@@ -101,6 +103,31 @@ impl MethodSymbols {
             (Origins::Lazy { wire }, Some(map)) => map.origin(*wire, pc, cancel),
             _ => Ok(self.origin(pc)),
         }
+    }
+
+    #[cfg(feature = "debugger")]
+    pub(crate) fn site_source(
+        &self,
+        pc: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SiteSource<'_>>, Cancelled> {
+        let Some(Origin::Source { file, span }) = self.resolve_origin(pc, cancel)? else {
+            return Ok(None);
+        };
+        let document = match &self.image.lazy_diagnostics {
+            Some(map) => map
+                .document(*file)
+                .map(|doc| (doc.uri.as_str(), doc.fingerprint)),
+            None => self
+                .document(*file)
+                .map(|doc| (doc.uri.as_ref(), doc.fingerprint)),
+        };
+        Ok(document.map(|(uri, fingerprint)| SiteSource {
+            file: *file,
+            uri,
+            fingerprint,
+            span: span.clone(),
+        }))
     }
 
     pub(crate) fn diagnostic_origin(

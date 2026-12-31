@@ -29,9 +29,19 @@ use super::{
 
 #[cfg(feature = "debugger")]
 use crate::{
-    api::runtime::diagnostics::fault_kind, code::ExecPc, debugger::Breakpoint,
-    error::RuntimeErrorKind, vm::inspect::Inspection,
+    api::runtime::diagnostics::fault_kind,
+    code::{ExecPc, ProgramImage},
+    debugger::Breakpoint,
+    error::RuntimeErrorKind,
+    vm::{Vm, inspect::Inspection},
 };
+
+#[cfg(feature = "debugger")]
+impl Vm {
+    pub(crate) fn debug_image(&self) -> &ProgramImage {
+        &self.view.revision.code
+    }
+}
 
 #[cfg(feature = "debugger")]
 impl Execution<'_> {

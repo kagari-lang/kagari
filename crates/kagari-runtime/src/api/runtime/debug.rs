@@ -1,9 +1,11 @@
 //! Host-facing observation using the VM's existing step and Watch contracts.
 
+#[cfg(feature = "debugger")]
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[cfg(feature = "debugger")]
-use crate::debugger::{DebugEndpoint, InspectPolicy};
+use crate::debugger::{Breakpoint, DebugEndpoint, InspectPolicy, SiteSource};
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType as _},
     scalar::Scalar,
@@ -33,6 +35,34 @@ impl Runtime {
     #[cfg(feature = "debugger")]
     pub fn listen_debugger_with(&mut self, policy: InspectPolicy) -> DebugEndpoint {
         self.vm.listen_debugger(policy)
+    }
+
+    /// Visit executable word starts in this actor's adopted revision, without
+    /// adopting updates or enabling control. Resolves deferred origins but does
+    /// not recover watches. Discard partial results on cancellation.
+    #[cfg(feature = "debugger")]
+    pub fn debug_sites(
+        &self,
+        cancel: &CancellationToken,
+        mut visit: impl FnMut(Breakpoint, Option<SiteSource<'_>>),
+    ) -> Result<(), Cancelled> {
+        cancel.check()?;
+        for selected in self.vm.debug_image().debug_bodies() {
+            let id = selected.id();
+            let body = selected.function();
+            let mut cursor = body.entry_pc;
+            for _ in body.suffix(cursor) {
+                let pc = body.word_pc(cursor);
+                let site = Breakpoint {
+                    image_id: id.image,
+                    body_index: id.local,
+                    pc,
+                };
+                visit(site, body.symbols.site_source(pc, cancel)?);
+                cursor = cursor.next();
+            }
+        }
+        cancel.check()
     }
 
     /// Observe host-owned roots while driving ready work to completion or waiting.

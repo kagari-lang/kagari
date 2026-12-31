@@ -168,15 +168,81 @@ kagari-runtime v0.0.0|default
 """
         check_features.check_debugger_isolation("cli-default", {"kagari-runtime": set(), "kagari-stdlib": {"debug"}})
         for dep, feature in (("kagari-dap", ""), ("kagari-runtime", "debugger"), ("kagari", "cancellation")):
-            with self.subTest(dep=dep), patch.object(check_features, "check_executable_boundaries"), \
-                    patch.object(check_features, "check_dap_boundary"), \
-                    patch.object(check_features.subprocess, "check_output", side_effect=[
-                        '{"packages": []}', graph + f"{dep} v0.0.0|{feature}\n",
-                    ]) as tree, self.assertRaisesRegex(AssertionError, f"cli-default.*{dep}.*{feature}"):
-                check_features.check_crate_boundaries(self.output)
+            with self.subTest(dep=dep), patch.object(check_features.subprocess, "check_output",
+                    return_value=graph + f"{dep} v0.0.0|{feature}\n") as tree, \
+                    self.assertRaisesRegex(AssertionError, f"cli-default.*{dep}.*{feature}"):
+                check_features.check_debugger_consumers(self.output, "x86_64-unknown-linux-gnu", set())
             command = tree.call_args.args[0]
             self.assertIn("kagari-cli", command)
             self.assertFalse({"--features", "--all-features", "--no-default-features"} & set(command))
+
+    def test_debugger_consumers_resolve_native_and_wasm_separately(self):
+        host = "x86_64-unknown-linux-gnu"
+        wasm = "wasm32-unknown-unknown"
+        sdk = "kagari v0.0.0|default,source,native\nkagari-runtime v0.0.0|default\nkagari-compiler v0.0.0|source\n"
+        cli = "kagari-cli v0.0.0|default,jit\n" + sdk
+        debugger = "kagari v0.0.0|debugger\nkagari-runtime v0.0.0|default,debugger (*)\n"
+        server = debugger.replace("|debugger", "|debugger,debug-server")
+        cli_server = "kagari-cli v0.0.0|default,jit,debug-server\n" + server + "kagari-compiler v0.0.0|source\n"
+        dap = "kagari-dap v0.0.0|\n"
+        cases = [
+            ("kagari-cli", (), "all", cli),
+            ("kagari", (), "all", sdk),
+            ("kagari", ("--no-default-features", "--features", "debugger"), host, debugger),
+            ("kagari", ("--no-default-features", "--features", "debug-server"), host, server + dap),
+            ("kagari-cli", ("--features", "debug-server"), host, cli_server + dap),
+            ("kagari", ("--no-default-features", "--features", "debugger"), wasm, debugger),
+            ("kagari", ("--no-default-features", "--features", "debug-server"), wasm, server),
+            ("kagari-cli", ("--features", "debug-server"), wasm, cli_server),
+        ]
+        with patch.object(check_features.subprocess, "check_output", side_effect=[case[3] for case in cases]) as tree:
+            check_features.check_debugger_consumers(self.output, host, {"kagari-compiler"})
+        self.assertEqual(tree.call_count, len(cases))
+        for call, (package, flags, target, _) in zip(tree.call_args_list, cases):
+            self.assertEqual(call.args[0], [
+                "cargo", "tree", "--locked", "--offline", "-p", package, *flags, "--target", target,
+                "--edges", "normal,build,features", "--prefix", "none", "--format", "{p}|{f}",
+            ])
+
+    def test_debugger_consumers_reject_missing_forwarding_and_leaks(self):
+        sdk = {"kagari": set(), "kagari-runtime": {"default"}}
+        debugger = {"kagari": {"debugger"}, "kagari-runtime": {"debugger"}}
+        server = debugger | {"kagari": {"debugger", "debug-server"}}
+        cli = server | {"kagari-cli": {"debug-server"}}
+        dap = {"kagari-dap": set()}
+        cases = (
+            ("sdk-default", sdk | dap, "unexpected kagari-dap"),
+            ("sdk-default", sdk | {"kagari": {"debug-server"}}, "debug-server unexpectedly"),
+            ("sdk-default", sdk | {"kagari-exec": {"cancellation"}}, "cancellation unexpectedly"),
+            ("kagari-debugger-native", debugger | dap, "unexpected kagari-dap"),
+            ("kagari-debugger-wasm", debugger | {"kagari-runtime": set()}, "missing features.*debugger"),
+            ("kagari-debugger-native", debugger | {"kagari-compiler": set()}, "forbidden.*kagari-compiler"),
+            ("kagari-debug-server-native", server, "missing kagari-dap"),
+            ("kagari-debug-server-native", server | dap | {"kagari-stdlib": set()}, "forbidden.*kagari-stdlib"),
+            ("kagari-debug-server-wasm", server | dap, "unexpected kagari-dap"),
+            ("kagari-debug-server-wasm", server | {"kagari": {"debug-server"}}, "missing features.*debugger"),
+            ("kagari-cli-debug-server-native", cli, "missing kagari-dap"),
+            ("kagari-cli-debug-server-native", cli | dap | {"kagari-cli": {"jit"}}, "missing features.*debug-server"),
+            ("kagari-cli-debug-server-wasm", cli | {"kagari-runtime": set()}, "missing features.*debugger"),
+            ("kagari-cli-debug-server-native", cli | dap | {"kagari-runtime": {"debugger", "cancellation"}},
+             "cancellation unexpectedly"),
+            ("kagari-cli-debug-server-wasm", cli | dap, "unexpected kagari-dap"),
+        )
+        for label, broken, message in cases:
+            def graph(output, name, package, features, *, target="all"):
+                if name == label:
+                    return broken
+                if not features:
+                    return sdk
+                if features[-1] == "debugger":
+                    return debugger
+                result = cli if package == "kagari-cli" else server
+                return result | dap if target == "x86_64-unknown-linux-gnu" else result
+
+            with self.subTest(label=label, message=message), \
+                    patch.object(check_features, "read_feature_graph", side_effect=graph), \
+                    self.assertRaisesRegex(AssertionError, message):
+                check_features.check_debugger_consumers(self.output, "x86_64-unknown-linux-gnu", {"kagari-compiler"})
 
     def test_runtime_all_features_rejects_dap(self):
         with patch.object(check_features, "read_workspace_graph", side_effect=[set(), set(), {"kagari-dap"}]) as read, \
@@ -219,6 +285,7 @@ kagari-runtime v0.0.0|default
         # Feature-edge labels alone must not stand in for the resolved package mode.
         cases = (
             ([WEB_SOURCE_GRAPH + "kagari-dap v0.0.0|\n"], "unexpected kagari-dap"),
+            ([WEB_SOURCE_GRAPH + "kagari v0.0.0|debug-server\n"], "debug-server unexpectedly enabled"),
             ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH + "kagari-runtime v0.0.0|debugger (*)\n"],
              "kagari-runtime.*debugger unexpectedly enabled"),
             ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH, WEB_SOURCE_CANCEL_GRAPH + "kagari v0.0.0|debugger\n"],

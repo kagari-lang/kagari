@@ -83,7 +83,7 @@ impl Program {
 
 #[cfg(feature = "source")]
 impl Program {
-    fn current(&self) -> MutexGuard<'_, Option<SourceState>> {
+    pub(super) fn current(&self) -> MutexGuard<'_, Option<SourceState>> {
         self.replay
             .lock()
             .expect("publication coordinator poisoned")

@@ -1,11 +1,15 @@
 //! Executables and their actor-local execution policies.
 #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
 pub mod aot;
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+mod debug;
 pub(crate) mod reload;
 
 #[cfg(feature = "source")]
 use crate::engine::source::replay::SourceState;
-use crate::{Result, Runtime, RuntimeLimits};
+use crate::{Engine, Result, Runtime, RuntimeLimits};
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use kagari_bytecode::source_package::SourcePackage;
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
     self, AsyncFunc, CallParameters, CallResult, ConversionLimits, Func, FunctionMetadata,
@@ -13,8 +17,15 @@ use kagari_runtime::compact::{
     TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
+#[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+use std::net::SocketAddr;
+#[cfg(any(
+    feature = "source",
+    all(feature = "debug-server", not(target_family = "wasm"))
+))]
+use std::sync::Arc;
 #[cfg(feature = "source")]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::{any::Any, result::Result as RustResult};
 
 #[derive(Clone, Copy, Default)]
@@ -29,6 +40,10 @@ pub(crate) struct Limits {
 #[derive(Clone)]
 pub struct Program {
     inner: compact::SharedProgram,
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    debug_server: Option<SocketAddr>,
+    #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+    attachment: Option<Arc<SourcePackage>>,
     #[cfg(feature = "source")]
     replay: Arc<Mutex<Option<SourceState>>>,
     limits: Limits,
@@ -37,14 +52,21 @@ pub struct Program {
 impl Program {
     pub(crate) fn new(
         inner: compact::Program,
-        limits: Limits,
+        engine: &Engine,
         #[cfg(feature = "source")] replay: Option<SourceState>,
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))] attachment: Option<
+            SourcePackage,
+        >,
     ) -> Self {
         Self {
             inner: inner.into_shared(),
             #[cfg(feature = "source")]
             replay: Arc::new(Mutex::new(replay)),
-            limits,
+            limits: engine.0.limits,
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            debug_server: engine.0.debug_server,
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            attachment: attachment.map(Arc::new),
         }
     }
 
