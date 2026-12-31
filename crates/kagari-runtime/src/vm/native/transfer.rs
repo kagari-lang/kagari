@@ -95,7 +95,7 @@ impl ScalarPrimitive {
 impl Registers<'_> {
     /// The active image selected this sealed operation. A successful
     /// transfer cannot grow the banks, collect, suspend or call script.
-    #[inline]
+    #[inline(never)]
     pub(in crate::vm) fn try_native(
         &mut self,
         heap: &mut GcHeap,

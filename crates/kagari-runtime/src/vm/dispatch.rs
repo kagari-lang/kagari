@@ -7,7 +7,10 @@ mod keys;
 
 use kagari_bytecode::word::{
     Opcode::{self, JumpIfTrue, JumpIfTrueLong, ReturnRef, ReturnScalar, ReturnUnit},
-    read::Dispatch::{self, Word},
+    read::{
+        Dispatch::{self, Word},
+        PreparedInstruction,
+    },
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -23,7 +26,7 @@ use kagari_types::{
 };
 
 use super::{
-    Execution, Fault, FaultOrigin, Returned, RunOutcome,
+    CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
     call::{CallHandoff, Reply, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
@@ -151,9 +154,9 @@ impl Execution<'_> {
         let needs_host_checks = !self.no_host_handles();
         let batch_dynamic = batch && !observing && self.scratch.reentry_failure.is_none();
         'frame: loop {
-            // Only the bank bases of this snapshot survive a step. Read the
-            // live frame for the current PC and return or guard metadata.
-            let mut frame = *self.scratch.frames.last().expect("active compact frame");
+            // Keep only the loans across straight-line instructions. A
+            // boundary that may move either bank must reacquire the frame.
+            let frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;
             let retained = (frame.image != 0).then(|| self.resolved(frame).body.clone());
             let mut body = entry.take().unwrap_or_else(|| match &retained {
@@ -161,535 +164,550 @@ impl Execution<'_> {
                 None => image.code.resolved(frame.body).function(),
             });
             let mut suffix = body.suffix(frame.pc);
-            let mut registers = self.scratch.registers(frame);
-
-            // Continue in an active frame after a transfer. Reborrow both
-            // banks even if the same body resumes. Either Vec may have moved.
-            macro_rules! resume {
-                ($next:expr, $at:expr) => {
-                    resume!(
-                        $next,
-                        $at,
-                        image.code.body($next.body).expect("linked body slot")
-                    )
-                };
-                ($next:expr, $at:expr, $body:expr) => {{
-                    body = $body;
-                    frame = $next;
-                    registers = self.scratch.registers(frame);
-                    suffix = body.suffix($at);
-                    continue;
-                }};
-            }
 
             macro_rules! current {
                 () => {
                     *self.scratch.frames.last().expect("active compact frame")
                 };
             }
+            // Derive an ordinal only at an observation or transfer.
+            macro_rules! pc {
+                () => {
+                    body.position(suffix)
+                };
+            }
             'dispatch: loop {
-                // Only non-collecting operations share the register loan.
-                // Publish its ordinal for observation, transfer, parking or
-                // faults. A taken branch selects a new suffix in this body.
-                // An observer may reenter, so the record is fetched after it
-                // and no operand is live across its call.
-                #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
-                if batch && body.values.is_none() {
-                    // SAFETY: selection and resume bind both loans to this
-                    // verified frame. Stepping is inactive. Retaining stores
-                    // stop before mutation when Host checks may be needed.
-                    // The segment returns before any enabled poll or effect.
-                    suffix = unsafe {
-                        arm64::advance(body, suffix, &mut registers, self.heap, needs_host_checks)
-                    };
-                }
-                let pc = body.position(suffix);
-                if let Some(debug) = &mut debug {
-                    self.publish_pc(pc);
-                    debug.observe(self, body.record(pc).original_opcode());
-                    registers = self.scratch.registers(frame);
-                }
-                #[cfg(test)]
-                if self.before_instruction.is_some() {
-                    self.publish_pc(pc);
-                    if let Some(observe) = &mut self.before_instruction {
-                        let frame = current!();
-                        observe(self.heap, self.scratch, frame, body.record(pc).opcode());
-                    }
-                    registers = self.scratch.registers(frame);
-                }
-                let (instruction, remaining) = suffix.split_first().expect("verified cursor");
-                // The scalar bank as the straight-line arms reach it.
-                macro_rules! scalars {
-                    ($slot:expr) => {
-                        registers.scalars[$slot as usize]
-                    };
-                }
-                // Register, immediate and fused forms commit to A only on success.
-                macro_rules! integer {
-                    ($binary:ident, $op:ident, $lhs:expr, $rhs:expr) => {
-                        match $binary(IntegerBinaryOp::$op, $lhs, $rhs, body.overflow) {
-                            Ok(value) => scalars!(instruction.a()) = value as u64,
-                            Err(error) => return Err(self.numeric_fault(error.into(), pc)),
-                        }
-                    };
-                    ($binary:ident, $op:ident, $width:ty) => {
-                        integer!(
-                            $binary,
-                            $op,
-                            scalars!(instruction.b()) as $width,
-                            scalars!(instruction.c()) as $width
-                        )
-                    };
-                    ($op:ident, $rhs:expr) => {
-                        integer!(i32_binary, $op, scalars!(instruction.b()) as i32, $rhs)
-                    };
-                }
-                // A poll at a transfer or a back edge. `Fault` owns `Box<Fault>`
-                // causes, so its drop glue is recursive and never inlined: the
-                // ordinary path leaves no `Result` temporary to drop.
-                macro_rules! poll {
-                    ($on_fault:expr) => {
-                        if EXECUTION_CANCELLATION && self.cancel.check().is_err() {
-                            $on_fault;
-                            return Err(Fault::Cancelled);
-                        }
-                    };
-                }
-                macro_rules! float64 {
-                    ($operation:ident) => {
-                        scalars!(instruction.a()) = ScalarOperation::$operation(FloatType::F64)
-                            .evaluate(
-                                scalars!(instruction.b()),
-                                scalars!(instruction.c()),
-                                body.overflow,
+                let mut registers = self.scratch.registers(current!());
+                // Bound a register loan to one frame and its non-collecting
+                // operations. Transfers reacquire both banks at the top.
+                loop {
+                    // Continue in an active frame after a transfer. Reborrow both
+                    // banks even if the same body resumes. Either Vec may have moved.
+                    macro_rules! resume {
+                        ($next:expr, $at:expr) => {
+                            resume!(
+                                $next,
+                                $at,
+                                image.code.body($next.body).expect("linked body slot")
                             )
-                            .expect("infallible f64 arithmetic")
-                    };
-                }
-                match keys::key(instruction.dispatch) {
-                    keys::ADD_F64 => float64!(FloatAdd),
-                    keys::MUL_F64 => float64!(FloatMul),
-                    keys::SUB_F64 => float64!(FloatSub),
-                    keys::DIV_F64 => float64!(FloatDiv),
-                    keys::LOAD_IMM_I => {
-                        scalars!(instruction.a()) = instruction.imm() as i64 as u64;
+                        };
+                        ($next:expr, $at:expr, $body:expr) => {{
+                            body = $body;
+                            suffix = body.suffix($at);
+                            continue 'dispatch;
+                        }};
                     }
-                    keys::LOAD_CONST | keys::LOAD_CONST_WIDE => {
-                        scalars!(instruction.a()) = body
-                            .constant_bits(instruction.index())
-                            .expect("verified scalar constant");
+
+                    macro_rules! advance {
+                        () => {{
+                            suffix = &suffix[1..];
+                            continue 'dispatch;
+                        }};
                     }
-                    keys::LOAD_STRING | keys::LOAD_STRING_WIDE => {
-                        match body.load_literal(self.heap, instruction.index()) {
-                            Ok((slot, _)) => registers.refs[instruction.a() as usize] = slot,
-                            Err(error) => {
-                                self.publish_pc(pc);
-                                return Err(error.into());
+                    // Only non-collecting operations share the register loan.
+                    // Publish its ordinal for observation, transfer, parking or
+                    // faults. A taken branch selects a new suffix in this body.
+                    // An observer may reenter, so the record is fetched after it
+                    // and no operand is live across its call.
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+                    if batch && body.values.is_none() {
+                        // SAFETY: selection and resume bind both loans to this
+                        // verified frame. Stepping is inactive. Retaining stores
+                        // stop before mutation when Host checks may be needed.
+                        // The segment returns before any enabled poll or effect.
+                        suffix = unsafe {
+                            arm64::advance(
+                                body,
+                                suffix,
+                                &mut registers,
+                                self.heap,
+                                needs_host_checks,
+                            )
+                        };
+                    }
+
+                    if let Some(debug) = &mut debug {
+                        self.observe_dispatch(debug, body, pc!());
+                        registers = self.scratch.registers(current!());
+                    }
+                    #[cfg(test)]
+                    if self.before_instruction.is_some() {
+                        self.publish_pc(pc!());
+                        if let Some(observe) = &mut self.before_instruction {
+                            let frame = current!();
+                            observe(self.heap, self.scratch, frame, body.record(pc!()).opcode());
+                        }
+                        registers = self.scratch.registers(current!());
+                    }
+                    let instruction = suffix.first().expect("verified cursor");
+                    // The scalar bank as the straight-line arms reach it.
+                    macro_rules! scalars {
+                        ($slot:expr) => {
+                            registers.scalars[$slot as usize]
+                        };
+                    }
+                    // Register, immediate and fused forms commit to A only on success.
+                    macro_rules! integer {
+                        ($binary:ident, $op:ident, $lhs:expr, $rhs:expr) => {
+                            match $binary(IntegerBinaryOp::$op, $lhs, $rhs, body.overflow) {
+                                Ok(value) => scalars!(instruction.a()) = value as u64,
+                                Err(error) => return Err(self.numeric_fault(error.into(), pc!())),
+                            }
+                        };
+                        ($binary:ident, $op:ident, $width:ty) => {
+                            integer!(
+                                $binary,
+                                $op,
+                                scalars!(instruction.b()) as $width,
+                                scalars!(instruction.c()) as $width
+                            )
+                        };
+                        ($op:ident, $rhs:expr) => {
+                            integer!(i32_binary, $op, scalars!(instruction.b()) as i32, $rhs)
+                        };
+                    }
+                    // A poll at a transfer or a back edge. `Fault` owns `Box<Fault>`
+                    // causes, so its drop glue is recursive and never inlined: the
+                    // ordinary path leaves no `Result` temporary to drop.
+                    macro_rules! poll {
+                        ($on_fault:expr) => {
+                            if EXECUTION_CANCELLATION && self.cancel.check().is_err() {
+                                $on_fault;
+                                return Err(Fault::Cancelled);
+                            }
+                        };
+                    }
+                    macro_rules! float64 {
+                        ($operation:ident) => {
+                            scalars!(instruction.a()) = ScalarOperation::$operation(FloatType::F64)
+                                .evaluate(
+                                    scalars!(instruction.b()),
+                                    scalars!(instruction.c()),
+                                    body.overflow,
+                                )
+                                .expect("infallible f64 arithmetic")
+                        };
+                    }
+                    match keys::key(instruction.dispatch) {
+                        keys::ADD_F64 => float64!(FloatAdd),
+                        keys::MUL_F64 => float64!(FloatMul),
+                        keys::SUB_F64 => float64!(FloatSub),
+                        keys::DIV_F64 => float64!(FloatDiv),
+                        keys::LOAD_IMM_I => {
+                            scalars!(instruction.a()) = instruction.imm() as i64 as u64;
+                        }
+                        keys::LOAD_CONST | keys::LOAD_CONST_WIDE => {
+                            scalars!(instruction.a()) = body
+                                .constant_bits(instruction.index())
+                                .expect("verified scalar constant");
+                        }
+                        keys::LOAD_STRING | keys::LOAD_STRING_WIDE => {
+                            match body.load_literal(self.heap, instruction.index()) {
+                                Ok((slot, _)) => registers.refs[instruction.a() as usize] = slot,
+                                Err(error) => {
+                                    self.publish_pc(pc!());
+                                    return Err(error.into());
+                                }
                             }
                         }
-                    }
-                    keys::MOVE_SCALAR | keys::MOVE_TO_OUT_SCALAR => {
-                        scalars!(instruction.a()) = scalars!(instruction.b());
-                    }
-                    keys::RANGE_BOUNDS => {
-                        scalars!(instruction.a()) = scalars!(instruction.b());
-                        scalars!(instruction.c()) = scalars!(instruction.index());
-                    }
-                    keys::RANGE_OPEN_SIGNED | keys::RANGE_OPEN_UNSIGNED => {
-                        poll!({
-                            self.publish_pc(pc);
-                        });
-                        let cursor = instruction.a();
-                        let first = scalars!(instruction.b());
-                        let limit = scalars!(instruction.c());
-                        let inclusive = instruction.index() != 0;
-                        // Canonical integers already have their sign or zero
-                        // extension. Only a nonempty exclusive range needs
-                        // a predecessor, which then exists in that width.
-                        let before = if instruction.dispatch == Dispatch::RangeOpenSigned {
-                            (first as i64) < (limit as i64)
-                        } else {
-                            first < limit
-                        };
-                        scalars!(cursor) = first;
-                        scalars!(cursor + 3) = 0;
-                        scalars!(cursor + 1) = limit.wrapping_sub(u64::from(before && !inclusive));
-                        scalars!(cursor + 2) = u64::from(before || (inclusive && first == limit));
-                    }
-                    keys::RANGE_YIELD => {
-                        let cursor = instruction.b();
-                        // Step only after a previous item below the last
-                        // one. Carrier wrap from signed -1 to 0 is exact.
-                        let current = scalars!(cursor).wrapping_add(scalars!(cursor + 3));
-                        scalars!(cursor) = current;
-                        scalars!(instruction.a()) = current;
-                        scalars!(cursor + 2) = u64::from(current != scalars!(cursor + 1));
-                        scalars!(cursor + 3) = 1;
-                    }
-                    keys::MOVE_REF | keys::MOVE_TO_OUT_REF => {
-                        registers.refs[instruction.a() as usize] =
-                            registers.refs[instruction.b() as usize];
-                    }
-                    keys::COMPONENT_MOVE | keys::COMPONENT_STAGE => {
-                        registers.copy_ref(
-                            body,
-                            instruction.a() as usize,
-                            instruction.b() as usize,
-                        );
-                    }
-                    keys::ADD_I32 => integer!(i32_binary, Add, i32),
-                    keys::ADD_I32_IMM => integer!(Add, instruction.signed_c()),
-                    keys::SUB_I32 => integer!(i32_binary, Sub, i32),
-                    keys::SUB_I32_IMM => integer!(Sub, instruction.signed_c()),
-                    keys::MUL_I32 => integer!(i32_binary, Mul, i32),
-                    keys::MUL_I32_IMM => integer!(Mul, instruction.signed_c()),
-                    keys::ADD_I64 => integer!(i64_binary, Add, i64),
-                    keys::SUB_I64 => integer!(i64_binary, Sub, i64),
-                    keys::EQ_I32 => {
-                        scalars!(instruction.a()) = u64::from(
-                            (scalars!(instruction.b()) as i32)
-                                == (scalars!(instruction.c()) as i32),
-                        );
-                    }
-                    keys::LT_I32 => {
-                        scalars!(instruction.a()) = u64::from(
-                            (scalars!(instruction.b()) as i32) < (scalars!(instruction.c()) as i32),
-                        );
-                    }
-                    keys::LT_I64 => {
-                        scalars!(instruction.a()) = u64::from(
-                            (scalars!(instruction.b()) as i64) < (scalars!(instruction.c()) as i64),
-                        );
-                    }
-                    keys::REM_I32_IMM => integer!(Rem, instruction.imm()),
-                    keys::NUMERIC_UNARY
-                    | keys::NUMERIC_CONVERT
-                    | keys::NUMERIC_BINARY
-                    | keys::NUMERIC_BINARY_IMM => {
-                        let lhs = scalars!(instruction.b());
-                        // Only register binaries read C as a slot. Unary and
-                        // conversion forms require a zero byte in that lane.
-                        let rhs = if instruction.dispatch == Word(Opcode::NumericBinary) {
-                            scalars!(instruction.c())
-                        } else {
-                            instruction.signed_c() as u64
-                        };
-                        match body.evaluate_numeric(instruction.extension().bits(), lhs, rhs) {
-                            Ok(value) => scalars!(instruction.a()) = value,
-                            Err(error) => return Err(self.numeric_fault(error, pc)),
+                        keys::MOVE_SCALAR | keys::MOVE_TO_OUT_SCALAR => {
+                            scalars!(instruction.a()) = scalars!(instruction.b());
                         }
-                    }
-                    keys::JUMP | keys::JUMP_LONG => {
-                        suffix = body.suffix(ExecPc::branch(instruction));
-                        continue;
-                    }
-                    keys::JUMP_BACK | keys::JUMP_BACK_LONG => {
-                        poll!({
-                            self.publish_pc(pc);
-                        });
-                        suffix = body.suffix(ExecPc::branch(instruction));
-                        continue;
-                    }
-                    keys::JUMP_IF_TRUE
-                    | keys::JUMP_IF_TRUE_LONG
-                    | keys::JUMP_IF_FALSE
-                    | keys::JUMP_IF_FALSE_LONG => {
-                        let when = matches!(instruction.opcode(), JumpIfTrue | JumpIfTrueLong);
-                        if (scalars!(instruction.a()) != 0) == when {
-                            suffix = body.suffix(ExecPc::branch(instruction));
-                            continue;
+                        keys::RANGE_BOUNDS => {
+                            scalars!(instruction.a()) = scalars!(instruction.b());
+                            scalars!(instruction.c()) = scalars!(instruction.index());
                         }
-                    }
-                    keys::JUMP_IF_EQ_I32 => {
-                        let equal = scalars!(instruction.a()) == scalars!(instruction.b());
-                        if equal != (instruction.flags_c() != 0) {
-                            suffix = body.suffix(ExecPc::branch(instruction));
-                            continue;
-                        }
-                    }
-                    keys::JUMP_IF_LT_I32 | keys::JUMP_IF_LT_I32_IMM => {
-                        let rhs = if instruction.dispatch == Word(Opcode::JumpIfLtI32) {
-                            scalars!(instruction.b()) as i32
-                        } else {
-                            instruction.signed_b()
-                        };
-                        let invert = instruction.flags_c() != 0;
-                        if ((scalars!(instruction.a()) as i32) < rhs) != invert {
-                            suffix = body.suffix(ExecPc::branch(instruction));
-                            continue;
-                        }
-                    }
-                    keys::FOR_LOOP_I32
-                    | keys::FOR_LOOP_I64
-                    | keys::FOR_LOOP_NE_I32
-                    | keys::FOR_LOOP_NE_I64 => {
-                        let (width, predicate) =
-                            instruction.opcode().loop_control().expect("counted loop");
-                        // A wrapping step can change the edge. Read the limit
-                        // after committing the update, even for aliased lanes.
-                        let index = scalars!(instruction.a());
-                        let step = instruction.signed_c();
-                        if width == BuiltinType::I32 {
-                            integer!(i32_binary, Add, index as i32, step);
-                        } else {
-                            integer!(i64_binary, Add, index as i64, i64::from(step));
-                        }
-                        let next = scalars!(instruction.a());
-                        let limit = scalars!(instruction.b());
-                        let again = match predicate {
-                            LoopPredicate::Less => (next as i64) < (limit as i64),
-                            LoopPredicate::NotEqual => next != limit,
-                        };
-                        if again {
+                        keys::RANGE_OPEN_SIGNED | keys::RANGE_OPEN_UNSIGNED => {
                             poll!({
-                                self.publish_pc(pc);
-                                *fault_origin = FaultOrigin::ForLoopBackEdge;
+                                self.publish_pc(pc!());
+                            });
+                            let cursor = instruction.a();
+                            let first = scalars!(instruction.b());
+                            let limit = scalars!(instruction.c());
+                            let inclusive = instruction.index() != 0;
+                            // Canonical integers already have their sign or zero
+                            // extension. Only a nonempty exclusive range needs
+                            // a predecessor, which then exists in that width.
+                            let before = if instruction.dispatch == Dispatch::RangeOpenSigned {
+                                (first as i64) < (limit as i64)
+                            } else {
+                                first < limit
+                            };
+                            scalars!(cursor) = first;
+                            scalars!(cursor + 3) = 0;
+                            scalars!(cursor + 1) =
+                                limit.wrapping_sub(u64::from(before && !inclusive));
+                            scalars!(cursor + 2) =
+                                u64::from(before || (inclusive && first == limit));
+                        }
+                        keys::RANGE_YIELD => {
+                            let cursor = instruction.b();
+                            // Step only after a previous item below the last
+                            // one. Carrier wrap from signed -1 to 0 is exact.
+                            let current = scalars!(cursor).wrapping_add(scalars!(cursor + 3));
+                            scalars!(cursor) = current;
+                            scalars!(instruction.a()) = current;
+                            scalars!(cursor + 2) = u64::from(current != scalars!(cursor + 1));
+                            scalars!(cursor + 3) = 1;
+                        }
+                        keys::MOVE_REF | keys::MOVE_TO_OUT_REF => {
+                            registers.refs[instruction.a() as usize] =
+                                registers.refs[instruction.b() as usize];
+                        }
+                        keys::COMPONENT_MOVE | keys::COMPONENT_STAGE => {
+                            registers.copy_ref(
+                                body,
+                                instruction.a() as usize,
+                                instruction.b() as usize,
+                            );
+                        }
+                        keys::ADD_I32 => integer!(i32_binary, Add, i32),
+                        keys::ADD_I32_IMM => integer!(Add, instruction.signed_c()),
+                        keys::SUB_I32 => integer!(i32_binary, Sub, i32),
+                        keys::SUB_I32_IMM => integer!(Sub, instruction.signed_c()),
+                        keys::MUL_I32 => integer!(i32_binary, Mul, i32),
+                        keys::MUL_I32_IMM => integer!(Mul, instruction.signed_c()),
+                        keys::ADD_I64 => integer!(i64_binary, Add, i64),
+                        keys::SUB_I64 => integer!(i64_binary, Sub, i64),
+                        keys::EQ_I32 => {
+                            scalars!(instruction.a()) = u64::from(
+                                (scalars!(instruction.b()) as i32)
+                                    == (scalars!(instruction.c()) as i32),
+                            );
+                        }
+                        keys::LT_I32 => {
+                            scalars!(instruction.a()) = u64::from(
+                                (scalars!(instruction.b()) as i32)
+                                    < (scalars!(instruction.c()) as i32),
+                            );
+                        }
+                        keys::LT_I64 => {
+                            scalars!(instruction.a()) = u64::from(
+                                (scalars!(instruction.b()) as i64)
+                                    < (scalars!(instruction.c()) as i64),
+                            );
+                        }
+                        keys::REM_I32_IMM => integer!(Rem, instruction.imm()),
+                        keys::NUMERIC_UNARY
+                        | keys::NUMERIC_CONVERT
+                        | keys::NUMERIC_BINARY
+                        | keys::NUMERIC_BINARY_IMM => {
+                            let lhs = scalars!(instruction.b());
+                            // Only register binaries read C as a slot. Unary and
+                            // conversion forms require a zero byte in that lane.
+                            let rhs = if instruction.dispatch == Word(Opcode::NumericBinary) {
+                                scalars!(instruction.c())
+                            } else {
+                                instruction.signed_c() as u64
+                            };
+                            match body.evaluate_numeric(instruction.extension().bits(), lhs, rhs) {
+                                Ok(value) => scalars!(instruction.a()) = value,
+                                Err(error) => {
+                                    return Err(self.numeric_fault(error, pc!()));
+                                }
+                            }
+                        }
+                        keys::JUMP | keys::JUMP_LONG => {
+                            suffix = body.suffix(ExecPc::branch(instruction));
+                            continue;
+                        }
+                        keys::JUMP_BACK | keys::JUMP_BACK_LONG => {
+                            poll!({
+                                self.publish_pc(pc!());
                             });
                             suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
-                    }
-                    keys::SWITCH => {
-                        suffix =
-                            body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
-                        continue;
-                    }
-                    keys::CALL_DIRECT => {
-                        let caller = self.publish_site(pc, call);
-                        poll!({});
-                        let slot = FunctionRef::new(instruction.script_target() as usize);
-                        let target = ScriptCall::direct(image, slot).expect("linked direct target");
-                        let bases = [instruction.a(), instruction.b()];
-                        if instruction.is_self_tail()
-                            && debug.is_none()
-                            && let Some(entry) =
-                                self.restart_self_tail(caller, body, target.index, bases[1], false)
-                        {
-                            registers = self.scratch.registers(frame);
-                            suffix = body.suffix(entry);
+                        keys::JUMP_IF_TRUE
+                        | keys::JUMP_IF_TRUE_LONG
+                        | keys::JUMP_IF_FALSE
+                        | keys::JUMP_IF_FALSE_LONG => {
+                            let when = matches!(instruction.opcode(), JumpIfTrue | JumpIfTrueLong);
+                            if (scalars!(instruction.a()) != 0) == when {
+                                suffix = body.suffix(ExecPc::branch(instruction));
+                                continue;
+                            }
+                        }
+                        keys::JUMP_IF_EQ_I32 => {
+                            let equal = scalars!(instruction.a()) == scalars!(instruction.b());
+                            if equal != (instruction.flags_c() != 0) {
+                                suffix = body.suffix(ExecPc::branch(instruction));
+                                continue;
+                            }
+                        }
+                        keys::JUMP_IF_LT_I32 | keys::JUMP_IF_LT_I32_IMM => {
+                            let rhs = if instruction.dispatch == Word(Opcode::JumpIfLtI32) {
+                                scalars!(instruction.b()) as i32
+                            } else {
+                                instruction.signed_b()
+                            };
+                            let invert = instruction.flags_c() != 0;
+                            if ((scalars!(instruction.a()) as i32) < rhs) != invert {
+                                suffix = body.suffix(ExecPc::branch(instruction));
+                                continue;
+                            }
+                        }
+                        keys::FOR_LOOP_I32
+                        | keys::FOR_LOOP_I64
+                        | keys::FOR_LOOP_NE_I32
+                        | keys::FOR_LOOP_NE_I64 => {
+                            let (width, predicate) =
+                                instruction.opcode().loop_control().expect("counted loop");
+                            // A wrapping step can change the edge. Read the limit
+                            // after committing the update, even for aliased lanes.
+                            let index = scalars!(instruction.a());
+                            let step = instruction.signed_c();
+                            if width == BuiltinType::I32 {
+                                integer!(i32_binary, Add, index as i32, step);
+                            } else {
+                                integer!(i64_binary, Add, index as i64, i64::from(step));
+                            }
+                            let next = scalars!(instruction.a());
+                            let limit = scalars!(instruction.b());
+                            let again = match predicate {
+                                LoopPredicate::Less => (next as i64) < (limit as i64),
+                                LoopPredicate::NotEqual => next != limit,
+                            };
+                            if again {
+                                poll!({
+                                    self.publish_pc(pc!());
+                                    *fault_origin = FaultOrigin::ForLoopBackEdge;
+                                });
+                                suffix = body.suffix(ExecPc::branch(instruction));
+                                continue;
+                            }
+                        }
+                        keys::SWITCH => {
+                            suffix = body
+                                .suffix(body.switch_target(instruction, scalars!(instruction.a())));
                             continue;
                         }
-                        let result = instruction.direct_result().expect("verified direct result");
-                        let handoff = CallHandoff::new(body, caller, bases);
-                        let callee = target.body;
-                        let transfer = body.needs_transfer(callee);
-                        if transfer {
-                            self.prepare_arguments(caller, Some(callee), bases[0], 0)?;
-                        }
-                        if caller.image == 0
-                            && !transfer
-                            && !(native_enabled
-                                && self
-                                    .select_native_entry(None, target.index, callee)
-                                    .is_some())
-                            && let Some(entered) = handoff.try_enter_direct(
-                                self.scratch,
-                                target.index,
-                                callee,
-                                result,
-                                &image.code,
-                            )
-                        {
-                            if observing {
-                                self.observe_interpreted();
+                        keys::CALL_DIRECT => {
+                            let caller = self.publish_site(pc!(), call);
+                            poll!({});
+                            let slot = FunctionRef::new(instruction.script_target() as usize);
+                            let target =
+                                ScriptCall::direct(image, slot).expect("linked direct target");
+                            let bases = [instruction.a(), instruction.b()];
+                            if instruction.is_self_tail()
+                                && debug.is_none()
+                                && let Some(entry) = self.restart_self_tail(
+                                    caller,
+                                    body,
+                                    target.index,
+                                    bases[1],
+                                    false,
+                                )
+                            {
+                                suffix = body.suffix(entry);
+                                continue 'dispatch;
                             }
-                            resume!(entered, entered.pc, callee);
-                        }
-                        let entered = self.admit_script_call(handoff, target, result, false)?;
-                        if !native_enabled && !observing {
-                            self.scratch
-                                .registers(entered)
-                                .import_inputs(self.heap, callee)?;
-                            resume!(entered, entered.pc, callee);
-                        }
-                        break 'dispatch;
-                    }
-                    keys::CALL_INTERFACE => {
-                        let caller = self.publish_site(pc, call);
-                        let mode = if batch_dynamic && caller.image == 0 {
-                            InterfaceMode::Batch { native_enabled }
-                        } else {
-                            InterfaceMode::Interpreter
-                        };
-                        match self.call_interface(caller, instruction, mode)? {
-                            InterfaceDispatch::CompletedNative(_) => {
-                                registers = self.scratch.registers(frame);
+                            let result =
+                                instruction.direct_result().expect("verified direct result");
+                            let callee = target.body;
+                            if caller.image == 0
+                                && !body.needs_transfer(callee)
+                                && !(native_enabled
+                                    && self
+                                        .select_native_entry(None, target.index, callee)
+                                        .is_some())
+                                && let Some(entered) = CallHandoff::new(body, caller, bases)
+                                    .try_enter_direct(
+                                        self.scratch,
+                                        target.index,
+                                        callee,
+                                        result,
+                                        &image.code,
+                                    )
+                            {
+                                if observing {
+                                    self.observe_interpreted();
+                                }
+                                resume!(entered, entered.pc, callee);
                             }
-                            InterfaceDispatch::InBatch => {
+                            if let Some(entered) = self.admit_direct(
+                                caller,
+                                body,
+                                instruction,
+                                target,
+                                !native_enabled && !observing,
+                            )? {
+                                resume!(entered, entered.pc, callee);
+                            }
+                            break 'dispatch;
+                        }
+                        keys::CALL_INTERFACE => {
+                            let caller = self.publish_site(pc!(), call);
+                            let mode = if batch_dynamic && caller.image == 0 {
+                                InterfaceMode::Batch { native_enabled }
+                            } else {
+                                InterfaceMode::Interpreter
+                            };
+                            match self.call_interface(caller, instruction, mode)? {
+                                InterfaceDispatch::CompletedNative(_) => {
+                                    advance!();
+                                }
+                                InterfaceDispatch::InBatch => {
+                                    let entered = current!();
+                                    let target =
+                                        image.code.body(entered.body).expect("linked target");
+                                    self.scratch
+                                        .registers(entered)
+                                        .import_inputs(self.heap, target)?;
+                                    resume!(entered, entered.pc, target);
+                                }
+                                InterfaceDispatch::Script => {
+                                    break 'dispatch;
+                                }
+                            }
+                        }
+                        keys::CALL_CLOSURE => {
+                            poll!({
+                                self.publish_pc(pc!());
+                            });
+                            self.publish_site(pc!(), call);
+                            if batch_dynamic
+                                && self.try_call_active_closure(body, instruction, native_enabled)
+                            {
                                 let entered = current!();
-                                let target = image.code.body(entered.body).expect("linked target");
+                                if entered.image != 0 {
+                                    let (target, mut banks) =
+                                        self.scratch.frame_registers(&image.code, entered)?;
+                                    banks.import_inputs(self.heap, target)?;
+                                    continue 'frame;
+                                }
+                                let target = image.code.body(entered.body).expect("linked closure");
                                 self.scratch
                                     .registers(entered)
                                     .import_inputs(self.heap, target)?;
                                 resume!(entered, entered.pc, target);
                             }
-                            InterfaceDispatch::Script => {
-                                break 'dispatch;
-                            }
+                            self.call_closure(body, instruction, false)?;
+                            break 'dispatch;
                         }
-                    }
-                    keys::CALL_CLOSURE => {
-                        poll!({
-                            self.publish_pc(pc);
-                        });
-                        self.publish_site(pc, call);
-                        if batch_dynamic
-                            && self.try_call_active_closure(body, instruction, native_enabled)
-                        {
-                            let entered = current!();
-                            if entered.image != 0 {
-                                let (target, mut banks) =
-                                    self.scratch.frame_registers(&image.code, entered)?;
-                                banks.import_inputs(self.heap, target)?;
+                        keys::RETURN_UNIT | keys::RETURN_SCALAR | keys::RETURN_REF => {
+                            let final_frame = self.scratch.frames.len() == floor + 1;
+                            if !final_frame
+                                && let Some((caller, target)) =
+                                    self.return_local(current!(), body, instruction)
+                            {
+                                let Some(target) = target else {
+                                    continue 'frame;
+                                };
+                                resume!(caller, caller.pc, target)
+                            }
+                            if let Some(reply) =
+                                self.return_boundary(pc!(), body, instruction, final_frame, output)?
+                            {
+                                return Ok(RunOutcome::Complete(reply));
+                            }
+                            let resumed = current!();
+                            if resumed.image != 0 {
                                 continue 'frame;
                             }
-                            let target = image.code.body(entered.body).expect("linked closure");
-                            self.scratch
-                                .registers(entered)
-                                .import_inputs(self.heap, target)?;
-                            resume!(entered, entered.pc, target);
+                            resume!(resumed, resumed.pc)
                         }
-                        self.call_closure(body, instruction, false)?;
-                        break 'dispatch;
-                    }
-                    keys::RETURN_UNIT | keys::RETURN_SCALAR | keys::RETURN_REF => {
-                        let final_frame = self.scratch.frames.len() == floor + 1;
-                        if !final_frame
-                            && let Some((caller, target)) =
-                                self.return_local(current!(), body, instruction)
-                        {
-                            let Some(target) = target else {
-                                continue 'frame;
-                            };
-                            resume!(caller, caller.pc, target)
-                        }
-                        let returning = self.publish_pc(pc);
-                        let src = instruction.a() as usize;
-                        let returned = match instruction.dispatch {
-                            Word(ReturnUnit) => Returned::Unit,
-                            Word(ReturnScalar) => Returned::Scalar(
-                                self.scratch.scalars[returning.scalar_base as usize + src],
-                            ),
-                            Word(ReturnRef) => {
-                                if final_frame
-                                    && let Some(layout) = output
-                                    && let Some(parts) =
-                                        self.vm_reply(returning, body, src, layout)?
-                                {
-                                    return Ok(RunOutcome::Complete(Reply::Components(parts)));
-                                }
-                                Returned::Ref(self.reference_result(returning, body, src)?)
-                            }
-                            _ => unreachable!("verified return"),
-                        };
-                        if final_frame {
-                            return Ok(RunOutcome::Complete(Reply::Value(returned)));
-                        }
-                        self.return_to_caller(returning, returned)?;
-                        let resumed = current!();
-                        if resumed.image != 0 {
-                            continue 'frame;
-                        }
-                        resume!(resumed, resumed.pc)
-                    }
 
-                    // The current image selects the adapter.
-                    keys::COMPONENT_NATIVE => {
-                        self.component_native(pc, body, needs_host_checks, effect, call)?;
-                        registers = self.scratch.registers(frame);
-                    }
-                    keys::CALL_NATIVE => {
-                        let linked = image.native_call(instruction.extension().function_target());
-                        match registers.try_native(
-                            self.heap,
-                            linked,
-                            instruction,
-                            body,
-                            self.cancel,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                let caller = self.publish_site(pc, call);
-                                self.call_native(caller, body, instruction, linked)?;
-                                registers = self.scratch.registers(frame);
+                        // The current image selects the adapter.
+                        keys::COMPONENT_NATIVE => {
+                            self.component_native(pc!(), body, needs_host_checks, effect, call)?;
+                            advance!();
+                        }
+                        keys::CALL_NATIVE => {
+                            let linked =
+                                image.native_call(instruction.extension().function_target());
+                            match registers.try_native(
+                                self.heap,
+                                linked,
+                                instruction,
+                                body,
+                                self.cancel,
+                            ) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    let caller = self.publish_site(pc!(), call);
+                                    self.call_native(caller, body, instruction, linked)?;
+                                    advance!();
+                                }
+                                Err(fault) => {
+                                    self.publish_site(pc!(), call);
+                                    return Err(fault);
+                                }
                             }
-                            Err(fault) => {
-                                self.publish_site(pc, call);
+                        }
+                        keys::TRAP => {
+                            self.publish_pc(pc!());
+                            return Err(Fault::Trap);
+                        }
+                        keys::GET_ENUM_PAYLOAD_REF if instruction.flags_c() != 0 => {
+                            if let Err(fault) =
+                                registers.project_enum_ref(body, instruction, self.heap)
+                            {
+                                self.publish_pc(pc!());
                                 return Err(fault);
                             }
                         }
-                    }
-                    keys::TRAP => {
-                        self.publish_pc(pc);
-                        return Err(Fault::Trap);
-                    }
-                    keys::GET_ENUM_PAYLOAD_REF if instruction.flags_c() != 0 => {
-                        if let Err(fault) = registers.project_enum_ref(body, instruction, self.heap)
+                        keys::GET_STRUCT_FIELD_SCALAR
+                        | keys::GET_STRUCT_FIELD_REF
+                        | keys::GET_ENUM_PAYLOAD_SCALAR
+                        | keys::GET_ENUM_PAYLOAD_REF
+                        | keys::SET_STRUCT_FIELD_SCALAR
+                            if registers.try_field(instruction, self.heap) => {}
+                        keys::ARRAY_GET_SCALAR
+                        | keys::ARRAY_GET_REF
+                        | keys::ARRAY_SET_SCALAR
+                        | keys::ARRAY_SET_REF
+                            if (instruction.dispatch != Word(Opcode::ArraySetRef)
+                                || !needs_host_checks)
+                                && (!matches!(
+                                    instruction.opcode(),
+                                    Opcode::ArrayGetRef | Opcode::ArraySetRef
+                                ) || !matches!(
+                                    body.array_transfer(instruction).physical(),
+                                    ArrayKind::Wide | ArrayKind::Product
+                                )) =>
                         {
-                            self.publish_pc(pc);
-                            return Err(fault);
+                            if let Err(fault) = registers.array_access(self.heap, body, instruction)
+                            {
+                                self.publish_pc(pc!());
+                                return Err(fault);
+                            }
                         }
-                    }
-                    keys::GET_STRUCT_FIELD_SCALAR
-                    | keys::GET_STRUCT_FIELD_REF
-                    | keys::GET_ENUM_PAYLOAD_SCALAR
-                    | keys::GET_ENUM_PAYLOAD_REF
-                    | keys::SET_STRUCT_FIELD_SCALAR
-                        if registers.try_field(instruction, self.heap) => {}
-                    keys::ARRAY_GET_SCALAR
-                    | keys::ARRAY_GET_REF
-                    | keys::ARRAY_SET_SCALAR
-                    | keys::ARRAY_SET_REF
-                        if (instruction.dispatch != Word(Opcode::ArraySetRef)
-                            || !needs_host_checks)
-                            && (!matches!(
-                                instruction.opcode(),
-                                Opcode::ArrayGetRef | Opcode::ArraySetRef
-                            ) || !matches!(
-                                body.array_transfer(instruction).physical(),
-                                ArrayKind::Wide | ArrayKind::Product
-                            )) =>
-                    {
-                        if let Err(fault) = registers.array_access(self.heap, body, instruction) {
-                            self.publish_pc(pc);
-                            return Err(fault);
+                        keys::ENUM_TAG | keys::TEST_ENUM_VARIANT
+                            if registers.try_enum_tag(instruction, self.heap) => {}
+                        keys::ENUM_PORTABLE
+                        | keys::ENUM_TAG_ONLY
+                        | keys::ENUM_SCALAR
+                        | keys::ENUM_REF
+                            if registers.try_make_enum(body, instruction, needs_host_checks) => {}
+                        keys::COMPONENT_EFFECT
+                        | keys::COMPONENT_WIDE_FIELD
+                        | keys::COMPONENT_CLOSURE => {
+                            match self.component_effect(pc!(), body, needs_host_checks, effect)? {
+                                FrameEffect::Continue => advance!(),
+                                FrameEffect::EnteredFrame => break 'dispatch,
+                                FrameEffect::Waiting(pending) => {
+                                    return Ok(RunOutcome::Waiting(pending));
+                                }
+                            }
                         }
-                    }
-                    keys::ENUM_TAG | keys::TEST_ENUM_VARIANT
-                        if registers.try_enum_tag(instruction, self.heap) => {}
-                    keys::ENUM_PORTABLE
-                    | keys::ENUM_TAG_ONLY
-                    | keys::ENUM_SCALAR
-                    | keys::ENUM_REF
-                        if registers.try_make_enum(body, instruction, needs_host_checks) => {}
-                    keys::COMPONENT_EFFECT
-                    | keys::COMPONENT_WIDE_FIELD
-                    | keys::COMPONENT_CLOSURE => {
-                        match self.component_effect(pc, body, needs_host_checks, effect)? {
-                            FrameEffect::Continue => registers = self.scratch.registers(frame),
-                            FrameEffect::EnteredFrame => break 'dispatch,
-                            FrameEffect::Waiting(pending) => {
-                                return Ok(RunOutcome::Waiting(pending));
+                        _ => {
+                            let current = self.publish_site(pc!(), effect);
+                            match self.execute_effect(current, body, instruction)? {
+                                FrameEffect::Continue => {
+                                    advance!();
+                                }
+                                FrameEffect::EnteredFrame => {
+                                    break 'dispatch;
+                                }
+                                FrameEffect::Waiting(pending) => {
+                                    return Ok(RunOutcome::Waiting(pending));
+                                }
                             }
                         }
                     }
-                    _ => {
-                        let current = self.publish_site(pc, effect);
-                        match self.execute_effect(current, body, instruction)? {
-                            FrameEffect::Continue => {
-                                registers = self.scratch.registers(frame);
-                            }
-                            FrameEffect::EnteredFrame => {
-                                break 'dispatch;
-                            }
-                            FrameEffect::Waiting(pending) => {
-                                return Ok(RunOutcome::Waiting(pending));
-                            }
-                        }
-                    }
+                    suffix = &suffix[1..];
                 }
-                suffix = remaining;
             }
             if let Some(returned) = self.enter_frame(native_enabled, fault_origin, None)? {
                 let frame = *self.scratch.frames.last().expect("returning native callee");
@@ -698,7 +716,82 @@ impl Execution<'_> {
         }
     }
 
+    #[inline(never)]
+    fn observe_dispatch(
+        &mut self,
+        debug: &mut DebugDispatch<'_, '_>,
+        body: &PreparedFunc,
+        pc: ExecPc,
+    ) {
+        self.publish_pc(pc);
+        debug.observe(self, body.record(pc).original_opcode());
+    }
+
+    /// A reserve miss has not consumed the outgoing window. Cross-plan
+    /// conversions can collect and must run with the caller published.
+    #[inline(never)]
+    fn admit_direct(
+        &mut self,
+        caller: CallFrame,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+        target: ScriptCall<'_, '_>,
+        resume: bool,
+    ) -> Result<Option<CallFrame>, Fault> {
+        let bases = [instruction.a(), instruction.b()];
+        let callee = target.body;
+        if body.needs_transfer(callee) {
+            self.prepare_arguments(caller, Some(callee), bases[0], 0)?;
+        }
+        let result = instruction.direct_result().expect("verified direct result");
+        let entered =
+            self.admit_script_call(CallHandoff::new(body, caller, bases), target, result, false)?;
+        if resume {
+            self.scratch
+                .registers(entered)
+                .import_inputs(self.heap, callee)?;
+            Ok(Some(entered))
+        } else {
+            Ok(None)
+        }
+    }
+
+    #[inline(never)]
+    fn return_boundary(
+        &mut self,
+        pc: ExecPc,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+        final_frame: bool,
+        output: Option<GroupLayout>,
+    ) -> Result<Option<Reply>, Fault> {
+        let returning = self.publish_pc(pc);
+        let src = instruction.a() as usize;
+        let returned = match instruction.dispatch {
+            Word(ReturnUnit) => Returned::Unit,
+            Word(ReturnScalar) => {
+                Returned::Scalar(self.scratch.scalars[returning.scalar_base as usize + src])
+            }
+            Word(ReturnRef) => {
+                if final_frame
+                    && let Some(layout) = output
+                    && let Some(parts) = self.vm_reply(returning, body, src, layout)?
+                {
+                    return Ok(Some(Reply::Components(parts)));
+                }
+                Returned::Ref(self.reference_result(returning, body, src)?)
+            }
+            _ => unreachable!("verified return"),
+        };
+        if final_frame {
+            return Ok(Some(Reply::Value(returned)));
+        }
+        self.return_to_caller(returning, returned)?;
+        Ok(None)
+    }
+
     #[cold]
+    #[inline(never)]
     fn numeric_fault(&mut self, error: ScalarError, pc: ExecPc) -> Fault {
         self.publish_pc(pc);
         match error {

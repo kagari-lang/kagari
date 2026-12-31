@@ -87,7 +87,7 @@ impl Registers<'_> {
     }
 
     /// The argument position may have held a different type on a prior edge.
-    #[inline]
+    #[inline(never)]
     pub(super) fn copy_ref(&mut self, body: &PreparedFunc, dst: usize, src: usize) {
         if let Some(frame) = body.values.as_deref() {
             let source = frame.home(src);

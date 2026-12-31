@@ -561,6 +561,7 @@ impl Execution<'_> {
             })
     }
 
+    #[inline(never)]
     pub(super) fn call_native(
         &mut self,
         frame: CallFrame,

@@ -251,6 +251,7 @@ impl<'image> Execution<'image> {
     }
 
     /// Publish a canonical result while the child and its lease are live.
+    #[inline(never)]
     pub(super) fn return_to_caller(
         &mut self,
         frame: CallFrame,
@@ -591,7 +592,7 @@ impl ReservedCall<'_> {
     /// Both absolute extents have already been admitted. The child starts
     /// above the complete caller while we copy the ordinary window and
     /// each declared component span. No allocation or safepoint intervenes.
-    #[inline(always)]
+    #[inline(never)]
     fn copy_arguments(&self, scratch: &mut Scratch, active: &ProgramImage, source: [usize; 2]) {
         let refs = self.frame.ref_base as usize;
         let scalars = self.frame.scalar_base as usize;

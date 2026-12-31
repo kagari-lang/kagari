@@ -141,6 +141,7 @@ impl Execution<'_> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn call_interface(
         &mut self,
         caller: CallFrame,
