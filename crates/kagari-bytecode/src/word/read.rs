@@ -317,6 +317,14 @@ pub enum Dispatch {
     RangeYield,
     /// The linked site converts between a managed root and a physical pair.
     WideField,
+    /// VM-only transfers selected from the verified frame plan.
+    ComponentMove,
+    ComponentStage,
+    ComponentEffect,
+    ComponentWideField,
+    ComponentNative,
+    /// MakeClosure uses its framing byte for the exact-target bit.
+    ComponentClosure,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -370,6 +378,9 @@ impl PreparedInstruction {
         {
             return op;
         }
+        if self.dispatch == Dispatch::ComponentClosure {
+            return Opcode::MakeClosure;
+        }
         Opcode::read_tag(self.framing & !WIDE)
             .expect("verified opcode")
             .0
@@ -380,7 +391,13 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
-            Dispatch::WideField => self.original_opcode(),
+            Dispatch::ComponentMove => Opcode::MoveRef,
+            Dispatch::ComponentStage => Opcode::MoveToOutRef,
+            Dispatch::ComponentNative => Opcode::CallNative,
+            Dispatch::ComponentClosure => Opcode::MakeClosure,
+            Dispatch::WideField | Dispatch::ComponentWideField | Dispatch::ComponentEffect => {
+                self.original_opcode()
+            }
             Dispatch::RangeBounds => Opcode::MoveScalar,
             Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly
@@ -394,6 +411,20 @@ impl PreparedInstruction {
             | Dispatch::RangeOpenSigned
             | Dispatch::RangeOpenUnsigned => Opcode::NumericBinary,
         }
+    }
+
+    /// Borrow the underlying operation outside VM component dispatch.
+    pub fn without_components(mut self) -> Self {
+        self.dispatch = match self.dispatch {
+            Dispatch::ComponentWideField => Dispatch::WideField,
+            Dispatch::ComponentMove
+            | Dispatch::ComponentStage
+            | Dispatch::ComponentNative
+            | Dispatch::ComponentClosure
+            | Dispatch::ComponentEffect => Dispatch::Word(self.opcode()),
+            other => other,
+        };
+        self
     }
 
     /// Replace the action at a verified instruction start without moving any

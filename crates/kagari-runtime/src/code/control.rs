@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
     verify::{
-        KnownReceiver, ParkLiveness, iteration::Action, layout::StructStorage,
+        KnownReceiver, ParkLiveness, frame::Frame, iteration::Action, layout::StructStorage,
         positions::InstructionStarts,
     },
     word::{
@@ -291,16 +291,46 @@ impl BodyLink<'_> {
     }
 }
 
+/// Moves have no access row. An ordinary root can still overwrite a stage
+/// that held a wider value on another path. Script results, await and static
+/// stores have their own publication and retry boundaries.
+fn select_components(map: &Frame, ordinal: usize, record: &mut PreparedInstruction) {
+    let source = || map.home(record.b() as usize).is_some();
+    record.dispatch = match record.dispatch {
+        Dispatch::Word(Opcode::MoveRef) if source() => Dispatch::ComponentMove,
+        Dispatch::Word(Opcode::MoveToOutRef)
+            if source() || map.stage(record.a() as usize).capacity.roots != 0 =>
+        {
+            Dispatch::ComponentStage
+        }
+        Dispatch::Word(
+            Opcode::CallDirect
+            | Opcode::CallClosure
+            | Opcode::CallInterface
+            | Opcode::CallHelper
+            | Opcode::Await
+            | Opcode::StoreStaticRef
+            | Opcode::ReturnRef,
+        ) => return,
+        _ if map.access(ordinal).is_none() => return,
+        Dispatch::WideField => Dispatch::ComponentWideField,
+        Dispatch::Word(Opcode::CallNative) => Dispatch::ComponentNative,
+        Dispatch::Word(Opcode::MakeClosure) => Dispatch::ComponentClosure,
+        _ => Dispatch::ComponentEffect,
+    };
+}
+
 type LinkedProjection = (
     Projection,
     Box<[ScalarOperation]>,
     Arc<Constants>,
     Option<Arc<LocalRoots>>,
+    Option<Box<Frame>>,
 );
 
 impl Projection {
     pub(super) fn record(&self, pc: ExecPc) -> PreparedInstruction {
-        self.records[pc.0 as usize]
+        self.records[pc.0 as usize].without_components()
     }
 
     pub(super) fn link(
@@ -358,7 +388,10 @@ impl Projection {
                 roots,
                 op.start_pc as u32,
             );
-            if op.opcode == Opcode::MakeEnum {
+            if let Some(map) = facts.values.as_deref() {
+                select_components(map, ordinal, &mut record);
+            }
+            if record.dispatch == Dispatch::Word(Opcode::MakeEnum) {
                 // Only these shapes can retire every staged root without
                 // consulting the frame bounds inside a register segment.
                 match aggregate_site(aggregate_sites, storage_sites, record.extension().bits()) {
@@ -427,6 +460,7 @@ impl Projection {
             numeric_sites.into_boxed_slice(),
             link.linked.constants.finish(constants),
             facts.roots,
+            facts.values,
         ))
     }
 

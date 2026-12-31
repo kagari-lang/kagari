@@ -3,14 +3,10 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
 mod arm64;
 mod effects;
+mod keys;
 
 use kagari_bytecode::word::{
-    Opcode::{
-        self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
-        JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
-        LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar,
-        MulI32, MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
-    },
+    Opcode::{self, JumpIfTrue, JumpIfTrueLong, ReturnRef, ReturnScalar, ReturnUnit},
     read::Dispatch::{self, Word},
 };
 use kagari_exec::{
@@ -271,46 +267,20 @@ impl Execution<'_> {
                             .expect("infallible f64 arithmetic")
                     };
                 }
-                // Script calls and Await commit their results at the receiving
-                // frame. Their logical destinations still protect old roots.
-                // StoreStaticRef exports its input only after initialization.
-                let mut completion = None;
-                if let Some(access) = body.access(pc)
-                    && !matches!(
-                        instruction.dispatch,
-                        Word(
-                            CallDirect
-                                | Opcode::CallClosure
-                                | Opcode::CallInterface
-                                | Opcode::CallHelper
-                                | Opcode::Await
-                                | Opcode::StoreStaticRef
-                        )
-                    )
-                {
-                    let completed =
-                        self.prepare_frame_access(pc, body, access, needs_host_checks, effect)?;
-                    registers = self.scratch.registers(frame);
-                    if completed {
-                        suffix = remaining;
-                        continue;
-                    }
-                    completion = Some(access);
-                }
-                match instruction.dispatch {
-                    Dispatch::AddF64 => float64!(FloatAdd),
-                    Dispatch::MulF64 => float64!(FloatMul),
-                    Dispatch::SubF64 => float64!(FloatSub),
-                    Dispatch::DivF64 => float64!(FloatDiv),
-                    Word(LoadImmI) => {
+                match keys::key(instruction.dispatch) {
+                    keys::ADD_F64 => float64!(FloatAdd),
+                    keys::MUL_F64 => float64!(FloatMul),
+                    keys::SUB_F64 => float64!(FloatSub),
+                    keys::DIV_F64 => float64!(FloatDiv),
+                    keys::LOAD_IMM_I => {
                         scalars!(instruction.a()) = instruction.imm() as i64 as u64;
                     }
-                    Word(LoadConst | LoadConstWide) => {
+                    keys::LOAD_CONST | keys::LOAD_CONST_WIDE => {
                         scalars!(instruction.a()) = body
                             .constant_bits(instruction.index())
                             .expect("verified scalar constant");
                     }
-                    Word(Opcode::LoadString | Opcode::LoadStringWide) => {
+                    keys::LOAD_STRING | keys::LOAD_STRING_WIDE => {
                         match body.load_literal(self.heap, instruction.index()) {
                             Ok((slot, _)) => registers.refs[instruction.a() as usize] = slot,
                             Err(error) => {
@@ -319,14 +289,14 @@ impl Execution<'_> {
                             }
                         }
                     }
-                    Word(MoveScalar | MoveToOutScalar) => {
+                    keys::MOVE_SCALAR | keys::MOVE_TO_OUT_SCALAR => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
-                    Dispatch::RangeBounds => {
+                    keys::RANGE_BOUNDS => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                         scalars!(instruction.c()) = scalars!(instruction.index());
                     }
-                    Dispatch::RangeOpenSigned | Dispatch::RangeOpenUnsigned => {
+                    keys::RANGE_OPEN_SIGNED | keys::RANGE_OPEN_UNSIGNED => {
                         poll!({
                             self.publish_pc(pc);
                         });
@@ -347,7 +317,7 @@ impl Execution<'_> {
                         scalars!(cursor + 1) = limit.wrapping_sub(u64::from(before && !inclusive));
                         scalars!(cursor + 2) = u64::from(before || (inclusive && first == limit));
                     }
-                    Dispatch::RangeYield => {
+                    keys::RANGE_YIELD => {
                         let cursor = instruction.b();
                         // Step only after a previous item below the last
                         // one. Carrier wrap from signed -1 to 0 is exact.
@@ -357,48 +327,50 @@ impl Execution<'_> {
                         scalars!(cursor + 2) = u64::from(current != scalars!(cursor + 1));
                         scalars!(cursor + 3) = 1;
                     }
-                    Word(MoveRef | MoveToOutRef) => {
+                    keys::MOVE_REF | keys::MOVE_TO_OUT_REF => {
+                        registers.refs[instruction.a() as usize] =
+                            registers.refs[instruction.b() as usize];
+                    }
+                    keys::COMPONENT_MOVE | keys::COMPONENT_STAGE => {
                         registers.copy_ref(
                             body,
                             instruction.a() as usize,
                             instruction.b() as usize,
                         );
                     }
-                    Word(AddI32) => integer!(i32_binary, Add, i32),
-                    Word(AddI32Imm) => integer!(Add, instruction.signed_c()),
-                    Word(SubI32) => integer!(i32_binary, Sub, i32),
-                    Word(SubI32Imm) => integer!(Sub, instruction.signed_c()),
-                    Word(MulI32) => integer!(i32_binary, Mul, i32),
-                    Word(MulI32Imm) => integer!(Mul, instruction.signed_c()),
-                    Word(AddI64) => integer!(i64_binary, Add, i64),
-                    Word(SubI64) => integer!(i64_binary, Sub, i64),
-                    Word(EqI32) => {
+                    keys::ADD_I32 => integer!(i32_binary, Add, i32),
+                    keys::ADD_I32_IMM => integer!(Add, instruction.signed_c()),
+                    keys::SUB_I32 => integer!(i32_binary, Sub, i32),
+                    keys::SUB_I32_IMM => integer!(Sub, instruction.signed_c()),
+                    keys::MUL_I32 => integer!(i32_binary, Mul, i32),
+                    keys::MUL_I32_IMM => integer!(Mul, instruction.signed_c()),
+                    keys::ADD_I64 => integer!(i64_binary, Add, i64),
+                    keys::SUB_I64 => integer!(i64_binary, Sub, i64),
+                    keys::EQ_I32 => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i32)
                                 == (scalars!(instruction.c()) as i32),
                         );
                     }
-                    Word(LtI32) => {
+                    keys::LT_I32 => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i32) < (scalars!(instruction.c()) as i32),
                         );
                     }
-                    Word(LtI64) => {
+                    keys::LT_I64 => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i64) < (scalars!(instruction.c()) as i64),
                         );
                     }
-                    Word(Opcode::RemI32Imm) => integer!(Rem, instruction.imm()),
-                    Word(
-                        op @ (Opcode::NumericUnary
-                        | Opcode::NumericConvert
-                        | Opcode::NumericBinary
-                        | Opcode::NumericBinaryImm),
-                    ) => {
+                    keys::REM_I32_IMM => integer!(Rem, instruction.imm()),
+                    keys::NUMERIC_UNARY
+                    | keys::NUMERIC_CONVERT
+                    | keys::NUMERIC_BINARY
+                    | keys::NUMERIC_BINARY_IMM => {
                         let lhs = scalars!(instruction.b());
                         // Only register binaries read C as a slot. Unary and
                         // conversion forms require a zero byte in that lane.
-                        let rhs = if op == Opcode::NumericBinary {
+                        let rhs = if instruction.dispatch == Word(Opcode::NumericBinary) {
                             scalars!(instruction.c())
                         } else {
                             instruction.signed_c() as u64
@@ -408,33 +380,36 @@ impl Execution<'_> {
                             Err(error) => return Err(self.numeric_fault(error, pc)),
                         }
                     }
-                    Word(Jump | JumpLong) => {
+                    keys::JUMP | keys::JUMP_LONG => {
                         suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
-                    Word(JumpBack | JumpBackLong) => {
+                    keys::JUMP_BACK | keys::JUMP_BACK_LONG => {
                         poll!({
                             self.publish_pc(pc);
                         });
                         suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
-                    Word(op @ (JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong)) => {
-                        let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
+                    keys::JUMP_IF_TRUE
+                    | keys::JUMP_IF_TRUE_LONG
+                    | keys::JUMP_IF_FALSE
+                    | keys::JUMP_IF_FALSE_LONG => {
+                        let when = matches!(instruction.opcode(), JumpIfTrue | JumpIfTrueLong);
                         if (scalars!(instruction.a()) != 0) == when {
                             suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
-                    Word(Opcode::JumpIfEqI32) => {
+                    keys::JUMP_IF_EQ_I32 => {
                         let equal = scalars!(instruction.a()) == scalars!(instruction.b());
                         if equal != (instruction.flags_c() != 0) {
                             suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
-                    Word(op @ (Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm)) => {
-                        let rhs = if op == Opcode::JumpIfLtI32 {
+                    keys::JUMP_IF_LT_I32 | keys::JUMP_IF_LT_I32_IMM => {
+                        let rhs = if instruction.dispatch == Word(Opcode::JumpIfLtI32) {
                             scalars!(instruction.b()) as i32
                         } else {
                             instruction.signed_b()
@@ -445,13 +420,12 @@ impl Execution<'_> {
                             continue;
                         }
                     }
-                    Word(
-                        op @ (Opcode::ForLoopI32
-                        | Opcode::ForLoopI64
-                        | Opcode::ForLoopNeI32
-                        | Opcode::ForLoopNeI64),
-                    ) => {
-                        let (width, predicate) = op.loop_control().expect("counted loop");
+                    keys::FOR_LOOP_I32
+                    | keys::FOR_LOOP_I64
+                    | keys::FOR_LOOP_NE_I32
+                    | keys::FOR_LOOP_NE_I64 => {
+                        let (width, predicate) =
+                            instruction.opcode().loop_control().expect("counted loop");
                         // A wrapping step can change the edge. Read the limit
                         // after committing the update, even for aliased lanes.
                         let index = scalars!(instruction.a());
@@ -476,12 +450,12 @@ impl Execution<'_> {
                             continue;
                         }
                     }
-                    Word(Opcode::Switch) => {
+                    keys::SWITCH => {
                         suffix =
                             body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
-                    Word(CallDirect) => {
+                    keys::CALL_DIRECT => {
                         let caller = self.publish_site(pc, call);
                         poll!({});
                         let slot = FunctionRef::new(instruction.script_target() as usize);
@@ -531,7 +505,7 @@ impl Execution<'_> {
                         }
                         break 'dispatch;
                     }
-                    Word(Opcode::CallInterface) => {
+                    keys::CALL_INTERFACE => {
                         let caller = self.publish_site(pc, call);
                         let mode = if batch_dynamic && caller.image == 0 {
                             InterfaceMode::Batch { native_enabled }
@@ -555,7 +529,7 @@ impl Execution<'_> {
                             }
                         }
                     }
-                    Word(Opcode::CallClosure) => {
+                    keys::CALL_CLOSURE => {
                         poll!({
                             self.publish_pc(pc);
                         });
@@ -579,7 +553,7 @@ impl Execution<'_> {
                         self.call_closure(body, instruction, false)?;
                         break 'dispatch;
                     }
-                    Word(ReturnUnit | ReturnScalar | ReturnRef) => {
+                    keys::RETURN_UNIT | keys::RETURN_SCALAR | keys::RETURN_REF => {
                         let final_frame = self.scratch.frames.len() == floor + 1;
                         if !final_frame
                             && let Some((caller, target)) =
@@ -621,7 +595,11 @@ impl Execution<'_> {
                     }
 
                     // The current image selects the adapter.
-                    Word(Opcode::CallNative) => {
+                    keys::COMPONENT_NATIVE => {
+                        self.component_native(pc, body, needs_host_checks, effect, call)?;
+                        registers = self.scratch.registers(frame);
+                    }
+                    keys::CALL_NATIVE => {
                         let linked = image.native_call(instruction.extension().function_target());
                         match registers.try_native(
                             self.heap,
@@ -641,35 +619,34 @@ impl Execution<'_> {
                                 return Err(fault);
                             }
                         }
-                        // Both adapters own their windows through result commit.
-                        completion = None;
                     }
-                    Word(Trap) => {
+                    keys::TRAP => {
                         self.publish_pc(pc);
                         return Err(Fault::Trap);
                     }
-                    Word(Opcode::GetEnumPayloadRef) if instruction.flags_c() != 0 => {
+                    keys::GET_ENUM_PAYLOAD_REF if instruction.flags_c() != 0 => {
                         if let Err(fault) = registers.project_enum_ref(body, instruction, self.heap)
                         {
                             self.publish_pc(pc);
                             return Err(fault);
                         }
                     }
-                    Word(
-                        Opcode::GetStructFieldScalar
-                        | Opcode::GetStructFieldRef
-                        | Opcode::GetEnumPayloadScalar
-                        | Opcode::GetEnumPayloadRef
-                        | Opcode::SetStructFieldScalar,
-                    ) if registers.try_field(instruction, self.heap) => {}
-                    Word(
-                        op @ (Opcode::ArrayGetScalar
-                        | Opcode::ArrayGetRef
-                        | Opcode::ArraySetScalar
-                        | Opcode::ArraySetRef),
-                    ) if (op != Opcode::ArraySetRef || !needs_host_checks)
-                        && (!matches!(op, Opcode::ArrayGetRef | Opcode::ArraySetRef)
-                            || !matches!(
+                    keys::GET_STRUCT_FIELD_SCALAR
+                    | keys::GET_STRUCT_FIELD_REF
+                    | keys::GET_ENUM_PAYLOAD_SCALAR
+                    | keys::GET_ENUM_PAYLOAD_REF
+                    | keys::SET_STRUCT_FIELD_SCALAR
+                        if registers.try_field(instruction, self.heap) => {}
+                    keys::ARRAY_GET_SCALAR
+                    | keys::ARRAY_GET_REF
+                    | keys::ARRAY_SET_SCALAR
+                    | keys::ARRAY_SET_REF
+                        if (instruction.dispatch != Word(Opcode::ArraySetRef)
+                            || !needs_host_checks)
+                            && (!matches!(
+                                instruction.opcode(),
+                                Opcode::ArrayGetRef | Opcode::ArraySetRef
+                            ) || !matches!(
                                 body.array_transfer(instruction).physical(),
                                 ArrayKind::Wide | ArrayKind::Product
                             )) =>
@@ -679,19 +656,25 @@ impl Execution<'_> {
                             return Err(fault);
                         }
                     }
-                    Word(Opcode::EnumTag | Opcode::TestEnumVariant)
+                    keys::ENUM_TAG | keys::TEST_ENUM_VARIANT
                         if registers.try_enum_tag(instruction, self.heap) => {}
-                    Dispatch::EnumPortable
-                    | Dispatch::EnumTagOnly
-                    | Dispatch::EnumScalar
-                    | Dispatch::EnumRef
+                    keys::ENUM_PORTABLE
+                    | keys::ENUM_TAG_ONLY
+                    | keys::ENUM_SCALAR
+                    | keys::ENUM_REF
                         if registers.try_make_enum(body, instruction, needs_host_checks) => {}
-                    Word(_)
-                    | Dispatch::WideField
-                    | Dispatch::EnumPortable
-                    | Dispatch::EnumTagOnly
-                    | Dispatch::EnumScalar
-                    | Dispatch::EnumRef => {
+                    keys::COMPONENT_EFFECT
+                    | keys::COMPONENT_WIDE_FIELD
+                    | keys::COMPONENT_CLOSURE => {
+                        match self.component_effect(pc, body, needs_host_checks, effect)? {
+                            FrameEffect::Continue => registers = self.scratch.registers(frame),
+                            FrameEffect::EnteredFrame => break 'dispatch,
+                            FrameEffect::Waiting(pending) => {
+                                return Ok(RunOutcome::Waiting(pending));
+                            }
+                        }
+                    }
+                    _ => {
                         let current = self.publish_site(pc, effect);
                         match self.execute_effect(current, body, instruction)? {
                             FrameEffect::Continue => {
@@ -705,9 +688,6 @@ impl Execution<'_> {
                             }
                         }
                     }
-                }
-                if let Some(access) = completion {
-                    registers.complete_effect(self.heap, body, access)?;
                 }
                 suffix = remaining;
             }

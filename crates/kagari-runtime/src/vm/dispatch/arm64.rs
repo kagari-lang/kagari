@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{arch::naked_asm, ffi::c_void, mem, slice};
+use std::{arch::naked_asm, ffi::c_void, slice};
 
 use kagari_bytecode::word::{
     Opcode,
@@ -21,6 +21,7 @@ use kagari_exec::{
     heap::{self, ArrayKind},
 };
 
+use super::keys::key;
 use crate::{
     code::{
         PreparedFunc,
@@ -70,14 +71,6 @@ pub(super) unsafe fn advance<'a>(
     // suffix. Both addresses belong to the full array leased by body.
     let end = suffix.as_ptr_range().end;
     unsafe { slice::from_raw_parts(stopped, end.offset_from_unsigned(stopped)) }
-}
-
-// Derive each actual key, including the linked specializations. No wire
-// discriminant or compiler-specific niche value is hardcoded in assembly.
-const fn key(action: Dispatch) -> u8 {
-    // SAFETY: Dispatch occupies one byte, fully used to distinguish its
-    // variants and all Word values. Every bit pattern is valid for u8.
-    unsafe { mem::transmute(action) }
 }
 
 // One declaration supplies the assembler table and its key operands.

@@ -186,7 +186,7 @@ impl PreparedFunc {
         let site = self.boundary.as_deref().and_then(|b| b.site(pc));
         (
             site.and_then(|s| s.relocated)
-                .unwrap_or_else(|| *self.record(pc)),
+                .unwrap_or_else(|| self.record(pc).without_components()),
             site.and_then(|s| s.transfer),
         )
     }

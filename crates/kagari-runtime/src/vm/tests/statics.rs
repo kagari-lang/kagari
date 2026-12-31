@@ -333,6 +333,7 @@ fn cold_static_store_materializes_the_evaluated_product_only_at_commit() {
         &cancel,
     );
     let entry = identity(&draft, "replace");
+    let reader = identity(&draft, "read");
     let body = draft
         .functions
         .iter_mut()
@@ -350,6 +351,19 @@ fn cold_static_store_materializes_the_evaluated_product_only_at_commit() {
     .unwrap();
     let image = Published::link(verify(draft), &cancel).unwrap();
     let replace = image.bind_named(&entry).unwrap();
+    let read = image.bind_named(&reader).unwrap();
+    let mut cold = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
+    let mut loads = Vec::new();
+    let value = observed(&mut cold, &read, &cancel, |_, _, frame, op| {
+        if op == Opcode::LoadStaticRef {
+            loads.push(frame.pc);
+        }
+    })
+    .unwrap();
+    assert!(matches!(value, Value::Scalar(12)));
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0], loads[1]);
+
     let mut vm = Vm::dedicated(image.revision, RuntimeLimits::default());
     let mut constructions = 0;
     let mut stores = 0;

@@ -970,12 +970,11 @@ impl PreparedFunc {
             }
         }
         let groups = facts.groups;
-        let values = facts.values.take();
         let decoded = facts.decoded;
         let native_roots = facts.native_roots.take();
         let frame = FrameLayout::new(&body, &facts);
         let storage_sites = storage.finish();
-        let (projection, numeric_sites, constants, local_roots) = Projection::link(
+        let (projection, numeric_sites, constants, local_roots, values) = Projection::link(
             &body,
             facts,
             &frame,

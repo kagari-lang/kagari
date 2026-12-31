@@ -43,6 +43,13 @@ of committed bank capacity each. A larger loan is discarded. No pool
 borrow survives into execution, allocation or destruction. A fixed actor
 keeps its own synchronous scratch and checks its size before reuse.
 
+Linking selects component effects from verified access rows. Moves use
+the source home directly. A reference stage with room for component roots
+also needs cleanup when a plain reference replaces a wider value. Ordinary
+instructions skip both access lookup and result conversion. A cold static
+load retries its original site after initialization. Native calls commit
+their own results. The native projection sees the underlying operation.
+
 For a type with a [component home](../../plans/value-layout.md#canonical-vm-frame-layout),
 the logical reference position also names disjoint root and scalar
 spans. The caller stages the value there. The linker records both

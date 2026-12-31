@@ -6,7 +6,7 @@ use kagari_bytecode::{
         contract::{Layout, Shape},
     },
     verify::{Rule, VerifyError},
-    word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode},
+    word::{AggregateMember, DecodedInstruction, ResultSlot, decode_at, encode, read::Dispatch},
 };
 use kagari_exec::{
     abi::representation::SlotType,
@@ -193,11 +193,31 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
     let missing_payload = vm.heap.alloc_leaf(0, &[]).unwrap();
     // SAFETY: the deliberately short tail remains rooted for all attempted commits.
     let _kept = unsafe { vm.heap.root(missing_payload) }.unwrap();
+    let mut stale_stage = None;
+    let mut overwrites = 0;
     let mut visits = [0; 5];
     let replacement = image.body_index(replace).unwrap();
     let mut checked_empty = false;
     let mut inspect = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         let body = image.code.body(frame.body).unwrap();
+        if let Some(range) = stale_stage.take() {
+            let roots: &[GcSlot] = &scratch.refs[range];
+            assert!(roots.iter().all(|root| root.is_null()));
+            overwrites += 1;
+        }
+        if op == Opcode::MoveToOutRef
+            && let Some(map) = &body.values
+        {
+            let record = body.record(frame.pc);
+            let stage = map.stage(record.a() as usize);
+            if map.home(record.b() as usize).is_none() && stage.capacity.roots != 0 {
+                assert_eq!(record.dispatch, Dispatch::ComponentStage);
+                let first = frame.absolute(stage.start).roots;
+                let range = first..first + usize::from(stage.capacity.roots);
+                scratch.refs[range.clone()].fill(e_slot);
+                stale_stage = Some(range);
+            }
+        }
         if frame.body == replacement
             && op == Opcode::MakeEnum
             && let Some(access) = body.access(frame.pc)
@@ -311,6 +331,7 @@ fn frame_values_publish_only_the_active_edges_and_fall_back_as_a_whole() {
     };
     drop(execution);
     assert_eq!(visits, [5; 5]);
+    assert!(overwrites > 0);
     assert!(checked_empty);
     let slot = vm.heap.root_slot(array.root()).unwrap();
     // SAFETY: the returned array remains rooted while reading its first element.

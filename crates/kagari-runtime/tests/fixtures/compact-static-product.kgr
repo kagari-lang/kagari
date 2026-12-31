@@ -8,3 +8,8 @@ static var SAVED: Pair = Pair { x: 1, y: 2 };
 pub fn replace() {
     SAVED = Pair { x: 3, y: 4 };
 }
+
+pub fn read() -> i32 {
+    val pair = SAVED;
+    pair.x * 10 + pair.y
+}

@@ -9,6 +9,7 @@ use super::{
     CallFrame, Execution, Fault,
     aggregate::{TailAllocation, require_variant},
     arrays::Element,
+    dispatch::FrameEffect,
     roots::RootSite,
     scratch::Registers,
 };
@@ -240,20 +241,87 @@ impl Registers<'_> {
 }
 
 impl Execution<'_> {
+    /// Initializers park the same ordinal and retry. Only a completed
+    /// managed effect can import its result and consume temporary roots.
+    #[inline(never)]
+    pub(super) fn component_effect(
+        &mut self,
+        pc: ExecPc,
+        body: &PreparedFunc,
+        needs_host_checks: bool,
+        effect: RootSite,
+    ) -> Result<FrameEffect, Fault> {
+        let access = body.access(pc).expect("linked component effect");
+        let record = body.record(pc).without_components();
+        if self.prepare_frame_access(pc, body, &record, access, needs_host_checks, effect)? {
+            return Ok(FrameEffect::Continue);
+        }
+        let frame = *self
+            .scratch
+            .frames
+            .last()
+            .expect("published component site");
+        let result = if record.opcode() == Opcode::MakeEnum
+            && self
+                .scratch
+                .registers(frame)
+                .try_make_enum(body, &record, needs_host_checks)
+        {
+            FrameEffect::Continue
+        } else {
+            self.execute_effect(frame, body, &record)?
+        };
+        if matches!(result, FrameEffect::Continue) {
+            self.scratch
+                .registers(frame)
+                .complete_effect(self.heap, body, access)?;
+        }
+        Ok(result)
+    }
+
+    /// Both Native adapters commit the logical destination themselves.
+    #[inline(never)]
+    pub(super) fn component_native(
+        &mut self,
+        pc: ExecPc,
+        body: &PreparedFunc,
+        needs_host_checks: bool,
+        effect: RootSite,
+        call: RootSite,
+    ) -> Result<(), Fault> {
+        let access = body.access(pc).expect("linked component arguments");
+        let record = body.record(pc).without_components();
+        if self.prepare_frame_access(pc, body, &record, access, needs_host_checks, effect)? {
+            return Ok(());
+        }
+        let linked = self.image.native_call(record.extension().function_target());
+        let frame = self.publish_site(pc, call);
+        if !self.scratch.registers(frame).try_native(
+            self.heap,
+            linked,
+            &record,
+            body,
+            self.cancel,
+        )? {
+            self.call_native(frame, body, &record, linked)?;
+        }
+        Ok(())
+    }
+
     /// Keep component preparation outside the ordinary Compact loop. A
     /// completed transfer consumes the instruction. Otherwise its managed
     /// operation still owns the result and must finish the conversion.
     #[inline(never)]
-    pub(super) fn prepare_frame_access(
+    fn prepare_frame_access(
         &mut self,
         pc: ExecPc,
         body: &PreparedFunc,
+        record: &PreparedInstruction,
         access: &Access,
         needs_host_checks: bool,
         effect: RootSite,
     ) -> Result<bool, Fault> {
         let frame = *self.scratch.frames.last().expect("active compact frame");
-        let record = body.record(pc);
         let mut registers = self.scratch.registers(frame);
         match registers.local_value(body, record, access, |roots| {
             if needs_host_checks {
