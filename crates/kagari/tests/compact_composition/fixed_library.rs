@@ -266,7 +266,7 @@ fn stripped_range_keeps_grouped_call_arguments_in_their_own_frame() {
 }
 
 #[test]
-fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
+fn stripped_range_separates_scalar_traversal_from_explicit_protocol_calls() {
     const SOURCE: &str = include_str!("../fixtures/embedding/fixed-range.kgr");
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -286,8 +286,10 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         for ((bytes, _), expected) in [(&changed, 11 + 13), (&stopped, 0), (&inclusive, 65)] {
             let other = engine.link(load(bytes, &cancel), &cancel).unwrap();
             let score = other.bind::<(), i32>("score").unwrap();
+            let protocol = other.bind::<(), i32>("protocol_score").unwrap();
             let mut actor = other.runtime(Default::default());
-            assert_eq!(actor.call(score, ()).unwrap(), expected);
+            assert_eq!(actor.call(score, ()).unwrap(), 50);
+            assert_eq!(actor.call(protocol, ()).unwrap(), expected);
             assert_eq!(actor.jit_entries() > 0, jit);
         }
 

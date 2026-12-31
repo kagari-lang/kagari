@@ -225,7 +225,9 @@ fn range_construction_requires_both_exact_field_inputs() {
 #[test]
 fn counted_window_uses_field_slots_and_preserves_neighboring_component_calls() {
     let cancel = CancellationToken::default();
-    let product = compile(OptLevel::Release, OptLevel::Release, &cancel);
+    // Keep the constructor for the independent staging rewrite. Release
+    // MIR can eliminate the entire range once both fields are read.
+    let product = compile(OptLevel::None, OptLevel::Release, &cancel);
     let (wire, id) = function(&product, "counted");
     let code = product.instructions(wire).unwrap();
     let index = code
@@ -244,20 +246,25 @@ fn counted_window_uses_field_slots_and_preserves_neighboring_component_calls() {
     edited.functions[wire.index()]
         .words
         .swap(moves[0].start_pc, moves[1].start_pc);
-    let image = link_core_fixture(verify(edited), &cancel);
-    let counted = image.function_ref(&id).unwrap();
-    let mut vm = Vm::dedicated(
-        image.revision,
-        RuntimeLimits {
-            max_heap_bytes: 0,
-            ..Default::default()
-        },
-    );
-    for (start, end, expected) in [(2, 4, 30), (4, 2, 0), (3, 3, 12)] {
-        let args = [Argument::Scalar(start), Argument::Scalar(end)];
-        let Value::Scalar(value) = vm.run(counted, &args, &cancel).unwrap() else {
-            panic!("expected scalar sum");
-        };
-        assert_eq!(value, expected);
+    for product in [
+        verify(edited),
+        compile(OptLevel::Release, OptLevel::Release, &cancel),
+    ] {
+        let image = link_core_fixture(product, &cancel);
+        let counted = image.function_ref(&id).unwrap();
+        let mut vm = Vm::dedicated(
+            image.revision,
+            RuntimeLimits {
+                max_heap_bytes: 0,
+                ..Default::default()
+            },
+        );
+        for (start, end, expected) in [(2, 4, 30), (4, 2, 0), (3, 3, 12)] {
+            let args = [Argument::Scalar(start), Argument::Scalar(end)];
+            let Value::Scalar(value) = vm.run(counted, &args, &cancel).unwrap() else {
+                panic!("expected scalar sum");
+            };
+            assert_eq!(value, expected);
+        }
     }
 }

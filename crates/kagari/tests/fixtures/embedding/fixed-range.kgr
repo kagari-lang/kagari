@@ -24,6 +24,15 @@ pub fn score() -> i32 {
     SAVED()
 }
 
+pub fn protocol_score() -> i32 {
+    val cursor = (1..5).iter();
+    var total = 0;
+    while val Some(n) = cursor.next() {
+        total += damage(n);
+    }
+    total
+}
+
 pub fn manual(limit: i32) -> i32 {
     val cursor = (1..limit).iter();
     var sum = 0;

@@ -491,7 +491,7 @@ impl FunctionLowerer<'_, '_> {
                 iterable,
                 body,
                 iteration,
-            } => return self.lower_protocol_for(pattern, iterable, body, *iteration, demand),
+            } => return self.lower_for(pattern, iterable, body, *iteration, demand),
             CheckedExprKind::Loop(body) => return self.lower_loop_expr(body, demand),
             CheckedExprKind::Closure {
                 key,

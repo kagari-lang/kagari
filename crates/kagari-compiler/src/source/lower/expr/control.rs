@@ -1,4 +1,6 @@
 //! Condition consumers share their destinations through nested logical expressions.
+mod ranges;
+
 use crate::source::lower::{
     MirLoweringError,
     completion::{
@@ -22,6 +24,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
+use ranges::IntegerRange;
 
 impl FunctionLowerer<'_, '_> {
     /// Leave the success path selected with its bindings in scope. A pattern
@@ -280,7 +283,7 @@ impl FunctionLowerer<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn lower_protocol_for(
+    pub(super) fn lower_for(
         &mut self,
         pattern: PatternId,
         iterable: ExprId,
@@ -288,12 +291,26 @@ impl FunctionLowerer<'_, '_> {
         fact: ResolvedIteration,
         demand: &Demand<'_>,
     ) -> Lowered<Option<MirValue>> {
-        let receiver = self
-            .expression_type(iterable)
-            .ok_or(MirLoweringError::MissingExprType(iterable))?;
         let Normal(source) = self.lower_expr(iterable)? else {
             return Ok(Diverged);
         };
+        // The expression's value precedes coercions. Only the final result
+        // selects the loop protocol, even when the value was a concrete range.
+        let concrete = self.expr_semantic_type(iterable)?;
+        if self.register_type(source)? == &concrete
+            && let Some(range) = IntegerRange::select(&concrete)
+        {
+            if self.semantic_type(&fact.item)? != *range.item {
+                return Err(MirLoweringError::MissingBinding("integer range item type"));
+            }
+            return self.lower_integer_for(pattern, source, range, body, demand);
+        }
+        let receiver = self
+            .source_body()
+            .result(iterable)
+            .ok_or(MirLoweringError::MissingExprType(iterable))?
+            .ty
+            .clone();
         let Normal(iterator) = self.lower_applied_operator(
             fact.into_interface,
             receiver,
