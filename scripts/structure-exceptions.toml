@@ -294,6 +294,13 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::native::shared::{ Snapshot, collections::{ SharedKey, sources::{ListView, MapView, SetView, SharedListSource, SharedMapSource, SharedSetSource}, }, };"
+reason = "Hosts implementing immutable collection fields need the snapshot safety contract, sealed key bound and opt-in source traits and wrappers."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
 declaration = "pub use kagari_runtime::native::provider::BoxFuture;"
 reason = "Host queues need a name for the owned job accepted by the SDK spawner."
 evidence = "docs/spec/embedding-api.md"

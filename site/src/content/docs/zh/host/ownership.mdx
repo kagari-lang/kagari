@@ -25,6 +25,45 @@ import { source, zhPage } from '@site/links.mjs';
 
 用 `m.shared_type::<Table>()?` 注册表，并同样注册行类型，再把 `Shared::new(table)` 交给脚本。行可能不存在时用 `rows.get(i)`。严格索引 `rows[i]` 越界会触发运行时错误。读取标量字段会复制其值。只要还持有一行，原表就会保留，即使其他 Actor 已经开始读取新表。
 
+### 公开自定义集合
+
+字段本身是 `Vec` 时可以直接使用。如果数据由自定义容器持有，可以用 `kagari::advanced` 的包装类型选择脚本可用的读取操作。下面的例子中，脚本读取 `catalog.prices[1u64]` 会得到 `450`。
+
+```rust
+use kagari::{SharedType, advanced::{ListView, SharedListSource}};
+
+#[derive(SharedType)]
+struct Prices {
+    cents: Vec<i32>,
+}
+
+// SAFETY: both operations read the same immutable, owned vector.
+unsafe impl SharedListSource for Prices {
+    type Item = i32;
+
+    fn len(&self) -> usize {
+        self.cents.len()
+    }
+
+    fn get(&self, index: usize) -> Option<&i32> {
+        self.cents.get(index)
+    }
+}
+
+#[derive(SharedType)]
+struct Catalog {
+    prices: ListView<Prices>,
+}
+
+let catalog = Catalog {
+    prices: ListView(Prices { cents: vec![300, 450] }),
+};
+```
+
+用 `m.shared_type::<Catalog>()?` 注册表，传入 `Shared::new(catalog)` 即可。包装后的字段支持列表操作。按键查找用 `MapView<C>` 和 `SharedMapSource`，判断成员是否存在用 `SetView<C>` 和 `SharedSetSource`。键类型须满足封闭的 `SharedKey` 约束。视图也可以嵌套，例如 `Vec<MapView<MyMap>>`。
+
+派生宏会检查快照存储。你还需要审查 `unsafe` 查询实现，确保结果始终指向同一份只读快照中的元素，且在最后一个所有者释放前地址不变。查询必须无副作用，不能重入运行时。若实现 `as_slice`，切片中的元素顺序、地址必须与逐项索引一致。
+
 ## 在同步函数中借用宿主对象
 
 为 `Player` 派生 `HostType` 并注册后，可以在另一个模块中使用

@@ -10,8 +10,11 @@ use std::{
 use kagari_derive::{KagariValue, SharedType};
 
 use super::{
-    Shared,
-    collections::{SharedList, SharedMap, SharedSet},
+    Shared, Snapshot,
+    collections::{
+        SharedList, SharedMap, SharedSet,
+        sources::{ListView, MapView, SetView, SharedListSource, SharedMapSource, SharedSetSource},
+    },
 };
 
 #[derive(KagariValue, SharedType)]
@@ -136,4 +139,122 @@ fn lists_preserve_slice_bounds_zsts_and_wrapped_deque_order() {
         drop(list);
         assert_eq!(*child.as_ref(), 3);
     }
+}
+
+struct Rows<T, const N: usize, const SLICE: bool>([T; N]);
+
+// SAFETY: all elements are immutable snapshots stored inline.
+unsafe impl<T: Snapshot, const N: usize, const SLICE: bool> Snapshot for Rows<T, N, SLICE> {}
+
+// SAFETY: both lookup routes borrow the same stable array in source order.
+unsafe impl<T: Snapshot, const N: usize, const SLICE: bool> SharedListSource for Rows<T, N, SLICE> {
+    type Item = T;
+
+    fn len(&self) -> usize {
+        N
+    }
+
+    fn get(&self, index: usize) -> Option<&T> {
+        self.0.get(index)
+    }
+
+    fn as_slice(&self) -> Option<&[T]> {
+        SLICE.then_some(&self.0)
+    }
+}
+
+#[derive(SharedType)]
+struct Group {
+    name: String,
+    rows: ListView<Rows<Skill, 1, true>>,
+}
+
+// SAFETY: the lookup key only selects an inline field of this group.
+unsafe impl SharedMapSource for Group {
+    type Key = String;
+    type Value = ListView<Rows<Skill, 1, true>>;
+
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn get(&self, key: &String) -> Option<&Self::Value> {
+        (key == &self.name).then_some(&self.rows)
+    }
+}
+
+// SAFETY: queries only inspect the immutable group name.
+unsafe impl SharedSetSource for Group {
+    type Item = String;
+
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn contains(&self, item: &String) -> bool {
+        item == &self.name
+    }
+}
+
+fn group() -> Group {
+    Group {
+        name: "magic".into(),
+        rows: ListView(Rows([Skill {
+            name: "Ice".into(),
+            price: 31,
+        }])),
+    }
+}
+
+#[test]
+fn custom_sources_keep_nested_elements_alive_across_threads() {
+    let table = Arc::new(vec![MapView(group())]);
+    let weak = Arc::downgrade(&table);
+    let entries = SharedList::from(Shared::from_arc(table.clone()));
+    let map = SharedMap::from(entries.get(0).unwrap());
+    let keys = SharedSet::from(Shared::new(SetView(group())));
+    let name = String::from("magic");
+    let other = String::from("missing");
+    assert_eq!(keys.len(), 1);
+    assert!(keys.contains(&name));
+    assert!(!keys.contains(&other));
+    assert_eq!(map.len(), 1);
+    assert!(map.contains_key(&name));
+    assert!(map.get(&other).is_none());
+    let rows = SharedList::from(map.get(&name).unwrap());
+    drop((entries, map, name));
+    let skill = rows.get(0).unwrap();
+    assert!(ptr::eq(skill.as_ref(), &table[0].0.rows.0.0[0]));
+    drop((rows, table));
+    assert_eq!(weak.strong_count(), 1);
+    thread::spawn(move || {
+        assert_eq!(skill.as_ref().price, 31);
+        drop(skill);
+    })
+    .join()
+    .unwrap();
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn custom_lists_check_slice_and_fallback_bounds_including_zero_sized_items() {
+    fn check<const SLICE: bool>() {
+        let empty = SharedList::from(Shared::new(ListView(Rows::<i32, 0, SLICE>([]))));
+        assert!(empty.is_empty());
+        assert!(empty.get(0).is_none());
+        let units = SharedList::from(Shared::new(ListView(Rows::<_, 3, SLICE>([(); 3]))));
+        assert_eq!(units.len(), 3);
+        assert!(units.get(2).is_some());
+        assert!(units.get(3).is_none());
+        assert!(units.get(u64::MAX).is_none());
+        let owner = Shared::new(ListView(Rows::<_, 2, SLICE>([7, 23])));
+        let values = SharedList::from(owner.clone());
+        let last = values.get(1).unwrap();
+        assert!(ptr::eq(last.as_ref(), &owner.as_ref().0.0[1]));
+        drop((values, owner));
+        assert_eq!(*last.as_ref(), 23);
+    }
+
+    check::<true>();
+    check::<false>();
 }

@@ -20,8 +20,7 @@ can load stripped code with just the required providers. A script can pass
 one small request or a batch without turning an external object into a Rust
 reference it can save. No new format, ABI, ambient service, executor, compiler
 dependency for the interpreter or requirement to trust generated code; P0 adds
-no public API (only P1a opts into explicit `unsafe` `Shared*Source` traits and
-nominal `*View` wrappers under `kagari::advanced`).
+no public API. Preserve the [custom collection contracts](../../../spec/embedding-api.md#custom-snapshot-collections).
 
 In the [resize example](../../../../crates/kagari/tests/sdk_values/automation.rs),
 Script edits a request map between asynchronous listing and saving. Even if no

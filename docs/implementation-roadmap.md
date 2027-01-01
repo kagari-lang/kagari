@@ -268,8 +268,6 @@ unscheduled.
 
 ## Host API and update execution
 
-Add [custom snapshot collections](plans/host-data-interop.md) through opt-in source traits and wrappers.
-
 Keep the [BX01 bulk exchange baseline](spec/host-interop.md#bulk-exchange-scope).
 BX02–04 remain closed. See [UI measurements](performance/records.md#ip20-validation).
 

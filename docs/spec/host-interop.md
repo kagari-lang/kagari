@@ -220,10 +220,20 @@ The implementation relies on all of the following conditions.
   selects an element borrowed from its immutable source. The child retains
   the same original owner after every ancestor drops. A matching Rust
   lifetime alone cannot prove that an arbitrary selector returned a member.
-  A `SharedList<T>` indexes vectors, boxed slices, fixed arrays and deques
+  A `SharedList<T>` indexes standard and custom list sources
   with checked `u64` indices. Out-of-range indexing traps at the expression,
   while `get` returns `None`. Empty lists and zero-sized elements follow
   the same logical length checks.
+- **Custom sources.** Every [source](embedding-api.md#custom-snapshot-collections)
+  operation must be pure and non-reentrant. Length, membership and lookup
+  must agree for the lifetime of the snapshot. The entire reachable graph
+  must satisfy `Snapshot`, including hidden storage. A lookup can only
+  return a stable member of that graph. A key argument or a temporary
+  buffer cannot back the result. If `as_slice` returns `Some`, its length,
+  order and element addresses must agree with indexed access. The list
+  adapter borrows the slice during lookup and retains the original owner
+  for the projected child. Without a slice it checks the index against
+  the source length before calling `get`.
 - **Transfer and release.** [`NonNull::as_ref`](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/ptr/non_null.rs#L425-L456)
   reborrows the target only for the handle's lifetime. The implementation
   never writes through it. Both owner and target are `Send + Sync`.

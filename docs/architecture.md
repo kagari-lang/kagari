@@ -582,8 +582,12 @@ a typed selector on the live receiver. Only direct scalar and unit results
 can bypass call handoff. Reentry errors and adapted results keep the
 ordinary return path.
 
-A `SharedList<T>` erases the collection layout behind an immutable view.
-Each selected child retains the original allocation independently.
+Collection views erase the storage layout. The [custom source wrappers](spec/embedding-api.md#custom-snapshot-collections)
+select the existing list, map or set adapter by associated types. Nested
+projections register the outer view before its element views. The SDK
+deduplicates each concrete view carrier within its module. Only the
+Runtime supplies the projection and payload implementations. Each selected
+child retains the original allocation independently.
 See the [projection measurements](performance/host-interop.md) for the
 scalar path and the decision to keep one list representation.
 

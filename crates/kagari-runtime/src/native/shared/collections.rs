@@ -1,6 +1,8 @@
-//! Read-only views over standard collections in an immutable snapshot.
+//! Read-only views over standard and custom collections in an immutable snapshot.
 //! Only the small view is type-erased. Projected elements retain the original
 //! snapshot independently of the view, including when the collection is a field.
+
+pub mod sources;
 
 use std::{
     any::TypeId,
@@ -38,13 +40,13 @@ macro_rules! keys {
 
 keys!((), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, String);
 
-/// A snapshot of a vector, boxed slice, fixed array or double-ended queue.
+/// A readonly view of a standard or custom snapshot list.
 pub struct SharedList<T: Snapshot>(Arc<dyn List<T>>);
 
-/// A snapshot of a standard hash map or ordered map.
+/// A readonly view of a standard or custom snapshot map.
 pub struct SharedMap<K: SharedKey, V: Snapshot>(Arc<dyn Map<K, V>>);
 
-/// A snapshot of a standard hash set or ordered set.
+/// A readonly view of a standard or custom snapshot set.
 pub struct SharedSet<T: SharedKey>(Arc<dyn Set<T>>);
 
 /// Only audited collection views may be installed through a generated declaration.
@@ -115,7 +117,7 @@ impl ViewStorage {
 macro_rules! view {
     ($name:ident<$($ty:ident: $bound:ident),+>) => {
         // SAFETY: The private trait objects only wrap Shared projections of
-        // audited standard collections. Releasing the Arc drops no actor
+        // audited snapshot collections. Releasing the Arc drops no actor
         // edges and cannot run user code or reenter the heap.
         unsafe impl<$($ty: $bound),+> NativePayload for $name<$($ty),+> {
             const EDGES: Option<NativeEdges<Self>> = None;

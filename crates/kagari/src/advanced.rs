@@ -1,4 +1,20 @@
 //! Explicit resource policies, source tooling and Runtime integration.
+//!
+//! Custom snapshot collections may use built-in keys. Even a snapshot
+//! with ordinary ordering and hashing cannot opt into the sealed key set.
+//!
+//! ```compile_fail,E0277
+//! use kagari::advanced::{SharedKey, Snapshot};
+//!
+//! #[derive(Eq, PartialEq, Ord, PartialOrd, Hash)]
+//! struct Id(u32);
+//!
+//! // SAFETY: Id owns just an immutable integer.
+//! unsafe impl Snapshot for Id {}
+//!
+//! impl SharedKey for Id {}
+//! ```
+
 pub use crate::program::reload::PreparedUpdate;
 pub use kagari_base::{
     cancellation::CancellationToken,
@@ -20,6 +36,13 @@ pub use kagari_runtime::debugger::{
     SourceBreakpoint, StopId, StopReason, ThreadId, ThreadKind, ThreadState,
 };
 pub use kagari_runtime::native::provider::BoxFuture;
+pub use kagari_runtime::native::shared::{
+    Snapshot,
+    collections::{
+        SharedKey,
+        sources::{ListView, MapView, SetView, SharedListSource, SharedMapSource, SharedSetSource},
+    },
+};
 
 #[cfg(feature = "source")]
 pub use crate::engine::{

@@ -1,0 +1,22 @@
+use core::option::Option;
+use core::option::Option::None;
+use shop::{Catalog, Reward};
+
+pub fn cost(catalog: Catalog, index: u64, standard: bool) -> i32 {
+    val prices = if standard {
+        catalog.defaults
+    } else {
+        catalog.costs
+    };
+    prices[index]
+}
+
+pub fn select(catalog: Catalog, id: i32) -> Option<Reward> {
+    val enabled = catalog.enabled;
+    val group = catalog.groups[0u64];
+    if enabled.len() == 1u64 && enabled.contains(id) && !group.is_empty() && group.contains_key(id) {
+        group.get(id)
+    } else {
+        None
+    }
+}

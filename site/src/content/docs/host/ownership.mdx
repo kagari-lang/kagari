@@ -37,6 +37,55 @@ absent. Strict indexing with `rows[i]` traps outside the list. A scalar
 read copies the field. Keeping a row alive retains the original table,
 even after another actor starts reading a replacement.
 
+### Exposing a custom collection
+
+For a field that already holds a vector, use it directly. If your own
+container owns the data, choose its read operations with a wrapper from
+`kagari::advanced`. Here `catalog.prices[1u64]` reads `450`.
+
+```rust
+use kagari::{SharedType, advanced::{ListView, SharedListSource}};
+
+#[derive(SharedType)]
+struct Prices {
+    cents: Vec<i32>,
+}
+
+// SAFETY: both operations read the same immutable, owned vector.
+unsafe impl SharedListSource for Prices {
+    type Item = i32;
+
+    fn len(&self) -> usize {
+        self.cents.len()
+    }
+
+    fn get(&self, index: usize) -> Option<&i32> {
+        self.cents.get(index)
+    }
+}
+
+#[derive(SharedType)]
+struct Catalog {
+    prices: ListView<Prices>,
+}
+
+let catalog = Catalog {
+    prices: ListView(Prices { cents: vec![300, 450] }),
+};
+```
+
+Register `Catalog` with `m.shared_type::<Catalog>()?` and pass
+`Shared::new(catalog)`. The wrapper gives the field list operations.
+For a keyed lookup use `MapView<C>` with `SharedMapSource`. For membership
+use `SetView<C>` with `SharedSetSource`. Keys must implement the sealed
+`SharedKey` trait. Views can nest, for example `Vec<MapView<MyMap>>`.
+
+The derive checks snapshot storage. You must audit the unsafe lookup
+implementation. Every result must point into that same immutable snapshot
+and stay put until its last owner drops. Queries must be pure and must
+never reenter the runtime. If you provide `as_slice`, return the same
+elements at the same addresses in index order.
+
 ## Borrowing Host objects in a synchronous function
 
 After deriving and registering `HostType` for `Player`, another module can

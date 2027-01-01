@@ -5,6 +5,9 @@
 #[path = "sdk_values/automation.rs"]
 mod automation;
 #[cfg(feature = "derive")]
+#[path = "sdk_values/custom_views.rs"]
+mod custom_views;
+#[cfg(feature = "derive")]
 #[path = "sdk_values/game.rs"]
 mod game;
 #[cfg(feature = "derive")]

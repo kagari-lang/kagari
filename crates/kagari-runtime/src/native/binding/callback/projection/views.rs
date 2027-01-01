@@ -21,7 +21,12 @@ use crate::{
         provider::{Callback, ProviderIndex},
         shared::{
             Shared,
-            collections::{SharedKey, SharedList, SharedMap, SharedSet, ViewPayload, ViewStorage},
+            collections::{
+                SharedKey, SharedList, SharedMap, SharedSet, ViewPayload, ViewStorage,
+                sources::{
+                    ListView, MapView, SetView, SharedListSource, SharedMapSource, SharedSetSource,
+                },
+            },
             projection::{ViewMethod, ViewRegistration},
         },
     },
@@ -34,15 +39,15 @@ use super::{Element, Selection, conversion_error};
 // Only the concrete view, its module and its element operations identify
 // a script declaration. Several Rust list layouts share one view carrier.
 macro_rules! collection {
-    ([$($type:ident: $bound:ident),+ $(; const $size:ident)?], $source:ty,
-     $view:ty, $prepare:expr $(, $element:ident)?) => {
+    ([$($type:ident: $bound:path),+ $(; const $size:ident)?], $source:ty,
+     $view:ty, $prepare:expr $(, $element:ty)?) => {
         impl<$($type: $bound),+ $(, const $size: usize)?> Element for $source {
             fn register(views: &mut Vec<ViewRegistration>) {
                 views.push(ViewRegistration {
                     storage: ViewStorage::of::<$view>(),
                     prepare: $prepare,
                 });
-                $($element::register(views);)?
+                $(<$element>::register(views);)?
             }
 
             fn result(
@@ -75,6 +80,12 @@ collection!([K: Key, V: Element], HashMap<K, V>, SharedMap<K, V>, map::<K, V>, V
 collection!([K: Key, V: Element], BTreeMap<K, V>, SharedMap<K, V>, map::<K, V>, V);
 collection!([T: Key], HashSet<T>, SharedSet<T>, set::<T>);
 collection!([T: Key], BTreeSet<T>, SharedSet<T>, set::<T>);
+
+collection!([C: SharedListSource<Item: Element>], ListView<C>,
+    SharedList<C::Item>, list::<C::Item>, C::Item);
+collection!([C: SharedMapSource<Key: Key, Value: Element>], MapView<C>,
+    SharedMap<C::Key, C::Value>, map::<C::Key, C::Value>, C::Value);
+collection!([C: SharedSetSource<Item: Key>], SetView<C>, SharedSet<C::Item>, set::<C::Item>);
 
 // Reuse owned argument conversion, including the actor's string byte limit.
 // SharedKey excludes custom hashing, comparison and interior mutation.

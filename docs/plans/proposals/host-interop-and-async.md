@@ -28,16 +28,15 @@ runtime safety:
    `Drive::schedule` arming order (P0.4), raw `CancellationToken` cancellation
    crossing terminal publication (P0.5) and unguarded async construction in
    static initializers (P0.6). P0.7 corrects test oracle coordinates.
-2. **High-ROI Host performance & SDK extensibility (P1a/P1b/P1c):** keep BX01
+2. **High-ROI Host performance & SDK extensibility (P1b/P1c):** keep BX01
    fixed numeric array loans as the primary bulk bridge, add layout-independent
    Sema compile-time diagnostics for concrete direct/tuple-exposed `Host`
    values in ordinary Script storage (preserving generic definitions and
    runtime `HostStorage` traps for generic instantiations / source-free
    products), eliminate the actor-wide `no_host_handles` cliff via two distinct
    verified-Compact proofs (ordinary-storage safety + transitive
-   `DefinitelyHostFree`), consolidate duplicate record `Route` wiring, expose
-   opt-in `unsafe` `Shared*Source` traits + nominal `*View` wrappers under
-   `kagari::advanced`, and add built-in `Iterable`/`Iterator` views for
+   `DefinitelyHostFree`), consolidate duplicate record `Route` wiring,
+   and add built-in `Iterable`/`Iterator` views for
    `SharedList`/`SharedMap`/`SharedSet`.
 3. **Lock-free sync roots & all-GC-entrypoint continuation roots:** route
    strictly lexical synchronous temp roots to `GcHeap::scoped`, and replace
@@ -166,8 +165,8 @@ items are independent of Topics 1-3, grouped by verified defect class:
   [`kagari/src/module/source.rs`](../../../crates/kagari/src/module/source.rs)
   to preserve HIR/Sema layering (`check_features.py`), reusing
   `RegisteredSource.snapshot` if measured hot.
-- **Shared collection iteration (P1b and P1c):** follow the
-  [custom snapshot collections plan](../host-data-interop.md) for P1a.
+- **Shared collection iteration (P1b and P1c):** preserve the
+  [custom source contracts](../../spec/embedding-api.md#custom-snapshot-collections).
   - **P1b · List iteration & protocol plumbing:** upgrade `is_index: bool` to
     `enum ImplKind { Inherent, Index, Iterable, Iterator }` across Runtime
     `projection.rs`, SDK `views.rs`/`resolve.rs`/`module.rs`/`source.rs`,
@@ -258,6 +257,6 @@ once-only no-replay semantics.
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
 | **P0 · Correctness** | Ship P0.2-P0.7 with separate regressions for each P0.3 and P0.4 branch. Internal delivery and owned teardown land immediately while external subscriber panic propagation waits on Owner decision + Base Rustdoc / `embedding-api.md`. | All [10](architecture/async-and-scheduling.md#remaining-steps-and-acceptance) & [13](architecture/host-and-sdk.md#remaining-steps-and-acceptance) P0 gates pass on VM & JIT, stripped builds, including first-subscriber panic + final-`Waker`-holder drop panic -> remaining subscribers notified and cleanup runs exactly once; post-park cancellation via a cloned token wakes and drains without a producer reply or continuation write, and a waker clone panic escapes the poll without claiming or clearing a prior hint. |
-| **P1 · Perf & SDK (`P1a -> P1b -> P1c`)** | Layout-independent Sema concrete `Host` storage diagnostics; Proof A ordinary-storage reuse across VM stores (x64 + AArch64, 12-byte instruction), `DirectRef`/`NestedEnum` & JIT `ArrayRepeatRef`; Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & split GC-root/retention `check_parkable` (with safe `no_host_handles()` shortcut); record `Route` consolidation & `Box<T>` parity; **P1a** `Shared*Source` + `*View` wrappers; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Direct concrete invalid Host storage rejected in Sema while generic instantiations and source-free products keep `vm/tests/host.rs` effect-before-trap parity; Host issuance no longer disables proven VM stores/JIT repeat/pure-closure SROA while unknown captures/mutable aliases still DFS and all parked GC roots survive; coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
+| **P1 · Perf & SDK (`P1b -> P1c`)** | Layout-independent Sema concrete `Host` storage diagnostics; Proof A ordinary-storage reuse across VM stores (x64 + AArch64, 12-byte instruction), `DirectRef`/`NestedEnum` & JIT `ArrayRepeatRef`; Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & split GC-root/retention `check_parkable` (with safe `no_host_handles()` shortcut); record `Route` consolidation & `Box<T>` parity; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Direct concrete invalid Host storage rejected in Sema while generic instantiations and source-free products keep `vm/tests/host.rs` effect-before-trap parity; Host issuance no longer disables proven VM stores/JIT repeat/pure-closure SROA while unknown captures/mutable aliases still DFS and all parked GC roots survive; coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
 | **P2 · Root hygiene** | Strictly lexical sync temp roots on `GcHeap::scoped`; Actor/Heap Continuation Root Registry across all GC entrypoints with hard gate before removing `_refs` (keeping `_awaited` initially). | Zero temporary-root bookkeeping `Mutex` locks on eligible sync Host calls; explicit forced-GC injection passes in all 5 continuation windows (`poll_tail`, `SliceOutcome`, `resume_await`, `watch_parked`, `Dispatch::drop`) covering transfer/cancel/rollback/retirement/capacity accounting + 256-wide-chain Minor scan/pause/peak parity (retain `_refs` if unproved). |
 | **P3 · Sealed leaf** | (Gated on Topic 1's verified semantic transition contract & recovery — `UserStackMap` or winning shadow-root fallback — plus fresh profile) Narrow Runtime-linked sealed Host leaf on `PreparedNativeCall` for scalar / `&str` / read-only BX01 / single durable Host receiver. | Measured end-to-end win on Host-heavy workloads with full `HostStore` authority, `readonly`, alias, revocation, panic and no-replay parity against general `HostFn`/SDK paths. |

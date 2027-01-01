@@ -561,6 +561,32 @@ Script views stay local to their actor and cannot serve as detached record
 fields. Pass a registered `Shared<T>` to a worker to share the underlying
 data across actors.
 
+#### Custom snapshot collections
+
+Use the [source traits](../../crates/kagari-runtime/src/native/shared/collections/sources.rs)
+and their field wrappers from `kagari::advanced` for an immutable Rust
+container with its own storage layout. The container must implement
+`Snapshot`. Each source implementation is unsafe and must uphold the
+[projection contract](host-interop.md#snapshot-projection-safety).
+
+| Rust field | Source contract | Script operations |
+| --- | --- | --- |
+| `ListView<C>` | `SharedListSource` with `Item: Snapshot`, `len`, `get(usize)` and optional `as_slice` | List lookup and strict indexing |
+| `MapView<C>` | `SharedMapSource` with `Key: SharedKey`, `Value: Snapshot`, `len` and `get(&Key)` | Map lookup and membership |
+| `SetView<C>` | `SharedSetSource` with `Item: SharedKey`, `len` and `contains(&Item)` | Set membership |
+
+Construct each wrapper with its source, for example `MapView(my_map)`.
+Fields may nest, including [`Vec<MapView<MyMap>>`](../../crates/kagari/tests/sdk_values/custom_views.rs).
+All three views support `len` and `is_empty`. Map membership defaults to
+testing the lookup result. Keys remain sealed to the built-in key types.
+Values and list elements must have a supported snapshot projection.
+Register any returned record with `shared_type` as usual.
+
+The wrapper chooses collection access even if `C` also derives `SharedType`.
+The same module can expose a `Vec<i32>` and a custom list of `i32` through
+one list declaration. Storage layout and the optional slice stay private
+to Rust. Script code cannot request an underlying Rust reference.
+
 ## Source packages
 
 With `source`, `SourceSession::core` selects Core and Alloc. With `stdlib`,
