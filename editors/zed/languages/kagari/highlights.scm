@@ -22,6 +22,7 @@
 (field_expression field: (identifier) @property)
 (field_initializer name: (identifier) @property)
 (field_pattern name: (identifier) @property)
+(collection_expression type: (path (identifier) @type .))
 (struct_pattern type: (path (identifier) @type .))
 (struct_pattern type: (generic_path name: (identifier) @type))
 (attribute name: (path (identifier) @attribute))
