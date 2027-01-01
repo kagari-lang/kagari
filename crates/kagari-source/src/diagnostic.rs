@@ -1,4 +1,7 @@
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    sync::Arc,
+};
 
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 
@@ -120,7 +123,7 @@ pub enum DiagnosticKind {
         to: String,
     },
     UnavailableHostDeclarations {
-        reason: String,
+        reason: Arc<str>,
     },
     InvalidNativeSignature {
         function: String,

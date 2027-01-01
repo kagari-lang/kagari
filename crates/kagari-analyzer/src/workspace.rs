@@ -359,13 +359,16 @@ impl EditorWorkspace {
             let (db, source) = match input {
                 Ok(input) => input,
                 Err(ProjectionError::StaleHost { message, .. }) => {
+                    let diagnostic =
+                        Diagnostic::error(DiagnosticKind::UnavailableHostDeclarations {
+                            reason: message.into(),
+                        });
                     for file in files {
                         project::check_cancel(cancel)?;
-                        diagnostics.entry(file).or_default().push(Diagnostic::error(
-                            DiagnosticKind::UnavailableHostDeclarations {
-                                reason: message.clone(),
-                            },
-                        ));
+                        diagnostics
+                            .entry(file)
+                            .or_default()
+                            .push(diagnostic.clone());
                     }
                     return Ok(());
                 }

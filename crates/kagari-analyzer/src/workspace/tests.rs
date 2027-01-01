@@ -9,7 +9,10 @@ use std::{
     env, fs,
     path::PathBuf,
     process,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const DISK: &str = include_str!("../../tests/fixtures/score.kgr");
@@ -422,16 +425,18 @@ fn standalone_publications_preserve_overlays_and_isolate_queries() {
         .file_diagnostics([left, sibling, right], &cancel)
         .unwrap();
     assert_eq!(diagnostics.len(), 3);
-    for file in [left, sibling] {
-        assert_eq!(
-            diagnostics[&file],
-            [Diagnostic::error(
-                DiagnosticKind::UnavailableHostDeclarations {
-                    reason: failure.clone(),
-                }
-            )]
-        );
-    }
+    let [left_reason, sibling_reason] = [left, sibling].map(|file| {
+        let [diagnostic] = diagnostics[&file].as_slice() else {
+            panic!("expected one publication error for {file:?}");
+        };
+        assert_eq!(diagnostic.kind.code(), "E0407");
+        let DiagnosticKind::UnavailableHostDeclarations { reason } = &diagnostic.kind else {
+            panic!("unexpected diagnostic: {diagnostic:?}");
+        };
+        assert_eq!(&**reason, failure);
+        reason
+    });
+    assert!(Arc::ptr_eq(left_reason, sibling_reason));
     assert!(diagnostics[&right].is_empty());
 
     editor
