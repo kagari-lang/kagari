@@ -726,15 +726,20 @@ impl Parser<'_> {
                 });
             }
             let (arguments, _) = self.parse_generic_arg_list();
-            let member =
-                if usage == PathUse::Expression && !separator && self.at_collection_suffix() {
-                    None
-                } else {
-                    self.eat(TokenKind::ColonColon).map(|separator| PathMember {
-                        separator,
-                        name: self.parse_name(DiagnosticKind::ExpectedFunctionName),
-                    })
-                };
+            let member = if usage == PathUse::Expression && self.at_collection_suffix() {
+                if let Some(extra) = application_separator {
+                    self.error_at(
+                        extra.index() as usize,
+                        DiagnosticKind::UnexpectedCollectionSeparator,
+                    );
+                }
+                None
+            } else {
+                self.eat(TokenKind::ColonColon).map(|separator| PathMember {
+                    separator,
+                    name: self.parse_name(DiagnosticKind::ExpectedFunctionName),
+                })
+            };
             let site = self.end(mark);
             Built::present(
                 PathExpr::Applied(Box::new(AppliedPath {

@@ -70,6 +70,7 @@ pub enum DiagnosticKind {
     ExpectedFieldTypeSeparator,
     ExpectedStructLiteralBodyStart,
     RepeatedConstructorTypeArguments,
+    UnexpectedCollectionSeparator,
     ExpectedMatchBodyStart,
     ExpectedMatchPattern,
     ExpectedMatchArmArrow,
@@ -488,6 +489,9 @@ impl Display for DiagnosticKind {
                 f,
                 "constructor type arguments were already supplied on the owner; remove the second argument list"
             ),
+            Self::UnexpectedCollectionSeparator => {
+                write!(f, "unexpected `::` before collection type arguments")
+            }
             Self::ExpectedStructLiteralBodyStart => {
                 write!(f, "expected `{{` to start struct literal")
             }

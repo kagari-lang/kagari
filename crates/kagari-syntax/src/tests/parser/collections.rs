@@ -93,14 +93,22 @@ fn malformed_collection_operands_keep_their_positions_and_following_siblings() {
 
 #[test]
 fn collection_brackets_do_not_apply_to_values_or_call_type_arguments() {
-    for text in ["fn f() { make()::[1] }", "fn f() { Vec::<T>::[1] }"] {
-        let parsed = common::parse(text);
-        let offset = parsed.diagnostics()[0].span.unwrap().start;
-        assert!(
-            text[offset..].starts_with("::[") || text[offset..].starts_with('['),
-            "{text}"
-        );
-    }
+    let text = "fn f() { make()::[1] }";
+    let parsed = common::parse(text);
+    let offset = parsed.diagnostics()[0].span.unwrap().start;
+    assert!(text[offset..].starts_with("::[") || text[offset..].starts_with('['));
+
+    let valid = include_str!("../../../tests/fixtures/parser/collection_paths.kgr");
+    let mut invalid = valid.replace("Map<", "Map::<");
+    let parsed = common::parse(&invalid);
+    let [error] = &parsed.diagnostics()[..] else {
+        panic!("{:?}", parsed.diagnostics());
+    };
+    assert_eq!(error.kind.code(), "E0065");
+    let span = error.span.unwrap();
+    assert_eq!(&invalid[span.start..span.end], "::");
+    invalid.replace_range(span.start..span.end, "");
+    assert_eq!(invalid, valid);
 }
 
 #[test]

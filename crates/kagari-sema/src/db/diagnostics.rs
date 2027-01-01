@@ -221,6 +221,17 @@ impl Projection<'_> {
                     record.helps.push(message);
                 }
             }
+        } else if diagnostic.kind == DiagnosticKind::UnexpectedCollectionSeparator
+            && access == DiagnosticSource::Editable
+            && text == "::"
+        {
+            offer(
+                record,
+                span,
+                String::new(),
+                "remove `::` before collection type arguments".into(),
+                Applicability::MachineApplicable,
+            );
         } else if let DiagnosticKind::ArgumentTypeMismatch {
             expected,
             numeric_replacement: Some(replacement),

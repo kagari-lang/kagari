@@ -138,6 +138,7 @@ registry! {
     E0062 Syntax ExpectedEnumBodyStart => "expected-enum-body-start", "Expected enum body start";
     E0063 Syntax InvalidDerive { .. } => "invalid-derive", "Invalid derive request";
     E0064 Syntax InvalidTestDeclaration { .. } => "invalid-test-declaration", "Invalid test declaration";
+    E0065 Syntax UnexpectedCollectionSeparator => "unexpected-collection-separator", "Unexpected `::` before collection type arguments";
 
     E0101 Resolution UnknownName { .. } => "unknown-name", "Name not found in this scope";
     E0102 Resolution AmbiguousImport { .. } => "ambiguous-import", "Ambiguous import";

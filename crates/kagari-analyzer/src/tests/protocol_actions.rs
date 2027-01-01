@@ -830,6 +830,43 @@ fn stale_host_overlay_blocks_fixes_until_the_published_signature_matches() {
 }
 
 #[test]
+fn collection_quickfix_removes_only_the_type_argument_separator() {
+    let source = include_str!("../../tests/fixtures/lsp/completion-iterator.kgr");
+    let broken = source.replace("Vec::[", "/* 📦 */ Vec::/* type */<i32>::[");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", &broken);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } }
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 7, &broken);
+    let error = diagnostic(&mut client, &file, 7, "E0065");
+    let range = find_range(&broken, "::");
+    assert_eq!(error.range, range);
+    let action = quickfix(
+        &mut client,
+        &file,
+        error,
+        "remove `::` before collection type arguments",
+    );
+    let edit = versioned_edit(&file, 7, action);
+    assert_eq!(edit.range, range);
+    assert!(edit.new_text.is_empty());
+    assert_eq!(
+        apply(&broken, vec![edit]),
+        source.replace("Vec::[", "/* 📦 */ Vec/* type */<i32>::[")
+    );
+    client.shutdown();
+}
+
+#[test]
 fn clients_without_resolve_data_only_get_edits_when_versions_are_protected() {
     let scratch = Scratch::new();
     let root = scratch.package("actions", ARGUMENTS);
