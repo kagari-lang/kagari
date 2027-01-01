@@ -1,8 +1,8 @@
 # Collection Interfaces and Storage
 
 [std::collections](../../library/std/std/collections.kgr) defines six collection
-interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`
-and their cursors. The containers are shared Script structs with private fields. They use
+interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`,
+`BinaryHeap<T>`, `BitSet` and their cursors. The containers are shared Script structs with private fields. They use
 [Alloc storage and guards](builtins.md#backing-storage-and-guards), not a Rust
 layout selected by an interface. Custom Script collections can implement Core's
 `Index`, `IndexSet`, `Iterable`, `Iterator` and `FromIterator` without Std. See also
@@ -366,6 +366,36 @@ Script owns the head, length and circular addressing. Growth copies the live
 runs in front-to-back order into a new buffer before replacing the old one.
 Both allocations count toward peak quota. Removed managed slots are released
 so the backing buffer does not retain their objects.
+
+### Priority queues and bit sets
+
+[`BinaryHeap<T>`](../../library/std/std/collections/heap.kgr) requires `Ord`.
+`new` and `Default` create an empty max-heap. `from_iter` consumes the input
+once and builds in linear time. `peek` reads the maximum; `pop` removes one
+maximum. Both return `None` when empty. Ties have no stability guarantee.
+`push` and `pop` take logarithmic comparisons on an ordered heap. Keep the
+ordering relation stable across aliases and reload while elements are stored.
+A comparison cannot access the same heap, including through a live cursor.
+`iter` traverses current storage, not priority order. A committed append,
+removal, swap or clear invalidates live cursors; exhaustion is fused.
+
+A failed comparison leaves every element present at its start in the heap,
+possibly reordered. In particular a new item already appended by `push` stays
+in the heap, and `pop` does not remove its result until sifting succeeds.
+Cancellation preserves completed edits, including a committed removal.
+After interruption, `len`, `is_empty`, `iter` and `clear` need no comparisons.
+The next `peek`, `push` or `pop` first restores potentially broken heap order
+in linear time. If repair fails, the same recovery rule applies again.
+
+[`BitSet`](../../library/std/std/collections/bit_set.kgr) is a growable set of
+`u64` bit indices. `new` and `Default` create an empty set. `insert` and
+`remove` report whether membership changed. `contains` and `remove` return
+false beyond the allocated words; `insert` must fit the backing word extent
+and heap quota. Failed growth may leave extra zero words, not new members.
+`len` counts members, not bits of storage. `first` and `last` return the
+least and greatest members or `None`. `clear` removes all members. Iteration
+is ascending and fused. Membership changes and clear invalidate live cursors;
+missed removals and duplicate insertions do not.
 
 ## Content protocols and helpers
 

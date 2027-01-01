@@ -80,6 +80,8 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         | "SkipIterator" | "EnumerateIterator" | "ZipIterator" | "ChainIterator" => {
             module("core", "iter")
         }
+        "BinaryHeap" | "BinaryHeapIter" => module("std", "collections::heap"),
+        "BitSet" | "BitSetIter" => module("std", "collections::bit_set"),
         "Vec" | "VecIter" => module("std", "collections::sequence::vec"),
         "VecDeque" | "DequeIter" => module("std", "collections::sequence::deque"),
         "HashMap" | "HashMapIter" => module("std", "collections::hash::map"),

@@ -19,6 +19,8 @@ Kagari separates **concrete storage** (`[T]`, `Vec`, `VecDeque`, `HashMap`,
 | Push/pop at both ends | `VecDeque<T>` | Double-ended queue. |
 | Key-value lookup | `HashMap<K, V>` | Requires `K: Eq + Hash`; iteration order is unspecified. |
 | Unique membership | `HashSet<T>` | Requires `T: Eq + Hash`. |
+| Highest priority first | `BinaryHeap<T>` | Requires `T: Ord`. Use `pop`, not iteration, for priority order. |
+| Dense integer membership | `BitSet` | Iterates in ascending order. Storage scales with the highest index. |
 | Read-only view without copying | `List<T>`, `Map<K, V>`, `Set<T>` | Live interface view over an existing container. |
 
 ## Collection literals
@@ -100,6 +102,26 @@ directly from the standard library source.
 
 <LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
 <LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
+
+### Priority queues and visited indices
+
+```kagari
+use std::collections::{BinaryHeap, BitSet};
+
+fn main() {
+    val jobs = BinaryHeap<u64>::from_iter([3u64, 64u64, 3u64]);
+    val visited = BitSet::new();
+    while val Some(id) = jobs.pop() {
+        visited.insert(id);
+    }
+    assert_eq(visited.len(), 2u64);
+    assert_eq(visited.first(), Some(3u64));
+}
+```
+
+Keep priorities stable while stored. If a comparison fails during `push`,
+the new item may already be present. Inspect the heap before retrying.
+`peek`, `push` and `pop` repair interrupted ordering automatically.
 
 ## Custom keys and sorting
 

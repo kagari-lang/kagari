@@ -933,11 +933,10 @@ probe or physical address spans the RHS. Each getter and setter selects the
 [current implementation](../spec/module-activation.md#live-installations-and-call-selection)
 through ordinary dispatch. A prior read does not authorize a later write.
 
-The four [Std cursors](../spec/collection-access.md#concrete-std-surface)
-reserve `u64::MAX` in their existing index for a completed `None`. Even the
-one-past-end position fits `u32` because the backing extent does. This keeps
-exhaustion distinct from the last item without another field or a reserved
-revision. Only a fused cursor bypasses its collection's read checks.
+The [Std cursors](../spec/collection-access.md#concrete-std-surface) with an
+index reserve `u64::MAX` for a completed `None`. Even a BitSet position is
+bounded by 64 times the `u32` backing extent. Heap traversal drops its guarded
+cursor on exhaustion. Only a fused cursor bypasses collection read checks.
 
 - [Vec](../../library/std/std/collections/sequence/vec.kgr) owns length and
   revision. `set` and `index_set` share `replace_at`, which checks the write
@@ -963,6 +962,14 @@ revision. Only a fused cursor bypasses its collection's read checks.
   An equal-key update writes one replacement row through the same checked
   Buffer store as insertion. The original key and revision survive. A callback
   trap prevents the pending edit, not completed effects elsewhere.
+- [BinaryHeap](../../library/std/std/collections/heap.kgr) owns a private Vec
+  and an exclusive comparison guard. Mark order dirty before editing and
+  clear the flag only after sifting completes. Floyd heapification repairs
+  dirty storage and builds fresh heaps. Sifting swaps whole slots, never
+  leaving a hole. Pop parks the maximum at the end until the prefix is ready.
+- [BitSet](../../library/std/std/collections/bit_set.kgr) packs 64 indices per
+  private `Vec<u64>` word. Derive cardinality and search positions from the
+  words using bit counts rather than maintaining a second membership index.
 
 Cursors retain the object and logical position, not a backing pointer. They
 check the revision even before reporting exhaustion. Map iteration builds the

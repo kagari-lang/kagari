@@ -17,6 +17,8 @@ Kagari 将**具体存储结构**（`[T]`、`Vec`、`VecDeque`、`HashMap`、`Has
 | 两端高效入队出队 | `VecDeque<T>` | 双端队列。 |
 | 键值查找 | `HashMap<K, V>` | 要求 `K: Eq + Hash`；不保证遍历顺序。 |
 | 去重集合 | `HashSet<T>` | 要求 `T: Eq + Hash`。 |
+| 最高优先级先出 | `BinaryHeap<T>` | 要求 `T: Ord`。按优先级取值用 `pop`，不要依赖遍历顺序。 |
+| 稠密整数集合 | `BitSet` | 按升序遍历，存储空间取决于最大索引。 |
 | 零拷贝只读视图 | `List<T>`、`Map<K, V>`、`Set<T>` | 指向底层容器的实时接口视图。 |
 
 ## 集合字面量
@@ -93,6 +95,25 @@ fn main() {
 
 <LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
 <LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
+
+### 优先队列与已访问索引
+
+```kagari
+use std::collections::{BinaryHeap, BitSet};
+
+fn main() {
+    val jobs = BinaryHeap<u64>::from_iter([3u64, 64u64, 3u64]);
+    val visited = BitSet::new();
+    while val Some(id) = jobs.pop() {
+        visited.insert(id);
+    }
+    assert_eq(visited.len(), 2u64);
+    assert_eq(visited.first(), Some(3u64));
+}
+```
+
+元素入堆后应保持优先级不变。`push` 期间比较失败时，新元素可能已入堆，重试前应先检查堆中内容。
+`peek`、`push` 和 `pop` 会自动修复中断的堆序。
 
 ## 自定义键与排序
 

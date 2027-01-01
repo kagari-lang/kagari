@@ -3,7 +3,9 @@ use super::stripped::{engines, load};
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{CallParameters, CallResult, ExecutionError, Program, Runtime, TypedFunc},
+    compact::{
+        CallParameters, CallResult, ExecutionError, Program, Runtime, RuntimeLimits, TypedFunc,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -62,6 +64,34 @@ fn exercise(name: &str, verify: impl Fn(&Program, &mut Runtime, bool)) {
 #[case::text("s1-text.kgr")]
 fn checks(#[case] name: &str) {
     exercise(name, |_, _, _| {});
+}
+
+#[test]
+fn bit_set_cursor_invalidation_and_growth_bounds() {
+    exercise("s3-bits.kgr", |program, actor, jit| {
+        let trap = program.bind::<(i32,), ()>("trap").unwrap();
+        let recovered = program.bind::<(i32,), bool>("recovered").unwrap();
+        for mode in 0..=5 {
+            let error = call(actor, jit, trap, (mode,)).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+            let expected = if mode < 4 {
+                INVALIDATED
+            } else {
+                "native call failed: collection index out of bounds"
+            };
+            assert_eq!(error.to_string(), expected, "{mode}");
+            assert!(call(actor, jit, recovered, (mode,)).unwrap(), "{mode}");
+        }
+        let mut tight = program.runtime(RuntimeLimits {
+            max_heap_bytes: 8192,
+            ..Default::default()
+        });
+        let error = call(&mut tight, jit, trap, (6,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(error.to_string(), "actor managed heap limit exceeded");
+        tight.collect_idle().unwrap();
+        assert!(call(&mut tight, jit, recovered, (6,)).unwrap());
+    });
 }
 
 #[test]

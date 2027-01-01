@@ -3,6 +3,7 @@
 //! - `Vec` keeps items in order and supports indexing. Use `VecDeque`
 //!   for queues that frequently remove items from the front.
 //! - `HashMap` finds a value by key. `HashSet` remembers which values were seen.
+//! - `BinaryHeap` removes a greatest item first. `BitSet` packs dense integer indices.
 //! - `List`, `Map` and `Set` restrict the operations available through one
 //!   view. Their `Mutable` counterparts also permit edits. These views are
 //!   live and shallow. A read-only view is not a snapshot.
@@ -21,17 +22,25 @@
 //! }
 //! ```
 
+mod bit_set;
+
 mod comparison;
 
 mod formatting;
 
 mod hash;
 
+mod heap;
+
 mod sequence;
+
+pub use self::bit_set::{BitSet, BitSetIter};
 
 pub use self::comparison::{list_content_equal, map_content_equal, set_content_equal};
 
 pub use self::hash::{HashMap, HashMapIter, HashSet, HashSetIter};
+
+pub use self::heap::{BinaryHeap, BinaryHeapIter};
 
 pub use self::sequence::{DequeIter, ListExt, MutableListExt, Vec, VecDeque, VecIter};
 

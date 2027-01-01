@@ -1,0 +1,208 @@
+//! A shared max-priority queue with comparison-safe recovery.
+
+use super::{Vec, VecIter};
+
+use alloc::buffer::Guard;
+
+use core::cmp::{Less, Ord};
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
+/// Returns a greatest element first. Keep priorities stable while stored.
+/// Equal priorities have no guaranteed removal order. Comparisons cannot
+/// access this heap, even through an alias or an existing cursor.
+///
+/// After an interrupted sift, the next priority operation repairs the heap.
+/// `len`, `iter` and `clear` do not compare elements, even during recovery.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::BinaryHeap;
+///
+/// fn main() {
+///     val jobs = BinaryHeap<i32>::from_iter([3, 7, 1]);
+///     assert_eq(jobs.peek(), Some(7));
+///     jobs.push(9);
+///     assert_eq(jobs.pop(), Some(9));
+/// }
+/// ```
+pub struct BinaryHeap<T> where T: Ord {
+    val items: Vec<T>,
+    val guard: Guard,
+    var dirty: bool,
+}
+
+/// A live cursor in storage order, not priority order.
+pub struct BinaryHeapIter<T> {
+    var cursor: Option<VecIter<T>>,
+    val guard: Guard,
+}
+
+impl<T> BinaryHeap<T> where T: Ord {
+    /// Creates an empty max-heap.
+    pub fn new() -> Self {
+        val items: Vec<T> = Vec::new();
+        BinaryHeap<T> { items, guard: Guard::new(), dirty: false }
+    }
+
+    /// Counts all members, including duplicates.
+    pub fn len(self) -> u64 {
+        self.guard.check_read();
+        self.items.len()
+    }
+
+    /// Tests whether the heap has no members.
+    pub fn is_empty(self) -> bool {
+        self.len() == 0u64
+    }
+
+    /// Reads a maximum without removing it, or returns `None` if empty.
+    pub fn peek(self) -> Option<T> {
+        self.guard.check_read();
+        if self.dirty {
+            self.guard.exclusive();
+            self.repair();
+            self.guard.leave();
+        }
+        self.items.first()
+    }
+
+    /// Appends and sifts up. If a comparison during the sift fails, the
+    /// newly appended item remains a member.
+    pub fn push(self, value: T) {
+        self.guard.exclusive();
+        self.repair();
+        val items = self.items;
+        var child = items.len();
+        self.dirty = true;
+        items.push(value);
+        while child > 0u64 {
+            val parent = (child - 1u64) / 2u64;
+            if val Less = items[parent].cmp(items[child]) {
+                items.swap(parent, child);
+                child = parent;
+            } else {
+                break;
+            }
+        }
+        self.dirty = false;
+        self.guard.leave();
+    }
+
+    /// Removes a maximum, or returns `None` if empty. A failed comparison
+    /// leaves the maximum in the heap along with all its other members.
+    pub fn pop(self) -> Option<T> {
+        self.guard.exclusive();
+        self.repair();
+        val length = self.items.len();
+        if length == 0u64 {
+            self.guard.leave();
+            return None;
+        }
+        val last = length - 1u64;
+        self.dirty = true;
+        // Park the maximum outside the sift range, but keep it rooted and
+        // visible to recovery until every comparison has succeeded.
+        self.items.swap(0u64, last);
+        self.sift_down(0u64, last);
+        val result = self.items.pop();
+        self.dirty = false;
+        self.guard.leave();
+        result
+    }
+
+    /// Removes all members without invoking their comparison code.
+    pub fn clear(self) {
+        self.guard.check_write();
+        self.items.clear();
+        self.dirty = false;
+    }
+
+    // Floyd's bottom-up build: every child subtree is already a heap.
+    fn repair(self) {
+        if self.dirty {
+            val length = self.items.len();
+            var parent = length / 2u64;
+            while parent > 0u64 {
+                parent -= 1u64;
+                self.sift_down(parent, length);
+            }
+            self.dirty = false;
+        }
+    }
+
+    fn sift_down(self, start: u64, length: u64) {
+        val items = self.items;
+        var parent = start;
+        while parent < length / 2u64 {
+            var child = 2u64 * parent + 1u64;
+            val right = child + 1u64;
+            if right < length {
+                if val Less = items[child].cmp(items[right]) {
+                    child = right;
+                }
+            }
+            if val Less = items[parent].cmp(items[child]) {
+                items.swap(parent, child);
+                parent = child;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+impl<T> core::default::Default for BinaryHeap<T> where T: Ord {
+    fn default() -> Self {
+        BinaryHeap::new()
+    }
+}
+
+impl<T> FromIterator<T> for BinaryHeap<T> where T: Ord {
+    /// Consumes the input once and builds a heap in linear time.
+    fn from_iter<I: Iterable<Item = T>>(source: I) -> Self {
+        val items = Vec<T>::from_iter(source);
+        val heap = BinaryHeap<T> { items, guard: Guard::new(), dirty: true };
+        heap.repair();
+        heap
+    }
+}
+
+impl<T> Iterable for BinaryHeap<T> where T: Ord {
+    type Item = T;
+    type Iter = BinaryHeapIter<T>;
+
+    fn iter(self) -> BinaryHeapIter<T> {
+        self.guard.check_read();
+        BinaryHeapIter<T> { cursor: Some(self.items.iter()), guard: self.guard }
+    }
+}
+
+impl<T> Iterator for BinaryHeapIter<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val Some(cursor) =
+            self.cursor else {
+                return None;
+            };
+        self.guard.check_read();
+        val item = cursor.next();
+        if val None = item {
+            self.cursor = None;
+        }
+        item
+    }
+}
+
+impl<T> Iterable for BinaryHeapIter<T> {
+    type Item = T;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}

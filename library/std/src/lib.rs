@@ -64,6 +64,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             #[cfg(feature = "collections")]
             module!("std", "collections"),
             #[cfg(feature = "collections")]
+            module!("std", "collections", "bit_set"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "comparison"),
             #[cfg(feature = "collections")]
             module!("std", "collections", "formatting"),
@@ -73,6 +75,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "collections", "hash", "map"),
             #[cfg(feature = "collections")]
             module!("std", "collections", "hash", "set"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "heap"),
             #[cfg(feature = "collections")]
             module!("std", "collections", "sequence"),
             #[cfg(feature = "collections")]

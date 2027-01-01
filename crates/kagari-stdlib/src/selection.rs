@@ -57,11 +57,13 @@ impl StdModule {
         let members: &[&str] = match self.name() {
             #[cfg(feature = "collections")]
             "collections" => &[
+                "collections::bit_set",
                 "collections::comparison",
                 "collections::formatting",
                 "collections::hash",
                 "collections::hash::map",
                 "collections::hash::set",
+                "collections::heap",
                 "collections::sequence",
                 "collections::sequence::deque",
                 "collections::sequence::vec",

@@ -972,7 +972,7 @@ and `Debug` conditional on the corresponding element protocols.
 
 ### BinaryHeap
 
-**Draft — candidate**:
+**Implemented** in [BinaryHeap](../library/std/std/collections/heap.kgr):
 
 ```text
 BinaryHeap<T: Ord> {
@@ -984,12 +984,18 @@ BinaryHeap<T: Ord> {
     push(self, value: T) -> ()
     pop(self) -> Option<T>
     clear(self) -> ()
-    iter(self) -> Iterator<T>
+    iter(self) -> BinaryHeapIter<T>
 }
 ```
 
-The heap draft is max-first; ordinary iter is not sorted. Arbitrary MutableList
-writes are inappropriate, and ordering-relevant element mutation needs a policy.
+See [priority queues and bit sets](spec/collection-access.md#priority-queues-and-bit-sets)
+for iteration and recovery after interrupted ordering.
+
+### BitSet
+
+[BitSet](../library/std/std/collections/bit_set.kgr) stores dense `u64` indices.
+It provides `new`, `Default`, `insert`, `remove`, `contains`, `len`, `is_empty`,
+`first`, `last`, `clear` and ascending `Iterable` traversal.
 **Deferred:** separate Stack/Queue wrappers, LinkedList, concurrent/persistent/weak
 collections, escaping entries, drain/splice/extract iterators and mutable views.
 Such APIs need concrete demand and traced lifetime/partial-consumption contracts.
