@@ -417,6 +417,14 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         (before, original, known, constant, after, temporary),
         (wide, initial, fixed, fixed, short, array)
     );
+    assert_eq!(
+        proofs.array_length(wide),
+        Some(ScalarOperand::Immediate(65_537))
+    );
+    for id in [short, temporary, same_length] {
+        assert_eq!(proofs.array_length(id), Some(ScalarOperand::Immediate(1)));
+    }
+    assert_eq!(proofs.array_length(varying), None);
     assert_ne!(last, text);
     assert!(
         matches!(ret.terminator, ScalarTerminator::Return { value: JitSlot::Root(id), .. } if id == last)
@@ -524,7 +532,10 @@ fn jit_projection_proves_only_indices_below_every_incoming_length() {
         .iter()
         .flat_map(|block| &block.instructions)
         .filter_map(|op| match op {
-            JitInstruction::Array { pc, .. } => Some(proofs.bounds(*pc)),
+            JitInstruction::Array { pc, receiver, .. } => {
+                assert_eq!(proofs.array_length(*receiver), None);
+                Some(proofs.bounds(*pc))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();

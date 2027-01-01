@@ -303,7 +303,7 @@ fn lower_context(
         calls,
         site_signature: None,
         direct_calls,
-        array_lengths: BTreeMap::new(),
+        explicit_lengths: BTreeMap::new(),
         bodies: compilation.bodies,
         module,
         compilation,
@@ -377,7 +377,8 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     site_signature: Option<ir::SigRef>,
     direct_calls: DirectCalls,
-    array_lengths: BTreeMap<u32, Variable>,
+    // General entries can lower the original body without graph proofs.
+    explicit_lengths: BTreeMap<u32, ScalarOperand>,
     bodies: &'a [Option<JitBody>],
     module: &'a dyn Module,
     compilation: &'a Compilation<'a>,
@@ -643,7 +644,12 @@ impl<'a> BodyLowering<'a> {
 
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
             JitInstruction::BindArrayLength { root, length } => {
-                self.bind_array_length(root, length)?
+                if self.plan.direct_heap
+                    && self.plan.guards.array_length(root).is_none()
+                    && self.explicit_lengths.insert(root, length).is_some()
+                {
+                    return Err(internal_error("invalid Compact array binding"));
+                }
             }
             JitInstruction::Primitive {
                 pc,

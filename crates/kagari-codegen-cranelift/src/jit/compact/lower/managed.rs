@@ -9,14 +9,18 @@ use std::mem::offset_of;
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::{
-    compact::physical::{access, numeric::integer_pair},
+    compact::physical::{
+        access,
+        memory::{Memory, Receiver},
+        numeric::integer_pair,
+    },
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
     heap,
     jit::{
         CallArgs, ClosureInputs, InstalledOp, Intrinsic, JitBanks, JitSlot, JitVmCtx, NativeEffect,
-        ScalarOperand, ScalarSnapshot, origins::Transition, preflight::Shape, text::LiteralSource,
+        ScalarSnapshot, origins::Transition, preflight::Shape, text::LiteralSource,
     },
     layout::transport::ScalarGroup,
 };
@@ -28,29 +32,6 @@ use crate::{
 };
 
 impl BodyLowering<'_> {
-    pub(super) fn bind_array_length(
-        &mut self,
-        root: u32,
-        count: ScalarOperand,
-    ) -> Result<(), BackendCompileError> {
-        if !self.plan.direct_heap {
-            return Ok(());
-        }
-        // The sole writer dominates each direct use. Re-executing the
-        // constructor in a loop captures the new allocation's count.
-        let length = match count {
-            ScalarOperand::Slot(slot) => self.read_bits(slot)?,
-            ScalarOperand::Immediate(n) => self.builder.ins().iconst(types::I64, i64::from(n)),
-        };
-        let count = self.builder.declare_var(types::I64);
-        self.builder.def_var(count, length);
-        let slot = self.flow.root(root)?;
-        if self.array_lengths.insert(slot, count).is_some() {
-            return Err(internal_error("invalid Compact array binding"));
-        }
-        Ok(())
-    }
-
     /// Runtime consumes the window and publishes the resulting roots,
     /// including the parts array created by a fused concatenation.
     pub(super) fn window_effect(
@@ -494,11 +475,10 @@ impl BodyLowering<'_> {
             Intrinsic::Text(query) => self.text_query(pc, query, args, dst)?,
             Intrinsic::Character(query) => self.char_query(query, args, dst)?,
             Intrinsic::Length => {
-                let home = self.root_input_home(args, 0)?;
-                let value = if let Some(&count) = self.array_lengths.get(&home) {
-                    self.builder.use_var(count)
+                let value = if let Some(count) = self.bound_length(Receiver::Window(args))? {
+                    count
                 } else {
-                    let ptr = self.load_root_at(home)?;
+                    let ptr = self.root_input(args, 0)?;
                     access::length(self, ptr)
                 };
                 self.write_bits(dst, value)?;

@@ -50,6 +50,7 @@ pub enum ArrayBounds {
 #[derive(Clone, Default)]
 pub struct Guards {
     accesses: BTreeMap<usize, ArrayBounds>,
+    lengths: BTreeMap<u32, ScalarOperand>,
     arithmetic: BTreeMap<usize, OverflowCheck>,
     divisions: BTreeMap<usize, Division>,
     selected: BTreeMap<usize, bool>,
@@ -180,6 +181,12 @@ impl Guards {
             Some(op) => (change(test, op), yes, no),
             None => (test, yes, no),
         }
+    }
+
+    /// Immutable count for a root SSA definition in this revision. A slot
+    /// names the evaluated scalar definition, not its mutable bank home.
+    pub fn array_length(&self, root: u32) -> Option<ScalarOperand> {
+        self.lengths.get(&root).copied()
     }
 
     pub fn bounds(&self, pc: usize) -> ArrayBounds {
@@ -381,6 +388,81 @@ impl<'a> Solver<'a> {
         Ok(())
     }
 
+    fn bind_length(&mut self, root: u32, length: ScalarOperand) {
+        let count = match length {
+            ScalarOperand::Slot(src) => {
+                let id = self.id(src);
+                if let Some(JitInstruction::Constant { bits, .. }) = self.producers.get(&id)
+                    && let Ok(n) = i32::try_from(*bits)
+                {
+                    ScalarOperand::Immediate(n)
+                } else {
+                    ScalarOperand::Slot(id)
+                }
+            }
+            immediate => immediate,
+        };
+        self.proofs.lengths.insert(root, count);
+    }
+
+    fn propagate_lengths(
+        &mut self,
+        order: &[usize],
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+    ) -> Result<(), Error> {
+        if self.proofs.lengths.is_empty() {
+            return Ok(());
+        }
+        budget.spend(order.len() + self.aliases.len(), 0)?;
+        // All constructors are known before visiting joins. A self-copy
+        // preserves the previous count but cannot seed one. An unresolved
+        // cycle or any other unknown input keeps the physical header load.
+        for &block in order {
+            check_cancel(cancel)?;
+            let Some(join) = self.body.blocks[block].parameters.get(&self.body.ssa.joins) else {
+                continue;
+            };
+            'column: for (dst, inputs) in join.columns() {
+                check_cancel(cancel)?;
+                budget.spend(1, 0)?;
+                if self.body.root_type(dst).is_none() {
+                    continue;
+                }
+                budget.spend(inputs.len(), 0)?;
+                let mut common = None;
+                for &src in inputs {
+                    check_cancel(cancel)?;
+                    let src = self.id(src);
+                    if src == dst {
+                        continue;
+                    }
+                    let Some(count) = self.proofs.array_length(src) else {
+                        continue 'column;
+                    };
+                    if common
+                        .replace(count)
+                        .is_some_and(|previous| previous != count)
+                    {
+                        continue 'column;
+                    }
+                }
+                if let Some(count) = common {
+                    budget.spend(1, 32)?;
+                    self.proofs.lengths.insert(dst, count);
+                }
+            }
+        }
+        for (&dst, &src) in &self.aliases {
+            check_cancel(cancel)?;
+            if let Some(count) = self.proofs.array_length(src) {
+                budget.spend(1, 32)?;
+                self.proofs.lengths.insert(dst, count);
+            }
+        }
+        Ok(())
+    }
+
     fn solve(
         body: &'a JitBody,
         dominance: Option<&Dominance>,
@@ -472,6 +554,7 @@ impl<'a> Solver<'a> {
                 .proofs
                 .resolve_admission(body, dom, &reachable, budget, cancel)?;
         }
+        solver.propagate_lengths(order, budget, cancel)?;
         Ok(solver.proofs)
     }
 
