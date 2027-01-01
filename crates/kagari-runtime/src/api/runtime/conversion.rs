@@ -12,7 +12,7 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     api::value::{
-        ArrayRoot, Declared, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot,
+        ArrayRoot, CallbackRoot, Declared, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot,
         TaskScopeRoot, ValueRoot, ValueType, sealed,
     },
     code::Revision,
@@ -25,12 +25,12 @@ use crate::{
     },
     scalar::ArrayElement,
     vm::{
-        Argument, ExecutionError, Fault, TypedRoot, Value, Vm,
+        Argument, ExecutionError, Fault, TypedRoot, Value,
         conversion::{
             ConversionValue,
             derive::RecordDefinition,
             element::{Read, Types, Write},
-            types::{ValueReference, reference},
+            types::{CallContext, ValueReference, reference},
         },
         driver::future_output,
     },
@@ -82,7 +82,7 @@ pub(in crate::api) trait Input {
 
     fn prepare<'a>(
         input: Self::Arg<'a>,
-        vm: &mut Vm,
+        vm: &mut impl CallContext,
         cancel: &CancellationToken,
         index: usize,
     ) -> Result<Prepared<'a>, Fault>;
@@ -92,7 +92,11 @@ pub(in crate::api) trait Input {
 pub(in crate::api) trait Output: Input + Sized {
     fn accepts_result(ty: &Ty, image: &Revision) -> bool;
 
-    fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault>;
+    fn finish(
+        value: Value,
+        vm: &mut impl CallContext,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Fault>;
 }
 
 pub(in crate::api) trait Invoke {
@@ -102,12 +106,12 @@ pub(in crate::api) trait Invoke {
 
     fn accepts(types: &[Ty], image: &Revision) -> bool;
 
-    fn execute(
+    fn execute<Cx: CallContext>(
         inputs: Self::Args<'_>,
-        vm: &mut Vm,
+        vm: &mut Cx,
         cancel: &CancellationToken,
         leading: Option<&TypedRoot>,
-        run: impl FnOnce(&mut Vm, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+        run: impl FnOnce(&mut Cx, &[Argument<'_>]) -> Result<Value, ExecutionError>,
     ) -> Result<Value, ExecutionError>;
 }
 
@@ -120,6 +124,22 @@ pub(crate) fn callback_type<A: CallParameters, R: CallResult>(
         result: Box::new(R::provider_type(index, storage)?),
     });
     ty.within_wire_limits().then_some(ty)
+}
+
+pub(crate) fn invoke_callback<A: CallParameters, R: CallResult, Cx: CallContext>(
+    cx: &mut Cx,
+    callback: &CallbackRoot<A, R>,
+    inputs: A::Arguments<'_>,
+    cancel: &CancellationToken,
+    run: impl FnOnce(&mut Cx, &TypedRoot, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+) -> Result<R, ExecutionError> {
+    // Reject foreign leases before any argument codec can run script. Resolve
+    // the slot again at entry because conversion may relocate the callable.
+    cx.root_types(&callback.root)?;
+    let value = A::execute(inputs, cx, cancel, None, |cx, args| {
+        run(cx, &callback.root, args)
+    })?;
+    Ok(R::finish(value, cx, cancel)?)
 }
 
 impl CallParameters for () {
@@ -137,12 +157,12 @@ impl Invoke for () {
         types.is_empty()
     }
 
-    fn execute(
+    fn execute<Cx: CallContext>(
         (): (),
-        vm: &mut Vm,
+        vm: &mut Cx,
         _: &CancellationToken,
         leading: Option<&TypedRoot>,
-        run: impl FnOnce(&mut Vm, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+        run: impl FnOnce(&mut Cx, &[Argument<'_>]) -> Result<Value, ExecutionError>,
     ) -> Result<Value, ExecutionError> {
         match leading {
             Some(root) => run(vm, &[Argument::Ref(root)]),
@@ -168,12 +188,12 @@ macro_rules! tuple {
                 matches!(types, [$($arg,)+] if $($ty::accepts_input($arg, image))&&+)
             }
 
-            fn execute(
+            fn execute<Cx: CallContext>(
                 ($($arg,)+): Self::Args<'_>,
-                vm: &mut Vm,
+                vm: &mut Cx,
                 cancel: &CancellationToken,
                 leading: Option<&TypedRoot>,
-                run: impl FnOnce(&mut Vm, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+                run: impl FnOnce(&mut Cx, &[Argument<'_>]) -> Result<Value, ExecutionError>,
             ) -> Result<Value, ExecutionError> {
                 let prepared = [$($ty::prepare($arg, vm, cancel, $idx)?,)+];
                 match leading {
@@ -206,7 +226,7 @@ macro_rules! direct_input {
 
             // Expose the infallible direct carrier to downstream tuple monomorphizations.
             #[inline]
-            fn prepare<'a>(input: Self::Arg<'a>, _: &mut Vm, _: &CancellationToken, _: usize)
+            fn prepare<'a>(input: Self::Arg<'a>, _: &mut impl CallContext, _: &CancellationToken, _: usize)
                 -> Result<Prepared<'a>, Fault> {
                 Ok(Prepared::Direct(<Self as sealed::Parameter>::argument(input)))
             }
@@ -226,7 +246,7 @@ macro_rules! direct {
             }
 
             #[inline]
-            fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+            fn finish(value: Value, _: &mut impl CallContext, _: &CancellationToken) -> Result<Self, Fault> {
                 Ok(<Self as sealed::ValueType>::read(value))
             }
         }
@@ -268,7 +288,7 @@ impl<T: HostType> Input for HostRoot<T> {
 
     fn prepare<'a>(
         input: Self::Arg<'a>,
-        _: &mut Vm,
+        _: &mut impl CallContext,
         _: &CancellationToken,
         _: usize,
     ) -> Result<Prepared<'a>, Fault> {
@@ -283,7 +303,11 @@ impl<T: HostType> Output for HostRoot<T> {
         Self::accepts_input(ty, image)
     }
 
-    fn finish(value: Value, vm: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+    fn finish(
+        value: Value,
+        vm: &mut impl CallContext,
+        _: &CancellationToken,
+    ) -> Result<Self, Fault> {
         let Value::Ref(root) = value else {
             return Err(Fault::InvalidEntry);
         };
@@ -308,7 +332,7 @@ impl<R: CallResult> Input for FutureRoot<R> {
     #[inline]
     fn prepare<'a>(
         input: Self::Arg<'a>,
-        _: &mut Vm,
+        _: &mut impl CallContext,
         _: &CancellationToken,
         _: usize,
     ) -> Result<Prepared<'a>, Fault> {
@@ -324,7 +348,11 @@ impl<R: CallResult> Output for FutureRoot<R> {
     }
 
     #[inline]
-    fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+    fn finish(
+        value: Value,
+        _: &mut impl CallContext,
+        _: &CancellationToken,
+    ) -> Result<Self, Fault> {
         let Value::Ref(root) = value else {
             return Err(Fault::InvalidEntry);
         };
@@ -360,7 +388,7 @@ impl<T: NativeIdentity> Input for NativeRoot<T> {
 
     fn prepare<'a>(
         input: Self::Arg<'a>,
-        _: &mut Vm,
+        _: &mut impl CallContext,
         _: &CancellationToken,
         _: usize,
     ) -> Result<Prepared<'a>, Fault> {
@@ -375,7 +403,11 @@ impl<T: NativeIdentity> Output for NativeRoot<T> {
         Self::accepts_input(ty, image)
     }
 
-    fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+    fn finish(
+        value: Value,
+        _: &mut impl CallContext,
+        _: &CancellationToken,
+    ) -> Result<Self, Fault> {
         let Value::Ref(root) = value else {
             return Err(Fault::InvalidEntry);
         };
@@ -434,7 +466,7 @@ impl<T: Owned> Input for T {
 
     fn prepare<'a>(
         input: T,
-        vm: &mut Vm,
+        vm: &mut impl CallContext,
         cancel: &CancellationToken,
         index: usize,
     ) -> Result<Prepared<'a>, Fault> {
@@ -449,7 +481,11 @@ impl<T: Owned> Output for T {
         T::accepts_input(ty, image)
     }
 
-    fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault> {
+    fn finish(
+        value: Value,
+        vm: &mut impl CallContext,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Fault> {
         let Value::Ref(root) = value else {
             return Err(Fault::InvalidEntry);
         };
@@ -458,7 +494,7 @@ impl<T: Owned> Output for T {
 }
 
 fn encode<T: Owned>(
-    vm: &mut Vm,
+    vm: &mut impl CallContext,
     value: T,
     cancel: &CancellationToken,
     index: usize,
@@ -467,7 +503,11 @@ fn encode<T: Owned>(
         .map_err(|e| ConversionStage::Input { index }.failure(e))
 }
 
-fn decode<T: Owned>(vm: &mut Vm, root: TypedRoot, cancel: &CancellationToken) -> Result<T, Fault> {
+fn decode<T: Owned>(
+    vm: &mut impl CallContext,
+    root: TypedRoot,
+    cancel: &CancellationToken,
+) -> Result<T, Fault> {
     vm.convert(cancel, |scope| {
         T::read(ConversionValue::from_root(root), scope, 0)
     })
@@ -515,7 +555,7 @@ impl<T: Owned> Input for Root<T> {
 
     fn prepare<'a>(
         input: Self::Arg<'a>,
-        vm: &mut Vm,
+        vm: &mut impl CallContext,
         _: &CancellationToken,
         _: usize,
     ) -> Result<Prepared<'a>, Fault> {
@@ -524,11 +564,8 @@ impl<T: Owned> Input for Root<T> {
     }
 }
 
-fn check_root<T: Owned>(vm: &Vm, root: &TypedRoot) -> Result<(), Fault> {
-    // Root slab validation checks the owning actor and live slot generation.
-    // An actor cannot change lineages, even when adopting a new publication.
-    vm.heap.root_slot(root.root())?;
-    if T::element_type(vm.conversion_types()).as_ref() != Some(root.ty()) {
+fn check_root<T: Owned>(vm: &impl CallContext, root: &TypedRoot) -> Result<(), Fault> {
+    if T::element_type(vm.root_types(root)?).as_ref() != Some(root.ty()) {
         return Err(Fault::InvalidAggregateLayout);
     }
     Ok(())
@@ -541,7 +578,11 @@ impl<T: Owned> Output for Root<T> {
         T::accepts_input(ty, image)
     }
 
-    fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+    fn finish(
+        value: Value,
+        _: &mut impl CallContext,
+        _: &CancellationToken,
+    ) -> Result<Self, Fault> {
         let Value::Ref(root) = value else {
             return Err(Fault::InvalidEntry);
         };

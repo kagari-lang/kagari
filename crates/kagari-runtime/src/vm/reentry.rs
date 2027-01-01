@@ -29,13 +29,36 @@ impl Execution<'_> {
         entry: &NamedEntry,
         arguments: &[Argument<'_>],
     ) -> Result<Value, NativeFault> {
+        self.with_reentry_result(|execution| {
+            let slot = execution
+                .image
+                .resolve_named(entry)
+                .ok_or(Fault::InvalidHandle)?;
+            execution.reenter_named(slot, arguments)
+        })
+    }
+
+    /// Arbitrate the entire provider request, including codecs that can themselves
+    /// reenter. The first terminal failure wins over a later error or success.
+    pub(super) fn with_reentry_result<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, ExecutionError>,
+    ) -> Result<T, NativeFault> {
         self.check_reentry_failure()?;
-        let slot = self
-            .image
-            .resolve_named(entry)
-            .ok_or(Fault::InvalidHandle)?;
-        let result = self.reenter_named(slot, arguments);
-        self.check_reentry_failure()?;
+        let result = run(self);
+        if let Some(first) = &mut self.scratch.reentry_failure {
+            // A collection adapter records its failure before the enclosing codec
+            // can attach a field path and stage. Never accept a different cause.
+            if let Err(error) = result
+                && error
+                    .fault
+                    .conversion_callback()
+                    .is_some_and(|cause| Arc::ptr_eq(cause, first))
+            {
+                *first = Arc::new(error);
+            }
+            return Err(NativeFault::Execution(Arc::clone(first)));
+        }
         result.map_err(|error| {
             let error = Arc::new(error);
             if terminal(&error.fault) {
@@ -165,32 +188,22 @@ impl Execution<'_> {
     }
 }
 
-fn terminal(mut fault: &Fault) -> bool {
-    loop {
-        fault = match fault {
-            Fault::NativeCallback(error) => &error.fault,
-            Fault::TaskDependency(error) => &error.original.fault,
-            Fault::PairBranch(error) => &error.fault,
-            Fault::ConversionMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
-            _ => break,
-        };
-    }
-    matches!(
-        fault,
+fn terminal(fault: &Fault) -> bool {
+    match fault.original() {
         Fault::Cancelled
-            | Fault::StackOverflow
-            | Fault::NativeStackOverflow
-            | Fault::AllocationFailure
-            | Fault::ArrayTooLong
-            | Fault::StringTooLong
-            | Fault::StringFormatLimit
-            | Fault::ConversionStringLimit
-            | Fault::Heap(
-                GcError::AllocationFailure
-                    | GcError::LimitExceeded
-                    | GcError::NativeFinalizerPanicked
-            )
-    )
+        | Fault::StackOverflow
+        | Fault::NativeStackOverflow
+        | Fault::AllocationFailure
+        | Fault::ArrayTooLong
+        | Fault::StringTooLong
+        | Fault::StringFormatLimit
+        | Fault::ConversionStringLimit => true,
+        Fault::Heap(error) | Fault::Native(NativeFault::Heap(error)) => matches!(
+            error,
+            GcError::AllocationFailure | GcError::LimitExceeded | GcError::NativeFinalizerPanicked
+        ),
+        _ => false,
+    }
 }
 
 struct TempRoots<'run, 'vm> {

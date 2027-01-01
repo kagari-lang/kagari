@@ -35,7 +35,7 @@ mod tests;
 
 use std::{
     any::Any,
-    fmt,
+    fmt, iter,
     ops::ControlFlow,
     sync::{Arc, OnceLock},
 };
@@ -268,6 +268,34 @@ pub(super) enum Fault {
     InvalidStaticValue(u32),
 }
 
+impl Fault {
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &Self> {
+        iter::successors(Some(self), |fault| match fault {
+            Self::NativeCallback(error) => Some(&error.fault),
+            Self::TaskDependency(error) => Some(&error.original.fault),
+            Self::PairBranch(error) => Some(&error.fault),
+            Self::ConversionMember { cause, .. } | Self::Conversion { cause, .. } => Some(cause),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn original(&self) -> &Self {
+        self.chain().last().expect("the chain includes this fault")
+    }
+
+    /// Only codec diagnostics may decorate an already recorded callback failure.
+    fn conversion_callback(&self) -> Option<&Arc<ExecutionError>> {
+        let mut fault = self;
+        while let Self::Conversion { cause, .. } | Self::ConversionMember { cause, .. } = fault {
+            fault = cause;
+            if let Self::NativeCallback(error) = fault {
+                return Some(error);
+            }
+        }
+        None
+    }
+}
+
 /// A Compact execution or actor-access failure, distinct from a returned `Err`.
 #[derive(Debug, Clone, Error)]
 #[error("{}", .fault)]
@@ -362,18 +390,6 @@ impl Location {
 }
 
 impl ExecutionError {
-    /// A batch adapter runs script during conversion. Keep the outer stage
-    /// and field path while reporting the failing instruction inside the call.
-    fn conversion_location(mut fault: &Fault) -> Option<&Location> {
-        loop {
-            fault = match fault {
-                Fault::Conversion { cause, .. } | Fault::ConversionMember { cause, .. } => cause,
-                Fault::NativeCallback(error) => return error.location.as_ref(),
-                _ => return None,
-            };
-        }
-    }
-
     fn at(fault: Fault, fallback: Option<Location>) -> Self {
         match fault {
             Fault::NativeCallback(error) => match Arc::try_unwrap(error) {
@@ -405,7 +421,10 @@ impl ExecutionError {
                 }
             }
             fault => Self {
-                location: Self::conversion_location(&fault).cloned().or(fallback),
+                location: fault
+                    .conversion_callback()
+                    .and_then(|error| error.location.clone())
+                    .or(fallback),
                 fault,
             },
         }
@@ -998,7 +1017,7 @@ impl<'a> Execution<'a> {
             self.scratch.clear();
             // A deep failed call can fill the budget with one bank, leaving
             // no room for another bank to grow on a fresh root.
-            if matches!(error.fault, Fault::StackOverflow) {
+            if matches!(error.fault.original(), Fault::StackOverflow) {
                 *self.scratch = Scratch::default();
             }
             error

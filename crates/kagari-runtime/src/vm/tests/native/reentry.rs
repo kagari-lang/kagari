@@ -18,14 +18,14 @@ use crate::{
         tests::{add_body, emit, empty_product, i32_constant, verify},
     },
     heap::GcHeap,
-    native::binding::{NativeBindings, typed},
+    native::binding::NativeBindings,
     vm::{
         Argument, CallFrame, Execution, RuntimeLimits, Scratch, Value, Vm,
         tests::{assert_idle, compile, function, parameter, statics::add_initializer},
     },
 };
 
-use super::{Drive, drive_import, reentry_provider};
+use super::{context, drive, drive_import, reentry_provider};
 #[cfg(feature = "gc-stress")]
 use crate::vm::{
     poll_heap,
@@ -55,9 +55,7 @@ fn reentry_product() -> (CompactProgram, NativeBindings) {
         .pop()
         .unwrap();
     let mut bindings = NativeBindings::default();
-    bindings
-        .bind_operation(authorized, typed::<Drive>())
-        .unwrap();
+    bindings.bind_operation(authorized, context(drive)).unwrap();
     module.native_imports.push(import);
     module.constants.extend([
         TypedConstant {
@@ -276,6 +274,8 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
                     unsafe { poll_heap(heap, &scratch.refs, 0) }.unwrap();
                     assert_eq!(stress_collections(heap), before + 1);
                 }
+                // The sibling invocation must not reuse a pointer into the old table.
+                heap.relocate_untagged_callables();
                 collected = true;
             }
             (1, Opcode::ReturnRef) if outer.is_some_and(|(body, ..)| body == frame.body) => {

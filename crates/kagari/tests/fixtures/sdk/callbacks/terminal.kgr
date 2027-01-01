@@ -1,0 +1,30 @@
+use app::{attempt, stop};
+
+use core::cmp::PartialOrd;
+
+static var ENTERED: i32 = 0;
+static var COMPLETED: i32 = 0;
+
+fn descend(n: i32) -> i32 {
+    if n <= 0 {
+        return 42;
+    }
+    descend(n - 1) + 1
+}
+
+pub fn run(depth: i32) -> i32 {
+    val result =
+        attempt(depth, |n| {
+            ENTERED += 1;
+            if n < 0 {
+                stop();
+            }
+            descend(n)
+        });
+    COMPLETED += 1;
+    result
+}
+
+pub fn effects() -> (i32, i32) {
+    (ENTERED, COMPLETED)
+}

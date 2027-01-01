@@ -192,14 +192,9 @@ impl Runtime {
     ) -> Result<R, ExecutionError> {
         self.with_execution_cancel(cancel, |vm, cancel| {
             vm.admit(cancel)?;
-            // Reject foreign leases before any argument codec can run script.
-            vm.heap
-                .root_slot(callback.root.root())
-                .map_err(Fault::from)?;
-            let value = A::execute(inputs, vm, cancel, None, |vm, args| {
-                vm.run_callback(&callback.root, args, cancel)
-            })?;
-            Ok(R::finish(value, vm, cancel)?)
+            conversion::invoke_callback(vm, callback, inputs, cancel, |vm, root, args| {
+                vm.run_callback(root, args, cancel)
+            })
         })
     }
 

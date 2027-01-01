@@ -22,6 +22,46 @@ use super::{
     scratch::Registers,
 };
 
+struct CallbackEntry {
+    index: BodyIndex,
+    retained: Option<Selection>,
+    captures: Option<GcSlot>,
+    banks: [usize; 2],
+}
+
+// Resolve after conversion. No collection occurs between this lookup and
+// copying the capture banks; only the owned selection crosses admission.
+fn callback_entry(
+    image: &Revision,
+    heap: &GcHeap,
+    callback: &TypedRoot,
+) -> Result<CallbackEntry, Fault> {
+    let receiver = heap.root_slot(callback.root())?;
+    let TyKind::Function { params, result } = callback.ty().kind() else {
+        return Err(Fault::InvalidCallable);
+    };
+    // SAFETY: the actor's root slab just resolved this live function value.
+    let target = unsafe {
+        resolve_closure(image, heap, receiver, None, |signature| {
+            signature.params == *params && signature.result == **result
+        })
+    }?;
+    let (index, body, retained) = match target {
+        ResolvedClosure::Active(index, body) => (index, body, None),
+        ResolvedClosure::Retained(lease) => (
+            lease.body.local(),
+            lease.body.function(),
+            Some(lease.clone()),
+        ),
+    };
+    Ok(CallbackEntry {
+        index,
+        retained,
+        captures: body.closure_captures.is_some().then_some(receiver),
+        banks: body.frame_extent(false),
+    })
+}
+
 impl Vm {
     pub(crate) fn run_callback(
         &mut self,
@@ -29,32 +69,12 @@ impl Vm {
         arguments: &[Argument<'_>],
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
-        // Conversion may have relocated the callable. The lease stays live and
-        // no collection occurs between this lookup and copying the capture banks.
-        let receiver = self.heap.root_slot(callback.root()).map_err(Fault::from)?;
-        let TyKind::Function { params, result } = callback.ty().kind() else {
-            return Err(Fault::InvalidCallable.into());
-        };
-        // SAFETY: the actor's root slab just resolved this live function value.
-        let target = unsafe {
-            resolve_closure(
-                &self.view.revision,
-                &self.heap,
-                receiver,
-                None,
-                |signature| signature.params == *params && signature.result == **result,
-            )
-        }?;
-        let (index, body, retained) = match target {
-            ResolvedClosure::Active(index, body) => (index, body, None),
-            ResolvedClosure::Retained(lease) => (
-                lease.body.local(),
-                lease.body.function(),
-                Some(lease.clone()),
-            ),
-        };
-        let captures = body.closure_captures.is_some().then_some(receiver);
-        let banks = body.frame_extent(false);
+        let CallbackEntry {
+            index,
+            retained,
+            captures,
+            banks,
+        } = callback_entry(&self.view.revision, &self.heap, callback)?;
         let images = usize::from(retained.is_some());
         self.with_prepared(
             cancel,
@@ -65,6 +85,21 @@ impl Vm {
 }
 
 impl<'image> Execution<'image> {
+    pub(super) fn reenter_callback(
+        &mut self,
+        callback: &TypedRoot,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        self.check_cancel()?;
+        let entry = callback_entry(self.image, self.heap, callback)?;
+        self.reenter_admitted(
+            (entry.index, None),
+            entry.retained,
+            entry.captures,
+            arguments,
+        )
+    }
+
     pub(super) fn make_closure(
         &mut self,
         frame: CallFrame,

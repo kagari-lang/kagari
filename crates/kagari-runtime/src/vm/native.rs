@@ -29,8 +29,11 @@ use crate::{
 
 use crate::{
     api::{
-        runtime::completion::{Completion, PendingValue},
-        value::NativeRoot,
+        runtime::{
+            completion::{Completion, PendingValue},
+            conversion::{CallParameters, CallResult, invoke_callback},
+        },
+        value::{CallbackRoot, NativeRoot},
     },
     code::{Descriptors, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
@@ -230,6 +233,26 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.execution.check_cancel().map_err(Into::into)
     }
 
+    /// Invoke a retained callback synchronously on this actor's active publication.
+    /// End payload and actor-data borrows first. Ordinary traps can be handled;
+    /// cancellation and terminal resource failures also end the enclosing call.
+    pub fn call_callback<A: CallParameters, R: CallResult>(
+        &mut self,
+        callback: &CallbackRoot<A, R>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            execution.check_cancel()?;
+            invoke_callback(
+                execution,
+                callback,
+                inputs,
+                execution.cancel,
+                Execution::reenter_callback,
+            )
+        })
+    }
+
     /// Create a cold Future. Its first drive invokes `start` once with a
     /// detached producer and its cancellation token. Retiring an exclusive
     /// wait cancels the producer. String producers can serve independent inputs.
@@ -363,6 +386,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         owner: &NativeRoot<T>,
         edit: impl for<'payload> FnOnce(&'payload mut T) -> R,
     ) -> Result<R, NativeFault> {
+        self.execution.check_reentry_failure()?;
         let tag = self
             .execution
             .image

@@ -13,6 +13,7 @@ use crate::{
     api::value::NativeRoot,
     code::{Descriptors, aggregate::FieldTag},
     heap::{GcError, storage::native::NativePayload},
+    host::{HostStore, HostType},
     native::{
         binding::{NativeFault, ReferenceType},
         managed::{ManagedType, NativeIdentity},
@@ -20,7 +21,7 @@ use crate::{
         shared::{Shared, SharedType},
     },
     scalar::Scalar,
-    vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag},
+    vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag, host::validate_sdk_host_result},
 };
 
 use super::{
@@ -311,20 +312,69 @@ impl Execution<'_> {
     }
 }
 
-impl Vm {
-    pub(crate) fn conversion_types(&self) -> Types<'_> {
-        Types::image(&self.view.revision)
+/// Conversion borrows either an idle actor or the active Native invocation.
+/// Only the idle actor may acquire a new scratch loan.
+pub(crate) trait CallContext {
+    fn root_types(&self, root: &TypedRoot) -> Result<Types<'_>, Fault>;
+
+    fn validate_sdk_host_result<T: HostType>(&mut self, root: &TypedRoot) -> Result<(), Fault>;
+
+    fn convert<T>(
+        &mut self,
+        cancel: &CancellationToken,
+        f: impl FnOnce(&mut Conversion<'_, '_>) -> Result<T, Fault>,
+    ) -> Result<T, Fault>;
+}
+
+impl CallContext for Vm {
+    fn root_types(&self, root: &TypedRoot) -> Result<Types<'_>, Fault> {
+        self.heap.root_slot(root.root())?;
+        Ok(self.conversion_types())
     }
 
-    pub(crate) fn convert<T>(
+    fn validate_sdk_host_result<T: HostType>(&mut self, root: &TypedRoot) -> Result<(), Fault> {
+        validate_sdk_host_result::<T>(
+            &self.view.revision,
+            &self.heap,
+            self.host.as_mut().map(HostStore::access).as_ref(),
+            root,
+        )
+    }
+
+    fn convert<T>(
         &mut self,
         cancel: &CancellationToken,
         f: impl FnOnce(&mut Conversion<'_, '_>) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
-        let limits = self.conversion_limits;
-        self.with_execution([0, 0], cancel, |execution| {
-            f(&mut Conversion::new(execution, limits))
-        })
+        self.with_execution([0, 0], cancel, |execution| execution.convert(cancel, f))
+    }
+}
+
+impl CallContext for Execution<'_> {
+    fn root_types(&self, root: &TypedRoot) -> Result<Types<'_>, Fault> {
+        self.heap.root_slot(root.root())?;
+        Ok(Types::Linked(
+            &self.native_descriptors().record_schemas,
+            self.image.native_storage(),
+        ))
+    }
+
+    fn validate_sdk_host_result<T: HostType>(&mut self, root: &TypedRoot) -> Result<(), Fault> {
+        validate_sdk_host_result::<T>(self.image, self.heap, self.host.as_ref(), root)
+    }
+
+    fn convert<T>(
+        &mut self,
+        _: &CancellationToken,
+        f: impl FnOnce(&mut Conversion<'_, '_>) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        f(&mut Conversion::new(self, self.conversion_limits))
+    }
+}
+
+impl Vm {
+    pub(crate) fn conversion_types(&self) -> Types<'_> {
+        Types::image(&self.view.revision)
     }
 
     pub(crate) fn encode_string_argument(

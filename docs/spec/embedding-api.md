@@ -460,6 +460,15 @@ results and supported typed roots with their exact storage obligations.
 Detached producers (`async_func` and `pending_func`) cannot receive a
 callback. A callback signature cannot carry Futures or task scopes.
 
+Inside a synchronous provider, use `NativeCtx::call_callback(&hook, args)`
+after ending any actor-data or payload borrow. It returns `Result<R, NativeFault>`
+and shares the active turn's publication, cancellation token, conversion limits
+and execution storage. A publication made by the provider becomes visible only
+on the next outer entry. An ordinary inner trap releases the nested frames and
+can be handled by the provider. Observed cancellation, stack exhaustion,
+allocation failure and terminal resource limits still fail the outer operation
+even when the provider returns success. Neither case rolls back completed effects.
+
 [Call selection](module-activation.md#live-installations-and-call-selection)
 depends on the retained value. If a closure computes `10 + helper()` and
 an update changes `10` to `20` and `helper()` from `1` to `2`, the old

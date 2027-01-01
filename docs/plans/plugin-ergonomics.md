@@ -34,13 +34,8 @@ and hot-reload semantics intact.
 
 ## Key decisions and invariants
 
-### Reentrant calls and Host policy
+### Host policy
 
-- **Shared conversion context (no duplicate codec matrix):** extract a private
-  conversion context trait implemented by both `&mut Vm` and `&mut Execution` so
-  outer `Runtime::call_callback` and reentrant `NativeCtx::call_callback` share
-  one conversion pipeline and keep active scratch roots protected during
-  reentrant allocations.
 - Because `requires_host_policy()` recursively inspects `TyKind::Function`,
   callbacks containing `HostType` (e.g., `on_save(|buf: Buffer|)`) need a
   narrow Host-policy admission branch that validates nested Host types and
@@ -98,13 +93,9 @@ and hot-reload semantics intact.
 
 ## Remaining steps and acceptance
 
-Phase **6** is independent and may proceed in parallel with Phases
-**4–5**.
-
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
 
-| **Phase 4 · Reentrant `NativeCtx::call_callback`** | Private shared conversion context for `&mut Vm` and `&mut Execution`; `NativeCtx::call_callback` reusing nested guard & sticky terminal failure rules. | Nested callbacks across scratch growth, GC relocation, and recoverable inner traps; provider cannot swallow cancellation/stack exhaustion; VM & JIT parity with aliased object mutation + GC. |
 | **Phase 5 · Host-bearing callbacks** | Narrow Host-policy admission for callback signatures containing durable `HostRoot<T>` (building on shipped `b3dbc7332`/`70c782ac4`), preserving recursive `requires_host_policy` & storage checks. | `on_save(|buf: Buffer|)` works in source, exported declarations, and source-free `.kbc`; revoked Host handle rejected; scoped escape through closure capture rejected. |
 | **Phase 6 · Standalone `.kagari-host` LSP discovery** | Shared ancestor discovery for `EditorWorkspace` and live LSP; loose consumer aliases; profile-scoped rootless contexts; full watch/refresh & error isolation. | Workspace & LSP tests: `use app::...` completion/hover/goto/signature help; explicit empty Std; malformed/partial recovery; two conflicting rootless apps isolated; nearer export & `Kagari.toml` boundary rules; symlink/reparse rejection; unsaved overlays preserved on refresh. |
 | **Phase 7 · `examples/plugin_host` & 50-plugin check** | Reference host with fixed `.kgr` fixtures (`init.kgr`, loose & package plugins), both reload policies, queued cross-plugin commands, unload, and 50-plugin startup/memory measurement. | Example compiles & passes end-to-end assertions; 50-plugin cold/warm/idle/`collect_idle`/reload/unload measurements recorded under `docs/performance/` (raw dumps under `target/`). |
