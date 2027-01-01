@@ -23,7 +23,7 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
     scalar::{BuiltinType, IntegerType},
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 
 fn builtin_index(receiver: &Ty, key: &Ty) -> bool {
@@ -100,14 +100,11 @@ impl<'a> BodyChecker<'a> {
                     self.type_table.insert_place(place_id, base_ty.clone());
                     return Some(base_ty);
                 }
-                if !builtin_index(&base_ty, &index_ty) {
-                    if let Some(value) = provisional {
-                        self.type_table.insert_place(place_id, value.clone());
-                        return Some(value);
-                    }
-                    let mut requested = self.aggregates.language_trait(Protocol::Index)?;
-                    requested.arguments.push(index_ty.clone());
-                    let (read, item) = self.select_operator(&base_ty, requested)?;
+                let ty = if builtin_index(&base_ty, &index_ty) {
+                    self.resolve_index_type(*index, &base_ty)
+                } else if let Some(value) = provisional {
+                    Some(value)
+                } else if let Some((read, item)) = self.select_place_index(&base_ty, &index_ty) {
                     self.type_table.insert_place_index(place_id, read);
                     self.type_table.insert_place(place_id, item.clone());
                     let mut requested = self.aggregates.language_trait(Protocol::IndexSet)?;
@@ -123,8 +120,11 @@ impl<'a> BodyChecker<'a> {
                     self.type_table
                         .insert_place_index_write(place_id, write, method);
                     return Some(item);
-                }
-                let ty = self.resolve_index_type(*index, &base_ty);
+                } else {
+                    None
+                };
+                // A failed key lookup still gives the RHS array element context,
+                // but only a checked target can authorize the write.
                 let fact = ty.clone().or_else(|| match base_ty.kind() {
                     TyKind::Array(element) => Some((**element).clone()),
                     _ => None,
@@ -132,10 +132,10 @@ impl<'a> BodyChecker<'a> {
                 if let Some(fact) = fact {
                     self.type_table.insert_place(place_id, fact);
                 }
-                if matches!((base_ty).kind(), TyKind::Tuple(_)) {
+                if matches!(base_ty.kind(), TyKind::Tuple(_)) {
                     self.resolve_assignment_target_type(*base, env)?;
                 }
-                ty
+                return ty;
             }
         };
 
@@ -196,14 +196,7 @@ impl<'a> BodyChecker<'a> {
                     .unwrap_or(Ty::error());
                 let (index_ty, _) = self.infer_subscript(&base_ty, *index, env);
                 if !builtin_index(&base_ty, &index_ty)
-                    && let Some(requested) =
-                        self.aggregates
-                            .language_trait(Protocol::Index)
-                            .map(|mut requested| {
-                                requested.arguments.push(index_ty.clone());
-                                requested
-                            })
-                    && let Some((interface, result)) = self.select_operator(&base_ty, requested)
+                    && let Some((interface, result)) = self.select_place_index(&base_ty, &index_ty)
                 {
                     self.type_table.insert_place_index(place_id, interface);
                     Some(result)
@@ -218,6 +211,12 @@ impl<'a> BodyChecker<'a> {
         }
 
         ty
+    }
+
+    fn select_place_index(&self, receiver: &Ty, key: &Ty) -> Option<(NominalTy, Ty)> {
+        let mut requested = self.aggregates.language_trait(Protocol::Index)?;
+        requested.arguments.push(key.clone());
+        self.select_operator(receiver, requested)
     }
 
     pub(super) fn assignment_target_error_reason(

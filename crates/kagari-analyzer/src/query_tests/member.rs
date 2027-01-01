@@ -893,19 +893,27 @@ fn invalid_write_indexes_preserve_target_context_and_projected_members() {
                 .unwrap();
             let snapshot = analyze(&mut SemanticDb::default(), &sources);
             let file = snapshot.module(id).unwrap();
+            let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
+            assert!(!diagnostics.is_empty(), "{target}");
             assert!(
-                !file
-                    .analyze(&Default::default())
-                    .unwrap()
-                    .diagnostics()
-                    .is_empty()
+                !diagnostics
+                    .iter()
+                    .any(|d| matches!(d.kind, DiagnosticKind::CannotInferGenericArgument { .. })),
+                "{target}: {diagnostics:?}"
             );
+            if index == "true" {
+                assert_eq!(diagnostics.len(), 1, "{target}: {diagnostics:?}");
+                assert!(matches!(
+                    (suffix, &diagnostics[0].kind),
+                    ("", DiagnosticKind::InvalidAssignmentTarget { .. })
+                        | (".nested", DiagnosticKind::InvalidIndexTarget { .. })
+                ));
+            }
             assert!(snapshot.check_program(id, &Default::default()).is_err());
             let initializer = text.find("Cell { value").unwrap();
             assert!(
                 matches!((FileQueries::new(file, &Default::default()).unwrap().type_at(initializer)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
-                "{target}: {:?}",
-                file.analyze(&Default::default()).unwrap().diagnostics()
+                "{target}: {diagnostics:?}"
             );
             if !suffix.is_empty() {
                 let member = text.find(".nested").unwrap() + 1;
