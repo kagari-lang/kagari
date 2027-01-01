@@ -1,15 +1,15 @@
-//! Prefer closure bodies reaching the receiver when all signature groups together
-//! exceed the caller's dispatch budget. These are candidates, never a
-//! proof. Every arm still checks the live tag and keeps the miss.
+//! Rank guarded closure predictions after exact constructor resolution.
+//! No prediction proves a closed set. Every arm keeps its live tag check and miss.
 
-use super::{DISPATCH_LIMIT, Targets, calls::direct_call};
+use super::calls::direct_call;
 use crate::{
     native::{check, scalar::ProjectionError},
-    program::CompactFunction,
-    verify::VerifiedCompactProgram,
+    program::{CompactFunction, contract::BodyRole},
+    verify::{ClosureEntry, VerifiedCompactProgram},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::representation::SlotType,
     ids::FunctionRef,
     jit::{
         CallSite, CallTarget, ClosureDispatch, ConstructorKind, Home, JitBody, JitInstruction,
@@ -17,9 +17,53 @@ use kagari_exec::{
     },
 };
 use kagari_types::ty::{Ty, TyKind};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
+
+const DISPATCH_LIMIT: usize = 8;
 
 type Signature<'a> = (&'a [Ty], &'a Ty);
+
+// Lexicographic priority, best first. Value carriers say nothing about
+// mutability of the objects they reference or the need for Host checks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Candidate {
+    opaque: bool,
+    has_cell: bool,
+    target: u32,
+}
+
+impl Candidate {
+    fn new(target: usize, entry: &ClosureEntry, opaque: bool) -> Self {
+        Self {
+            opaque,
+            has_cell: entry
+                .captures()
+                .iter()
+                .any(|slot| matches!(slot, SlotType::Cell(_))),
+            target: target as u32,
+        }
+    }
+}
+
+// Keep one overflow witness for demand and indirect exports. An SSA path
+// can improve an earlier opaque prediction of the same body.
+fn offer(group: &mut Vec<Candidate>, candidate: Candidate) -> bool {
+    if let Some(i) = group.iter().position(|c| c.target == candidate.target) {
+        if group[i] <= candidate {
+            return false;
+        }
+        group.remove(i);
+    }
+    let at = group.partition_point(|c| *c < candidate);
+    if at > DISPATCH_LIMIT {
+        return false;
+    }
+    if group.len() > DISPATCH_LIMIT {
+        group.pop();
+    }
+    group.insert(at, candidate);
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Origin {
@@ -32,7 +76,7 @@ enum Origin {
 }
 
 type Definition<'a> = (usize, Signature<'a>, Origin);
-type Incoming<'a> = HashMap<Definition<'a>, Vec<u32>>;
+type Incoming<'a> = HashMap<Definition<'a>, Vec<Candidate>>;
 
 fn signature(ty: &Ty) -> Option<Signature<'_>> {
     let TyKind::Function { params, result } = ty.kind() else {
@@ -44,45 +88,45 @@ fn signature(ty: &Ty) -> Option<Signature<'_>> {
 #[derive(Default)]
 struct Predictions<'a> {
     targets: Incoming<'a>,
-    work: VecDeque<(Definition<'a>, u32)>,
+    work: Vec<(Definition<'a>, Candidate)>,
 }
 
 impl<'a> Predictions<'a> {
-    // Keep one overflow witness. Admit before queuing, so a wide join
-    // with repeated inputs cannot enqueue the same change per edge.
-    fn offer(&mut self, at: Definition<'a>, id: u32) {
-        let group = self.targets.entry(at).or_default();
-        if group.len() <= DISPATCH_LIMIT && !group.contains(&id) {
-            group.push(id);
-            self.work.push_back((at, id));
+    fn enqueue(&mut self, at: Definition<'a>, candidate: Candidate) {
+        if offer(self.targets.entry(at).or_default(), candidate) {
+            self.work.push((at, candidate));
         }
     }
 
     fn propagate(
-        mut self,
+        &mut self,
         image: &[Option<JitBody>],
-        edges: HashMap<Definition<'a>, Vec<Definition<'a>>>,
+        edges: &HashMap<Definition<'a>, Vec<Definition<'a>>>,
         cancel: &CancellationToken,
-    ) -> Result<Incoming<'a>, ProjectionError> {
-        // A formal feeds both its own uses and the body's opaque loads.
-        // The queue carries IDs, never live captures or root locations.
-        while let Some((src, id)) = self.work.pop_front() {
+    ) -> Result<(), ProjectionError> {
+        while let Some((src, candidate)) = self.work.pop() {
             check(cancel)?;
             let (index, key, value) = src;
             if let Origin::Value(input) = value {
                 let body = image[index].as_ref().expect("projected use");
                 if (input as usize) < body.param_count + body.ref_count {
-                    self.offer((index, key, Origin::Opaque), id);
+                    self.enqueue(
+                        (index, key, Origin::Opaque),
+                        Candidate {
+                            opaque: true,
+                            ..candidate
+                        },
+                    );
                 }
             }
             if let Some(consumers) = edges.get(&src) {
                 for &to in consumers {
                     check(cancel)?;
-                    self.offer(to, id);
+                    self.enqueue(to, candidate);
                 }
             }
         }
-        Ok(self.targets)
+        Ok(())
     }
 }
 
@@ -93,7 +137,7 @@ fn incoming_targets<'a>(
     cancel: &CancellationToken,
 ) -> Result<Incoming<'a>, ProjectionError> {
     let functions = &program.program().functions;
-    let mut predictions = Predictions::default();
+    let mut seeds = HashMap::<usize, Vec<Definition>>::new();
     let mut edges = HashMap::<Definition, Vec<Definition>>::new();
     let mut sources = HashSet::new();
     let mut uses = Vec::new();
@@ -137,7 +181,11 @@ fn incoming_targets<'a>(
                     let key = (ty.params.as_slice(), &ty.result);
                     if requested.contains(&key) {
                         sources.insert(site.dst);
-                        predictions.offer((index, key, Origin::Value(site.dst)), id.index() as u32);
+                        seeds.entry(id.index()).or_default().push((
+                            index,
+                            key,
+                            Origin::Value(site.dst),
+                        ));
                     }
                 }
                 JitInstruction::CopyRoot { dst, src } => {
@@ -201,7 +249,26 @@ fn incoming_targets<'a>(
             edges.entry((index, to.1, origin)).or_default().push(to);
         }
     }
-    predictions.propagate(image, edges, cancel)
+    // Index construction sites, not a list of all candidates per signature.
+    // Drain each wire before the next: within each (provenance, carrier)
+    // class later IDs cannot displace earlier ones, even on cyclic graphs.
+    let mut predictions = Predictions::default();
+    for wire in 0..functions.len() {
+        check(cancel)?;
+        let Some(sites) = seeds.remove(&wire) else {
+            continue;
+        };
+        let entry = program
+            .closure_entry(FunctionRef::new(wire))
+            .expect("generated constructor");
+        let candidate = Candidate::new(wire, entry, false);
+        for site in sites {
+            check(cancel)?;
+            predictions.enqueue(site, candidate);
+        }
+        predictions.propagate(image, &edges, cancel)?;
+    }
+    Ok(predictions.targets)
 }
 
 fn receiver<'a>(
@@ -282,42 +349,111 @@ fn mark_exports(
     Ok(())
 }
 
+type Targets<'a> = HashMap<Signature<'a>, Vec<Candidate>>;
+type Selection<'a> = Vec<(u32, &'a [Candidate])>;
+
+// Reserve a receiver's predictions once, never its live call window. Prefer
+// narrower SSA sets before spending the whole caller budget on a wide one.
+fn select<'a>(
+    index: usize,
+    body: &JitBody,
+    function: &'a CompactFunction,
+    targets: &'a Targets<'_>,
+    incoming: &'a Incoming<'_>,
+    cancel: &CancellationToken,
+) -> Result<Selection<'a>, ProjectionError> {
+    let mut selected = Vec::new();
+    let rank = |&(value, ids): &(u32, &[Candidate])| (ids[0].opaque, ids.len(), ids[0], value);
+    for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+        check(cancel)?;
+        let Some((_, value, key)) = receiver(op, &body.ssa.homes, function) else {
+            continue;
+        };
+        let Some(fallback) = targets.get(&key) else {
+            continue;
+        };
+        if selected.iter().any(|&(v, _)| v == value) {
+            continue;
+        }
+        let formal = (value as usize) < body.param_count + body.ref_count;
+        let ids = match incoming.get(&(index, key, Origin::Value(value))) {
+            Some(ids) => ids,
+            None if !formal => incoming
+                .get(&(index, key, Origin::Opaque))
+                .unwrap_or(fallback),
+            None => fallback,
+        };
+        let choice = (value, ids.as_slice());
+        let at = selected.partition_point(|item| rank(item) < rank(&choice));
+        if at < DISPATCH_LIMIT {
+            selected.insert(at, choice);
+            selected.truncate(DISPATCH_LIMIT);
+        }
+    }
+    let mut remaining = DISPATCH_LIMIT;
+    selected.retain(|(_, ids)| {
+        let cost = ids.len().min(DISPATCH_LIMIT);
+        if cost > remaining {
+            return false;
+        }
+        remaining -= cost;
+        true
+    });
+    Ok(selected)
+}
+
 pub(super) fn specialize(
     program: &VerifiedCompactProgram,
     image: &mut [Option<JitBody>],
-    targets: &Targets<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), ProjectionError> {
+    let mut targets = Targets::new();
+    for (wire, body) in program.program().functions.iter().enumerate() {
+        check(cancel)?;
+        if body.role != BodyRole::Resume
+            && let Some(entry) = program.closure_entry(FunctionRef::new(wire))
+        {
+            let key = (body.signature.params.as_slice(), &body.signature.result);
+            offer(
+                targets.entry(key).or_default(),
+                Candidate::new(wire, entry, true),
+            );
+        }
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
     let function = |index| {
         program
             .function(FunctionRef::new(index))
             .expect("projected caller")
     };
     let mut requested = HashSet::new();
-    // Under pressure, narrow all groups before selecting any. Even
-    // repeated calls to one receiver can benefit from fewer guards.
     let mut callers = Vec::new();
-    let mut signatures = Vec::new();
+    let mut singletons = Vec::new();
     for (index, entry) in image.iter().enumerate() {
         check(cancel)?;
         let Some(body) = entry else { continue };
-        signatures.clear();
+        singletons.clear();
         let mut demand = 0;
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check(cancel)?;
             if let Some((_, _, key)) = receiver(op, &body.ssa.homes, function(index))
-                && let Some(ids) = targets.closures.get(&key)
+                && let Some(ids) = targets.get(&key)
             {
                 if demand <= DISPATCH_LIMIT {
                     demand += ids.len();
-                    signatures.push(key);
-                } else {
+                }
+                if ids.len() > 1 || demand > DISPATCH_LIMIT {
                     requested.insert(key);
+                } else {
+                    singletons.push(key);
                 }
             }
         }
+        // Singleton provenance only matters when receivers compete for arms.
         if demand > DISPATCH_LIMIT {
-            requested.extend(signatures.iter().copied());
+            requested.extend(singletons.iter().copied());
         }
         if demand > 0 {
             callers.push((index, demand > DISPATCH_LIMIT));
@@ -334,52 +470,36 @@ pub(super) fn specialize(
         let body = image[index].as_mut().expect("projected closure caller");
         let function = function(index);
         let locals = [body.refs.len(), body.slots.len()];
-        // One SSA value has a single signature and incoming set. Share
-        // that prediction, never a live tag, captures or a call window.
-        let mut selected = Vec::new();
-        let mut remaining = DISPATCH_LIMIT;
+        let selected = select(index, body, function, &targets, &incoming, cancel)?;
         for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
             check(cancel)?;
             let Some((call, value, key)) = receiver(op, &body.ssa.homes, function) else {
                 continue;
             };
-            let Some(mut ids) = targets.closures.get(&key) else {
+            let Some(fallback) = targets.get(&key) else {
                 continue;
             };
-            let candidates = ids.len();
-            let previous = selected.iter().find(|(receiver, _)| *receiver == value);
-            if let Some((_, group)) = previous {
-                ids = *group;
-            } else if pressure {
-                let formal = (value as usize) < body.param_count + body.ref_count;
-                if let Some(group) = incoming.get(&(index, key, Origin::Value(value))) {
-                    ids = group;
-                } else if !formal && let Some(group) = incoming.get(&(index, key, Origin::Opaque)) {
-                    ids = group;
-                }
-            }
-            let mut group: Vec<_> = if previous.is_some() || ids.len() <= remaining {
-                ids.iter()
-                    .filter_map(|&target| direct_call(program, locals, call, Some(target)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let signature = if group.len() < candidates {
+            let ids = selected
+                .iter()
+                .find(|(v, _)| *v == value)
+                .map_or(&[][..], |(_, ids)| *ids);
+            // Below budget keep full signature coverage after the incoming
+            // predictions. Above it always export narrowed or truncated sets.
+            let extra = fallback
+                .iter()
+                .filter(|c| !pressure && !ids.iter().any(|id| id.target == c.target));
+            let group: Vec<_> = ids
+                .iter()
+                .chain(extra)
+                .take(DISPATCH_LIMIT)
+                .filter_map(|c| direct_call(program, locals, call, Some(c.target)))
+                .collect();
+            let signature = if group.len() < fallback.len() {
                 request(&mut exports, key, call)
             } else {
                 None
             };
             if !group.is_empty() || signature.is_some() {
-                // Keep the original signature order when narrowing a set.
-                // Block visitation and worklist arrival are not profiles.
-                if pressure {
-                    group.sort_unstable_by_key(|site| site.target);
-                }
-                if pressure && previous.is_none() && !group.is_empty() {
-                    remaining -= ids.len();
-                    selected.push((value, ids));
-                }
                 *op = JitInstruction::Dispatch(Box::new(ClosureDispatch {
                     call,
                     signature,
