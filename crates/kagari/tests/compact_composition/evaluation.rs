@@ -183,6 +183,17 @@ enum Outcome {
 
 const OBSERVE: &str = "language/language_contract/observe-vector.kgr";
 
+#[test]
+fn evaluation_order_declaration_initializer_trap() {
+    check_evaluation_order(
+        "declaration-initializer-trap-preserves-earlier-write",
+        &["committed"],
+        Outcome::Bounds,
+    );
+    // This caller owns coverage for the provider shared by the abrupt-exit cases.
+    covered("evaluation", OBSERVE);
+}
+
 #[rstest]
 #[case::collection_constructor("collection-constructor-traps", &["begin"], Outcome::Bounds)]
 #[case::collection_insertion("collection-insertion-traps", &["begin", "key", "value", "put", "key", "value", "put"], Outcome::Bounds)]
@@ -194,7 +205,6 @@ const OBSERVE: &str = "language/language_contract/observe-vector.kgr";
 #[case::removed("rhs-removes-compound-target", &["removed"], Outcome::Removed)]
 #[case::typed("typed-access-with-declared-native-call", &["before return"], Outcome::Returned(5))]
 #[case::discarded("declaration-initializer-runs-once-including-ignored-fields", &["discarded","initializer","right","left","left","right"],Outcome::Returned(2))]
-#[case::trap("declaration-initializer-trap-preserves-earlier-write", &["committed"], Outcome::Bounds)]
 #[case::cancel("declaration-initializer-cancellation-preserves-earlier-write", &["committed","pending"], Outcome::Cancel)]
 #[case::derive_cancel("derive-live-members-and-cancellation", &["committed","pending"], Outcome::Cancel)]
 #[case::default_cancel("struct-update-default-cancellation-preserves-base-write", &["explicit","base","default-cancel"],Outcome::Cancel)]
@@ -202,6 +212,10 @@ const OBSERVE: &str = "language/language_contract/observe-vector.kgr";
 #[case::pressure("struct-update-pending-explicit-heap-value-survives-collecting-default", &["explicit","default-enter","default-exit"],Outcome::Returned(2088))]
 #[case::shared("struct-update-reads-omitted-fields-after-alias-effects-and-shares-inner-values",&["explicit","base"], Outcome::Shared)]
 fn evaluation_order(#[case] name: &str, #[case] expected: &[&str], #[case] outcome: Outcome) {
+    check_evaluation_order(name, expected, outcome);
+}
+
+fn check_evaluation_order(name: &str, expected: &[&str], outcome: Outcome) {
     let path = format!("language/language_contract/evaluation/{name}.kgr");
     let cancel = CancellationToken::default();
     let memory = matches!(outcome, Outcome::Bounds | Outcome::Cancel)
@@ -289,8 +303,5 @@ fn evaluation_order(#[case] name: &str, #[case] expected: &[&str], #[case] outco
     }
     if !matches!(outcome, Outcome::Cancel) || EXECUTION_CANCELLATION {
         covered("evaluation", &path);
-    }
-    if matches!(outcome, Outcome::Bounds) {
-        covered("evaluation", OBSERVE);
     }
 }
